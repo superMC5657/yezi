@@ -119,6 +119,59 @@ describe('FeaturedView: profile states', () => {
   });
 });
 
+describe('FeaturedView: shelf layout', () => {
+  const cardIds = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll('[data-testid^="shelf-card-"]')).map((n) => n.getAttribute('data-testid'));
+
+  it('every shelf and the side hero render as card grids, never rows', async () => {
+    renderView();
+    const seed = await screen.findByTestId('featured-shelf-because_you');
+    expect(seed.querySelector('[data-testid="featured-shelf-cards"]')).toBeTruthy();
+    expect(cardIds(seed)).toEqual([4, 8, 12].map((i) => `shelf-card-${APPS[i].id}`));
+
+    const category = screen.getByTestId('featured-shelf-category_pick');
+    expect(cardIds(category)).toEqual([9, 13, 1].map((i) => `shelf-card-${APPS[i].id}`));
+
+    const explore = screen.getByTestId('featured-shelf-explore');
+    expect(explore.querySelector('[data-testid="featured-shelf-cards"]')).toBeTruthy();
+    expect(cardIds(explore)).toEqual([7, 10, 11].map((i) => `shelf-card-${APPS[i].id}`));
+    expect(explore.textContent).toContain('换个方向');
+
+    const side = screen.getByTestId('featured-hero-side');
+    expect(side.classList.contains('featured-card-grid-pair')).toBe(true);
+    expect(cardIds(side)).toEqual([2, 3].map((i) => `shelf-card-${APPS[i].id}`));
+    expect(document.querySelectorAll('.app-card')).toHaveLength(0);
+  });
+
+  it('fresh shelf renders as cards', async () => {
+    vi.mocked(tauriApi.getFeaturedPage).mockResolvedValue(pageFor('off'));
+    renderView();
+    const fresh = await screen.findByTestId('featured-shelf-fresh');
+    expect(cardIds(fresh)).toEqual([4, 5, 6].map((i) => `shelf-card-${APPS[i].id}`));
+  });
+
+  it('a shelf shows at most four cards', async () => {
+    const page = pageFor('rich');
+    page.shelves[0] = { ...page.shelves[0], items: [4, 8, 12, 5, 6].map((i) => pick(i)) };
+    vi.mocked(tauriApi.getFeaturedPage).mockResolvedValue(page);
+    renderView();
+    const seed = await screen.findByTestId('featured-shelf-because_you');
+    expect(cardIds(seed)).toEqual([4, 8, 12, 5].map((i) => `shelf-card-${APPS[i].id}`));
+  });
+
+  it('shelf card install button installs without opening detail', async () => {
+    const onOpenDetail = vi.fn();
+    const onQuickInstall = vi.fn();
+    renderView({ onOpenDetail, onQuickInstall });
+    const card = await screen.findByTestId(`shelf-card-${APPS[8].id}`);
+    fireEvent.click(card.querySelector('.btn-install') as HTMLButtonElement);
+    expect(onQuickInstall).toHaveBeenCalledWith(APPS[8].id);
+    expect(onOpenDetail).not.toHaveBeenCalled();
+    fireEvent.click(card);
+    expect(onOpenDetail).toHaveBeenCalledWith(APPS[8].id);
+  });
+});
+
 describe('FeaturedView: interest picker', () => {
   it('saving with nothing selected shows an inline hint and sends nothing', async () => {
     vi.mocked(tauriApi.getFeaturedPage).mockResolvedValue(pageFor('cold'));
@@ -191,6 +244,8 @@ describe('FeaturedView: dismiss feedback', () => {
       fireEvent.click(screen.getByTestId(`dismiss-app-${APPS[0].id}`));
     });
     expect(screen.queryByTestId('featured-hero')).toBeNull();
+    // 大卡移除后区块标题回到副推荐上方
+    expect(screen.getByText('今日为你')).toBeTruthy();
     const side = screen.getByTestId('featured-hero-side');
     const names = Array.from(side.querySelectorAll('.app-name')).map((n) => n.textContent);
     expect(names).toEqual(['App2', 'App3']);
@@ -227,9 +282,10 @@ describe('FeaturedView: recent section and backend args', () => {
     expect(screen.queryByTestId('feed-load-more')).toBeNull();
   });
 
-  it('continue-browsing section renders recent apps as rich AppCards and clears cleanly', async () => {
+  it('continue-browsing strip renders recent apps as icon buttons that open details and clears cleanly', async () => {
     const onClearRecentViews = vi.fn();
-    const staleRecent = { ...APPS[14], description: 'stale snapshot description' };
+    const onOpenDetail = vi.fn();
+    const staleRecent = { ...APPS[14], name: 'StaleName' };
     const uncatalogedRecent = makeApp({
       id: 'ext/uncataloged',
       name: 'UncatalogedTool',
@@ -241,15 +297,22 @@ describe('FeaturedView: recent section and backend args', () => {
     const first = renderView({
       recentlyViewedApps: [staleRecent, uncatalogedRecent],
       onClearRecentViews,
+      onOpenDetail,
     });
     await screen.findByTestId('featured-hero');
     const recentSection = screen.getByTestId('featured-recent');
-    expect(recentSection.textContent).toContain('App14');
     // 已收录最近浏览应合并最新目录字段，未收录条目保留自身快照渲染
-    expect(recentSection.textContent).toContain(APPS[14].description);
-    expect(recentSection.textContent).not.toContain('stale snapshot description');
-    expect(recentSection.textContent).toContain('UncatalogedTool');
-    expect(recentSection.querySelectorAll('.app-card')).toHaveLength(2);
+    const names = Array.from(recentSection.querySelectorAll('.featured-recent-name')).map((n) => n.textContent);
+    expect(names).toEqual(['App14', 'UncatalogedTool']);
+    expect(recentSection.querySelectorAll('.app-card')).toHaveLength(0);
+    const strip = screen.getByTestId('featured-recent-strip');
+    expect(strip.getAttribute('tabindex')).toBe('0');
+    expect(strip.getAttribute('aria-label')).toBe('继续查看');
+    const item = screen.getByTestId(`featured-recent-item-${APPS[14].id}`);
+    expect(item.tagName).toBe('BUTTON');
+    expect(item.getAttribute('aria-label')).toBe('App14：查看详情');
+    fireEvent.click(item);
+    expect(onOpenDetail).toHaveBeenCalledWith(APPS[14].id);
     fireEvent.click(screen.getByTestId('featured-clear-recent'));
     expect(onClearRecentViews).toHaveBeenCalledTimes(1);
     first.unmount();
@@ -292,6 +355,21 @@ describe('FeaturedView: platform filter empty state', () => {
     expect(tauriApi.getFeaturedPage).not.toHaveBeenCalled();
   });
 
+  it('HeroBanner 右侧展示同分类星数最高的 3 个同类应用，点击只打开对应详情', async () => {
+    const onOpenDetail = vi.fn();
+    renderView({ onOpenDetail });
+    const hero = await screen.findByTestId('featured-hero');
+    expect(hero.textContent).toContain('今日为你');
+    expect(screen.getByTestId('featured-hero-stars').textContent).toContain('10.0k');
+    // App0 属于 dev：同类为 App4 / App8 / App12（按星数降序，不含自身）
+    const peers = Array.from(screen.getByTestId('featured-hero-peers').querySelectorAll('button'));
+    expect(peers.map((b) => b.getAttribute('title'))).toEqual(['App4', 'App8', 'App12']);
+    expect(peers[0].getAttribute('aria-label')).toBe('App4：查看详情');
+    fireEvent.click(peers[1]);
+    expect(onOpenDetail).toHaveBeenCalledTimes(1);
+    expect(onOpenDetail).toHaveBeenCalledWith(APPS[8].id);
+  });
+
   it('HeroBanner 嵌套按钮键盘事件不冒泡触发 onOpenDetail，直接按 Space 阻止滚动并打开详情（F-36）', async () => {
     const onOpenDetail = vi.fn();
     renderView({ onOpenDetail });
@@ -301,6 +379,9 @@ describe('FeaturedView: platform filter empty state', () => {
 
     fireEvent.keyDown(dismissBtn, { key: 'Enter' });
     fireEvent.keyDown(dismissBtn, { key: ' ' });
+    const peerBtn = screen.getByTestId(`featured-hero-peer-${APPS[4].id}`);
+    fireEvent.keyDown(peerBtn, { key: 'Enter' });
+    fireEvent.keyDown(peerBtn, { key: ' ' });
     expect(onOpenDetail).not.toHaveBeenCalled();
 
     const ev = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });

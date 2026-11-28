@@ -91,6 +91,11 @@ vi.mock('./services/api', () => {
   };
 });
 
+vi.mock('./services/api/catalog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./services/api/catalog')>()),
+  getCategoryApps: async () => ({ items: SEED_APPS, total: SEED_APPS.length, has_more: false }),
+}));
+
 import { App } from './App';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
@@ -108,6 +113,12 @@ describe('toggleFavorite failure (real App path)', () => {
       expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
     });
 
+    // 精选页的货架卡片不带收藏按钮，收藏切换在分类浏览的应用列表里进行
+    fireEvent.click(await screen.findByText('分类'));
+    const categoryCard = (await screen.findAllByText('系统实用'))
+      .map((el) => el.closest('.category-bento-card'))
+      .find(Boolean) as HTMLElement;
+    fireEvent.click(categoryCard);
     const favButtons = await screen.findAllByRole('button', { name: '加入收藏' });
     const favCount = favButtons.length;
     const favButton = favButtons[0];
