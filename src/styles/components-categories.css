@@ -383,8 +383,9 @@
   opacity: 1;
 }
 
-/* 响应式断点：中屏 2 列（5 行 × 2 张 = 10 张无孤卡），窄屏 1 列 */
-@media (max-width: 1120px) {
+/* 响应式断点（按内容区宽度，与精选页一致，见 layout-content.css 的 content 容器）：
+ * 中等宽度 2 列（5 行 × 2 张 = 10 张无孤卡），窄屏 1 列 */
+@container content (max-width: 799px) {
   .categories-bento-grid > .app-card.category-bento-card,
   .categories-bento-grid > .app-card.category-bento-card.is-featured {
     grid-column: span 6;
@@ -404,7 +405,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@container content (max-width: 439px) {
   .categories-bento-grid > .app-card.category-bento-card,
   .categories-bento-grid > .app-card.category-bento-card.is-featured {
     grid-column: span 12;

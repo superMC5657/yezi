@@ -6,38 +6,31 @@ import {
   ArrowRight,
   Clock,
   Compass,
-  Eye,
   LayoutGrid,
   Lock,
-  Play,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
-  ThumbsDown,
-  Trash2,
   X,
-  Zap,
 } from 'lucide-react';
-import { AppCard } from '../components/AppCard';
-import { AppIcon } from '../components/AppIcon';
 import { EmptyState } from '../components/EmptyState';
-import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../components/VerifiedBadge';
 import type { AppSummary, FeaturedPick, FeaturedShelf, FeedbackScope } from '../types';
+import type { InstallStatus } from '../components/InstallActionButton';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
 import { useAppContextProps } from '../app/AppContext';
-import { isPlatformLoading } from '../lib/platformFilter';
 import { isInstalled as selectIsInstalled, selectManagedState } from '../app/selectors';
 import { normalizeId } from '../services/normalizeId';
 import { tauriApi } from '../services/api';
 import { visitSeed } from '../services/visitSeed';
 import { notifyToast } from '../useToasts';
-import { getAppDescription } from '../utils/appHelper';
-import { isPlaceholderDescription } from '../services/trends';
 import { useRowAnnotator, useRowIconBackfill } from './shared/useRowAnnotations';
 import { useFeaturedPage } from './FeaturedView/useFeaturedPage';
 import { InterestPicker } from './FeaturedView/InterestPicker';
 import { categoryName, formatReasons, seedDisplayName, seedPhrase } from './FeaturedView/reasons';
+import { HeroBanner, pickHeroPeers } from './FeaturedView/HeroBanner';
+import { SHELF_CARD_MAX, ShelfCard } from './FeaturedView/ShelfCard';
+import { RecentStrip } from './FeaturedView/RecentStrip';
 
 /** 「最近浏览 / 继续查看」区块最多展示的卡片数量。 */
 const RECENT_SECTION_MAX = 8;
@@ -58,17 +51,12 @@ interface FeaturedViewProps extends ViewAppActions {
 export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   const {
     apps,
-    platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
-    favoriteIds = EMPTY_IDS,
     managedIds = null,
-    watchedIds,
     recentlyViewedApps = [],
     onOpenDetail = noopAction,
     onQuickInstall = noopAction,
-    onToggleFavorite = noopAction,
-    onToggleWatch,
     onClearRecentViews,
     onResetPlatformFilter,
     localApps,
@@ -76,7 +64,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     onNavigateLatest,
     onOpenAffinitySettings,
   } = useAppContextProps(props);
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const seed = useMemo(() => visitSeed(), []);
   const allowedIds = useMemo(() => apps.map((a) => a.id), [apps]);
   const { page, loading, failed, reload, dismissedIds, dismiss } = useFeaturedPage(allowedIds, seed);
@@ -116,7 +104,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   const shelves = useMemo(
     () =>
       (page?.shelves ?? [])
-        .map((s) => ({ ...s, items: s.items.filter(visible) }))
+        .map((s) => ({ ...s, items: s.items.filter(visible).slice(0, SHELF_CARD_MAX) }))
         .filter((s) => s.items.length > 0),
     [page, visible],
   );
@@ -137,6 +125,10 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     [hero, shelves, toRow, recentRows],
   );
   useRowIconBackfill(iconRows);
+
+  const mainHeroRow = mainHero ? toRow(mainHero) : undefined;
+  const heroPeers = useMemo(() => (mainHeroRow ? pickHeroPeers(mainHeroRow, apps) : []), [mainHeroRow, apps]);
+  const heroTitle = personalized ? t('featured.hero_title') : t('featured.hero_title_editorial');
 
   const handleDismiss = useCallback(
     (app: AppSummary, scope: FeedbackScope) => {
@@ -177,28 +169,24 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     );
   }
 
-  const card = (app: AppSummary, reasonText?: string, withDismiss = false, eager = false) => {
-    const appKey = normalizeId(app.id);
-    return (
-      <AppCard
-        key={app.id}
-        app={app}
-        eager={eager}
-        reasonText={reasonText}
-        onDismiss={withDismiss ? handleDismiss : undefined}
-        platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
-        isInstalled={selectIsInstalled(app.id, installedIds)}
-        isManaged={selectManagedState(app.id, managedIds)}
-        isInstalling={installingIds?.has(appKey)}
-        isFavorite={favoriteIds.has(appKey)}
-        isWatched={watchedIds?.has(appKey)}
-        onOpenDetail={onOpenDetail}
-        onQuickInstall={onQuickInstall}
-        onToggleFavorite={onToggleFavorite}
-        onToggleWatch={onToggleWatch}
-      />
-    );
-  };
+  const installStatus = (id: string): InstallStatus => ({
+    isInstalled: selectIsInstalled(id, installedIds),
+    isManaged: selectManagedState(id, managedIds),
+    isInstalling: Boolean(installingIds?.has(normalizeId(id))),
+  });
+
+  const shelfCard = (app: AppSummary, reasonText?: string, eager = false) => (
+    <ShelfCard
+      key={app.id}
+      app={app}
+      eager={eager}
+      reasonText={reasonText}
+      install={installStatus(app.id)}
+      onOpenDetail={onOpenDetail}
+      onQuickInstall={onQuickInstall}
+      onDismiss={handleDismiss}
+    />
+  );
 
   const shelfHeader = (shelf: FeaturedShelf) => {
     switch (shelf.kind) {
@@ -327,28 +315,30 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
 
       {hero.length > 0 && (
         <>
-          <div className="section-header">
-            <h3 className="section-title">
-              <Sparkles size={16} />
-              <span>{personalized ? t('featured.hero_title') : t('featured.hero_title_editorial')}</span>
-            </h3>
-          </div>
-          {mainHero && (
+          {/* 有大卡时区块标题渲染为大卡顶部的小标题；只有小卡时单列一行。 */}
+          {!mainHero && (
+            <div className="section-header">
+              <h3 className="section-title">
+                <Sparkles size={16} />
+                <span>{heroTitle}</span>
+              </h3>
+            </div>
+          )}
+          {mainHero && mainHeroRow && (
             <HeroBanner
-              pick={mainHero}
-              row={toRow(mainHero)}
+              app={mainHeroRow}
+              eyebrow={heroTitle}
+              peers={heroPeers}
               reasonText={formatReasons(t, mainHero.reasons, appById)}
-              installed={selectIsInstalled(mainHero.app.id, installedIds)}
-              installing={Boolean(installingIds?.has(normalizeId(mainHero.app.id)))}
-              language={i18n.language}
+              install={installStatus(mainHeroRow.id)}
               onOpenDetail={onOpenDetail}
               onQuickInstall={onQuickInstall}
               onDismiss={handleDismiss}
             />
           )}
           {sideHero.length > 0 && (
-            <div className="app-grid" data-testid="featured-hero-side">
-              {sideHero.map((p) => card(toRow(p), formatReasons(t, p.reasons, appById), true, true))}
+            <div className="featured-card-grid featured-card-grid-pair" data-testid="featured-hero-side">
+              {sideHero.map((p) => shelfCard(toRow(p), formatReasons(t, p.reasons, appById), true))}
             </div>
           )}
         </>
@@ -371,161 +361,16 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
               )}
             </div>
             {head.subtitle && <p className="featured-shelf-subtitle">{head.subtitle}</p>}
-            <div className="app-grid">
-              {shelf.items.map((p) => card(toRow(p), formatReasons(t, p.reasons, appById), true))}
+            <div className="featured-card-grid" data-testid="featured-shelf-cards">
+              {shelf.items.map((p) => shelfCard(toRow(p), formatReasons(t, p.reasons, appById)))}
             </div>
           </section>
         );
       })}
 
       {recentRows.length > 0 && (
-        <section className="featured-recent-section" data-testid="featured-recent">
-          <div className="section-header">
-            <h3 className="section-title">
-              <Eye size={16} aria-hidden="true" />
-              <span>{t('featured.recent')}</span>
-            </h3>
-            {onClearRecentViews && (
-              <button
-                type="button"
-                className="btn-fluent btn-secondary btn-sm"
-                data-testid="featured-clear-recent"
-                onClick={onClearRecentViews}
-                aria-label={t('featured.clear_recent')}
-                title={t('featured.clear_recent')}
-              >
-                <Trash2 size={12} aria-hidden="true" />
-                <span>{t('featured.clear_recent')}</span>
-              </button>
-            )}
-          </div>
-          <div className="app-grid">
-            {recentRows.map((app) => card(app))}
-          </div>
-        </section>
+        <RecentStrip apps={recentRows} onOpenDetail={onOpenDetail} onClear={onClearRecentViews} />
       )}
     </ViewShell>
-  );
-};
-
-interface HeroBannerProps {
-  pick: FeaturedPick;
-  row: AppSummary;
-  reasonText?: string;
-  installed: boolean;
-  installing: boolean;
-  language: string;
-  onOpenDetail: (id: string) => void;
-  onQuickInstall: (id: string) => void;
-  onDismiss?: (app: AppSummary, scope: FeedbackScope) => void;
-}
-
-const HeroBanner: React.FC<HeroBannerProps> = ({
-  row,
-  reasonText,
-  installed,
-  installing,
-  language,
-  onOpenDetail,
-  onQuickInstall,
-  onDismiss,
-}) => {
-  const { t } = useTranslation();
-  const isValid = (v: unknown): v is string =>
-    typeof v === 'string' && v.trim() !== '' && !isPlaceholderDescription(v);
-  const langDesc = getAppDescription(row, language);
-  const desc = isValid(langDesc)
-    ? langDesc
-    : isValid(row.description_en)
-      ? row.description_en
-      : isValid(row.description)
-        ? row.description
-        : t('trends.no_desc');
-  const badge = resolveVerifiedBadgeVariant(row as { is_verified?: unknown; source?: unknown; status?: unknown });
-  return (
-    <div
-      className="hero-banner featured-hero"
-      data-testid="featured-hero"
-      onClick={() => onOpenDetail(row.id)}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (e.key === ' ') e.preventDefault();
-          onOpenDetail(row.id);
-        }
-      }}
-      role="button"
-      tabIndex={0}
-    >
-      <div className="hero-content">
-        <h2 className="hero-title">
-          <span>{row.name}</span>
-          <span className="featured-hero-category"> · {categoryName(t, row.category)}</span>
-          {badge && <VerifiedBadge size="sm" variant={badge} />}
-        </h2>
-        <p className="hero-desc">{desc}</p>
-        {reasonText && (
-          <p className="featured-hero-reason" data-testid="featured-hero-reason">
-            <Sparkles size={12} aria-hidden="true" />
-            <span>{reasonText}</span>
-          </p>
-        )}
-        <div className="hero-actions">
-          <button
-            type="button"
-            className={`btn-fluent ${installed ? 'btn-secondary' : 'btn-primary'}`}
-            disabled={installing}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (installed) onOpenDetail(row.id);
-              else onQuickInstall(row.id);
-            }}
-          >
-            {installing ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="spinner-icon" style={{ width: '12px', height: '12px', borderWidth: '1.5px' }} />
-                <span>{t('app.installing')}</span>
-              </span>
-            ) : installed ? (
-              <>
-                <Play size={14} />
-                <span>{t('featured.ready_open')}</span>
-              </>
-            ) : (
-              <>
-                <Zap size={14} />
-                <span>{t('app.install')}</span>
-              </>
-            )}
-          </button>
-          {onDismiss && (
-            <button
-              type="button"
-              className="btn-fluent btn-ghost"
-              data-testid={`dismiss-app-${row.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDismiss(row, 'app');
-              }}
-            >
-              <ThumbsDown size={14} aria-hidden="true" />
-              <span>{t('featured.feedback.not_interested')}</span>
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="hero-visual">
-        <div className="hero-icon-card">
-          <AppIcon
-            icon={row.icon}
-            name={row.name}
-            appId={row.id}
-            iconBg={row.icon_bg}
-            style={{ width: '100%', height: '100%', borderRadius: 'inherit' }}
-            loading="eager"
-          />
-        </div>
-      </div>
-    </div>
   );
 };
