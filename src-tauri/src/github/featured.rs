@@ -17,7 +17,7 @@ pub const SHELF_MIN: usize = 3;
 pub const SEED_SIMILARITY_MIN: f64 = 0.28;
 /// hero 附带种子理由的最低相似度。
 const HERO_SEED_REASON_MIN: f64 = 0.45;
-/// 画像分类权重低于此值视为「较少接触」，进入探索候选。
+/// 画像分类权重低于此值视为「较少接触」，优先进入探索货架。
 pub const EXPLORE_WEIGHT_MAX: f64 = 0.15;
 /// 「本月新入库」窗口（天）。
 pub const FRESH_WINDOW_DAYS: i64 = 30;
@@ -480,24 +480,39 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         });
     }
 
-    // ---- explore（仅 rich）：每个少接触分类取质量前 N 的精品池，按访问种子挑代表作 ----
+    // ---- explore（仅 rich）：SHELF_SIZE 个不同分类各出 1 款代表作（分类质量前 N 的精品池里按访问种子挑）。
+    // 分类先取少接触分类（按访问种子轮换先后）；不足 SHELF_SIZE 个时，按画像权重从低到高补其余分类 ----
     if state == ProfileState::Rich {
         let p = profile.expect("rich implies profile");
+        let weight = |cat: &str| p.category_weights.get(cat).copied().unwrap_or(0.0);
         let mut pools: HashMap<String, Vec<&Scored>> = HashMap::new();
         for s in &ranked {
             let cat = s.app.core.category.trim().to_lowercase();
             if cat.is_empty()
                 || is_dismissed_category(&cat)
                 || used.contains(&s.app.core.id.to_lowercase())
-                || p.category_weights.get(&cat).copied().unwrap_or(0.0) >= EXPLORE_WEIGHT_MAX
             {
                 continue;
             }
             pools.entry(cat).or_default().push(s);
         }
-        let mut picks: Vec<(String, &Scored)> = pools
+        let (mut unexplored, mut familiar): (Vec<String>, Vec<String>) = pools
+            .keys()
+            .cloned()
+            .partition(|cat| weight(cat) < EXPLORE_WEIGHT_MAX);
+        unexplored.sort_by(|a, b| jitter_order(a, b, visit_seed).then_with(|| a.cmp(b)));
+        familiar.sort_by(|a, b| {
+            weight(a)
+                .partial_cmp(&weight(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.cmp(b))
+        });
+        let picks: Vec<(String, &Scored)> = unexplored
             .into_iter()
-            .filter_map(|(cat, mut pool)| {
+            .chain(familiar)
+            .take(SHELF_SIZE)
+            .filter_map(|cat| {
+                let mut pool = pools.remove(&cat)?;
                 pool.sort_by(|a, b| {
                     b.base
                         .partial_cmp(&a.base)
@@ -512,10 +527,8 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
                 Some((cat, pick))
             })
             .collect();
-        picks.sort_by(|a, b| jitter_order(&a.0, &b.0, visit_seed).then_with(|| a.0.cmp(&b.0)));
         let items: Vec<FeaturedPick> = picks
             .into_iter()
-            .take(SHELF_SIZE)
             .map(|(cat, s)| FeaturedPick {
                 app: s.app.clone(),
                 reasons: vec![Reason::Explore { category: cat }],
@@ -1073,6 +1086,45 @@ mod tests {
         assert!(!picks.is_empty());
         for (cat, ids) in picks {
             assert!(ids.len() > 1, "{cat} explore pick never rotated: {ids:?}");
+        }
+    }
+
+    #[test]
+    fn explore_fills_four_distinct_categories_when_few_are_unexplored() {
+        // games 被少推后，少接触分类只剩 media / security / system 三个，
+        // 第四个分类取剩余分类里画像权重最低的 office（dev 权重更高）
+        let raw = with_category_feedback(rich_raw(), "games");
+        let p = page(&raw, true, 1, None);
+        let explore = p
+            .shelves
+            .iter()
+            .find(|s| s.kind == ShelfKind::Explore)
+            .expect("explore shelf");
+        let cats: Vec<&str> = explore
+            .items
+            .iter()
+            .map(|i| i.app.core.category.as_str())
+            .collect();
+        assert_eq!(cats.len(), SHELF_SIZE, "{cats:?}");
+        let mut low: Vec<&str> = cats[..3].to_vec();
+        low.sort_unstable();
+        assert_eq!(low, ["media", "security", "system"], "{cats:?}");
+        assert_eq!(cats[3], "office", "{cats:?}");
+    }
+
+    #[test]
+    fn explore_uses_one_app_per_category() {
+        for day in 20261101..20261111u64 {
+            let p = page(&rich_raw(), true, day, None);
+            for shelf in p.shelves.iter().filter(|s| s.kind == ShelfKind::Explore) {
+                let cats: HashSet<&str> = shelf
+                    .items
+                    .iter()
+                    .map(|i| i.app.core.category.as_str())
+                    .collect();
+                assert_eq!(cats.len(), shelf.items.len(), "seed {day}");
+                assert_eq!(shelf.items.len(), SHELF_SIZE, "seed {day}");
+            }
         }
     }
 

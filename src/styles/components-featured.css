@@ -1,4 +1,4 @@
-/* components-featured.css · 精选页：推荐理由、负反馈菜单、画像状态栏、兴趣选择卡 */
+/* components-featured.css · 精选页：推荐理由、负反馈菜单、画像状态栏、货架卡片网格、兴趣选择卡 */
 
 /* 行式卡片中的推荐理由：位于描述之后，次要文字，单行省略 */
 .app-reason {
@@ -96,7 +96,31 @@
   color: var(--text-secondary);
 }
 
-/* hero 补充 */
+/* hero 补充：左侧文字列等距排布，描述最多两行 */
+.featured-hero {
+  margin-bottom: 12px;
+}
+
+.featured-hero .hero-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.featured-hero .hero-content > * {
+  margin: 0;
+}
+
+.featured-hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+}
+
 .featured-hero .hero-title {
   display: flex;
   align-items: center;
@@ -104,16 +128,61 @@
   flex-wrap: wrap;
 }
 
+.featured-hero .hero-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.featured-hero .hero-actions {
+  flex-wrap: wrap;
+}
+
+.featured-hero-peers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+}
+
+.featured-hero-peers-label {
+  min-width: 0;
+  margin-right: 2px;
+  font-size: var(--font-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.featured-hero-peer {
+  all: unset;
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.featured-hero-peer:hover .app-icon-frame {
+  border-color: var(--border-highlight);
+}
+
+.featured-hero-peer:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 1px;
+}
+
 .featured-hero-category {
   color: var(--text-secondary);
-  font-weight: 510;
+  font-weight: var(--font-weight-medium);
 }
 
 .featured-hero-reason {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin: -6px 0 14px;
   font-size: var(--font-sm);
   color: var(--text-secondary);
 }
@@ -127,6 +196,131 @@
   margin: -4px 0 8px;
   font-size: var(--font-xs);
   color: var(--text-tertiary);
+}
+
+/* 推荐卡片网格：宽 4 列、中 2 列、窄 1 列（断点见 layout-content.css 的 content 容器，与分类页一致），
+ * 只取 4 的约数，满 4 项的货架总能排满整行。
+ * 用 flex 而非 grid：项数被「不感兴趣」减少后，末行剩余卡片放大补齐行宽，页面始终铺满。 */
+.featured-card-grid {
+  --featured-cols: 4;
+  --featured-gap: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--featured-gap);
+  margin-bottom: 24px;
+  min-width: 0;
+}
+
+/* 顶部副推荐两张并排 */
+.featured-card-grid-pair {
+  --featured-cols: 2;
+}
+
+/* 基准宽度减 1px，避免亚像素取整把每行最后一张挤到下一行 */
+.featured-card-grid > * {
+  flex: 1 1 calc((100% - (var(--featured-cols) - 1) * var(--featured-gap)) / var(--featured-cols) - 1px);
+}
+
+@container content (max-width: 799px) {
+  .featured-card-grid {
+    --featured-cols: 2;
+  }
+}
+
+@container content (max-width: 439px) {
+  .featured-card-grid,
+  .featured-card-grid-pair {
+    --featured-cols: 1;
+  }
+}
+
+/* 内容区过窄时顶部大卡只保留左侧文字与操作 */
+@container content (max-width: 599px) {
+  .featured-hero .hero-visual {
+    display: none;
+  }
+}
+
+.featured-shelf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--bg-acrylic-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: border-color 0.12s var(--ease-smooth), background 0.12s var(--ease-smooth);
+}
+
+.featured-shelf-card:hover {
+  border-color: var(--border-highlight);
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-acrylic-card));
+}
+
+.featured-shelf-card:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+.featured-shelf-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.featured-shelf-card-meta {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.featured-shelf-card-top > .card-feedback {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.featured-shelf-card-sub,
+.featured-shelf-card-reason {
+  margin: 0;
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.featured-shelf-card-sub {
+  color: var(--text-secondary);
+}
+
+.featured-shelf-card-reason {
+  color: var(--text-tertiary);
+}
+
+.featured-shelf-card-desc {
+  margin: 0;
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.featured-shelf-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 /* 兴趣选择卡 */
@@ -205,7 +399,63 @@
   color: #ef4444;
 }
 
-/* 最近浏览富卡区块 */
+/* 继续查看：单行横向图标条，隐藏滚动条，容器与各项均可键盘聚焦 */
 .featured-recent-section {
   margin-top: 24px;
+}
+
+.featured-recent-strip {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 2px;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: var(--radius-lg);
+}
+
+.featured-recent-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.featured-recent-strip:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+.featured-recent-item {
+  flex: 0 0 auto;
+}
+
+.featured-recent-button {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 104px;
+  padding: 8px 4px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+
+.featured-recent-button:hover {
+  background: var(--bg-acrylic-hover);
+}
+
+.featured-recent-button:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: -2px;
+}
+
+.featured-recent-name {
+  max-width: 96px;
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

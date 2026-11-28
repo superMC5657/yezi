@@ -19,6 +19,7 @@ pub mod scanner;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod userdata;
+pub mod window_size;
 pub mod z_log;
 
 pub use error::{AppError, AppResult};
@@ -353,6 +354,12 @@ pub fn run() {
                     )
                 }
             };
+
+            // 主窗口宽度随界面缩放放宽，屏幕放得下时卡片网格一打开就是一行 4 张。
+            crate::window_size::apply_startup_width(
+                app,
+                db.get_setting("ui_scale").ok().flatten().as_deref(),
+            );
 
             // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
             {
