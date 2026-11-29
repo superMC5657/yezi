@@ -3,7 +3,7 @@ import type { ViewType } from '../../types';
 import type { PlatformCounts } from '../selectors';
 import { usePlatformCountsReporter } from '../AppContext';
 
-export interface UseReportPlatformCountsOptions {
+interface UseReportPlatformCountsOptions {
   /** 是否在 counts 为 null 时也主动上报 null（如分类大厅、Star 列表未加载时回落）；默认 false（跳过 null）。 */
   reportNull?: boolean;
   /** 是否在组件卸载时上报 null 复位槽位；默认 false（保留异步视图已上报的分布）。 */

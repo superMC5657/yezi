@@ -2,7 +2,7 @@ import { Marked, type TokenizerAndRendererExtension } from 'marked';
 import type { LaunchpadReactionContent } from '../../types';
 import { sanitizeHtml } from '../../utils/sanitize';
 
-export type LaunchpadReactionLabelKey =
+type LaunchpadReactionLabelKey =
   | 'launchpad.reaction_thumbs_up'
   | 'launchpad.reaction_thumbs_down'
   | 'launchpad.reaction_laugh'
@@ -33,7 +33,7 @@ export function reactionEmoji(content: string): string {
 }
 
 /** GitHub 常用 `:shortcode:` → Unicode 表情（仅收录常见项，未知短码原样保留）。 */
-export const EMOJI_SHORTCODES: Readonly<Record<string, string>> = {
+const EMOJI_SHORTCODES: Readonly<Record<string, string>> = {
   '+1': '👍',
   thumbsup: '👍',
   '-1': '👎',

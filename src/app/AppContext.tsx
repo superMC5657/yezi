@@ -38,7 +38,7 @@ export type AppContextProps = Partial<LibraryState & AppActions>;
 const AppContext = createContext<AppContextProps>({});
 
 /** 视图侧栏平台分布上报通道（按视图键写入 App 级槽位）。 */
-export type PlatformCountsReporter = (view: ViewType, counts: PlatformCounts | null) => void;
+type PlatformCountsReporter = (view: ViewType, counts: PlatformCounts | null) => void;
 const PlatformCountsReporterContext = createContext<PlatformCountsReporter | undefined>(undefined);
 
 /** 读取侧栏平台分布上报通道；Provider 缺席（孤立组件渲染）时为 undefined。 */

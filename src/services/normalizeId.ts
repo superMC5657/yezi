@@ -3,9 +3,9 @@
  * 可解析坐标转为 canonical id，不可解析回退 `trim().toLowerCase()`。
  */
 
-export type CanonicalForge = 'github' | 'codeberg' | 'gitea' | 'gitlab';
+type CanonicalForge = 'github' | 'codeberg' | 'gitea' | 'gitlab';
 
-export interface ParsedCanonicalCoord {
+interface ParsedCanonicalCoord {
   id: string;
   forge: CanonicalForge;
   forge_host: string;
@@ -46,7 +46,7 @@ function matchesForgeHost(forge: CanonicalForge, host: string): boolean {
   return normalized === domain || normalized.endsWith(`.${domain}`);
 }
 
-/** 坐标段校验（后端 `valid_coord_segment` 镜像）：拒绝空段与 `?`/`#`/`/`/`\`/空白。 */
+/** 坐标段校验：拒绝空段与 `?`/`#`/`/`/`\`/空白。 */
 function validCoordSegment(s: string): boolean {
   return (
     s.length > 0 &&

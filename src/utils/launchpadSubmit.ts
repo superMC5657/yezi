@@ -7,7 +7,7 @@ import type {
 
 export const MAKER_NOTE_MAX_LENGTH = 140;
 
-export const DEFAULT_LAUNCHPAD_SUBMIT_ISSUE_URL =
+const DEFAULT_LAUNCHPAD_SUBMIT_ISSUE_URL =
   'https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml';
 
 export const LAUNCHPAD_CATEGORIES = [
@@ -26,7 +26,7 @@ export const LAUNCHPAD_CATEGORIES = [
 export type LaunchpadCategoryKey = (typeof LAUNCHPAD_CATEGORIES)[number];
 
 /** 与 `z-store-launchpad/.github/ISSUE_TEMPLATE/submit-launchpad.yml` 完全一致的分类下拉原文。 */
-export const LAUNCHPAD_ISSUE_CATEGORY_OPTIONS: Readonly<Record<LaunchpadCategoryKey, string>> = {
+const LAUNCHPAD_ISSUE_CATEGORY_OPTIONS: Readonly<Record<LaunchpadCategoryKey, string>> = {
   dev: 'dev — 开发编程 / Developer tools',
   system: 'system — 系统实用 / System utilities',
   network: 'network — 网络工具 / Networking',
@@ -47,14 +47,14 @@ export const LAUNCHPAD_TIERS: readonly LaunchpadTier[] = [
 ] as const;
 
 /** 与 `submit-launchpad.yml` `launch_tier` 下拉项完全一致。 */
-export const LAUNCHPAD_ISSUE_TIER_OPTIONS: Readonly<Record<LaunchpadTier, string>> = {
+const LAUNCHPAD_ISSUE_TIER_OPTIONS: Readonly<Record<LaunchpadTier, string>> = {
   free: 'free — 免费加入「最新上架」新品池 / Free listing in Recent Launches',
   'spotlight-7d': 'spotlight-7d — 申请顶部「置顶推荐」7 天赞助位 / Spotlight for 7 days',
   'spotlight-14d': 'spotlight-14d — 申请顶部「置顶推荐」14 天赞助位 / Spotlight for 14 days',
   'spotlight-30d': 'spotlight-30d — 申请顶部「置顶推荐」30 天赞助位 / Spotlight for 30 days',
 };
 
-export const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> = {
+const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> = {
   dev: '开发编程',
   system: '系统实用',
   network: '网络工具',
@@ -67,7 +67,7 @@ export const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> =
   games: '休闲游戏',
 };
 
-export interface MakerNoteValidation {
+interface MakerNoteValidation {
   ok: boolean;
   sanitized: string;
   length: number;
@@ -75,12 +75,12 @@ export interface MakerNoteValidation {
   error: 'empty' | 'newline' | 'too_long' | null;
 }
 
-export function unicodeLength(text: string): number {
+function unicodeLength(text: string): number {
   return [...text].length;
 }
 
 /** 单行折叠清洗：去除换行并折叠连续空白。 */
-export function sanitizeMakerNote(raw: string): string {
+function sanitizeMakerNote(raw: string): string {
   return String(raw ?? '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -136,7 +136,7 @@ export function validateCustomIconUrl(raw: string | undefined): {
   return { ok: true, clean, error: null };
 }
 
-export interface LaunchpadSubmitFormInput {
+interface LaunchpadSubmitFormInput {
   repoUrl: string;
   appName: string;
   category: LaunchpadCategoryKey;

@@ -26,8 +26,8 @@ const VIEW_SCOPED_PLATFORM_VIEWS: ReadonlySet<ViewType> = new Set<ViewType>([
   'favorites',
 ]);
 
-export type ViewPlatformCountSlots = Partial<Record<ViewType, PlatformCounts | null>>;
-export type ReportViewPlatformCounts = (view: ViewType, counts: PlatformCounts | null) => void;
+type ViewPlatformCountSlots = Partial<Record<ViewType, PlatformCounts | null>>;
+type ReportViewPlatformCounts = (view: ViewType, counts: PlatformCounts | null) => void;
 
 /**
  * 视图级平台分布槽位：各视图按自身 view 键上报；分类大厅离开即清槽（再进停在大厅时回落全库）。

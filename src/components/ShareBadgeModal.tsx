@@ -13,7 +13,7 @@ import {
   type ShareBadgeStyle,
 } from '../utils/shareBadge';
 
-export interface ShareBadgeModalProps {
+interface ShareBadgeModalProps {
   id: string;
   name: string;
   kind: ShareBadgeKind;

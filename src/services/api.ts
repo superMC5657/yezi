@@ -9,16 +9,16 @@ import { isTauri, tauriInvoke } from './api/client';
 export { isTauri, tauriInvoke };
 export { UNVERIFIED_ASSET_MARKER } from './api/installer';
 
-/** 发现页 feed 后端分页结果。 */
-export interface HomeFeedResult {
+/** 分类页 / 最新入库页的后端分页结果。 */
+export interface FeedPageResult {
   items: AppSummary[];
   total: number;
   has_more: boolean;
-  /** 分类页/最新入库页：平台预过滤前的全部非隐藏 ID（其余 feed 不带）。 */
+  /** 平台预过滤前的全部非隐藏 ID（后端带出时透出）。 */
   matched_ids?: string[];
 }
 
-export type HomeFeedRaw = {
+export type FeedPageRaw = {
   items?: AppSummary[];
   total?: number;
   has_more?: boolean;
@@ -92,7 +92,6 @@ export const CMD = {
   toggleFavorite: 'toggle_favorite',
   getCategoryApps: 'get_category_apps',
   getLatestCatalogApps: 'get_latest_catalog_apps',
-  getHomeFeed: 'get_home_feed',
   getLaunchpadFeed: 'get_launchpad_feed',
   syncLaunchpadDiscussions: 'sync_launchpad_discussions',
   getLaunchpadDiscussion: 'get_launchpad_discussion',
@@ -123,7 +122,6 @@ export const CMD = {
   removeSearchQuery: 'remove_search_query',
   recordAppView: 'record_app_view',
   getRecentlyViewedApps: 'get_recently_viewed_apps',
-  registerDeepLinkScheme: 'register_deep_link_scheme',
   handleDeepLink: 'handle_deep_link',
   getCliDeepLink: 'get_cli_deep_link',
   syncCatalog: 'sync_catalog',
@@ -185,7 +183,6 @@ export const ONLINE_SEARCH_PER_PAGE = 20;
 export const tauriApi = {
   // Catalog / Discovery / Details
   searchApps: catalogApi.searchApps,
-  getHomeFeed: catalogApi.getHomeFeed,
   getAffinityProfileSummary: catalogApi.getAffinityProfileSummary,
   syncAffinitySignals: catalogApi.syncAffinitySignals,
   getFeaturedPage: catalogApi.getFeaturedPage,
@@ -260,7 +257,6 @@ export const tauriApi = {
   fetchTrendsText: settingsApi.fetchTrendsText,
   getSettings: settingsApi.getSettings,
   saveSetting: settingsApi.saveSetting,
-  registerDeepLinkScheme: settingsApi.registerDeepLinkScheme,
   handleDeepLink: settingsApi.handleDeepLink,
   getCliDeepLink: settingsApi.getCliDeepLink,
   importUserData: settingsApi.importUserData,

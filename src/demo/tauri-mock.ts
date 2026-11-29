@@ -47,7 +47,6 @@ import {
   handleGetAppIconCycle,
   handleGetCategoryApps,
   handleGetLatestCatalogApps,
-  handleGetHomeFeed,
   handleGetAffinityProfileSummary,
   handleGetOrFetchIcon,
   handleGetPlatformsLite,
@@ -102,7 +101,6 @@ import {
   handleZlogGetDir,
   handleZlogExportBundle,
   handleOpenUrl,
-  handleRegisterDeepLinkScheme,
   handleSaveSetting,
   handleSwitchMirror,
   handleTestProxy,
@@ -277,8 +275,6 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'get_trend_board_cache':
     case 'save_trend_board_cache':
       return null;
-    case 'get_home_feed':
-      return handleGetHomeFeed(a);
     case 'get_affinity_profile_summary':
       return handleGetAffinityProfileSummary();
     case 'sync_affinity_signals':
@@ -388,8 +384,6 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetSettings(resolveDemoDisplayDefaults());
     case 'save_setting':
       return handleSaveSetting(a);
-    case 'register_deep_link_scheme':
-      return handleRegisterDeepLinkScheme();
     case 'handle_deep_link':
       return handleHandleDeepLink(a);
     case 'get_cli_deep_link':

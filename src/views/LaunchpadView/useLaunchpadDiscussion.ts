@@ -31,7 +31,7 @@ export function mergeComments(
 }
 
 /** 在评论树（含二级回复）中按 id 改写单条评论。 */
-export function patchComment(
+function patchComment(
   list: LaunchpadDiscussionComment[],
   id: string,
   patch: (c: LaunchpadDiscussionComment) => LaunchpadDiscussionComment,
@@ -67,7 +67,7 @@ export function applyThumbsUpFallback(
 }
 
 /** 表情回应结果写回主帖或评论树。 */
-export function applyReactionGroups(
+function applyReactionGroups(
   detail: LaunchpadDiscussionDetail,
   subjectId: string,
   groups: LaunchpadReactionGroup[],

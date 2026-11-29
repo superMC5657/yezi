@@ -6,7 +6,6 @@ import { DEMO_TREND_SNAPSHOT } from '../trendSnapshot';
 import {
   handleGetAppDetails,
   handleGetCategoryApps,
-  handleGetHomeFeed,
   handleGetLatestCatalogApps,
   handleGetReadmeVariants,
   handleGetRepoCardsBatch,
@@ -90,7 +89,7 @@ describe('DemoStore resolves non-catalog cards', () => {
 });
 
 describe('UpdateRule.is_hidden filters every catalog list', () => {
-  it('hides the app from search, category, latest, home feed, featured and similar', () => {
+  it('hides the app from search, category, latest, featured and similar', () => {
     const target = summaries.find((s) => s.added_at && featuredIds().includes(s.id.toLowerCase()))!;
     expect(target).toBeDefined();
     const id = target.id;
@@ -98,15 +97,12 @@ describe('UpdateRule.is_hidden filters every catalog list', () => {
     const inCategory = () =>
       handleGetCategoryApps({ category: target.category, perPage: 50, page: 1 }).matched_ids.includes(id);
     const inLatest = () => handleGetLatestCatalogApps({ perPage: 50 }).matched_ids.includes(id);
-    const inHome = () => handleGetHomeFeed({ limit: 100, seed: 1 }).items.some((s) => s.id === id);
     const inFeatured = () => featuredIds().includes(id.toLowerCase());
     expect([inSearch(), inCategory(), inLatest(), inFeatured()]).toEqual([true, true, true, true]);
-    const homeBefore = handleGetHomeFeed({ limit: 100, seed: 1 }).total;
 
     handleSetAppHidden({ appId: id, isHidden: true });
 
-    expect([inSearch(), inCategory(), inLatest(), inHome(), inFeatured()]).toEqual([false, false, false, false, false]);
-    expect(handleGetHomeFeed({ limit: 100, seed: 1 }).total).toBe(homeBefore - 1);
+    expect([inSearch(), inCategory(), inLatest(), inFeatured()]).toEqual([false, false, false, false]);
     const similar = handleGetSimilarApps({ appId: summaries.find((s) => s.category === target.category && s.id !== id)!.id, limit: 8 });
     expect(similar.items.some((i) => i.app.id === id)).toBe(false);
   });

@@ -544,11 +544,6 @@ export function readSharedRepoEnrich(idOrCoord: string): AppSummary | undefined 
   return peekFreshSettledRepoCard(idOrCoord);
 }
 
-/** 该仓库平台是否已落定（具平台或已确认 Other）。 */
-export function hasSettledRepoPlatforms(idOrCoord: string): boolean {
-  return readSharedRepoEnrich(idOrCoord) !== undefined;
-}
-
 /** 该仓库是否已在任一视图被确认为 Other（无可安装资产）。 */
 export function isSharedRepoConfirmedOther(idOrCoord: string): boolean {
   return isRepoConfirmedOtherFresh(idOrCoord);
@@ -736,7 +731,7 @@ export interface RepoCardHeal {
   confirmedOther?: boolean;
 }
 
-export interface UpsertRepoCardOptions {
+interface UpsertRepoCardOptions {
   /** 池内缺席时的旧值兜底（如列表快照）。 */
   prevLookup?: (key: string) => AppSummary | undefined;
   /** 额外匹配键（详情 id 与打开时 id 不一致时）。 */
@@ -810,14 +805,14 @@ export function upsertRepoCardFromDetail(
 /* G. 批量水合                                                         */
 /* ------------------------------------------------------------------ */
 
-export interface HydrateCardsOptions {
+interface HydrateCardsOptions {
   catalogApps?: readonly AppSummary[];
   localApps?: readonly AppSummary[];
   /** 仅水合未收录项（如趋势榜已在本地匹配目录）：跳过本地目录数组扫描。 */
   uncatalogedOnly?: boolean;
 }
 
-export interface HydrateCardsResult {
+interface HydrateCardsResult {
   /** 按入参有序返回已水合的卡片（缺失 id 跳过）。 */
   rows: AppSummary[];
   /** 归一小写 id → 已水合卡片（图标已过 M1 缓冲合并）。 */
