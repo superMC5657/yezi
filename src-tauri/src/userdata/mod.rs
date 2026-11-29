@@ -169,12 +169,3 @@ pub(crate) fn import_backup_with_effects(
         .map_err(|e| e.to_string())?;
     Ok((result, effects))
 }
-
-/// 解析、校验并在单事务内合并导入用户备份数据（fail-fast，任一步失败整体回滚）。
-pub fn import_backup(
-    db: &crate::db::Database,
-    is_cataloged: impl Fn(&str) -> bool,
-    json: &str,
-) -> Result<crate::models::ImportUserDataResult, String> {
-    import_backup_with_effects(db, is_cataloged, json).map(|(result, _)| result)
-}

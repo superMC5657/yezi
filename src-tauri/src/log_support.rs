@@ -199,8 +199,6 @@ pub struct HttpDiag {
     pub elapsed_ms: u128,
     pub retries: u8,
     pub bytes: usize,
-    pub host: String,
-    pub safe_url: String,
     pub err_reason: Option<String>,
     pub rate_summary: Option<String>,
 }

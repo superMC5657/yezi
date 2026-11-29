@@ -314,7 +314,13 @@ fn resolve_cached_or_catalog_summary(
 /// 单 id 的 DB-only 投影：`AppDetail` 子集转 `AppSummary`，无网络、无写盘。
 #[cfg(test)]
 fn cached_detail_summary(db: &crate::db::Database, raw_id: &str) -> Option<AppSummary> {
-    crate::repositories::DetailRepository::cached_detail_summary(db, raw_id)
+    crate::repositories::DetailRepository::cached_detail_summaries_without_icon(
+        db,
+        &[raw_id.to_string()],
+        true,
+    )
+    .pop()
+    .flatten()
 }
 
 /// 同步水合（图标磁盘阶段就地执行，测试入口）。

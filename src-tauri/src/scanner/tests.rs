@@ -728,47 +728,6 @@ fn test_match_unmanaged_filters_managed_with_canonical_healing_and_no_fabricatio
 }
 
 #[test]
-fn test_import_path_prefers_executable_then_install_location() {
-    let make = |exe: Option<&str>, loc: Option<&str>| AppMatchResult {
-        scanned: ScannedRawApp {
-            display_name: "Windows Terminal".to_string(),
-            display_version: "1.0".to_string(),
-            publisher: None,
-            install_location: loc.map(str::to_string),
-            display_icon: Some("/opt/icons/wt.ico".to_string()),
-            uninstall_string: None,
-            installed_at: None,
-            ..Default::default()
-        },
-        catalog_id: "microsoft/terminal".to_string(),
-        name: "Windows Terminal".to_string(),
-        owner: "microsoft".to_string(),
-        repo: "terminal".to_string(),
-        icon: String::new(),
-        icon_bg: String::new(),
-        description: String::new(),
-        local_version: "1.0".to_string(),
-        catalog_version: "1.0".to_string(),
-        confidence: 0.6,
-        confidence_tier: ConfidenceTier::Medium,
-        resolved_executable_path: exe.map(str::to_string),
-        match_reasons: vec![],
-    };
-
-    assert_eq!(
-        make(Some("/opt/wt/wt.exe"), Some("/opt/wt")).import_path(),
-        Some("/opt/wt/wt.exe")
-    );
-    assert_eq!(
-        make(None, Some("\"/opt/wt\"")).import_path(),
-        Some("/opt/wt")
-    );
-    // 只有图标路径不算可导入路径
-    assert_eq!(make(None, None).import_path(), None);
-    assert_eq!(make(None, Some("  ")).import_path(), None);
-}
-
-#[test]
 fn test_format_fixed_version() {
     use super::version::format_fixed_version;
     assert_eq!(

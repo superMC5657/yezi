@@ -322,7 +322,7 @@ fn note_main_exe(main_exe: &mut Option<PathBuf>, outpath: &Path) {
 }
 
 /// 便携 ZIP 解压安装体（跨平台；默认以 `app_id` 为快捷方式名）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn install_portable_zip(
     installer_path: &Path,
     app_id: &str,
@@ -526,7 +526,7 @@ fn unpack_tar_entries<R: Read>(
 }
 
 /// 便携 Tarball 解压安装体（跨平台；默认以 `app_id` 为快捷方式名）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn install_portable_tarball(
     installer_path: &Path,
     app_id: &str,

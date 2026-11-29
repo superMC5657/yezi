@@ -1,6 +1,20 @@
 use super::*;
 use crate::db::{AppIconCycle, Database};
 
+/// 单坐标确认图标解析，经生产批量路径（`plan_pending_icons` → 磁盘阶段 → 自愈回写）。
+fn resolve_confirmed_icon_from_db(
+    db: &Database,
+    app_id: &str,
+    owner: &str,
+    repo: &str,
+) -> Option<String> {
+    let icons_dir = crate::get_app_data_dir().join("icons");
+    let jobs = plan_pending_icons(db, &[PendingIcon::confirmed(app_id, owner, repo)]);
+    materialize_icons_inline(db, &icons_dir, &jobs)
+        .pop()
+        .flatten()
+}
+
 #[test]
 fn test_bytes_to_data_uri_and_base64() {
     assert_eq!(base64_encode(b""), "");

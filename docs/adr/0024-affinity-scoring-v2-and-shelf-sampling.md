@@ -56,8 +56,8 @@ P_tok = clamp(0.60·s1 + 0.25·s2 + 0.15·s3, 0, 1)，s_i = W_tok(t_i) × idf(t_
 
 ### 2.5 精选货架组装
 
-- **候选排除**：隐藏、平台不可见、「不感兴趣」，以及应用内显式关系（收藏 ∪ 关注 ∪ 已装）的应用一律不进推荐货架；它们仍可作为 `because_you` 的种子被查找和命名。`get_home_feed` 主流仍只做 1.2 的让位扣分。
-- **种子采样**：货架质量分 = `ln(stars+1) + 0.25·ln(forks+1)` + 按访问种子的抖动（ADR-0031 §2.4）；星数 ≥ 500 的应用抖动半幅为 `SHELF_JITTER_HALF = 1.15`（全幅约等于 10 倍星数的竞争窗口），更低星数只用 `±0.15`，长尾应用不会靠极端随机数登上 hero。`get_home_feed` 的 `±0.15` 不变。
+- **候选排除**：隐藏、平台不可见、「不感兴趣」，以及应用内显式关系（收藏 ∪ 关注 ∪ 已装）的应用一律不进推荐货架；它们仍可作为 `because_you` 的种子被查找和命名。
+- **种子采样**：货架质量分 = `ln(stars+1) + 0.25·ln(forks+1)` + 按访问种子的抖动（ADR-0031 §2.4）；星数 ≥ 500 的应用抖动半幅为 `SHELF_JITTER_HALF = 1.15`（全幅约等于 10 倍星数的竞争窗口），更低星数只用 `±0.15`，长尾应用不会靠极端随机数登上 hero。
 - **探索新领域**：每个未被少推的分类按纯质量分取前 `EXPLORE_PER_CAT_POOL = 5` 个组成精品池，再按访问种子挑代表作；货架取 `SHELF_SIZE = 4` 个不同分类，先取画像权重 < `EXPLORE_WEIGHT_MAX = 0.15` 的分类（按访问种子轮换），不足时按画像权重从低到高补其余分类，保证 rich 画像下探索货架能排满一行。
 - **「少推这类」全货架生效**：hero 先在未被少推的分类里互斥取满，凑不满才用被少推的分类补位；`because_you` 不以被少推分类的应用为种子，候选也排除该分类；本月新入库排除该分类；个性化的分类精选直接剔除被少推的分类；无画像的分类轮换把它们排到队尾，只在其余分类不足时兜底；探索直接跳过。
 - **`rich` 态补位新入库**：`fresh` 在非 `rich`，或 `rich` 但实际产出的 `because_you` 不足 2 排时出现。
@@ -83,7 +83,7 @@ P_tok = clamp(0.60·s1 + 0.25·s2 + 0.15·s3, 0, 1)，s_i = W_tok(t_i) × idf(t_
 
 ## 4. 后果
 
-- `UserAffinityProfile` 去掉 `avg_fork_ratio`，新增 `explicit_local_ids`、`dismissed_categories`、`idf`、`aliases`；`get_featured_page`、`get_affinity_profile_summary`、`get_home_feed` 的请求与响应结构不变。
+- `UserAffinityProfile` 去掉 `avg_fork_ratio`，新增 `explicit_local_ids`、`dismissed_categories`、`idf`、`aliases`；`get_featured_page`、`get_affinity_profile_summary` 的请求与响应结构不变。
 - `RawAffinitySignals` 新增 `uncataloged_briefs`，`load_raw_affinity_signals` 对涉及的全部去重应用按每批 200 个 id 读取 `app_details` 轻量列。
 - `GitHubRepoResponse` 新增 `pushed_at`、`updated_at`。
 - 已收藏 / 已关注的应用不再出现在精选页推荐货架里；它们仍在主流、分类与搜索中正常出现。

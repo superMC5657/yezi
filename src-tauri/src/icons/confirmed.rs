@@ -188,7 +188,7 @@ pub(crate) fn apply_icon_cache_heals(db: &Database, heals: &[IconCacheHeal]) {
 }
 
 /// 一页坐标的 `app_icon_cycles` 批量快照：`app_id` 维度与 `(owner, repo)` 维度各一次分片查询，
-/// 查找顺序与 [`crate::forge::coord::lookup_case_insensitive`] 一致。
+/// 查找顺序由 [`app_id_lookup_keys`] 与 [`repo_lookup_keys`] 决定。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IconCycleIndex {
     by_id: HashMap<String, AppIconCycle>,
@@ -408,6 +408,21 @@ pub(crate) async fn resolve_and_patch_icons<'a>(
 mod tests {
     use super::*;
 
+    /// 逐行查询版本的大小写不敏感查找，作为批量索引的对照。
+    fn single_row_lookup(db: &Database, app_id: &str, repo: &RepoRef) -> Option<AppIconCycle> {
+        for key in app_id_lookup_keys(app_id) {
+            if let Ok(Some(cycle)) = db.get_icon_cycle(&key) {
+                return Some(cycle);
+            }
+        }
+        for r in repo_lookup_keys(app_id, repo) {
+            if let Ok(Some(cycle)) = db.get_icon_cycle_by_repo(&r.owner, &r.repo) {
+                return Some(cycle);
+            }
+        }
+        None
+    }
+
     fn cycle(app_id: &str, owner: &str, repo: &str, selected: &str, level: i32) -> AppIconCycle {
         let mut c = AppIconCycle::new(app_id, owner, repo);
         c.selected_url = selected.to_string();
@@ -430,11 +445,7 @@ mod tests {
         ];
         let index = IconCycleIndex::load(&db, &coords);
         for c in &coords {
-            let single = crate::forge::coord::lookup_case_insensitive(
-                &db,
-                &c.app_id,
-                &RepoRef::new(&c.owner, &c.repo),
-            );
+            let single = single_row_lookup(&db, &c.app_id, &RepoRef::new(&c.owner, &c.repo));
             assert_eq!(index.lookup(c).cloned(), single, "{}", c.app_id);
         }
         assert!(index.exact("acme/tool").is_some());

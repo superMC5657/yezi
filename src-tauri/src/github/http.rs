@@ -79,8 +79,6 @@ async fn get_with_etag_diag_inner(
             }
         }
     }
-    let safe_url = crate::log_support::sanitize_url(&url);
-    let host = crate::log_support::host_of(&url);
     let start = std::time::Instant::now();
     let mut rate_summary: Option<String> = None;
     let got = crate::forge::http::get_with_d7_retry_observed(client, &url, &headers, |r| {
@@ -98,8 +96,6 @@ async fn get_with_etag_diag_inner(
                 elapsed_ms: start.elapsed().as_millis(),
                 retries: got.retries,
                 bytes: 0,
-                host,
-                safe_url,
                 err_reason: Some(crate::log_support::http_err_reason(&e)),
                 rate_summary,
             };
@@ -117,8 +113,6 @@ async fn get_with_etag_diag_inner(
         elapsed_ms: start.elapsed().as_millis(),
         retries: got.retries,
         bytes: 0,
-        host,
-        safe_url,
         err_reason: None,
         rate_summary,
     };

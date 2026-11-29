@@ -331,7 +331,7 @@ impl RepoRef {
         self.owner.is_empty() || self.repo.is_empty()
     }
 
-    /// 唯一的大小写归一落点：`lookup_case_insensitive` 内不手写 `to_lowercase`。
+    /// 唯一的大小写归一落点：`repo_lookup_keys` 内不手写 `to_lowercase`。
     pub fn lowercased(&self) -> Self {
         Self {
             owner: self.owner.to_lowercase(),
@@ -378,25 +378,6 @@ pub(crate) fn repo_lookup_keys(app_id: &str, fallback: &RepoRef) -> Vec<RepoRef>
     push_unique(eff.clone(), &mut keys);
     push_unique(eff.lowercased(), &mut keys);
     keys
-}
-
-pub fn lookup_case_insensitive(
-    db: &crate::db::Database,
-    app_id: &str,
-    repo: &RepoRef,
-) -> Option<crate::db::AppIconCycle> {
-    for key in app_id_lookup_keys(app_id) {
-        if let Ok(Some(cycle)) = db.get_icon_cycle(&key) {
-            return Some(cycle);
-        }
-    }
-
-    for r in repo_lookup_keys(app_id, repo) {
-        if let Ok(Some(cycle)) = db.get_icon_cycle_by_repo(&r.owner, &r.repo) {
-            return Some(cycle);
-        }
-    }
-    None
 }
 
 #[cfg(test)]

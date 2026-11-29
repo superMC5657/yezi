@@ -141,7 +141,8 @@ fn test_import_backup_merges_favorites_watch_and_settings_against_in_memory_db()
         }
     }"#;
 
-    let result = import_backup(&db, |id| id == "rustdesk/rustdesk", json).expect("导入应当成功");
+    let (result, _) = import_backup_with_effects(&db, |id| id == "rustdesk/rustdesk", json)
+        .expect("导入应当成功");
     assert_eq!(result.favorites_added, 2);
     assert_eq!(result.watched_added, 1);
     assert_eq!(result.settings_applied, 3);
@@ -204,7 +205,7 @@ fn test_import_backup_skips_malformed_ids_and_validates_settings_atomically() {
     ] {
         let fresh_db = Database::open_in_memory().unwrap();
         assert!(
-            import_backup(&fresh_db, |_| false, bad_settings_json).is_err(),
+            import_backup_with_effects(&fresh_db, |_| false, bad_settings_json).is_err(),
             "unsafe backup must be rejected: {bad_settings_json}"
         );
         assert!(fresh_db.get_favorites().unwrap().is_empty());

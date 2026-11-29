@@ -13,13 +13,14 @@ mod singleflight;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use confirmed::{
-    apply_icon_cache_heals, plan_pending_icons, resolve_and_patch_icons, resolve_icons_offloaded,
-    ConfirmedIconPlan, DeferredIcon, IconCoord, IconCycleIndex, IconPlanBatch, PendingIcon,
-    ResolvedIcons,
-};
 #[cfg(test)]
-pub(crate) use confirmed::{materialize_icons, materialize_icons_inline, patch_core_icons};
+pub(crate) use confirmed::{
+    apply_icon_cache_heals, materialize_icons, materialize_icons_inline, patch_core_icons,
+};
+pub(crate) use confirmed::{
+    plan_pending_icons, resolve_and_patch_icons, resolve_icons_offloaded, DeferredIcon, IconCoord,
+    IconCycleIndex, IconPlanBatch, PendingIcon, ResolvedIcons,
+};
 pub use cycle::{
     adopt_probe_cache_file, apply_detail_icon_resolution, fill_probe_slot, first_available_level,
     hash_icon_filename, is_cycle_restore_fresh, is_fallback_for_level, is_icon_fresh,
@@ -545,25 +546,6 @@ pub(crate) fn load_or_new_cycle(
         let (owner, repo) = owner_repo_for_new_cycle(lookup_id);
         crate::db::AppIconCycle::new(eff_id, owner, repo)
     })
-}
-
-/// DB 落盘确认图标解析（零网络 M2 dataURI 直显；L1..L3 缺盘回退远端，L4 缺盘返回 `None`）。
-pub(crate) fn resolve_confirmed_icon_from_db(
-    db: &crate::db::Database,
-    app_id: &str,
-    owner: &str,
-    repo: &str,
-) -> Option<String> {
-    let repo_ref = crate::forge::coord::RepoRef::new(owner, repo);
-    let cycle = crate::forge::coord::lookup_case_insensitive(db, app_id, &repo_ref)?;
-    let plan = ConfirmedIconPlan::from_cycle(&cycle)?;
-    let icons_dir = crate::get_app_data_dir().join("icons");
-    // 自愈查找：cache_file 为空或失效但磁盘已有 selected_url 哈希有效图时自动补齐并直出 M2 dataURI。
-    let (icon, heal) = confirmed::materialize_confirmed_icon(&icons_dir, &plan);
-    if let Some(h) = heal {
-        apply_icon_cache_heals(db, std::slice::from_ref(&h));
-    }
-    icon
 }
 
 /// 远端图标响应体上限：5 MiB（有界流式读取，超限中断）。

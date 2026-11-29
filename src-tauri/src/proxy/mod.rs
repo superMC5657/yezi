@@ -515,7 +515,8 @@ impl ClientSlot {
         Ok(client)
     }
 
-    /// 累计构建次数（复用/重建可观测性，测试断言用）。
+    /// 累计构建次数（复用/重建可观测性）。
+    #[cfg(test)]
     pub fn build_count(&self) -> u64 {
         self.builds.load(Ordering::Relaxed)
     }

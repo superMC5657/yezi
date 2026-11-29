@@ -13,19 +13,6 @@ pub enum SourceKind {
     MacosApp,
 }
 
-impl SourceKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Registry => "registry",
-            Self::Scoop => "scoop",
-            Self::Shortcut => "shortcut",
-            Self::Desktop => "desktop",
-            Self::Appimage => "appimage",
-            Self::MacosApp => "macos_app",
-        }
-    }
-}
-
 /// 置信度分级阈值常量
 pub const MIN_QUALIFIED_SCORE: f32 = 0.45;
 pub const TIER_HIGH_CONFIDENCE_THRESHOLD: f32 = 0.70;
@@ -50,14 +37,6 @@ impl ConfidenceTier {
             Self::Low
         }
     }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::High => "high",
-            Self::Medium => "medium",
-            Self::Low => "low",
-        }
-    }
 }
 
 /// 匹配依据编码（前端按此映射文案）。
@@ -74,6 +53,7 @@ pub enum MatchReason {
     Version,
 }
 
+#[cfg(test)]
 impl MatchReason {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -126,18 +106,6 @@ pub struct AppMatchResult {
     /// 匹配依据编码。
     #[serde(default)]
     pub match_reasons: Vec<MatchReason>,
-}
-
-impl AppMatchResult {
-    /// 导入时写入 `installed_apps.install_path` 的路径：优先已解析的主程序，其次注册表安装目录。
-    /// 「我的应用」以该路径在磁盘上存在为可见前提，故扫描结果也以它为准。
-    pub fn import_path(&self) -> Option<&str> {
-        self.resolved_executable_path
-            .as_deref()
-            .or(self.scanned.install_location.as_deref())
-            .map(super::version::unquote_path)
-            .filter(|p| !p.is_empty())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

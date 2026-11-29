@@ -20,7 +20,7 @@ OSI 全量名单。用户需求希望门禁可配置、可控范围（例如本�
    为编译期兜底（serde 缺段回落），两者由逐项相等测试
    （`license_allowed_matches_constant_item_by_item`）锁定同序同值。
 2. **解析**：`config::LicenseGateConfig{enabled, allowed}`，名单匹配两侧均经
-   `normalize_license` 归一（config 子集大小写/空格形态同样命中）。
+   `normalize_license_token` 归一（config 子集大小写/空格形态同样命中）。
    门禁唯一源为编译时 config：行为只由 `config.toml` 在编译发行时确定，
    无运行时覆盖、无用户提醒，静默生效。
 3. **生效点**：仅提交档（`mark_submitted` / Issue 预填链接）；

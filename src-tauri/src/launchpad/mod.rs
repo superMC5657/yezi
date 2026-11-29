@@ -18,8 +18,8 @@ pub use models::{
 
 use models::non_empty;
 pub use preflight::{
-    evaluate_launchpad_preflight, has_checksum_manifest_asset, invalid_coord_preflight_result,
-    is_osi_allowed_license, parse_preflight_coord, LaunchpadPreflightInput, PreflightIconOutcome,
+    evaluate_launchpad_preflight, invalid_coord_preflight_result, parse_preflight_coord,
+    LaunchpadPreflightInput, PreflightIconOutcome,
 };
 use std::collections::{HashMap, HashSet};
 
