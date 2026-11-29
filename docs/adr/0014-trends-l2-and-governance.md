@@ -42,7 +42,7 @@
 
 ## 8. 关联能力与守卫
 
-- recents 治愈：`history.rs` `heal_recent_summary`/`cached_detail_summary` + `App.tsx` recents heal，富卡非占位简介治愈占位行。
+- recents 治愈：`get_recently_viewed_apps` 经 `card_hydrator::recently_viewed` 批量水合 + `App.tsx` recents heal，富卡非占位简介治愈占位行。
 - 详情占位守卫：`detail_fetch.rs` `is_placeholder_description`/`repo_real_description_from_etag` + `App.tsx` 的 `snapshotTrendEnrichCache`/`handleOpenDetail`/`useDetailCacheSync`，占位不覆盖。
 - 富卡全量同步 confirmedOther：`cache.ts` `TrendCacheEnvelope confirmedOther`（版本以字段 `v:1` 表达）+ `enrich.ts` loading-vs-concrete merge/settle/lite。
 - 图标门控：`Header.tsx`/`catalog_detail.rs`/`AppIcon.tsx` uncataloged-only cycle + recents fallback + warmup。

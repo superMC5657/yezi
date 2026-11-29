@@ -470,28 +470,6 @@ pub fn app_text(
     )
 }
 
-/// 目录条目的 `app_text`（含别名，IDF 的文档单位）。
-pub fn catalog_item_text(item: &CatalogItem) -> String {
-    app_text(
-        &item.name,
-        &item.repo,
-        &item.description,
-        item.description_en.as_deref(),
-        &item.aliases,
-    )
-}
-
-/// 精选候选的 `app_text`；`AppSummary` 不带别名，需要时由调用方从目录查出传入。
-pub fn summary_text(app: &AppSummary, aliases: &[String]) -> String {
-    app_text(
-        &app.core.name,
-        &app.core.repo,
-        &app.core.description,
-        app.core.description_en.as_deref(),
-        aliases,
-    )
-}
-
 /// 目录级逆文档频率：区分泛化词与领域专有词。
 #[derive(Debug, Clone, Default)]
 pub struct CatalogIdf {

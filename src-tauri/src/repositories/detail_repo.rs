@@ -76,23 +76,6 @@ impl DetailRepository {
         Some(detail)
     }
 
-    /// DB-only 投影：`app_details` 子集转 `AppSummary`，叠加确认图标；
-    /// 无详情行时回退 `repo_card_cache` 单仓富卡。
-    pub fn cached_detail_summary(db: &Database, raw_id: &str) -> Option<AppSummary> {
-        let mut summary = Self::cached_detail_summary_without_icon(db, raw_id)?;
-        overlay_confirmed_icon(db, &mut summary);
-        Some(summary)
-    }
-
-    /// `cached_detail_summary` 的不叠加确认图标版本（调用方在锁外解析图标）。
-    pub fn cached_detail_summary_without_icon(db: &Database, raw_id: &str) -> Option<AppSummary> {
-        let clean_id = crate::forge::canonical_app_id(raw_id)?;
-        match db.get_app_detail(&clean_id, None).ok().flatten() {
-            Some(detail) => Some(Self::detail_summary_without_icon(detail)),
-            None => Self::repo_card_summary_without_icon(db, &clean_id),
-        }
-    }
-
     /// 批量版本（与入参对齐，不叠加确认图标）：`app_details` 与 `repo_card_cache` 各一次分片查询；
     /// `card_fallback = false` 时不回退单仓富卡。
     pub fn cached_detail_summaries_without_icon(
@@ -155,28 +138,9 @@ impl DetailRepository {
         }
     }
 
-    /// DB-only 投影：`repo_card_cache` 完整卡片叠加确认图标（收录态标注缺席，由调用方盖章）。
-    pub fn repo_card_summary(db: &Database, clean_id: &str) -> Option<AppSummary> {
-        let mut summary = Self::repo_card_summary_without_icon(db, clean_id)?;
-        overlay_confirmed_icon(db, &mut summary);
-        Some(summary)
-    }
-
-    /// `repo_card_summary` 的不叠加确认图标版本。
+    /// DB-only 投影：`repo_card_cache` 完整卡片（不叠加确认图标，收录态标注缺席，由调用方盖章）。
     pub fn repo_card_summary_without_icon(db: &Database, clean_id: &str) -> Option<AppSummary> {
         Some(db.get_repo_card(clean_id).ok().flatten()?.summary)
-    }
-}
-
-/// 确认图标覆盖（`Some` 才覆盖）。
-fn overlay_confirmed_icon(db: &Database, summary: &mut AppSummary) {
-    if let Some(ci) = crate::icons::resolve_confirmed_icon_from_db(
-        db,
-        &summary.core.id,
-        &summary.core.owner,
-        &summary.core.repo,
-    ) {
-        summary.core.icon = ci;
     }
 }
 
@@ -357,7 +321,10 @@ mod tests {
         })
         .unwrap();
         let summary =
-            DetailRepository::cached_detail_summary(&db, "O/R").expect("repo card fallback");
+            DetailRepository::cached_detail_summaries_without_icon(&db, &["O/R".to_string()], true)
+                .pop()
+                .flatten()
+                .expect("repo card fallback");
         assert_eq!(summary.core.id, "o/r");
         assert_eq!(summary.core.stars, 888);
         assert_eq!(summary.core.platforms, vec!["windows", "linux"]);
