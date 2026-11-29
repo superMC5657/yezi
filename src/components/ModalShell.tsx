@@ -20,7 +20,7 @@ const LAYER_Z_RANGE: Record<ModalLayer, { base: number; maxOffset: number }> = {
   top: { base: 1000, maxOffset: 8998 },
 };
 
-export interface ModalShellProps {
+interface ModalShellProps {
   layer?: ModalLayer;
   /** 为 `false` 时点击遮罩不关闭（如导入进行中）。 */
   closeOnBackdrop?: boolean;

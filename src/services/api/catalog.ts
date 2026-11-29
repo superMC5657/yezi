@@ -19,8 +19,8 @@ import type {
 import {
   CMD,
   type AppIconCycleResult,
-  type HomeFeedRaw,
-  type HomeFeedResult,
+  type FeedPageRaw,
+  type FeedPageResult,
   type PlatformsLiteResult,
   type ReadmeVariant,
   type ReadmeVariantsResult,
@@ -32,22 +32,6 @@ export async function searchApps(query: string, limit?: number, offset?: number)
   if (limit !== undefined && limit !== null) args.limit = limit;
   if (offset !== undefined && offset !== null) args.offset = offset;
   return tauriInvoke<AppSummary[]>(CMD.search, args);
-}
-
-export async function getHomeFeed(
-  limit: number,
-  offset: number,
-  seed?: number,
-  strategy?: string,
-): Promise<HomeFeedResult> {
-  const args: Record<string, unknown> = { limit, offset };
-  if (seed !== undefined && seed !== null) args.seed = seed;
-  if (strategy !== undefined && strategy !== null) args.strategy = strategy;
-  const raw = await tauriInvoke<HomeFeedRaw>(CMD.getHomeFeed, args);
-  // 发现页 feed 分页视图：后端返回 snake_case。
-  const items = Array.isArray(raw?.items) ? (raw as { items: AppSummary[] }).items : [];
-  const total = typeof raw?.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length;
-  return { items, total, has_more: raw?.has_more === true };
 }
 
 export async function getAffinityProfileSummary(): Promise<AffinityProfileSummary> {
@@ -223,7 +207,7 @@ export async function getAppDetails(id: string, forceRefresh = false): Promise<A
   return tauriInvoke<AppDetail>(CMD.getAppDetails, { id, forceRefresh });
 }
 
-export interface GetSimilarAppsParams {
+interface GetSimilarAppsParams {
   appId: string;
   name?: string;
   owner?: string;
@@ -367,17 +351,17 @@ export async function fetchOrCacheAssetUrl(url: string, appId: string): Promise<
 }
 
 /**
- * 类别页默认页大小：与发现页 `HOME_FEED_PAGE`、在线搜索 `ONLINE_SEARCH_PER_PAGE` 对齐（20/页）。
+ * 类别页默认页大小：与在线搜索 `ONLINE_SEARCH_PER_PAGE` 对齐（20/页）。
  */
 export const CATEGORY_APPS_PER_PAGE = 20;
 
 /**
  * 分类页/最新入库页回包归一：`{ items, total, has_more }`，后端带 `matched_ids` 时透出。
  */
-function toFilteredFeedResult(raw: HomeFeedRaw): HomeFeedResult {
+function toFilteredFeedResult(raw: FeedPageRaw): FeedPageResult {
   const items = Array.isArray(raw?.items) ? (raw as { items: AppSummary[] }).items : [];
   const total = typeof raw?.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length;
-  const result: HomeFeedResult = { items, total, has_more: raw?.has_more === true };
+  const result: FeedPageResult = { items, total, has_more: raw?.has_more === true };
   const matched = raw?.matched_ids;
   if (Array.isArray(matched) && matched.every((id) => typeof id === 'string')) {
     result.matched_ids = matched;
@@ -391,13 +375,13 @@ export async function getCategoryApps(
   page?: number,
   perPage?: number,
   allowedIds?: readonly string[],
-): Promise<HomeFeedResult> {
+): Promise<FeedPageResult> {
   const args: Record<string, unknown> = { category };
   if (page !== undefined && page !== null) args.page = page;
   if (perPage !== undefined && perPage !== null) args.perPage = perPage;
   if (allowedIds !== undefined) args.allowedIds = [...allowedIds];
   // 请求 key camel，经 command rename 桥接；回包字段 snake，serde 不动。
-  const raw = await tauriInvoke<HomeFeedRaw>(CMD.getCategoryApps, args);
+  const raw = await tauriInvoke<FeedPageRaw>(CMD.getCategoryApps, args);
   return toFilteredFeedResult(raw);
 }
 
@@ -416,7 +400,7 @@ export async function getLatestCatalogApps(
   page?: number,
   perPage?: number,
   allowedIds?: readonly string[],
-): Promise<HomeFeedResult> {
+): Promise<FeedPageResult> {
   const args: Record<string, unknown> = {};
   if (typeof windowOrSince === 'number') {
     args.sinceDays = windowOrSince;
@@ -435,7 +419,7 @@ export async function getLatestCatalogApps(
   if (page !== undefined && page !== null) args.page = page;
   if (perPage !== undefined && perPage !== null) args.perPage = perPage;
   if (allowedIds !== undefined) args.allowedIds = [...allowedIds];
-  const raw = await tauriInvoke<HomeFeedRaw>(CMD.getLatestCatalogApps, args);
+  const raw = await tauriInvoke<FeedPageRaw>(CMD.getLatestCatalogApps, args);
   return toFilteredFeedResult(raw);
 }
 

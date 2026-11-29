@@ -11,7 +11,6 @@ vi.mock('./api/catalog', () => ({
 
 import {
   clearPrivateSharedRepoCards,
-  hasSettledRepoPlatforms,
   healSummaryPlaceholders,
   hydrateCardsByIds,
   hydrateRowFromSharedEnrich,
@@ -138,8 +137,8 @@ describe('三态单仓富卡镜像', () => {
     expect(unknown?.icon).toBe('');
     expect(unknown?.source).toBeUndefined();
     expect(getBufferedIcon('acme/unknown')).toBe('data:image/png;base64,AA');
-    expect(hasSettledRepoPlatforms('acme/unknown')).toBe(false);
-    expect(hasSettledRepoPlatforms('acme/other')).toBe(true);
+    expect(readSharedRepoEnrich('acme/unknown')).toBeUndefined();
+    expect(readSharedRepoEnrich('acme/other')).toBeDefined();
     expect(isSharedRepoConfirmedOther('acme/other')).toBe(true);
     expect(readSharedRepoEnrich('acme/win')?.platforms).toEqual(['windows']);
   });
@@ -344,7 +343,7 @@ describe('upsertRepoCardFromDetail', () => {
   it('三态平台单调：空平台记为已确认 Other，具平台撤销确认，空平台不回退具平台', () => {
     upsertRepoCardFromDetail(detail('acme/atlas', { platforms: [] }));
     expect(isSharedRepoConfirmedOther('acme/atlas')).toBe(true);
-    expect(hasSettledRepoPlatforms('acme/atlas')).toBe(true);
+    expect(readSharedRepoEnrich('acme/atlas')).toBeDefined();
 
     upsertRepoCardFromDetail(detail('acme/atlas', { platforms: ['linux'] }));
     expect(isSharedRepoConfirmedOther('acme/atlas')).toBe(false);

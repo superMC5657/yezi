@@ -11,7 +11,7 @@ import type { AppSummary, FeedbackScope } from '../../types';
 import { categoryName } from './reasons';
 
 /** 顶部大卡右侧"同类"小图标数量。 */
-export const HERO_PEER_MAX = 3;
+const HERO_PEER_MAX = 3;
 
 /** 分类按后端口径比较：去首尾空白、忽略大小写。 */
 const categoryKey = (category: string) => category.trim().toLowerCase();

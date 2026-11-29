@@ -360,7 +360,6 @@
     "platform_empty_desc": "No entries in this group support the selected device platforms.",
     "platform_empty_reset": "Show all platforms",
     "fields": {
-      "id": "App ID",
       "name": "Name",
       "owner": "Repo owner",
       "repo": "Repo name",
@@ -468,8 +467,6 @@
     "unmanage": "Unmanage",
     "unmanage_tooltip": "Unmanage (keeps local files and data)",
     "installed_date": "Installed on {{date}}",
-    "copy": "Copy",
-    "copied": "✓ Copied",
     "title_label": "My Apps",
     "filter_all": "All",
     "filter_frozen": "Locked",

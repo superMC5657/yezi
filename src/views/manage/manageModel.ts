@@ -50,7 +50,7 @@ export function inferInstalledFallbackPlatforms(
   return [INSTALL_METHOD_PLATFORMS[key] ?? hostPlatform];
 }
 
-export interface InstalledRuleStats {
+interface InstalledRuleStats {
   /** 「全部」签：未隐藏的条数。 */
   allCount: number;
   updatableCount: number;

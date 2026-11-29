@@ -9,7 +9,7 @@ export interface ManageFilterTab<T extends string = string> {
 }
 
 /** 即时筛选输入框的全部配置；四项同进同退，缺一则输入框无可读标签。 */
-export interface ManageFilterSearch {
+interface ManageFilterSearch {
   query: string;
   onChange: (query: string) => void;
   placeholder: string;

@@ -13,7 +13,7 @@ import {
 } from './discussionFormat';
 import { DiscussionMarkdown } from './DiscussionMarkdown';
 
-export interface DiscussionComposerProps {
+interface DiscussionComposerProps {
   draft: string;
   onDraftChange: (value: string) => void;
   sending: boolean;

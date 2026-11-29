@@ -47,7 +47,7 @@ export async function getLaunchpadDiscussion(
   });
 }
 
-export interface AddLaunchpadCommentArgs {
+interface AddLaunchpadCommentArgs {
   discussionRepo: string;
   discussionNumber: number;
   discussionId?: string | null;
@@ -67,7 +67,7 @@ export async function addLaunchpadComment(
   });
 }
 
-export interface ToggleLaunchpadUpvoteArgs {
+interface ToggleLaunchpadUpvoteArgs {
   discussionRepo: string;
   discussionNumber: number;
   subjectId?: string | null;
@@ -85,7 +85,7 @@ export async function toggleLaunchpadUpvote(
   });
 }
 
-export interface ToggleLaunchpadCommentUpvoteArgs {
+interface ToggleLaunchpadCommentUpvoteArgs {
   discussionRepo: string;
   discussionNumber: number;
   commentId: string;
@@ -104,7 +104,7 @@ export async function toggleLaunchpadCommentUpvote(
   });
 }
 
-export interface ToggleLaunchpadReactionArgs {
+interface ToggleLaunchpadReactionArgs {
   discussionRepo: string;
   discussionNumber: number;
   subjectId: string;

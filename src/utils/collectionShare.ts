@@ -5,23 +5,23 @@ import { buildAppRepoUrl, getAppDescription } from './appHelper';
 export const COLLECTION_MAX_APPS = 30;
 export const COLLECTION_DEFAULT_PRESELECT = 15;
 export const COLLECTION_MAX_DEEPLINK_LEN = 2048;
-export const COLLECTION_WARN_DEEPLINK_LEN = 1900;
+const COLLECTION_WARN_DEEPLINK_LEN = 1900;
 export const COLLECTION_TITLE_MAX_CHARS = 60;
 export const COLLECTION_NOTE_MAX_CHARS = 140;
 
 const utf8Encoder = new TextEncoder();
 
-export function utf8ByteLength(s: string): number {
+function utf8ByteLength(s: string): number {
   return utf8Encoder.encode(s).length;
 }
 
-export interface BuildCollectionDeepLinkInput {
+interface BuildCollectionDeepLinkInput {
   title: string;
   note?: string;
   appIds: readonly string[];
 }
 
-export interface BuildCollectionDeepLinkResult {
+interface BuildCollectionDeepLinkResult {
   url: string;
   length: number;
   exceedsMaxLen: boolean;
@@ -30,7 +30,7 @@ export interface BuildCollectionDeepLinkResult {
 }
 
 /** 剥除控制字符、折叠空白并按 Unicode 码点截断（与后端深链清洗同口径）。 */
-export function sanitizeCollectionText(raw: string, maxChars: number): string {
+function sanitizeCollectionText(raw: string, maxChars: number): string {
   const withSpaces = raw.replace(/[\r\n\t]+/g, ' ');
   let stripped = '';
   for (const ch of withSpaces) {
@@ -43,7 +43,7 @@ export function sanitizeCollectionText(raw: string, maxChars: number): string {
 }
 
 /** 归一化、去重并截取最多 30 条规范应用坐标。 */
-export function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
+function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of appIds) {
@@ -185,7 +185,7 @@ export function escapeMarkdownCell(raw: string): string {
   return clean.replace(/\|/g, '\\|');
 }
 
-export interface BuildCollectionMarkdownInput {
+interface BuildCollectionMarkdownInput {
   title: string;
   note?: string;
   apps: readonly AppSummary[];

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AppIcon } from './AppIcon';
 
 /** 各档外框尺寸、圆角、安全留白与徽章/emoji 字号统一在 `.app-icon-frame.size-*` 中定义。 */
-export type AppIconFrameSize = 'sm' | 'md' | 'lg';
+type AppIconFrameSize = 'sm' | 'md' | 'lg';
 
 interface AppIconFrameProps {
   icon: string;

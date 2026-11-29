@@ -24,7 +24,6 @@ import {
   sweepExpiredTrendEnrichCache,
 } from './enrich';
 import { doforceRetryDelayMs } from './parse';
-import { hashSeeded01 } from '../feed';
 import { tauriApi } from '../api';
 import type { TrendRepo } from '../../types';
 import { makeTrendRepo, makeEnrichedApp } from '../../views/test-utils/trendFixture';
@@ -234,12 +233,5 @@ describe('429 retry_after_ms 透传', () => {
 
   it('既有 retry-after 秒形仍可用', () => {
     expect(doforceRetryDelayMs(new Error('trends: upstream status 429 retry-after: 5'))).toBe(5000);
-  });
-});
-
-describe('hashSeeded01 canonical 数值锁定', () => {
-  it('hashSeeded01 含大小写归一', () => {
-    expect(hashSeeded01('a/b', 0)).toBe(hashSeeded01('A/B', 0));
-    expect(hashSeeded01('acme/atlas', 0)).toBe(0.19098578839770444);
   });
 });

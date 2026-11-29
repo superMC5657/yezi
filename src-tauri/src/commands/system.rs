@@ -1,11 +1,6 @@
 use crate::models::DeepLinkAction;
 
 #[tauri::command]
-pub fn register_deep_link_scheme() -> crate::AppResult<bool> {
-    Ok(crate::deeplink::register_windows_protocol()?)
-}
-
-#[tauri::command]
 pub fn handle_deep_link(url: String) -> crate::AppResult<DeepLinkAction> {
     crate::deeplink::DeepLinkParser::parse(&url).ok_or_else(|| {
         // 失败 warn：只记首行短原因，不记完整 query / token。

@@ -383,7 +383,7 @@ export function advanceStarredIconGateOnNewQuery(): void {
   advanceGateWatermark(viewGates.starred);
 }
 
-export interface IconReadyBridgeCallbacks {
+interface IconReadyBridgeCallbacks {
   onBeforeAdmit?: (payload: IconReadyPayload) => void;
   getCurrentSearchId?: () => string;
   getCurrentIcon?: (id: string) => string | undefined;
@@ -1186,7 +1186,7 @@ function deleteBufferedIcon(key: string): void {
 }
 
 /** 图标轮换结果（`restore_or_fetch_icon_cycle` / `cycle_app_icon`）中准入所需的字段。 */
-export interface IconCycleLike {
+interface IconCycleLike {
   url?: unknown;
   remote_url?: unknown;
   level?: unknown;

@@ -51,7 +51,7 @@ export function escapeHtmlAttr(raw: string): string {
     .replace(/>/g, '&gt;');
 }
 
-export interface ShareBadgeInput {
+interface ShareBadgeInput {
   id: string;
   name: string;
   kind: ShareBadgeKind;
@@ -60,7 +60,7 @@ export interface ShareBadgeInput {
   landingUrl?: string;
 }
 
-export interface ShareBadgeArtifacts {
+interface ShareBadgeArtifacts {
   deepLinkUrl: string;
   landingUrl: string;
   badgeHref: string;

@@ -53,7 +53,7 @@ interface UseAppSelectorsParams {
 }
 
 /** 待收录计数所需的最小条目形状（与 `DraftEntry` 结构兼容）。 */
-export interface PendingCountEntry {
+interface PendingCountEntry {
   item: { platforms?: readonly string[] };
   archived: boolean;
 }

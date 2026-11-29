@@ -166,7 +166,7 @@ export function isViewType(value: unknown): value is ViewType {
 export type ViewFocus = 'updates';
 
 /** 外部入口解析出的目标：视图 + 可选的视图内落点。 */
-export interface ViewTarget {
+interface ViewTarget {
   view: ViewType;
   focus?: ViewFocus;
 }
@@ -285,7 +285,7 @@ export interface FeaturedPick {
   reasons: FeaturedReason[];
 }
 
-export type FeaturedShelfKind = 'because_you' | 'category_pick' | 'explore' | 'fresh';
+type FeaturedShelfKind = 'because_you' | 'category_pick' | 'explore' | 'fresh';
 
 export interface FeaturedShelf {
   kind: FeaturedShelfKind;
@@ -314,7 +314,7 @@ export interface SyncCatalogResult {
   message: string;
 }
 
-export type ScanSourceKind =
+type ScanSourceKind =
   | 'registry'
   | 'scoop'
   | 'shortcut'
@@ -322,10 +322,10 @@ export type ScanSourceKind =
   | 'appimage'
   | 'macos_app';
 
-export type ConfidenceTier = 'high' | 'medium' | 'low';
+type ConfidenceTier = 'high' | 'medium' | 'low';
 
 export const HIGH_CONFIDENCE_THRESHOLD = 0.7;
-export const MEDIUM_CONFIDENCE_THRESHOLD = 0.55;
+const MEDIUM_CONFIDENCE_THRESHOLD = 0.55;
 
 export function confidenceTierForScore(confidence: number): ConfidenceTier {
   if (confidence >= HIGH_CONFIDENCE_THRESHOLD) return 'high';
@@ -333,7 +333,7 @@ export function confidenceTierForScore(confidence: number): ConfidenceTier {
   return 'low';
 }
 
-export const MATCH_REASONS = [
+const MATCH_REASONS = [
   'exact_name',
   'prefix_name',
   'alias',
@@ -612,7 +612,7 @@ export interface TrendsResult {
 
 // ── 开源广场（Launchpad）IPC 契约（响应字段 snake_case，与 Rust `launchpad::models` 一致）──
 
-export interface LaunchpadMaker {
+interface LaunchpadMaker {
   login: string;
   name?: string | null;
   avatar_url: string;
@@ -668,7 +668,7 @@ export interface LaunchpadFeedResponse {
 
 export type LaunchpadSortMode = 'recommended' | 'latest' | 'discussions';
 
-export interface LaunchpadDiscussionAuthor {
+interface LaunchpadDiscussionAuthor {
   login: string;
   avatar_url: string;
   html_url: string;
@@ -735,11 +735,11 @@ export interface LaunchpadUpvoteResult {
 
 export type LaunchpadTier = 'free' | 'spotlight-7d' | 'spotlight-14d' | 'spotlight-30d';
 
-export type PreflightCheckKey = 'coord' | 'duplicate' | 'license' | 'release' | 'icon';
+type PreflightCheckKey = 'coord' | 'duplicate' | 'license' | 'release' | 'icon';
 
-export type PreflightCheckStatus = 'pass' | 'warn' | 'fail';
+type PreflightCheckStatus = 'pass' | 'warn' | 'fail';
 
-export interface PreflightCheckItem {
+interface PreflightCheckItem {
   key: PreflightCheckKey;
   status: PreflightCheckStatus;
   detail: string;

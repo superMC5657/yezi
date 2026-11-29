@@ -19,7 +19,7 @@ export interface InstallStatus {
  * - `managed`：已纳管，点击打开详情；
  * - `get`：获取（含已安装但未纳管），点击快速安装。
  */
-export type InstallActionKind = 'unknown' | 'detail' | 'installing' | 'managed' | 'get';
+type InstallActionKind = 'unknown' | 'detail' | 'installing' | 'managed' | 'get';
 
 /** 应用主操作的唯一判定，行卡片、货架卡片与精选顶部大卡共用。 */
 export function resolveInstallAction(

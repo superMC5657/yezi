@@ -13,7 +13,7 @@ import { PendingView } from '../PendingView';
 import type { CustomDraftEntry } from './draftModel';
 
 type PendingViewProps = React.ComponentProps<typeof PendingView>;
-export type PendingViewTestProps = Omit<PendingViewProps, 'customApps'>;
+type PendingViewTestProps = Omit<PendingViewProps, 'customApps'>;
 
 type BackendMethod =
   | 'saveCustomApp'
@@ -25,7 +25,7 @@ type BackendMethod =
   | 'getCustomAppPrUrl'
   | 'getCustomAppPrPayload';
 
-export interface PendingHarnessOptions extends PendingViewTestProps {
+interface PendingHarnessOptions extends PendingViewTestProps {
   entries?: CustomDraftEntry[];
   /**
    * 替换某个后端写/读方法的实现（不再改内存行，等价后端未变更）：用于注入失败、挂起或断言入参。
@@ -52,7 +52,7 @@ export function entryToWire(e: CustomDraftEntry): DraftEntryWire {
 }
 
 /** 内存草稿后端：每个方法都是 spy，可用 `mockRejectedValueOnce` 注入失败。 */
-export function installPendingBackend(
+function installPendingBackend(
   options: Pick<PendingHarnessOptions, 'entries' | 'gate' | 'prUrl' | 'prPayload' | 'api'>,
 ) {
   const rows: DraftEntryWire[] = (options.entries ?? []).map(entryToWire);
@@ -126,7 +126,7 @@ export function installPendingBackend(
   return backend;
 }
 
-export type PendingBackend = ReturnType<typeof installPendingBackend>;
+type PendingBackend = ReturnType<typeof installPendingBackend>;
 
 /** 等待挂载拉取与许可名单预取落定。 */
 async function settleMount(backend: PendingBackend): Promise<void> {

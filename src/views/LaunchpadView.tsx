@@ -33,7 +33,7 @@ import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
 import { hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
 import { scrollBehavior } from '../lib/motion';
 
-export interface LaunchpadViewProps extends AppContextProps {
+interface LaunchpadViewProps extends AppContextProps {
   /** 深链定位的新品 id（高亮并滚动到卡片后经 `onFocusConsumed` 清除）。 */
   focusAppId?: string | null;
   onFocusConsumed?: () => void;

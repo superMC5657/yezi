@@ -524,7 +524,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::search_apps,
-            commands::get_home_feed,
             commands::get_launchpad_feed,
             commands::sync_launchpad_discussions,
             commands::get_launchpad_discussion,
@@ -590,7 +589,6 @@ pub fn run() {
             commands::remove_search_query,
             commands::record_app_view,
             commands::get_recently_viewed_apps,
-            commands::register_deep_link_scheme,
             commands::handle_deep_link,
             commands::get_cli_deep_link,
             commands::sync_catalog,

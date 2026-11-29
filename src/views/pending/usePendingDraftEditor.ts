@@ -15,7 +15,7 @@ import {
   type PendingDraftErrors,
 } from './draftModel';
 
-export type PendingTextField = 'aliases' | 'platforms' | 'identifiers';
+type PendingTextField = 'aliases' | 'platforms' | 'identifiers';
 
 interface TextBuffers {
   aliases: string;

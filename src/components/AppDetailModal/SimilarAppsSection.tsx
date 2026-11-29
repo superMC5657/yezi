@@ -18,7 +18,7 @@ interface SimilarAppsSectionProps {
 }
 
 /** 从后端返回的理由数组中按可读性优先级提取单条精简说明（owner > keywords > category）。 */
-export function pickSimilarReasonLabel(
+function pickSimilarReasonLabel(
   reasons: readonly RecommendationReason[] | undefined,
   t: TFunction,
 ): string | null {

@@ -2,7 +2,7 @@
  * 同键串行写入器：同一键的写入按调用顺序依次执行（后写覆盖先写，避免乱序落盘），
  * 跨键互不阻塞；单次失败不阻断后续写入，链在最后一次写入落定后清理。
  */
-export type SerializedKeyWrite = (
+type SerializedKeyWrite = (
   key: string,
   write: () => Promise<unknown>,
   onError?: (err: unknown) => void,

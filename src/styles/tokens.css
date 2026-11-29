@@ -70,9 +70,6 @@
 
   /* 置顶横幅（Hero Banner） */
   --bg-hero-banner: #FFFFFF;
-  --badge-verified-bg: rgba(94, 106, 210, 0.08);
-  --badge-verified-border: rgba(94, 106, 210, 0.20);
-  --badge-verified-color: #5E6AD2;
 
   /* 排版文字层级（浅色模式：primary #08090A, secondary #565A62, muted #8A8F98） */
   --text-primary: #08090A;
@@ -210,9 +207,6 @@
 
   /* 置顶横幅 */
   --bg-hero-banner: var(--bg-acrylic-card);
-  --badge-verified-bg: rgba(94, 106, 210, 0.14);
-  --badge-verified-border: rgba(94, 106, 210, 0.30);
-  --badge-verified-color: #7170FF;
 
   /* 排版文字层级（深色模式：primary #EDEDF1, secondary #A8A8B0, muted #6E6E77，冷调中性灰） */
   --text-primary: #EDEDF1;

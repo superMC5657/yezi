@@ -15,7 +15,6 @@ function stubFor(cmd: string): unknown {
   switch (cmd) {
     case 'get_launchpad_feed':
       return { spotlight: [], items: [], is_stale: false };
-    case 'get_home_feed':
     case 'get_category_apps':
       return { items: [], total: 0, has_more: false };
     case 'search_apps_online':
@@ -145,7 +144,6 @@ describe('ipc args naming (camelCase)', () => {
       }
     };
     await swallow(catalog.searchApps('q', 10, 0));
-    await swallow(catalog.getHomeFeed(20, 0, 1, 'balanced'));
     await swallow(catalog.searchAppsOnline('q', 'sid-1', 1, 20, true));
     await swallow(catalog.enrichTrendRepos([{ owner: 'o', repo: 'r' }], true, 'daily'));
     await swallow(catalog.getAppDetails('o/r', true));

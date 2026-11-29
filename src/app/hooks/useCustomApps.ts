@@ -18,9 +18,9 @@ import { isLocalLibraryStatus, rowAliasKeys } from '../selectors';
 /** 演示站：无后端持久化与系统浏览器，Issue 预填缺席，待收录页据此显示「仅桌面端」提示。 */
 const DEMO_MODE = Boolean(import.meta.env.VITE_DEMO);
 
-export const CUSTOM_APPS_CHANGED_EVENT = 'zstore:custom-apps-changed';
+const CUSTOM_APPS_CHANGED_EVENT = 'zstore:custom-apps-changed';
 
-export interface UseCustomAppsOptions {
+interface UseCustomAppsOptions {
   /** 缺省取构建期 `VITE_DEMO`。 */
   demoMode?: boolean;
 }

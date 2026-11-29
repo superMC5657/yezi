@@ -13,7 +13,7 @@ import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
 import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
 
-export interface UpdateInstallExecutor {
+interface UpdateInstallExecutor {
   applyUpdate: (id: string) => Promise<void>;
   batchApplyUpdate: (id: string) => Promise<BatchInstallOutcome>;
 }

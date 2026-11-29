@@ -50,7 +50,6 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(),
   getCachedUpdates: vi.fn(),
   getRecentlyViewedApps: vi.fn(),
-  registerDeepLinkScheme: vi.fn(),
   getSettings: vi.fn(),
   checkForUpdates: vi.fn(),
   getWatchedApps: vi.fn(),
@@ -73,7 +72,6 @@ vi.mock('../../services/api', async () => {
           getUpdateRules: mocks.getUpdateRules,
           getCachedUpdates: mocks.getCachedUpdates,
           getRecentlyViewedApps: mocks.getRecentlyViewedApps,
-          registerDeepLinkScheme: mocks.registerDeepLinkScheme,
           getSettings: mocks.getSettings,
           checkForUpdates: mocks.checkForUpdates,
           getWatchedApps: mocks.getWatchedApps,
@@ -275,7 +273,6 @@ beforeEach(() => {
   mocks.getRecentlyViewedApps.mockResolvedValue([]);
   mocks.getWatchedApps.mockResolvedValue([]);
   mocks.getFavoriteEntries.mockResolvedValue([]);
-  mocks.registerDeepLinkScheme.mockResolvedValue(undefined);
   mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, update_frequency: 'manual' });
   mocks.getOAuthUser.mockResolvedValue(null);
   mocks.checkForUpdates.mockResolvedValue([]);
@@ -284,7 +281,7 @@ beforeEach(() => {
 });
 
 describe('useAppSubscriptions：初始加载扇出', () => {
-  it('目录/已装/收藏/最近浏览/设置 全部落位，且不从前端重复调 syncCatalog/registerDeepLinkScheme', async () => {
+  it('目录/已装/收藏/最近浏览/设置 全部落位，且不从前端重复调 syncCatalog', async () => {
     const catalog = [makeRow('acme/atlas')];
     mocks.searchApps.mockResolvedValue(catalog);
     mocks.getInstalledApps.mockResolvedValue([]);
@@ -301,7 +298,6 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     const recents = applySetter<AppSummary[]>(deps.setRecentlyViewedApps, []);
     expect(recents[0].is_cataloged).toBe(true);
     expect(recents[0].source).toBe('local');
-    expect(mocks.registerDeepLinkScheme).not.toHaveBeenCalled();
     expect(mocks.syncCatalog).not.toHaveBeenCalled();
     expect(deps.applyPersistedSettings).toHaveBeenCalled();
   });

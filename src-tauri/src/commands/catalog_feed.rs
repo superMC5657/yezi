@@ -2,10 +2,10 @@ use crate::models::AppSummary;
 use crate::AppState;
 use tauri::State;
 
-/// 发现页卡片摘要（复用 `AppSummary` 形状，前端按 `AppSummary` 解析）。
+/// 目录卡片摘要（复用 `AppSummary` 形状，前端按 `AppSummary` 解析）。
 pub type CatalogItemSummary = AppSummary;
 
-/// 发现页分页载荷。
+/// 分类页 / 最新入库页分页载荷。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct FeedPage {
@@ -233,51 +233,6 @@ pub async fn sync_affinity_signals(state: State<'_, AppState>) -> crate::AppResu
             .await?;
     crate::notify_affinity_updated();
     Ok(count)
-}
-
-/// 发现页 Feed（分页 + 混排，合并远端目录与本地收录并应用隐藏规则）。
-/// `seed` 控制头部轻扰动，`strategy` 缺省回退 `balanced`。
-#[tauri::command]
-pub fn get_home_feed(
-    state: State<'_, AppState>,
-    limit: usize,
-    offset: usize,
-    seed: Option<u64>,
-    strategy: Option<String>,
-) -> crate::AppResult<FeedPage> {
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(&state)?;
-    let filtered: Vec<AppSummary> = state
-        .catalog
-        .merged_summaries_filtered(|item| !hidden_ids.contains(&item.id));
-    let ranked = {
-        use crate::github::catalog_feed_score as score;
-        let parsed = score::parse_feed_strategy(strategy.as_deref());
-        if parsed == score::FeedStrategy::Balanced {
-            // 画像增益只在个性化开启且有信号时生效；「不感兴趣」沉底与打散不受开关影响。
-            let loaded = load_affinity_profile(&state);
-            let boost_profile = loaded
-                .as_ref()
-                .filter(|(enabled, p)| *enabled && p.has_signals)
-                .map(|(_, p)| p);
-            let ranked = score::rank_feed_with_profile(filtered, seed, parsed, boost_profile);
-            let empty = std::collections::HashSet::new();
-            let sunk_ids = loaded
-                .as_ref()
-                .map(|(_, p)| &p.dismissed_app_ids)
-                .unwrap_or(&empty);
-            score::diversify_and_sink(ranked, sunk_ids)
-        } else {
-            score::rank_feed_with_profile(filtered, seed, parsed, None)
-        }
-    };
-    let (items, total, has_more) =
-        crate::github::catalog_feed_score::paginate_feed(&ranked, limit, offset);
-    Ok(FeedPage {
-        items,
-        total,
-        has_more,
-        matched_ids: None,
-    })
 }
 
 /// 类别页分页（合并远端目录与本地收录，支持按 `allowed_ids` 预过滤）。

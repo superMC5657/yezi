@@ -38,10 +38,6 @@ export async function saveSetting(key: string, value: string): Promise<boolean> 
   return tauriInvoke<boolean>(CMD.saveSetting, { key, value });
 }
 
-export async function registerDeepLinkScheme(): Promise<boolean> {
-  return tauriInvoke<boolean>(CMD.registerDeepLinkScheme);
-}
-
 export async function handleDeepLink(url: string): Promise<DeepLinkAction> {
   return tauriInvoke<DeepLinkAction>(CMD.handleDeepLink, { url });
 }

@@ -1,8 +1,6 @@
 import type { AppSummary } from '../../types';
-import { matchPlatformSet } from '../../lib/platformFilter';
 
-/** 各 View 测试共用的应用构造与平台过滤夹具。 */
-
+/** 各 View 测试共用的应用构造夹具。 */
 export function makeApp(overrides: Partial<AppSummary> & { id: string; name: string }): AppSummary {
   return {
     owner: 'owner',
@@ -28,9 +26,4 @@ export function makeApp(overrides: Partial<AppSummary> & { id: string; name: str
 /** 分类维度夹具（CategoriesView 风格：makeApp(id, category, platforms?)）。 */
 export function makeCategorizedApp(id: string, category: string, platforms?: string[]): AppSummary {
   return makeApp({ id, name: id, category, category_name: category, platforms: platforms ?? [] });
-}
-
-/** 与 App.tsx 派生逻辑对齐：按所选设备集合预过滤。 */
-export function filterAppsByPlatform(apps: AppSummary[], selected: string[]): AppSummary[] {
-  return apps.filter((a) => matchPlatformSet(a, new Set(selected)));
 }

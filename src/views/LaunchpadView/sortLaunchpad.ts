@@ -12,7 +12,7 @@ function idOf(entry: LaunchpadEntry): string {
 }
 
 /** 按首发时间衰减的推荐热度分（结合社区互动、7 日涨星与总星数）。 */
-export function launchpadHotScore(entry: LaunchpadEntry, nowMs: number): number {
+function launchpadHotScore(entry: LaunchpadEntry, nowMs: number): number {
   const ageDays = Math.max(0, (nowMs - launchedMs(entry)) / DAY_MS);
   const numerator =
     10 +

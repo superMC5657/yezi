@@ -39,7 +39,7 @@ export interface LaunchpadFeedActions {
   patchDiscussionState(id: string, patch: DiscussionStatePatch): void;
 }
 
-export interface LaunchpadFeedState extends LaunchpadFeedActions {
+interface LaunchpadFeedState extends LaunchpadFeedActions {
   feed: LaunchpadFeedResponse | null;
   allEntries: LaunchpadEntry[];
   loading: boolean;
@@ -83,7 +83,7 @@ export function applyDiscussionPatch(e: LaunchpadEntry, patch: DiscussionStatePa
 }
 
 /** 后台脉冲并入条目：局部缺失的计数保留原值。 */
-export function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean): LaunchpadEntry {
+function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean): LaunchpadEntry {
   return {
     ...e,
     discussion_node_id: p.discussion_node_id ?? e.discussion_node_id,

@@ -20,13 +20,13 @@ export interface StarredPageIds {
   ids: string[];
 }
 
-export interface StarredCacheEnvelope {
+interface StarredCacheEnvelope {
   v: 2;
   pages: StarredPageIds[];
   hasMore: boolean;
 }
 
-export type StarredOpts = { mode: 'self' } | { mode: 'user'; username: string };
+type StarredOpts = { mode: 'self' } | { mode: 'user'; username: string };
 
 export function loadPersistedStarredOpts(): StarredOpts | null {
   try {

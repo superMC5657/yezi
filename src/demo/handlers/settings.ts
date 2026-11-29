@@ -69,10 +69,6 @@ export function handleOpenUrl(a: InvokeArgs): null {
   return null;
 }
 
-export function handleRegisterDeepLinkScheme(): boolean {
-  return true;
-}
-
 export function handleGetCliDeepLink(): null {
   return null;
 }
