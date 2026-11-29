@@ -126,7 +126,7 @@ pub(crate) async fn run_argv(argv: &[String]) -> Result<std::process::ExitStatus
 }
 
 /// 安装执行入口：成功 info / 正常取消 info / 异常失败 error。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub async fn execute_installation(
     installer_path: &Path,
     kind: &AssetKind,

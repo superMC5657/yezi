@@ -22,7 +22,7 @@
 - `repo_card_cache`（`db/schema.rs`）按规范应用标识 `id` 存未收录应用的轻量富卡：卡片字段、`platforms_json`、`confirmed_other`、`is_private`、`updated_at`、`last_accessed_at`。与 `catalog_apps` / `custom_apps` 物理隔离：目录检索、推荐货架、分类浏览与最新入库永不读它。
 - 写入口（`db/repo_cards.rs`）统一执行：
   - 表内无收录态标注列；读出时 `is_verified = false`、收录标注缺席，由 `CatalogService::stamp_summary` 按当前目录盖章；
-  - `data:`、README 正文大图与非 `http(s)` 图标剥空；本地确认图标只在读出时经 `resolve_confirmed_icon_from_db` 叠加；
+  - `data:`、README 正文大图与非 `http(s)` 图标剥空；本地确认图标只在读出时经 `icons/confirmed.rs` 两阶段解析叠加；
   - 已收录（远端精选或未归档 `collected` / `local_collected` / `submitted` 本地库）的 `id` 跳过写入；`CatalogService` 的启动装载（`initialize_from_db`）、远端清单覆盖（`apply_remote_manifest`，同事务）、本地库收录（`collect_local_app`）与本地库态草稿重存（`save_custom_draft`），以及启动清扫执行 `purge_cataloged_repo_cards`；
   - 非破坏合并：空值与占位（占位简介、`latest` / `...` 版本、`unknown` / `NOASSERTION` 协议、`external` 分类、空主页、空图标、0 星）不覆盖已有实值；
   - 平台三态单调：具体平台 > 已确认 Other > 未知。具体平台到达即清零 `confirmed_other`；空平台（无论是否确认）不降级具体平台；未知空平台保留原平台与确认标记。
@@ -31,7 +31,7 @@
 - 完整卡片写入点：在线搜索（关键词 / GitHub 直查 / 多源直查，stale 回退不写）、趋势 `enrich_trend_repos`（远端成功与详情 / 载荷本地命中；本表自身命中与失败回退不写，避免伪造新鲜度）、Star 列表（非 stale 页）、详情落库 `persist_detail_bundle`（同事务，平台为空即确认 Other）。流式补图与详情图标轮换同步本表 `icon`（L5 切空显式清空）。
 - 容量 2000 行，按 `last_accessed_at` LRU；批量水合命中即刷新访问时间。
 - `is_private` 取自仓库 JSON 的 `private` / `visibility == "private"`；部分写入保留原值。会话吊销唯一入口 `oauth::revoke_oauth_session`（手动登出与 401 失效共用）在无 `github.com` 主机令牌兜底时删除 `is_private = 1` 行。
-- 收藏 / 关注 / 最近浏览的未收录回填（`cached_detail_summary`）在 `app_details` 无行时回退本表。
+- 收藏 / 关注 / 最近浏览的未收录回填（`DetailRepository::cached_detail_summaries_without_icon`）在 `app_details` 无行时回退本表。
 
 ### 2.2 三张瘦 id 索引快照表（`v: 2`）
 

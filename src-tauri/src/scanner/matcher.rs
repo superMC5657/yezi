@@ -920,12 +920,8 @@ impl<'a> CatalogMatchIndex<'a> {
         }
     }
 
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     /// 经倒排桶召回的候选条目下标（升序、去重）。
@@ -965,7 +961,8 @@ impl<'a> CatalogMatchIndex<'a> {
         out
     }
 
-    /// 本机条目 `scanned` 被召回的候选收录项 id（测试与诊断用）。
+    /// 本机条目 `scanned` 被召回的候选收录项 id。
+    #[cfg(test)]
     pub fn candidate_ids(&self, scanned: &ScannedRawApp) -> Vec<&str> {
         let mut seen = vec![0u32; self.entries.len()];
         self.candidates(&ScannedView::new(scanned), &mut seen, 1)
@@ -982,6 +979,7 @@ pub struct Assignment<'a> {
     score: PairScore,
 }
 
+#[cfg(test)]
 impl Assignment<'_> {
     pub fn confidence(&self) -> f32 {
         self.score.score
@@ -1053,6 +1051,7 @@ struct QualifiedPair {
 
 impl AppScanner {
     /// 将已扫描的应用与收录库匹配打分，返回一对一指派后的结果（按置信度降序）。
+    #[cfg(test)]
     pub fn match_apps(
         scanned_apps: &[ScannedRawApp],
         catalog: &[CatalogItem],

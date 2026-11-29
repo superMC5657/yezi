@@ -257,11 +257,6 @@ impl CoveredPaths {
     }
 }
 
-/// 目标路径是否已被已有条目覆盖（单次查询便捷入口；批量判定请复用 [`CoveredPaths`]）。
-pub fn is_path_covered(target: &str, existing: &[ScannedRawApp]) -> bool {
-    CoveredPaths::from_apps(existing).covers(target)
-}
-
 /// Scoop `manifest.json` 中 `bin` / `shortcuts` 字段给出的首个 `.exe` 相对路径。
 fn scoop_manifest_exe(manifest: &serde_json::Value) -> Option<String> {
     let first_str = |v: &serde_json::Value| -> Option<String> {
@@ -611,7 +606,7 @@ impl AppScanner {
 
 #[cfg(test)]
 mod covered_paths_tests {
-    use super::{is_path_covered, CoveredPaths};
+    use super::CoveredPaths;
     use crate::scanner::ScannedRawApp;
 
     fn app(loc: Option<&str>, icon: Option<&str>) -> ScannedRawApp {
@@ -640,10 +635,6 @@ mod covered_paths_tests {
         assert!(!idx.covers(r"D:\Tools\Bar\other.exe"), "图标只按全路径命中");
         assert!(!idx.covers(r"D:\Tools"), "祖先目录不算覆盖");
         assert!(!idx.covers(""));
-        assert_eq!(
-            is_path_covered(r"C:\Program Files\Foo\a.exe", &apps),
-            idx.covers(r"C:\Program Files\Foo\a.exe")
-        );
     }
 
     #[test]

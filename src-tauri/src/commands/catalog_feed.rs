@@ -328,16 +328,6 @@ fn filter_by_allowed_ids(
         .collect()
 }
 
-/// 筛选指定天数区间内的应用并按最新入库顺序排列。
-pub fn rank_and_filter_latest_apps(
-    mut apps: Vec<AppSummary>,
-    min_days: Option<u32>,
-    max_days: Option<u32>,
-) -> Vec<AppSummary> {
-    apps.retain(|a| in_latest_window(a.core.added_at.as_deref(), min_days, max_days));
-    sort_latest_apps(apps)
-}
-
 /// 最新入库时间窗判定：`max_days=None` 不限窗口；否则须有 `added_at` 且落在
 /// `[min_days(缺省 0), max_days]` 天前区间内。
 fn in_latest_window(added_at: Option<&str>, min_days: Option<u32>, max_days: Option<u32>) -> bool {
@@ -392,6 +382,16 @@ fn category_page_window(
 mod tests {
     use super::*;
     use crate::github::models::CatalogItem;
+
+    /// 与 `get_latest_catalog_apps` 相同的窗口过滤 + 最新入库排序。
+    fn rank_and_filter_latest_apps(
+        mut apps: Vec<AppSummary>,
+        min_days: Option<u32>,
+        max_days: Option<u32>,
+    ) -> Vec<AppSummary> {
+        apps.retain(|a| in_latest_window(a.core.added_at.as_deref(), min_days, max_days));
+        sort_latest_apps(apps)
+    }
 
     #[test]
     fn category_dismissal_with_app_id_records_category_and_card() {

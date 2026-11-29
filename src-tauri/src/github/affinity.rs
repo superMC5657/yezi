@@ -1703,11 +1703,6 @@ pub(crate) fn similarity_from_tokens(
     sim
 }
 
-/// 等权词元版本的种子相似度（无目录上下文时使用）。
-pub fn seed_similarity(seed: &AppSummary, candidate: &AppSummary) -> f64 {
-    seed_similarity_with_idf(seed, candidate, None, None)
-}
-
 /// 统计信号仓库中最常出现的 Top N 编程语言（用于设置页隐私数据看板展示）。
 pub fn top_signal_languages(raw: &RawAffinitySignals, limit: usize) -> Vec<String> {
     let mut counts: HashMap<String, (String, usize)> = HashMap::new();

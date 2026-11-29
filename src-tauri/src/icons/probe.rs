@@ -215,7 +215,7 @@ fn raw_url(owner: &str, repo: &str, branch: &str, file_path: &str) -> String {
 
 /// 首包验图上限：Range 首 32KB，避免全量下载大图。
 const PROBE_RANGE_BYTES: usize = 32 * 1024;
-/// 最小合法图片字节（与 `verifyImageBytes` 同阈值；评分里的 300 同源）。
+/// 最小合法图片字节（评分里的 300 同源）。
 const MIN_IMAGE_BYTES: usize = 300;
 
 fn content_type_is_image(ctype: &str) -> bool {

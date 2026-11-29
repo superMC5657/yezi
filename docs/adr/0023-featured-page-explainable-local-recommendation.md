@@ -67,14 +67,14 @@
 
 新表 `user_feed_feedback(target, scope, created_at)`，`scope` 为 `app` 或 `category`：
 
-- `app`：该应用 90 天内不进任何推荐区块；在 `get_home_feed` 排序中沉到末尾。
+- `app`：该应用 90 天内不进任何推荐区块。
 - `category`：画像归一化后该分类权重 ×0.5，90 天有效；打分另有 1.5 的抑制项，且该分类不进 `because_you`、本月新入库、探索与分类精选，hero 只在其余分类凑不满时用它补位；从卡片发起时连带记录该卡片的 `app` 反馈（ADR-0024 §2.5、§2.6）。
 
 过期行在读取时忽略；设置页隐私看板清空推荐反馈时一并删除全部记录。
 
 ### 2.6 日期种子取代固定 seed
 
-前端按本地日期计算 `daySeed`（`yyyymmdd` 整数），供 `get_featured_page` 与 `get_home_feed` 使用：当天稳定、隔天换一批。落地时修订 ADR-0013 第 1 条的 `seed 7`。精选货架使用独立的宽幅抖动（`SHELF_JITTER_HALF`，见 ADR-0024 §2.5），`get_home_feed` 仍为 `±0.15`。
+前端按本地日期计算 `daySeed`（`yyyymmdd` 整数），供 `get_featured_page` 使用：当天稳定、隔天换一批。落地时修订 ADR-0013 第 1 条的 `seed 7`。精选货架使用独立的宽幅抖动（`SHELF_JITTER_HALF`，见 ADR-0024 §2.5）。
 
 ### 2.7 搜索结果拆出
 
