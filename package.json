@@ -12,7 +12,8 @@
     "check": "tsc --noEmit && vitest run",
     "fix": "echo 'No auto-fix linter configured'",
     "bump": "node scripts/bump-version.mjs",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "icons": "node scripts/gen-app-icon.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
