@@ -12,6 +12,6 @@ If you wish to integrate ZStore into a proprietary product, distribute a closed-
 
 ## Trademark & Branding Notice
 
-The `GPL-3.0-only` license applies only to copyright in the source code and does not grant any rights to the **ZStore** name, domain (`z-store-web.pages.dev`), or official icons and visual assets (`app-icon.svg`, `app-icon-dark.svg`, `src-tauri/icons/*`).
+The `GPL-3.0-only` license applies only to copyright in the source code and does not grant any rights to the **ZStore** name, domain (`z-store-web.pages.dev`), or official icons and visual assets (`app-icon.svg`, `app-icon-small.svg`, `src-tauri/icons/*`).
 
 Modified or forked distributions must replace the official `ZStore` name and icons with distinct branding so users are not misled about the origin or official integrity of the binaries.
