@@ -80,10 +80,10 @@ afterEach(() => {
 });
 
 describe('FeaturedView: profile states', () => {
-  it('rich: status bar, hero with reasons, because-you, category and explore shelves', async () => {
+  it('rich: hero with reasons, because-you, category and explore shelves', async () => {
     renderView();
     await screen.findByTestId('featured-hero');
-    expect(screen.getByTestId('featured-status').textContent).toContain('7');
+    expect(screen.queryByTestId('featured-off-hint')).toBeNull();
     expect(screen.getByTestId('featured-hero-reason').textContent).toContain('因为你 Star 了 App15');
     expect(screen.getByTestId('featured-shelf-because_you').textContent).toContain('因为你安装了 App15');
     expect(screen.getByTestId('featured-shelf-category_pick')).toBeTruthy();
@@ -104,7 +104,6 @@ describe('FeaturedView: profile states', () => {
     renderView();
     await screen.findByTestId('featured-shelf-fresh');
     expect(screen.getByTestId('featured-off-hint')).toBeTruthy();
-    expect(screen.queryByTestId('featured-status')).toBeNull();
     expect(screen.queryByTestId('featured-hero-reason')).toBeNull();
     expect(screen.queryByTestId('featured-shelf-because_you')).toBeNull();
   });

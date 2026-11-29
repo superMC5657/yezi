@@ -10,7 +10,6 @@ import {
   Lock,
   RefreshCw,
   Search,
-  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -226,30 +225,6 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="home-view featured-view">
-      {page && personalized && (
-        <div className="featured-status" data-testid="featured-status">
-          <span className="featured-status-text">
-            <Lock size={13} aria-hidden="true" />
-            <span>{t('featured.status.signals', { count: page.signal_count })}</span>
-          </span>
-          <span className="featured-status-side">
-            {page.top_categories.map((c) => (
-              <span key={c} className="featured-chip">
-                {categoryName(t, c)}
-              </span>
-            ))}
-            <button
-              type="button"
-              className="btn-fluent btn-secondary btn-sm"
-              data-testid="featured-open-preferences"
-              onClick={onOpenAffinitySettings}
-            >
-              <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>{t('featured.status.preferences')}</span>
-            </button>
-          </span>
-        </div>
-      )}
       {page && state === 'off' && !offHintHidden && (
         <div className="featured-status" data-testid="featured-off-hint">
           <span className="featured-status-text">
