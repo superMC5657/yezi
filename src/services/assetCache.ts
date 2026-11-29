@@ -117,7 +117,7 @@ function buildSrcset(cands: SrcsetCandidate[], map: (url: string) => string): st
     .join(', ');
 }
 
-export interface PreparedMarkdownHtml {
+interface PreparedMarkdownHtml {
   html: string;
   /** 待后端解析的唯一远端 URL（首屏未命中内存缓存者）。 */
   pending: string[];

@@ -32,7 +32,7 @@ import {
   resolveAnyAppSummary,
   visibleCatalogSummaries,
 } from '../demoState';
-import { argNum, argStr, nowSecs, warnUnknownArgs, type InvokeArgs, rankSummariesForFeed } from './common';
+import { argNum, argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
 function demoSearchScore(s: AppSummary, q: string): number {
   const nameLower = s.name.toLowerCase();
@@ -76,19 +76,6 @@ export function handleSearchApps(a: InvokeArgs): AppSummary[] {
   const start = Math.max(0, Math.floor(offset ?? 0));
   const len = limit === undefined ? matched.length - start : Math.max(0, Math.floor(limit));
   return matched.slice(start, start + len);
-}
-
-export function handleGetHomeFeed(a: InvokeArgs): {
-  items: AppSummary[];
-  total: number;
-  has_more: boolean;
-} {
-  const limit = Math.min(100, Math.max(1, Math.floor(argNum(a, 'limit') ?? 20)));
-  const offset = Math.max(0, Math.floor(argNum(a, 'offset') ?? 0));
-  const seed = Math.floor(argNum(a, 'seed') ?? 0);
-  const ranked = rankSummariesForFeed(visibleCatalogSummaries(), seed, a['strategy']);
-  const items = ranked.slice(offset, offset + limit);
-  return { items, total: ranked.length, has_more: offset + items.length < ranked.length };
 }
 
 export function handleGetAffinityProfileSummary(): AffinityProfileSummary {

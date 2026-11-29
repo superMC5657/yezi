@@ -12,7 +12,7 @@ import { PLATFORM_META, type PlatformId } from '../../lib/platformFilter';
 import { getAppDescription, getCategoryLabel, isAppCataloged } from '../../utils/appHelper';
 import { formatStars, isPlaceholderDescription } from '../../services/trends';
 
-export interface LaunchpadCardProps {
+interface LaunchpadCardProps {
   entry: LaunchpadEntry;
   variant: 'spotlight' | 'recent';
   highlighted?: boolean;
@@ -41,7 +41,7 @@ export interface LaunchpadCardProps {
 const DAY_MS = 86_400_000;
 
 /** 广场上架相对时间（今天 / N 天前）。 */
-export function launchedDaysAgo(launchedAt: string, nowMs: number = Date.now()): number | null {
+function launchedDaysAgo(launchedAt: string, nowMs: number = Date.now()): number | null {
   const t = Date.parse(launchedAt);
   if (!Number.isFinite(t)) return null;
   return Math.max(0, Math.floor((nowMs - t) / DAY_MS));
@@ -53,7 +53,7 @@ export function formatLaunchedLabel(launchedAt: string, t: TFunction): string {
   return days === 0 ? t('launchpad.launched_today') : t('launchpad.launched_days_ago', { count: days });
 }
 
-export interface LaunchpadStarButtonProps {
+interface LaunchpadStarButtonProps {
   starred: boolean;
   stars: number;
   disabled?: boolean;
@@ -107,7 +107,7 @@ const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 const normalizeText = (s: string) => s.replace(/\s+/g, '').replace(/[.。…!！]+$/u, '').toLowerCase();
 
 /** 描述与自荐语同义（相同或互为包含）时只展示自荐语，避免卡片重复两遍同一句话。 */
-export function isRedundantDescription(desc: string, note: string): boolean {
+function isRedundantDescription(desc: string, note: string): boolean {
   const d = normalizeText(desc);
   const n = normalizeText(note);
   if (!d || !n) return false;

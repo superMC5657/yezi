@@ -139,7 +139,7 @@ export function buildDoforceCacheKey(opts: FetchTrendsOptions = {}): string {
 export const DOFORCE_SHARED_CACHE_KEY = buildDoforceCacheKey();
 
 /** 榜单 L2 排行索引项：有序规范 id + 上游独有的星数 / 周期涨星 / Fork 数。 */
-export interface TrendRankIndexItem {
+interface TrendRankIndexItem {
   id: string;
   stars: number;
   starsGained?: number;
@@ -150,7 +150,7 @@ export interface TrendRankIndexItem {
  * 榜单 L2 快照信封 `v: 2`（`trend_board_cache.payload_json`）：只存排行索引，不含任何卡片字段；
  * 未收录卡片由 `repo_card_cache` 承接，读侧经 `hydrateCardsByIds` 批量水合。
  */
-export interface TrendBoardIndexEnvelope {
+interface TrendBoardIndexEnvelope {
   v: 2;
   items: TrendRankIndexItem[];
 }

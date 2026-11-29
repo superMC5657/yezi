@@ -14,7 +14,7 @@ import { EmptyState } from './EmptyState';
 import { PlatformIcon } from './icons/PlatformIcons';
 import { ModalShell } from './ModalShell';
 
-export interface CollectionPreviewModalProps {
+interface CollectionPreviewModalProps {
   collection: CollectionModalData;
   installedIds: ReadonlySet<string>;
   favoriteIds: ReadonlySet<string>;

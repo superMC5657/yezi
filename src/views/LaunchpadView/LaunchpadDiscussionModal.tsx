@@ -25,7 +25,7 @@ import { scrollBehavior } from '../../lib/motion';
 import { useLaunchpadDiscussion } from './useLaunchpadDiscussion';
 import type { LaunchpadFeedActions } from './useLaunchpadFeed';
 
-export interface LaunchpadDiscussionModalProps {
+interface LaunchpadDiscussionModalProps {
   entry: LaunchpadEntry;
   oauthUser: OAuthUser | null;
   /** 广场写动作（Star、顶帖与讨论状态写回）：与卡片共用同一入口。 */

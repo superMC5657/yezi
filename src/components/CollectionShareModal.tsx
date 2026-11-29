@@ -20,7 +20,7 @@ import { CountBadge } from './CountBadge';
 import { ModalShell } from './ModalShell';
 import { useTransientFeedback } from './useTransientFeedback';
 
-export interface CollectionShareModalProps {
+interface CollectionShareModalProps {
   apps: readonly AppSummary[];
   defaultTitle?: string;
   onClose: () => void;

@@ -1100,12 +1100,6 @@ button.launchpad-comment-author:hover {
   line-height: 1.35;
 }
 
-.launchpad-field-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .launchpad-input,
 .launchpad-textarea {
   width: 100%;

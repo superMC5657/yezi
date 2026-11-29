@@ -31,7 +31,7 @@ import type {
   OAuthUser,
 } from '../../types';
 
-export interface LaunchpadSubmitModalProps {
+interface LaunchpadSubmitModalProps {
   submitIssueUrl?: string;
   oauthUser?: OAuthUser | null;
   onClose: () => void;

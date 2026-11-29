@@ -1,7 +1,7 @@
 import { useRef, type MutableRefObject } from 'react';
 
 /** 异步订阅挂载上下文：收集 `unlisten`，卸载后迟到 resolve 的订阅立即解绑。 */
-export interface MountCtx {
+interface MountCtx {
   mounted: boolean;
   cleanups: Array<() => void>;
 }

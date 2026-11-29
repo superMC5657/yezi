@@ -67,7 +67,6 @@
 | **推荐负反馈** | `Feed Dismissal` | 用户对推荐的否定（`user_feed_feedback`）：按应用或分类抑制推荐曝光与排序权重，可在本地隐私数据看板清空。 | 屏蔽、不喜欢 |
 | **画像状态** | `Profile State` | 精选页的个性化分档：`off`（双信号源关闭，编辑精选）、`cold`（无信号，显示兴趣选择卡）、`warm`（少量信号）、`rich`（充足信号）。 | 推荐模式、冷热启动 |
 | **访问种子** | `Visit Seed` | 前端每次进入精选页生成的 32 位整数（`visitSeed`），用于推荐货架的确定性抖动与分类内抽样：同一次访问内稳定，下次进入换一批（见 ADR-0031）。 | 随机种子、每日种子 |
-| **日期种子** | `Day Seed` | 调用方传给 `get_home_feed` 的可选 `seed`，约定为本地日期 `yyyymmdd`，用于 Feed 头部的确定性抖动（当天稳定、隔天轮换）；当前前端视图不调用该接口，精选页使用访问种子。 | 每日种子 |
 | **关键词相关度** | `Keyword Relevance` | 两个应用在目录别名、开源平替元数据与简介词元上的 IDF 加权重合度，是相似推荐的主信号：不达标时同分类、同作者不能单独构成相似（见 ADR-0031）。 | 标签相似度、分类相似度 |
 | **仓库特征信号** | `Repo Affinity Signal` | 持久化于本地 `user_repo_signals` 表的用户 GitHub Star、Fork 与自有仓库元数据，在登录与跨周期启动时通过 ETag 条件请求静默同步。 | 仓库历史、远端画像 |
 | **本地隐私数据看板** | `Affinity Privacy Audit Panel` | 设置页「用户画像」分组中的审计与控制组件（`AffinityPrivacyRow`，锚点 `#settings-affinity`），展示本地信号计数与偏好摘要，提供本地行为/GitHub 信号双开关、立即同步与清空反馈。 | 推荐设置面板、隐私开关 |
@@ -112,7 +111,7 @@
    - 图标探测先 HEAD 判类型与长度（404/410 立即短路），再 Range 拉取头部字节校验图像魔数与最小体积以过滤 LFS 指针；下载命中本地 SHA-256 时零网络跳过，force 模式跳过 DB 缓存读取。
 9. **D9 趋势与首页 (Trending & Home)**:
    - 趋势抓榜经共享 API 池抓取（doforce 走直连优先、失败经系统代理回退并截断响应体积），结合分档内存与 SQLite 瘦索引快照（`trend_board_cache` 只存排行 id 索引），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
-   - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块；`get_home_feed` 提供固定 `balanced` 排序与日期种子的分页目录接口（ADR-0013）。
+   - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
     - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与开源广场，四路通道（搜索 / 趋势 / Star 列表 / 开源广场）由 `src-tauri/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `zstore://icon-ready` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
     - 前端图标写入收口于 `src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `zstore://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标与正文插图/头像经后端单飞落盘后以 `data:` 渲染，避免前后端双发（ADR-0025）。

@@ -51,7 +51,7 @@ export const LS = {
   customApps: 'zstore:demo:custom_apps:v1',
 } as const;
 
-export type DemoPersistedKey = keyof typeof LS;
+type DemoPersistedKey = keyof typeof LS;
 
 export function lsGet<T>(key: string, fallback: T): T {
   try {
@@ -92,14 +92,14 @@ function lsStringArray(key: string): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
-export interface DemoLaunchpadState {
+interface DemoLaunchpadState {
   upvotes: Map<number, { count: number; mine: boolean }>;
   comments: Map<number, LaunchpadDiscussionComment[]>;
   postReactions: Map<number, LaunchpadReactionGroup[]>;
   commentSeq: number;
 }
 
-export interface DemoStoreState {
+interface DemoStoreState {
   favorites: Set<string>;
   watched: Set<string>;
   starred: Set<string>;
@@ -260,7 +260,7 @@ export function persistDemo(key: DemoPersistedKey): void {
 // ---------------------------------------------------------------------------
 
 /** 与 `db::custom_apps::is_local_library_entry` 同口径：未归档且已收录或已提交。 */
-export function isLocalLibraryEntry(e: DraftEntryWire): boolean {
+function isLocalLibraryEntry(e: DraftEntryWire): boolean {
   return !e.archived && (e.status === 'collected' || e.status === 'local_collected' || e.status === 'submitted');
 }
 
@@ -304,7 +304,7 @@ function findCustomEntry(id: string): DraftEntryWire | undefined {
 }
 
 /** `UpdateRule.is_hidden` 命中的应用 id（小写）。 */
-export function hiddenAppIds(): Set<string> {
+function hiddenAppIds(): Set<string> {
   return new Set(state.updateRules.filter((r) => r.is_hidden).map((r) => r.app_id.toLowerCase()));
 }
 
