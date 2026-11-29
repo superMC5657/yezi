@@ -530,8 +530,6 @@
     "recent": "Continue browsing",
     "clear_recent": "Clear history",
     "status": {
-      "signals": "Based on {{count}} local signals · computed on this device only",
-      "preferences": "Preferences",
       "off": "Personalized picks are off. Showing editorial picks.",
       "turn_on": "Turn on",
       "close_hint": "Dismiss"
