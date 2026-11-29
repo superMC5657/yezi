@@ -7,9 +7,10 @@
 // and colour.
 //
 // Outputs:
-//   app-icon.svg        master, used for every size above 32 px
-//   app-icon-small.svg  heavier, less tapered cut for 32 px and below (favicon, title bar, ICO 16–32)
-//   src-tauri/icons/*   via `tauri icon`, with the ≤32 px slots replaced by the small cut
+//   app-icon.svg        master, used for 64 px and up and for every non-Windows size above 32 px
+//   app-icon-small.svg  heavier, less tapered cut on a fuller tile: favicon, in-app logo, 32x32.png,
+//                       Square30x30Logo.png and the 16–48 px entries of icon.ico (title bar, taskbar)
+//   src-tauri/icons/*   via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
 //
 // Usage: pnpm icons            (pass --svg-only to rewrite just the two SVGs)
 
@@ -169,43 +170,42 @@ function renderVariant(v, pts) {
   ].join('\n');
 }
 
-/** ICONDIR entries: width 0 means 256. */
-function readIco(file) {
-  const buf = readFileSync(file);
-  const count = buf.readUInt16LE(4);
-  const entries = [];
-  for (let i = 0; i < count; i++) {
-    const at = 6 + i * 16;
-    const size = buf.readUInt32LE(at + 8);
-    const offset = buf.readUInt32LE(at + 12);
-    entries.push({ px: buf[at] || 256, head: buf.subarray(at, at + 8), data: buf.subarray(offset, offset + size) });
-  }
-  return entries;
-}
+// Every size Windows asks a .ico for at 100–200 % display scaling: small icons (16/20/24/32),
+// large icons and the taskbar (32/40/48/64), Explorer views (96/256). Up to 48 px the master's
+// thin, faded tail and wide tile margin read as a pale smudge, so the taskbar sizes use the small cut.
+const ICO_SMALL_PX = [16, 20, 24, 32, 40, 48];
+const ICO_LARGE_PX = [64, 96, 256];
+// Tauri embeds the first .ico entry as the runtime window icon, and the window is frameless, so
+// that one bitmap is all the taskbar gets; Windows rescales it to its own icon size. 48 px is the
+// exact taskbar size at 150 % and only scales down below that. A 16 px first entry gets blown up
+// 3× and blurs.
+const WINDOW_ICON_PX = 48;
+// Small-cut PNGs Tauri also ships outside the .ico: published name -> rendered size.
+const SMALL_PNGS = { '32x32.png': 32, 'Square30x30Logo.png': 30 };
 
-function writeIco(file, entries) {
-  entries.sort((a, b) => a.px - b.px);
-  const header = Buffer.alloc(6 + entries.length * 16);
-  header.writeUInt16LE(0, 0);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(entries.length, 4);
+/** Writes a PNG-compressed .ico; entries appear in the given order. */
+function writeIco(file, images) {
+  const header = Buffer.alloc(6 + images.length * 16);
+  header.writeUInt16LE(1, 2); // type: icon
+  header.writeUInt16LE(images.length, 4);
   let offset = header.length;
-  entries.forEach((e, i) => {
+  images.forEach(({ px, data }, i) => {
     const at = 6 + i * 16;
-    e.head.copy(header, at);
-    header.writeUInt32LE(e.data.length, at + 8);
+    header[at] = px % 256; // 0 means 256
+    header[at + 1] = px % 256;
+    header.writeUInt16LE(1, at + 4); // colour planes
+    header.writeUInt16LE(32, at + 6); // bits per pixel
+    header.writeUInt32LE(data.length, at + 8);
     header.writeUInt32LE(offset, at + 12);
-    offset += e.data.length;
+    offset += data.length;
   });
-  writeFileSync(file, Buffer.concat([header, ...entries.map((e) => e.data)]));
+  writeFileSync(file, Buffer.concat([header, ...images.map((e) => e.data)]));
 }
 
-function tauriIcon(input, output) {
-  execSync(`pnpm exec tauri icon "${input}" --output "${output}"`, { cwd: ROOT, stdio: 'inherit' });
+function tauriIcon(input, output, pngSizes) {
+  const png = pngSizes ? ` --png ${pngSizes.join(',')}` : '';
+  execSync(`pnpm exec tauri icon "${input}" --output "${output}"${png}`, { cwd: ROOT, stdio: 'inherit' });
 }
-
-const SMALL_MAX_PX = 32;
-const SMALL_PNGS = ['32x32.png', 'Square30x30Logo.png'];
 
 const pts = sampleStroke();
 for (const v of Object.values(VARIANTS)) writeFileSync(path.join(ROOT, v.file), renderVariant(v, pts));
@@ -213,17 +213,23 @@ if (process.argv.includes('--svg-only')) process.exit(0);
 
 tauriIcon(VARIANTS.master.file, ICONS_DIR);
 
-const smallDir = mkdtempSync(path.join(tmpdir(), 'app-icon-small-'));
+const renderDir = mkdtempSync(path.join(tmpdir(), 'app-icon-'));
 try {
-  tauriIcon(VARIANTS.small.file, smallDir);
-  const merged = [
-    ...readIco(path.join(smallDir, 'icon.ico')).filter((e) => e.px <= SMALL_MAX_PX),
-    ...readIco(path.join(ICONS_DIR, 'icon.ico')).filter((e) => e.px > SMALL_MAX_PX),
-  ];
-  writeIco(path.join(ICONS_DIR, 'icon.ico'), merged);
-  for (const name of SMALL_PNGS) copyFileSync(path.join(smallDir, name), path.join(ICONS_DIR, name));
+  const smallDir = path.join(renderDir, 'small');
+  const largeDir = path.join(renderDir, 'large');
+  tauriIcon(VARIANTS.small.file, smallDir, [...new Set([...ICO_SMALL_PX, ...Object.values(SMALL_PNGS)])]);
+  tauriIcon(VARIANTS.master.file, largeDir, ICO_LARGE_PX);
+
+  const load = (dir, px) => ({ px, data: readFileSync(path.join(dir, `${px}x${px}.png`)) });
+  const images = [...ICO_SMALL_PX.map((px) => load(smallDir, px)), ...ICO_LARGE_PX.map((px) => load(largeDir, px))];
+  images.sort((a, b) => (a.px === WINDOW_ICON_PX ? -1 : b.px === WINDOW_ICON_PX ? 1 : a.px - b.px));
+  writeIco(path.join(ICONS_DIR, 'icon.ico'), images);
+
+  for (const [name, px] of Object.entries(SMALL_PNGS)) {
+    copyFileSync(path.join(smallDir, `${px}x${px}.png`), path.join(ICONS_DIR, name));
+  }
 } finally {
-  rmSync(smallDir, { recursive: true, force: true });
+  rmSync(renderDir, { recursive: true, force: true });
 }
 
 console.log('Brand icon written: app-icon.svg, app-icon-small.svg, src-tauri/icons/');
