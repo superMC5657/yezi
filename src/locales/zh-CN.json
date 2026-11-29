@@ -530,8 +530,6 @@
     "recent": "继续查看",
     "clear_recent": "清空浏览记录",
     "status": {
-      "signals": "根据 {{count}} 个本地信号推荐 · 仅在本机计算",
-      "preferences": "偏好设置",
       "off": "个性化推荐已关闭，当前为编辑精选",
       "turn_on": "开启个性化",
       "close_hint": "关闭提示"
