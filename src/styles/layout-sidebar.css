@@ -126,40 +126,17 @@
   justify-content: center;
 }
 
-/* 导航项激活态（视图切换）：Linear 极简 subtle 衬底 + inset 高光 + 内嵌紫条 */
+/* 导航项激活态（视图切换）：subtle 衬底 + inset 高光，内容位置与非激活项一致 */
 .nav-item.active {
   background: var(--bg-nav-active);
   color: var(--text-primary);
   font-weight: 510;
   border: 1px solid var(--border-nav-active);
   box-shadow: var(--shadow-nav-active);
-  padding-left: 12px;
 }
 
 .nav-item.active svg {
   color: var(--text-primary);
-}
-
-/* 展开态左侧激活指示条 */
-.nav-item.active::before {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--brand-primary);
-  display: block;
-}
-
-/* 折叠态紫条：定位 left: 3px，上下内缩 7px，2px 圆角，内嵌于 44px pill 内部，绝不溢出 */
-.sidebar.collapsed .nav-item.active::before {
-  left: 3px;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 2px;
 }
 
 /* 图标容器与 SVG 标准：统一 16px / stroke 1.5 */
@@ -542,10 +519,5 @@
   .nav-item {
     height: 26px;
     min-height: 26px;
-  }
-
-  .nav-item.active::before {
-    top: 6px;
-    bottom: 6px;
   }
 }
