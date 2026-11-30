@@ -7,6 +7,7 @@ import { InstallActionButton, resolveInstallAction, runInstallAction } from './I
 afterEach(cleanup);
 
 const WITH_PLATFORMS = { platforms: ['windows'] };
+const NOOP_ACTIONS = { onOpenDetail: () => {}, onQuickInstall: () => {} };
 const NO_PLATFORMS = { platforms: [] };
 
 describe('resolveInstallAction', () => {
@@ -47,7 +48,7 @@ describe('runInstallAction', () => {
   ] as const)('%s → %s', (kind, expected) => {
     const open = vi.fn();
     const install = vi.fn();
-    runInstallAction(kind, 'o/a', open, install);
+    runInstallAction(kind, 'o/a', { onOpenDetail: open, onQuickInstall: install });
     expect(open.mock.calls.length > 0 ? 'open' : install.mock.calls.length > 0 ? 'install' : 'none').toBe(expected);
   });
 });
@@ -59,7 +60,7 @@ describe('InstallActionButton', () => {
   it('get installs and does not open detail', () => {
     const onOpenDetail = vi.fn();
     const onQuickInstall = vi.fn();
-    render(<InstallActionButton app={app} status={notInstalled} onOpenDetail={onOpenDetail} onQuickInstall={onQuickInstall} />);
+    render(<InstallActionButton app={app} status={notInstalled} actions={{ onOpenDetail, onQuickInstall }} />);
     fireEvent.click(screen.getByRole('button'));
     expect(onQuickInstall).toHaveBeenCalledWith('o/a');
     expect(onOpenDetail).not.toHaveBeenCalled();
@@ -72,8 +73,7 @@ describe('InstallActionButton', () => {
       <InstallActionButton
         app={app}
         status={{ isInstalled: true, isManaged: true }}
-        onOpenDetail={onOpenDetail}
-        onQuickInstall={onQuickInstall}
+        actions={{ onOpenDetail, onQuickInstall }}
       />,
     );
     const btn = screen.getByRole('button');
@@ -89,8 +89,7 @@ describe('InstallActionButton', () => {
       <InstallActionButton
         app={app}
         status={{ isInstalled: true, isManaged: null }}
-        onOpenDetail={() => {}}
-        onQuickInstall={() => {}}
+        actions={NOOP_ACTIONS}
       />,
     );
     const btn = document.querySelector('.btn-install') as HTMLButtonElement;
@@ -102,7 +101,7 @@ describe('InstallActionButton', () => {
     const outer = vi.fn();
     render(
       <div onClick={outer}>
-        <InstallActionButton app={app} status={notInstalled} onOpenDetail={() => {}} onQuickInstall={() => {}} />
+        <InstallActionButton app={app} status={notInstalled} actions={NOOP_ACTIONS} />
       </div>,
     );
     fireEvent.click(screen.getByRole('button'));

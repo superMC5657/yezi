@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
 import type { AppSummary, FeaturedPick, FeaturedShelf, FeedbackScope } from '../types';
-import type { InstallStatus } from '../components/InstallActionButton';
+import type { AppActionHandlers, InstallStatus } from '../components/InstallActionButton';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
 import { useAppContextProps } from '../app/AppContext';
 import { isInstalled as selectIsInstalled, selectManagedState } from '../app/selectors';
@@ -168,6 +168,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     );
   }
 
+  const appActions: AppActionHandlers = { onOpenDetail, onQuickInstall };
   const installStatus = (id: string): InstallStatus => ({
     isInstalled: selectIsInstalled(id, installedIds),
     isManaged: selectManagedState(id, managedIds),
@@ -181,8 +182,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
       eager={eager}
       reasonText={reasonText}
       install={installStatus(app.id)}
-      onOpenDetail={onOpenDetail}
-      onQuickInstall={onQuickInstall}
+      actions={appActions}
       onDismiss={handleDismiss}
     />
   );
@@ -306,8 +306,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
               peers={heroPeers}
               reasonText={formatReasons(t, mainHero.reasons, appById)}
               install={installStatus(mainHeroRow.id)}
-              onOpenDetail={onOpenDetail}
-              onQuickInstall={onQuickInstall}
+              actions={appActions}
               onDismiss={handleDismiss}
             />
           )}

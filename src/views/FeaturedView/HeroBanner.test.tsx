@@ -31,8 +31,7 @@ function renderHero(install: React.ComponentProps<typeof HeroBanner>['install'],
       eyebrow="今日为你"
       peers={[]}
       install={install}
-      onOpenDetail={onOpenDetail}
-      onQuickInstall={onQuickInstall}
+      actions={{ onOpenDetail, onQuickInstall }}
     />,
   );
   return { button: screen.getByTestId('featured-hero-action') as HTMLButtonElement, onOpenDetail, onQuickInstall };
