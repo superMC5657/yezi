@@ -25,8 +25,7 @@
     "groups": {
       "discovery": "发现",
       "assets": "管理",
-      "platforms": "平台",
-      "system": "系统"
+      "platforms": "平台"
     },
     "platforms_show_all": "全部",
     "platforms_other": "其他",
