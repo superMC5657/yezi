@@ -172,7 +172,7 @@ describe('草稿 mappers 与状态判定', () => {
     expect(summary.platforms).not.toBe(item.platforms);
   });
 
-  it('entryToCollectedSummary：与待收录路径共用归一化，并透传 status/archived', () => {
+  it('entryToCollectedSummary：与收录页路径共用归一化，并透传 status/archived', () => {
     const item = draftItem({ name: '', icon_bg: '', description_en: '' });
     const entry = { ...entryFromWire(wireEntry({ archived: true })), item };
     const summary = entryToCollectedSummary(entry);

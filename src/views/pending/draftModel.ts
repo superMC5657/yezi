@@ -1,4 +1,4 @@
-/** 待收录草稿领域纯函数与类型：负责表单校验、协议归一与分组判定。 */
+/** 收录草稿领域纯函数与类型：负责表单校验、协议归一与分组判定。 */
 import type { TFunction } from 'i18next';
 import type { AppSummary } from '../../types';
 import {
@@ -19,7 +19,7 @@ type PendingDraftStatus = DraftStatus;
 /** 视图条目 = 草稿领域形状（唯一定义见 `services/custom.ts`）。 */
 export type CustomDraftEntry = DraftEntry;
 
-/** 待收录页四个互斥顶层 Tab：草稿 / 待提交 / 已提交 / 已归档。 */
+/** 收录页四个互斥顶层 Tab：草稿 / 待提交 / 已提交 / 已归档。 */
 export type PendingGroupId = 'draft' | 'to_submit' | 'submitted' | 'archived';
 
 /** Tab 渲染顺序，也是首次进入时智能默认落点的优先顺序。 */
@@ -28,7 +28,7 @@ export const PENDING_GROUP_ORDER: readonly PendingGroupId[] = ['draft', 'to_subm
 /** 收录态判定唯一口径收敛于 selectors。 */
 export const isPendingCollectedStatus = isCollectedStatus;
 
-/** 将待收录草稿转为富卡摘要投影。 */
+/** 将收录草稿转为富卡摘要投影。 */
 export function pendingDraftToAppSummary(
   item: PendingDraftItem,
   status: PendingDraftStatus,
@@ -37,7 +37,7 @@ export function pendingDraftToAppSummary(
   return itemToSummary(item, status, archived);
 }
 
-/** 按当前语言选择待收录草稿简介（主语言为空时回退另一语言，均为空返回空串）。 */
+/** 按当前语言选择收录草稿简介（主语言为空时回退另一语言，均为空返回空串）。 */
 export function resolvePendingDraftDescription(
   item: Pick<PendingDraftItem, 'description' | 'description_en'>,
   language?: string,

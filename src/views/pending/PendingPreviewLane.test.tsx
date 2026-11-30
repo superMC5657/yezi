@@ -1,5 +1,5 @@
 /**
- * 待收录草稿预览卡标签栏：开源协议在平台之前，平台合并为一枚纯图标标签（平台名在悬停提示）。
+ * 收录草稿预览卡标签栏：开源协议在平台之前，平台合并为一枚纯图标标签（平台名在悬停提示）。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';

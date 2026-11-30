@@ -284,7 +284,7 @@
   line-height: 1.2;
 }
 
-/* 标签栏内的官方主页外链：与待收录预览卡同形（地球图标 + 域名），单色悬停 */
+/* 标签栏内的官方主页外链：与收录草稿预览卡同形（地球图标 + 域名），单色悬停 */
 .modal-homepage-tag {
   display: inline-flex;
   align-items: center;

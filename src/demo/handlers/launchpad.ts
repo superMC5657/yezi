@@ -160,7 +160,7 @@ function allSeeds(): DemoSeed[] {
   return [...SPOTLIGHT, ...RECENT];
 }
 
-/** 开源广场清单条目的卡片摘要（未收录），供详情、安装与富卡解析使用。 */
+/** 广场清单条目的卡片摘要（未收录），供详情、安装与富卡解析使用。 */
 export function findLaunchpadSummary(id: string): AppSummary | undefined {
   const key = canonicalAppId(id) ?? id.trim().toLowerCase();
   const spotlight = SPOTLIGHT.findIndex((s) => s.id.toLowerCase() === key);

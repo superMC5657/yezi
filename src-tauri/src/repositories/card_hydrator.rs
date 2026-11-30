@@ -1,7 +1,7 @@
 //! 单仓富卡（`AppSummary`）批量水合深模块 `CardHydrator`。
 //!
 //! - 只读批量水合：短锁批量取 SQLite 行 → 锁外解析 `DeferredIcon` 磁盘确认图标 →
-//!   `CatalogService::stamp_summary` 统一盖章（单仓富卡、缓存详情摘要、合集、最近浏览、开源广场图标）。
+//!   `CatalogService::stamp_summary` 统一盖章（单仓富卡、缓存详情摘要、合集、最近浏览、广场图标）。
 //! - 远端载荷写透：一次完成本地快照预取、非破坏合并、`repo_card_cache` 与 `app_icon_cycles`
 //!   批量落库、锁外确认图标解析、目录盖章与待补探坐标筛出。
 

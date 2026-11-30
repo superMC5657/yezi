@@ -308,7 +308,7 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_search_list_cache_query ON search_list_cache(norm_query);
 
-            -- 开源广场静态清单二级快照（与 catalog_apps / custom_apps 物理隔离，见 ADR-0029）
+            -- 广场静态清单二级快照（与 catalog_apps / custom_apps 物理隔离，见 ADR-0029）
             CREATE TABLE IF NOT EXISTS launchpad_feed_cache (
                 source_url TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL,
@@ -316,7 +316,7 @@ impl Database {
                 cached_at INTEGER NOT NULL
             );
 
-            -- 开源广场讨论与脉冲状态缓存（承接实时 Discussions 计数、本人顶帖态与源仓星数，跨重启保留；登出清除 viewer_has_upvoted）
+            -- 广场讨论与脉冲状态缓存（承接实时 Discussions 计数、本人顶帖态与源仓星数，跨重启保留；登出清除 viewer_has_upvoted）
             CREATE TABLE IF NOT EXISTS launchpad_discussion_cache (
                 discussion_repo TEXT NOT NULL,
                 discussion_number INTEGER NOT NULL,
@@ -569,7 +569,7 @@ impl Database {
         )
     }
 
-    /// v7 → v8：开源广场清单独立快照表 `launchpad_feed_cache`（幂等建表，基底 DDL 已同步声明）。
+    /// v7 → v8：广场清单独立快照表 `launchpad_feed_cache`（幂等建表，基底 DDL 已同步声明）。
     fn migrate_v7_to_v8(&self) -> Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS launchpad_feed_cache (
@@ -581,7 +581,7 @@ impl Database {
         )
     }
 
-    /// v8 → v9：开源广场讨论与卡片脉冲持久化表 `launchpad_discussion_cache`（幂等建表，基底 DDL 已同步声明）。
+    /// v8 → v9：广场讨论与卡片脉冲持久化表 `launchpad_discussion_cache`（幂等建表，基底 DDL 已同步声明）。
     fn migrate_v8_to_v9(&self) -> Result<()> {
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS launchpad_discussion_cache (

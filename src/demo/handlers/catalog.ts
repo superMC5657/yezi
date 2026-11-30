@@ -190,7 +190,7 @@ export function handleFetchOrCacheAssetUrl(a: InvokeArgs): string {
   return argStr(a, 'url');
 }
 
-/** 精选、本地库、开源广场、趋势卡片与任意合法坐标都能打开详情；仅无法解析的 id 报错。 */
+/** 精选、本地库、广场、趋势卡片与任意合法坐标都能打开详情；仅无法解析的 id 报错。 */
 export function handleGetAppDetails(a: InvokeArgs): AppDetail {
   warnUnknownArgs(['id', 'forceRefresh'], a, 'handleGetAppDetails');
   const id = argStr(a, 'id');

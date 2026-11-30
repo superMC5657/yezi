@@ -2,7 +2,7 @@ use super::{clean, now_secs, Database};
 use rusqlite::{params, OptionalExtension, Result};
 use std::collections::HashMap;
 
-/// 开源广场清单快照单条至多 512 KiB，超限拒绝落盘。
+/// 广场清单快照单条至多 512 KiB，超限拒绝落盘。
 pub const LAUNCHPAD_FEED_CACHE_MAX_BYTES: usize = 512 * 1024;
 /// 快照最多保留的行数（默认源 + 少量自定义源）。
 pub const LAUNCHPAD_FEED_CACHE_MAX_ROWS: usize = 3;

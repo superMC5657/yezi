@@ -267,7 +267,7 @@ describe('ipc args naming (camelCase)', () => {
     expectAllCamel();
   });
 
-  it('开源广场 5 个包装器请求键全部 camelCase，可选游标缺省时不带键', async () => {
+  it('广场 5 个包装器请求键全部 camelCase，可选游标缺省时不带键', async () => {
     const swallow = async (p: Promise<unknown>): Promise<void> => {
       try {
         await p;

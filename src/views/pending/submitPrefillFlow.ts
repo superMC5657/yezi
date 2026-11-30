@@ -1,4 +1,4 @@
-/** 待收录 Issue 预填流程：校验 https 链接、超长时复制后端载荷并打开预填页。 */
+/** 收录 Issue 预填流程：校验 https 链接、超长时复制后端载荷并打开预填页。 */
 import type { TFunction } from 'i18next';
 import { copyTextToClipboard } from '../../utils/appHelper';
 import { tauriApi } from '../../services/api';
@@ -60,7 +60,7 @@ interface SubmitPrefillFlowArgs {
   onOpened?: () => void;
 }
 
-/** 执行待收录预填提交流程：校验 https 链接、超长时复制后端载荷并打开浏览器预填页。 */
+/** 执行收录预填提交流程：校验 https 链接、超长时复制后端载荷并打开浏览器预填页。 */
 export async function runSubmitPrefillFlow(
   deps: { t: TFunction; notify: Notify },
   args: SubmitPrefillFlowArgs,

@@ -11,7 +11,7 @@ import type {
 import { CMD } from '../api';
 import { tauriInvoke } from './client';
 
-/** 开源广场清单（后端按需拉取，失败降级本地快照并置 `is_stale`）。 */
+/** 广场清单（后端按需拉取，失败降级本地快照并置 `is_stale`）。 */
 export async function getLaunchpadFeed(forceRefresh = false): Promise<LaunchpadFeedResponse> {
   const res = await tauriInvoke<LaunchpadFeedResponse>(CMD.getLaunchpadFeed, { forceRefresh });
   return {
@@ -22,7 +22,7 @@ export async function getLaunchpadFeed(forceRefresh = false): Promise<LaunchpadF
   };
 }
 
-/** 开源广场卡片讨论脉冲：从 GitHub Discussions 拉取最新顶帖数、评论数、已顶态与源仓统计并落库。 */
+/** 广场卡片讨论脉冲：从 GitHub Discussions 拉取最新顶帖数、评论数、已顶态与源仓统计并落库。 */
 export async function syncLaunchpadDiscussions(
   forceRefresh = false,
 ): Promise<LaunchpadPulseItem[]> {
@@ -125,7 +125,7 @@ export async function toggleLaunchpadReaction(
   });
 }
 
-/** 开源广场应用内投稿预检（只读核验坐标、OSI 协议、Release 安装包与图标）。 */
+/** 广场应用内投稿预检（只读核验坐标、OSI 协议、Release 安装包与图标）。 */
 export async function preflightLaunchpadSubmission(
   repoUrl: string,
   customIconUrl?: string,

@@ -1,4 +1,4 @@
-/** 待收录草稿表单卡：包含坐标、核心、补充、运行时四个分段与固定页脚操作栏。 */
+/** 收录草稿表单卡：包含坐标、核心、补充、运行时四个分段与固定页脚操作栏。 */
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {

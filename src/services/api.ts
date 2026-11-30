@@ -289,7 +289,7 @@ export const tauriApi = {
   unstarApp: socialApi.unstarApp,
   fetchStarredStatus: socialApi.fetchStarredStatus,
 
-  // Launchpad（开源广场）
+  // Launchpad（广场）
   getLaunchpadFeed: launchpadApi.getLaunchpadFeed,
   syncLaunchpadDiscussions: launchpadApi.syncLaunchpadDiscussions,
   getLaunchpadDiscussion: launchpadApi.getLaunchpadDiscussion,

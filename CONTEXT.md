@@ -29,7 +29,7 @@
 | **应用内仅下载** | `Download-Only` | 宿主不可安装的资产经应用内通道下载落盘、不调用安装器的模式，复用安装通道的镜像改写、SHA-256 校验与进度事件，落盘后可一键定位文件。 | 浏览器下载、直链下载 |
 | **便携版应用** | `Portable App` | 免安装 ZIP/二进制 tarball，解压至 AppData（仅本平台可装），自动创建桌面快捷方式与提供卸载清理。 | 绿色软件、免安装版 |
 | **品牌图标** | `Brand Icon` | 白底圆角卡片上一笔画成的绿色新芽，只有一套配色，由 `scripts/gen-app-icon.mjs` 生成母版并烘焙全平台图标，详见 ADR-0032。 | 软件LOGO、系统图标、双模图标 |
-| **协议深层链接** | `Deep Linking` | 系统级 `zstore://` URL Scheme，支持外部一键呼起客户端直达详情、安装、搜索、开发者主页、开源广场、指定视图或可分享应用合集（`zstore://collection`，仅预览且需显式勾选确认安装）。 | 外部协议、跳转链接 |
+| **协议深层链接** | `Deep Linking` | 系统级 `zstore://` URL Scheme，支持外部一键呼起客户端直达详情、安装、搜索、开发者主页、广场、指定视图或可分享应用合集（`zstore://collection`，仅预览且需显式勾选确认安装）。 | 外部协议、跳转链接 |
 | **版本控制规则** | `Update Rule` | 持久化于本地 SQLite 的应用更新策略，支持跳过指定版本、永久锁定版本（不检测更新）与隐藏特定仓库（移出主列表但保留规则管理入口）；不含策略的规则自动删除。 | 忽略更新、锁定版本 |
 | **SHA-256 完整性校验** | `Checksum Verification` | 下载后强制 SHA-256 流式校验，与官方 `Checksum Manifest` 比对（详见 ADR-0004）。 | Authenticode、证书校验、安全验签 |
 | **存量应用管理** | `External App Management` | 多源扫描操作系统已安装软件，经倒排索引与边界打分匹配精选收录库，用户核对后一键纳入管理并接管更新（ADR-0028）。 | 软件扫描、外部导入、应用纳管 |
@@ -42,11 +42,12 @@
 | **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `zstore://update-check-progress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
 | **统一配置中枢** | `Unified Project Config` | `src-tauri/config.toml` 作为超参与默认配置的单一配置源 (SSOT)，结合编译期内置兜底与运行期重载。 | 配置文件、硬编码常量 |
 | **规范应用标识** | `Canonical App Id` | 全系统唯一应用标识，统一为小写 `owner/repo`（GitHub）、`forge:owner/repo` 或 `forge:host/owner/repo`；所有入站标识均须经 `canonical_app_id()` 归一化。详见 ADR-0010。 | 随机 UUID、应用别名 ID |
-| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`src-tauri/src/icons/fetch.rs`），供搜索、趋势、Star 列表与开源广场共用；只做探测与调度、不触 DB，命中通过 `zstore://icon-ready` 发射并由前端 `iconStore` 统一收口。 | 图标管道、补图核心 |
+| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`src-tauri/src/icons/fetch.rs`），供搜索、趋势、Star 列表与广场共用；只做探测与调度、不触 DB，命中通过 `zstore://icon-ready` 发射并由前端 `iconStore` 统一收口。 | 图标管道、补图核心 |
 | **搜索列表缓存** | `Search List Cache` | 在线搜索与 Star 列表的分页有序 id 索引（前端内存 + 在线搜索 SQLite `search_list_cache`），与卡片数据分离存储、按 id 共享水合；登出时清除私有快照。见 ADR-0027。 | 搜索缓存、结果缓存 |
-| **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、开源广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
+| **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
 | **Star 列表快照缓存** | `Starred Feed Cache` | 星标页「Star 同步」的 SQLite 瘦索引快照（`starred_feed_cache`），按页有序保存 id 并配合 `repo_card_cache` 批量水合；`@me:` 私有快照随登出清除。见 ADR-0027。 | Star 缓存、收藏快照 |
-| **待收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；待收录页分草稿 / 待提交 / 已提交 / 已归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
+| **收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；收录页分草稿 / 待提交 / 已提交 / 已归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
+| **收录页** | `Pending` (`pending`) | 侧栏「发现」组下的独立视图（侧栏与页头显示「收录」），整理收录草稿、本地收录并提交 Issue。「收录」一词另有两处用法须区分：卡片上的「收录」按钮即**移入收录**（把未收录应用存为收录草稿，`moveInToDraft`），「已收录/未收录」是卡片收录态；文档与注释中视图写作「收录页」、操作写作「移入收录」。 | 待收录、草稿箱页 |
 | **自维护** | `Maintained` | 用户在本地自维护的收录条目（`custom_apps` 未归档行），经 overlay 合并进入目录视图并以 `source=local` 标识，远端命中后自动转正归档。 | 本地条目、自定义应用 |
 | **转正** | `Graduated` | 自维护草稿被远端精选收录库正式收录（`sync_catalog` 命中 canonical id），本地行自动归档并退出合并视图。 | 毕业、上岸、合并完成 |
 | **已收录/未收录** | `Cataloged/Uncataloged` | 卡片收录态徽标：id 命中精选收录库或本地库为已收录，否则为未收录（走详情或富卡缓存读卡）；与自维护/转正正交。 | 收录状态、有无收录 |
@@ -70,8 +71,8 @@
 | **关键词相关度** | `Keyword Relevance` | 两个应用在目录别名、开源平替元数据与简介词元上的 IDF 加权重合度，是相似推荐的主信号：不达标时同分类、同作者不能单独构成相似（见 ADR-0031）。 | 标签相似度、分类相似度 |
 | **仓库特征信号** | `Repo Affinity Signal` | 持久化于本地 `user_repo_signals` 表的用户 GitHub Star、Fork 与自有仓库元数据，在登录与跨周期启动时通过 ETag 条件请求静默同步。 | 仓库历史、远端画像 |
 | **本地隐私数据看板** | `Affinity Privacy Audit Panel` | 设置页「用户画像」分组中的审计与控制组件（`AffinityPrivacyRow`，锚点 `#settings-affinity`），展示本地信号计数与偏好摘要，提供本地行为/GitHub 信号双开关、立即同步与清空反馈。 | 推荐设置面板、隐私开关 |
-| **开源广场** | `Launchpad` (`launchpad`) | 侧栏「发现」组下的独立视图，展示独立开发者新锐开源作品的置顶推荐与最新上架流，支持 Star、GitHub Discussions 评论/顶帖与安装；数据来自 `superMC5657/z-store-launchpad`，与精选目录物理隔离。详见 ADR-0029。 | 新品市场、推广页、广告位 |
-| **置顶推荐** | `Spotlight` | 开源广场顶部的置顶赞助坑位，可展示精选开源新品或经人工审核的开发者向商业赞助；到期自动撤出且卡片恒带单色 `.status-tag`，绝不进入精选目录与推荐打分。 | 竞价排名、推荐权重位 |
+| **广场** | `Launchpad` (`launchpad`) | 侧栏「发现」组下的独立视图，展示独立开发者新锐开源作品的置顶推荐与最新上架流，支持 Star、GitHub Discussions 评论/顶帖与安装；数据来自 `superMC5657/z-store-launchpad`，与精选目录物理隔离。详见 ADR-0029。 | 新品市场、推广页、广告位 |
+| **置顶推荐** | `Spotlight` | 广场顶部的置顶赞助坑位，可展示精选开源新品或经人工审核的开发者向商业赞助；到期自动撤出且卡片恒带单色 `.status-tag`，绝不进入精选目录与推荐打分。 | 竞价排名、推荐权重位 |
 | **作者自荐语** | `Maker Note` | 作者投稿时填写的一句话介绍（`maker_note` / 可选 `maker_note_en`），在广场卡片上以引用块呈现。 | 广告语、Slogan |
 | **开源平替元数据** | `Commercial Alternatives Metadata` | 附着在已通过 D1 门禁的开源应用上的商业/闭源软件替代关键词与标签（`alternatives` + 内置映射），仅用于检索召回与可解释标识，绝不入库为独立条目。详见 ADR-0030。 | 商业软件条目、闭源列表 |
 | **相似开源项目** | `Similar Open-Source Projects` | 详情页底部零网络推荐栏，复用 `CatalogIdf` 与 `seed_similarity_with_idf` 计算同赛道开源替代与可解释理由（作者 / 共享关键词 / 分类），支持弹窗内原地跳转对比。详见 ADR-0030。 | 猜你喜欢、竞品广告 |
@@ -82,10 +83,10 @@
 
 1. **D1 精选库纯粹开源 (Strictly FLOSS Catalog)**:
    - 精选收录库（`z-store-catalog`）、分类、趋势、搜索与本地推荐仅收录和分发托管于主流开源平台且拥有 OSI 认证开源协议的软件，严禁混入闭源软件或商业推广；开源协议门禁经 `src-tauri/config.toml [license_gate]` 可配（关闭仅放行本地草稿提交并记录审计日志，见 ADR-0018）。
-   - 开源广场（Launchpad）的普通上架流仅面向符合 OSI 协议与可安装门槛的开源新品；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `.status-tag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
+   - 广场（Launchpad）的普通上架流仅面向符合 OSI 协议与可安装门槛的开源新品；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `.status-tag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
 2. **D2 零服务器成本与解耦清单同步 (Serverless Direct API & Decoupled Manifest Sync)**:
    - 客户端从 `superMC5657/z-store-catalog` 增量同步精选应用元数据，本地内置 `catalog.json` 作种子与离线兜底（ADR-0009）。
-   - 开源广场清单仅在进入广场视图或广场深链时按需拉取（经 `src-tauri/src/forge/http.rs` 与精选目录共用的无令牌清单传输：ETag 条件请求，官方源首跳失败可经镜像校验重试），清单快照与讨论脉冲落在隔离缓存表（`launchpad_feed_cache` / `launchpad_discussion_cache`），永不写入 `catalog_apps` / `custom_apps`；讨论区已登录走 GraphQL，未登录走匿名 REST 只读降级（ADR-0029）。
+   - 广场清单仅在进入广场视图或广场深链时按需拉取（经 `src-tauri/src/forge/http.rs` 与精选目录共用的无令牌清单传输：ETag 条件请求，官方源首跳失败可经镜像校验重试），清单快照与讨论脉冲落在隔离缓存表（`launchpad_feed_cache` / `launchpad_discussion_cache`），永不写入 `catalog_apps` / `custom_apps`；讨论区已登录走 GraphQL，未登录走匿名 REST 只读降级（ADR-0029）。
    - 应用详情与构建资产通过 `ForgeProvider` 直连各代码源官方 API 获取，不设中心化聚合后端。
    - 后端 `CatalogService`（`src-tauri/src/github/catalog_service.rs`）统一持有远端精选目录（`catalog_apps`）与本地收录 overlay（`custom_apps`）：目录覆盖与本地库变更在其内部完成 SQLite 事务、内存索引刷新、`is_cataloged` 回填、图标槽收录标记与已收录富卡清理，并负责检索、坐标解析、列表投影及在 `AppSummary` / `AppDetail` 上权威盖章 `source` 与 `is_cataloged`。
    - 仓储层（`src-tauri/src/repositories/`）承载应用详情决议（`detail_service.rs`：完整详情、平台轻量回填与轻量 Release 的唯一编排点，内含 `Cache TTL`、ETag 条件请求、多源 `ForgeProvider` 拉取与 `Checksum Manifest` 填充）、详情同事务落盘（`DetailRepository`，`detail_repo.rs`）与单仓富卡批量水合及远端载荷写透（`CardHydrator`，`card_hydrator.rs`）；命令层只做参数校验与返回映射。
@@ -101,7 +102,7 @@
    - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:
-   - API 请求、图标/CDN 下载、清单同步、安装包下载与趋势直连使用物理隔离的 `reqwest::Client` 池；图标/CDN 池、清单池与趋势直连池绝不携带认证 Token（ADR-0012）；清单池由精选目录与开源广场共用（`forge/http.rs::manifest_client`）。
+   - API 请求、图标/CDN 下载、清单同步、安装包下载与趋势直连使用物理隔离的 `reqwest::Client` 池；图标/CDN 池、清单池与趋势直连池绝不携带认证 Token（ADR-0012）；清单池由精选目录与广场共用（`forge/http.rs::manifest_client`）。
    - 各类长生命周期池均以系统代理签名为键复用与原子热重建，镜像下载通道按需将镜像 host 加入 per-client `no_proxy` 豁免（ADR-0025）。
 6. **D6 有限并发 (Bounded Concurrency)**:
    - 明星榜、更新检查、SimpleIcons 验图、趋势 enrich 与 `IconFetch` 均受有界并发池约束，按原序或世代受控回填，避免突发请求打爆配额或连接数（ADR-0015）。
@@ -113,6 +114,6 @@
    - 趋势抓榜经共享 API 池抓取（doforce 走直连优先、失败经系统代理回退并截断响应体积），结合分档内存与 SQLite 瘦索引快照（`trend_board_cache` 只存排行 id 索引），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
    - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
-    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与开源广场，四路通道（搜索 / 趋势 / Star 列表 / 开源广场）由 `src-tauri/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `zstore://icon-ready` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
+    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `src-tauri/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `zstore://icon-ready` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
     - 前端图标写入收口于 `src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `zstore://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标与正文插图/头像经后端单飞落盘后以 `data:` 渲染，避免前后端双发（ADR-0025）。
     - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测。

@@ -1,4 +1,4 @@
-# ADR-0029：开源广场——独立静态清单、置顶推荐边界与零重授权的 Discussions 社交通道
+# ADR-0029：广场——独立静态清单、置顶推荐边界与零重授权的 Discussions 社交通道
 
 - 状态：Accepted
 - 日期：2026-11-16
@@ -16,14 +16,14 @@
 ### 2.1 双仓物理隔离
 
 - 广场数据托管在独立公开仓库 `superMC5657/z-store-launchpad` 的 `launchpad.json`（`version: 1`），由 `[launchpad].default_source_url` 指向；不混入 `catalog.json`。
-- 客户端只在进入「开源广场」视图或收到 `zstore://launchpad/...` 深链时拉取清单，启动阶段不预取。
+- 客户端只在进入「广场」视图或收到 `zstore://launchpad/...` 深链时拉取清单，启动阶段不预取。
 - 清单落在独立快照表 `launchpad_feed_cache`（单条 ≤ 512 KiB、最多 3 行、14 天离线窗口），实时讨论计数、本人顶帖态与源仓统计落在 `launchpad_discussion_cache`（最多 500 行、14 天离线窗口，两者均随 `prune_bounded_caches` 清扫，登出清除 `viewer_has_upvoted`）与 `api_etag_cache`；永不写入 `catalog_apps` / `custom_apps`。精选、最新入库、分类、趋势与本地目录搜索都不读广场数据。
-- 未收录条目按 ADR-0027 非破坏写入 `repo_card_cache`（已收录跳过、`data:` 图标剥空），点击后复用 `AppDetailModal` + `ForgeProvider` 拉取 Release 与 README，安装仍走 SHA-256 校验与镜像通道。已转正进入目录的条目经 `CatalogService::stamp_summary` 透出收录态；未收录卡片提供「移入待收录」衔接转正流程。
+- 未收录条目按 ADR-0027 非破坏写入 `repo_card_cache`（已收录跳过、`data:` 图标剥空），点击后复用 `AppDetailModal` + `ForgeProvider` 拉取 Release 与 README，安装仍走 SHA-256 校验与镜像通道。已转正进入目录的条目经 `CatalogService::stamp_summary` 透出收录态；未收录卡片提供「移入收录」衔接转正流程。
 - 上游不可达、返回 429/5xx 或畸形数据时只降级广场视图：回退快照并置 `is_stale`，无快照时页内重试。
 
 ### 2.2 D1 与置顶赞助的边界
 
-- 开源广场的免费普通上架流仍面向公开开源仓库、37 项 OSI 协议白名单（与 `[license_gate]` 同源）且含可安装构建资产的开源项目。
+- 广场的免费普通上架流仍面向公开开源仓库、37 项 OSI 协议白名单（与 `[license_gate]` 同源）且含可安装构建资产的开源项目。
 - 顶部置顶推荐（`Spotlight`，坑位上限 4 个）为项目的商业赞助展示区：既可展示开源新品置顶，也可接入经维护者人工审核的开发者向商业赞助与广告，用于支持项目可持续维护。商业赞助不写入 `catalog_apps` / `custom_apps`，不参与首页与分类推荐打分，也不污染精选收录库的纯净性。
 - `pin_until` 双端过期守卫：数据仓每日工作流撤下到期置顶；客户端解析时对 `pin_until <= now` 的条目实时撤回「最新上架」流，并保证整页同一 `id` 只出现一次。
 - 置顶卡片恒带单色 `.status-tag`（`置顶推荐` / `Spotlight` 或赞助标识），保持 Linear 单色视觉克制，不使用彩色实心广告标、弹窗或强干扰广告形式。

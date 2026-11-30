@@ -1,4 +1,4 @@
-/** 测试演示站待收录、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
+/** 测试演示站收录页、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { demoStore, hydrateDemoStore, resetDemoStore } from '../demoState';
 import {

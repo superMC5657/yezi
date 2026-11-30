@@ -13,7 +13,7 @@
 [![Release](https://img.shields.io/github/v/release/superMC5657/z-store?label=release&color=111111)](https://github.com/superMC5657/z-store/releases/latest) [![Stars](https://img.shields.io/github/stars/superMC5657/z-store?style=flat&color=111111)](https://github.com/superMC5657/z-store/stargazers) [![License](https://img.shields.io/badge/license-GPL--3.0--only-111111)](LICENSE)<br>
 ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(源码编译)-000000?logo=apple&logoColor=white)
 
-**[下载](https://z-store-web.pages.dev/zh/download)** &nbsp;·&nbsp; **[在线体验](https://z-store-demo.pages.dev)** &nbsp;·&nbsp; **[文档](https://z-store-web.pages.dev/zh/docs)** &nbsp;·&nbsp; **[精选收录库](https://github.com/superMC5657/z-store-catalog)** &nbsp;·&nbsp; **[开源广场](https://github.com/superMC5657/z-store-launchpad)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[下载](https://z-store-web.pages.dev/zh/download)** &nbsp;·&nbsp; **[在线体验](https://z-store-demo.pages.dev)** &nbsp;·&nbsp; **[文档](https://z-store-web.pages.dev/zh/docs)** &nbsp;·&nbsp; **[精选收录库](https://github.com/superMC5657/z-store-catalog)** &nbsp;·&nbsp; **[广场](https://github.com/superMC5657/z-store-launchpad)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 </div>
 
@@ -26,7 +26,7 @@ GitHub 上好用的开源软件很多，却散落在数以百万计的仓库里�
 ZStore 把这两头连在了一起，而且不依赖任何中心服务器：
 
 - **帮用户找软件**：内置 360+ 款 GitHub 热门开源软件，可以看每日 / 每周 / 每月趋势榜、最新入库和本地推荐，也能随时换成你自己或社区维护的清单（`catalog.json`）。
-- **帮开发者找用户（开源广场）**：做出了新作品却缺第一批用户？提一个 GitHub Issue 就能免费上架**开源广场（Launchpad）**，附上一句话自荐语。用户在商店里就能看到它、`+1` 顶帖、讨论、点 Star，并一键试装。
+- **帮开发者找用户（广场）**：做出了新作品却缺第一批用户？提一个 GitHub Issue 就能免费上架**广场（Launchpad）**，附上一句话自荐语。用户在商店里就能看到它、`+1` 顶帖、讨论、点 Star，并一键试装。
 - **顺带管好安装和更新**：找到想用的软件后，ZStore 会帮你挑对安装包、校验 SHA-256、接管电脑里早已装好的开源软件，并统一检查更新。
 
 如果你早就清楚要装什么，习惯在终端敲一句 `winget` 或 `brew` 装完就走，那你并不需要它。ZStore 解决的是两个问题：**去哪发现好用的开源软件**，以及**做出来的开源新作怎么被人看见**。
@@ -36,13 +36,13 @@ ZStore 把这两头连在了一起，而且不依赖任何中心服务器：
 **想找软件？**
 
 1. 先在浏览器里打开 **[在线体验](https://z-store-demo.pages.dev)** 逛一逛，或从 **[z-store-web.pages.dev](https://z-store-web.pages.dev/zh/download)** / **[GitHub Releases](https://github.com/superMC5657/z-store/releases)** 下载 **Windows**（`.exe`）或 **Linux**（`.AppImage` / `.deb`）安装包。macOS 用户目前请[从源码构建](#从源码构建)。
-2. 打开即可浏览**精选**、**最新**、**趋势**、**开源广场**和**分类**。内置清单断网也能秒开，联网后会从 [z-store-catalog](https://github.com/superMC5657/z-store-catalog) 同步新收录。
+2. 打开即可浏览**精选**、**最新**、**趋势**、**广场**和**分类**。内置清单断网也能秒开，联网后会从 [z-store-catalog](https://github.com/superMC5657/z-store-catalog) 同步新收录。
 3. 按 `⌘K` / `Ctrl+K` 可同时搜索本地库和整个 GitHub；想用别人或团队维护的清单，在 **设置 → 收录清单** 填入自定义 `catalog.json` 地址即可。
 
 **做了开源作品想找用户？**
 
-- 到 **[z-store-launchpad](https://github.com/superMC5657/z-store-launchpad)** 按模板提交投稿 Issue。审核合入后，作品就会出现在开源广场，同时附上一条 `zstore://launchpad/owner/repo` 直达链接和 README 徽章。
-- 已经成熟的项目，可以在应用内的**待收录**里整理成草稿，一键生成 Issue，投稿到 **[z-store-catalog](https://github.com/superMC5657/z-store-catalog)**。
+- 到 **[z-store-launchpad](https://github.com/superMC5657/z-store-launchpad)** 按模板提交投稿 Issue。审核合入后，作品就会出现在广场，同时附上一条 `zstore://launchpad/owner/repo` 直达链接和 README 徽章。
+- 已经成熟的项目，可以在应用内的**收录**里整理成草稿，一键生成 Issue，投稿到 **[z-store-catalog](https://github.com/superMC5657/z-store-catalog)**。
 
 ## 功能
 
@@ -50,17 +50,17 @@ ZStore 把这两头连在了一起，而且不依赖任何中心服务器：
 
 | | |
 | :-- | :-- |
-| **精选收录 + 社区清单** | 内置 360+ 款 GitHub 热门开源软件，并从独立仓库 [z-store-catalog](https://github.com/superMC5657/z-store-catalog) 增量同步。清单源可随时换成任何社区维护的 `catalog.json`；遇到尚未收录的好软件，也能先在**待收录**里记入本地库，直接搜索和安装，再一键生成 Issue 投稿到官方清单。 |
+| **精选收录 + 社区清单** | 内置 360+ 款 GitHub 热门开源软件，并从独立仓库 [z-store-catalog](https://github.com/superMC5657/z-store-catalog) 增量同步。清单源可随时换成任何社区维护的 `catalog.json`；遇到尚未收录的好软件，也能先在**收录**里记入本地库，直接搜索和安装，再一键生成 Issue 投稿到官方清单。 |
 | **趋势榜与最新入库** | 内置 GitHub 日榜、周榜、月榜和新秀榜，另有按收录时间倒序的**最新**视图，不错过刚火起来的项目。 |
 | **本地口味推荐** | **精选**页根据你本地的收藏、安装和浏览习惯排序推荐，全部在本机计算，不上传云端。 |
 | **跨平台双维筛选** | 任意页面都能按平台（Windows / macOS / Linux / Android / iOS）和 10 大分类交叉筛选。 |
 | **不止 GitHub** | 除了在线搜索整个 GitHub，也原生支持 **Codeberg**、**GitLab**、**Forgejo** 和**自建 Gitea**。 |
 
-### 2 · 帮开发者找用户：Vibe Coding 的新品门户（开源广场）
+### 2 · 帮开发者找用户：Vibe Coding 的新品门户（广场）
 
 用 AI / Vibe Coding 花一个周末做出了好用的开源小工具，却不知道去哪找第一批真实用户？
 
-**开源广场（Launchpad）** 是专为独立开源新作准备的曝光入口。它和精选收录库完全分开，不用苦等沉淀期，刚发布就能被逛商店的人看到。
+**广场（Launchpad）** 是专为独立开源新作准备的曝光入口。它和精选收录库完全分开，不用苦等沉淀期，刚发布就能被逛商店的人看到。
 
 - **应用内预检 + 一个 Issue 免费上架**：在商店内直接使用**投稿预检向导**（或前往 [z-store-launchpad](https://github.com/superMC5657/z-store-launchpad) 按模板提交），提交前当场核验公开仓库可达性、37 项 OSI 开源协议门禁、Release 可安装资产与图标探测效果，并在弹窗内实时预览广场卡片，通过后一键打开预填好的 GitHub Issue 表单确认提交。
 - **应用内直接互动**：用户在 ZStore 里就能看介绍、点 `+1` 顶帖、通过 GitHub Discussions 提建议、点 **Star**，还能直接点**安装**试用。
@@ -82,7 +82,7 @@ ZStore 把这两头连在了一起，而且不依赖任何中心服务器：
 <br>
 
 ```sh
-zstore://launchpad/owner/repo      # 打开开源广场中的某个新品
+zstore://launchpad/owner/repo      # 打开广场中的某个新品
 zstore://app/localsend/localsend   # 打开应用详情
 zstore://install/videolan/vlc      # 唤起安装确认弹窗（绝不静默安装）
 zstore://search?q=markdown         # 在 ZStore 中搜索
@@ -95,11 +95,11 @@ zstore://view/updates              # 直达可用更新列表
 
 ## 隐私
 
-ZStore 没有后端服务器，不做任何埋点或遥测——开源广场的展示、点击和安装同样不会被追踪上报。
+ZStore 没有后端服务器，不做任何埋点或遥测——广场的展示、点击和安装同样不会被追踪上报。
 
 你的浏览记录、搜索历史、收藏、更新规则和推荐偏好都保存在本机的 SQLite 数据库里。你可以随时在 **设置 → 用户画像** 中关闭本地行为或 GitHub 信号的推荐。
 
-GitHub 登录是可选的，通过 Device Flow 完成，用于提升 API 配额、导入自己的 Star 列表，以及在开源广场顶帖和评论。令牌只保存在本机，导出备份时也会被排除。
+GitHub 登录是可选的，通过 Device Flow 完成，用于提升 API 配额、导入自己的 Star 列表，以及在广场顶帖和评论。令牌只保存在本机，导出备份时也会被排除。
 
 ## 从源码构建
 

@@ -610,7 +610,7 @@ export interface TrendsResult {
   stale?: boolean;
 }
 
-// ── 开源广场（Launchpad）IPC 契约（响应字段 snake_case，与 Rust `launchpad::models` 一致）──
+// ── 广场（Launchpad）IPC 契约（响应字段 snake_case，与 Rust `launchpad::models` 一致）──
 
 interface LaunchpadMaker {
   login: string;

@@ -5,7 +5,7 @@ import { argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 import backendConfigToml from '../../../src-tauri/config.toml?raw';
 
 /**
- * 「待收录」草稿域 mock：读写 `DemoStore.customApps`，模拟状态流转门禁、列表排序与 Issue 预填生成。
+ * 「收录」草稿域 mock：读写 `DemoStore.customApps`，模拟状态流转门禁、列表排序与 Issue 预填生成。
  */
 
 /** 与后端 `CATALOG_REPO_ISSUES_URL` 同值。 */

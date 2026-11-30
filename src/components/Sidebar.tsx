@@ -25,7 +25,7 @@ interface SidebarProps {
   onResetPlatforms?: () => void;
   /** 可选的各平台应用数量统计；由上层作为属性传入，本组件不自行计算。 */
   platformCounts?: Record<PlatformId, number>;
-  /** 待收录草稿与待提交条目的计数徽标；缺席或为 0 时不渲染。 */
+  /** 收录草稿与待提交条目的计数徽标；缺席或为 0 时不渲染。 */
   pendingCount?: number;
 }
 

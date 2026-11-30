@@ -1,5 +1,5 @@
 /**
- * 待收录页测试装配：挂载真实 `useCustomApps`，在 `tauriApi` 接缝上替换一个内存草稿后端。
+ * 收录页测试装配：挂载真实 `useCustomApps`，在 `tauriApi` 接缝上替换一个内存草稿后端。
  * 只供单测导入（依赖 vitest）。
  */
 import React from 'react';

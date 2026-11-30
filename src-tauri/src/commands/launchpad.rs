@@ -1,4 +1,4 @@
-//! 开源广场（Launchpad）IPC 适配层：参数透传至 `crate::launchpad` 领域接口。
+//! 广场（Launchpad）IPC 适配层：参数透传至 `crate::launchpad` 领域接口。
 
 use crate::launchpad::discussion::LaunchpadDiscussions;
 use crate::launchpad::{
@@ -17,7 +17,7 @@ fn discussions(state: &AppState) -> LaunchpadDiscussions<'_> {
     }
 }
 
-/// 开源广场清单：按需拉取（启动阶段不预取），失败降级本地快照；缺图标条目交后台补图。
+/// 广场清单：按需拉取（启动阶段不预取），失败降级本地快照；缺图标条目交后台补图。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_launchpad_feed(
     app_handle: AppHandle,
@@ -30,7 +30,7 @@ pub async fn get_launchpad_feed(
     Ok(feed.response)
 }
 
-/// 开源广场实时讨论脉冲：批量拉取顶帖数、评论数、本人顶帖态与源仓星数并落盘。
+/// 广场实时讨论脉冲：批量拉取顶帖数、评论数、本人顶帖态与源仓星数并落盘。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn sync_launchpad_discussions(
     state: State<'_, AppState>,
@@ -153,7 +153,7 @@ pub async fn toggle_launchpad_reaction(
         .map_err(Into::into)
 }
 
-/// 开源广场应用内投稿预检（只读）。
+/// 广场应用内投稿预检（只读）。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn preflight_launchpad_submission(
     state: State<'_, AppState>,
