@@ -223,8 +223,8 @@
     "move_in": "Collect",
     "moving_in": "Collecting…",
     "move_in_hint": "Save as local draft",
-    "moved_in": "Moved to catalog drafts: {{id}}",
-    "move_in_failed": "Failed to move to catalog: {{error}}"
+    "moved_in": "Saved as local draft: {{id}}",
+    "move_in_failed": "Failed to collect: {{error}}"
   },
   "latest": {
     "title": "Latest",
