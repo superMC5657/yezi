@@ -53,22 +53,6 @@ pub enum MatchReason {
     Version,
 }
 
-#[cfg(test)]
-impl MatchReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ExactName => "exact_name",
-            Self::PrefixName => "prefix_name",
-            Self::Alias => "alias",
-            Self::Executable => "executable",
-            Self::BundleId => "bundle_id",
-            Self::InstallDir => "install_dir",
-            Self::Publisher => "publisher",
-            Self::Version => "version",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScannedRawApp {
     pub display_name: String,
