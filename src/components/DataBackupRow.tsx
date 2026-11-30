@@ -294,7 +294,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={() => void runAction('apps_export', () => exportInstalledAppsBackup(t), 'backup.export_failed')}
           disabled={installedCount === 0 || busyAction !== null}
         >
@@ -308,7 +308,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
 
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={() => void runAction('backup_export', () => exportUserDataBackup(t), 'backup.export_failed')}
           disabled={busyAction !== null}
         >
@@ -324,7 +324,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
 
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={() => fileInputRef.current?.click()}
           disabled={busyAction !== null}
         >
@@ -340,7 +340,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
 
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={() => void runAction('log_export', () => exportDiagnosticLogs(t), 'zlog.export_failed')}
           disabled={busyAction !== null}
         >
@@ -354,7 +354,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
 
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={() => void handleOpenLogDir()}
           disabled={busyAction !== null}
         >

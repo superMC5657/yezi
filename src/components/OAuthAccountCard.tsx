@@ -236,7 +236,7 @@ export const OAuthAccountCard: React.FC = () => {
             {user.is_expired ? (
               <button
                 type="button"
-                className="btn-fluent btn-secondary btn-compact"
+                className="btn-fluent btn-fill btn-compact"
                 disabled={isStarting}
                 onClick={handleLogin}
               >
@@ -246,7 +246,7 @@ export const OAuthAccountCard: React.FC = () => {
             ) : null}
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={handleLogout}
             >
               <LogOut size={13} strokeWidth={1.5} />
@@ -256,7 +256,7 @@ export const OAuthAccountCard: React.FC = () => {
         ) : (
           <button
             type="button"
-            className="btn-fluent btn-primary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             disabled={isStarting}
             onClick={handleLogin}
           >
@@ -288,7 +288,7 @@ export const OAuthAccountCard: React.FC = () => {
           </div>
           <button
             type="button"
-            className="btn-fluent btn-primary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             onClick={handleLogin}
             disabled={isStarting}
           >
@@ -317,7 +317,7 @@ export const OAuthAccountCard: React.FC = () => {
           </div>
           <button
             type="button"
-            className="btn-fluent btn-primary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             disabled={isStarting}
             onClick={handleLogin}
           >
@@ -338,8 +338,7 @@ export const OAuthAccountCard: React.FC = () => {
           style={{
             padding: '14px 16px',
             borderRadius: '8px',
-            background: 'var(--card-bg-subtle, rgba(255,255,255,0.03))',
-            border: '1px solid var(--border-color)',
+            background: 'var(--bg-fill-control)',
             display: 'flex',
             flexDirection: 'column',
             gap: '10px',
@@ -354,8 +353,7 @@ export const OAuthAccountCard: React.FC = () => {
                 letterSpacing: '3px',
                 padding: '6px 14px',
                 borderRadius: 'var(--radius-sm)',
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-acrylic-card)',
                 userSelect: 'all',
               }}
             >
@@ -363,7 +361,7 @@ export const OAuthAccountCard: React.FC = () => {
             </code>
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={handleCopyCode}
             >
               {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -371,7 +369,7 @@ export const OAuthAccountCard: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn-fluent btn-primary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={() => tauriApi.openUrl(session.verificationUri)}
             >
               <span>{t('oauth.open_auth_page')}</span>
@@ -379,7 +377,7 @@ export const OAuthAccountCard: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={handleCancelSession}
             >
               {t('common.cancel')}
