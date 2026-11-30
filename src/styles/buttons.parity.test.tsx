@@ -75,6 +75,7 @@ import type { AppDetailViewModel, AppSummary, InstalledApp, UpdateItem } from '.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const buttonsCss = fs.readFileSync(path.resolve(here, './components-buttons.css'), 'utf8');
 const segmentedCss = fs.readFileSync(path.resolve(here, './components-segmented.css'), 'utf8');
+const settingsCss = fs.readFileSync(path.resolve(here, './components-settings.css'), 'utf8');
 const modalCss = fs.readFileSync(path.resolve(here, './components-modal.css'), 'utf8');
 const titlebarCss = fs.readFileSync(path.resolve(here, './layout-titlebar.css'), 'utf8');
 
@@ -118,6 +119,15 @@ describe('CSS button scale & inverted optical parity', () => {
     expect(buttonsCss).toContain('.btn-danger {');
     expect(buttonsCss).toContain('.btn-danger-solid {');
     expect(buttonsCss).toContain('.btn-warning {');
+  });
+
+  it('defines the borderless btn-fill tier on the shared fill-control tokens', () => {
+    expect(buttonsCss).toMatch(/\.btn-fill\s*\{[^}]*background:\s*var\(--bg-fill-control\);/s);
+    expect(buttonsCss).toMatch(/\.btn-fill:hover:not\(:disabled\)\s*\{[^}]*var\(--bg-fill-control-hover\)/s);
+  });
+
+  it('settings styles never re-skin button tiers by container', () => {
+    expect(settingsCss).not.toMatch(/\.btn-(primary|secondary|ghost|fill|danger|warning)\b/);
   });
 
   it('keeps btn-primary free of height overrides and applies padding-box', () => {

@@ -142,35 +142,35 @@ export const ClientUpdateRow: React.FC = () => {
     switch (phase.kind) {
       case 'checking':
         return (
-          <button type="button" className="btn-fluent btn-compact btn-secondary" disabled>
+          <button type="button" className="btn-fluent btn-fill btn-compact" disabled>
             <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
             <span>{t('client_update.checking')}</span>
           </button>
         );
       case 'available':
         return (
-          <button type="button" className="btn-fluent btn-compact btn-primary" onClick={handleDownloadAndInstall}>
+          <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleDownloadAndInstall}>
             <Download size={13} strokeWidth={1.5} />
             <span>{t('client_update.download_and_install', { version: phase.version })}</span>
           </button>
         );
       case 'downloading':
         return (
-          <button type="button" className="btn-fluent btn-compact btn-secondary" disabled>
+          <button type="button" className="btn-fluent btn-fill btn-compact" disabled>
             <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
             <span>{phase.percent !== null ? t('client_update.downloading_percent', { percent: phase.percent }) : t('client_update.downloading_btn')}</span>
           </button>
         );
       case 'ready':
         return (
-          <button type="button" className="btn-fluent btn-compact btn-primary" onClick={handleRestart}>
+          <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleRestart}>
             <RotateCcw size={13} strokeWidth={1.5} />
             <span>{t('client_update.restart_btn')}</span>
           </button>
         );
       default:
         return (
-          <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={handleCheck}>
+          <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleCheck}>
             <Search size={13} strokeWidth={1.5} />
             <span>{t('client_update.check_btn')}</span>
           </button>

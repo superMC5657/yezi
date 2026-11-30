@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '../i18n';
 import { AffinityPrivacyRow } from './AffinityPrivacyRow';
 import { tauriApi } from '../services/api';
+
+/** 信号源分段开关中当前选中的选项文案（「关闭」/「开启」）。 */
+const sourceState = (source: 'local' | 'github') =>
+  screen.getByTestId(`affinity-source-${source}`).querySelector('.segmented-item.active')?.textContent;
+
+/** 信号源分段开关中指定文案的选项按钮。 */
+const sourceOption = (source: 'local' | 'github', label: '关闭' | '开启') =>
+  within(screen.getByTestId(`affinity-source-${source}`)).getByRole('tab', { name: label });
 
 afterEach(() => {
   cleanup();
@@ -48,18 +56,19 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
     expect(screen.getByTestId('affinity-privacy-top-signals').textContent).toContain('Rust / TypeScript');
 
     // 两个信号源开关各写各的设置键；旧后端只回 `enabled` 时两者随总开关
-    const localBtn = screen.getByTestId('affinity-toggle-local-btn');
-    const githubBtn = screen.getByTestId('affinity-toggle-github-btn');
-    expect(localBtn.getAttribute('aria-checked')).toBe('true');
-    expect(githubBtn.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(githubBtn);
+    expect(sourceState('local')).toBe('开启');
+    expect(sourceState('github')).toBe('开启');
+    // 点击已选中的一项不写设置
+    fireEvent.click(sourceOption('github', '开启'));
+    expect(saveSettingSpy).not.toHaveBeenCalled();
+    fireEvent.click(sourceOption('github', '关闭'));
     await waitFor(() => {
       expect(saveSettingSpy).toHaveBeenCalledWith('enable_github_affinity', 'false');
     });
     await waitFor(() => {
-      expect(screen.getByTestId('affinity-toggle-local-btn').hasAttribute('disabled')).toBe(false);
+      expect(sourceOption('local', '关闭').hasAttribute('disabled')).toBe(false);
     });
-    fireEvent.click(screen.getByTestId('affinity-toggle-local-btn'));
+    fireEvent.click(sourceOption('local', '关闭'));
     await waitFor(() => {
       expect(saveSettingSpy).toHaveBeenCalledWith('enable_local_affinity', 'false');
     });
@@ -82,9 +91,9 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
     });
     render(<AffinityPrivacyRow />);
     await waitFor(() => {
-      expect(screen.getByTestId('affinity-toggle-github-btn').getAttribute('aria-checked')).toBe('false');
+      expect(sourceState('github')).toBe('关闭');
     });
-    expect(screen.getByTestId('affinity-toggle-local-btn').getAttribute('aria-checked')).toBe('true');
+    expect(sourceState('local')).toBe('开启');
     expect(screen.getByTestId('affinity-sync-btn').hasAttribute('disabled')).toBe(true);
     const stats = screen.getByTestId('affinity-privacy-stats');
     const githubTag = stats.querySelector<HTMLElement>('[data-source="github"]');

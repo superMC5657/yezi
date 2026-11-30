@@ -254,6 +254,24 @@
   transform: scale(0.97);
 }
 
+/* 填充按钮：无描边浅填充底，与 inset 分段控件同一质感；设置页的全部动作按钮使用此层级 */
+.btn-fill {
+  background: var(--bg-fill-control);
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.btn-fill:hover:not(:disabled) {
+  background: var(--bg-fill-control-hover);
+  color: var(--text-primary);
+}
+
+.btn-fill:active:not(:disabled) {
+  background: var(--bg-fill-control-hover);
+  transform: scale(0.97);
+}
+
 /* 幽灵按钮的展开态：更新日志、更多菜单等开关在展开时保持 hover 底色 */
 .btn-ghost[aria-expanded="true"] {
   background: var(--btn-secondary-hover);

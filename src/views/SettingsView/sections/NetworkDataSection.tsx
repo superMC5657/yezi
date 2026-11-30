@@ -131,7 +131,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           />
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             onClick={handleTestProxy}
             disabled={isTestingProxy}
           >
@@ -140,7 +140,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           </button>
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             onClick={handleSaveProxy}
           >
             {t('settings.save_proxy')}
@@ -164,7 +164,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={() => setShowAdvancedSource(!showAdvancedSource)}
             >
               {showAdvancedSource ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
@@ -172,7 +172,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             </button>
             <button
               type="button"
-              className="btn-fluent btn-primary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={handleSyncCatalog}
               disabled={isSyncingCatalog}
             >
@@ -188,10 +188,6 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
               display: 'flex',
               gap: '8px',
               alignItems: 'center',
-              padding: '8px 12px',
-              borderRadius: 'var(--radius-sm)',
-              background: 'var(--bg-acrylic-thin)',
-              border: '1px solid var(--border-color)',
             }}
           >
             <input
@@ -209,14 +205,14 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
               <>
                 <button
                   type="button"
-                  className="btn-fluent btn-danger-solid btn-compact"
+                  className="btn-fluent btn-danger btn-tinted btn-compact"
                   onClick={handleSaveCatalogSource}
                 >
                   <span>{t('settings.catalog_confirm_switch')}</span>
                 </button>
                 <button
                   type="button"
-                  className="btn-fluent btn-secondary btn-compact"
+                  className="btn-fluent btn-fill btn-compact"
                   onClick={() => setIsCatalogSourceConfirming(false)}
                 >
                   <span>{t('common.cancel')}</span>
@@ -225,7 +221,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             ) : (
               <button
                 type="button"
-                className="btn-fluent btn-secondary btn-compact"
+                className="btn-fluent btn-fill btn-compact"
                 onClick={handleSaveCatalogSource}
               >
                 {catalogUrlSaved && <Check size={13} />}

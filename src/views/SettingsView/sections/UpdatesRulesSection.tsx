@@ -44,6 +44,7 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={updateFrequency}
           onChange={(val) => {
             const opt = [
@@ -74,6 +75,7 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={watchNotifyFrequency}
           onChange={(val) => {
             const opt = [
@@ -95,7 +97,7 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
         </div>
         <button
           type="button"
-          className="btn-fluent btn-secondary btn-compact"
+          className="btn-fluent btn-fill btn-compact"
           onClick={onOpenRules}
         >
           <Shield size={13} strokeWidth={1.5} />

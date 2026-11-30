@@ -7,6 +7,7 @@ import { tauriApi } from '../services/api';
 import { subscribeAffinityUpdated } from '../services/feed';
 import { getCategoryLabel } from '../utils/appHelper';
 import { useTransientFeedback } from './useTransientFeedback';
+import { SegmentedControl } from './SegmentedControl';
 
 const EMPTY_SUMMARY: AffinityProfileSummary = {
   enabled: true,
@@ -58,9 +59,9 @@ export const AffinityPrivacyRow: React.FC = () => {
   const localEnabled = summary.local_enabled ?? summary.enabled;
   const githubEnabled = summary.github_enabled ?? summary.enabled;
 
-  const handleToggleSource = async (source: AffinitySource) => {
+  const setSourceEnabled = async (source: AffinitySource, next: boolean) => {
     if (busyAction !== null) return;
-    const next = !(source === 'local' ? localEnabled : githubEnabled);
+    if (next === (source === 'local' ? localEnabled : githubEnabled)) return;
     setBusyAction('toggle');
     try {
       await tauriApi.saveSetting(SOURCE_SETTING_KEY[source], next ? 'true' : 'false');
@@ -134,6 +135,23 @@ export const AffinityPrivacyRow: React.FC = () => {
   ];
   const interestSeeds = summary.interest_seeds ?? [];
 
+  const sources = [
+    {
+      id: 'local' as const,
+      enabled: localEnabled,
+      icon: <Monitor size={14} strokeWidth={1.5} />,
+      label: 'affinity_privacy.local_source' as const,
+      hint: 'affinity_privacy.local_source_hint' as const,
+    },
+    {
+      id: 'github' as const,
+      enabled: githubEnabled,
+      icon: <GitHubIcon size={14} />,
+      label: 'affinity_privacy.github_source' as const,
+      hint: 'affinity_privacy.github_source_hint' as const,
+    },
+  ];
+
   const formattedSyncTime = summary.last_synced_at
     ? new Date(summary.last_synced_at * 1000).toLocaleString()
     : t('affinity_privacy.never_synced');
@@ -184,44 +202,8 @@ export const AffinityPrivacyRow: React.FC = () => {
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button
             type="button"
-            role="switch"
-            aria-checked={localEnabled}
-            data-testid="affinity-toggle-local-btn"
-            title={t('affinity_privacy.local_source_hint')}
-            className={`btn-fluent btn-compact ${localEnabled ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => void handleToggleSource('local')}
-            disabled={busyAction !== null}
-          >
-            <Monitor size={13} strokeWidth={1.5} />
-            <span>
-              {localEnabled
-                ? t('affinity_privacy.local_source_on')
-                : t('affinity_privacy.local_source_off')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={githubEnabled}
-            data-testid="affinity-toggle-github-btn"
-            title={t('affinity_privacy.github_source_hint')}
-            className={`btn-fluent btn-compact ${githubEnabled ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => void handleToggleSource('github')}
-            disabled={busyAction !== null}
-          >
-            <GitHubIcon size={13} />
-            <span>
-              {githubEnabled
-                ? t('affinity_privacy.github_source_on')
-                : t('affinity_privacy.github_source_off')}
-            </span>
-          </button>
-
-          <button
-            type="button"
             data-testid="affinity-sync-btn"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-fill btn-compact"
             title={githubEnabled ? undefined : t('affinity_privacy.sync_disabled_hint')}
             onClick={() => void handleSyncNow()}
             disabled={busyAction !== null || !githubEnabled}
@@ -242,7 +224,7 @@ export const AffinityPrivacyRow: React.FC = () => {
             <button
               type="button"
               data-testid="affinity-clear-feedback-btn"
-              className="btn-fluent btn-secondary btn-compact"
+              className="btn-fluent btn-fill btn-compact"
               onClick={() => void handleClearFeedback()}
               onBlur={() => setConfirmClearFeedback(false)}
               disabled={busyAction !== null}
@@ -257,6 +239,41 @@ export const AffinityPrivacyRow: React.FC = () => {
           )}
         </div>
       </div>
+
+      {sources.map((source) => (
+        <div
+          key={source.id}
+          data-testid={`affinity-source-${source.id}`}
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '16px',
+            paddingTop: '12px',
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div className="settings-row-info" style={{ minWidth: 0 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 510 }}>
+              {source.icon}
+              <span>{t(source.label)}</span>
+            </span>
+            <div className="settings-row-desc" style={{ marginTop: '2px' }}>
+              {t(source.hint)}
+            </div>
+          </div>
+          <SegmentedControl
+            variant="inset"
+            ariaLabel={t(source.label)}
+            value={source.enabled ? 'on' : 'off'}
+            onChange={(val) => void setSourceEnabled(source.id, val === 'on')}
+            options={[
+              { value: 'off', label: t('affinity_privacy.source_off'), disabled: busyAction !== null },
+              { value: 'on', label: t('affinity_privacy.source_on'), disabled: busyAction !== null },
+            ]}
+          />
+        </div>
+      ))}
 
       <div
         data-testid="affinity-privacy-stats"
