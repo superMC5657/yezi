@@ -18,8 +18,38 @@ export function toggleMaximizeWindow(): Promise<void> {
   return currentWindow().then((w) => w.toggleMaximize());
 }
 
-export function isWindowMaximized(): Promise<boolean> {
-  return currentWindow().then((w) => w.isMaximized());
+/**
+ * 订阅窗口最大化状态：立即回报一次当前值，之后每次窗口尺寸变化重新读取。
+ * 覆盖标题栏按钮之外的所有切换途径（拖出最大化、Aero Snap、Win+方向键、拖拽区原生双击）。
+ * 非 Tauri 环境为 no-op。返回取消订阅函数。
+ */
+export function watchWindowMaximized(onChange: (maximized: boolean) => void): () => void {
+  if (!isTauri) return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  const report = async (w: Window) => {
+    try {
+      const maximized = await w.isMaximized();
+      if (!disposed) onChange(maximized);
+    } catch {
+      // 窗口已销毁：忽略。
+    }
+  };
+  void currentWindow()
+    .then(async (w) => {
+      const off = await w.onResized(() => void report(w));
+      if (disposed) {
+        off();
+        return;
+      }
+      unlisten = off;
+      await report(w);
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 export function closeWindow(): Promise<void> {
