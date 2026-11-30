@@ -42,8 +42,6 @@ function pageFor(state: ProfileState): FeaturedPage {
   if (state === 'rich') shelves.push({ kind: 'explore', items: [pick(7, [{ kind: 'explore', category: 'games' }]), pick(10), pick(11)] });
   return {
     profile_state: state,
-    signal_count: personalized ? 7 : 0,
-    top_categories: personalized ? ['dev', 'office'] : [],
     hero: [
       pick(0, personalized ? [{ kind: 'seed', seed_id: APPS[15].id, relation: 'starred' }, { kind: 'category', category: 'dev' }] : []),
       pick(2),
@@ -394,8 +392,6 @@ describe('FeaturedView: platform filter empty state', () => {
       .mockRejectedValueOnce(new Error('network fail'))
       .mockResolvedValueOnce({
         profile_state: 'off',
-        signal_count: 0,
-        top_categories: [],
         hero: [pick(0)],
         shelves: [],
       });

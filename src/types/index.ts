@@ -300,8 +300,6 @@ export type ProfileState = 'off' | 'cold' | 'warm' | 'rich';
 /** 精选页整页货架（`get_featured_page`）。 */
 export interface FeaturedPage {
   profile_state: ProfileState;
-  signal_count: number;
-  top_categories: string[];
   hero: FeaturedPick[];
   shelves: FeaturedShelf[];
 }
