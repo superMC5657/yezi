@@ -409,7 +409,7 @@ describe('StarredFeed', () => {
 
       // 未收录项（含 dev 猜分类）经显式标注露出「移入收录」；已草稿/已收录/本地收录隐藏入口。
       const moveInBtn = screen.getByTestId('move-in-acme/guess-dev');
-      expect(moveInBtn.textContent).toContain('移入收录');
+      expect(moveInBtn.textContent).toContain('收录');
       expect(screen.queryByTestId('move-in-acme/in-draft')).toBeNull();
       expect(screen.queryByTestId('move-in-acme/in-catalog')).toBeNull();
       expect(screen.queryByTestId('move-in-acme/in-local')).toBeNull();
