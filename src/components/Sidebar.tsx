@@ -37,8 +37,8 @@ interface NavGroupConfig {
 interface NavItemConfig {
   id: ViewType;
   label: string;
-  /** footer：固定在侧栏底部、账号胶囊之上，不带分组标题。 */
-  groupId: 'discovery' | 'assets' | 'footer';
+  /** 侧栏中的位置：所属导航分组，或 `footer`（固定在侧栏底部、账号胶囊之上，不带分组标题）。 */
+  slot: 'discovery' | 'assets' | 'footer';
   icon: React.ReactNode;
   badge?: number;
 }
@@ -53,7 +53,7 @@ const NAV_GROUPS: ReadonlyArray<NavGroupConfig> = [
 /** 每个视图的导航元数据（键集即 VIEW_TYPES，缺项由类型检查兜住）。 */
 const NAV_ITEM_META = {
   home: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -62,7 +62,7 @@ const NAV_ITEM_META = {
     ),
   },
   latest: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
@@ -74,7 +74,7 @@ const NAV_ITEM_META = {
     ),
   },
   categories: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <rect width="7" height="7" x="3" y="3" rx="1.5" />
@@ -85,7 +85,7 @@ const NAV_ITEM_META = {
     ),
   },
   trends: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" />
@@ -96,7 +96,7 @@ const NAV_ITEM_META = {
     ),
   },
   launchpad: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="m3 11 18-5v12L3 14v-3z" />
@@ -105,7 +105,7 @@ const NAV_ITEM_META = {
     ),
   },
   pending: {
-    groupId: 'discovery',
+    slot: 'discovery',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
@@ -114,7 +114,7 @@ const NAV_ITEM_META = {
     ),
   },
   installed: {
-    groupId: 'assets',
+    slot: 'assets',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="m7.5 4.27 9 5.15" />
@@ -125,7 +125,7 @@ const NAV_ITEM_META = {
     ),
   },
   favorites: {
-    groupId: 'assets',
+    slot: 'assets',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
@@ -133,7 +133,7 @@ const NAV_ITEM_META = {
     ),
   },
   settings: {
-    groupId: 'footer',
+    slot: 'footer',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -199,7 +199,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems: NavItemConfig[] = VIEW_TYPES.map((id) => ({
     id,
     label: t(`nav.items.${id}`),
-    groupId: NAV_ITEM_META[id].groupId,
+    slot: NAV_ITEM_META[id].slot,
     icon: NAV_ITEM_META[id].icon,
     badge: badgeOf(id),
   }));
@@ -287,7 +287,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <>
               <div className="nav-group-title">{t(group.i18nKey)}</div>
-              {navItems.filter((item) => item.groupId === group.id).map(renderNavItem)}
+              {navItems.filter((item) => item.slot === group.id).map(renderNavItem)}
             </>
           )}
         </React.Fragment>
@@ -295,7 +295,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 底部：设置入口 + GitHub 账号快捷入口胶囊 */}
       <div className="sidebar-footer">
-        {navItems.filter((item) => item.groupId === 'footer').map(renderNavItem)}
+        {navItems.filter((item) => item.slot === 'footer').map(renderNavItem)}
         <button
           className="network-pill"
           onClick={onOpenAccount}
