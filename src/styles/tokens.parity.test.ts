@@ -1,19 +1,12 @@
 /** 校验 TS 侧 `DEFAULT_ICON_BG` 与 Rust 侧同名常量保持等值。 */
 import { describe, expect, it } from 'vitest';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readRustSource, rustConst } from '../test-utils/rustSource';
 import { DEFAULT_ICON_BG } from './tokens';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const rustHttpPath = path.resolve(here, '../../src-tauri/src/github/http.rs');
+const rustHttpPath = 'src-tauri/src/github/http.rs';
 
-/** 解析 Rust 侧 `const DEFAULT_ICON_BG: &str = "..."` 的字面量；缺失返回 null。 */
-function rustDefaultIconBg(): string | null {
-  const text = fs.readFileSync(rustHttpPath, 'utf8');
-  const m = text.match(/const\s+DEFAULT_ICON_BG\s*:\s*&str\s*=\s*"([^"]*)"/);
-  return m ? m[1] : null;
-}
+/** Rust 侧 `const DEFAULT_ICON_BG: &str = "..."` 的字面量；缺失返回 null。 */
+const rustDefaultIconBg = () => rustConst(readRustSource(rustHttpPath), 'DEFAULT_ICON_BG');
 
 describe('DEFAULT_ICON_BG parity between TS tokens and Rust http', () => {
   it('parses the Rust constant from http.rs', () => {
