@@ -320,19 +320,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(z_log::init())
-        .on_window_event(|window, event| {
-            use tauri::Manager;
-            if window.label() != "main"
-                || !matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                return;
-            }
-            if let Some(state) = window.try_state::<AppState>() {
-                if let Ok(db) = state.db() {
-                    crate::window_size::save_size_on_close(window, &db);
-                }
-            }
-        })
+        .on_window_event(crate::window_size::on_window_event)
         .setup(move |app| {
             use tauri::Manager;
             // 在执行任何 DB / proxy / mirror / config 逻辑前，logger 已由 z_log::init() 就绪；
@@ -369,14 +357,7 @@ pub fn run() {
             };
 
             // 主窗口优先恢复上次关闭时的大小；没有记录时宽度随界面缩放放宽，让卡片网格一打开就是一行 4 张。
-            crate::window_size::apply_startup_size(
-                app,
-                db.get_setting(crate::window_size::SAVED_SIZE_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref(),
-                db.get_setting("ui_scale").ok().flatten().as_deref(),
-            );
+            crate::window_size::apply_startup_size(app, &db);
 
             // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
             {
