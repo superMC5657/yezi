@@ -3,7 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { Eye, Play, Sparkles, ThumbsDown, Zap } from 'lucide-react';
 import { AppIcon } from '../../components/AppIcon';
 import { AppIconFrame } from '../../components/AppIconFrame';
-import { resolveInstallAction, runInstallAction, type InstallStatus } from '../../components/InstallActionButton';
+import {
+  isInstallActionDisabled,
+  resolveInstallAction,
+  runInstallAction,
+  type AppActionHandlers,
+  type InstallActionKind,
+  type InstallStatus,
+} from '../../components/InstallActionButton';
 import { StarTag } from '../../components/StarTag';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../../components/VerifiedBadge';
 import { cardActivationKeyDown, cardDescription } from '../../components/cardDisplay';
@@ -34,8 +41,7 @@ interface HeroBannerProps {
   reasonText?: string;
   peers: AppSummary[];
   install: InstallStatus;
-  onOpenDetail: (id: string) => void;
-  onQuickInstall: (id: string) => void;
+  actions: AppActionHandlers;
   onDismiss?: (app: AppSummary, scope: FeedbackScope) => void;
 }
 
@@ -46,8 +52,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   reasonText,
   peers,
   install,
-  onOpenDetail,
-  onQuickInstall,
+  actions,
   onDismiss,
 }) => {
   const { t, i18n } = useTranslation();
@@ -56,6 +61,35 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const category = categoryName(t, app.category);
   const openDetailAction = t('installed.open_app_detail');
   const action = resolveInstallAction(app, install);
+  const { onOpenDetail } = actions;
+  const spinner = (label: string) => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+      <span className="spinner-icon" style={{ width: '12px', height: '12px', borderWidth: '1.5px' }} />
+      <span>{label}</span>
+    </span>
+  );
+  const actionContent: Record<InstallActionKind, React.ReactNode> = {
+    unknown: spinner(t('app.loading')),
+    installing: spinner(t('app.installing')),
+    managed: (
+      <>
+        <Play size={14} aria-hidden="true" />
+        <span>{t('featured.ready_open')}</span>
+      </>
+    ),
+    detail: (
+      <>
+        <Eye size={14} aria-hidden="true" />
+        <span>{t('app.view_details')}</span>
+      </>
+    ),
+    get: (
+      <>
+        <Zap size={14} aria-hidden="true" />
+        <span>{t('app.install')}</span>
+      </>
+    ),
+  };
   return (
     <div
       className="hero-banner featured-hero"
@@ -89,33 +123,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             className={`btn-fluent ${action === 'get' ? 'btn-primary' : 'btn-secondary'}`}
             data-testid="featured-hero-action"
             data-action={action}
-            disabled={action === 'unknown' || action === 'installing'}
+            disabled={isInstallActionDisabled(action)}
             onClick={(e) => {
               e.stopPropagation();
-              runInstallAction(action, app.id, onOpenDetail, onQuickInstall);
+              runInstallAction(action, app.id, actions);
             }}
           >
-            {action === 'unknown' || action === 'installing' ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="spinner-icon" style={{ width: '12px', height: '12px', borderWidth: '1.5px' }} />
-                <span>{action === 'installing' ? t('app.installing') : t('app.loading')}</span>
-              </span>
-            ) : action === 'managed' ? (
-              <>
-                <Play size={14} aria-hidden="true" />
-                <span>{t('featured.ready_open')}</span>
-              </>
-            ) : action === 'detail' ? (
-              <>
-                <Eye size={14} aria-hidden="true" />
-                <span>{t('app.view_details')}</span>
-              </>
-            ) : (
-              <>
-                <Zap size={14} aria-hidden="true" />
-                <span>{t('app.install')}</span>
-              </>
-            )}
+            {actionContent[action]}
           </button>
           {onDismiss && (
             <button

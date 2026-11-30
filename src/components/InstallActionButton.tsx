@@ -19,7 +19,7 @@ export interface InstallStatus {
  * - `managed`：已纳管，点击打开详情；
  * - `get`：获取（含已安装但未纳管），点击快速安装。
  */
-type InstallActionKind = 'unknown' | 'detail' | 'installing' | 'managed' | 'get';
+export type InstallActionKind = 'unknown' | 'detail' | 'installing' | 'managed' | 'get';
 
 /** 应用主操作的唯一判定，行卡片、货架卡片与精选顶部大卡共用。 */
 export function resolveInstallAction(
@@ -33,22 +33,27 @@ export function resolveInstallAction(
   return 'get';
 }
 
+/** 打开详情与快速安装两个入口：卡片与主操作按钮整体传递。 */
+export interface AppActionHandlers {
+  onOpenDetail: (id: string) => void;
+  onQuickInstall: (id: string) => void;
+}
+
+/** 主操作不可点击的状态：纳管列表未加载或安装中。 */
+export function isInstallActionDisabled(kind: InstallActionKind): boolean {
+  return kind === 'unknown' || kind === 'installing';
+}
+
 /** 主操作的点击分流：`detail` / `managed` 打开详情，`get` 快速安装，其余不响应。 */
-export function runInstallAction(
-  kind: InstallActionKind,
-  appId: string,
-  onOpenDetail: (id: string) => void,
-  onQuickInstall: (id: string) => void,
-): void {
-  if (kind === 'detail' || kind === 'managed') onOpenDetail(appId);
-  else if (kind === 'get') onQuickInstall(appId);
+export function runInstallAction(kind: InstallActionKind, appId: string, actions: AppActionHandlers): void {
+  if (kind === 'detail' || kind === 'managed') actions.onOpenDetail(appId);
+  else if (kind === 'get') actions.onQuickInstall(appId);
 }
 
 interface InstallActionButtonProps {
   app: Pick<AppSummary, 'id' | 'name' | 'platforms'>;
   status: InstallStatus;
-  onOpenDetail: (id: string) => void;
-  onQuickInstall: (id: string) => void;
+  actions: AppActionHandlers;
 }
 
 const ICON_PROPS = {
@@ -62,61 +67,67 @@ const ICON_PROPS = {
   strokeLinejoin: 'round',
 } as const;
 
+const INLINE_ROW = { display: 'inline-flex', alignItems: 'center', gap: '4px' } as const;
+
+interface CompactActionView {
+  /** 悬停提示与无障碍名称。 */
+  label: string;
+  content: React.ReactNode;
+}
+
 /** 卡片内的紧凑主操作按钮；点击不冒泡到外层可点击卡片。 */
-export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, status, onOpenDetail, onQuickInstall }) => {
+export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, status, actions }) => {
   const { t } = useTranslation();
   const kind = resolveInstallAction(app, status);
   const detailLabel = t('app.view_details');
-  const label = {
-    unknown: t('app.loading'),
-    detail: detailLabel,
-    installing: t('app.installing_app', { name: app.name }),
-    managed: t('app.installed_details', { name: app.name }),
-    get: t('app.get_app', { name: app.name }),
-  }[kind];
-
-  return (
-    <button
-      className={`btn-install ${kind === 'managed' ? 'btn-installed' : ''}`}
-      data-badge={kind === 'unknown' ? 'unknown' : kind === 'managed' ? 'managed' : 'none'}
-      disabled={kind === 'unknown' || kind === 'installing'}
-      onClick={(e) => {
-        e.stopPropagation();
-        runInstallAction(kind, app.id, onOpenDetail, onQuickInstall);
-      }}
-      title={label}
-      aria-label={label}
-      style={kind === 'installing' ? { opacity: 0.8, cursor: 'not-allowed' } : undefined}
-    >
-      {kind === 'unknown' ? (
-        <span role="status" aria-label={t('app.loading')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', opacity: 0.65, cursor: 'default' }}>
+  const views: Record<InstallActionKind, CompactActionView> = {
+    unknown: {
+      label: t('app.loading'),
+      content: (
+        <span role="status" aria-label={t('app.loading')} style={{ ...INLINE_ROW, opacity: 0.65, cursor: 'default' }}>
           <span
             aria-hidden="true"
             className="skeleton-box"
             style={{ width: '46px', height: '10px', borderRadius: '3px', display: 'inline-block' }}
           />
         </span>
-      ) : kind === 'detail' ? (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+      ),
+    },
+    detail: {
+      label: detailLabel,
+      content: (
+        <span style={INLINE_ROW}>
           <svg {...ICON_PROPS}>
             <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
             <circle cx="12" cy="12" r="3" />
           </svg>
           <span>{detailLabel}</span>
         </span>
-      ) : kind === 'installing' ? (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+      ),
+    },
+    installing: {
+      label: t('app.installing_app', { name: app.name }),
+      content: (
+        <span style={INLINE_ROW}>
           <span className="spinner-icon" style={{ width: '10px', height: '10px', borderWidth: '1.5px' }} />
           <span>{t('app.installing')}</span>
         </span>
-      ) : kind === 'managed' ? (
+      ),
+    },
+    managed: {
+      label: t('app.installed_details', { name: app.name }),
+      content: (
         <>
           <svg {...ICON_PROPS}>
             <polyline points="20 6 9 17 4 12" />
           </svg>
           <span>{t('app.installed')}</span>
         </>
-      ) : (
+      ),
+    },
+    get: {
+      label: t('app.get_app', { name: app.name }),
+      content: (
         <>
           <svg {...ICON_PROPS}>
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -125,7 +136,25 @@ export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, s
           </svg>
           <span>{t('app.get')}</span>
         </>
-      )}
+      ),
+    },
+  };
+  const { label, content } = views[kind];
+
+  return (
+    <button
+      className={`btn-install ${kind === 'managed' ? 'btn-installed' : ''}`}
+      data-badge={kind === 'unknown' || kind === 'managed' ? kind : 'none'}
+      disabled={isInstallActionDisabled(kind)}
+      onClick={(e) => {
+        e.stopPropagation();
+        runInstallAction(kind, app.id, actions);
+      }}
+      title={label}
+      aria-label={label}
+      style={kind === 'installing' ? { opacity: 0.8, cursor: 'not-allowed' } : undefined}
+    >
+      {content}
     </button>
   );
 };

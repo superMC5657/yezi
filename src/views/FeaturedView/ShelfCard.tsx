@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { FeedbackMenu } from '../../components/FeedbackMenu';
-import { InstallActionButton, type InstallStatus } from '../../components/InstallActionButton';
+import { InstallActionButton, type AppActionHandlers, type InstallStatus } from '../../components/InstallActionButton';
 import { StarTag } from '../../components/StarTag';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../../components/VerifiedBadge';
 import { cardActivationKeyDown, cardDescription } from '../../components/cardDisplay';
@@ -19,8 +19,7 @@ interface ShelfCardProps {
   install: InstallStatus;
   /** 首屏卡片传入 true（图标 eager）。 */
   eager?: boolean;
-  onOpenDetail: (id: string) => void;
-  onQuickInstall: (id: string) => void;
+  actions: AppActionHandlers;
   /** 推荐负反馈入口，缺席不渲染右上角菜单。 */
   onDismiss?: (app: AppSummary, scope: FeedbackScope) => void;
 }
@@ -31,11 +30,11 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
   reasonText,
   install,
   eager = false,
-  onOpenDetail,
-  onQuickInstall,
+  actions,
   onDismiss,
 }) => {
   const { t, i18n } = useTranslation();
+  const { onOpenDetail } = actions;
   const desc = cardDescription(app, i18n.language, t('trends.no_desc'));
   const category = categoryName(t, app.category);
   const badge = resolveVerifiedBadgeVariant(app);
@@ -73,7 +72,7 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
       {reasonText && <p className="featured-shelf-card-reason">{reasonText}</p>}
       <div className="featured-shelf-card-foot">
         <StarTag stars={app.stars} />
-        <InstallActionButton app={app} status={install} onOpenDetail={onOpenDetail} onQuickInstall={onQuickInstall} />
+        <InstallActionButton app={app} status={install} actions={actions} />
       </div>
     </div>
   );
