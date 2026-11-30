@@ -102,8 +102,9 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.queryByRole('button', { name: /导出清单/ })).toBeNull();
     expect(screen.queryByRole('button', { name: '全部更新' })).toBeNull();
 
-    // 行内「启动」使用 outline 按钮而非白色 btn-primary（已隐藏的 AlphaTool 不在「全部」里）
-    expect(container.querySelectorAll('button.manage-btn-action').length).toBe(2);
+    // 行内「启动」使用 secondary 按钮而非 btn-primary（已隐藏的 AlphaTool 不在「全部」里）
+    expect(container.querySelectorAll('.installed-actions-group button.btn-secondary').length).toBe(2);
+    expect(container.querySelectorAll('.installed-actions-group button.btn-primary').length).toBe(0);
 
     // 展示安装方式标签
     expect(screen.getByText('MSI')).toBeTruthy();
