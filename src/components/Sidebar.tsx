@@ -30,28 +30,24 @@ interface SidebarProps {
 }
 
 interface NavGroupConfig {
-  id: 'discovery' | 'assets' | 'platforms' | 'system';
-  i18nKey:
-    | 'nav.groups.discovery'
-    | 'nav.groups.assets'
-    | 'nav.groups.platforms'
-    | 'nav.groups.system';
+  id: 'discovery' | 'assets' | 'platforms';
+  i18nKey: 'nav.groups.discovery' | 'nav.groups.assets' | 'nav.groups.platforms';
 }
 
 interface NavItemConfig {
   id: ViewType;
   label: string;
-  groupId: 'discovery' | 'assets' | 'system';
+  /** footer：固定在侧栏底部、账号胶囊之上，不带分组标题。 */
+  groupId: 'discovery' | 'assets' | 'footer';
   icon: React.ReactNode;
   badge?: number;
 }
 
-/** 渲染次序。「设备平台」分组位于「偏好与系统」之上。 */
+/** 渲染次序。 */
 const NAV_GROUPS: ReadonlyArray<NavGroupConfig> = [
   { id: 'discovery', i18nKey: 'nav.groups.discovery' },
   { id: 'assets', i18nKey: 'nav.groups.assets' },
   { id: 'platforms', i18nKey: 'nav.groups.platforms' },
-  { id: 'system', i18nKey: 'nav.groups.system' },
 ];
 
 /** 每个视图的导航元数据（键集即 VIEW_TYPES，缺项由类型检查兜住）。 */
@@ -137,7 +133,7 @@ const NAV_ITEM_META = {
     ),
   },
   settings: {
-    groupId: 'system',
+    groupId: 'footer',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -208,6 +204,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
     badge: badgeOf(id),
   }));
 
+  const renderNavItem = (item: NavItemConfig) => {
+    const isSelected = currentView === item.id;
+    return (
+      <button
+        key={item.id}
+        className={`nav-item ${isSelected ? 'active' : ''}`}
+        data-view-id={item.id}
+        onClick={() => onSelectView(item.id)}
+        title={isCollapsed ? item.label : undefined}
+        aria-label={item.label}
+      >
+        <span className="nav-icon">
+          {item.icon}
+        </span>
+        <span className="nav-label">{item.label}</span>
+
+        {typeof item.badge === 'number' && (
+          <CountBadge value={item.badge} active={isSelected} hideZero />
+        )}
+      </button>
+    );
+  };
+
   return (
     <aside
       className={`sidebar ${isCollapsed ? 'collapsed' : ''}`}
@@ -268,37 +287,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <>
               <div className="nav-group-title">{t(group.i18nKey)}</div>
-              {navItems
-                .filter((item) => item.groupId === group.id)
-                .map((item) => {
-                  const isSelected = currentView === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      className={`nav-item ${isSelected ? 'active' : ''}`}
-                      data-view-id={item.id}
-                      onClick={() => onSelectView(item.id)}
-                      title={isCollapsed ? item.label : undefined}
-                      aria-label={item.label}
-                    >
-                      <span className="nav-icon">
-                        {item.icon}
-                      </span>
-                      <span className="nav-label">{item.label}</span>
-
-                      {typeof item.badge === 'number' && (
-                        <CountBadge value={item.badge} active={isSelected} hideZero />
-                      )}
-                    </button>
-                  );
-                })}
+              {navItems.filter((item) => item.groupId === group.id).map(renderNavItem)}
             </>
           )}
         </React.Fragment>
       ))}
 
-      {/* 底部 GitHub 账号快捷入口胶囊 */}
+      {/* 底部：设置入口 + GitHub 账号快捷入口胶囊 */}
       <div className="sidebar-footer">
+        {navItems.filter((item) => item.groupId === 'footer').map(renderNavItem)}
         <button
           className="network-pill"
           onClick={onOpenAccount}
