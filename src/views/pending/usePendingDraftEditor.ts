@@ -1,4 +1,4 @@
-/** 待收录草稿表单编辑器：字段与文本态缓冲（别名 CSV / 平台 CSV / 多平台标识符）、归一与双档校验。 */
+/** 收录草稿表单编辑器：字段与文本态缓冲（别名 CSV / 平台 CSV / 多平台标识符）、归一与双档校验。 */
 import { useCallback, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { DraftItem } from '../../services/custom';

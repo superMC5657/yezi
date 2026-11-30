@@ -32,7 +32,7 @@ import { PendingRichCard } from './pending/PendingRichCard';
 import { PendingPreviewLane } from './pending/PendingPreviewLane';
 import { PendingDraftForm } from './pending/PendingDraftForm';
 
-/** 待收录页：协调草稿编辑、本地收录、Issue 提交与各分组 Tab；草稿状态与写入全部经 `useCustomApps`。 */
+/** 收录页：协调草稿编辑、本地收录、Issue 提交与各分组 Tab；草稿状态与写入全部经 `useCustomApps`。 */
 
 /** 视图依赖的草稿域接口（`useCustomApps` 返回值的子集）。 */
 type PendingCustomApps = Pick<

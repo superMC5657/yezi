@@ -48,11 +48,11 @@ interface UseAppSelectorsParams {
   fullCatalogApps?: AppSummary[];
   /** 收藏 ID 集（任意大小写），供侧栏「收藏」角标的平台过滤计数。 */
   favoriteIds?: ReadonlySet<string>;
-  /** 待收录条目（含归档），供侧栏「待收录」角标的平台过滤计数。 */
+  /** 收录页条目（含归档），供侧栏「收录」角标的平台过滤计数。 */
   pendingEntries?: readonly PendingCountEntry[];
 }
 
-/** 待收录计数所需的最小条目形状（与 `DraftEntry` 结构兼容）。 */
+/** 收录页计数所需的最小条目形状（与 `DraftEntry` 结构兼容）。 */
 interface PendingCountEntry {
   item: { platforms?: readonly string[] };
   archived: boolean;
@@ -61,7 +61,7 @@ interface PendingCountEntry {
 /** 平台分布计数：侧栏 6 枚平台芯片下方的数字。 */
 export type PlatformCounts = Record<PlatformId, number>;
 
-/** 统计未归档且匹配当前平台筛选的待收录条目数。 */
+/** 统计未归档且匹配当前平台筛选的收录页条目数。 */
 export function selectPendingFilteredCount(
   entries: readonly PendingCountEntry[],
   selectedPlatforms: ReadonlySet<string>,
@@ -889,7 +889,7 @@ export function useAppSelectors({
     }
     return hit.size;
   }, [favoriteIds, favoritesViewApps]);
-  // 侧栏「待收录」角标：未归档条目按平台过滤计数。
+  // 侧栏「收录」角标：未归档条目按平台过滤计数。
   const pendingFilteredCount = useMemo(
     () => selectPendingFilteredCount(pendingEntries ?? [], selectedPlatforms),
     [pendingEntries, selectedPlatforms],

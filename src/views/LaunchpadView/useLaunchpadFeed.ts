@@ -1,5 +1,5 @@
 /**
- * 开源广场清单状态：清单加载与后台脉冲合并、`mutationVer` 版本栅栏、一键 Star、
+ * 广场清单状态：清单加载与后台脉冲合并、`mutationVer` 版本栅栏、一键 Star、
  * 卡片与讨论弹窗共用的顶帖动作，以及讨论状态的唯一写回口 `patchDiscussionState`。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';

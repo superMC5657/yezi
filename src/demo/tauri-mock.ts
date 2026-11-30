@@ -351,7 +351,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'select_folder':
       return handleSelectFolder();
 
-    // -- 待收录草稿域 ---------------------------------------------------
+    // -- 收录草稿域 ---------------------------------------------------
     case 'list_custom_apps':
       return handleListCustomApps(a);
     case 'save_custom_app':

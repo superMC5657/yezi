@@ -1,4 +1,4 @@
-/** 待收录与本地库领域模型、线格式转换及「移入收录」操作入口。 */
+/** 收录页与本地库领域模型、线格式转换及「移入收录」操作入口。 */
 import type { AppSummary } from '../types';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { tauriApi } from './api';

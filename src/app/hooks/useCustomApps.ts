@@ -1,6 +1,6 @@
 /**
- * 待收录草稿域 hook：后端草稿列表、本地库摘要与移入抑制集派生、写盘重拉，
- * 以及待收录页依赖的协议白名单单飞查询与 Issue 预填获取。
+ * 收录草稿域 hook：后端草稿列表、本地库摘要与移入抑制集派生、写盘重拉，
+ * 以及收录页依赖的协议白名单单飞查询与 Issue 预填获取。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSummary } from '../../types';
@@ -15,7 +15,7 @@ import {
 } from '../../services/custom';
 import { isLocalLibraryStatus, rowAliasKeys } from '../selectors';
 
-/** 演示站：无后端持久化与系统浏览器，Issue 预填缺席，待收录页据此显示「仅桌面端」提示。 */
+/** 演示站：无后端持久化与系统浏览器，Issue 预填缺席，收录页据此显示「仅桌面端」提示。 */
 const DEMO_MODE = Boolean(import.meta.env.VITE_DEMO);
 
 const CUSTOM_APPS_CHANGED_EVENT = 'zstore:custom-apps-changed';
@@ -38,7 +38,7 @@ function normalizeGate(raw: LicenseAllowlistResult | null | undefined): LicenseA
 
 export function useCustomApps(options: UseCustomAppsOptions = {}) {
   const demoMode = options.demoMode ?? DEMO_MODE;
-  // 待收录草稿后端列表（null = 未加载/非 Tauri 预览）。
+  // 收录草稿后端列表（null = 未加载/非 Tauri 预览）。
   const [customApps, setCustomApps] = useState<DraftEntry[] | null>(null);
 
   const reloadSeqRef = useRef(0);
@@ -51,7 +51,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
       setMovedInIds((prev) => (prev.size === 0 ? prev : new Set<string>()));
     } catch {
       if (seq !== reloadSeqRef.current) return;
-      // 非 Tauri 预览/后端未就绪：保持 null，待收录页按空列表渲染
+      // 非 Tauri 预览/后端未就绪：保持 null，收录页按空列表渲染
       setCustomApps(null);
     }
   }, []);
@@ -81,7 +81,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     };
   }, [reloadCustomApps]);
 
-  // 侧栏「待收录」角标按平台过滤口径由 `useAppSelectors().pendingFilteredCount` 派生。
+  // 侧栏「收录」角标按平台过滤口径由 `useAppSelectors().pendingFilteredCount` 派生。
   const customAppEntries = useMemo(() => customApps ?? undefined, [customApps]);
 
   // 移入收录入口抑制集：后端全量草稿 id（含 owner/repo 别名）+ 乐观移入 id。

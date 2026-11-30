@@ -1,4 +1,4 @@
-//! 开源广场（Launchpad）远端清单信封与前端出站模型（字段一律 snake_case）。
+//! 广场（Launchpad）远端清单信封与前端出站模型（字段一律 snake_case）。
 
 use crate::models::{AppCore, AppSummary};
 use serde::{Deserialize, Serialize};

@@ -1233,7 +1233,7 @@ describe('PendingView 保存类回调失败路径（Issue 05）', () => {
 });
 
 describe("PendingView 国际化（中英语言切换）", () => {
-  it("中英文模式下正确渲染待收录页面大标题、Tab、表单分节大标题与按钮", async () => {
+  it("中英文模式下正确渲染收录页面大标题、Tab、表单分节大标题与按钮", async () => {
     // 1. 中文模式
     await i18n.changeLanguage("zh-CN");
     const { unmount } = await renderPending({

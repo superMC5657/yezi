@@ -19,7 +19,7 @@ function withoutApp(appId: string): InstalledApp[] {
   return demoStore().installed.filter((i) => i.app_id.toLowerCase() !== key);
 }
 
-/** 任意可解析卡片（精选、本地库、开源广场、趋势或合法坐标）都可安装。 */
+/** 任意可解析卡片（精选、本地库、广场、趋势或合法坐标）都可安装。 */
 export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const appId = argStr(a, 'appId');
   const hit = resolveAnyAppSummary(appId);

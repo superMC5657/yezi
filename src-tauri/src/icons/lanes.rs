@@ -1,4 +1,4 @@
-//! `IconFetch` 四路世代通道：搜索 / 趋势 / Star 列表 / 开源广场各持独立世代计数器。
+//! `IconFetch` 四路世代通道：搜索 / 趋势 / Star 列表 / 广场各持独立世代计数器。
 //!
 //! 流式探测命中按 ADR-0015 双重世代新鲜度检查合入 `app_icon_cycles`（新鲜世代全量收编，
 //! 过期世代只补空槽）并同步 `repo_card_cache` 图标；仅当前世代经 [`IconEventSink`] 发射
@@ -24,7 +24,7 @@ pub enum IconLane {
     Trend,
     /// Star 列表：新查询第 1 页推进，续拉页沿用。
     Starred,
-    /// 开源广场：每次 `get_launchpad_feed` 推进。
+    /// 广场：每次 `get_launchpad_feed` 推进。
     Launchpad,
 }
 
@@ -223,7 +223,7 @@ pub(crate) fn spawn_starred_icon_stream(
     spawn_icon_fetch_lane(handle, IconFetchCtx::Starred { gen }, coords, token);
 }
 
-/// 开源广场补图：每次刷新推进世代（无缺图也推进，令上一轮在途补图停发）。
+/// 广场补图：每次刷新推进世代（无缺图也推进，令上一轮在途补图停发）。
 pub(crate) fn spawn_launchpad_icon_stream(
     handle: &AppHandle,
     coords: Vec<RepoCoord>,

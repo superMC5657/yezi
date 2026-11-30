@@ -244,7 +244,7 @@ impl Default for CatalogConfig {
     }
 }
 
-/// 开源广场（Launchpad）独立静态清单与投稿入口：与 `[catalog]` 物理隔离，
+/// 广场（Launchpad）独立静态清单与投稿入口：与 `[catalog]` 物理隔离，
 /// 清单只进 `launchpad_feed_cache`，永不写入 `catalog_apps` / `custom_apps`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchpadConfig {

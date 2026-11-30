@@ -1,4 +1,4 @@
-/* components-pending.css · 待收录页布局与表单样式。 */
+/* components-pending.css · 收录页布局与表单样式。 */
 
 .pending-view {
   min-width: 0;
@@ -537,7 +537,7 @@
   box-shadow: var(--shadow-rest);
 }
 
-/* 待收录页右侧只读富卡预览：重置交互手势与悬浮高亮，保持纯展示占位 */
+/* 收录页右侧只读富卡预览：重置交互手势与悬浮高亮，保持纯展示占位 */
 .pending-view .pending-editor-card .app-card {
   cursor: default;
 }

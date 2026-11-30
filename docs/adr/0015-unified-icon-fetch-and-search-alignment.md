@@ -6,8 +6,8 @@
 
 ## 1. Core 接口与统一事件
 
-- 后端统一核心 `icons/fetch.rs::fetch_icons_stream(handle, jobs, token, cfg, emit)`，其中 `jobs=[{id,owner,repo,ctx}]`，`ctx=Search{search_id,gen} | Trend{board,gen} | Starred{gen} | Launchpad{gen}`（`Starred` 为收藏页 Star 列表，新查询推进独立世代、续拉页沿用；`Launchpad` 为开源广场，每次拉取清单推进）。
-- Core 只做探测与调度，不触 DB；世代防串由 `icons/lanes.rs` 的四路世代通道 `IconLane`（搜索 / 趋势 / Star 列表 / 开源广场各持独立计数器）执行：命中回调 `record_stream_hit` 落库前 + emit 前双检查世代，新鲜世代全量合并、过期世代只补空槽，仅当前世代经 `IconEventSink` 发射。
+- 后端统一核心 `icons/fetch.rs::fetch_icons_stream(handle, jobs, token, cfg, emit)`，其中 `jobs=[{id,owner,repo,ctx}]`，`ctx=Search{search_id,gen} | Trend{board,gen} | Starred{gen} | Launchpad{gen}`（`Starred` 为收藏页 Star 列表，新查询推进独立世代、续拉页沿用；`Launchpad` 为广场，每次拉取清单推进）。
+- Core 只做探测与调度，不触 DB；世代防串由 `icons/lanes.rs` 的四路世代通道 `IconLane`（搜索 / 趋势 / Star 列表 / 广场各持独立计数器）执行：命中回调 `record_stream_hit` 落库前 + emit 前双检查世代，新鲜世代全量合并、过期世代只补空槽，仅当前世代经 `IconEventSink` 发射。
 - 搜索与趋势都只走 `zstore://icon-ready{id,icon,level,via,context}`（`id`=小写 `owner/repo`，`level`纯L：2=L2品牌库 / 3=L3仓库 / 4=L4 README，core只发2/3 live；`via`=live|m2，M2落盘回填走m2不占level；M1为前端内存与本载荷正交）。
 
 ## 2. Pool 与超时默认

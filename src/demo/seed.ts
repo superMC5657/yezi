@@ -170,7 +170,7 @@ export function buildSeedWatchNotifications(now: number): SeedWatchNotifications
   return { pending, dismissed };
 }
 
-// 待收录（`custom_apps`）：覆盖草稿 / 已收录 / 已提交 / 已归档四组
+// 收录页（`custom_apps`）：覆盖草稿 / 已收录 / 已提交 / 已归档四组
 
 /** 清单仓库收录 Issue 列表（与后端 `CATALOG_REPO_ISSUES_URL` 同仓）。 */
 const CATALOG_REPO_ISSUES = 'https://github.com/superMC5657/z-store-catalog/issues';

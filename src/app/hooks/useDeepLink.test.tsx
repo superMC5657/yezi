@@ -77,7 +77,7 @@ beforeEach(() => {
 });
 
 describe('useDeepLink：五类动作分发', () => {
-  it('launchpad_app：切至开源广场、定位卡片并打开详情，绝不暂存安装', async () => {
+  it('launchpad_app：切至广场、定位卡片并打开详情，绝不暂存安装', async () => {
     const { rendered, handlers } = renderDeepLink();
     mocks.handleDeepLink.mockResolvedValue({ action: 'launchpad_app', payload: { app_id: 'acme/hyper-term' } });
 
@@ -91,7 +91,7 @@ describe('useDeepLink：五类动作分发', () => {
     expect(rendered.result.current.stagedDeepLinkInstall).toBeNull();
   });
 
-  it('open_view launchpad：直达开源广场视图', async () => {
+  it('open_view launchpad：直达广场视图', async () => {
     const { rendered, handlers } = renderDeepLink();
     mocks.handleDeepLink.mockResolvedValue({ action: 'open_view', payload: { view: 'launchpad' } });
 
