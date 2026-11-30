@@ -2,6 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-11-30
+- 取代：ADR-0005（跨平台多模式应用图标）
 - 实现：`scripts/gen-app-icon.mjs`、`app-icon.svg`、`app-icon-small.svg`、`src-tauri/icons/*`、`src/components/BrandLogo.tsx`、`index.html`
 
 ## 1. 背景
@@ -38,7 +39,7 @@ ICO 的第一个条目固定为 48 px：Tauri 把 ICO 的第一个条目嵌进�
 
 ### 2.4 应用内 Logo
 
-`BrandLogo` 直接引用 `app-icon-small.svg` 作为图片，不再接收 `theme` 参数。
+`BrandLogo` 直接引用 `app-icon-small.svg` 作为图片，与当前明暗主题无关。
 
 ## 3. 后果
 
