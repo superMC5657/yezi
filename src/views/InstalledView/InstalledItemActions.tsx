@@ -54,15 +54,15 @@ export interface RowUpdateActions {
   onSkip?: () => Promise<boolean | void>;
 }
 
-/** 卸载 / 取消管理二次确认的按钮样式与文案键。 */
+/** 卸载 / 取消管理二次确认的按钮变体与文案键。 */
 const CONFIRM_VARIANTS = {
   uninstall: {
-    className: 'btn-confirm-danger',
+    className: 'btn-danger btn-tinted',
     label: 'installed.confirm_uninstall',
     tooltip: 'installed.confirm_uninstall_tooltip',
   },
   unmanage: {
-    className: 'btn-confirm-warning',
+    className: 'btn-warning btn-tinted',
     label: 'installed.confirm_unmanage',
     tooltip: 'installed.confirm_unmanage_tooltip',
   },
@@ -102,7 +102,8 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       <div className="installed-actions-group">
         <button
           type="button"
-          className="installed-action-btn btn-loading"
+          className="btn-fluent btn-compact btn-danger btn-tinted"
+          aria-busy="true"
           disabled
           title={t('installed.uninstalling_tooltip')}
         >
@@ -119,7 +120,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       <div className="installed-actions-group" role="group" aria-live="polite">
         <button
           type="button"
-          className={`installed-action-btn ${variant.className}`}
+          className={`btn-fluent btn-compact ${variant.className}`}
           onClick={() => onConfirm(app.app_id)}
           title={t(variant.tooltip)}
         >
@@ -127,7 +128,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
         </button>
         <button
           type="button"
-          className="installed-action-btn btn-confirm-cancel"
+          className="btn-fluent btn-compact btn-ghost"
           onClick={onCancelConfirm}
           title={t('installed.cancel_confirm_tooltip')}
         >
@@ -149,7 +150,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       {u && (
         <button
           type="button"
-          className={`manage-btn-icon ${u.isChangelogOpen ? 'active' : ''}`.trim()}
+          className="btn-fluent btn-compact btn-ghost btn-icon-only"
           aria-expanded={u.isChangelogOpen}
           aria-label={changelogLabel}
           title={changelogLabel}
@@ -162,7 +163,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       {u ? (
         <button
           type="button"
-          className="manage-btn-action is-update"
+          className="btn-fluent btn-compact btn-secondary"
           disabled={u.isUpdating || u.isBlocked}
           onClick={u.onApply}
           title={t('installed.latest_version', { version: u.item.latest_version })}
@@ -177,7 +178,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       ) : (
         <button
           type="button"
-          className="manage-btn-action"
+          className="btn-fluent btn-compact btn-secondary"
           onClick={() => onLaunch(app.app_id)}
           title={t('installed.launch_tooltip')}
         >
@@ -189,7 +190,8 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       <div style={{ position: 'relative' }}>
         <button
           type="button"
-          className={`manage-btn-icon ${isMenuOpen ? 'active' : ''}`.trim()}
+          className="btn-fluent btn-compact btn-ghost btn-icon-only"
+          aria-expanded={isMenuOpen}
           onClick={(e) => onToggleMenu(app.app_id, e)}
           title={t('installed.more_options_tooltip')}
           aria-label={t('installed.more_options')}

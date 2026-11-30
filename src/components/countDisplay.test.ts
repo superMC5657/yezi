@@ -1,10 +1,11 @@
 /** 检查 i18n 文案与源码是否符合数量角标显示规范（`docs/count-display.md`）。 */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import zhCN from '../locales/zh-CN.json';
 import enUS from '../locales/en-US.json';
 import { formatCount } from './CountBadge';
+import { listSourceFiles } from '../test-utils/sourceFiles';
 
 const SRC = join(process.cwd(), 'src');
 
@@ -14,14 +15,6 @@ function flatten(obj: unknown, prefix = ''): Array<[string, string]> {
   return Object.entries(obj as Record<string, unknown>).flatMap(([k, v]) =>
     flatten(v, prefix ? `${prefix}.${k}` : k),
   );
-}
-
-function walk(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) return walk(full);
-    return /\.(tsx?|css)$/.test(name) && !/\.test\.tsx?$/.test(name) ? [full] : [];
-  });
 }
 
 /** 括号里只有一个插值：`({{count}})`、`（{{fav}}）`。非数量插值（如 CPU 架构）列入白名单。 */
@@ -58,7 +51,7 @@ describe('count display spec', () => {
 
   it('source has no hand-written parenthesized counts or per-view count classes', () => {
     const offenders: string[] = [];
-    for (const file of walk(SRC)) {
+    for (const file of listSourceFiles(SRC)) {
       const rel = relative(SRC, file);
       readFileSync(file, 'utf8')
         .split(/\r?\n/)

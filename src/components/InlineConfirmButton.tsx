@@ -75,7 +75,7 @@ export const InlineConfirmButton: React.FC<InlineConfirmButtonProps> = ({
         </button>
         <button
           type="button"
-          className={`btn-fluent btn-secondary btn-icon-only ${sizeClass}`.trim()}
+          className={`btn-fluent btn-ghost btn-icon-only ${sizeClass}`.trim()}
           onClick={(e) => {
             e.stopPropagation();
             setIsConfirming(false);
