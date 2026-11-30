@@ -68,6 +68,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={currentTheme}
           onChange={(val) => onSelectTheme(val as 'light' | 'dark' | 'system')}
           options={[
@@ -115,6 +116,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={language}
           onChange={(val) => onSelectLanguage(val as 'zh-CN' | 'en-US')}
           options={[
@@ -153,6 +155,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={activeUiScale}
           onChange={(val) => onSelectUiScale(val as AppSettings['ui_scale'])}
           options={UI_SCALE_OPTIONS.map((scale) => ({
@@ -175,6 +178,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
           </div>
         </div>
         <SegmentedControl
+          variant="inset"
           value={activeFontSize}
           onChange={(val) => {
             const matched = fontSizeOptions.find((opt) => opt.value === val);

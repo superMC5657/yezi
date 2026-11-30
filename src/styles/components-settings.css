@@ -41,14 +41,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  background: var(--bg-fill-control);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 3px 8px;
   width: 200px;
   max-width: 100%;
   color: var(--text-tertiary);
-  transition: border-color 0.1s var(--ease-smooth);
+  transition: background 0.1s var(--ease-smooth), border-color 0.1s var(--ease-smooth);
+}
+
+.settings-header-search:hover {
+  background: var(--bg-fill-control-hover);
 }
 
 .settings-header-search:focus-within {
@@ -284,5 +288,21 @@
 }
 
 .settings-input.input-highlight {
+  border-color: var(--brand-primary);
+}
+
+/* 设置页输入框：与 inset 分段、填充按钮同一无描边浅填充质感，尺寸沿用全局 28px 档 */
+.settings-group .settings-input {
+  background: var(--bg-fill-control);
+  border-color: transparent;
+}
+
+.settings-group .settings-input:hover {
+  background: var(--bg-fill-control-hover);
+  border-color: transparent;
+}
+
+.settings-group .settings-input:focus,
+.settings-group .settings-input.input-highlight {
   border-color: var(--brand-primary);
 }
