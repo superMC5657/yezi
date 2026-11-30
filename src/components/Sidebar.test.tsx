@@ -28,12 +28,17 @@ function groupTitles(container: HTMLElement): string[] {
 }
 
 describe('baseline: Sidebar nav groups (Sidebar.tsx slices)', () => {
-  it('renders 发现 first, 管理 second, 系统 last', () => {
+  it('renders 发现 first, 管理 second, 平台 last', () => {
     const { container } = renderSidebar();
-    const titles = groupTitles(container);
-    expect(titles[0]).toBe('发现');
-    expect(titles[1]).toBe('管理');
-    expect(titles[titles.length - 1]).toBe('系统');
+    expect(groupTitles(container)).toEqual(['发现', '管理', '平台']);
+  });
+
+  it('pins 设置 in the footer, directly above the account pill', () => {
+    const { container } = renderSidebar();
+    const footer = container.querySelector('.sidebar-footer') as HTMLElement;
+    const children = Array.from(footer.children);
+    expect(children[0].getAttribute('data-view-id')).toBe('settings');
+    expect(children[1].classList.contains('network-pill')).toBe(true);
   });
 });
 
@@ -108,12 +113,13 @@ describe('Sidebar: 设备平台 multi-select group', () => {
     expect(document.activeElement).toBe(item);
   });
 
-  it('sits above the 偏好与系统 group and collapses like existing groups', () => {    const { container } = renderSidebar({
+  it('sits after the 管理 group and collapses like existing groups', () => {
+    const { container } = renderSidebar({
       selectedPlatforms: new Set(['windows']),
       onTogglePlatform: () => {},
     });
     const titles = groupTitles(container);
-    expect(titles).toEqual(['发现', '管理', '平台', '系统']);
+    expect(titles).toEqual(['发现', '管理', '平台']);
 
     const { container: collapsed } = renderSidebar({
       selectedPlatforms: new Set(['windows']),
