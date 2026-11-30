@@ -139,8 +139,6 @@ export function handleGetFeaturedPage(a: InvokeArgs): FeaturedPage {
 
   return {
     profile_state: state,
-    signal_count: personalized ? 12 : 0,
-    top_categories: personalized ? cats.slice(0, 3) : [],
     hero,
     shelves,
   };

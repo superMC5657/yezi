@@ -76,8 +76,6 @@ export async function getFeaturedPage(visitSeed: number, allowedIds?: readonly s
     : 'off';
   return {
     profile_state: state,
-    signal_count: Number(raw?.signal_count) || 0,
-    top_categories: Array.isArray(raw?.top_categories) ? raw.top_categories : [],
     hero: Array.isArray(raw?.hero) ? raw.hero : [],
     shelves: Array.isArray(raw?.shelves) ? raw.shelves : [],
   };

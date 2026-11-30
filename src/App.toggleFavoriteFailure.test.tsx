@@ -52,8 +52,6 @@ vi.mock('./services/api', () => {
         if (prop === 'getFeaturedPage')
           return async () => ({
             profile_state: 'off',
-            signal_count: 0,
-            top_categories: [],
             hero: [],
             shelves: [
               {

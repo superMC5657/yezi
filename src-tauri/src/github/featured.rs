@@ -95,8 +95,6 @@ pub struct FeaturedShelf {
 #[derive(Debug, Clone, Serialize)]
 pub struct FeaturedPage {
     pub profile_state: ProfileState,
-    pub signal_count: usize,
-    pub top_categories: Vec<String>,
     pub hero: Vec<FeaturedPick>,
     pub shelves: Vec<FeaturedShelf>,
 }
@@ -551,22 +549,8 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
     // 组装按去重优先级进行，输出按展示位次排列（稳定排序，同类货架保持组装先后）。
     shelves.sort_by_key(|s| s.kind.display_rank());
 
-    let top_categories = if personalized {
-        profile
-            .map(|p| p.top_categories(3).into_iter().map(|(c, _)| c).collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
     FeaturedPage {
         profile_state: state,
-        signal_count: if input.enabled {
-            profile.map(|p| p.signal_count).unwrap_or(0)
-        } else {
-            0
-        },
-        top_categories,
         hero,
         shelves,
     }
@@ -804,8 +788,6 @@ mod tests {
             assert_eq!(p.hero.len(), HERO_SIZE, "{name}: hero size");
             assert_eq!(kinds(&p), expected, "{name}: shelves");
             if !state.personalized() {
-                assert_eq!(p.signal_count, 0, "{name}: signal_count");
-                assert!(p.top_categories.is_empty(), "{name}: top_categories");
                 assert!(
                     p.hero.iter().all(|h| h.reasons.is_empty()),
                     "{name}: hero reasons"
@@ -831,12 +813,6 @@ mod tests {
             because.seed_id.as_deref().unwrap().split('-').next(),
             pick.category.as_deref()
         );
-    }
-
-    #[test]
-    fn rich_top_category_follows_profile() {
-        let p = page(&rich_raw(), true, 1, None);
-        assert_eq!(p.top_categories[0], "dev");
     }
 
     #[test]
