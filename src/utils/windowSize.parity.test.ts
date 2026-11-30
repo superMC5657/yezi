@@ -3,16 +3,13 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TWO_COLUMN_MAX_WIDTH } from '../test-utils/cardGrid';
+import { readRustSource, rustNumberConst } from '../test-utils/rustSource';
 import { VALID_UI_SCALES, appZoomFactor } from './density';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const windowSizeRs = fs.readFileSync(path.resolve(here, '../../src-tauri/src/window_size.rs'), 'utf8');
-
-/** 解析 `pub const NAME: f64 = 800.0;`；缺失返回 null。 */
-function rustF64Const(name: string): number | null {
-  const m = windowSizeRs.match(new RegExp(`const\\s+${name}\\s*:\\s*f64\\s*=\\s*([\\d.]+)\\s*;`));
-  return m ? Number(m[1]) : null;
-}
+const windowSizeRs = readRustSource('src-tauri/src/window_size.rs');
+const rustF64Const = (name: string) => rustNumberConst(windowSizeRs, name);
 
 /** 解析 `ui_zoom_factor` 的 `Some("110") => 1.1` 分支。 */
 function rustZoomArms(): Map<string, number> {
@@ -36,13 +33,8 @@ describe('window_size.rs parity', () => {
   });
 
   it('FOUR_COLUMN_CONTENT_WIDTH is the content width where the card grid leaves the 2-column breakpoint', () => {
-    const width = rustF64Const('FOUR_COLUMN_CONTENT_WIDTH');
-    expect(width, 'FOUR_COLUMN_CONTENT_WIDTH not found').not.toBeNull();
-    const breakpoint = `@container content (max-width: ${width! - 1}px)`;
-    for (const file of ['components-featured.css', 'components-categories.css']) {
-      const css = fs.readFileSync(path.resolve(here, '../styles', file), 'utf8');
-      expect(css, file).toContain(breakpoint);
-    }
+    // CSS 里的断点本身由 `styles/gridBreakpoints.test.ts` 校验。
+    expect(rustF64Const('FOUR_COLUMN_CONTENT_WIDTH')).toBe(TWO_COLUMN_MAX_WIDTH + 1);
   });
 
   it('DEFAULT_WIDTH / MIN_WIDTH / MIN_HEIGHT equal the main window sizes in tauri.conf.json', () => {

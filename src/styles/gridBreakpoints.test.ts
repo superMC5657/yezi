@@ -3,12 +3,13 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ONE_COLUMN_MAX_WIDTH, TWO_COLUMN_MAX_WIDTH, contentContainerQuery } from '../test-utils/cardGrid';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (name: string) => fs.readFileSync(path.join(here, name), 'utf8');
 
-const TWO_COLUMNS = '@container content (max-width: 799px)';
-const ONE_COLUMN = '@container content (max-width: 439px)';
+const TWO_COLUMNS = contentContainerQuery(TWO_COLUMN_MAX_WIDTH);
+const ONE_COLUMN = contentContainerQuery(ONE_COLUMN_MAX_WIDTH);
 
 describe('featured / categories grid breakpoints', () => {
   it('content area is the shared inline-size container', () => {
