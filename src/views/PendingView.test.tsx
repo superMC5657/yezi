@@ -137,7 +137,7 @@ describe('PendingView grouping and empty states', () => {
   it('renders empty state with create action when no drafts', async () => {
     await i18n.changeLanguage('zh-CN');
     const { container } = await renderPending();
-    expect(screen.getByText('暂无待收录草稿')).toBeTruthy();
+    expect(screen.getByText('暂无收录草稿')).toBeTruthy();
     // 新建入口置于空态提示，页头不包含新建入口
     expect(container.querySelector('.pending-header')?.textContent).not.toContain('新建草稿');
     expect(screen.getByText('新建草稿')).toBeTruthy();
@@ -189,7 +189,7 @@ describe('PendingView grouping and empty states', () => {
   it('switches title between Chinese and English', async () => {
     await i18n.changeLanguage('zh-CN');
     const { unmount } = await renderPending();
-    expect(screen.getByText('待收录')).toBeTruthy();
+    expect(screen.getByText('收录')).toBeTruthy();
     unmount();
     await i18n.changeLanguage('en-US');
     await renderPending();
@@ -208,10 +208,10 @@ describe('Sidebar pending nav (discovery group + badge slot)', () => {  it('rend
         pendingCount={2}
       />,
     );
-    expect(screen.getByText('待收录')).toBeTruthy();
+    expect(screen.getByText('收录')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
     const active = container.querySelector('.nav-item.active');
-    expect(active?.textContent).toContain('待收录');
+    expect(active?.textContent).toContain('收录');
   });
 });
 
@@ -1239,7 +1239,7 @@ describe("PendingView 国际化（中英语言切换）", () => {
     const { unmount } = await renderPending({
       entries: [draftEntry({ id: "o/a" })],
     });
-    expect(screen.getByText("待收录")).toBeTruthy();
+    expect(screen.getByText("收录")).toBeTruthy();
     expect(screen.getByText("草稿")).toBeTruthy();
     expect(screen.getByText("待提交")).toBeTruthy();
     expect(screen.getByText("已提交")).toBeTruthy();

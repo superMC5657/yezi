@@ -34,9 +34,9 @@
       "home": "精选",
       "latest": "最新",
       "trends": "趋势",
-      "launchpad": "开源广场",
+      "launchpad": "广场",
       "categories": "分类",
-      "pending": "待收录",
+      "pending": "收录",
       "installed": "我的应用",
       "favorites": "星标",
       "settings": "设置"
@@ -220,11 +220,11 @@
     "loading": "加载中"
   },
   "custom": {
-    "move_in": "移入收录",
-    "moving_in": "移入中…",
+    "move_in": "收录",
+    "moving_in": "收录中…",
     "move_in_hint": "存为本地草稿",
-    "moved_in": "已移入收录草稿：{{id}}",
-    "move_in_failed": "移入收录失败：{{error}}"
+    "moved_in": "已存为收录草稿：{{id}}",
+    "move_in_failed": "收录失败：{{error}}"
   },
   "latest": {
     "title": "最新入库",
@@ -280,7 +280,7 @@
     "cat_external_name": "跨平台开源"
   },
   "pending": {
-    "title": "待收录",
+    "title": "收录",
     "subtitle": "",
     "new_draft": "新建草稿",
     "save": "保存草稿",
@@ -308,7 +308,7 @@
     "withdrawn": "已标记为未提交：{{id}}",
     "need_local_hint": "收录进本地：{{id}}",
     "fix_errors": "表单尚有未通过的校验项，请修正后再保存",
-    "empty_title": "暂无待收录草稿",
+    "empty_title": "暂无收录草稿",
     "empty_desc": "暂存草稿，完善后可提交收录。",
     "pick_hint_title": "选择或新建草稿",
     "pick_hint_desc": "从左侧选择草稿，或点击新建。",
@@ -568,7 +568,7 @@
     }
   },
   "launchpad": {
-    "title": "开源广场",
+    "title": "广场",
     "subtitle": "发现独立开发者的新锐开源作品，点亮 Star 与参与讨论，助力好工具被看见",
     "refresh": "刷新",
     "submit": "提交我的开源作品",
@@ -632,11 +632,11 @@
     },
     "sort_aria": "新品排序方式",
     "stale_notice": "网络暂不可用，正在显示离线缓存的广场内容",
-    "error_title": "开源广场加载失败",
+    "error_title": "广场加载失败",
     "error_desc": "暂时无法获取广场清单，请检查网络或稍后重试",
     "retry": "重试",
     "empty_title": "广场还没有上架作品",
-    "empty_desc": "成为第一个在开源广场亮相的开源作品吧",
+    "empty_desc": "成为第一个在广场亮相的开源作品吧",
     "filter_empty_title": "当前设备筛选下没有作品",
     "filter_empty_desc": "调整侧栏设备平台筛选，查看更多新品",
     "reset_device_filter": "重置设备筛选",

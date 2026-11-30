@@ -53,11 +53,11 @@ describe('AppCard 移入收录内部入口门控', () => {
     const { container } = renderCard(externalApp(), { onMoveInApp });
     const btn = screen.getByTestId('move-in-o/a');
     expect(btn.tagName).toBe('BUTTON');
-    expect(btn.textContent).toContain('移入收录');
+    expect(btn.textContent).toContain('收录');
     // inbox 图标：单色描边 svg（与安装按钮同排、同 footer 内）。
     expect(btn.querySelector('svg')).toBeTruthy();
     expect(btn.closest('.app-card-footer')).toBeTruthy();
-    expect(container.querySelector('.app-card-footer')?.textContent).toContain('移入收录');
+    expect(container.querySelector('.app-card-footer')?.textContent).toContain('收录');
   });
 
   it('无回调时不渲染（其它页面零变化）', () => {
@@ -155,13 +155,13 @@ describe('AppCard 移入收录内部入口门控', () => {
     renderCard(externalApp(), { onMoveInApp: () => {}, isMovingIn: true });
     const btn = screen.getByTestId('move-in-o/a');
     expect(btn.hasAttribute('disabled')).toBe(true);
-    expect(btn.textContent).toContain('移入中…');
+    expect(btn.textContent).toContain('收录中…');
   });
 
   it('中英文案切换', async () => {
     await i18n.changeLanguage('en-US');
     renderCard(externalApp(), { onMoveInApp: () => {} });
-    expect(screen.getByTestId('move-in-o/a').textContent).toContain('Move to catalog');
+    expect(screen.getByTestId('move-in-o/a').textContent).toContain('Collect');
   });
 });
 
@@ -240,7 +240,7 @@ describe('SearchResultsView 在线段内部入口接线', () => {
         onlineSearchPerformed
       />,
     );
-    expect(screen.getByTestId('move-in-o/dev-guess').textContent).toContain('移入收录');
+    expect(screen.getByTestId('move-in-o/dev-guess').textContent).toContain('收录');
   });
 
   it('在线已收录 dev 行隐藏入口（命中 catalog 即 true）', () => {
@@ -311,7 +311,7 @@ describe('TrendsView 未收录行入口位置', () => {
     expect(await screen.findByText('acme/atlas')).toBeTruthy();
     const btn = screen.getByTestId('trend-move-in-acme/atlas');
     expect(btn.tagName).toBe('BUTTON');
-    expect(btn.textContent).toContain('移入收录');
+    expect(btn.textContent).toContain('收录');
     expect(btn.closest('.app-card-footer')).toBeTruthy();
     // 富卡内部入口此时无（enrich 缺席），裸行迷你入口是唯一按钮。
     expect(screen.queryByTestId('move-in-acme/atlas')).toBeNull();
@@ -385,7 +385,7 @@ describe('TrendsView 未收录行入口位置', () => {
     renderBoard();
     // dev 猜分类 + 无显式标记时会被门控隐藏；标注 is_cataloged=false 即显示。
     const btn = await screen.findByTestId('move-in-acme/atlas');
-    expect(btn.textContent).toContain('移入收录');
+    expect(btn.textContent).toContain('收录');
   });
 });
 

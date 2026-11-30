@@ -46,7 +46,7 @@ const PASS_RESULT: LaunchpadPreflightResult = {
   already_in_catalog: false,
   checks: [
     { key: 'coord', status: 'pass', detail: '仓库可达：acme/hyper-term' },
-    { key: 'duplicate', status: 'pass', detail: '未在开源广场或精选目录发现重复条目' },
+    { key: 'duplicate', status: 'pass', detail: '未在广场或精选目录发现重复条目' },
     { key: 'license', status: 'pass', detail: 'OSI 开源协议校验通过：MIT' },
     { key: 'release', status: 'pass', detail: 'v1.2.0 含 2 个可安装资产' },
     { key: 'icon', status: 'pass', detail: '已自动探测到仓库图标' },

@@ -56,7 +56,7 @@ fn parse_and_validate_manifest(
     body: Vec<u8>,
     source: crate::forge::http::ManifestSource,
 ) -> Result<RawLaunchpadManifest, String> {
-    let text = String::from_utf8(body).map_err(|_| "开源广场清单不是合法 UTF-8".to_string())?;
+    let text = String::from_utf8(body).map_err(|_| "广场清单不是合法 UTF-8".to_string())?;
     let manifest = parse_manifest(&text)?;
     if source == crate::forge::http::ManifestSource::Mirror {
         validate_manifest_strict(&manifest)?;
@@ -104,7 +104,7 @@ pub(crate) async fn load_launchpad_manifest(
             cached_etag: cached_etag.as_deref(),
             mirror_prefix,
             max_bytes: crate::db::launchpad::LAUNCHPAD_FEED_CACHE_MAX_BYTES,
-            label: "开源广场清单",
+            label: "广场清单",
         },
         parse_and_validate_manifest,
     )
@@ -119,7 +119,7 @@ pub(crate) async fn load_launchpad_manifest(
             .as_ref()
             .and_then(|(payload, _)| parse_snapshot(payload))
         else {
-            return fallback("304 但本地无可用开源广场快照".to_string());
+            return fallback("304 但本地无可用广场快照".to_string());
         };
         let now = crate::now_secs();
         let _ = with_db(db, |db| {
@@ -151,7 +151,7 @@ pub(crate) async fn load_launchpad_manifest(
         })
     })?;
     if let Err(e) = saved {
-        return fallback(format!("开源广场快照落盘失败: {}", e));
+        return fallback(format!("广场快照落盘失败: {}", e));
     }
     Ok(LaunchpadManifestLoad {
         manifest,

@@ -74,9 +74,9 @@ pub(crate) fn canonical_id(raw: &str) -> Option<String> {
 /// 解析清单文本：版本不符或 JSON 非法返回 `Err`（整页降级），单条脏数据由分流阶段跳过。
 pub fn parse_manifest(text: &str) -> Result<RawLaunchpadManifest, String> {
     let manifest: RawLaunchpadManifest =
-        serde_json::from_str(text).map_err(|e| format!("解析开源广场清单 JSON 失败: {}", e))?;
+        serde_json::from_str(text).map_err(|e| format!("解析广场清单 JSON 失败: {}", e))?;
     if manifest.version != LAUNCHPAD_MANIFEST_VERSION {
-        return Err(format!("不支持的开源广场清单版本: {}", manifest.version));
+        return Err(format!("不支持的广场清单版本: {}", manifest.version));
     }
     Ok(manifest)
 }

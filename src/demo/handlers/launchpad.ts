@@ -558,8 +558,8 @@ export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPref
     checks: [
       { key: 'coord', status: 'pass', detail: `仓库可达：${parsed.canonicalId}（${parsed.host}）` },
       alreadyInLaunchpad
-        ? { key: 'duplicate', status: 'warn', detail: '已在开源广场上架，重复投稿可能会被忽略' }
-        : { key: 'duplicate', status: 'pass', detail: '未在开源广场或精选目录发现重复条目' },
+        ? { key: 'duplicate', status: 'warn', detail: '已在广场上架，重复投稿可能会被忽略' }
+        : { key: 'duplicate', status: 'pass', detail: '未在广场或精选目录发现重复条目' },
       badLicense
         ? { key: 'license', status: 'fail', detail: '未检测到明确的 OSI SPDX 协议（NOASSERTION）' }
         : { key: 'license', status: 'pass', detail: 'OSI 开源协议校验通过：MIT' },
