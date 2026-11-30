@@ -42,7 +42,10 @@ fn assign_ids(
                 a.confidence(),
                 a.reasons()
                     .iter()
-                    .map(|r| r.as_str())
+                    .map(|r| match serde_json::to_value(r) {
+                        Ok(serde_json::Value::String(code)) => code,
+                        other => panic!("MatchReason must serialize to a string code: {other:?}"),
+                    })
                     .collect::<Vec<_>>()
                     .join(","),
             )
