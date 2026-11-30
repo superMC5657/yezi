@@ -1,4 +1,4 @@
-/** 校验 Rust `window_size.rs` 的启动宽度常量与前端缩放预设、卡片网格断点、`tauri.conf.json` 主窗口宽度保持一致。 */
+/** 校验 Rust `window_size.rs` 的窗口尺寸常量与前端缩放预设、卡片网格断点、`tauri.conf.json` 主窗口尺寸保持一致。 */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,12 +45,14 @@ describe('window_size.rs parity', () => {
     }
   });
 
-  it('DEFAULT_WIDTH equals the main window width in tauri.conf.json', () => {
+  it('DEFAULT_WIDTH / MIN_WIDTH / MIN_HEIGHT equal the main window sizes in tauri.conf.json', () => {
     const conf = JSON.parse(fs.readFileSync(path.resolve(here, '../../src-tauri/tauri.conf.json'), 'utf8')) as {
-      app: { windows: { label: string; width: number }[] };
+      app: { windows: { label: string; width: number; minWidth: number; minHeight: number }[] };
     };
     const main = conf.app.windows.find((w) => w.label === 'main');
     expect(main, 'main window not found').toBeDefined();
     expect(rustF64Const('DEFAULT_WIDTH')).toBe(main!.width);
+    expect(rustF64Const('MIN_WIDTH')).toBe(main!.minWidth);
+    expect(rustF64Const('MIN_HEIGHT')).toBe(main!.minHeight);
   });
 });

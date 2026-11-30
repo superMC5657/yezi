@@ -1,9 +1,16 @@
-//! 启动时按界面缩放与屏幕可用宽度确定主窗口宽度：屏幕放得下时，让精选 / 分类一打开就是一行 4 张。
+//! 主窗口启动尺寸：优先恢复上次关闭时的窗口大小；没有记录时按界面缩放与屏幕可用宽度确定宽度，
+//! 屏幕放得下时让精选 / 分类一打开就是一行 4 张。
 
-use tauri::{LogicalSize, Manager, Runtime};
+use tauri::{LogicalSize, Manager, Runtime, Window};
+
+/// 上次关闭时主窗口逻辑尺寸的设置键，值形如 `1400x900`；不在受管设置白名单内，前端不可见。
+pub const SAVED_SIZE_KEY: &str = "window_size";
 
 /// `tauri.conf.json` 中主窗口的默认逻辑宽度（`src/utils/windowSize.parity.test.ts` 校验一致）。
 pub const DEFAULT_WIDTH: f64 = 1280.0;
+/// `tauri.conf.json` 中主窗口的最小逻辑宽高（`src/utils/windowSize.parity.test.ts` 校验一致）。
+pub const MIN_WIDTH: f64 = 1120.0;
+pub const MIN_HEIGHT: f64 = 720.0;
 /// 卡片网格切到一行 4 张所需的内容区宽度（CSS px），与前端 `@container content (max-width: 799px)` 一致（`src/utils/windowSize.parity.test.ts` 校验）。
 pub const FOUR_COLUMN_CONTENT_WIDTH: f64 = 800.0;
 /// 内容区以外占用的宽度（侧栏、内容区左右内边距、滚动条，CSS px），实测约 273，留出余量。
@@ -32,8 +39,36 @@ pub fn startup_width(zoom: f64, work_area_width: f64) -> Option<f64> {
     (width > DEFAULT_WIDTH).then_some(width)
 }
 
-/// 按 `ui_scale` 设置调整主窗口宽度并居中；高度保持当前值。任何一步失败都保持默认窗口。
-pub fn apply_startup_width<R: Runtime>(app: &tauri::App<R>, ui_scale: Option<&str>) {
+/// 解析 `SAVED_SIZE_KEY` 的值（`<宽>x<高>`，逻辑 px）；格式错误或非正数返回 `None`。
+pub fn parse_saved_size(value: &str) -> Option<(f64, f64)> {
+    let (w, h) = value.trim().split_once('x')?;
+    let w: f64 = w.trim().parse().ok()?;
+    let h: f64 = h.trim().parse().ok()?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// 序列化为 `SAVED_SIZE_KEY` 的值，取整到逻辑像素。
+pub fn format_saved_size(width: f64, height: f64) -> String {
+    format!("{}x{}", width.round(), height.round())
+}
+
+/// 恢复尺寸：不小于窗口最小尺寸，也不超过当前屏幕可用区域（换到更小的屏幕时窗口仍完整可见）；
+/// 屏幕比最小尺寸还小时以最小尺寸为准。
+pub fn restored_size(saved: (f64, f64), work_area: (f64, f64)) -> (f64, f64) {
+    let clamp = |v: f64, min: f64, max: f64| v.min(max).max(min).round();
+    (
+        clamp(saved.0, MIN_WIDTH, work_area.0),
+        clamp(saved.1, MIN_HEIGHT, work_area.1),
+    )
+}
+
+/// 启动时设置主窗口尺寸并居中：有上次关闭时的记录就恢复，否则按 `ui_scale` 放宽默认宽度。
+/// 任何一步失败都保持默认窗口。
+pub fn apply_startup_size<R: Runtime>(
+    app: &tauri::App<R>,
+    saved_size: Option<&str>,
+    ui_scale: Option<&str>,
+) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -44,16 +79,49 @@ pub fn apply_startup_width<R: Runtime>(app: &tauri::App<R>, ui_scale: Option<&st
     if scale <= 0.0 {
         return;
     }
-    let work_area_width = f64::from(monitor.work_area().size.width) / scale;
-    let Some(width) = startup_width(ui_zoom_factor(ui_scale), work_area_width) else {
-        return;
+    let work_area = monitor.work_area().size;
+    let work_area = (
+        f64::from(work_area.width) / scale,
+        f64::from(work_area.height) / scale,
+    );
+
+    let target = match saved_size.and_then(parse_saved_size) {
+        Some(saved) => restored_size(saved, work_area),
+        None => {
+            let Some(width) = startup_width(ui_zoom_factor(ui_scale), work_area.0) else {
+                return;
+            };
+            let Ok(size) = window.inner_size() else {
+                return;
+            };
+            (width, f64::from(size.height) / scale)
+        }
     };
-    let Ok(size) = window.inner_size() else {
-        return;
-    };
-    let height = f64::from(size.height) / scale;
-    if window.set_size(LogicalSize::new(width, height)).is_ok() {
+    if window
+        .set_size(LogicalSize::new(target.0, target.1))
+        .is_ok()
+    {
         let _ = window.center();
+    }
+}
+
+/// 关闭前记录主窗口的逻辑尺寸；最大化 / 最小化时不记录，保留上一次的常规尺寸。
+pub fn save_size_on_close<R: Runtime>(window: &Window<R>, db: &crate::db::Database) {
+    if window.is_maximized().unwrap_or(true) || window.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    if scale <= 0.0 || size.width == 0 || size.height == 0 {
+        return;
+    }
+    let value = format_saved_size(
+        f64::from(size.width) / scale,
+        f64::from(size.height) / scale,
+    );
+    if let Err(e) = db.set_setting(SAVED_SIZE_KEY, &value) {
+        log::warn!("save window size failed: {e}");
     }
 }
 
@@ -94,5 +162,50 @@ mod tests {
         // 1280 / 1366 宽屏幕的 90% 都不超过默认宽度
         assert_eq!(startup_width(1.25, 1280.0), None);
         assert_eq!(startup_width(1.5, 1366.0), None);
+    }
+
+    #[test]
+    fn saved_size_round_trips() {
+        assert_eq!(format_saved_size(1400.4, 899.6), "1400x900");
+        assert_eq!(parse_saved_size("1400x900"), Some((1400.0, 900.0)));
+        assert_eq!(parse_saved_size(" 1400 x 900 "), Some((1400.0, 900.0)));
+    }
+
+    #[test]
+    fn malformed_saved_size_is_ignored() {
+        for bad in [
+            "", "1400", "1400x", "x900", "0x900", "-1x900", "axb", "NaNx900", "infx900",
+        ] {
+            assert_eq!(parse_saved_size(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn restored_size_keeps_a_size_that_fits() {
+        assert_eq!(
+            restored_size((1400.0, 900.0), (1920.0, 1040.0)),
+            (1400.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn restored_size_shrinks_to_a_smaller_work_area() {
+        assert_eq!(
+            restored_size((2400.0, 1400.0), (1536.0, 824.0)),
+            (1536.0, 824.0)
+        );
+    }
+
+    #[test]
+    fn restored_size_never_goes_below_the_window_minimum() {
+        assert_eq!(
+            restored_size((800.0, 500.0), (1920.0, 1040.0)),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
+        // 屏幕比最小尺寸还小时以最小尺寸为准
+        assert_eq!(
+            restored_size((1400.0, 900.0), (1024.0, 700.0)),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
     }
 }
