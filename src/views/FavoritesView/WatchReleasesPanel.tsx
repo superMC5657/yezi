@@ -91,7 +91,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
                   {onOpenDetail && (
                     <button
                       type="button"
-                      className="manage-btn-action"
+                      className="btn-fluent btn-secondary btn-compact"
                       onClick={() => onOpenDetail(n.app_id)}
                     >
                       {t('favorites.watch_view')}

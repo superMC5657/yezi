@@ -9,6 +9,7 @@ import { isInstalled, selectManagedState } from '../app/selectors';
 import { normalizeId } from '../services/normalizeId';
 import { CachedAvatar } from './CachedAvatar';
 import { ModalShell } from './ModalShell';
+import { installButtonClassName } from './InstallActionButton';
 
 interface DeveloperProfileModalProps {
   developer: string;
@@ -332,7 +333,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
                         ) : showManaged ? (
                           <button
                             type="button"
-                            className="btn-fluent btn-install btn-installed btn-compact"
+                            className={installButtonClassName(true)}
                             data-badge="managed"
                             onClick={() => {
                               onClose();
@@ -369,7 +370,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
                           href={repo.html_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="btn-fluent btn-secondary btn-compact btn-icon-only"
+                          className="btn-fluent btn-ghost btn-compact btn-icon-only"
                           title={t('developer_profile.open_github')}
                           aria-label={t('developer_profile.open_github')}
                           onClick={(e) => {

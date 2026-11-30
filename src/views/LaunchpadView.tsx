@@ -283,7 +283,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
         <div className="launchpad-header-actions">
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact btn-icon-only"
+            className="btn-fluent btn-ghost btn-compact btn-icon-only"
             title={t('launchpad.refresh')}
             aria-label={t('launchpad.refresh')}
             disabled={loading}

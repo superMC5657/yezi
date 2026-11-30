@@ -5,6 +5,7 @@ import '../../i18n';
 import { ArrowBigUp, ExternalLink, Inbox, MessageSquare, Share2 } from 'lucide-react';
 import type { AppSummary, LaunchpadEntry } from '../../types';
 import { AppIconFrame } from '../../components/AppIconFrame';
+import { installButtonClassName } from '../../components/InstallActionButton';
 import { CachedAvatar } from '../../components/CachedAvatar';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../../components/VerifiedBadge';
 import { ForgeIcon, PlatformIcon } from '../../components/icons/PlatformIcons';
@@ -309,7 +310,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
               )}
               <button
                 type="button"
-                className="btn-fluent btn-secondary btn-compact btn-icon-only launchpad-action"
+                className="btn-fluent btn-ghost btn-compact btn-icon-only launchpad-action"
                 data-testid={`launchpad-source-${app.id}`}
                 title={t('launchpad.open_source')}
                 aria-label={t('launchpad.open_source')}
@@ -322,7 +323,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
           {showMoveIn && (
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact launchpad-action"
+              className="btn-fluent btn-ghost btn-compact btn-icon-only launchpad-action"
               data-testid={`move-in-${app.id}`}
               disabled={isMovingIn}
               title={t('custom.move_in_hint')}
@@ -335,7 +336,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
           {onShareBadge && (
             <button
               type="button"
-              className="btn-fluent btn-secondary btn-compact btn-icon-only launchpad-action"
+              className="btn-fluent btn-ghost btn-compact btn-icon-only launchpad-action"
               data-testid={`launchpad-share-${app.id}`}
               title={t('launchpad.share_badge')}
               aria-label={t('launchpad.share_badge')}
@@ -346,9 +347,10 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
           )}
           <button
             type="button"
-            className={`btn-install ${showManaged ? 'btn-installed' : ''}`}
+            className={installButtonClassName(showManaged)}
             data-badge={showUnknown ? 'unknown' : showManaged ? 'managed' : 'none'}
             disabled={showUnknown || (!showDetailOnly && isInstalling)}
+            aria-busy={showUnknown || (!showDetailOnly && isInstalling) || undefined}
             title={installLabel}
             aria-label={installLabel}
             onClick={() => {

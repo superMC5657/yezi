@@ -39,6 +39,11 @@ export interface AppActionHandlers {
   onQuickInstall: (id: string) => void;
 }
 
+/** 应用主操作按钮的 class：secondary 紧凑档 + 最小宽度，已纳管时为成功态。 */
+export function installButtonClassName(managed: boolean): string {
+  return `btn-fluent btn-secondary btn-compact btn-install${managed ? ' btn-installed' : ''}`;
+}
+
 /** 主操作不可点击的状态：纳管列表未加载或安装中。 */
 export function isInstallActionDisabled(kind: InstallActionKind): boolean {
   return kind === 'unknown' || kind === 'installing';
@@ -143,16 +148,16 @@ export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, s
 
   return (
     <button
-      className={`btn-install ${kind === 'managed' ? 'btn-installed' : ''}`}
+      className={installButtonClassName(kind === 'managed')}
       data-badge={kind === 'unknown' || kind === 'managed' ? kind : 'none'}
       disabled={isInstallActionDisabled(kind)}
+      aria-busy={isInstallActionDisabled(kind) || undefined}
       onClick={(e) => {
         e.stopPropagation();
         runInstallAction(kind, app.id, actions);
       }}
       title={label}
       aria-label={label}
-      style={kind === 'installing' ? { opacity: 0.8, cursor: 'not-allowed' } : undefined}
     >
       {content}
     </button>

@@ -61,6 +61,8 @@ vi.mock('../services/api', () => {
 });
 
 import { AppCard } from '../components/AppCard';
+import { installButtonClassName } from '../components/InstallActionButton';
+import { listSourceFiles } from '../test-utils/sourceFiles';
 import { InlineConfirmButton } from '../components/InlineConfirmButton';
 import { PlatformIcon, ForgeIcon } from '../components/icons/PlatformIcons';
 import { InstalledView } from '../views/InstalledView';
@@ -181,6 +183,61 @@ describe('Solid platform & forge icon optical scaling', () => {
   });
 });
 
+/** 各视图私有的按钮实现；按钮外观一律由 .btn-fluent 的层级 × 尺寸决定。 */
+const BANNED_BUTTON_CLASSES = [
+  'manage-btn-action',
+  'manage-btn-icon',
+  'installed-action-btn',
+  'btn-confirm-danger',
+  'btn-confirm-warning',
+  'btn-confirm-cancel',
+  'btn-loading',
+  'is-update',
+];
+
+/** 源码中命中 `pattern` 的行，格式为 `相对路径:行号`。 */
+function sourceLinesMatching(pattern: RegExp, fileFilter: RegExp = /./): string[] {
+  return listSourceFiles(path.resolve(here, '..'))
+    .filter((file) => fileFilter.test(file))
+    .flatMap((file) =>
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .flatMap((line, i) => (pattern.test(line) ? [`${path.relative(here, file)}:${i + 1}`] : [])),
+    );
+}
+
+describe('Single button system', () => {
+  it('source uses no per-view button classes', () => {
+    const banned = new RegExp(`(?<![\\w-])(${BANNED_BUTTON_CLASSES.join('|')})(?![\\w-])`);
+    expect(sourceLinesMatching(banned)).toEqual([]);
+  });
+
+  it('only installButtonClassName spells out the btn-install class', () => {
+    const offenders = sourceLinesMatching(/(?<![\w.-])btn-install(?![\w-])/, /\.tsx?$/).filter(
+      (loc) => !loc.startsWith(path.join('..', 'components', 'InstallActionButton.tsx')),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it('icon-only buttons are always ghost', () => {
+    const offenders = sourceLinesMatching(/\bbtn-icon-only\b/, /\.tsx$/).filter((loc) => {
+      const [file, line] = loc.split(/:(?=\d+$)/);
+      const text = fs.readFileSync(path.resolve(here, file), 'utf8').split('\n')[Number(line) - 1];
+      return !/\bbtn-ghost\b/.test(text);
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('installButtonClassName yields the secondary compact tier with the managed modifier', () => {
+    expect(installButtonClassName(false).split(' ')).toEqual(
+      expect.arrayContaining(['btn-fluent', 'btn-secondary', 'btn-compact', 'btn-install']),
+    );
+    expect(installButtonClassName(false)).not.toContain('btn-installed');
+    expect(installButtonClassName(true).split(' ')).toContain('btn-installed');
+  });
+});
+
 describe('Component sibling button parity', () => {
   it('AppCard footer action buttons align on 28px tier with no inline padding/height overrides', () => {
     const { getByTestId, container } = render(
@@ -255,7 +312,7 @@ describe('Component sibling button parity', () => {
     expect(cancelBtn.style.height).toBe('');
   });
 
-  it('InstalledView updatable row & watch panel buttons align on 28px tier alongside manage-btn-action', () => {
+  it('InstalledView updatable row & watch panel buttons share the btn-fluent compact tier', () => {
     const installed: InstalledApp[] = [
       {
         app_id: 'acme/tool',
@@ -295,12 +352,15 @@ describe('Component sibling button parity', () => {
         />
       </>,
     );
-    // 关注「知道了」为 btn-compact；更新 / 查看为 28px 的 manage-btn-action；
-    // 更新日志开关与更多菜单为 28px 的 manage-btn-icon
-    const rowCompactBtns = container.querySelectorAll('.manage-row-actions button.btn-compact');
-    expect(rowCompactBtns.length).toBe(1);
-    expect(container.querySelectorAll('.manage-row-actions button.manage-btn-action').length).toBe(2);
-    expect(container.querySelectorAll('.manage-row-actions button.manage-btn-icon').length).toBe(2);
+    // 行内「更新」与关注「查看」为 secondary（页面唯一 primary 是顶栏「全部更新」），
+    // 「知道了」与更新日志 / 更多图标钮为 ghost，全部 28px 档
+    const rowBtns = [...container.querySelectorAll<HTMLButtonElement>('.manage-row-actions button')];
+    expect(rowBtns.length).toBe(5);
+    for (const btn of rowBtns) expect(btn.className).toMatch(/\bbtn-fluent\b.*\bbtn-compact\b/);
+    expect(container.querySelectorAll('.manage-row-actions button.btn-primary').length).toBe(0);
+    expect(container.querySelectorAll('.manage-row-actions button.btn-secondary').length).toBe(2);
+    expect(container.querySelectorAll('.manage-row-actions button.btn-ghost').length).toBe(3);
+    expect(container.querySelectorAll('.manage-row-actions button.btn-ghost.btn-icon-only').length).toBe(2);
   });
 
   it('InstalledView sort button uses btn-compact (28px) matching search box', () => {

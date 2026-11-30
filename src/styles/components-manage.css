@@ -588,80 +588,13 @@
   background: var(--bg-acrylic-hover);
 }
 
-/* 行内动作簇：降噪 Outline 主动作 + Ghost 次动作 */
+/* 行内动作簇：按钮一律使用 .btn-fluent 层级（primary / secondary / ghost） */
 .manage-row-actions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
   position: relative;
-}
-
-.manage-btn-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  min-height: 28px;
-  max-height: 28px;
-  padding: 0 11px;
-  box-sizing: border-box;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-color);
-  background: var(--bg-acrylic-thin);
-  color: var(--text-primary);
-  font-size: var(--font-sm);
-  font-weight: 510;
-  letter-spacing: var(--letter-spacing-tight);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.12s var(--ease-smooth), border-color 0.12s var(--ease-smooth), transform 0.12s var(--ease-smooth);
-}
-
-.manage-btn-action:hover:not(:disabled) {
-  background: var(--bg-acrylic-hover);
-  border-color: var(--border-highlight);
-}
-
-.manage-btn-action:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.manage-btn-action:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.manage-btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  padding: 0;
-  box-sizing: border-box;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background 0.12s var(--ease-smooth), border-color 0.12s var(--ease-smooth), color 0.12s var(--ease-smooth);
-}
-
-.manage-btn-icon:hover:not(:disabled),
-.manage-btn-icon.active {
-  background: var(--bg-acrylic-hover);
-  border-color: var(--border-color);
-  color: var(--text-primary);
-}
-
-.manage-btn-icon:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 /* ==========================================================================
