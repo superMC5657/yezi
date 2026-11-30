@@ -33,7 +33,7 @@ import { zlogWarn } from '../lib/z-log';
  * `DemoStore`：演示站 Adapter 的唯一可变状态与目录查询底座。
  *
  * 持久化切片按键写回 localStorage（只写变更的那一键）；会话态（搜索/Star 列表快照、
- * 精选负反馈、开源广场互动、图标档位）只在内存，页面刷新即重置，与桌面端「DB 有、内存无」
+ * 精选负反馈、广场互动、图标档位）只在内存，页面刷新即重置，与桌面端「DB 有、内存无」
  * 的边界无关——演示站没有数据库。
  */
 
@@ -363,7 +363,7 @@ export function placeholderSummary(id: string): AppSummary | undefined {
 }
 
 /**
- * 任意卡片 id 的摘要解析：精选目录 → 本地库（含草稿行）→ 开源广场清单 → 外部趋势样本 →
+ * 任意卡片 id 的摘要解析：精选目录 → 本地库（含草稿行）→ 广场清单 → 外部趋势样本 →
  * 合法 `owner/repo` / `forge:` 坐标合成占位（`placeholder: false` 时跳过最后一步）。
  */
 export function resolveAnyAppSummary(

@@ -1,4 +1,4 @@
-/** 验证演示种子与 catalog.json、更新规则及待收录校验规则的自洽性。 */
+/** 验证演示种子与 catalog.json、更新规则及收录草稿校验规则的自洽性。 */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { buildDemoUpdates, findSummary, summaries } from './fixtures';
 import { demoStore, hydrateDemoStore, LS, lsGet, resetDemoStore } from './demoState';

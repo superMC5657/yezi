@@ -408,7 +408,7 @@ fn collect_private_repo_ids(db: &crate::db::Database) -> Vec<String> {
 
 /// 吊销 OAuth 会话（手动登出与 401 失效唯一入口），返回并回填到 `token_cache` 的回退主机令牌。
 ///
-/// 共享清理：移除 OAuth 令牌、`/user/` 与 `/search/repositories` 前缀 ETag、开源广场本人顶帖态、
+/// 共享清理：移除 OAuth 令牌、`/user/` 与 `/search/repositories` 前缀 ETag、广场本人顶帖态、
 /// 以及所有私有仓库对应的 `app_details` 与 `/repos/{owner}/{repo}*` ETag 缓存。
 /// 手动登出无论是否存在 `github.com` 主机 PAT 回退，均清除账号 A 的私有快照（`@me:` Star 列表、
 /// 私有富卡、私有搜索列表、`user_repo_signals` 与 `user_stars`）；401 失效在无主机令牌兜底时一并清除。
@@ -485,7 +485,7 @@ pub fn split_github_repo_id(app_id: &str) -> Result<(String, String), String> {
 }
 
 /// Star 本地写透：`user_stars` 缓存、取消时移除画像 Star 信号，实际翻转时通知画像刷新；
-/// `adjust_launchpad_delta` 为真时按翻转方向同步开源广场快照 Star 计数（±1）。
+/// `adjust_launchpad_delta` 为真时按翻转方向同步广场快照 Star 计数（±1）。
 pub fn apply_star_mutation(
     db: &crate::db::Database,
     owner: &str,

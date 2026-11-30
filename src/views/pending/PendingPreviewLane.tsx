@@ -1,4 +1,4 @@
-/** 待收录草稿表单上方的实时卡片预览窗口。 */
+/** 收录草稿表单上方的实时卡片预览窗口。 */
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, Eye, Globe, ShieldCheck, Tag } from 'lucide-react';

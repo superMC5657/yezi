@@ -48,7 +48,7 @@ import { lazyNamed, whenIdle } from './lib/lazyNamed';
 import { scrollBehavior } from './lib/motion';
 import './i18n';
 
-// 非首屏页面与弹窗按需分块：设置、待收录与各类弹窗不参与冷启动解析。
+// 非首屏页面与弹窗按需分块：设置、收录页与各类弹窗不参与冷启动解析。
 const SettingsView = lazyNamed(() => import('./views/SettingsView'), 'SettingsView');
 const PendingView = lazyNamed(() => import('./views/PendingView'), 'PendingView');
 const AppDetailModal = lazyNamed(() => import('./components/AppDetailModal'), 'AppDetailModal');
@@ -91,7 +91,7 @@ export const App: React.FC = () => {
   const [activeCollection, setActiveCollection] = useState<CollectionModalData | null>(null);
   // 一次性落点请求：深链要求「我的应用」落在「有更新」签；InstalledView 消费后复位
   const [focusMyAppsUpdates, setFocusMyAppsUpdates] = useState(false);
-  // 开源广场深链定位目标（`zstore://launchpad/{id}`），视图高亮后清除。
+  // 广场深链定位目标（`zstore://launchpad/{id}`），视图高亮后清除。
   const [launchpadFocusId, setLaunchpadFocusId] = useState<string | null>(null);
   const clearLaunchpadFocus = useCallback(() => setLaunchpadFocusId(null), []);
   const {
@@ -129,7 +129,7 @@ export const App: React.FC = () => {
   // 详情弹窗几乎必开：首屏空闲时预取其分块，首次点卡片无需等待。
   useEffect(() => whenIdle(() => void AppDetailModal.preload().catch(() => undefined)), []);
 
-  // 待收录草稿域
+  // 收录草稿域
   const customAppsStore = useCustomApps();
   const { customApps, customAppEntries, customIds, localLibrarySummaries } = customAppsStore;
 

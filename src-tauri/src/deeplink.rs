@@ -21,7 +21,7 @@ pub enum DeepLinkAction {
     OpenView {
         view: String,
     },
-    /// 开源广场定位：切至 `launchpad` 视图并打开该新品详情（绝不自动安装）。
+    /// 广场定位：切至 `launchpad` 视图并打开该新品详情（绝不自动安装）。
     LaunchpadApp {
         app_id: String,
     },
@@ -238,7 +238,7 @@ impl DeepLinkParser {
             });
         }
 
-        // 6. 开源广场：zstore://launchpad → 视图；zstore://launchpad/{app_id} → 定位新品
+        // 6. 广场：zstore://launchpad → 视图；zstore://launchpad/{app_id} → 定位新品
         if path_part.eq_ignore_ascii_case("launchpad") {
             return Some(DeepLinkAction::OpenView {
                 view: "launchpad".to_string(),

@@ -9,7 +9,7 @@ interface DeepLinkRoutes {
   openDetail: (id: string) => void;
   search: (q: string) => Promise<void> | void;
   selectDeveloper: (dev: string | null) => void;
-  /** 开源广场深链定位：切至 `launchpad` 后高亮对应新品卡片。 */
+  /** 广场深链定位：切至 `launchpad` 后高亮对应新品卡片。 */
   focusLaunchpadApp?: (appId: string) => void;
   /** 视图内落点（如「我的应用」的「有更新」签）；导航之后调用。 */
   focusView?: (focus: ViewFocus) => void;
