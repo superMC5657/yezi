@@ -414,8 +414,11 @@
   outline-offset: 2px;
 }
 
+/* 各项等分可用宽度（上限 104px），窄窗口或高缩放下收缩以容纳整行；低于下限才横向滚动 */
 .featured-recent-item {
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 64px;
+  max-width: 104px;
 }
 
 .featured-recent-button {
@@ -425,7 +428,7 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  width: 104px;
+  width: 100%;
   padding: 8px 4px;
   border-radius: var(--radius-lg);
   cursor: pointer;
@@ -441,7 +444,7 @@
 }
 
 .featured-recent-name {
-  max-width: 96px;
+  max-width: 100%;
   font-size: var(--font-sm);
   line-height: 1.4;
   color: var(--text-secondary);
