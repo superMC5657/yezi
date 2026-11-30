@@ -3,7 +3,7 @@ import { Clock, Languages, Moon, Sun, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { BrandLogo } from './BrandLogo';
 import { tauriApi } from '../services/api';
-import { closeWindow, minimizeWindow, toggleMaximizeWindow, isWindowMaximized } from '../services/desktop';
+import { closeWindow, minimizeWindow, toggleMaximizeWindow, watchWindowMaximized } from '../services/desktop';
 
 interface TitleBarProps {
   searchQuery: string;
@@ -71,6 +71,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   useEffect(() => {
     setLocalQuery(searchQuery);
   }, [searchQuery]);
+
+  useEffect(() => watchWindowMaximized(setIsMaximized), []);
 
   // 全局快捷键：Ctrl+K 聚焦搜索（弹窗打开时让位给模态焦点陷阱），Escape 取消聚焦并收起下拉
   useEffect(() => {
@@ -187,7 +189,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const handleMaximize = async () => {
     try {
       await toggleMaximizeWindow();
-      setIsMaximized(await isWindowMaximized());
     } catch {
       // 纯浏览器预览模式
     }
@@ -204,6 +205,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
+    // 直接双击带 data-tauri-drag-region 的元素时 Tauri 拖拽脚本已原生切换最大化，这里再切一次会抵消
+    const dragAttr = target.getAttribute('data-tauri-drag-region');
+    if (dragAttr === '' || dragAttr === 'true' || dragAttr === 'deep') return;
     // 只有双击标题栏空白行区域才触发窗口最大化/还原
     // 点击或快速双击按钮、搜索框、输入控件、快捷键气泡、历史浮层或窗口按钮等控件时坚决不触发
     if (
