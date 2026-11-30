@@ -26,8 +26,7 @@ function renderCard(extra?: Partial<React.ComponentProps<typeof ShelfCard>>) {
       app={APP}
       reasonText="因为你收藏了 X"
       install={{ isInstalled: false, isManaged: null }}
-      onOpenDetail={onOpenDetail}
-      onQuickInstall={onQuickInstall}
+      actions={{ onOpenDetail, onQuickInstall }}
       onDismiss={onDismiss}
       {...extra}
     />,

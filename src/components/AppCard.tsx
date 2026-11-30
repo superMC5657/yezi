@@ -379,8 +379,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
         <InstallActionButton
           app={app}
           status={{ isInstalled, isManaged, isInstalling }}
-          onOpenDetail={onOpenDetail}
-          onQuickInstall={onQuickInstall}
+          actions={{ onOpenDetail, onQuickInstall }}
         />
         {onDismiss && <FeedbackMenu app={app} categoryLabel={displayCategory} onDismiss={onDismiss} />}
       </div>
