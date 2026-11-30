@@ -140,22 +140,22 @@ pub fn evaluate_launchpad_preflight(
         (true, true) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Warn,
-            detail: "该应用已在精选库与开源广场中，建议确认无需重复提交".to_string(),
+            detail: "该应用已在精选库与广场中，建议确认无需重复提交".to_string(),
         },
         (true, false) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Warn,
-            detail: "已在开源广场上架，重复投稿可能会被维护者关闭".to_string(),
+            detail: "已在广场上架，重复投稿可能会被维护者关闭".to_string(),
         },
         (false, true) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Warn,
-            detail: "已在精选库，仍可补充开源广场曝光或直接完善目录".to_string(),
+            detail: "已在精选库，仍可补充广场曝光或直接完善目录".to_string(),
         },
         (false, false) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Pass,
-            detail: "未在开源广场或精选目录发现重复条目".to_string(),
+            detail: "未在广场或精选目录发现重复条目".to_string(),
         },
     };
     checks.push(dup_item);
