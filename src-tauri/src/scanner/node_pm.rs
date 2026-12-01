@@ -2,7 +2,7 @@
 //! 全程仅通过环境变量、只读配置文件、PATH 前缀推导与文件系统枚举发现全局工具，
 //! 绝不调用 `npm root -g` 等外部子进程，且绝不读取 `.npmrc` 中的 `_authToken` 等凭据。
 
-use super::types::SourceKind;
+use super::types::{NodePm, SourceKind};
 use super::version::normalize_path;
 use super::{AppScanner, ScannedRawApp};
 use std::collections::HashSet;
@@ -13,10 +13,14 @@ pub fn validate_npm_package_name(pkg: &str) -> Result<&str, String> {
     if pkg != pkg.trim() || pkg.is_empty() || pkg.len() > 214 {
         return Err("npm 包名不能为空且长度不得超过 214 个字符".to_string());
     }
-    if pkg
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '&' | '|' | ';' | '<' | '>' | '^' | '$' | '(' | ')' | '`' | '\\' | '"' | '\''))
-    {
+    if pkg.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '&' | '|' | ';' | '<' | '>' | '^' | '$' | '(' | ')' | '`' | '\\' | '"' | '\''
+            )
+    }) {
         return Err(format!("npm 包名包含非法字符: {}", pkg));
     }
     if pkg.contains("..") || pkg.contains("://") || pkg.starts_with("git+") {
@@ -27,10 +31,11 @@ pub fn validate_npm_package_name(pkg: &str) -> Result<&str, String> {
         !s.is_empty()
             && !s.starts_with('.')
             && !s.starts_with('_')
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-' | b'~'))
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'.' | b'_' | b'-' | b'~')
+            })
     };
 
     if let Some(rest) = pkg.strip_prefix('@') {
@@ -47,11 +52,36 @@ pub fn validate_npm_package_name(pkg: &str) -> Result<&str, String> {
     Ok(pkg)
 }
 
+/// 校验 CLI 命令名：仅允许安全的命令文件名（字母数字与 `-` `_` `.`，不以 `.` 开头），
+/// 可直接作为终端命令词使用而不经任何 shell 引用。
+pub fn is_safe_bin_name(cmd: &str) -> bool {
+    let t = cmd.trim();
+    !t.is_empty()
+        && !t.starts_with('.')
+        && t.len() <= 128
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeGlobalRoot {
     pub node_modules_dir: PathBuf,
     pub bin_dir: Option<PathBuf>,
     pub source_kind: SourceKind,
+}
+
+impl NodeGlobalRoot {
+    pub fn new(
+        node_modules_dir: PathBuf,
+        bin_dir: Option<PathBuf>,
+        source_kind: SourceKind,
+    ) -> Self {
+        Self {
+            node_modules_dir,
+            bin_dir,
+            source_kind,
+        }
+    }
 }
 
 /// 将 `package.json` 中的 `repository` 字符串归一化为 canonical 仓库坐标（如 `owner/repo`）。
@@ -78,10 +108,7 @@ pub fn normalize_repo_coord(raw: &str) -> Option<String> {
     // ssh://git@host[:port]/owner/repo.git 或 git://host/owner/repo.git
     for scheme in ["ssh://", "git://"] {
         if let Some(rest) = s.strip_prefix(scheme) {
-            let without_user = rest
-                .split_once('@')
-                .map(|(_, after)| after)
-                .unwrap_or(rest);
+            let without_user = rest.split_once('@').map(|(_, after)| after).unwrap_or(rest);
             let url = format!("https://{without_user}");
             return crate::forge::canonical_app_id(&url);
         }
@@ -111,52 +138,18 @@ pub fn normalize_homepage_repo_coord(raw: &str) -> Option<String> {
     }
 }
 
-/// 只读解析 `.npmrc` 中的 `prefix=`，忽略注释与所有凭据字段（`_authToken`、`_auth`、`_password` 等）。
-pub fn parse_npmrc_prefix(content: &str) -> Option<String> {
-    for raw_line in content.lines() {
+/// 逐行读取 npm / pnpm 的 ini 风格 rc 内容，产出 `(键, 去引号与行尾注释后的值)`；
+/// 跳过注释行、空值与含控制字符的值。调用方只按需挑选键，凭据键从不被读取。
+pub(crate) fn rc_entries(content: &str) -> impl Iterator<Item = (&str, String)> {
+    content.lines().filter_map(|raw_line| {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
+            return None;
         }
-        let Some((key, val)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key_clean = key.trim();
-        if !key_clean.eq_ignore_ascii_case("prefix") {
-            continue;
-        }
-        let val_clean = strip_inline_comment_and_quotes(val);
-        if !val_clean.is_empty() && !val_clean.chars().any(char::is_control) {
-            return Some(val_clean);
-        }
-    }
-    None
-}
-
-/// 只读解析 pnpm rc（`global-dir=` / `pnpm-home=`），忽略注释与凭据字段。
-pub fn parse_pnpm_rc(content: &str) -> (Option<String>, Option<String>) {
-    let mut global_dir = None;
-    let mut pnpm_home = None;
-    for raw_line in content.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        let Some((key, val)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key_clean = key.trim();
-        let val_clean = strip_inline_comment_and_quotes(val);
-        if val_clean.is_empty() || val_clean.chars().any(char::is_control) {
-            continue;
-        }
-        if key_clean.eq_ignore_ascii_case("global-dir") && global_dir.is_none() {
-            global_dir = Some(val_clean);
-        } else if key_clean.eq_ignore_ascii_case("pnpm-home") && pnpm_home.is_none() {
-            pnpm_home = Some(val_clean);
-        }
-    }
-    (global_dir, pnpm_home)
+        let (key, raw_val) = trimmed.split_once('=')?;
+        let val = strip_inline_comment_and_quotes(raw_val);
+        (!val.is_empty() && !val.chars().any(char::is_control)).then(|| (key.trim(), val))
+    })
 }
 
 fn strip_inline_comment_and_quotes(raw: &str) -> String {
@@ -164,7 +157,10 @@ fn strip_inline_comment_and_quotes(raw: &str) -> String {
     if let Some(quoted) = t
         .strip_prefix('"')
         .and_then(|rest| rest.split('"').next())
-        .or_else(|| t.strip_prefix('\'').and_then(|rest| rest.split('\'').next()))
+        .or_else(|| {
+            t.strip_prefix('\'')
+                .and_then(|rest| rest.split('\'').next())
+        })
     {
         return quoted.trim().to_string();
     }
@@ -178,18 +174,87 @@ fn strip_inline_comment_and_quotes(raw: &str) -> String {
     without_comment.trim().to_string()
 }
 
-/// 从目录路径特征推断自定义 Node 全局目录所属包管理器（默认 Npm）。
-pub fn infer_pm_kind_from_path(dir: &Path) -> SourceKind {
-    let lower = dir.to_string_lossy().to_ascii_lowercase();
-    if lower.contains("pnpm") {
-        SourceKind::Pnpm
-    } else if lower.contains("yarn") {
-        SourceKind::Yarn
-    } else if lower.contains(".bun") || lower.contains("\\bun\\") || lower.contains("/bun/") {
-        SourceKind::Bun
-    } else {
-        SourceKind::Npm
+/// 只读解析 `.npmrc` 中的 `prefix=`。
+pub fn parse_npmrc_prefix(content: &str) -> Option<String> {
+    rc_entries(content)
+        .find(|(k, _)| k.eq_ignore_ascii_case("prefix"))
+        .map(|(_, v)| v)
+}
+
+/// 只读解析 pnpm rc（`global-dir=` / `pnpm-home=`）。
+pub fn parse_pnpm_rc(content: &str) -> (Option<String>, Option<String>) {
+    let mut global_dir = None;
+    let mut pnpm_home = None;
+    for (key, val) in rc_entries(content) {
+        if key.eq_ignore_ascii_case("global-dir") && global_dir.is_none() {
+            global_dir = Some(val);
+        } else if key.eq_ignore_ascii_case("pnpm-home") && pnpm_home.is_none() {
+            pnpm_home = Some(val);
+        }
     }
+    (global_dir, pnpm_home)
+}
+
+/// 用户与系统级 npmrc 的候选路径（用户 `~/.npmrc` 优先）。
+pub(crate) fn npmrc_candidate_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(home) = crate::installer::paths::user_home_dir() {
+        files.push(home.join(".npmrc"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        files.push(PathBuf::from(appdata).join("npm").join("etc").join("npmrc"));
+    }
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        if !prefix.trim().is_empty() {
+            files.push(PathBuf::from(prefix.trim()).join("etc").join("npmrc"));
+        }
+    }
+    files
+}
+
+/// 推断包含 `node_modules/` 的全局目录所属包管理器：
+/// 先看各包管理器在该目录留下的布局标记（pnpm 的 `.pnpm` 虚拟仓库与锁文件、yarn / bun 的锁文件），
+/// 再看路径特征，最后看 bin 目录里只出现某一种包管理器自身的 shim；均不命中时归为 npm。
+pub fn infer_pm_kind(root: &Path, bin_dir: Option<&Path>) -> SourceKind {
+    let nm = root.join("node_modules");
+    if nm.join(".pnpm").is_dir() || root.join("pnpm-lock.yaml").is_file() {
+        return SourceKind::Pnpm;
+    }
+    if root.join("yarn.lock").is_file() {
+        return SourceKind::Yarn;
+    }
+    if root.join("bun.lockb").is_file() || root.join("bun.lock").is_file() {
+        return SourceKind::Bun;
+    }
+
+    let lower = root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if lower.contains("pnpm") {
+        return SourceKind::Pnpm;
+    }
+    if lower.contains("yarn") {
+        return SourceKind::Yarn;
+    }
+    if lower.contains("/.bun/") || lower.contains("/bun/") || lower.ends_with("/bun") {
+        return SourceKind::Bun;
+    }
+
+    if let Some(bin) = bin_dir {
+        let has_shim = |pm: NodePm| resolve_shim_in_bin_dir(bin, pm.as_method()).is_some();
+        if !has_shim(NodePm::Npm) {
+            let owners: Vec<NodePm> = [NodePm::Pnpm, NodePm::Yarn, NodePm::Bun]
+                .into_iter()
+                .filter(|pm| has_shim(*pm))
+                .collect();
+            if let [only] = owners.as_slice() {
+                return only.source_kind();
+            }
+        }
+    }
+    SourceKind::Npm
 }
 
 fn extract_author(val: &serde_json::Value) -> Option<String> {
@@ -208,34 +273,19 @@ fn extract_author(val: &serde_json::Value) -> Option<String> {
     }
 }
 
-fn extract_cli_command(val: &serde_json::Value, unscoped_name: &str) -> Option<String> {
+/// `package.json` 的首选 `bin` 命令名：字符串形态取去 scope 的包名；映射形态优先取与包名同名的键。
+pub(crate) fn extract_cli_command(val: &serde_json::Value, unscoped_name: &str) -> Option<String> {
     match val.get("bin") {
-        Some(serde_json::Value::String(s)) => {
-            let t = s.trim();
-            (!t.is_empty() && is_safe_bin_name(unscoped_name))
-                .then(|| unscoped_name.to_string())
-        }
-        Some(serde_json::Value::Object(map)) => {
-            if let Some(matching) = map
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case(unscoped_name) && is_safe_bin_name(k))
-            {
-                return Some(matching.clone());
-            }
-            map.keys()
-                .find(|k| is_safe_bin_name(k))
-                .cloned()
-        }
+        Some(serde_json::Value::String(s)) => (!s.trim().is_empty()
+            && is_safe_bin_name(unscoped_name))
+        .then(|| unscoped_name.to_string()),
+        Some(serde_json::Value::Object(map)) => map
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(unscoped_name) && is_safe_bin_name(k))
+            .or_else(|| map.keys().find(|k| is_safe_bin_name(k)))
+            .cloned(),
         _ => None,
     }
-}
-
-fn is_safe_bin_name(cmd: &str) -> bool {
-    let t = cmd.trim();
-    !t.is_empty()
-        && !t.contains(['/', '\\', ' '])
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn extract_repo_coord(val: &serde_json::Value) -> Option<String> {
@@ -259,7 +309,8 @@ fn extract_repo_coord(val: &serde_json::Value) -> Option<String> {
         .and_then(normalize_homepage_repo_coord)
 }
 
-fn resolve_shim_in_bin_dir(bin_dir: &Path, cli_cmd: &str) -> Option<PathBuf> {
+/// 在 bin 目录中定位命令的 shim（Windows 依次 `.cmd` / `.ps1` / `.exe` / 无扩展名）。
+pub(crate) fn resolve_shim_in_bin_dir(bin_dir: &Path, cli_cmd: &str) -> Option<PathBuf> {
     if !bin_dir.is_dir() || !is_safe_bin_name(cli_cmd) {
         return None;
     }
@@ -273,13 +324,31 @@ fn resolve_shim_in_bin_dir(bin_dir: &Path, cli_cmd: &str) -> Option<PathBuf> {
     #[cfg(not(target_os = "windows"))]
     let candidates = [cli_cmd.to_string()];
 
-    for name in candidates {
-        let p = bin_dir.join(&name);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    candidates
+        .into_iter()
+        .map(|name| bin_dir.join(name))
+        .find(|p| p.is_file())
+}
+
+/// 只读加载 `<dir>/package.json`。
+pub fn read_package_json(dir: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// `package.json` 的完整包名与去 scope 包名。
+pub(crate) fn package_names(val: &serde_json::Value) -> Option<(String, String)> {
+    let full = val.get("name").and_then(|v| v.as_str())?.trim().to_string();
+    let unscoped = full.rsplit('/').next().unwrap_or(&full).trim().to_string();
+    (!full.is_empty() && !unscoped.is_empty()).then_some((full, unscoped))
+}
+
+pub(crate) fn package_version(val: &serde_json::Value) -> String {
+    val.get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 /// 解析单个已解包 Node 包的 `package.json`（只取 CLI 工具或带仓库坐标的包，过滤纯内部库）。
@@ -289,56 +358,34 @@ pub fn parse_package_json_value(
     bin_dir: Option<&Path>,
     source_kind: SourceKind,
 ) -> Option<ScannedRawApp> {
-    let full_name = val.get("name").and_then(|v| v.as_str())?.trim().to_string();
-    if full_name.is_empty() {
-        return None;
-    }
-    let unscoped = full_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(&full_name)
-        .trim()
-        .to_string();
-    if unscoped.is_empty() {
-        return None;
-    }
+    let (full_name, unscoped) = package_names(val)?;
     let cli_command = extract_cli_command(val, &unscoped);
     let repository_url = extract_repo_coord(val);
     if cli_command.is_none() && repository_url.is_none() {
         return None;
     }
 
-    let version = val
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let publisher = extract_author(val);
     let pkg_dir_str = pkg_dir.to_string_lossy().to_string();
-
-    let shim_path = cli_command
-        .as_deref()
-        .and_then(|cmd| bin_dir.and_then(|b| resolve_shim_in_bin_dir(b, cmd)))
-        .or_else(|| {
-            // 某些版本管理器将 shim 直接放在 `node_modules/.bin`
-            let dot_bin = pkg_dir
-                .ancestors()
-                .find(|a| {
-                    a.file_name()
-                        .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"))
-                })
-                .map(|nm| nm.join(".bin"));
-            cli_command
-                .as_deref()
-                .and_then(|cmd| dot_bin.and_then(|b| resolve_shim_in_bin_dir(&b, cmd)))
-        })
-        .map(|p| p.to_string_lossy().to_string());
+    let shim_path = cli_command.as_deref().and_then(|cmd| {
+        bin_dir
+            .and_then(|b| resolve_shim_in_bin_dir(b, cmd))
+            .or_else(|| {
+                // 某些版本管理器将 shim 直接放在 `node_modules/.bin`
+                pkg_dir
+                    .ancestors()
+                    .find(|a| {
+                        a.file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"))
+                    })
+                    .and_then(|nm| resolve_shim_in_bin_dir(&nm.join(".bin"), cmd))
+            })
+            .map(|p| p.to_string_lossy().to_string())
+    });
 
     Some(ScannedRawApp {
         display_name: unscoped,
-        display_version: version,
-        publisher,
+        display_version: package_version(val),
+        publisher: extract_author(val),
         install_location: Some(pkg_dir_str.clone()),
         display_icon: shim_path,
         uninstall_string: None,
@@ -356,32 +403,22 @@ pub fn parse_package_json_file(
     bin_dir: Option<&Path>,
     source_kind: SourceKind,
 ) -> Option<ScannedRawApp> {
-    let pkg_json = pkg_dir.join("package.json");
-    if !pkg_json.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(&pkg_json).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let val = read_package_json(pkg_dir)?;
     parse_package_json_value(&val, pkg_dir, bin_dir, source_kind)
 }
 
+/// 全局 `node_modules` 中不作为候选的条目：隐藏目录与包管理器自身。
 fn is_ignored_node_pkg_entry(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     lower.is_empty()
         || lower.starts_with('.')
-        || matches!(lower.as_str(), "npm" | "corepack" | "node_modules")
+        || lower == "node_modules"
+        || lower == "corepack"
+        || NodePm::from_method(&lower).is_some()
 }
 
-/// 扫描单个全局 `node_modules` 目录（仅顶层 `<pkg>` 与 `@scope/<pkg>`，绝不递归包内部 `node_modules`）。
-pub fn scan_node_modules_dir(
-    node_modules_dir: &Path,
-    bin_dir: Option<&Path>,
-    source_kind: SourceKind,
-) -> Vec<ScannedRawApp> {
-    if !node_modules_dir.is_dir() {
-        return Vec::new();
-    }
-    let Ok(entries) = std::fs::read_dir(node_modules_dir) else {
+fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries
@@ -390,104 +427,86 @@ pub fn scan_node_modules_dir(
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
+    dirs
+}
 
+/// 扫描单个全局 `node_modules` 目录（仅顶层 `<pkg>` 与 `@scope/<pkg>`，绝不递归包内部 `node_modules`）。
+pub fn scan_node_modules_dir(root: &NodeGlobalRoot) -> Vec<ScannedRawApp> {
+    let bin_dir = root.bin_dir.as_deref();
     let mut out = Vec::new();
-    for entry in dirs {
-        let Some(name) = entry.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if is_ignored_node_pkg_entry(name) {
-            continue;
-        }
-        if name.starts_with('@') {
-            if let Ok(scoped_entries) = std::fs::read_dir(&entry) {
-                let mut sub_dirs: Vec<PathBuf> = scoped_entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect();
-                sub_dirs.sort();
-                for sub in sub_dirs {
-                    let Some(sub_name) = sub.file_name().and_then(|s| s.to_str()) else {
-                        continue;
-                    };
-                    if is_ignored_node_pkg_entry(sub_name) {
-                        continue;
-                    }
-                    if let Some(app) = parse_package_json_file(&sub, bin_dir, source_kind) {
-                        out.push(app);
-                    }
-                }
+    let mut push = |dir: &Path| {
+        let ignored = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_none_or(is_ignored_node_pkg_entry);
+        if !ignored {
+            if let Some(app) = parse_package_json_file(dir, bin_dir, root.source_kind) {
+                out.push(app);
             }
-        } else if let Some(app) = parse_package_json_file(&entry, bin_dir, source_kind) {
-            out.push(app);
+        }
+    };
+    for entry in sorted_subdirs(&root.node_modules_dir) {
+        let is_scope = entry
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with('@'));
+        if is_scope {
+            for sub in sorted_subdirs(&entry) {
+                push(&sub);
+            }
+        } else {
+            push(&entry);
         }
     }
     out
 }
 
-/// 给定全局自定义目录（`node_modules` 本身或其父级）推导出对应的 `(node_modules_dir, bin_dir)`。
+/// 给定全局自定义目录（`node_modules` 本身或其父级）推导出对应的全局根。
 pub fn resolve_custom_node_root(dir: &Path) -> Option<NodeGlobalRoot> {
     if !dir.is_dir() {
         return None;
     }
-    let kind = infer_pm_kind_from_path(dir);
     let is_nm = dir
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"));
-    if is_nm {
-        let bin_dir = dir
-            .parent()
-            .map(|p| {
-                let b = p.join("bin");
-                if b.is_dir() {
-                    b
-                } else {
-                    p.to_path_buf()
-                }
-            });
-        return Some(NodeGlobalRoot {
-            node_modules_dir: dir.to_path_buf(),
-            bin_dir,
-            source_kind: kind,
-        });
+    let (node_modules_dir, root) = if is_nm {
+        (dir.to_path_buf(), dir.parent()?.to_path_buf())
+    } else if dir.join("node_modules").is_dir() {
+        (dir.join("node_modules"), dir.to_path_buf())
+    } else {
+        return None;
+    };
+    let bin = root.join("bin");
+    let bin_dir = if bin.is_dir() { bin } else { root.clone() };
+    let kind = infer_pm_kind(&root, Some(&bin_dir));
+    Some(NodeGlobalRoot::new(node_modules_dir, Some(bin_dir), kind))
+}
+
+/// Windows 上 `canonicalize` 返回 `\\?\C:\...` 形态，去掉本地盘符路径的扩展前缀以便展示与传给包管理器。
+fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
     }
-    let direct_nm = dir.join("node_modules");
-    if direct_nm.is_dir() {
-        let bin_dir = {
-            let b = dir.join("bin");
-            if b.is_dir() {
-                Some(b)
-            } else {
-                Some(dir.to_path_buf())
-            }
-        };
-        return Some(NodeGlobalRoot {
-            node_modules_dir: direct_nm,
-            bin_dir,
-            source_kind: kind,
-        });
-    }
-    None
 }
 
 fn push_root_if_dir(
     out: &mut Vec<NodeGlobalRoot>,
     seen: &mut HashSet<String>,
-    node_modules_dir: PathBuf,
-    bin_dir: Option<PathBuf>,
-    source_kind: SourceKind,
+    root: NodeGlobalRoot,
 ) {
-    if !node_modules_dir.is_dir() {
+    if !root.node_modules_dir.is_dir() {
         return;
     }
-    let canonical = std::fs::canonicalize(&node_modules_dir).unwrap_or(node_modules_dir);
+    let canonical = std::fs::canonicalize(&root.node_modules_dir)
+        .map(strip_verbatim_prefix)
+        .unwrap_or(root.node_modules_dir);
     let key = normalize_path(&canonical.to_string_lossy());
     if seen.insert(key) {
         out.push(NodeGlobalRoot {
             node_modules_dir: canonical,
-            bin_dir,
-            source_kind,
+            ..root
         });
     }
 }
@@ -502,17 +521,21 @@ fn add_npm_prefix_candidates(
     push_root_if_dir(
         out,
         seen,
-        prefix.join("node_modules"),
-        Some(prefix.to_path_buf()),
-        kind,
+        NodeGlobalRoot::new(
+            prefix.join("node_modules"),
+            Some(prefix.to_path_buf()),
+            kind,
+        ),
     );
     // Unix / FHS prefix：<prefix>/lib/node_modules，bin 在 <prefix>/bin
     push_root_if_dir(
         out,
         seen,
-        prefix.join("lib").join("node_modules"),
-        Some(prefix.join("bin")),
-        kind,
+        NodeGlobalRoot::new(
+            prefix.join("lib").join("node_modules"),
+            Some(prefix.join("bin")),
+            kind,
+        ),
     );
 }
 
@@ -521,28 +544,25 @@ fn add_pnpm_home_candidates(
     seen: &mut HashSet<String>,
     pnpm_home: &Path,
 ) {
-    let global_dir = pnpm_home.join("global");
-    if let Ok(entries) = std::fs::read_dir(&global_dir) {
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        versions.sort();
-        for v in versions {
-            if v.is_dir() {
-                push_root_if_dir(
-                    out,
-                    seen,
-                    v.join("node_modules"),
-                    Some(pnpm_home.to_path_buf()),
-                    SourceKind::Pnpm,
-                );
-            }
-        }
+    for v in sorted_subdirs(&pnpm_home.join("global")) {
+        push_root_if_dir(
+            out,
+            seen,
+            NodeGlobalRoot::new(
+                v.join("node_modules"),
+                Some(pnpm_home.to_path_buf()),
+                SourceKind::Pnpm,
+            ),
+        );
     }
     push_root_if_dir(
         out,
         seen,
-        pnpm_home.join("node_modules"),
-        Some(pnpm_home.to_path_buf()),
-        SourceKind::Pnpm,
+        NodeGlobalRoot::new(
+            pnpm_home.join("node_modules"),
+            Some(pnpm_home.to_path_buf()),
+            SourceKind::Pnpm,
+        ),
     );
 }
 
@@ -551,39 +571,21 @@ fn add_volta_candidates(
     seen: &mut HashSet<String>,
     volta_home: &Path,
 ) {
-    let packages_dir = volta_home.join("tools").join("image").join("packages");
     let volta_bin = volta_home.join("bin");
-    if let Ok(entries) = std::fs::read_dir(&packages_dir) {
-        let mut pkgs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        pkgs.sort();
-        for pkg in pkgs {
-            if pkg.is_dir() {
-                push_root_if_dir(
-                    out,
-                    seen,
-                    pkg.join("node_modules"),
-                    Some(volta_bin.clone()),
-                    SourceKind::Npm,
-                );
-                push_root_if_dir(
-                    out,
-                    seen,
-                    pkg.join("lib").join("node_modules"),
-                    Some(volta_bin.clone()),
-                    SourceKind::Npm,
-                );
-            }
+    for pkg in sorted_subdirs(&volta_home.join("tools").join("image").join("packages")) {
+        for nm in [
+            pkg.join("node_modules"),
+            pkg.join("lib").join("node_modules"),
+        ] {
+            push_root_if_dir(
+                out,
+                seen,
+                NodeGlobalRoot::new(nm, Some(volta_bin.clone()), SourceKind::Npm),
+            );
         }
     }
-    let node_dir = volta_home.join("tools").join("image").join("node");
-    if let Ok(entries) = std::fs::read_dir(&node_dir) {
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        versions.sort();
-        for v in versions {
-            if v.is_dir() {
-                add_npm_prefix_candidates(out, seen, &v, SourceKind::Npm);
-            }
-        }
+    for v in sorted_subdirs(&volta_home.join("tools").join("image").join("node")) {
+        add_npm_prefix_candidates(out, seen, &v, SourceKind::Npm);
     }
 }
 
@@ -592,36 +594,43 @@ fn add_nvm_home_candidates(
     seen: &mut HashSet<String>,
     nvm_home: &Path,
 ) {
-    if let Ok(entries) = std::fs::read_dir(nvm_home) {
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        versions.sort();
-        for v in versions {
-            if v.is_dir() {
-                add_npm_prefix_candidates(out, seen, &v, SourceKind::Npm);
-            }
-        }
+    for v in sorted_subdirs(nvm_home) {
+        add_npm_prefix_candidates(out, seen, &v, SourceKind::Npm);
     }
 }
 
 fn looks_like_pm_bin_dir(dir: &Path) -> bool {
     const MARKERS: &[&str] = &[
-        "npm", "npm.cmd", "node", "node.exe", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun",
-        "bun.exe",
+        "npm", "npm.cmd", "node", "node.exe", "pnpm", "pnpm.cmd", "pnpm.exe", "yarn", "yarn.cmd",
+        "bun", "bun.exe",
     ];
     MARKERS.iter().any(|m| dir.join(m).is_file())
+}
+
+/// 根目录发现的全部非环境变量输入（便于测试注入）。
+#[derive(Debug, Default)]
+pub(crate) struct DiscoveryInputs {
+    pub npmrc_files: Vec<PathBuf>,
+    pub pnpm_rc_files: Vec<PathBuf>,
+    pub os_default_roots: Vec<NodeGlobalRoot>,
+    pub pnpm_default_homes: Vec<PathBuf>,
+    pub volta_default_homes: Vec<PathBuf>,
 }
 
 /// 纯函数式（可测）全局 `node_modules` 根目录发现逻辑。
 pub(crate) fn discover_roots_from_inputs(
     get_env: impl Fn(&str) -> Option<String>,
     path_os: Option<&std::ffi::OsStr>,
-    npmrc_files: &[PathBuf],
-    pnpm_rc_files: &[PathBuf],
-    os_default_roots: &[(PathBuf, Option<PathBuf>, SourceKind)],
-    pnpm_default_homes: &[PathBuf],
+    inputs: &DiscoveryInputs,
 ) -> Vec<NodeGlobalRoot> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let env_path = |var: &str| {
+        get_env(var)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
 
     // 1. 环境变量：npm / nvm / fnm / volta / nodist / pnpm / yarn / bun
     for var in [
@@ -631,64 +640,69 @@ pub(crate) fn discover_roots_from_inputs(
         "FNM_MULTISHELL_PATH",
         "NODIST_PREFIX",
     ] {
-        if let Some(val) = get_env(var).filter(|s| !s.trim().is_empty()) {
-            add_npm_prefix_candidates(&mut out, &mut seen, Path::new(val.trim()), SourceKind::Npm);
+        if let Some(p) = env_path(var) {
+            add_npm_prefix_candidates(&mut out, &mut seen, &p, SourceKind::Npm);
         }
     }
-    if let Some(nvm_home) = get_env("NVM_HOME").filter(|s| !s.trim().is_empty()) {
-        add_nvm_home_candidates(&mut out, &mut seen, Path::new(nvm_home.trim()));
+    if let Some(p) = env_path("NVM_HOME") {
+        add_nvm_home_candidates(&mut out, &mut seen, &p);
     }
-    if let Some(volta) = get_env("VOLTA_HOME").filter(|s| !s.trim().is_empty()) {
-        add_volta_candidates(&mut out, &mut seen, Path::new(volta.trim()));
+    if let Some(p) = env_path("VOLTA_HOME") {
+        add_volta_candidates(&mut out, &mut seen, &p);
     }
-    if let Some(pnpm_home) = get_env("PNPM_HOME").filter(|s| !s.trim().is_empty()) {
-        add_pnpm_home_candidates(&mut out, &mut seen, Path::new(pnpm_home.trim()));
+    if let Some(p) = env_path("PNPM_HOME") {
+        add_pnpm_home_candidates(&mut out, &mut seen, &p);
     }
-    if let Some(xdg_data) = get_env("XDG_DATA_HOME").filter(|s| !s.trim().is_empty()) {
-        add_pnpm_home_candidates(&mut out, &mut seen, &PathBuf::from(xdg_data.trim()).join("pnpm"));
+    if let Some(p) = env_path("XDG_DATA_HOME") {
+        add_pnpm_home_candidates(&mut out, &mut seen, &p.join("pnpm"));
     }
-    if let Some(yarn_global) = get_env("YARN_GLOBAL_FOLDER").filter(|s| !s.trim().is_empty()) {
-        let p = PathBuf::from(yarn_global.trim());
+    if let Some(p) = env_path("YARN_GLOBAL_FOLDER") {
         push_root_if_dir(
             &mut out,
             &mut seen,
-            p.join("node_modules"),
-            Some(p.join("bin")),
-            SourceKind::Yarn,
+            NodeGlobalRoot::new(
+                p.join("node_modules"),
+                Some(p.join("bin")),
+                SourceKind::Yarn,
+            ),
         );
     }
-    if let Some(bun_install) = get_env("BUN_INSTALL").filter(|s| !s.trim().is_empty()) {
-        let base = PathBuf::from(bun_install.trim());
+    if let Some(base) = env_path("BUN_INSTALL") {
         push_root_if_dir(
             &mut out,
             &mut seen,
-            base.join("install").join("global").join("node_modules"),
-            Some(base.join("bin")),
-            SourceKind::Bun,
+            NodeGlobalRoot::new(
+                base.join("install").join("global").join("node_modules"),
+                Some(base.join("bin")),
+                SourceKind::Bun,
+            ),
         );
     }
 
     // 2. 只读配置文件：.npmrc (仅 prefix=) 与 pnpm rc (仅 global-dir= / pnpm-home=)
-    for npmrc in npmrc_files {
+    for npmrc in &inputs.npmrc_files {
         if let Ok(content) = std::fs::read_to_string(npmrc) {
             if let Some(prefix) = parse_npmrc_prefix(&content) {
                 add_npm_prefix_candidates(&mut out, &mut seen, Path::new(&prefix), SourceKind::Npm);
             }
         }
     }
-    for rc in pnpm_rc_files {
+    for rc in &inputs.pnpm_rc_files {
         if let Ok(content) = std::fs::read_to_string(rc) {
             let (global_dir, pnpm_home) = parse_pnpm_rc(&content);
             if let Some(gd) = global_dir {
                 let p = PathBuf::from(gd);
-                add_pnpm_home_candidates(&mut out, &mut seen, &p);
-                push_root_if_dir(
-                    &mut out,
-                    &mut seen,
-                    p.join("node_modules"),
-                    p.parent().map(Path::to_path_buf),
-                    SourceKind::Pnpm,
-                );
+                for v in sorted_subdirs(&p) {
+                    push_root_if_dir(
+                        &mut out,
+                        &mut seen,
+                        NodeGlobalRoot::new(
+                            v.join("node_modules"),
+                            p.parent().map(Path::to_path_buf),
+                            SourceKind::Pnpm,
+                        ),
+                    );
+                }
             }
             if let Some(ph) = pnpm_home {
                 add_pnpm_home_candidates(&mut out, &mut seen, Path::new(&ph));
@@ -702,21 +716,21 @@ pub(crate) fn discover_roots_from_inputs(
             if !entry.is_dir() || !looks_like_pm_bin_dir(&entry) {
                 continue;
             }
-            let kind = infer_pm_kind_from_path(&entry);
+            let kind = infer_pm_kind(&entry, Some(&entry));
             push_root_if_dir(
                 &mut out,
                 &mut seen,
-                entry.join("node_modules"),
-                Some(entry.clone()),
-                kind,
+                NodeGlobalRoot::new(entry.join("node_modules"), Some(entry.clone()), kind),
             );
             if let Some(parent) = entry.parent() {
                 push_root_if_dir(
                     &mut out,
                     &mut seen,
-                    parent.join("lib").join("node_modules"),
-                    Some(entry.clone()),
-                    kind,
+                    NodeGlobalRoot::new(
+                        parent.join("lib").join("node_modules"),
+                        Some(entry.clone()),
+                        kind,
+                    ),
                 );
             }
             add_pnpm_home_candidates(&mut out, &mut seen, &entry);
@@ -724,86 +738,82 @@ pub(crate) fn discover_roots_from_inputs(
     }
 
     // 4. OS 默认路径
-    for (nm, bin, kind) in os_default_roots {
-        push_root_if_dir(&mut out, &mut seen, nm.clone(), bin.clone(), *kind);
+    for root in &inputs.os_default_roots {
+        push_root_if_dir(&mut out, &mut seen, root.clone());
     }
-    for ph in pnpm_default_homes {
+    for ph in &inputs.pnpm_default_homes {
         add_pnpm_home_candidates(&mut out, &mut seen, ph);
+    }
+    for vh in &inputs.volta_default_homes {
+        add_volta_candidates(&mut out, &mut seen, vh);
     }
 
     out
 }
 
-/// 零子进程发现宿主机全部 Node 全局包管理器根目录。
-pub fn discover_global_node_roots() -> Vec<NodeGlobalRoot> {
+/// 宿主机各平台的默认发现输入。
+fn host_discovery_inputs() -> DiscoveryInputs {
     let home = crate::installer::paths::user_home_dir();
-    let mut npmrc_files = Vec::new();
-    let mut pnpm_rc_files = Vec::new();
-    let mut os_defaults: Vec<(PathBuf, Option<PathBuf>, SourceKind)> = Vec::new();
-    let mut pnpm_homes: Vec<PathBuf> = Vec::new();
+    let mut inputs = DiscoveryInputs {
+        npmrc_files: npmrc_candidate_files(),
+        ..Default::default()
+    };
 
     if let Some(ref h) = home {
-        npmrc_files.push(h.join(".npmrc"));
-        pnpm_rc_files.push(h.join(".config").join("pnpm").join("rc"));
-        os_defaults.push((
-            h.join(".bun").join("install").join("global").join("node_modules"),
+        inputs
+            .pnpm_rc_files
+            .push(h.join(".config").join("pnpm").join("rc"));
+        inputs.os_default_roots.push(NodeGlobalRoot::new(
+            h.join(".bun")
+                .join("install")
+                .join("global")
+                .join("node_modules"),
             Some(h.join(".bun").join("bin")),
             SourceKind::Bun,
         ));
+        inputs.volta_default_homes.push(h.join(".volta"));
     }
     if let Ok(xdg_cfg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg_cfg.trim().is_empty() {
-            pnpm_rc_files.push(PathBuf::from(xdg_cfg.trim()).join("pnpm").join("rc"));
-        }
-    }
-    if let Ok(prefix) = std::env::var("PREFIX") {
-        if !prefix.trim().is_empty() {
-            npmrc_files.push(PathBuf::from(prefix.trim()).join("etc").join("npmrc"));
+            inputs
+                .pnpm_rc_files
+                .push(PathBuf::from(xdg_cfg.trim()).join("pnpm").join("rc"));
         }
     }
 
     #[cfg(target_os = "windows")]
     {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            let ap = PathBuf::from(appdata);
-            npmrc_files.push(ap.join("npm").join("etc").join("npmrc"));
-            os_defaults.push((
-                ap.join("npm").join("node_modules"),
-                Some(ap.join("npm")),
+            let ap = PathBuf::from(appdata).join("npm");
+            inputs.os_default_roots.push(NodeGlobalRoot::new(
+                ap.join("node_modules"),
+                Some(ap),
                 SourceKind::Npm,
             ));
         }
         if let Ok(pf) = std::env::var("ProgramFiles") {
             let nodejs = PathBuf::from(pf).join("nodejs");
-            os_defaults.push((nodejs.join("node_modules"), Some(nodejs), SourceKind::Npm));
+            inputs.os_default_roots.push(NodeGlobalRoot::new(
+                nodejs.join("node_modules"),
+                Some(nodejs),
+                SourceKind::Npm,
+            ));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let lp = PathBuf::from(local);
-            pnpm_rc_files.push(lp.join("pnpm").join("config").join("rc"));
-            pnpm_homes.push(lp.join("pnpm"));
-            os_defaults.push((
-                lp.join("Yarn").join("Data").join("global").join("node_modules"),
-                Some(lp.join("Yarn").join("Data").join("global").join("node_modules").join(".bin")),
+            inputs
+                .pnpm_rc_files
+                .push(lp.join("pnpm").join("config").join("rc"));
+            inputs.pnpm_default_homes.push(lp.join("pnpm"));
+            inputs.os_default_roots.push(NodeGlobalRoot::new(
+                lp.join("Yarn")
+                    .join("Data")
+                    .join("global")
+                    .join("node_modules"),
+                Some(lp.join("Yarn").join("bin")),
                 SourceKind::Yarn,
             ));
-        }
-        if let Some(ref h) = home {
-            let volta = h.join(".volta");
-            if volta.is_dir() {
-                // Volta 默认路径
-                let pkgs = volta.join("tools").join("image").join("packages");
-                if let Ok(entries) = std::fs::read_dir(pkgs) {
-                    for e in entries.flatten() {
-                        if e.path().is_dir() {
-                            os_defaults.push((
-                                e.path().join("node_modules"),
-                                Some(volta.join("bin")),
-                                SourceKind::Npm,
-                            ));
-                        }
-                    }
-                }
-            }
+            inputs.volta_default_homes.push(lp.join("Volta"));
         }
     }
 
@@ -811,70 +821,65 @@ pub fn discover_global_node_roots() -> Vec<NodeGlobalRoot> {
     {
         for base in ["/usr/local", "/opt/homebrew"] {
             let b = PathBuf::from(base);
-            os_defaults.push((
+            inputs.os_default_roots.push(NodeGlobalRoot::new(
                 b.join("lib").join("node_modules"),
                 Some(b.join("bin")),
                 SourceKind::Npm,
             ));
         }
         if let Some(ref h) = home {
-            os_defaults.push((
+            inputs.os_default_roots.push(NodeGlobalRoot::new(
                 h.join(".npm-global").join("lib").join("node_modules"),
                 Some(h.join(".npm-global").join("bin")),
                 SourceKind::Npm,
             ));
-            pnpm_homes.push(h.join(".local").join("share").join("pnpm"));
+            inputs
+                .pnpm_default_homes
+                .push(h.join(".local").join("share").join("pnpm"));
             #[cfg(target_os = "macos")]
             {
-                pnpm_rc_files.push(h.join("Library").join("Preferences").join("pnpm").join("rc"));
-                pnpm_homes.push(h.join("Library").join("pnpm"));
+                inputs.pnpm_rc_files.push(
+                    h.join("Library")
+                        .join("Preferences")
+                        .join("pnpm")
+                        .join("rc"),
+                );
+                inputs
+                    .pnpm_default_homes
+                    .push(h.join("Library").join("pnpm"));
             }
-            os_defaults.push((
-                h.join(".config").join("yarn").join("global").join("node_modules"),
-                Some(h.join(".yarn").join("bin")),
-                SourceKind::Yarn,
-            ));
-            os_defaults.push((
-                h.join(".yarn").join("global").join("node_modules"),
-                Some(h.join(".yarn").join("bin")),
-                SourceKind::Yarn,
-            ));
+            for global in [
+                h.join(".config").join("yarn").join("global"),
+                h.join(".yarn").join("global"),
+            ] {
+                inputs.os_default_roots.push(NodeGlobalRoot::new(
+                    global.join("node_modules"),
+                    Some(h.join(".yarn").join("bin")),
+                    SourceKind::Yarn,
+                ));
+            }
         }
     }
 
+    inputs
+}
+
+/// 零子进程发现宿主机全部 Node 全局包管理器根目录。
+pub fn discover_global_node_roots() -> Vec<NodeGlobalRoot> {
     let path_os = std::env::var_os("PATH");
     discover_roots_from_inputs(
         |k| std::env::var(k).ok(),
         path_os.as_deref(),
-        &npmrc_files,
-        &pnpm_rc_files,
-        &os_defaults,
-        &pnpm_homes,
+        &host_discovery_inputs(),
     )
 }
 
-/// 扫描全部自动发现的全局 Node 包管理器目录并去重同路径包。
+/// 扫描全部自动发现的全局 Node 包管理器目录（同一包目录的去重由调用方统一处理）。
 pub fn scan_global_node_packages() -> Vec<ScannedRawApp> {
-    let mut out = Vec::new();
-    let mut seen_pkg_dirs: HashSet<String> = HashSet::new();
-
-    for root in discover_global_node_roots() {
-        for app in scan_node_modules_dir(
-            &root.node_modules_dir,
-            root.bin_dir.as_deref(),
-            root.source_kind,
-        ) {
-            let key = app
-                .install_location
-                .as_deref()
-                .map(normalize_path)
-                .unwrap_or_default();
-            if !key.is_empty() && seen_pkg_dirs.insert(key) {
-                out.push(app);
-            }
-        }
-    }
-    out
+    discover_global_node_roots()
+        .iter()
+        .flat_map(scan_node_modules_dir)
+        .collect()
 }
 
 #[cfg(test)]
@@ -937,6 +942,58 @@ prefix = "D:\nodejs\node_global" # trailing comment
     }
 
     #[test]
+    fn package_manager_self_packages_are_not_candidates() {
+        for name in ["npm", "pnpm", "yarn", "bun", "corepack", ".bin"] {
+            assert!(is_ignored_node_pkg_entry(name), "{name} must be ignored");
+        }
+        assert!(!is_ignored_node_pkg_entry("opencode-ai"));
+    }
+
+    #[test]
+    fn infer_pm_kind_prefers_layout_markers_then_path_then_sibling_shims() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let pnpm_like = tmp.path().join("tools_a");
+        fs::create_dir_all(pnpm_like.join("node_modules").join(".pnpm")).unwrap();
+        assert_eq!(infer_pm_kind(&pnpm_like, None), SourceKind::Pnpm);
+
+        let yarn_like = tmp.path().join("tools_b");
+        fs::create_dir_all(yarn_like.join("node_modules")).unwrap();
+        fs::write(yarn_like.join("yarn.lock"), b"").unwrap();
+        assert_eq!(infer_pm_kind(&yarn_like, None), SourceKind::Yarn);
+
+        let bun_path = tmp.path().join("bun").join("global");
+        fs::create_dir_all(&bun_path).unwrap();
+        assert_eq!(infer_pm_kind(&bun_path, None), SourceKind::Bun);
+
+        // 只有 bun 自身的 shim、没有 npm shim 的 bin 目录
+        let shim_only = tmp.path().join("tools_c");
+        fs::create_dir_all(&shim_only).unwrap();
+        let bun_shim = if cfg!(target_os = "windows") {
+            "bun.exe"
+        } else {
+            "bun"
+        };
+        fs::write(shim_only.join(bun_shim), b"").unwrap();
+        assert_eq!(infer_pm_kind(&shim_only, Some(&shim_only)), SourceKind::Bun);
+
+        // npm prefix 里也装了全局 pnpm：仍归 npm
+        let npm_prefix = tmp.path().join("tools_d");
+        fs::create_dir_all(&npm_prefix).unwrap();
+        for f in if cfg!(target_os = "windows") {
+            ["npm.cmd", "pnpm.cmd"]
+        } else {
+            ["npm", "pnpm"]
+        } {
+            fs::write(npm_prefix.join(f), b"").unwrap();
+        }
+        assert_eq!(
+            infer_pm_kind(&npm_prefix, Some(&npm_prefix)),
+            SourceKind::Npm
+        );
+    }
+
+    #[test]
     fn scans_opencode_and_codex_across_npm_pnpm_yarn_bun_without_nested_recursion() {
         let tmp = tempfile::Builder::new()
             .prefix(".test_node_pm_")
@@ -966,11 +1023,11 @@ prefix = "D:\nodejs\node_global" # trailing comment
         )
         .unwrap();
 
-        let npm_apps = scan_node_modules_dir(
-            &npm_prefix.join("node_modules"),
-            Some(&npm_prefix),
+        let npm_apps = scan_node_modules_dir(&NodeGlobalRoot::new(
+            npm_prefix.join("node_modules"),
+            Some(npm_prefix.clone()),
             SourceKind::Npm,
-        );
+        ));
         assert_eq!(npm_apps.len(), 1, "nested node_modules must be ignored");
         assert_eq!(npm_apps[0].package_name.as_deref(), Some("opencode-ai"));
         assert_eq!(npm_apps[0].cli_command.as_deref(), Some("opencode"));
@@ -1004,7 +1061,7 @@ prefix = "D:\nodejs\node_global" # trailing comment
                 }"#,
             )
             .unwrap();
-            let found = scan_node_modules_dir(nm, None, kind);
+            let found = scan_node_modules_dir(&NodeGlobalRoot::new(nm.clone(), None, kind));
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].package_name.as_deref(), Some("@openai/codex"));
             assert_eq!(found[0].repository_url.as_deref(), Some("openai/codex"));
@@ -1033,14 +1090,26 @@ prefix = "D:\nodejs\node_global" # trailing comment
         let roots = discover_roots_from_inputs(
             |k| env_map.get(k).cloned(),
             Some(path_os.as_os_str()),
-            &[npmrc_file],
-            &[],
-            &[],
-            &[],
+            &DiscoveryInputs {
+                npmrc_files: vec![npmrc_file],
+                ..Default::default()
+            },
         );
         assert!(roots.iter().any(|r| r.source_kind == SourceKind::Pnpm));
         assert!(roots.iter().any(|r| r.source_kind == SourceKind::Bun));
-        assert!(roots.iter().filter(|r| r.source_kind == SourceKind::Npm).count() >= 3);
+        assert!(
+            roots
+                .iter()
+                .filter(|r| r.source_kind == SourceKind::Npm)
+                .count()
+                >= 3
+        );
+        assert!(
+            roots
+                .iter()
+                .all(|r| !r.node_modules_dir.to_string_lossy().starts_with(r"\\?\")),
+            "canonicalized roots must not keep the verbatim prefix"
+        );
 
         // Layout 4 via scan_custom_dir
         let layout4 = crate::scanner::custom_paths::scan_custom_dir(&npm_prefix);
@@ -1051,4 +1120,3 @@ prefix = "D:\nodejs\node_global" # trailing comment
         assert_eq!(layout4_direct.len(), 1);
     }
 }
-

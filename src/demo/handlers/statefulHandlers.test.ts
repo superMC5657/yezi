@@ -237,7 +237,17 @@ describe('settings & icon cycle demo parity (F-23)', () => {
   });
 
   it('handleSaveCustomScanDirs validates, persists, and imports Node PM install_method cleanly', () => {
-    expect(() => handleSaveCustomScanDirs({ dirs: ['C:\\'] })).toThrow();
+    for (const bad of [
+      'C:\\',
+      '%WINDIR%',
+      '%SystemRoot%\\System32',
+      'C:\\ProgramData\\Microsoft\\Windows',
+      'D:\\Apps\u0000Evil',
+      '\\\\attacker\\share',
+      '/etc/ssh',
+    ]) {
+      expect(() => handleSaveCustomScanDirs({ dirs: [bad] }), bad).toThrow();
+    }
     const saved = handleSaveCustomScanDirs({ dirs: ['D:\\PortableApps\\', 'D:\\MissingTools'] });
     expect(saved).toEqual([
       { path: 'D:\\PortableApps', exists: true },
@@ -262,5 +272,18 @@ describe('settings & icon cycle demo parity (F-23)', () => {
     const installed = handleGetInstalledApps().find((a) => a.app_id === 'openai/codex');
     expect(installed?.install_method).toBe('npm');
     expect(installed?.asset_name).toBe('@openai/codex');
+
+    // 与后端同口径：未知安装方式按 system_import 纳管，Node 包缺包名整条跳过
+    const mixed = handleImportMatchedApps({
+      apps: [
+        { app_id: 'demo-test/plain-tool', app_name: 'Plain', version: '1.0.0', install_method: 'evil_method' },
+        { app_id: 'demo-test/node-tool', app_name: 'Node Tool', version: '1.0.0', install_method: 'pnpm' },
+      ],
+    });
+    expect(mixed).toBe(1);
+    expect(handleGetInstalledApps().find((a) => a.app_id === 'demo-test/plain-tool')?.install_method).toBe(
+      'system_import',
+    );
+    expect(handleGetInstalledApps().some((a) => a.app_id === 'demo-test/node-tool')).toBe(false);
   });
 });

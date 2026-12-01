@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { tauriApi } from '../../../services/api';
-import type { AppSettings, CustomScanDirEntry } from '../../../types';
+import type { AppSettings } from '../../../types';
+import { useCustomScanDirs } from '../../../app/hooks/useCustomScanDirs';
 
 interface StorageSectionProps {
   downloadDir: string;
@@ -16,61 +17,13 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
   onUpdateSetting,
 }) => {
   const { t } = useTranslation();
-  const [customDirs, setCustomDirs] = useState<CustomScanDirEntry[]>([]);
-  const [customDirError, setCustomDirError] = useState<string | null>(null);
-  const [isSavingCustomDirs, setIsSavingCustomDirs] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    void tauriApi
-      .listCustomScanDirs()
-      .then((entries) => {
-        if (alive && Array.isArray(entries)) {
-          setCustomDirs(entries);
-        }
-      })
-      .catch(() => {
-        /* 保持空列表 */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const handleAddCustomScanDir = async () => {
-    setCustomDirError(null);
-    let picked: string | null = null;
-    try {
-      picked = await tauriApi.selectFolder(undefined, t('settings.custom_scan_dirs_select'));
-    } catch {
-      return;
-    }
-    if (!picked) return;
-    try {
-      setIsSavingCustomDirs(true);
-      const saved = await tauriApi.saveCustomScanDirs([...customDirs.map((d) => d.path), picked]);
-      setCustomDirs(Array.isArray(saved) ? saved : []);
-    } catch (err) {
-      setCustomDirError(String(err));
-    } finally {
-      setIsSavingCustomDirs(false);
-    }
-  };
-
-  const handleRemoveCustomScanDir = async (targetPath: string) => {
-    setCustomDirError(null);
-    try {
-      setIsSavingCustomDirs(true);
-      const saved = await tauriApi.saveCustomScanDirs(
-        customDirs.filter((d) => d.path !== targetPath).map((d) => d.path),
-      );
-      setCustomDirs(Array.isArray(saved) ? saved : []);
-    } catch (err) {
-      setCustomDirError(String(err));
-    } finally {
-      setIsSavingCustomDirs(false);
-    }
-  };
+  const {
+    entries: customDirs,
+    error: customDirError,
+    isSaving: isSavingCustomDirs,
+    addViaPicker,
+    remove: removeCustomDir,
+  } = useCustomScanDirs();
 
   return (
     <>
@@ -159,12 +112,12 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
           <button
             type="button"
             className="btn-fluent btn-fill btn-compact"
-            onClick={() => void handleAddCustomScanDir()}
+            onClick={() => void addViaPicker(t('custom_scan_dirs.select'))}
             disabled={isSavingCustomDirs}
             style={{ flexShrink: 0 }}
           >
             <FolderPlus size={13} strokeWidth={1.5} />
-            <span>{t('settings.custom_scan_dirs_add')}</span>
+            <span>{t('custom_scan_dirs.add')}</span>
           </button>
         </div>
 
@@ -186,7 +139,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
         {customDirs.length === 0 ? (
           <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
-            {t('settings.custom_scan_dirs_empty')}
+            {t('custom_scan_dirs.empty')}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -229,17 +182,17 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
                         flexShrink: 0,
                       }}
                     >
-                      {t('settings.custom_scan_dirs_missing')}
+                      {t('custom_scan_dirs.missing')}
                     </span>
                   )}
                 </div>
                 <button
                   type="button"
                   className="btn-fluent btn-compact"
-                  onClick={() => void handleRemoveCustomScanDir(entry.path)}
+                  onClick={() => void removeCustomDir(entry.path)}
                   disabled={isSavingCustomDirs}
-                  aria-label={`${t('settings.custom_scan_dirs_remove')} ${entry.path}`}
-                  title={t('settings.custom_scan_dirs_remove')}
+                  aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
+                  title={t('custom_scan_dirs.remove')}
                   style={{ flexShrink: 0 }}
                 >
                   <Trash2 size={12} strokeWidth={1.5} />

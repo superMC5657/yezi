@@ -40,19 +40,27 @@ async fn latest_version_for_app(
     rule_opt: Option<&UpdateRule>,
     force_refresh: Option<bool>,
 ) -> Result<(String, String), String> {
-    if crate::installer::node_pm::is_node_pm_method(&app.install_method)
+    if crate::scanner::NodePm::from_method(&app.install_method).is_some()
         && crate::installer::node_pm::validate_npm_package_name(&app.asset_name).is_ok()
     {
-        if let Ok(npm_ver) = crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
-            let changelog = if should_include_update(&app.version, &npm_ver, rule_opt) {
-                latest_release(state, &app.app_id, force_refresh)
-                    .await
-                    .map(|r| r.body)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            return Ok((npm_ver, changelog));
+        match crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
+            Ok(npm_ver) => {
+                let changelog = if should_include_update(&app.version, &npm_ver, rule_opt) {
+                    latest_release(state, &app.app_id, force_refresh)
+                        .await
+                        .map(|r| r.body)
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                return Ok((npm_ver, changelog));
+            }
+            Err(e) => {
+                let mut ev = crate::z_log::WideEvent::new("updater", "npm registry fallback");
+                ev.field("id", &app.app_id)
+                    .field("reason", crate::log_support::short_reason(&e));
+                ev.warn();
+            }
         }
     }
     latest_release(state, &app.app_id, force_refresh)
@@ -122,7 +130,9 @@ pub async fn check_for_updates(
                 let mut found_item: Option<UpdateItem> = None;
                 let mut write_row: Option<crate::db::UpdateCheckRow> = None;
 
-                match latest_version_for_app(state_ref, &app, rule_opt.as_ref(), force_refresh).await {
+                match latest_version_for_app(state_ref, &app, rule_opt.as_ref(), force_refresh)
+                    .await
+                {
                     Ok((latest_version, changelog)) => {
                         let has_update =
                             should_include_update(&app.version, &latest_version, rule_opt.as_ref());

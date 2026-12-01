@@ -19,6 +19,103 @@ pub enum SourceKind {
     Bun,
 }
 
+impl SourceKind {
+    /// 来源是否为 Node 全局包管理器。
+    pub fn is_node_pm(self) -> bool {
+        NodePm::from_source_kind(self).is_some()
+    }
+}
+
+/// Node 全局包管理器：同一处决定安装方式字符串、来源类型、升级/卸载参数与可复制命令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodePm {
+    Npm,
+    Pnpm,
+    Yarn,
+    Bun,
+}
+
+impl NodePm {
+    pub const ALL: [NodePm; 4] = [NodePm::Npm, NodePm::Pnpm, NodePm::Yarn, NodePm::Bun];
+
+    /// 按 `installed_apps.install_method` 解析（大小写与首尾空白不敏感）。
+    pub fn from_method(method: &str) -> Option<Self> {
+        let m = method.trim();
+        Self::ALL
+            .into_iter()
+            .find(|pm| pm.as_method().eq_ignore_ascii_case(m))
+    }
+
+    pub fn from_source_kind(kind: SourceKind) -> Option<Self> {
+        match kind {
+            SourceKind::Npm => Some(Self::Npm),
+            SourceKind::Pnpm => Some(Self::Pnpm),
+            SourceKind::Yarn => Some(Self::Yarn),
+            SourceKind::Bun => Some(Self::Bun),
+            _ => None,
+        }
+    }
+
+    /// 写入 `install_method` 的规范值，同时是可执行文件基名。
+    pub fn as_method(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Pnpm => "pnpm",
+            Self::Yarn => "yarn",
+            Self::Bun => "bun",
+        }
+    }
+
+    pub fn source_kind(self) -> SourceKind {
+        match self {
+            Self::Npm => SourceKind::Npm,
+            Self::Pnpm => SourceKind::Pnpm,
+            Self::Yarn => SourceKind::Yarn,
+            Self::Bun => SourceKind::Bun,
+        }
+    }
+
+    /// 全局升级至 `@latest` 的参数（不含定位全局目录的附加参数）。
+    pub fn upgrade_args(self, pkg: &str) -> Vec<String> {
+        let target = format!("{pkg}@latest");
+        let head: &[&str] = match self {
+            Self::Npm => &["install", "-g"],
+            Self::Pnpm => &["add", "-g"],
+            Self::Yarn => &["global", "add"],
+            Self::Bun => &["add", "-g"],
+        };
+        head.iter().map(|s| s.to_string()).chain([target]).collect()
+    }
+
+    /// 全局卸载参数（不含定位全局目录的附加参数）。
+    pub fn uninstall_args(self, pkg: &str) -> Vec<String> {
+        let head: &[&str] = match self {
+            Self::Npm => &["uninstall", "-g"],
+            Self::Pnpm => &["remove", "-g"],
+            Self::Yarn => &["global", "remove"],
+            Self::Bun => &["remove", "-g"],
+        };
+        head.iter()
+            .map(|s| s.to_string())
+            .chain([pkg.to_string()])
+            .collect()
+    }
+
+    /// 可读、可复制的升级命令（展示用，从不交给 shell 执行）。
+    pub fn manual_upgrade_command(self, pkg: &str) -> String {
+        format!("{} {}", self.as_method(), self.upgrade_args(pkg).join(" "))
+    }
+
+    /// 可读、可复制的卸载命令（写入 `uninstall_command`，从不交给 shell 执行）。
+    pub fn manual_uninstall_command(self, pkg: &str) -> String {
+        format!(
+            "{} {}",
+            self.as_method(),
+            self.uninstall_args(pkg).join(" ")
+        )
+    }
+}
+
 /// 置信度分级阈值常量
 pub const MIN_QUALIFIED_SCORE: f32 = 0.45;
 pub const TIER_HIGH_CONFIDENCE_THRESHOLD: f32 = 0.70;
@@ -122,6 +219,30 @@ pub struct AppMatchResult {
     /// 同应用命中的其余来源候选（供前端内联切换）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternative_sources: Vec<MatchedSourceCandidate>,
+}
+
+impl AppMatchResult {
+    /// 主来源的候选视图。
+    pub fn primary_candidate(&self) -> MatchedSourceCandidate {
+        MatchedSourceCandidate {
+            scanned: self.scanned.clone(),
+            local_version: self.local_version.clone(),
+            confidence: self.confidence,
+            confidence_tier: self.confidence_tier,
+            resolved_executable_path: self.resolved_executable_path.clone(),
+            match_reasons: self.match_reasons.clone(),
+        }
+    }
+
+    /// 以候选覆盖主来源字段（收录项字段与备选列表不变）。
+    pub fn set_primary(&mut self, c: MatchedSourceCandidate) {
+        self.scanned = c.scanned;
+        self.local_version = c.local_version;
+        self.confidence = c.confidence;
+        self.confidence_tier = c.confidence_tier;
+        self.resolved_executable_path = c.resolved_executable_path;
+        self.match_reasons = c.match_reasons;
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

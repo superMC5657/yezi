@@ -1,49 +1,56 @@
-# ADR-0033: 自定义扫描目录、Node 全局包发现与包管理器纳管生命周期
+# ADR-0033: 自定义扫描路径、Node 全局包发现与包管理器纳管生命周期
 
 - **状态**: 已采纳
 - **日期**: 2026-12-01
-- **关联**: [ADR-0004](0004-checksum-verification-and-trust-boundaries.md), [ADR-0028](0028-inverted-index-and-boundary-safe-local-app-matching.md)
+- **关联**: [ADR-0004](0004-streaming-installer-and-checksum-verification.md), [ADR-0010](0010-canonical-app-identifier.md), [ADR-0028](0028-inverted-index-and-boundary-safe-local-app-matching.md)
 
 ## 背景
 
 存量应用扫描最初仅覆盖系统注册表（Windows Uninstall / macOS `.app` / Linux `.desktop` + AppImage）、Scoop 与桌面快捷方式。实际使用中存在两类典型遗漏：
 
-1. **内置便携目录与用户自定义软件目录**：通过 Z-Store 安装在默认便携目录（`%LOCALAPPDATA%\Programs\z-store-apps\<owner>-<repo>`）下的便携应用在重装系统、清空数据库或导入配置后需要自动重新发现；用户自行解压或存放在自定义目录（如 `D:\PortableApps`）中的软件也需要纳入扫描。
-2. **Node 全局包管理器安装的应用**：越来越多开发者 CLI 工具（如 `opencode-ai`、`@openai/codex`）通过 `npm`、`pnpm`、`yarn`、`bun` 全局安装，其包名往往与 GitHub 仓库名不同（如 `opencode-ai` 对应 `anomalyco/opencode`），且后续更新、卸载与终端启动均需由原包管理器托管而非当作桌面安装器处理。
+1. **内置便携目录与用户自己的软件目录**：通过 Z-Store 安装在默认便携目录（`%LOCALAPPDATA%\Programs\z-store-apps\<owner>-<repo>`）下的便携应用在重装系统、清空数据库或导入配置后需要自动重新发现；用户自行解压或存放在其他目录（如 `D:\PortableApps`）中的软件也需要纳入扫描。
+2. **Node 全局包**：越来越多开发者 CLI 工具（如 `opencode-ai`、`@openai/codex`）通过 `npm`、`pnpm`、`yarn`、`bun` 全局安装，其包名往往与 GitHub 仓库名不同（如 `opencode-ai` 对应 `anomalyco/opencode`），且后续更新、卸载与终端启动均需由原包管理器托管而非当作桌面安装器处理。
 
-同时需要处理同一软件被多来源重复安装的情况（例如同时通过桌面安装器与 `npm -g` 安装），避免导入列表中出现重复条目或跨候选误匹配溢出。
+同时需要处理同一软件被多来源重复安装的情况（例如同时通过桌面安装器与 `npm -g` 安装），避免导入列表中出现重复条目或跨候选误匹配。
 
 ## 决策
 
-### 1. 持久化自定义扫描目录（`custom_scan_dirs`）
+### 1. 自定义扫描路径（`custom_scan_dirs`）
 
-- 将 `custom_scan_dirs`（JSON 数组字符串，默认 `"[]"`）加入 `settings` 表白名单与用户配置导出/导入白名单（`IMPORT_SETTINGS_ALLOWLIST`）。
-- 前后端统一通过 `list_custom_scan_dirs` / `save_custom_scan_dirs`（camelCase 参数 `{ dirs }`）管理，校验拒绝空路径、控制字符、UNC 网络路径、盘符根目录、系统受保护目录与超过 20 项的列表，并做路径规范化与去重。
-- 在「导入本地应用」弹窗内提供折叠式目录管理栏，并与「设置 → 存储」双向同步。
+- `custom_scan_dirs`（JSON 字符串数组，默认 `"[]"`）是受管设置项，并在用户配置导出/导入白名单（`IMPORT_SETTINGS_ALLOWLIST`）内。
+- 校验与归一化集中在 `scanner::scan_dirs`：拒绝空路径、控制字符、UNC 网络路径、盘符/文件系统根目录、系统关键目录（Windows `%WINDIR%`、`<盘符>:\Windows`、`<盘符>:\ProgramData\Microsoft` 及其子目录；Unix `/`、`/bin`、`/sbin`、`/usr`、`/etc`、`/var`、`/System`、`/Library`）与超过 20 项的列表，并做大小写/分隔符归一化去重。设置保存、配置导入与 `save_custom_scan_dirs` 共用这一入口。
+- 前后端通过 `list_custom_scan_dirs` / `save_custom_scan_dirs`（camelCase 参数 `{ dirs }`）管理；条目返回 `{ path, exists }`，不存在的目录扫描时静默跳过。「导入本地应用」弹窗的折叠目录栏与「设置 → 存储与安装」共用同一前端 hook。
 
-### 2. 四源并行扫描与零子进程 Node PM 发现
+### 2. 四源扫描与零子进程 Node 全局包发现
 
-`AppScanner::scan_all_sources` 在原有系统源与桌面快捷方式基础上并行整合两类新来源：
+`AppScanner::scan_all_sources` 依次整合系统源、内置便携目录、Node 全局包与自定义扫描路径。非 Node 来源之间按 `CoveredPaths` 去重；Node 全局包只在彼此之间按包目录去重，以便与桌面安装并存进入多源归并。
 
-- **内置便携目录 & 自定义目录（`SourceKind::PortableDir` / `SourceKind::CustomDir`）**：默认扫描 `default_portable_base_dir()` 及其一级子目录；自定义目录支持四类常见布局（Layout 1 便携单应用子目录、Layout 2 解压根单应用、Layout 3 含多独立可执行的扁平目录、Layout 4 含 `package.json` 的 Node 工具目录）。**严禁对未知可执行文件执行 `--version` 或任何探测子进程**，仅通过 PE/文件元数据与清单提取版本和名称。
-- **零子进程 Node 全局包发现（`SourceKind::Npm` / `Pnpm` / `Yarn` / `Bun`）**：完全不调用 `npm`/`pnpm`/`yarn`/`bun` 等 CLI 子进程，而是直接读取环境变量（`NPM_CONFIG_PREFIX`、`PNPM_HOME`、`NVM_HOME`/`NVM_SYMLINK`、`FNM_DIR`/`FNM_MULTISHELL_PATH`、`VOLTA_HOME`、`BUN_INSTALL`、`YARN_GLOBAL_FOLDER`）、`.npmrc`（仅解析 `prefix=`，忽略 `_authToken` 等凭据字段）、pnpm rc、`PATH` 相邻全局目录及 OS 默认路径，递归 1~2 级扫描全局 `node_modules`（含 `@scope/pkg`）的 `package.json` 提取名称、版本、归一化仓库坐标、bin 命令与首页坐标。
+- **内置便携目录（`SourceKind::PortableDir`）**：扫描 `portable_dir` 设置（未设置时为 `default_portable_base_dir()`）的一级子目录；它是独立扫描源，不写入 `custom_scan_dirs`。
+- **自定义扫描路径（`SourceKind::CustomDir`）**：每个目录按以下顺序判定摆放形态，总深度不超过 2 层：
+  1. **形态 4 — Node 全局目录**：目录本身名为 `node_modules` 或直接包含 `node_modules/`，按包管理器布局标记（`.pnpm` / 锁文件）、路径特征与 bin 目录中仅出现的某一包管理器 shim 推断所属包管理器，走全局包解析。
+  2. **形态 2 — 单应用目录**：目录本身是 `*.app`、根部含 `package.json`、含与目录同名的主程序，或只有唯一可执行文件且无 CLI shim / 子应用 / AppImage。
+  3. **形态 1 — 多应用父目录**：逐个探测一级子目录（`*.app`、`package.json`、Linux `.desktop`、主程序）与平铺的 AppImage。
+  4. **形态 3 — 裸 CLI 目录**：平铺多个可执行文件或含 `.cmd` / `.ps1` shim 时，每个文件生成独立候选；与形态 1 同处一个父目录时两者结果一并保留。
+  
+  **严禁对未知可执行文件执行 `--version` 或任何探测子进程**，版本只取 PE VERSIONINFO、`Info.plist`、`.desktop`、`package.json` 或文件名。
+- **零子进程 Node 全局包发现（`SourceKind::Npm` / `Pnpm` / `Yarn` / `Bun`）**：不调用任何包管理器 CLI，只读取环境变量（`npm_config_prefix` / `NPM_CONFIG_PREFIX`、`NVM_HOME` / `NVM_SYMLINK`、`FNM_MULTISHELL_PATH`、`VOLTA_HOME`、`NODIST_PREFIX`、`PNPM_HOME`、`XDG_DATA_HOME`、`YARN_GLOBAL_FOLDER`、`BUN_INSTALL`）、npmrc（只取 `prefix=`，凭据键从不读取）、pnpm rc（只取 `global-dir=` / `pnpm-home=`）、`PATH` 中包管理器所在目录及各平台默认路径；枚举全局 `node_modules` 顶层 `<pkg>` 与 `@scope/<pkg>` 的 `package.json`（不递归包内 `node_modules`，跳过包管理器自身），提取名称、版本、作者、归一化仓库坐标与首选 `bin` 命令。`homepage` 只在指向 GitHub / GitLab / Codeberg 时才作为仓库坐标。
 
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
 
-- 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（权重 `0.78`，基于 `package.json` `repository` 或 GitHub/GitLab `homepage` 归一化 `owner/repo` 精确命中收录库 `id`）与 `MatchReason::PortableDirId`（权重 `0.80`，基于便携目录 `<owner>-<repo>` sanitize 名与收录库反向匹配），使包名与仓库名不一致（如 `opencode-ai` → `anomalyco/opencode`）仍可直接高置信命中且对未收录包保持零误匹配。
-- `CatalogMatchIndex::assign_grouped` 将同一 `catalog_id` 的多条高/中置信扫描候选按来源优先级（`Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > CustomDir > Shortcut`）折叠为一条 `AppMatchResult`，其余来源存入 `alternative_sources`，导入弹窗支持行内切换主来源；导入端不会将全局 Node CLI 错配成桌面 `.exe` 安装路径。
+- 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（`0.78`，`package.json` 仓库坐标与收录项 canonical id 或 `canonical_app_id_from_parts(owner, repo)` 精确一致）与 `MatchReason::PortableDirId`（`0.80`，便携目录子目录名等于收录项 `sanitize_dir_name(id)`）。两者都直达 high，且跳过衍生版缺变体词的惩罚。
+- `CatalogMatchIndex::assign_grouped` 让每个本机条目至多指派给一个收录项，同一收录项的多个来源按 `Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > CustomDir > Shortcut`（同级取更高置信度）选出主来源，其余进入 `alternative_sources`。导入前逐个来源校验导入路径，主来源失效时由下一个有效来源顶上。导入弹窗支持行内切换来源，并按所选来源提交 `install_method` / `package_name`。
 
-### 4. Node 包管理器全生命周期管理
+### 4. 纳管落库与生命周期
 
-- **组件 tag 前缀规范化**：版本比较统一剥离常见组件发布前缀（如 `rust-v0.167.0` → `0.167.0`），同时保留复合日期/构件标签（如 `v26.02-v1.5.7-R2`）原有兼容语义。
-- **公开 npm Registry 更新检查（fallback 至 GitHub Release）**：`check_app_updates` 对 `npm`/`pnpm`/`yarn`/`bun` 纳管应用优先查询公开 npm registry 元数据（使用共享 HTTP 客户端 `manifest_client()`，读取 `.npmrc` 时仅取公开 registry URL 并严格忽略任何 `_authToken` / `:_auth` / 凭据配置；对 `@scope/pkg` 保留 `@` 并编码 `/` 为 `%2F`，`/latest` 返回 404/405 时降级读取 packument `dist-tags.latest`），未发布或不可达时降级检查 GitHub Release；仅检测模式与普通应用一致。
-- **参数数组原地升级/卸载、非破坏性 `system_import` 与终端启动**：
-  - 升级与卸载仅在包名通过 `validate_npm_package_name` 严格白名单后，通过固定参数数组（Windows 设 `CREATE_NO_WINDOW`、120s 超时）调用对应包管理器命令（`<pm> install -g <pkg>@latest` / `<pm> uninstall -g <pkg>`），不经过 `cmd /C` 或未校验资产下载门禁；原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）保持不变。
-  - 外部系统/自定义目录导入（`system_import` / `custom_dir`）卸载仅移除 Z-Store 纳管记录，**绝不递归删除外部用户目录**；`portable_zip` 卸载行为维持便携目录清理策略。
-  - 状态刷新回读各自 `node_modules/<pkg>/package.json` 同步外部升级版本或标记幽灵态；启动 CLI 应用时在新终端窗口以用户主目录为工作目录拉起对应命令。
+- **落库**：Node 全局包记为 `install_method = "npm" | "pnpm" | "yarn" | "bun"`、`install_path` 为包目录、`asset_name` 为校验后的包名、`uninstall_command` 为可复制的包管理器卸载命令。`portable_zip` 只在路径确实位于 ZStore 自有便携隔离目录内时保留，否则降为 `system_import`。
+- **版本比较**：剥离 `<字母前缀>-v<semver>` 形态的组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`），复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）保持原有判定。
+- **更新检查**：`check_for_updates` 对 Node 全局包优先查询公开 npm registry（读取 npmrc 时仅取无 userinfo 的 `http(s)` `registry=`；scoped 包 `/latest` 返回 404/405 时改读 packument `dist-tags.latest`），失败记一行 `[updater] npm registry fallback` 并回退 GitHub Release。
+- **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。
+- **`system_import` 卸载**：只运行官方卸载程序；找不到时报错并提示「从列表移除」，**绝不自行删除外部目录**。`portable_zip` 卸载维持便携隔离目录清理策略。
+- **刷新与启动**：刷新时回读包目录 `package.json` 同步外部升级的版本，包已不存在时作幽灵隐藏。启动时在包所属全局目录附近定位 CLI shim 并以绝对路径运行，找不到时交给 PATH 解析命令名；终端工作目录固定为用户主目录（Windows 依次尝试 `wt.exe`、`pwsh` / `powershell`、`cmd start`）。
 
 ## 权衡与后果
 
-- **收益**：重装或迁移后可无损找回便携目录、自定义目录与全局 Node CLI 工具；扫描阶段零子进程执行消除了恶意或卡死二进制带来的安全与阻塞风险；多源重复安装可优雅归并为单条可切换记录。
-- **约束**：未在全局路径环境变量、`.npmrc` 或默认路径覆盖范围内的极偏门 Node 版本管理器安装路径不会在零子进程模式下被发现，用户可通过「自定义扫描目录」（Layout 4 支持直接扫描含 `package.json` 的目录）显式补充。
-- **测试保障**：通过真实 `catalog.json` 评估测试（未收录包零误匹配、真实包与便携目录高置信召回、双源归并）、Node PM 参数数组与 `.npmrc` 凭据隔离单元测试、`system_import` 非破坏卸载测试，以及前端 `countDisplay` / `cmdAlignment` / `ipcArgsNaming` 护栏持续验证。
+- **收益**：重装或迁移后可找回便携目录、自定义扫描路径与 Node 全局包中的应用；扫描阶段零子进程执行消除了恶意或卡死二进制带来的安全与阻塞风险；多源重复安装归并为单条可切换记录。
+- **约束**：不在环境变量、npmrc、`PATH` 或默认路径覆盖范围内的 Node 版本管理器安装不会被自动发现，用户可把其全局目录加入自定义扫描路径（形态 4）。Volta 托管的包与无法识别布局的包需按提示手动升级或卸载。
+- **测试保障**：真实 `catalog.json` 评测（原始 `repository` 写法经真实解析器归一化后：未收录包零误匹配、真实包与便携目录高置信召回、双源归并）；四种摆放形态、多源主来源失效顶替、包管理器全局位置绑定、子进程大输出与超时、npmrc 凭据隔离与 `system_import` 非破坏卸载的单元测试；前端 `countDisplay` / `cmdAlignment` / `ipcArgsNaming` 护栏持续验证。

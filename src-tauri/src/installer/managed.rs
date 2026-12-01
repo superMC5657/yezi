@@ -262,7 +262,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
     for app in &mut apps {
         let mut app_changed = false;
 
-        if super::node_pm::is_node_pm_method(&app.install_method) {
+        if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
             let pkg_dir = std::path::Path::new(&app.install_path);
             if let Some(meta) = super::node_pm::read_package_meta(pkg_dir) {
                 if !meta.version.trim().is_empty()
@@ -386,27 +386,8 @@ pub fn launch_installed_app(state: &AppState, app_id: &str) -> AppResult<bool> {
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
         let clean_path = app.install_path.trim().trim_matches('"').to_string();
-        if super::node_pm::is_node_pm_method(&app.install_method) {
-            let pkg_dir = std::path::Path::new(&clean_path);
-            let meta = super::node_pm::read_package_meta(pkg_dir);
-            let cli_cmd = meta
-                .as_ref()
-                .and_then(|m| m.cli_command.clone())
-                .or_else(|| super::node_pm::default_cli_command_from_pkg_name(&app.asset_name))
-                .ok_or_else(|| {
-                    format!(
-                        "未能从 {} 解析可执行 CLI 命令",
-                        app.app_name
-                    )
-                })?;
-            if meta.is_none() && !pkg_dir.exists() {
-                return Err(format!(
-                    "未能定位到该 Node CLI 包目录：{}。可能已被外部卸载。",
-                    clean_path
-                )
-                .into());
-            }
-            super::node_pm::launch_cli_in_terminal(&cli_cmd, pkg_dir)?;
+        if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
+            super::node_pm::launch_managed_cli(app)?;
             return Ok(true);
         }
         (app.app_name.clone(), clean_path, None)
@@ -465,13 +446,10 @@ pub fn launch_installed_app(state: &AppState, app_id: &str) -> AppResult<bool> {
                 spawn_in_parent_dir(path_obj, "启动应用程序失败")?;
                 return Ok(true);
             } else if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1") {
-                if let Some(stem) = path_obj.file_stem().and_then(|s| s.to_str()) {
-                    super::node_pm::launch_cli_in_terminal(
-                        stem,
-                        path_obj.parent().unwrap_or(path_obj),
-                    )?;
-                    return Ok(true);
-                }
+                super::node_pm::launch_cli_in_terminal(&super::node_pm::CliLaunch::Script(
+                    path_obj.to_path_buf(),
+                ))?;
+                return Ok(true);
             } else {
                 // .desktop 交给下方 Exec 解析直启，不把桌面文件当二进制执行。
                 #[cfg(target_os = "linux")]

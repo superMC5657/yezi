@@ -16,25 +16,23 @@ import {
 } from 'lucide-react';
 import {
   AppMatchResult,
-  CustomScanDirEntry,
   HIGH_CONFIDENCE_THRESHOLD,
   ImportAppRequest,
   MatchedSourceCandidate,
-  ScanSourceKind,
   isKnownMatchReason,
+  isNodePmSource,
 } from '../types';
 import { tauriApi } from '../services/api';
 import { EmptyState } from './EmptyState';
 import { ModalShell } from './ModalShell';
 import { AppIconFrame } from './AppIconFrame';
 import { CountBadge } from './CountBadge';
+import { useCustomScanDirs } from '../app/hooks/useCustomScanDirs';
 import { stripVersionPrefix } from '../utils/appHelper';
 import { useTranslation } from 'react-i18next';
 
 /** 每行最多展示的匹配依据数。 */
 const MAX_REASON_TAGS = 3;
-
-const NODE_PM_SOURCES: ReadonlySet<ScanSourceKind> = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 
 function candidatesOf(item: AppMatchResult): MatchedSourceCandidate[] {
   const primary: MatchedSourceCandidate = {
@@ -47,6 +45,40 @@ function candidatesOf(item: AppMatchResult): MatchedSourceCandidate[] {
   };
   const alts = Array.isArray(item.alternative_sources) ? item.alternative_sources : [];
   return [primary, ...alts];
+}
+
+/** 行内当前选中的来源（未切换时为主来源）。 */
+function activeCandidateOf(
+  item: AppMatchResult,
+  selectedSourceById: Record<string, number>,
+): { candidates: MatchedSourceCandidate[]; index: number; active: MatchedSourceCandidate } {
+  const candidates = candidatesOf(item);
+  const requested = selectedSourceById[item.catalog_id] ?? 0;
+  const index = requested < candidates.length ? requested : 0;
+  return { candidates, index, active: candidates[index] };
+}
+
+/** 按所选来源生成导入请求：Node 包以包目录为路径并带包名，便携目录来源按 `portable_zip` 纳管。 */
+function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): ImportAppRequest {
+  const kind = active.scanned.source_kind;
+  const nodePm = isNodePmSource(kind);
+  const req: ImportAppRequest = {
+    app_id: item.catalog_id,
+    app_name: item.name,
+    version: active.local_version,
+    install_path: nodePm
+      ? active.scanned.install_location || active.resolved_executable_path || undefined
+      : active.resolved_executable_path || active.scanned.install_location || undefined,
+    uninstall_command: active.scanned.uninstall_string || undefined,
+    installed_at: active.scanned.installed_at || undefined,
+  };
+  if (nodePm) {
+    req.install_method = kind;
+    if (active.scanned.package_name) req.package_name = active.scanned.package_name;
+  } else if (kind === 'portable_dir') {
+    req.install_method = 'portable_zip';
+  }
+  return req;
 }
 
 function isHighConfidence(r: AppMatchResult): boolean {
@@ -100,10 +132,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
   const [matches, setMatches] = useState<AppMatchResult[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectedSourceById, setSelectedSourceById] = useState<Record<string, number>>({});
-  const [customDirs, setCustomDirs] = useState<CustomScanDirEntry[]>([]);
   const [isScopeExpanded, setIsScopeExpanded] = useState(false);
-  const [pathError, setPathError] = useState<string | null>(null);
-  const [isSavingPaths, setIsSavingPaths] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
@@ -129,24 +158,18 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
     }
   }, []);
 
+  const {
+    entries: customDirs,
+    error: pathError,
+    isSaving: isSavingPaths,
+    addViaPicker,
+    remove: removeCustomDir,
+  } = useCustomScanDirs({ enabled: isOpen, onSaved: () => runScan() });
+
   useEffect(() => {
     if (!isOpen) return;
-
     let isMounted = true;
-    setPathError(null);
-    void tauriApi
-      .listCustomScanDirs()
-      .then((dirs) => {
-        if (isMounted && Array.isArray(dirs)) {
-          setCustomDirs(dirs);
-        }
-      })
-      .catch(() => {
-        /* 保持当前列表 */
-      });
-
     void runScan(() => isMounted);
-
     return () => {
       isMounted = false;
     };
@@ -155,42 +178,12 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
   if (!isOpen) return null;
 
   const handleAddCustomDir = async () => {
-    setPathError(null);
-    let picked: string | null = null;
-    try {
-      picked = await tauriApi.selectFolder(undefined, t('import_modal.custom_paths_select'));
-    } catch {
-      return;
-    }
-    if (!picked) return;
-    try {
-      setIsSavingPaths(true);
-      const nextPaths = [...customDirs.map((d) => d.path), picked];
-      const saved = await tauriApi.saveCustomScanDirs(nextPaths);
-      setCustomDirs(Array.isArray(saved) ? saved : []);
-      setIsScopeExpanded(true);
-      await runScan();
-    } catch (err) {
-      setPathError(String(err));
-      setIsScopeExpanded(true);
-    } finally {
-      setIsSavingPaths(false);
-    }
+    const result = await addViaPicker(t('custom_scan_dirs.select'));
+    if (result !== null) setIsScopeExpanded(true);
   };
 
-  const handleRemoveCustomDir = async (targetPath: string) => {
-    setPathError(null);
-    try {
-      setIsSavingPaths(true);
-      const nextPaths = customDirs.filter((d) => d.path !== targetPath).map((d) => d.path);
-      const saved = await tauriApi.saveCustomScanDirs(nextPaths);
-      setCustomDirs(Array.isArray(saved) ? saved : []);
-      await runScan();
-    } catch (err) {
-      setPathError(String(err));
-    } finally {
-      setIsSavingPaths(false);
-    }
+  const handleRemoveCustomDir = (targetPath: string) => {
+    void removeCustomDir(targetPath);
   };
 
   const handleSelectSource = (catalogId: string, index: number) => {
@@ -220,32 +213,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
   const handleImport = async () => {
     const toImport: ImportAppRequest[] = matches
       .filter((m) => selectedIds.has(m.catalog_id))
-      .map((m) => {
-        const candidates = candidatesOf(m);
-        const idx = selectedSourceById[m.catalog_id] ?? 0;
-        const active = candidates[idx] ?? candidates[0];
-        const kind = active.scanned.source_kind;
-        const isNodePm = Boolean(kind && NODE_PM_SOURCES.has(kind));
-        const req: ImportAppRequest = {
-          app_id: m.catalog_id,
-          app_name: m.name,
-          version: active.local_version,
-          install_path: isNodePm
-            ? active.scanned.install_location || active.resolved_executable_path || undefined
-            : active.resolved_executable_path || active.scanned.install_location || undefined,
-          uninstall_command: active.scanned.uninstall_string || undefined,
-          installed_at: active.scanned.installed_at || undefined,
-        };
-        if (isNodePm && kind) {
-          req.install_method = kind;
-          if (active.scanned.package_name) {
-            req.package_name = active.scanned.package_name;
-          }
-        } else if (kind === 'portable_dir') {
-          req.install_method = 'portable_zip';
-        }
-        return req;
-      });
+      .map((m) => importRequestOf(m, activeCandidateOf(m, selectedSourceById).active));
 
     if (toImport.length === 0) return;
 
@@ -357,7 +325,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             disabled={isLoading || isSavingPaths || isImporting}
           >
             <FolderPlus size={12} strokeWidth={1.5} />
-            <span>{t('import_modal.custom_paths_add')}</span>
+            <span>{t('custom_scan_dirs.add')}</span>
           </button>
         </div>
 
@@ -401,15 +369,15 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                     <span className="text-mono">{entry.path}</span>
                     {!entry.exists && (
                       <span style={{ color: 'var(--text-tertiary)' }}>
-                        · {t('import_modal.custom_paths_missing')}
+                        · {t('custom_scan_dirs.missing')}
                       </span>
                     )}
                     <button
                       type="button"
-                      onClick={() => void handleRemoveCustomDir(entry.path)}
+                      onClick={() => handleRemoveCustomDir(entry.path)}
                       disabled={isSavingPaths || isLoading}
-                      aria-label={`${t('import_modal.custom_paths_remove')} ${entry.path}`}
-                      title={t('import_modal.custom_paths_remove')}
+                      aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
+                      title={t('custom_scan_dirs.remove')}
                       style={{
                         background: 'none',
                         border: 'none',
@@ -526,9 +494,11 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {matches.map((item) => {
               const isSelected = selectedIds.has(item.catalog_id);
-              const candidates = candidatesOf(item);
-              const selectedIdx = selectedSourceById[item.catalog_id] ?? 0;
-              const active = candidates[selectedIdx] ?? candidates[0];
+              const {
+                candidates,
+                index: selectedIdx,
+                active,
+              } = activeCandidateOf(item, selectedSourceById);
               const tier = TIER_BADGE_STYLE[active.confidence_tier] ? active.confidence_tier : 'low';
               const TierIcon = TIER_ICON[tier];
               const detectedName = detectedNameOf(active, item.name);

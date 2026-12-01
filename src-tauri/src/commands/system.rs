@@ -95,21 +95,7 @@ pub fn open_external_url(url: &str) -> Result<bool, String> {
     }
 }
 
-/// 判定 Windows UNC 或设备命名空间网络路径（仅放行 `\\?\<盘符>:\...` 本地路径），
-/// 避免触发 SMB 连接导致 NTLM 凭据外泄。
-pub(crate) fn is_windows_network_path(raw: &str) -> bool {
-    let s = raw.trim().replace('/', "\\");
-    if !s.starts_with(r"\\") {
-        return false;
-    }
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) => {
-            let b = rest.as_bytes();
-            !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
-        }
-        None => true,
-    }
-}
+pub(crate) use crate::installer::paths::is_windows_network_path;
 
 /// 在系统文件管理器中打开路径或高亮文件。
 pub fn open_desktop_path(path: &std::path::Path, select_file: bool) -> Result<bool, String> {

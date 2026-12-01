@@ -22,6 +22,50 @@ pub(crate) fn check_unverified_asset_gate(
     Ok(())
 }
 
+/// 经包管理器原地升级 Node 全局包并回写记录（与资产安装同口径记录 `install start/done/failed`）。
+async fn upgrade_node_pm_app(state: &AppState, existing: &InstalledApp) -> AppResult<InstalledApp> {
+    let started = std::time::Instant::now();
+    let trace = crate::z_log::new_trace_id();
+    let kind = existing.install_method.as_str();
+    let mut start_ev = crate::z_log::WideEvent::new("installer", "install start");
+    start_ev
+        .field("id", &existing.app_id)
+        .field("kind", kind)
+        .field("t", &trace);
+    start_ev.info();
+
+    let result = match crate::installer::node_pm::upgrade_managed(existing).await {
+        Ok(updated) => {
+            let db = state.db()?;
+            crate::installer::managed::record_installed(&db, &updated)
+                .map(|_| updated)
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e),
+    };
+
+    match &result {
+        Ok(_) => {
+            let mut ev =
+                crate::z_log::WideEvent::new("installer", "install done").with_started(started);
+            ev.field("id", &existing.app_id)
+                .field("kind", kind)
+                .field("t", &trace);
+            ev.info();
+        }
+        Err(e) => {
+            let mut ev =
+                crate::z_log::WideEvent::new("installer", "install failed").with_started(started);
+            ev.field("id", &existing.app_id)
+                .field("kind", kind)
+                .field("reason", crate::log_support::short_reason(e))
+                .field("t", &trace);
+            ev.error();
+        }
+    }
+    Ok(result?)
+}
+
 /// 安装应用核心命令。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn install_app(
@@ -40,52 +84,11 @@ pub async fn install_app(
         let existing_node_pm = {
             let db = state.db()?;
             db.get_installed_app(&app_id)
-                .ok()
-                .flatten()
-                .filter(|app| crate::installer::node_pm::is_node_pm_method(&app.install_method))
+                .map_err(|e| e.to_string())?
+                .filter(|app| crate::scanner::NodePm::from_method(&app.install_method).is_some())
         };
-        if let Some(mut existing) = existing_node_pm {
-            let method = existing.install_method.clone();
-            let pkg = crate::installer::node_pm::validate_npm_package_name(&existing.asset_name)
-                .map_err(|e| format!("无法升级 {}（包名无效）: {e}", existing.app_name))?
-                .to_string();
-            let pkg_for_run = pkg.clone();
-            crate::installer::run_blocking(move || {
-                crate::installer::node_pm::upgrade_package(&method, &pkg_for_run)
-            })
-            .await??;
-
-            let disk_version = {
-                let install_path = existing.install_path.clone();
-                crate::installer::run_blocking(move || {
-                    crate::installer::node_pm::read_package_meta(std::path::Path::new(
-                        &install_path,
-                    ))
-                    .map(|m| m.version)
-                    .filter(|v| !v.trim().is_empty())
-                })
-                .await?
-            };
-            let new_version = match disk_version {
-                Some(v) if !crate::scanner::version::same_version(&v, &existing.version) => v,
-                Some(v) => {
-                    match crate::installer::node_pm::fetch_latest_npm_version(&pkg).await {
-                        Ok(latest) if !latest.trim().is_empty() => latest,
-                        _ => v,
-                    }
-                }
-                None => crate::installer::node_pm::fetch_latest_npm_version(&pkg)
-                    .await
-                    .unwrap_or_else(|_| existing.version.clone()),
-            };
-            existing.version = new_version;
-            existing.installed_at = crate::now_secs();
-            {
-                let db = state.db()?;
-                crate::installer::managed::record_installed(&db, &existing)
-                    .map_err(|e| e.to_string())?;
-            }
-            return Ok(existing);
+        if let Some(existing) = existing_node_pm {
+            return upgrade_node_pm_app(&state, &existing).await;
         }
     }
 

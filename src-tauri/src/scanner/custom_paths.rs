@@ -25,9 +25,7 @@ const STANDARD_APP_SUBDIRS: &[&str] = &["bin", "app", "core", "x64", "win64", "a
 
 fn is_skippable_dir_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower.is_empty()
-        || lower.starts_with('.')
-        || SKIP_SCAN_DIR_NAMES.contains(&lower.as_str())
+    lower.is_empty() || lower.starts_with('.') || SKIP_SCAN_DIR_NAMES.contains(&lower.as_str())
 }
 
 fn is_standard_app_subdir_name(name: &str) -> bool {
@@ -61,9 +59,9 @@ fn is_windows_cli_shim(path: &Path) -> bool {
 #[cfg(not(target_os = "windows"))]
 fn is_non_exec_library_or_doc(path: &Path) -> bool {
     const IGNORED_EXTS: &[&str] = &[
-        "dll", "so", "dylib", "a", "lib", "pdb", "txt", "md", "json", "toml", "yaml", "yml",
-        "xml", "ini", "cfg", "conf", "log", "png", "jpg", "jpeg", "svg", "ico", "icns", "pak",
-        "dat", "asar", "html", "css", "js", "mjs", "cjs", "ts", "map", "license", "pdf",
+        "dll", "so", "dylib", "a", "lib", "pdb", "txt", "md", "json", "toml", "yaml", "yml", "xml",
+        "ini", "cfg", "conf", "log", "png", "jpg", "jpeg", "svg", "ico", "icns", "pak", "dat",
+        "asar", "html", "css", "js", "mjs", "cjs", "ts", "map", "license", "pdf",
     ];
     path.extension()
         .and_then(|e| e.to_str())
@@ -286,79 +284,70 @@ pub fn scan_portable_dir(base_dir: &Path) -> Vec<ScannedRawApp> {
     out
 }
 
-fn parse_single_package_json_dir(dir: &Path, source_kind: SourceKind) -> Option<ScannedRawApp> {
-    let pkg_path = dir.join("package.json");
-    let text = std::fs::read_to_string(&pkg_path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let full_name = val.get("name").and_then(|v| v.as_str())?.trim().to_string();
-    if full_name.is_empty() {
-        return None;
-    }
-    let display_name = full_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(&full_name)
-        .to_string();
-    let display_version = val
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let publisher = match val.get("author") {
-        Some(serde_json::Value::String(s)) => {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_string())
-        }
-        Some(serde_json::Value::Object(map)) => map
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        _ => None,
-    };
-    let cli_command = match val.get("bin") {
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(display_name.clone()),
-        Some(serde_json::Value::Object(map)) if !map.is_empty() => map
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case(&display_name))
-            .or_else(|| map.keys().next())
-            .cloned(),
-        _ => None,
-    };
-    let repo_raw = match val.get("repository") {
-        Some(serde_json::Value::String(s)) => Some(s.trim().to_string()),
-        Some(serde_json::Value::Object(map)) => map
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string()),
-        _ => None,
-    }
-    .filter(|s| !s.is_empty())
-    .or_else(|| {
-        val.get("homepage")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    });
+/// 目录根直接包含 `package.json` 的单个 Node 工具目录，与全局 `node_modules` 内的包同一解析口径。
+fn parse_single_package_json_dir(dir: &Path) -> Option<ScannedRawApp> {
+    super::node_pm::parse_package_json_file(dir, None, SourceKind::CustomDir)
+}
 
+/// 由目录与主程序构造单应用候选（版本取主程序元数据，安装时间优先取主程序）。
+fn single_app_candidate(display_name: String, dir: &Path, binary: &str) -> ScannedRawApp {
     let dir_str = dir.to_string_lossy().to_string();
-    Some(ScannedRawApp {
+    ScannedRawApp {
         display_name,
-        display_version,
-        publisher,
+        display_version: detect_version_for_binary(binary),
         install_location: Some(dir_str.clone()),
-        display_icon: None,
-        installed_at: AppScanner::detect_path_installed_at(&dir_str),
-        registry_key: Some(full_name.clone()),
-        source_kind: Some(source_kind),
-        repository_url: repo_raw,
-        package_name: Some(full_name),
-        cli_command,
+        display_icon: Some(binary.to_string()),
+        installed_at: AppScanner::detect_path_installed_at(binary)
+            .or_else(|| AppScanner::detect_path_installed_at(&dir_str)),
+        source_kind: Some(SourceKind::CustomDir),
         ..Default::default()
-    })
+    }
+}
+
+/// Linux 便携应用子目录中的 `.desktop`：取 `Name` / `X-AppImage-Version`，`Exec` 相对路径按子目录解析。
+#[cfg(any(target_os = "linux", test))]
+fn probe_desktop_entry_in_dir(sub: &Path) -> Option<ScannedRawApp> {
+    sorted_dir_entries(sub)
+        .into_iter()
+        .filter(|p| p.is_file() && has_extension_ci(p, "desktop"))
+        .find_map(|desktop| {
+            let content = std::fs::read_to_string(&desktop).ok()?;
+            let stem = desktop.file_stem()?.to_string_lossy().to_string();
+            let parsed = super::linux::parse_desktop_entry_content(&stem, &content)?;
+            let binary = parsed
+                .exec_bin
+                .as_deref()
+                .or(parsed.try_exec.as_deref())
+                .map(|exec| {
+                    let p = Path::new(exec);
+                    if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        sub.join(p)
+                    }
+                })
+                .filter(|p| p.is_file())
+                .map(|p| p.to_string_lossy().to_string());
+            let sub_str = sub.to_string_lossy().to_string();
+            Some(ScannedRawApp {
+                display_name: parsed.name,
+                display_version: parsed.version,
+                installed_at: binary
+                    .as_deref()
+                    .and_then(AppScanner::detect_path_installed_at)
+                    .or_else(|| AppScanner::detect_path_installed_at(&sub_str)),
+                display_icon: binary,
+                install_location: Some(sub_str),
+                registry_key: Some(stem),
+                source_kind: Some(SourceKind::CustomDir),
+                ..Default::default()
+            })
+        })
+}
+
+#[cfg(not(any(target_os = "linux", test)))]
+fn probe_desktop_entry_in_dir(_sub: &Path) -> Option<ScannedRawApp> {
+    None
 }
 
 fn probe_single_app_subdir(sub: &Path) -> Option<ScannedRawApp> {
@@ -372,28 +361,18 @@ fn probe_single_app_subdir(sub: &Path) -> Option<ScannedRawApp> {
     if has_extension_ci(sub, "app") {
         return extract_macos_app_bundle(sub, SourceKind::CustomDir);
     }
-    if sub.join("package.json").is_file() {
-        if let Some(pkg) = parse_single_package_json_dir(sub, SourceKind::CustomDir) {
-            return Some(pkg);
-        }
+    if let Some(pkg) = parse_single_package_json_dir(sub) {
+        return Some(pkg);
+    }
+    if let Some(entry) = probe_desktop_entry_in_dir(sub) {
+        return Some(entry);
     }
     let exe_path = find_primary_binary_in_dir(sub, &dir_name)?;
     let exe_p = Path::new(&exe_path);
     if exe_p.is_dir() && has_extension_ci(exe_p, "app") {
         return extract_macos_app_bundle(exe_p, SourceKind::CustomDir);
     }
-    let sub_str = sub.to_string_lossy().to_string();
-    let display_version = detect_version_for_binary(&exe_path);
-    Some(ScannedRawApp {
-        display_name: dir_name,
-        display_version,
-        install_location: Some(sub_str.clone()),
-        display_icon: Some(exe_path.clone()),
-        installed_at: AppScanner::detect_path_installed_at(&exe_path)
-            .or_else(|| AppScanner::detect_path_installed_at(&sub_str)),
-        source_kind: Some(SourceKind::CustomDir),
-        ..Default::default()
-    })
+    Some(single_app_candidate(dir_name, sub, &exe_path))
 }
 
 fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
@@ -408,10 +387,7 @@ fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
         }
         let rank = cli_priority_rank(path);
         let key = stem.to_ascii_lowercase();
-        if let Some(existing) = best_by_stem
-            .iter_mut()
-            .find(|(k, _, _)| *k == key)
-        {
+        if let Some(existing) = best_by_stem.iter_mut().find(|(k, _, _)| *k == key) {
             if rank > existing.2 {
                 *existing = (key, path.clone(), rank);
             }
@@ -443,49 +419,44 @@ fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
 }
 
 /// 扫描用户自定义目录（最大深度 <= 2；失效目录静默返回空；绝不执行扫描到的二进制）。
+/// 判定顺序：形态 4（Node 全局目录）→ 形态 2（单应用目录）→ 形态 1（多应用父目录）→ 形态 3（裸 CLI 目录）。
+/// 父目录同时平铺了可执行文件时，形态 1 的子目录应用与形态 3 的裸 CLI 一并保留。
 pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
     if !dir.is_dir() || AppScanner::is_cache_or_temp_directory(dir) {
         return Vec::new();
     }
 
-    let dir_name = dir_name_string(dir);
     // 形态 4：自定义 Node 全局目录（目录本身为 node_modules 或直接包含 node_modules/）
     if let Some(root) = super::node_pm::resolve_custom_node_root(dir) {
-        return super::node_pm::scan_node_modules_dir(
-            &root.node_modules_dir,
-            root.bin_dir.as_deref(),
-            root.source_kind,
-        );
+        return super::node_pm::scan_node_modules_dir(&root);
     }
 
-    // 形态 2a：目录本身为 macOS *.app bundle
+    // 形态 2：目录本身为 macOS *.app bundle，或目录根直接包含 package.json
     if has_extension_ci(dir, "app") {
         return extract_macos_app_bundle(dir, SourceKind::CustomDir)
             .into_iter()
             .collect();
     }
-
-    // 形态 2b：目录根直接包含 package.json
-    if dir.join("package.json").is_file() {
-        if let Some(pkg) = parse_single_package_json_dir(dir, SourceKind::CustomDir) {
-            return vec![pkg];
-        }
+    if let Some(pkg) = parse_single_package_json_dir(dir) {
+        return vec![pkg];
     }
 
-    let entries = sorted_dir_entries(dir);
+    let dir_name = dir_name_string(dir);
     let mut direct_clis: Vec<PathBuf> = Vec::new();
     let mut direct_appimages: Vec<PathBuf> = Vec::new();
-    let mut subdirs: Vec<PathBuf> = Vec::new();
-    let mut has_non_standard_app_subdir = false;
+    let mut app_subdirs: Vec<PathBuf> = Vec::new();
+    let mut has_standard_subdir = false;
 
-    for entry in entries {
+    for entry in sorted_dir_entries(dir) {
         if entry.is_dir() {
             let sub_name = dir_name_string(&entry);
-            if !is_skippable_dir_name(&sub_name) && !AppScanner::is_cache_or_temp_directory(&entry) {
-                if !is_standard_app_subdir_name(&sub_name) {
-                    has_non_standard_app_subdir = true;
-                }
-                subdirs.push(entry);
+            if is_skippable_dir_name(&sub_name) || AppScanner::is_cache_or_temp_directory(&entry) {
+                continue;
+            }
+            if is_standard_app_subdir_name(&sub_name) {
+                has_standard_subdir = true;
+            } else {
+                app_subdirs.push(entry);
             }
         } else if entry.is_file() {
             if has_extension_ci(&entry, "appimage") {
@@ -496,61 +467,46 @@ pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
         }
     }
 
-    let norm_dir_name = AppScanner::normalize_fs_token(&dir_name);
+    // 形态 2：与目录同名的主程序，或唯一可执行文件且没有 CLI shim / 子应用 / AppImage
     let has_shim = direct_clis.iter().any(|p| is_windows_cli_shim(p));
-    let matching_direct_exe = direct_clis.iter().find(|p| {
-        has_extension_ci(p, "exe")
-            && p.file_stem()
-                .map(|s| AppScanner::normalize_fs_token(&s.to_string_lossy()) == norm_dir_name)
-                .unwrap_or(false)
-    });
-
-    // 形态 2c：单个应用目录（含与目录同名主程序，或唯一直接可执行文件且无 CLI shim / 子应用）
     if !has_shim {
-        if let Some(main_exe) = matching_direct_exe {
-            let exe_str = main_exe.to_string_lossy().to_string();
-            let dir_str = dir.to_string_lossy().to_string();
-            return vec![ScannedRawApp {
-                display_name: dir_name,
-                display_version: detect_version_for_binary(&exe_str),
-                install_location: Some(dir_str.clone()),
-                display_icon: Some(exe_str.clone()),
-                installed_at: AppScanner::detect_path_installed_at(&exe_str)
-                    .or_else(|| AppScanner::detect_path_installed_at(&dir_str)),
-                source_kind: Some(SourceKind::CustomDir),
-                ..Default::default()
-            }];
-        }
-        if direct_clis.len() == 1 && !has_non_standard_app_subdir && direct_appimages.is_empty() {
-            let exe_str = direct_clis[0].to_string_lossy().to_string();
-            let dir_str = dir.to_string_lossy().to_string();
-            return vec![ScannedRawApp {
-                display_name: dir_name,
-                display_version: detect_version_for_binary(&exe_str),
-                install_location: Some(dir_str.clone()),
-                display_icon: Some(exe_str.clone()),
-                installed_at: AppScanner::detect_path_installed_at(&exe_str)
-                    .or_else(|| AppScanner::detect_path_installed_at(&dir_str)),
-                source_kind: Some(SourceKind::CustomDir),
-                ..Default::default()
-            }];
+        let norm_dir_name = AppScanner::normalize_fs_token(&dir_name);
+        let matching_exe = direct_clis.iter().find(|p| {
+            has_extension_ci(p, "exe")
+                && p.file_stem().is_some_and(|s| {
+                    AppScanner::normalize_fs_token(&s.to_string_lossy()) == norm_dir_name
+                })
+        });
+        let sole_exe =
+            (direct_clis.len() == 1 && app_subdirs.is_empty() && direct_appimages.is_empty())
+                .then(|| &direct_clis[0]);
+        if let Some(main_exe) = matching_exe.or(sole_exe) {
+            return vec![single_app_candidate(
+                dir_name,
+                dir,
+                &main_exe.to_string_lossy(),
+            )];
         }
     }
 
-    // 形态 3：裸 CLI 可执行目录（平铺多个可执行文件，或包含 .cmd/.ps1 CLI shim）
-    if direct_clis.len() >= 2 || (has_shim && !direct_clis.is_empty()) {
-        return emit_bare_cli_candidates(&direct_clis);
-    }
-
-    // 形态 1：多应用父目录（遍历一级子目录 + 直接平铺 AppImage，深度 <= 2）
-    let mut out = Vec::new();
+    // 形态 1：多应用父目录（一级子目录 + 直接平铺的 AppImage，深度 <= 2）
+    let mut out: Vec<ScannedRawApp> = Vec::new();
     let mut seen_locs: HashSet<String> = HashSet::new();
-
-    for appimage in direct_appimages {
+    let mut push_unique = |app: ScannedRawApp, out: &mut Vec<ScannedRawApp>| {
+        let key = app
+            .install_location
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if seen_locs.insert(key) {
+            out.push(app);
+        }
+    };
+    for appimage in &direct_appimages {
         let p_str = appimage.to_string_lossy().to_string();
-        let (name, version) = extract_appimage_name_version(&appimage);
-        if seen_locs.insert(p_str.to_ascii_lowercase()) {
-            out.push(ScannedRawApp {
+        let (name, version) = extract_appimage_name_version(appimage);
+        push_unique(
+            ScannedRawApp {
                 display_name: name,
                 display_version: version,
                 install_location: Some(p_str.clone()),
@@ -558,41 +514,29 @@ pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
                 installed_at: AppScanner::detect_path_installed_at(&p_str),
                 source_kind: Some(SourceKind::CustomDir),
                 ..Default::default()
-            });
+            },
+            &mut out,
+        );
+    }
+    for sub in &app_subdirs {
+        if let Some(app) = probe_single_app_subdir(sub) {
+            push_unique(app, &mut out);
         }
     }
 
-    let mut standard_subdir_only = !subdirs.is_empty();
-    for sub in &subdirs {
-        if !is_standard_app_subdir_name(&dir_name_string(sub)) {
-            standard_subdir_only = false;
-            if let Some(app) = probe_single_app_subdir(sub) {
-                let key = app
-                    .install_location
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if seen_locs.insert(key) {
-                    out.push(app);
-                }
-            }
+    // 形态 3：裸 CLI 可执行目录（平铺多个可执行文件，或包含 .cmd/.ps1 CLI shim）
+    if direct_clis.len() >= 2 || (has_shim && !direct_clis.is_empty()) {
+        for app in emit_bare_cli_candidates(&direct_clis) {
+            push_unique(app, &mut out);
         }
     }
 
-    // 若目录下仅存在 `bin/`、`app/`、`Core/` 等标准结构子目录，则视为形态 2 单应用目录回退
-    if out.is_empty() && standard_subdir_only {
-        if let Some(exe_path) = AppScanner::find_exe_in_directory(dir, &ScanConfig::from(dir_name.as_str())) {
-            let dir_str = dir.to_string_lossy().to_string();
-            out.push(ScannedRawApp {
-                display_name: dir_name,
-                display_version: detect_version_for_binary(&exe_path),
-                install_location: Some(dir_str.clone()),
-                display_icon: Some(exe_path.clone()),
-                installed_at: AppScanner::detect_path_installed_at(&exe_path)
-                    .or_else(|| AppScanner::detect_path_installed_at(&dir_str)),
-                source_kind: Some(SourceKind::CustomDir),
-                ..Default::default()
-            });
+    // 仅有 `bin/`、`app/`、`Core/` 等标准结构子目录：按单应用目录回退
+    if out.is_empty() && has_standard_subdir && app_subdirs.is_empty() {
+        if let Some(exe_path) =
+            AppScanner::find_exe_in_directory(dir, &ScanConfig::from(dir_name.as_str()))
+        {
+            out.push(single_app_candidate(dir_name, dir, &exe_path));
         }
     }
 

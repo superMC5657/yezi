@@ -120,8 +120,8 @@
   - `RepositoryCoord`（`repository_coord`）：`package.json` 中的 `repository` / `homepage` 归一化后与收录项规范坐标（或 `owner/repo`）精确一致；
   - `PortableDirId`（`portable_dir_id`）：`portable_dir` 下子目录名命中 `<owner>-<repo>` 规范标识。
 - 置信度分级规则：
-  - `RepositoryCoord` 命中：基础分 `+0.75`（直达 `high` ≥ 0.70，默认勾选），且不受 `repo` 派生弱分与衍生版误伤限制（因已通过仓库 URL 精确指认上游坐标）。
-  - `PortableDirId` 命中：基础分 `+0.78`（直达 `high` ≥ 0.70，默认勾选）。
+  - `RepositoryCoord` 命中：基础分 `+0.78`（直达 `high` ≥ 0.70，默认勾选），且不受 `repo` 派生弱分与衍生版误伤限制（因已通过仓库 URL 精确指认上游坐标）。
+  - `PortableDirId` 命中：基础分 `+0.80`（直达 `high` ≥ 0.70，默认勾选）。
   - Node 包（无 `repository` 字段）及自定义普通目录/裸二进制：沿用 ADR-0028 倒排索引与边界安全打分（结合包名、`bin` 命令词干、作者/发布者与版本号），短名/弱名保持 `medium` / `low`（默认不勾选）。
 - 倒排索引补充：为支持 `opencode-ai` / `@openai/codex` 等仅在 `package.json` `repository` 中暴露仓库坐标的包，当 `ScannedRawApp.repository_url` 存在并解析出 `owner/repo` 时，直接在索引的 `canonical_id -> entry_idx` 映射表精确召回候选。
 

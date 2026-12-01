@@ -39,31 +39,48 @@ export function handleSaveSetting(a: InvokeArgs): boolean {
   return true;
 }
 
+/* eslint-disable no-control-regex */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/* eslint-enable no-control-regex */
+
+/** 与后端 `scanner::scan_dirs::validate_and_normalize` 同口径的演示站校验（错误文案一致）。 */
+function isProtectedSystemScanDir(path: string): boolean {
+  const lower = path.trim().toLowerCase();
+  if (/^%(windir|systemroot)%([\\/]|$)/.test(lower)) return true;
+  const win = lower.replace(/^(\\\\\?\\|\/\/\?\/)/, '').replace(/\//g, '\\').replace(/\\+$/, '');
+  if (/^[a-z]:\\(windows|programdata\\microsoft)(\\|$)/.test(win)) return true;
+  const unix = lower.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return (
+    ['/', '/bin', '/sbin', '/usr', '/etc', '/var', '/system', '/library'].includes(unix) ||
+    ['/bin/', '/sbin/', '/etc/', '/system/'].some((p) => unix.startsWith(p))
+  );
+}
+
 function normalizeAndValidateDemoScanDirs(dirs: unknown): string[] {
-  if (!Array.isArray(dirs)) throw new Error('custom_scan_dirs must be an array');
+  if (!Array.isArray(dirs)) throw new Error('custom_scan_dirs 必须是 JSON 字符串数组');
   if (dirs.length > 20) throw new Error('自定义扫描路径最多支持 20 个目录');
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of dirs) {
-    if (typeof raw !== 'string') throw new Error('invalid scan path');
+    if (typeof raw !== 'string') throw new Error('custom_scan_dirs 必须是 JSON 字符串数组');
+    if (CONTROL_CHARS.test(raw)) throw new Error('自定义扫描路径不得包含控制字符');
     const trimmed = raw.trim();
     if (!trimmed) throw new Error('自定义扫描路径不能为空');
     if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
       throw new Error(`不支持网络共享路径 (UNC): ${trimmed}`);
     }
-    const stripped = trimmed.replace(/[\\/]+$/, '');
-    if (
-      trimmed === '/' ||
-      /^[a-zA-Z]:[\\/]*$/.test(trimmed) ||
-      /^[a-zA-Z]:\\windows(\\|$)/i.test(stripped.replace(/\//g, '\\')) ||
-      /^\/(bin|sbin|usr|etc|var|system|library)$/i.test(stripped.replace(/\\/g, '/'))
-    ) {
-      throw new Error(`不允许添加磁盘根目录或系统关键目录: ${trimmed}`);
+    if (trimmed === '/' || trimmed === '\\' || /^[a-zA-Z]:[\\/]*$/.test(trimmed)) {
+      throw new Error(`不允许添加磁盘或文件系统根目录: ${trimmed}`);
     }
-    const key = stripped.replace(/\//g, '\\').toLowerCase();
+    if (isProtectedSystemScanDir(trimmed)) {
+      throw new Error(`不允许添加系统关键目录: ${trimmed}`);
+    }
+    const stripped = trimmed === '~' ? trimmed : trimmed.replace(/[\\/]+$/, '') || trimmed;
+    const windowsLike = /^[a-zA-Z]:/.test(stripped) || stripped.includes('\\');
+    const key = windowsLike ? stripped.replace(/\//g, '\\').toLowerCase() : stripped;
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(stripped || trimmed);
+      out.push(stripped);
     }
   }
   return out;

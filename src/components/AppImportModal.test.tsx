@@ -193,15 +193,15 @@ describe('AppImportModal', () => {
       .mockResolvedValueOnce([{ path: 'D:\\PortableApps', exists: true }]);
 
     await renderModal(RESULTS, [{ path: 'D:\\MissingDir', exists: false }]);
-    fireEvent.click(screen.getByText(i18n.t('import_modal.custom_paths_add')));
+    fireEvent.click(screen.getByText(i18n.t('custom_scan_dirs.add')));
 
     await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\MissingDir', 'D:\\PortableApps']));
     await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(2));
     expect(screen.getByText('D:\\MissingDir')).toBeTruthy();
-    expect(screen.getByText(new RegExp(i18n.t('import_modal.custom_paths_missing')))).toBeTruthy();
+    expect(screen.getByText(new RegExp(i18n.t('custom_scan_dirs.missing')))).toBeTruthy();
 
     fireEvent.click(
-      screen.getByLabelText(`${i18n.t('import_modal.custom_paths_remove')} D:\\MissingDir`),
+      screen.getByLabelText(`${i18n.t('custom_scan_dirs.remove')} D:\\MissingDir`),
     );
     await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\PortableApps']));
     await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(3));
@@ -209,7 +209,7 @@ describe('AppImportModal', () => {
     // 校验错误展示而不清空扫描结果
     hooks.selectFolder.mockResolvedValueOnce('C:\\');
     hooks.saveDirs.mockRejectedValueOnce(new Error('不允许添加磁盘或文件系统根目录: C:\\'));
-    fireEvent.click(screen.getByText(i18n.t('import_modal.custom_paths_add')));
+    fireEvent.click(screen.getByText(i18n.t('custom_scan_dirs.add')));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('不允许添加磁盘或文件系统根目录'));
   });
 
