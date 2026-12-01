@@ -141,7 +141,7 @@ const DEMO_UI_SCALE: AppSettings['ui_scale'] = '100';
 const DEMO_FONT_SIZE: AppSettings['font_size'] = '14';
 
 // 构建可检索标记字面量，在 installDemoMock 中挂载到 window 以防 tree-shaking 移除
-const DEMO_DISPLAY_DEFAULTS_MARKER = 'zstore:demo:display-defaults:ui_scale=100:font_size=14';
+const DEMO_DISPLAY_DEFAULTS_MARKER = 'yezi:demo:display-defaults:ui_scale=100:font_size=14';
 
 const ALLOWED_UI_SCALES: ReadonlySet<string> = new Set(['100', '110', '125', '150']);
 const ALLOWED_FONT_SIZES: ReadonlySet<string> = new Set([
@@ -486,13 +486,13 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
 export function installDemoMock(): void {
   if (typeof window === 'undefined') return;
   const w = window as unknown as Record<string, unknown>;
-  if (w['__ZSTORE_DEMO_MOCK__']) return;
+  if (w['__YEZI_DEMO_MOCK__']) return;
 
   // 在 browserLockdown 劫持 window.open 之前捕获原生 opener，
   // 从而使 Demo 的 `open_url` 仍可为外部链接打开真实的标签页。
   try {
-    if (typeof w['__ZSTORE_DEMO_NATIVE_OPEN__'] !== 'function' && typeof window.open === 'function') {
-      w['__ZSTORE_DEMO_NATIVE_OPEN__'] = window.open.bind(window);
+    if (typeof w['__YEZI_DEMO_NATIVE_OPEN__'] !== 'function' && typeof window.open === 'function') {
+      w['__YEZI_DEMO_NATIVE_OPEN__'] = window.open.bind(window);
     }
   } catch {
     // 忽略异常
@@ -502,7 +502,7 @@ export function installDemoMock(): void {
 
   if (
     DEMO_DISPLAY_DEFAULTS_MARKER !==
-    `zstore:demo:display-defaults:ui_scale=${DEMO_UI_SCALE}:font_size=${DEMO_FONT_SIZE}`
+    `yezi:demo:display-defaults:ui_scale=${DEMO_UI_SCALE}:font_size=${DEMO_FONT_SIZE}`
   ) {
     throw new Error('[demo-mock] display-defaults marker drifted from DEMO_UI_SCALE / DEMO_FONT_SIZE');
   }
@@ -531,11 +531,11 @@ export function installDemoMock(): void {
     unregisterListener: (event: string, eventId: number) => demoUnregisterListener(event, eventId),
   };
   try {
-    w['__ZSTORE_DEMO_DISPLAY_DEFAULTS__'] = DEMO_DISPLAY_DEFAULTS_MARKER;
+    w['__YEZI_DEMO_DISPLAY_DEFAULTS__'] = DEMO_DISPLAY_DEFAULTS_MARKER;
   } catch {
     // 忽略异常——标记仅用于方便构建后 grep 检索，属于尽力而为（best-effort）
   }
-  w['__ZSTORE_DEMO_MOCK__'] = true;
+  w['__YEZI_DEMO_MOCK__'] = true;
 }
 
 if (typeof window !== 'undefined') {

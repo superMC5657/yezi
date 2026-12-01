@@ -60,10 +60,10 @@ const entry: LaunchpadEntry = {
   maker: { login: 'acme', avatar_url: '', html_url: 'https://github.com/acme' },
   launched_at: '2027-01-10T00:00:00Z',
   stars_7d_delta: 0,
-  discussion_repo: 'superMC5657/z-store-launchpad',
+  discussion_repo: 'superMC5657/yezi-launchpad',
   discussion_number: 7,
   discussion_node_id: 'D_7',
-  discussion_url: 'https://github.com/superMC5657/z-store-launchpad/discussions/7',
+  discussion_url: 'https://github.com/superMC5657/yezi-launchpad/discussions/7',
   discussion_comments_count: 2,
   discussion_upvotes: 3,
   is_pinned: false,
@@ -93,7 +93,7 @@ function detail(overrides: Partial<LaunchpadDiscussionDetail> = {}): LaunchpadDi
     created_at: '2027-01-10T00:00:00Z',
     locked: false,
     closed: false,
-    author: { login: 'zstore-bot', avatar_url: '', html_url: '' },
+    author: { login: 'yezi-bot', avatar_url: '', html_url: '' },
     category_name: 'Launches',
     upvote_count: 3,
     viewer_has_upvoted: false,
@@ -171,7 +171,7 @@ describe('LaunchpadDiscussionModal', () => {
     const reply = screen.getByTestId('launchpad-comment-DC_2');
     expect(within(reply).getByText('作者').className).toBe('status-tag');
     expect(within(c1.querySelector('.launchpad-comment-head') as HTMLElement).queryByText('作者')).toBeNull();
-    expect(api.getLaunchpadDiscussion).toHaveBeenCalledWith('superMC5657/z-store-launchpad', 7);
+    expect(api.getLaunchpadDiscussion).toHaveBeenCalledWith('superMC5657/yezi-launchpad', 7);
   });
 
   it('已登录顶帖经共享顶帖动作调用 toggleLaunchpadUpvote 并写回广场计数', async () => {
@@ -183,7 +183,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.click(screen.getByTestId('launchpad-discussion-upvote'));
     });
     expect(api.toggleLaunchpadUpvote).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       subjectId: 'D_7',
       currentlyUpvoted: false,
@@ -206,7 +206,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     });
     expect(api.addLaunchpadComment).toHaveBeenLastCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       discussionId: 'D_7',
       body: 'top level',
@@ -262,7 +262,7 @@ describe('LaunchpadDiscussionModal', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '加载更多评论' }));
     });
-    expect(api.getLaunchpadDiscussion).toHaveBeenLastCalledWith('superMC5657/z-store-launchpad', 7, 'CUR');
+    expect(api.getLaunchpadDiscussion).toHaveBeenLastCalledWith('superMC5657/yezi-launchpad', 7, 'CUR');
     expect(await screen.findByTestId('launchpad-comment-DC_3')).toBeTruthy();
     expect(screen.getAllByTestId('launchpad-comment-DC_1')).toHaveLength(1);
   });
@@ -309,7 +309,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.click(vote);
     });
     expect(api.toggleLaunchpadCommentUpvote).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       commentId: 'DC_1',
       currentlyUpvoted: false,
@@ -339,7 +339,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.click(vote);
     });
     expect(api.toggleLaunchpadCommentUpvote).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       commentId: 'DC_5',
       currentlyUpvoted: true,
@@ -446,7 +446,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.click(screen.getByTestId('launchpad-reaction-opt-DC_1-LAUGH'));
     });
     expect(api.toggleLaunchpadReaction).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       subjectId: 'DC_1',
       content: 'LAUGH',
@@ -459,7 +459,7 @@ describe('LaunchpadDiscussionModal', () => {
       fireEvent.click(screen.getByTestId('launchpad-reaction-DC_2-HEART'));
     });
     expect(api.toggleLaunchpadReaction).toHaveBeenLastCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       subjectId: 'DC_2',
       content: 'HEART',
@@ -485,7 +485,7 @@ describe('LaunchpadDiscussionModal', () => {
     });
 
     expect(api.addLaunchpadComment).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 7,
       discussionId: 'D_7',
       body: '@acme 收到',
@@ -541,7 +541,7 @@ describe('LaunchpadDiscussionModal', () => {
     // 刷新期间保留现有正文与评论，不回退骨架屏
     expect(screen.getByTestId('launchpad-comment-DC_1')).toBeTruthy();
     expect(api.getLaunchpadDiscussion).toHaveBeenLastCalledWith(
-      'superMC5657/z-store-launchpad',
+      'superMC5657/yezi-launchpad',
       7,
       undefined,
       true,

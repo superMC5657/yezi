@@ -130,8 +130,8 @@ export function handleFetchTrendsText(a: InvokeArgs): string {
 export function handleOpenUrl(a: InvokeArgs): null {
   const url = argStr(a, 'url').trim();
   try {
-    const native = (window as unknown as { __ZSTORE_DEMO_NATIVE_OPEN__?: typeof window.open })
-      .__ZSTORE_DEMO_NATIVE_OPEN__;
+    const native = (window as unknown as { __YEZI_DEMO_NATIVE_OPEN__?: typeof window.open })
+      .__YEZI_DEMO_NATIVE_OPEN__;
     if (url && /^https?:\/\//i.test(url) && typeof native === 'function') {
       native.call(window, url, '_blank', 'noopener,noreferrer');
     }
@@ -162,7 +162,7 @@ export function handleImportUserData(): ImportUserDataCounts {
   };
 }
 
-const DEMO_EXPORT_DIR = 'C:\\Users\\Demo\\AppData\\Local\\com.zstore.app\\logs';
+const DEMO_EXPORT_DIR = 'C:\\Users\\Demo\\AppData\\Local\\com.yezi.app\\logs';
 
 export function handleExportBackupFile(a: InvokeArgs): string | null {
   const fileName = argStr(a, 'fileName') || 'export.json';
@@ -174,5 +174,5 @@ export function handleZlogGetDir(): string {
 }
 
 export function handleZlogExportBundle(): string | null {
-  return `${DEMO_EXPORT_DIR}\\zstore-logs-demo.zip`;
+  return `${DEMO_EXPORT_DIR}\\yezi-logs-demo.zip`;
 }

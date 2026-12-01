@@ -242,7 +242,7 @@ fn detect_version_for_binary(binary_path: &str) -> String {
     String::new()
 }
 
-/// 扫描 ZStore 内置 `portable_dir`（一级 `<owner>-<repo>` 子目录）。
+/// 扫描 YeZi 内置 `portable_dir`（一级 `<owner>-<repo>` 子目录）。
 pub fn scan_portable_dir(base_dir: &Path) -> Vec<ScannedRawApp> {
     if !base_dir.is_dir() || AppScanner::is_cache_or_temp_directory(base_dir) {
         return Vec::new();

@@ -268,7 +268,7 @@ describe('moveInToDraft（移入收录唯一入口）', () => {
     const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({} as never);
     const events: string[] = [];
     const onChanged = (e: Event) => events.push((e as CustomEvent).detail?.id);
-    window.addEventListener('zstore:custom-apps-changed', onChanged);
+    window.addEventListener('yezi:custom-apps-changed', onChanged);
 
     const res = await moveInToDraft(onlineApp());
 
@@ -282,7 +282,7 @@ describe('moveInToDraft（移入收录唯一入口）', () => {
     expect(payload?.icon).toBe('https://example.com/atlas.png');
     expect(events).toEqual(['acme/atlas']);
 
-    window.removeEventListener('zstore:custom-apps-changed', onChanged);
+    window.removeEventListener('yezi:custom-apps-changed', onChanged);
   });
 
   it('探测失败回退摘要图标归一，落库失败不广播且返回原因', async () => {
@@ -292,7 +292,7 @@ describe('moveInToDraft（移入收录唯一入口）', () => {
       .mockRejectedValue(new Error('db locked'));
     const events: string[] = [];
     const onChanged = (e: Event) => events.push((e as CustomEvent).detail?.id);
-    window.addEventListener('zstore:custom-apps-changed', onChanged);
+    window.addEventListener('yezi:custom-apps-changed', onChanged);
 
     const res = await moveInToDraft(
       onlineApp({ id: 'acme/Beacon', owner: 'acme', repo: 'Beacon', icon: 'data:image/png;base64,AA' }),
@@ -305,7 +305,7 @@ describe('moveInToDraft（移入收录唯一入口）', () => {
     expect(saveSpy.mock.calls[0]?.[0]?.icon).toBe('');
     expect(events).toEqual([]);
 
-    window.removeEventListener('zstore:custom-apps-changed', onChanged);
+    window.removeEventListener('yezi:custom-apps-changed', onChanged);
   });
 
   it('forge 门：非 GitHub 摘要入口即拒，不探测不落库不广播', async () => {

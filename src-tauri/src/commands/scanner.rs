@@ -120,7 +120,7 @@ enum ImportKind {
 }
 
 impl ImportKind {
-    /// 解析导入请求：Node 包管理器须带合法包名；`portable_zip` 只在路径确实落在 ZStore 自有便携隔离目录内时保留，
+    /// 解析导入请求：Node 包管理器须带合法包名；`portable_zip` 只在路径确实落在 YeZi 自有便携隔离目录内时保留，
     /// 否则卸载时的便携清理会触及外部文件；其余一律按 `system_import` 纳管。
     fn resolve(
         req: &crate::scanner::ImportAppRequest,
@@ -493,7 +493,7 @@ mod import_matched_apps_tests {
         assert_eq!(records[1].install_method, "portable_zip");
         assert_eq!(records[1].asset_name, "portable_detected");
 
-        // portable_zip 指向 ZStore 便携目录之外：降级为 system_import，卸载时绝不删除外部文件
+        // portable_zip 指向 YeZi 便携目录之外：降级为 system_import，卸载时绝不删除外部文件
         assert_eq!(records[2].install_method, "system_import");
         assert_eq!(records[2].asset_name, "system_detected");
 

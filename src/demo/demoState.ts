@@ -38,17 +38,17 @@ import { zlogWarn } from '../lib/z-log';
  */
 
 export const LS = {
-  favorites: 'zstore:demo:favorites:v1',
-  watched: 'zstore:demo:watched:v1',
-  starred: 'zstore:demo:starred:v1',
-  searchHistory: 'zstore:demo:search_history:v1',
-  recentViews: 'zstore:demo:recent_views:v1',
-  recentViewTimes: 'zstore:demo:recent_view_times:v1',
-  installed: 'zstore:demo:installed:v2',
-  settings: 'zstore:demo:settings:v1',
-  updateRules: 'zstore:demo:update_rules:v1',
-  watchNotifications: 'zstore:demo:watch_notifications:v1',
-  customApps: 'zstore:demo:custom_apps:v1',
+  favorites: 'yezi:demo:favorites:v1',
+  watched: 'yezi:demo:watched:v1',
+  starred: 'yezi:demo:starred:v1',
+  searchHistory: 'yezi:demo:search_history:v1',
+  recentViews: 'yezi:demo:recent_views:v1',
+  recentViewTimes: 'yezi:demo:recent_view_times:v1',
+  installed: 'yezi:demo:installed:v2',
+  settings: 'yezi:demo:settings:v1',
+  updateRules: 'yezi:demo:update_rules:v1',
+  watchNotifications: 'yezi:demo:watch_notifications:v1',
+  customApps: 'yezi:demo:custom_apps:v1',
 } as const;
 
 type DemoPersistedKey = keyof typeof LS;

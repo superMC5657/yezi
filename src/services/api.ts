@@ -170,7 +170,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: 'zh-CN',
   ui_scale: '100',
   font_size: '14',
-  portable_dir: '%LOCALAPPDATA%\\Programs\\z-store-apps',
+  portable_dir: '%LOCALAPPDATA%\\Programs\\yezi-apps',
   download_dir: '~/Downloads',
   active_mirror: 'ghproxy',
   launch_on_startup: false,

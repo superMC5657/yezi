@@ -344,7 +344,7 @@ fn store_probe(cache: &Mutex<ProxyCache>, fresh: ProxySnapshot) -> bool {
 /// 后台线程重探（注册表 / `gsettings` / `scutil` 均为同步阻塞调用，不占 async 工作线程）。
 fn spawn_background_probe() {
     let spawned = std::thread::Builder::new()
-        .name("zstore-proxy-probe".to_string())
+        .name("yezi-proxy-probe".to_string())
         .spawn(|| match std::panic::catch_unwind(probe_system_proxy) {
             Ok(fresh) => {
                 store_probe(&PROXY_CACHE, fresh);

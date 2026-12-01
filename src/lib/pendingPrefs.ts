@@ -1,8 +1,8 @@
 /** Pending 草稿表单折叠分节偏好读写（兼容旧存储键与 `optional` 字段别名迁移）。 */
 
-export const PENDING_SECTION_PREFS_STORAGE_KEY = 'zstore:pending.sectionPrefs';
+export const PENDING_SECTION_PREFS_STORAGE_KEY = 'yezi:pending.sectionPrefs';
 /** 兼容读取用的存储键别名。 */
-export const PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY = 'zstore:pending_section_prefs';
+export const PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY = 'yezi:pending_section_prefs';
 
 function readStored(key: string): string | null {
   try {

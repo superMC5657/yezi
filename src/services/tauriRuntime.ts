@@ -3,7 +3,7 @@ export function isRealTauriRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as {
     __TAURI_INTERNALS__?: { invoke?: unknown };
-    __ZSTORE_DEMO_MOCK__?: unknown;
+    __YEZI_DEMO_MOCK__?: unknown;
   };
-  return typeof w.__TAURI_INTERNALS__?.invoke === 'function' && !w.__ZSTORE_DEMO_MOCK__;
+  return typeof w.__TAURI_INTERNALS__?.invoke === 'function' && !w.__YEZI_DEMO_MOCK__;
 }

@@ -56,14 +56,14 @@ afterEach(() => {
 });
 
 function sendToast(text: string, type = 'info'): void {
-  window.dispatchEvent(new CustomEvent('zstore:toast', { detail: { text, type } }));
+  window.dispatchEvent(new CustomEvent('yezi:toast', { detail: { text, type } }));
 }
 
 describe('toast characterization (real App path)', () => {
-  it('surfaces zstore:toast events and dismisses via close button', async () => {
+  it('surfaces yezi:toast events and dismisses via close button', async () => {
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     await act(async () => {
@@ -80,7 +80,7 @@ describe('toast characterization (real App path)', () => {
   it('shows only the latest toast when several arrive', async () => {
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     await act(async () => {

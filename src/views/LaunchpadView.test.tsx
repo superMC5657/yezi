@@ -68,10 +68,10 @@ function entry(
     maker: { login: owner, avatar_url: '', html_url: `https://codeberg.org/${owner}` },
     launched_at: '2027-01-10T00:00:00Z',
     stars_7d_delta: 0,
-    discussion_repo: 'superMC5657/z-store-launchpad',
+    discussion_repo: 'superMC5657/yezi-launchpad',
     discussion_number: 1,
     discussion_node_id: 'D_1',
-    discussion_url: 'https://github.com/superMC5657/z-store-launchpad/discussions/1',
+    discussion_url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
     discussion_comments_count: 0,
     discussion_upvotes: 0,
     is_pinned: false,
@@ -84,9 +84,9 @@ function feed(spotlight: LaunchpadEntry[], items: LaunchpadEntry[]): LaunchpadFe
   return {
     spotlight,
     items,
-    discussions_repo: 'superMC5657/z-store-launchpad',
+    discussions_repo: 'superMC5657/yezi-launchpad',
     submit_issue_url: 'https://github.com/x/issues/new',
-    submit_web_url: 'https://z-store-web.pages.dev/launchpad/submit',
+    submit_web_url: 'https://yezi-web.pages.dev/launchpad/submit',
     is_stale: false,
   };
 }
@@ -250,7 +250,7 @@ describe('LaunchpadView', () => {
       fireEvent.click(btn);
     });
     expect(api.toggleLaunchpadUpvote).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 1,
       subjectId: 'D_1',
       currentlyUpvoted: false,
@@ -269,11 +269,11 @@ describe('LaunchpadView', () => {
       number: 1,
       title: 'hyper',
       body: 'post body',
-      url: 'https://github.com/superMC5657/z-store-launchpad/discussions/1',
+      url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
       created_at: '2027-01-10T00:00:00Z',
       locked: false,
       closed: false,
-      author: { login: 'zstore-bot', avatar_url: '', html_url: '' },
+      author: { login: 'yezi-bot', avatar_url: '', html_url: '' },
       category_name: 'Launches',
       upvote_count: 0,
       viewer_has_upvoted: false,
@@ -310,7 +310,7 @@ describe('LaunchpadView', () => {
       number: 1,
       title: 'HyperTerm',
       body: 'hello',
-      url: 'https://github.com/superMC5657/z-store-launchpad/discussions/1',
+      url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
       created_at: '2027-01-10T00:00:00Z',
       locked: false,
       closed: false,
@@ -360,7 +360,7 @@ describe('LaunchpadView', () => {
     api.syncLaunchpadDiscussions.mockResolvedValueOnce([
       {
         id: 'supermc5657/z-viewer',
-        discussion_repo: 'superMC5657/z-store-launchpad',
+        discussion_repo: 'superMC5657/yezi-launchpad',
         discussion_number: 3,
         discussion_node_id: 'D_3',
         discussion_upvotes: 6,
@@ -418,7 +418,7 @@ describe('LaunchpadView', () => {
       fireEvent.click(upvoteBtn);
     });
     expect(api.toggleLaunchpadUpvote).toHaveBeenCalledWith({
-      discussionRepo: 'superMC5657/z-store-launchpad',
+      discussionRepo: 'superMC5657/yezi-launchpad',
       discussionNumber: 3,
       subjectId: 'D_3',
       currentlyUpvoted: true,
@@ -501,7 +501,7 @@ describe('LaunchpadView', () => {
     api.syncLaunchpadDiscussions.mockResolvedValueOnce([
       {
         id: 'acme/hyper',
-        discussion_repo: 'superMC5657/z-store-launchpad',
+        discussion_repo: 'superMC5657/yezi-launchpad',
         discussion_number: 1,
         discussion_upvotes: null,
         discussion_comments_count: null,
@@ -529,7 +529,7 @@ describe('LaunchpadView', () => {
         number: 1,
         title: 'HyperTerm',
         body: 'hello',
-        url: 'https://github.com/superMC5657/z-store-launchpad/discussions/1',
+        url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
         created_at: '2027-01-10T00:00:00Z',
         locked: false,
         closed: false,
@@ -551,7 +551,7 @@ describe('LaunchpadView', () => {
         number: 1,
         title: 'HyperTerm',
         body: 'hello',
-        url: 'https://github.com/superMC5657/z-store-launchpad/discussions/1',
+        url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
         created_at: '2027-01-10T00:00:00Z',
         locked: false,
         closed: false,
@@ -603,7 +603,7 @@ describe('LaunchpadView', () => {
     const shareDialog = await screen.findByRole('dialog');
     expect(shareDialog.className).toContain('share-badge-modal');
     expect(within(shareDialog).getByTestId('share-code-deeplink').textContent).toBe(
-      'zstore://launchpad/acme/hyper',
+      'yezi://launchpad/acme/hyper',
     );
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

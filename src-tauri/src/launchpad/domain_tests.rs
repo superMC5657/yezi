@@ -257,12 +257,12 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
         {"id": "supermc5657/z-viewer", "name": "ZViewer", "owner": "superMC5657", "repo": "z-viewer",
          "forge": "github", "forge_host": "github.com", "icon": "",
          "maker_note": "hi", "launched_at": "2026-11-17T03:03:31Z",
-         "stars": 0, "discussion_repo": "superMC5657/z-store-launchpad", "discussion_number": 3,
+         "stars": 0, "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 3,
          "discussion_comments_count": 0, "discussion_upvotes": 0}
       ]
     }"#;
     let db = Database::open_in_memory().unwrap();
-    let url = "https://raw.githubusercontent.com/superMC5657/z-store-launchpad/main/launchpad.json";
+    let url = "https://raw.githubusercontent.com/superMC5657/yezi-launchpad/main/launchpad.json";
     db.save_launchpad_feed_cache(url, manifest_with_disc)
         .unwrap();
     let manifest = crate::launchpad::parse_manifest(manifest_with_disc).unwrap();
@@ -271,7 +271,7 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
 
     // 用户会话内：顶帖 + 评论 2 条 + Star，写入本地 SQLite
     db.record_launchpad_upvote(
-        "superMC5657/z-store-launchpad",
+        "superMC5657/yezi-launchpad",
         3,
         "D_kwDOVwccks4ArNkl",
         1,
@@ -279,9 +279,9 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
         manifest_ts + 10,
     )
     .unwrap();
-    db.record_launchpad_comment_added("superMC5657/z-store-launchpad", 3, None, manifest_ts + 20)
+    db.record_launchpad_comment_added("superMC5657/yezi-launchpad", 3, None, manifest_ts + 20)
         .unwrap();
-    db.record_launchpad_comment_added("superMC5657/z-store-launchpad", 3, None, manifest_ts + 30)
+    db.record_launchpad_comment_added("superMC5657/yezi-launchpad", 3, None, manifest_ts + 30)
         .unwrap();
     db.set_starred("superMC5657", "z-viewer", true).unwrap();
     db.adjust_launchpad_repo_stars("superMC5657", "z-viewer", 1)
@@ -327,7 +327,7 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
          "forge": "github", "forge_host": "github.com", "icon": "",
          "maker_note": "hi", "launched_at": "2026-11-17T03:03:31Z",
          "stars": 0, "latest_version": "v0.3.2",
-         "discussion_repo": "superMC5657/z-store-launchpad", "discussion_number": 3,
+         "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 3,
          "discussion_comments_count": 0, "discussion_upvotes": 0}
       ]
     }"#;
@@ -432,7 +432,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
          "forge": "github", "forge_host": "github.com", "icon": "",
          "maker_note": "hi", "launched_at": "2026-11-17T02:00:00Z",
          "stars": 10, "forks": 1, "latest_version": "v0.3.2",
-         "discussion_repo": "superMC5657/z-store-launchpad", "discussion_number": 3,
+         "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 3,
          "discussion_comments_count": 7, "discussion_upvotes": 4}
       ]
     }"#;
@@ -445,7 +445,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
          "forge": "github", "forge_host": "github.com", "icon": "",
          "maker_note": "hi", "launched_at": "2026-11-17T02:00:00Z",
          "stars": 88, "forks": 9, "latest_version": "v0.9.0",
-         "discussion_repo": "superMC5657/z-store-launchpad", "discussion_number": 3,
+         "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 3,
          "discussion_comments_count": 7, "discussion_upvotes": 4}
       ]
     }"#;
@@ -489,7 +489,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
     db.lock()
         .unwrap()
         .record_launchpad_upvote(
-            "superMC5657/z-store-launchpad",
+            "superMC5657/yezi-launchpad",
             3,
             "D_3",
             5,

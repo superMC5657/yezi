@@ -83,7 +83,7 @@ describe('LaunchpadSubmitModal', () => {
 
     render(
       <LaunchpadSubmitModal
-        submitIssueUrl="https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml"
+        submitIssueUrl="https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
         oauthUser={USER}
         onClose={onClose}
       />,
@@ -188,7 +188,7 @@ describe('LaunchpadSubmitModal', () => {
     const onClose = vi.fn();
     render(
       <LaunchpadSubmitModal
-        submitIssueUrl="https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml"
+        submitIssueUrl="https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
         onClose={onClose}
       />,
     );

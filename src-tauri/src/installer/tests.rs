@@ -302,7 +302,7 @@ fn test_parse_uninstaller_command() {
 
 #[test]
 fn test_uninstaller_payload_semicolon_stays_inert_argv() {
-    let payload = r#""/opt/myapp/uninstall.sh" --remove; touch /tmp/zstore_pwned_semicolon"#;
+    let payload = r#""/opt/myapp/uninstall.sh" --remove; touch /tmp/yezi_pwned_semicolon"#;
     let (exe, args) = parse_uninstaller_command(payload);
     assert_eq!(exe, "/opt/myapp/uninstall.sh");
     // `;` 必须作为 argv 的字面量元素保留，绝不能作为 shell 命令分隔符。
@@ -316,7 +316,7 @@ fn test_uninstaller_payload_semicolon_stays_inert_argv() {
 
 #[test]
 fn test_uninstaller_payload_andand_stays_inert_argv() {
-    let payload = r#""/opt/myapp/uninstall.sh" --remove && touch /tmp/zstore_pwned_andand"#;
+    let payload = r#""/opt/myapp/uninstall.sh" --remove && touch /tmp/yezi_pwned_andand"#;
     let (exe, args) = parse_uninstaller_command(payload);
     assert_eq!(exe, "/opt/myapp/uninstall.sh");
     // `&&` 必须作为 argv 的字面量元素保留，绝不能作为 shell 连词运算符。
@@ -330,7 +330,7 @@ fn test_uninstaller_payload_andand_stays_inert_argv() {
 
 #[test]
 fn test_uninstaller_payload_backtick_stays_inert_argv() {
-    let payload = r#""/opt/myapp/uninstall.sh" --remove `touch /tmp/zstore_pwned_backtick`"#;
+    let payload = r#""/opt/myapp/uninstall.sh" --remove `touch /tmp/yezi_pwned_backtick`"#;
     let (exe, args) = parse_uninstaller_command(payload);
     assert_eq!(exe, "/opt/myapp/uninstall.sh");
     // 反引号必须作为 argv 的字面量文本保留，绝不能作为命令替换符。
@@ -346,16 +346,16 @@ fn test_uninstaller_payload_backtick_stays_inert_argv() {
 fn test_uninstaller_payload_argv_spawn_never_executes_injected_command() {
     // 与 Unix 路径对称：解析 -> argv spawn（绝不使用 `sh -c`）。
     // 注入的 `touch` 绝不得运行；虚假 exe 必须被拒绝。
-    let dir = std::env::temp_dir().join("zstore_uninstall_pwn_test");
+    let dir = std::env::temp_dir().join("yezi_uninstall_pwn_test");
     let _ = std::fs::create_dir_all(&dir);
     let sentinel = dir.join("pwned_argv");
     let _ = std::fs::remove_file(&sentinel);
     let payload = format!(
-        "\"/nonexistent-zstore-uninstall-xyz\" --remove; touch {}",
+        "\"/nonexistent-yezi-uninstall-xyz\" --remove; touch {}",
         sentinel.display()
     );
     let (exe, args) = parse_uninstaller_command(&payload);
-    assert_eq!(exe, "/nonexistent-zstore-uninstall-xyz");
+    assert_eq!(exe, "/nonexistent-yezi-uninstall-xyz");
     assert!(args.iter().any(|a| a.contains(';')));
     let spawn = std::process::Command::new(&exe).args(&args).output();
     assert!(spawn.is_err(), "bogus exe must be rejected, never shelled");

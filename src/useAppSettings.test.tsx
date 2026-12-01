@@ -36,7 +36,7 @@ function captureToasts(): void {
   toastListener = (e: Event) => {
     toasts.push((e as CustomEvent).detail as CapturedToast);
   };
-  window.addEventListener('zstore:toast', toastListener);
+  window.addEventListener('yezi:toast', toastListener);
 }
 
 beforeEach(() => {
@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (toastListener) window.removeEventListener('zstore:toast', toastListener);
+  if (toastListener) window.removeEventListener('yezi:toast', toastListener);
   toastListener = null;
 });
 

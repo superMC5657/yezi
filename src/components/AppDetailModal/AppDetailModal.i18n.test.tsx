@@ -174,7 +174,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
   });
 
   it('switches the official homepage entry between Chinese and English', async () => {
-    const url = 'https://demo.example.org/docs?ref=zstore';
+    const url = 'https://demo.example.org/docs?ref=yezi';
     const renderWith = (app: AppDetailViewModel) =>
       render(
         <Header
@@ -210,7 +210,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     const listener = (e: Event): void => {
       toastTexts.push((e as CustomEvent<{ text: string }>).detail.text);
     };
-    window.addEventListener('zstore:toast', listener);
+    window.addEventListener('yezi:toast', listener);
 
     await i18n.changeLanguage('zh-CN');
     const { unmount } = render(
@@ -248,7 +248,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     await waitFor(() => {
       expect(toastTexts).toContain('Icon switched to L2Brand Asset (2/5)');
     });
-    window.removeEventListener('zstore:toast', listener);
+    window.removeEventListener('yezi:toast', listener);
   });
 
   it('switches refresh status tags between Chinese and English', async () => {
@@ -589,7 +589,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.className).toContain('share-badge-modal');
     expect(dialog.closest('.modal-backdrop')?.className).toContain('modal-layer-confirm');
-    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('zstore://app/test/demo-app');
+    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('yezi://app/test/demo-app');
 
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

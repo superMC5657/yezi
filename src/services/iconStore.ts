@@ -48,7 +48,7 @@ interface IconHit {
   context?: IconHitContext | null;
 }
 
-/** 事件载荷（`zstore://icon-ready`，供 `catalog.ts` 订阅打型）。 */
+/** 事件载荷（`yezi://icon-ready`，供 `catalog.ts` 订阅打型）。 */
 export interface IconReadyPayload {
   id: string;
   icon: string;
@@ -408,7 +408,7 @@ function releaseIconReadyHandle(): void {
   }
 }
 
-/** 引用计数共享 `zstore://icon-ready` 订阅，多消费方挂载时仅注册单条 IPC 监听。 */
+/** 引用计数共享 `yezi://icon-ready` 订阅，多消费方挂载时仅注册单条 IPC 监听。 */
 export function ensureIconReadySubscription(
   subscribe: (cb: (payload: IconReadyPayload) => void) => Promise<() => void>,
   callbacks?: IconReadyBridgeCallbacks,

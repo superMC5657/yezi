@@ -4,13 +4,13 @@ export type ShareBadgeStyle = 'dark' | 'light';
 
 export type ShareBadgeLinkTarget = 'landing' | 'deeplink';
 
-export const DEFAULT_SHARE_LANDING_URL = 'https://z-store-web.pages.dev';
+export const DEFAULT_SHARE_LANDING_URL = 'https://yezi-web.pages.dev';
 
-/** 生成 ZStore 原生深链（`zstore://launchpad/{id}` 或 `zstore://app/{id}`）。 */
+/** 生成 YeZi 原生深链（`yezi://launchpad/{id}` 或 `yezi://app/{id}`）。 */
 export function buildDeepLinkUrl(id: string, kind: ShareBadgeKind): string {
   const cleanId = id.trim().replace(/^\/+/, '');
   const route = kind === 'launchpad' ? 'launchpad' : 'app';
-  return `zstore://${route}/${cleanId}`;
+  return `yezi://${route}/${cleanId}`;
 }
 
 /** Shields.io 路径段转义：`-` → `--`、`_` → `__`、空白 → `_`，并做 URI 编码（保留 `/`）。 */
@@ -36,9 +36,9 @@ export function buildShieldsBadgeUrl(
 ): string {
   const message = escapeShieldsSegment(id || 'open-source');
   if (style === 'light') {
-    return `https://img.shields.io/badge/ZStore-${message}-f4f4f5?style=flat&labelColor=111111`;
+    return `https://img.shields.io/badge/YeZi-${message}-f4f4f5?style=flat&labelColor=111111`;
   }
-  return `https://img.shields.io/badge/ZStore-${message}-111111?style=flat&labelColor=111111&logoColor=ffffff`;
+  return `https://img.shields.io/badge/YeZi-${message}-111111?style=flat&labelColor=111111&logoColor=ffffff`;
 }
 
 /** HTML 属性值转义，防止嵌入片段注入（XSS）。 */
@@ -78,10 +78,10 @@ export function buildShareBadgeArtifacts(input: ShareBadgeInput): ShareBadgeArti
   const linkTarget = input.linkTarget ?? 'landing';
   const badgeHref = linkTarget === 'deeplink' ? deepLinkUrl : landingUrl;
   const shieldsBadgeUrl = buildShieldsBadgeUrl(input.id, style);
-  const safeName = input.name.trim() || input.id.trim() || 'ZStore App';
-  const altText = `Get ${safeName} on ZStore`;
+  const safeName = input.name.trim() || input.id.trim() || 'YeZi App';
+  const altText = `Get ${safeName} on YeZi`;
 
-  // GitHub README 过滤器会剥离非 https:// 链接，默认提供官网着陆引导链接，并允许切换为 zstore:// 深链。
+  // GitHub README 过滤器会剥离非 https:// 链接，默认提供官网着陆引导链接，并允许切换为 yezi:// 深链。
   const markdownSnippet = `[![${altText.replace(/[[\]]/g, '')}](${shieldsBadgeUrl})](${badgeHref})`;
   const htmlSnippet = `<a href="${escapeHtmlAttr(badgeHref)}"><img src="${escapeHtmlAttr(shieldsBadgeUrl)}" alt="${escapeHtmlAttr(altText)}" /></a>`;
 

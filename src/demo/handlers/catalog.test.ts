@@ -252,7 +252,7 @@ describe('collection demo handlers', () => {
 
   it('handle_deep_link parses collection links and rejects non-collection, trailing nul, or oversized utf-8 links', () => {
     const parsed = handleHandleDeepLink({
-      url: 'zstore://collection?title=Demo+List&note=Curated&ids=rustdesk/rustdesk,codeberg:a/b',
+      url: 'yezi://collection?title=Demo+List&note=Curated&ids=rustdesk/rustdesk,codeberg:a/b',
     });
     expect(parsed).toEqual({
       action: 'collection',
@@ -263,10 +263,10 @@ describe('collection demo handlers', () => {
       },
     });
     const thirty = Array.from({ length: 30 }, (_, i) => `o${i}/r${i}`).join(',');
-    expect(() => handleHandleDeepLink({ url: `zstore://collection/${thirty}?ids=%00` })).toThrow();
-    expect(() => handleHandleDeepLink({ url: `zstore://collection?ids=a/b&note=${'汉'.repeat(700)}` })).toThrow();
-    expect(() => handleHandleDeepLink({ url: 'zstore://collection?ids=a/b,%00' })).toThrow();
-    expect(() => handleHandleDeepLink({ url: 'zstore://app/rustdesk/rustdesk' })).toThrow();
+    expect(() => handleHandleDeepLink({ url: `yezi://collection/${thirty}?ids=%00` })).toThrow();
+    expect(() => handleHandleDeepLink({ url: `yezi://collection?ids=a/b&note=${'汉'.repeat(700)}` })).toThrow();
+    expect(() => handleHandleDeepLink({ url: 'yezi://collection?ids=a/b,%00' })).toThrow();
+    expect(() => handleHandleDeepLink({ url: 'yezi://app/rustdesk/rustdesk' })).toThrow();
   });
 
   it('handleSearchApps matches commercial alternatives and handleGetSimilarApps returns similar items', () => {

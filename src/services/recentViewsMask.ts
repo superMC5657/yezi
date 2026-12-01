@@ -1,6 +1,6 @@
 import type { AppSummary } from '../types';
 
-const RECENT_VIEWS_MASK_KEY = 'zstore_recent_views_mask';
+const RECENT_VIEWS_MASK_KEY = 'yezi_recent_views_mask';
 
 interface RecentViewsMaskState {
   clearedAtSec: number;

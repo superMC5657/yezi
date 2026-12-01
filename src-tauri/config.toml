@@ -1,4 +1,4 @@
-# ZStore 项目基线全局配置 (Project Baseline Configuration)
+# YeZi 项目基线全局配置 (Project Baseline Configuration)
 
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用
@@ -40,8 +40,8 @@ default_client_id = "Ov23lik0b7fDGMLTiOYH"
 [catalog]
 # 本地收录清单文件路径（统一维护项目根目录 catalog.json，从 src-tauri 执行相对路径为 ../catalog.json）
 local_path = "../catalog.json"
-# 官方精选收录库默认增量同步源（指向独立数据仓库 z-store-catalog 根目录 catalog.json）
-default_source_url = "https://raw.githubusercontent.com/superMC5657/z-store-catalog/main/catalog.json"
+# 官方精选收录库默认增量同步源（指向独立数据仓库 yezi-catalog 根目录 catalog.json）
+default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
 
 [license_gate]
 # 开源协议门禁总开关（默认开 = D1 严格；关闭仅放行本地草稿提交，不改变官方生态仓口径，见 ADR-0018）
@@ -50,11 +50,11 @@ enabled = true
 allowed = ["MIT", "ISC", "APACHE-2.0", "APACHE-1.1", "GPL-2.0", "GPL-2.0-ONLY", "GPL-2.0-OR-LATER", "GPL-3.0", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER", "LGPL-2.0", "LGPL-2.0-ONLY", "LGPL-2.0-OR-LATER", "LGPL-2.1", "LGPL-2.1-ONLY", "LGPL-2.1-OR-LATER", "LGPL-3.0", "LGPL-3.0-ONLY", "LGPL-3.0-OR-LATER", "AGPL-3.0", "AGPL-3.0-ONLY", "AGPL-3.0-OR-LATER", "BSD-2-CLAUSE", "BSD-3-CLAUSE", "MPL-2.0", "MPL-1.1", "MPL-1.0", "MS-PL", "MS-RL", "UNLICENSE", "ZLIB", "ARTISTIC-2.0", "EPL-1.0", "EPL-2.0", "CDDL-1.0", "OSL-3.0", "AFL-3.0"]
 
 [launchpad]
-# 广场静态清单默认同步地址（指向独立数据仓 z-store-launchpad）
-default_source_url = "https://raw.githubusercontent.com/superMC5657/z-store-launchpad/main/launchpad.json"
+# 广场静态清单默认同步地址（指向独立数据仓 yezi-launchpad）
+default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-launchpad/main/launchpad.json"
 # 集中托管新品社区讨论的默认 GitHub 仓库坐标（owner/repo）
-discussions_repo = "superMC5657/z-store-launchpad"
+discussions_repo = "superMC5657/yezi-launchpad"
 # 作者提交作品预填 GitHub Issue Form 地址
-submit_issue_url = "https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml"
+submit_issue_url = "https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
 # 官网广场投稿说明页地址
-submit_web_url = "https://z-store-web.pages.dev/launchpad/submit"
+submit_web_url = "https://yezi-web.pages.dev/launchpad/submit"

@@ -8,7 +8,7 @@
 
 ## 1. 背景
 
-用户在使用 ZStore 挑选开源软件时，存在两类高频决策需求：
+用户在使用 YeZi 挑选开源软件时，存在两类高频决策需求：
 
 1. **以商业/闭源软件名检索开源平替**：用户常搜索 `TeamViewer`、`Notion`、`Postman`、`Navicat`、`IDM`、`PotPlayer` 等闭源软件名称寻找可替代的开源软件；仅靠仓库名、别名或简介模糊命中率不全，且用户难以直观理解搜索结果为何命中。
 2. **详情页横向对比同赛道开源项目**：查看某款应用（已收录精选条目或在线搜索/广场发现的未收录仓库）详情时，缺乏就近的同赛道相似项目对比入口。
@@ -19,7 +19,7 @@
 
 - `CatalogItem.alternatives` 与客户端内置静态映射 `src-tauri/src/github/alternatives.rs`（`builtin_alternatives_for`）中的商业/闭源软件名称**仅作为搜索关键词与可解释平替提示标签**附着在已通过 D1 门禁的开源应用元数据上。
 - **绝不**将商业闭源软件作为可安装条目写入 `catalog_apps`、`custom_apps`、精选货架或相似推荐结果。
-- 为向后兼容独立生态仓 `z-store-catalog` 的 `catalog.json` 结构：`CatalogItem.alternatives` 与 `AppCore.alternatives` 均声明 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`，`catalog_apps` 通过幂等补列 `alternatives_json` 持久化远端补充的字段；客户端通过 `resolved_alternatives` 将上游清单与内置映射按大小写不敏感去重并集生效。
+- 为向后兼容独立生态仓 `yezi-catalog` 的 `catalog.json` 结构：`CatalogItem.alternatives` 与 `AppCore.alternatives` 均声明 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`，`catalog_apps` 通过幂等补列 `alternatives_json` 持久化远端补充的字段；客户端通过 `resolved_alternatives` 将上游清单与内置映射按大小写不敏感去重并集生效。
 
 ### 2.2 本地检索分层权重
 
@@ -35,4 +35,4 @@
 ## 3. 后果
 
 - 零服务器、零额外网络请求即可支持常见商业软件平替检索与详情页相似项目对比，符合 D1 / D2 / D4 核心契约。
-- 未来若在 `z-store-catalog` 逐条补充 `alternatives` 字段，客户端无需升级即可自动去重并集生效。
+- 未来若在 `yezi-catalog` 逐条补充 `alternatives` 字段，客户端无需升级即可自动去重并集生效。

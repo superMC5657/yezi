@@ -44,7 +44,7 @@
 ### 2.4 侧栏与深链
 
 - 侧栏「我的应用」角标显示可用更新数，而不是已装总数：可操作的数字更有用；为 0 时隐藏。口径与页内「有更新」筛选签一致：按平台筛选后，只数有已装行的更新项。
-- 深链 `zstore://view/updates` 经 `resolveViewTarget` 的别名表解析为 `{ view: 'installed', focus: 'updates' }`：进入「我的应用」并落在「有更新」签。别名只用于外部入口，`ViewType` 联合与 `isViewType` 不认 `updates`。
+- 深链 `yezi://view/updates` 经 `resolveViewTarget` 的别名表解析为 `{ view: 'installed', focus: 'updates' }`：进入「我的应用」并落在「有更新」签。别名只用于外部入口，`ViewType` 联合与 `isViewType` 不认 `updates`。
 
 ## 3. 后果
 

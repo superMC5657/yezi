@@ -232,7 +232,7 @@ pub struct DownloadProgressPayload {
 }
 
 impl DownloadProgressPayload {
-    pub const EVENT_NAME: &str = "zstore://download-progress";
+    pub const EVENT_NAME: &str = "yezi://download-progress";
 
     pub fn emit(&self, app_handle: &tauri::AppHandle) {
         use tauri::Emitter;
@@ -380,7 +380,7 @@ pub struct FavoriteEntry {
     pub favorited_at: i64,
 }
 
-/// 应用内关注更新通知事件（`zstore://watch-updated`）。
+/// 应用内关注更新通知事件（`yezi://watch-updated`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WatchUpdatedPayload {
     pub app_id: String,

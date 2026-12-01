@@ -35,7 +35,7 @@ pub(crate) fn resolve_owned_portable_dirs(
     dirs
 }
 
-/// 校验候选目录是否位于 ZStore 自建的隔离便携目录内（规范化后逐级路径比较）。
+/// 校验候选目录是否位于 YeZi 自建的隔离便携目录内（规范化后逐级路径比较）。
 pub(crate) fn is_owned_portable_dir(
     candidate: &std::path::Path,
     owned_dir: &std::path::Path,
@@ -211,7 +211,7 @@ async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "未在系统中检测到 {} 的官方卸载程序。如需从 ZStore 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
+            "未在系统中检测到 {} 的官方卸载程序。如需从 YeZi 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
             app.app_name
         ))
     }
@@ -300,7 +300,7 @@ async fn uninstall_app_inner(state: &AppState, app_id: &str) -> AppResult<(bool,
         let owned = owned_portable_dirs.clone();
         crate::installer::run_blocking(move || cleanup_portable_path_in(&path, &owned)).await??;
     } else if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
-        // 包管理器自行管理全局目录与 shim：卸载并确认包目录已移除后只删记录，不触碰 ZStore 便携目录
+        // 包管理器自行管理全局目录与 shim：卸载并确认包目录已移除后只删记录，不触碰 YeZi 便携目录
         crate::installer::node_pm::uninstall_managed(&app).await?;
         let db = state.db()?;
         let hit =
@@ -360,7 +360,7 @@ mod portable_uninstall_safety_tests {
     fn uninstall_shared_dir_survives() {
         // 安全用例：解压到共享目录（如 Downloads 或 D:\Tools）的应用
         // 绝不能对共享目录触发 remove_dir_all 递归删除。
-        let base = std::env::temp_dir().join(format!("zstore-red-shared-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("yezi-red-shared-{}", std::process::id()));
         let shared = base.join("shared");
         let owned = base.join("owned").join("owner-repo");
         fs::create_dir_all(&shared).unwrap();
@@ -383,7 +383,7 @@ mod portable_uninstall_safety_tests {
     #[test]
     fn uninstall_owned_dir_is_cleaned() {
         // 自有专属隔离目录（dirs_or_fallback 形态）必须被完整清理删除。
-        let base = std::env::temp_dir().join(format!("zstore-green-owned-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("yezi-green-owned-{}", std::process::id()));
         let owned = base.join("owned").join("owner-repo");
         fs::create_dir_all(&owned).unwrap();
         let exe = owned.join("app.exe");
@@ -401,7 +401,7 @@ mod portable_uninstall_safety_tests {
     #[test]
     fn uninstall_owned_prefix_sibling_is_not_owned() {
         // 前缀边界：<base>/app2 绝不能被判定在 <base>/app 内部。
-        let base = std::env::temp_dir().join(format!("zstore-prefix-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("yezi-prefix-{}", std::process::id()));
         let owned = base.join("app");
         let sibling = base.join("app2");
         fs::create_dir_all(&owned).unwrap();
@@ -515,7 +515,7 @@ mod desktop_shortcut_guard_tests {
     use std::fs;
 
     fn temp_dir_with(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("zstore-lnk-{}-{}", tag, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yezi-lnk-{}-{}", tag, std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

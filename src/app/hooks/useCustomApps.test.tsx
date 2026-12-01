@@ -124,20 +124,20 @@ describe('useCustomApps：落盘后目录同步广播', () => {
       'handleMarkCustomSubmitted',
       (h) => h.handleMarkCustomSubmitted('acme/atlas', 'https://github.com/acme/atlas/pull/1'),
     ],
-  ])('%s 重拉完成后派发 zstore:catalog-synced', async (_name, run) => {
+  ])('%s 重拉完成后派发 yezi:catalog-synced', async (_name, run) => {
     const { rendered } = renderCustomApps();
     await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));
     let reloadsAtSync = -1;
     const synced = vi.fn(() => {
       reloadsAtSync = mocks.listCustomApps.mock.calls.length;
     });
-    window.addEventListener('zstore:catalog-synced', synced);
+    window.addEventListener('yezi:catalog-synced', synced);
     try {
       await act(async () => {
         await run(rendered.result.current);
       });
     } finally {
-      window.removeEventListener('zstore:catalog-synced', synced);
+      window.removeEventListener('yezi:catalog-synced', synced);
     }
     expect(synced).toHaveBeenCalledTimes(1);
     // 广播时重拉已完成：订阅方据此刷新的目录与 customApps 同代。
@@ -149,7 +149,7 @@ describe('useCustomApps：落盘后目录同步广播', () => {
     await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));
     mocks.deleteCustomApp.mockRejectedValueOnce(new Error('nope'));
     const synced = vi.fn();
-    window.addEventListener('zstore:catalog-synced', synced);
+    window.addEventListener('yezi:catalog-synced', synced);
     try {
       await act(async () => {
         await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas')).rejects.toThrow(
@@ -157,7 +157,7 @@ describe('useCustomApps：落盘后目录同步广播', () => {
         );
       });
     } finally {
-      window.removeEventListener('zstore:catalog-synced', synced);
+      window.removeEventListener('yezi:catalog-synced', synced);
     }
     expect(synced).not.toHaveBeenCalled();
   });
@@ -182,7 +182,7 @@ describe('useCustomApps：移入抑制集 customIds', () => {
 
     const reloadsBefore = mocks.listCustomApps.mock.calls.length;
     act(() => {
-      window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed', { detail: { id: 'Moved/One' } }));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed', { detail: { id: 'Moved/One' } }));
     });
     // 乐观集即刻生效，不等后端往返；事件同时触发重拉
     expect(rendered.result.current.customIds.has('moved/one')).toBe(true);
@@ -206,7 +206,7 @@ describe('useCustomApps：移入抑制集 customIds', () => {
     // 移入草稿：事件携带 detail.id 触发乐观移入，后端返回包含该草稿的列表
     mocks.listCustomApps.mockResolvedValue([draftWire]);
     act(() => {
-      window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed', { detail: { id: 'Moved/One' } }));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed', { detail: { id: 'Moved/One' } }));
     });
     expect(rendered.result.current.customIds.has('moved/one')).toBe(true);
     await waitFor(() => expect(rendered.result.current.customApps).toHaveLength(1));

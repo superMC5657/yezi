@@ -14,7 +14,7 @@ import { canonicalAppId } from '../../services/normalizeId';
 import { demoStore } from '../demoState';
 import { argNum, argStr, DAY_SECS, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
-const DISCUSSIONS_REPO = 'superMC5657/z-store-launchpad';
+const DISCUSSIONS_REPO = 'superMC5657/yezi-launchpad';
 
 interface DemoSeed {
   id: string;
@@ -259,7 +259,7 @@ export function handleGetLaunchpadFeed(a: InvokeArgs): LaunchpadFeedResponse {
     items: RECENT.map((s, i) => withLiveState(toEntry(s, false, i))),
     discussions_repo: DISCUSSIONS_REPO,
     submit_issue_url: `https://github.com/${DISCUSSIONS_REPO}/issues/new?template=submit-launchpad.yml`,
-    submit_web_url: 'https://z-store-web.pages.dev/launchpad/submit',
+    submit_web_url: 'https://yezi-web.pages.dev/launchpad/submit',
     generated_at: isoDaysAgo(0),
     cached_at: nowSecs(),
     is_stale: false,
@@ -305,7 +305,7 @@ export function handleGetLaunchpadDiscussion(a: InvokeArgs): LaunchpadDiscussion
     created_at: isoDaysAgo(seed.daysAgo),
     locked: false,
     closed: false,
-    author: { login: 'zstore-bot', avatar_url: '', html_url: 'https://github.com/zstore-bot' },
+    author: { login: 'yezi-bot', avatar_url: '', html_url: 'https://github.com/yezi-bot' },
     category_name: 'Launches',
     upvote_count: votes.count,
     viewer_has_upvoted: votes.mine,

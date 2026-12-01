@@ -32,7 +32,7 @@
 ### 2.2 连接池按签名热重建（D5 隔离不变）
 
 - `proxy::ClientSlot` 以「代理签名 + 构建参数」为键缓存单个 `reqwest::Client`：键不变复用连接池，变化即原子重建，构建失败不污染槽位。
-- API 池（`forge::http::new_api_client` / 不可失败版 `api_client`，`crate::shared_http_client` 同池，缺省 ZStore UA）、图标/CDN 池（`new_icon_client`，有限重定向，无 Token）、清单池（`forge::http::manifest_client`，无 Token，pool 10）、趋势直连池（`trend_direct_client`，整体超时 5s，无 Token）各占一个槽位，池种类由 `PoolKind` 显式决定；`AppState` 不持有启动期 Client。构建失败时经 `proxy::fallback_client` 兜底，仍按快照挂代理，不回落 reqwest 自行读取 OS 代理。
+- API 池（`forge::http::new_api_client` / 不可失败版 `api_client`，`crate::shared_http_client` 同池，缺省 YeZi UA）、图标/CDN 池（`new_icon_client`，有限重定向，无 Token）、清单池（`forge::http::manifest_client`，无 Token，pool 10）、趋势直连池（`trend_direct_client`，整体超时 5s，无 Token）各占一个槽位，池种类由 `PoolKind` 显式决定；`AppState` 不持有启动期 Client。构建失败时经 `proxy::fallback_client` 兜底，仍按快照挂代理，不回落 reqwest 自行读取 OS 代理。
 - 安装包下载池 `DOWNLOAD_CLIENTS` 以含直连豁免 host 的代理签名为键，上限 8，超限只驱逐最久未用的一条。
 
 ### 2.3 镜像与系统代理正交：只豁免实际生效的镜像 host
@@ -60,7 +60,7 @@
 ### 2.7 前端远端图片收敛
 
 - `fetch_or_cache_asset_url` 命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的 `data:<mime>;base64,...`（落盘失败仍以内存字节返回）；非候选（动态徽章 shields/camo/badge/workflow、非白名单扩展名）、超过 5MB 或下载失败且无旧盘文件时返回原 URL。
-- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__ZSTORE_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-zstore-src`（`srcset` 暂存于 `data-zstore-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）。README（`useDetailReadme`）与已安装页 `ChangelogDrawer` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
+- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）。README（`useDetailReadme`）与已安装页 `ChangelogDrawer` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
 - `<AppIcon>`：真实 Tauri 运行时下，远端 http(s) 图标未命中 `data:` 且后端 `get_or_fetch_icon` 不在失败退避期时，只渲染空底板、不挂远端 `<img>`，由后端单飞读盘/下载后经 `subscribeIconDataReady` 切入 `data:`；后端失败（含返回非 `data:`）即设退避并唤醒等待组件，回退 WebView 直连 `<img>`，再失败定格首字母徽章且不重复请求后端。
 - `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `resolveCachedAssetUri`（即 `fetch_or_cache_asset_url`，30 天落盘）渲染；等待、无头像或加载失败显示首字母圆形徽章。
 

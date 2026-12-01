@@ -46,7 +46,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete w['__TAURI_INTERNALS__'];
-  delete w['__ZSTORE_DEMO_MOCK__'];
+  delete w['__YEZI_DEMO_MOCK__'];
   vi.useRealTimers();
 });
 
@@ -74,7 +74,7 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     await flush();
     const after = imgSrcs(result.current);
     expect(after).toEqual([dataFor(PNG), dataFor(GIF), BADGE]);
-    expect(result.current).not.toContain('data-zstore-src');
+    expect(result.current).not.toContain('data-yezi-src');
     // 内存缓存命中：再次渲染同步直填，零 IPC。
     expect(prepareInitialHtml(`<img src="${PNG}">`).pending).toEqual([]);
     expect(getSyncCachedAssetUri(PNG)).toBe(dataFor(PNG));
@@ -144,7 +144,7 @@ describe('非真实 Tauri 运行时', () => {
   });
 
   it('官网 Demo mock：原样直出', () => {
-    w['__ZSTORE_DEMO_MOCK__'] = true;
+    w['__YEZI_DEMO_MOCK__'] = true;
     const html = `<img src="${PNG}">`;
     const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
     expect(result.current).toBe(html);

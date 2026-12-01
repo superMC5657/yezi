@@ -7,7 +7,7 @@ pub fn handle_deep_link(url: String) -> crate::AppResult<DeepLinkAction> {
         let mut ev = crate::z_log::WideEvent::new("app", "deeplink parse failed");
         ev.field("reason", crate::log_support::short_reason(&url));
         ev.warn();
-        crate::AppError::new(format!("无法识别的 ZStore 深度链接: {}", url))
+        crate::AppError::new(format!("无法识别的 YeZi 深度链接: {}", url))
     })
 }
 
@@ -18,8 +18,8 @@ where
 {
     args.into_iter().skip(1).find_map(|arg| {
         let s = arg.as_ref();
-        s.get(..9)
-            .is_some_and(|p| p.eq_ignore_ascii_case("zstore://"))
+        s.get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("yezi://"))
             .then(|| s.to_string())
     })
 }
@@ -234,7 +234,7 @@ mod tests {
             "ftp://files.example.com",
             "javascript:alert(1)",
             "file:///C:/test",
-            "zstore://app/o/r",
+            "yezi://app/o/r",
             "https://user:pass@example.com",
             "https://example.com/a b",
             "https://",
@@ -246,17 +246,17 @@ mod tests {
     #[test]
     fn cli_deep_link_parses_case_insensitively_and_consumes_once() {
         let found =
-            super::find_cli_deep_link_in_args(["z-store.exe", "--flag", "ZSTORE://app/o/r"]);
-        assert_eq!(found.as_deref(), Some("ZSTORE://app/o/r"));
+            super::find_cli_deep_link_in_args(["yezi.exe", "--flag", "YEZI://app/o/r"]);
+        assert_eq!(found.as_deref(), Some("YEZI://app/o/r"));
         assert_eq!(
-            super::find_cli_deep_link_in_args(["z-store.exe", "https://example.com"]),
+            super::find_cli_deep_link_in_args(["yezi.exe", "https://example.com"]),
             None
         );
 
         let slot = std::sync::Mutex::new(found);
         assert_eq!(
             slot.lock().unwrap().take().as_deref(),
-            Some("ZSTORE://app/o/r")
+            Some("YEZI://app/o/r")
         );
         assert_eq!(slot.lock().unwrap().take(), None);
     }

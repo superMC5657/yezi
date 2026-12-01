@@ -1075,10 +1075,10 @@ mod schema_migration_tests {
             );
 
             -- 4. 清单 ETag 与同步周期记录应被清掉，其它 ETag 保留
-            INSERT INTO api_etag_cache VALUES ('https://raw.githubusercontent.com/superMC5657/z-store-catalog/main/catalog.json', 'W/"cat"', '[]', 100);
+            INSERT INTO api_etag_cache VALUES ('https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json', 'W/"cat"', '[]', 100);
             INSERT INTO api_etag_cache VALUES ('https://api.github.com/repos/o/r', 'W/"repo"', '{}', 100);
             INSERT INTO user_settings VALUES ('catalog_last_synced_day', '2026-11-15');
-            INSERT INTO user_settings VALUES ('catalog_last_synced_url', 'https://raw.githubusercontent.com/superMC5657/z-store-catalog/main/catalog.json');
+            INSERT INTO user_settings VALUES ('catalog_last_synced_url', 'https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json');
 
             PRAGMA user_version = 6;
             "#,
@@ -1104,7 +1104,7 @@ mod schema_migration_tests {
 
         assert!(db
             .get_etag(
-                "https://raw.githubusercontent.com/superMC5657/z-store-catalog/main/catalog.json"
+                "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
             )
             .unwrap()
             .is_none());
@@ -1122,10 +1122,10 @@ mod schema_migration_tests {
         let db = Database { conn };
         db.init_schema().unwrap();
         assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
-        db.record_launchpad_upvote("superMC5657/z-store-launchpad", 3, "D_3", 5, true, 100)
+        db.record_launchpad_upvote("superMC5657/yezi-launchpad", 3, "D_3", 5, true, 100)
             .unwrap();
         let st = db
-            .get_launchpad_discussion_state("supermc5657/z-store-launchpad", 3)
+            .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
         assert_eq!(st.upvote_count, 5);

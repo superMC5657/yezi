@@ -123,7 +123,7 @@ pub fn default_portable_base_dir() -> PathBuf {
         if let Ok(app_data) = std::env::var("LOCALAPPDATA") {
             return PathBuf::from(app_data)
                 .join("Programs")
-                .join("z-store-apps");
+                .join("yezi-apps");
         }
     }
     #[cfg(target_os = "macos")]
@@ -131,7 +131,7 @@ pub fn default_portable_base_dir() -> PathBuf {
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join("Applications")
-                .join("z-store-apps");
+                .join("yezi-apps");
         }
     }
     #[cfg(target_os = "linux")]
@@ -140,14 +140,14 @@ pub fn default_portable_base_dir() -> PathBuf {
             return PathBuf::from(home)
                 .join(".local")
                 .join("bin")
-                .join("z-store-apps");
+                .join("yezi-apps");
         }
     }
 
     if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        PathBuf::from(home).join(".z-store-apps")
+        PathBuf::from(home).join(".yezi-apps")
     } else {
-        std::env::temp_dir().join("z-store-apps")
+        std::env::temp_dir().join("yezi-apps")
     }
 }
 
@@ -250,9 +250,9 @@ pub fn sanitize_shortcut_name(app_name: &str) -> String {
 #[cfg(any(target_os = "windows", test))]
 const SHORTCUT_PS_SCRIPT: &str = "$ErrorActionPreference='Stop';\
 $d=[Environment]::GetFolderPath('Desktop');\
-$s=(New-Object -COM WScript.Shell).CreateShortcut([IO.Path]::Combine($d, $env:ZSTORE_LNK_NAME + '.lnk'));\
-$s.TargetPath=$env:ZSTORE_LNK_TARGET;\
-$s.WorkingDirectory=$env:ZSTORE_LNK_WORKDIR;\
+$s=(New-Object -COM WScript.Shell).CreateShortcut([IO.Path]::Combine($d, $env:YEZI_LNK_NAME + '.lnk'));\
+$s.TargetPath=$env:YEZI_LNK_TARGET;\
+$s.WorkingDirectory=$env:YEZI_LNK_WORKDIR;\
 $s.Save()";
 
 /// 快捷方式 PowerShell 调用参数（纯函数）：固定 argv + 承载全部外部输入的环境变量。
@@ -271,9 +271,9 @@ fn shortcut_powershell_invocation(
         SHORTCUT_PS_SCRIPT,
     ];
     let envs = vec![
-        ("ZSTORE_LNK_NAME", sanitize_shortcut_name(app_name).into()),
-        ("ZSTORE_LNK_TARGET", exe_path.as_os_str().to_os_string()),
-        ("ZSTORE_LNK_WORKDIR", working_dir.as_os_str().to_os_string()),
+        ("YEZI_LNK_NAME", sanitize_shortcut_name(app_name).into()),
+        ("YEZI_LNK_TARGET", exe_path.as_os_str().to_os_string()),
+        ("YEZI_LNK_WORKDIR", working_dir.as_os_str().to_os_string()),
     ];
     (argv, envs)
 }
@@ -1087,15 +1087,15 @@ mod shortcut_name_tests {
         }
         let get = |k: &str| envs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         assert_eq!(
-            get("ZSTORE_LNK_TARGET"),
+            get("YEZI_LNK_TARGET"),
             Some(exe.as_os_str().to_os_string())
         );
         assert_eq!(
-            get("ZSTORE_LNK_WORKDIR"),
+            get("YEZI_LNK_WORKDIR"),
             Some(exe.parent().unwrap().as_os_str().to_os_string())
         );
         assert_eq!(
-            get("ZSTORE_LNK_NAME"),
+            get("YEZI_LNK_NAME"),
             Some(sanitize_shortcut_name(name).into())
         );
     }

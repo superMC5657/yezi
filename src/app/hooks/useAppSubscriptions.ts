@@ -69,7 +69,7 @@ export function useAppSubscriptions({
   const localAppsRef = useLatestRef(localApps);
   const hasActiveQueryRef = useLatestRef(hasActiveQuery);
 
-  // 初始加载 + 目录同步 + 唯一 `zstore://icon-ready` 订阅
+  // 初始加载 + 目录同步 + 唯一 `yezi://icon-ready` 订阅
   useEffect(() => {
     const startupCtx = newMountCtx();
     let catalogLoadSeq = 0;
@@ -106,8 +106,8 @@ export function useAppSubscriptions({
 
     let liveSyncReceived = false;
     const dispatchCatalogSynced = () => {
-      window.dispatchEvent(new CustomEvent('zstore:catalog-synced'));
-      window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed'));
+      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     };
 
     reloadCatalogApps(true);
@@ -145,7 +145,7 @@ export function useAppSubscriptions({
     const handleCatalogSynced = () => {
       reloadCatalogApps(true);
     };
-    listenWindowEvent(startupCtx, 'zstore:catalog-synced', handleCatalogSynced);
+    listenWindowEvent(startupCtx, 'yezi:catalog-synced', handleCatalogSynced);
 
     const unsubIconWrites = subscribeIconWrites(({ targets, icon }) => {
       for (const t of targets) {
@@ -220,7 +220,7 @@ export function useAppSubscriptions({
         if (ctx.mounted) {
           showToastRef.current(tRef.current('toast.github_auth_expired'), 'warning');
           loadOAuthUser();
-          window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
+          window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
         }
       }),
     );
@@ -238,8 +238,8 @@ export function useAppSubscriptions({
         // 忽略：后端未就绪时保持现状
       }
     };
-    listenWindowEvent(ctx, 'zstore:oauth-changed', handleOAuthChanged);
-    listenWindowEvent(ctx, 'zstore:data-imported', handleDataImported);
+    listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
+    listenWindowEvent(ctx, 'yezi:data-imported', handleDataImported);
     return () => {
       releaseMountCtx(ctx);
     };

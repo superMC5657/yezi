@@ -2,7 +2,7 @@ use crate::proxy::{ClientSlot, ProxySnapshot};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 
 /// forge 内复用的 UA 与 Accept 常量。
-pub const USER_AGENT_VALUE: &str = concat!("ZStore-Client/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT_VALUE: &str = concat!("YeZi-Client/", env!("CARGO_PKG_VERSION"));
 pub const GITHUB_ACCEPT_VALUE: &str = "application/vnd.github.v3+json";
 pub const JSON_ACCEPT_VALUE: &str = "application/json";
 /// 图标/CDN 专用请求头（与 API 客户端物理隔离，不携带鉴权）。
@@ -45,7 +45,7 @@ impl ApiPreset {
 /// 连接池种类：隔离 API 与图标/CDN 的重定向策略与默认 UA。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PoolKind {
-    /// GitHub/GitLab/Gitea API、OAuth、趋势：reqwest 缺省重定向 + ZStore 缺省 UA（请求级 header 覆盖）。
+    /// GitHub/GitLab/Gitea API、OAuth、趋势：reqwest 缺省重定向 + YeZi 缺省 UA（请求级 header 覆盖）。
     Api,
     /// 图标/CDN：有限重定向 10 次，无鉴权，UA 由请求级 `icon_headers` 提供。
     Icon,
