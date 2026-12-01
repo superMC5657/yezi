@@ -11,6 +11,12 @@ pub enum SourceKind {
     Desktop,
     Appimage,
     MacosApp,
+    PortableDir,
+    CustomDir,
+    Npm,
+    Pnpm,
+    Yarn,
+    Bun,
 }
 
 /// 置信度分级阈值常量
@@ -51,6 +57,8 @@ pub enum MatchReason {
     InstallDir,
     Publisher,
     Version,
+    RepositoryCoord,
+    PortableDirId,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -64,12 +72,33 @@ pub struct ScannedRawApp {
     #[serde(default)]
     pub installed_at: Option<i64>,
     /// 系统侧的应用包标识：注册表卸载子键名（去 `_is1`，GUID 键不记）、Scoop 应用名、
-    /// Linux `.desktop` 文件名、macOS `CFBundleIdentifier`。
+    /// Linux `.desktop` 文件名、macOS `CFBundleIdentifier`、Node 包名或便携目录名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_key: Option<String>,
     /// 发现来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_kind: Option<SourceKind>,
+    /// 来自 `package.json` 的归一化仓库坐标或 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_url: Option<String>,
+    /// Node 包名（如 `@openai/codex`、`opencode-ai`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
+    /// CLI 主命令名（如 `codex`、`opencode`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_command: Option<String>,
+}
+
+/// 同一收录项下可切换的次优来源候选。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchedSourceCandidate {
+    pub scanned: ScannedRawApp,
+    pub local_version: String,
+    pub confidence: f32,
+    pub confidence_tier: ConfidenceTier,
+    pub resolved_executable_path: Option<String>,
+    #[serde(default)]
+    pub match_reasons: Vec<MatchReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,9 +119,12 @@ pub struct AppMatchResult {
     /// 匹配依据编码。
     #[serde(default)]
     pub match_reasons: Vec<MatchReason>,
+    /// 同应用命中的其余来源候选（供前端内联切换）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternative_sources: Vec<MatchedSourceCandidate>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportAppRequest {
     pub app_id: String,
     pub app_name: String,
@@ -101,6 +133,10 @@ pub struct ImportAppRequest {
     pub uninstall_command: Option<String>,
     #[serde(default)]
     pub installed_at: Option<i64>,
+    #[serde(default)]
+    pub install_method: Option<String>,
+    #[serde(default)]
+    pub package_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]

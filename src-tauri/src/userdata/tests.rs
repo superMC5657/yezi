@@ -78,6 +78,7 @@ fn test_backup_settings_full_round_trip() {
             "font_size": "16",
             "portable_dir": "D:\\apps",
             "download_dir": "D:\\dl",
+            "custom_scan_dirs": "[\"D:\\\\PortableApps\"]",
             "active_mirror": "direct",
             "launch_on_startup": true,
             "update_frequency": "daily",
@@ -101,6 +102,10 @@ fn test_backup_settings_full_round_trip() {
     assert_eq!(got.get("theme"), Some(&"dark"));
     assert_eq!(got.get("language"), Some(&"zh-CN"));
     assert_eq!(got.get("ui_scale"), Some(&"110"));
+    assert_eq!(
+        got.get("custom_scan_dirs"),
+        Some(&"[\"D:\\\\PortableApps\"]")
+    );
     assert_eq!(got.get("launch_on_startup"), Some(&"true"));
     assert_eq!(got.get("detail_cache_ttl_minutes"), Some(&"60"));
     // github_token 被刻意排除：永不经备份流转
@@ -202,6 +207,10 @@ fn test_import_backup_skips_malformed_ids_and_validates_settings_atomically() {
         r#"{"version":1,"favorites":["a/b"],"settings":{"catalog_source_url":"\\\\attacker\\share\\c.json"}}"#,
         r#"{"version":1,"favorites":["a/b"],"settings":{"catalog_source_url":"smb://attacker/share"}}"#,
         r#"{"version":1,"favorites":["a/b"],"settings":{"catalog_source_url":"https://user:pw@example.com/c.json"}}"#,
+        r#"{"version":1,"favorites":["a/b"],"settings":{"custom_scan_dirs":"[\"C:\\\\\"]"}}"#,
+        r#"{"version":1,"favorites":["a/b"],"settings":{"custom_scan_dirs":"[\"/\"]"}}"#,
+        r#"{"version":1,"favorites":["a/b"],"settings":{"custom_scan_dirs":"[\"C:\\\\Windows\"]"}}"#,
+        r#"{"version":1,"favorites":["a/b"],"settings":{"custom_scan_dirs":"[\"\\\\\\\\host\\\\share\"]"}}"#,
     ] {
         let fresh_db = Database::open_in_memory().unwrap();
         assert!(

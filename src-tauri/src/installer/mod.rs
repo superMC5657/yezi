@@ -2,6 +2,7 @@ pub mod downloader_http;
 pub mod downloader_progress;
 pub mod executor;
 pub mod managed;
+pub mod node_pm;
 pub mod paths;
 pub mod selector;
 
@@ -11,8 +12,8 @@ mod tests;
 pub use downloader_http::download_with_progress;
 pub use executor::parse_uninstaller_command;
 pub use paths::{
-    default_download_dir, dirs_or_fallback, dirs_or_fallback_with_base, expand_env_path,
-    resolve_uninstaller_command, sanitize_shortcut_name,
+    default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
+    expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
 };
 pub use selector::{classify_asset, score_asset, select_best_asset};
 
