@@ -224,7 +224,9 @@
     "moving_in": "Collecting…",
     "move_in_hint": "Save as local draft",
     "moved_in": "Saved as local draft: {{id}}",
-    "move_in_failed": "Failed to collect: {{error}}"
+    "move_in_failed": "Failed to collect: {{error}}",
+    "collected": "Collected",
+    "collected_title": "Already in your local collection (drafts included)"
   },
   "latest": {
     "title": "Latest",

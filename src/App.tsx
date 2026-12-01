@@ -32,11 +32,12 @@ import { useSearchState } from './app/hooks/useSearchState';
 import { useMyAppsState } from './app/hooks/useMyAppsState';
 import { useDeepLink } from './app/hooks/useDeepLink';
 import { useCustomApps } from './app/hooks/useCustomApps';
+import { useMoveInToDraft } from './app/hooks/useMoveInToDraft';
 import { useDetailCacheSync } from './app/hooks/useDetailCacheSync';
 import { useUncatalogedJoin } from './app/favoritesUncataloged';
 import { useAppSubscriptions } from './app/hooks/useAppSubscriptions';
 import { useAppSelectors, selectMergedCatalogApps } from './app/selectors';
-import { isInstalled as selectIsInstalled, isManaged as selectIsManaged } from './app/selectors';
+import { hasIdAliasMatch, isInstalled as selectIsInstalled, isManaged as selectIsManaged } from './app/selectors';
 import { useWatchState } from './app/hooks/useWatchState';
 import { useViewScrollMemory } from './app/hooks/useViewScrollMemory';
 import { AppContextProvider, type AppActions, type LibraryState } from './app/AppContext';
@@ -132,6 +133,7 @@ export const App: React.FC = () => {
   // 收录草稿域
   const customAppsStore = useCustomApps();
   const { customApps, customAppEntries, customIds, localLibrarySummaries } = customAppsStore;
+  const { isMovingIn: isDetailMovingIn, handleMoveIn: handleDetailMoveIn } = useMoveInToDraft();
 
   // 设备平台过滤域：全局平台勾选、已确认 other、列表平台懒回填、搜索世代与视图级侧栏分布槽位
   const platformFilter = usePlatformFilter({ currentView, catalogLists });
@@ -740,6 +742,9 @@ export const App: React.FC = () => {
             onRetry={(retryId) => handleOpenDetail(retryId)}
             onRefresh={(refreshId) => handleOpenDetail(refreshId, true)}
             onOpenDetail={(detailId) => handleOpenDetail(detailId)}
+            isDraftExisting={hasIdAliasMatch(selectedApp, customIds)}
+            isMovingIn={isDetailMovingIn(selectedApp.id)}
+            onMoveIn={(detailApp) => void handleDetailMoveIn(detailApp)}
           />
         </React.Suspense>
       )}
