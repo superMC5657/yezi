@@ -37,11 +37,14 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   const [linkTarget, setLinkTarget] = useState<ShareBadgeLinkTarget>('landing');
   const [copiedKind, setCopiedKind] = useState<CopiedKind>(null);
   const feedback = useTransientFeedback(3000);
+  // 预览只显示 shields.io 真图；该地址加载失败（如离线）时才换成本地仿制徽章。
+  const [failedBadgeUrl, setFailedBadgeUrl] = useState<string | null>(null);
 
   const artifacts = useMemo(
     () => buildShareBadgeArtifacts({ id, name, kind, style, linkTarget }),
     [id, name, kind, style, linkTarget],
   );
+  const badgeImgFailed = failedBadgeUrl === artifacts.shieldsBadgeUrl;
 
   const styleOptions = [
     { value: 'dark' as const, label: t('share_badge.style_dark') },
@@ -143,16 +146,21 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
           }`}
           aria-label={t('share_badge.preview_label')}
         >
-          <span className="share-badge-pill" data-testid="share-badge-preview-pill" data-style={style}>
-            <span className="share-badge-pill-label">ZStore</span>
-            <span className={`share-badge-pill-value is-${style}`}>{id}</span>
-          </span>
-          <img
-            className="share-badge-preview-img"
-            src={artifacts.shieldsBadgeUrl}
-            alt={t('share_badge.preview_alt', { name: displayTitle })}
-            loading="lazy"
-          />
+          {badgeImgFailed ? (
+            <span className="share-badge-pill" data-testid="share-badge-preview-pill" data-style={style}>
+              <span className="share-badge-pill-label">ZStore</span>
+              <span className={`share-badge-pill-value is-${style}`}>{id}</span>
+            </span>
+          ) : (
+            <img
+              className="share-badge-preview-img"
+              data-testid="share-badge-preview-img"
+              src={artifacts.shieldsBadgeUrl}
+              alt={t('share_badge.preview_alt', { name: displayTitle })}
+              loading="lazy"
+              onError={() => setFailedBadgeUrl(artifacts.shieldsBadgeUrl)}
+            />
+          )}
         </div>
 
         {snippets.map((snippet) => {

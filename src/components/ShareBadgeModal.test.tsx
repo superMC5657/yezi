@@ -42,10 +42,24 @@ describe('ShareBadgeModal', () => {
     expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://z-store-web.pages.dev)');
     expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="https://z-store-web.pages.dev">');
 
+    // Preview shows only the real shields.io badge
+    expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-111111?');
+    expect(screen.queryByTestId('share-badge-preview-pill')).toBeNull();
+
     // Switch to light monochrome style (#f4f4f5)
     fireEvent.click(screen.getByRole('tab', { name: '浅色 #f4f4f5' }));
-    expect(screen.getByTestId('share-badge-preview-pill').getAttribute('data-style')).toBe('light');
+    expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-f4f4f5?');
     expect(screen.getByTestId('share-code-markdown').textContent).toContain('ZStore-acme%2Fhyper--term-f4f4f5');
+
+    // Real badge fails to load (e.g. offline) → local fallback replaces it
+    fireEvent.error(screen.getByTestId('share-badge-preview-img'));
+    expect(screen.queryByTestId('share-badge-preview-img')).toBeNull();
+    expect(screen.getByTestId('share-badge-preview-pill').getAttribute('data-style')).toBe('light');
+
+    // A different style is a new URL, so the real badge is tried again
+    fireEvent.click(screen.getByRole('tab', { name: '深色 #111111' }));
+    expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-111111?');
+    expect(screen.queryByTestId('share-badge-preview-pill')).toBeNull();
 
     // Switch click target to zstore:// deep link and back
     fireEvent.click(screen.getByRole('tab', { name: 'zstore:// 深链' }));
