@@ -599,7 +599,7 @@ fn test_watch_notifications_persist_until_dismissed() {
 #[test]
 fn test_watch_notifications_survive_reopen_and_legacy_column_upgrade() {
     let dir = std::env::temp_dir().join(format!(
-        "zstore-watch-notif-{}-{}",
+        "yezi-watch-notif-{}-{}",
         std::process::id(),
         crate::now_secs()
     ));

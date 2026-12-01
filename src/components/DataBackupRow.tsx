@@ -134,12 +134,12 @@ export async function exportInstalledAppsBackup(t: TFunction): Promise<string | 
   }
   const now = new Date();
   const payload = {
-    app: 'ZStore',
+    app: 'YeZi',
     exported_at: now.toISOString(),
     installed_count: apps.length,
     apps,
   };
-  const fileName = `zstore-installed-backup-${formatLocalStamp(now)}.json`;
+  const fileName = `yezi-installed-backup-${formatLocalStamp(now)}.json`;
   const path = await tauriApi.exportBackupFile(fileName, JSON.stringify(payload, null, 2));
   if (!path) return null;
   return t('backup.apps_export_success', { path });
@@ -168,7 +168,7 @@ export async function exportUserDataBackup(t: TFunction): Promise<string | null>
     settings,
     customApps,
   );
-  const fileName = `z-store-backup-${formatLocalStamp(new Date())}.json`;
+  const fileName = `yezi-backup-${formatLocalStamp(new Date())}.json`;
   const path = await tauriApi.exportBackupFile(fileName, JSON.stringify(backup, null, 2));
   if (!path) return null;
   return t('backup.export_success', { fav: favorites.length, watch: watched.length, path });
@@ -189,7 +189,7 @@ async function importUserDataBackup(file: File, t: TFunction): Promise<string> {
     }
   }
   if (customs.length > 0) {
-    window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed'));
+    window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
   }
   const settingsStatus = counts.settings_applied ? t('backup.settings_applied') : t('backup.settings_unchanged');
   const baseMsg = t('backup.import_success', {
@@ -201,7 +201,7 @@ async function importUserDataBackup(file: File, t: TFunction): Promise<string> {
     customs.length > 0
       ? `${baseMsg}${t('backup.custom_suffix', { restored: customRestored, total: customs.length })}`
       : baseMsg;
-  window.dispatchEvent(new CustomEvent('zstore:data-imported'));
+  window.dispatchEvent(new CustomEvent('yezi:data-imported'));
   return msg;
 }
 

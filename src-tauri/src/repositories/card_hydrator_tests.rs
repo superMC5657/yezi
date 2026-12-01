@@ -1068,7 +1068,7 @@ mod repo_card_hydration_tests {
         local.platforms = vec!["linux".to_string()];
         state.catalog.set_collected_items(vec![local]);
         let db = state.db().unwrap();
-        let icons_dir = std::env::temp_dir().join("z-store-test-no-icons");
+        let icons_dir = std::env::temp_dir().join("yezi-test-no-icons");
 
         let remote_hit =
             resolve_cached_or_catalog_summary(&db, &state.catalog, &icons_dir, "ACME/Curated")

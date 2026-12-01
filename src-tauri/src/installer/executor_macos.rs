@@ -147,7 +147,7 @@ static MACOS_STAGE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 fn sibling_bundle_path(apps_dir: &Path, app_name: &std::ffi::OsStr, tag: &str) -> PathBuf {
     let nonce = MACOS_STAGE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     apps_dir.join(format!(
-        ".{}.zstore-{}-{}-{}",
+        ".{}.yezi-{}-{}-{}",
         app_name.to_string_lossy(),
         tag,
         std::process::id(),
@@ -494,7 +494,7 @@ mod app_bundle_tests {
     fn dmg_swap_failure_restores_v1_from_backup() {
         let apps = tempfile::tempdir().unwrap();
         let dest_app = apps.path().join("MyApp.app");
-        let staging_app = apps.path().join(".MyApp.app.zstore-stage-test");
+        let staging_app = apps.path().join(".MyApp.app.yezi-stage-test");
         std::fs::create_dir_all(&dest_app).unwrap();
         std::fs::write(dest_app.join("version"), b"v1").unwrap();
         std::fs::create_dir_all(&staging_app).unwrap();

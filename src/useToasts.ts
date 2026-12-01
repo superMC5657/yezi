@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ToastMessage } from './types';
 
-/** 通过 `zstore:toast` 事件向根组件投递一条 Toast，失败时静默忽略。 */
+/** 通过 `yezi:toast` 事件向根组件投递一条 Toast，失败时静默忽略。 */
 export function notifyToast(text: string, type: ToastMessage['type'] = 'info'): void {
   try {
-    window.dispatchEvent(new CustomEvent('zstore:toast', { detail: { text, type } }));
+    window.dispatchEvent(new CustomEvent('yezi:toast', { detail: { text, type } }));
   } catch {
     // 忽略派发异常，避免阻塞业务流程
   }
 }
 
-/** 应用级 Toast 状态管理与 `zstore:toast` 事件订阅 Hook。 */
+/** 应用级 Toast 状态管理与 `yezi:toast` 事件订阅 Hook。 */
 export function useToasts() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const showToast = useCallback((text: string, type: ToastMessage['type'] = 'info') => {
@@ -31,9 +31,9 @@ export function useToasts() {
         showToast(detail.text, detail.type || 'info');
       }
     };
-    window.addEventListener('zstore:toast', handler);
+    window.addEventListener('yezi:toast', handler);
     return () => {
-      window.removeEventListener('zstore:toast', handler);
+      window.removeEventListener('yezi:toast', handler);
     };
   }, [showToast]);
 

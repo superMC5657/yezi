@@ -5,7 +5,7 @@
 
 type UpdateRegion = 'cn' | 'global';
 export const DEFAULT_MIRROR_PREFIX = 'https://gh-proxy.com/';
-export const ZSTORE_REPO = 'superMC5657/z-store';
+export const YEZI_REPO = 'superMC5657/yezi';
 
 interface UpdateManifestPlatform {
   url: string;

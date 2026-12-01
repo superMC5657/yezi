@@ -90,7 +90,7 @@ describe('launchpadSubmit helpers', () => {
     expect(LAUNCHPAD_TIERS).toEqual(['free', 'spotlight-7d', 'spotlight-14d', 'spotlight-30d']);
 
     const urlStr = buildLaunchpadIssueUrl(
-      'https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml&source=zstore',
+      'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml&source=yezi',
       {
         repoUrl: 'https://github.com/acme/hyper-term',
         appName: 'HyperTerm',
@@ -103,10 +103,10 @@ describe('launchpadSubmit helpers', () => {
     );
     const parsed = new URL(urlStr);
     expect(parsed.origin + parsed.pathname).toBe(
-      'https://github.com/superMC5657/z-store-launchpad/issues/new',
+      'https://github.com/superMC5657/yezi-launchpad/issues/new',
     );
     expect(parsed.searchParams.get('template')).toBe('submit-launchpad.yml');
-    expect(parsed.searchParams.get('source')).toBe('zstore');
+    expect(parsed.searchParams.get('source')).toBe('yezi');
     expect(parsed.searchParams.get('title')).toBe('[Launchpad] HyperTerm');
     expect(parsed.searchParams.get('repo_url')).toBe('https://github.com/acme/hyper-term');
     expect(parsed.searchParams.get('app_name')).toBe('HyperTerm');

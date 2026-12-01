@@ -175,14 +175,14 @@ export async function enrichTrendRepos(
   }
 }
 
-/** 订阅 `zstore://icon-ready` 图标就绪事件（非 Tauri 环境返回空取消函数）。 */
+/** 订阅 `yezi://icon-ready` 图标就绪事件（非 Tauri 环境返回空取消函数）。 */
 type SearchIconUpgradePayload = IconReadyPayload;
 
 export async function onIconReady(
   callback: (payload: SearchIconUpgradePayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<IconReadyPayload>('zstore://icon-ready', (e) => {
+  return listen<IconReadyPayload>('yezi://icon-ready', (e) => {
     callback(e.payload);
   });
 }
@@ -190,7 +190,7 @@ export async function onIconReady(
 /** 后端 `setup` 后台同步远端清单并落库完成后广播；前端收到后重拉本地目录与转正态。 */
 export async function onCatalogSynced(callback: () => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen('zstore://catalog-synced', () => {
+  return listen('yezi://catalog-synced', () => {
     callback();
   });
 }

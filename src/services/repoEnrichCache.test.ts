@@ -441,7 +441,7 @@ describe('upsertRepoCardFromDetail', () => {
     expect(isSharedRepoConfirmedOther('org/private-repo')).toBe(true);
     expect(isSharedRepoConfirmedOther('github:org/private-repo')).toBe(true);
 
-    // 模拟登出 / zstore://oauth-expired 触发前端共享私有富卡清理
+    // 模拟登出 / yezi://oauth-expired 触发前端共享私有富卡清理
     clearPrivateSharedRepoCards();
 
     expect(peekFreshRepoCard('org/private-repo')).toBeUndefined();

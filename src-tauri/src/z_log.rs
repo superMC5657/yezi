@@ -49,8 +49,8 @@ pub fn domain_tag(target: &str) -> &str {
         return "ui";
     }
     let stripped = target
-        .strip_prefix("zstore_lib::")
-        .or_else(|| target.strip_prefix("z_store::"))
+        .strip_prefix("yezi_lib::")
+        .or_else(|| target.strip_prefix("yezi::"))
         .unwrap_or(target);
 
     match stripped {
@@ -106,7 +106,7 @@ pub fn domain_tag(target: &str) -> &str {
     }
 }
 
-/// 运行时是否处于诊断模式（Dev 默认 Debug，或 Release 通过 `ZSTORE_LOG=debug` 开启）。
+/// 运行时是否处于诊断模式（Dev 默认 Debug，或 Release 通过 `YEZI_LOG=debug` 开启）。
 pub fn is_dev_mode() -> bool {
     log::log_enabled!(log::Level::Debug)
 }
@@ -320,7 +320,7 @@ pub struct StartupBanner<'a> {
     pub db_mode: &'a str,
 }
 
-/// 日志级别覆盖：`ZSTORE_LOG` 优先，`RUST_LOG` 兜底，均缺失时用编译期默认。
+/// 日志级别覆盖：`YEZI_LOG` 优先，`RUST_LOG` 兜底，均缺失时用编译期默认。
 /// 解析大小写不敏感，接受 `debug` 与 `crate=debug` 形态；非法值回退默认。
 pub fn parse_level_str(s: &str) -> Option<log::LevelFilter> {
     let lower = s.trim().to_lowercase();
@@ -340,7 +340,7 @@ pub fn parse_level_str(s: &str) -> Option<log::LevelFilter> {
 
 /// 双 cfg 分支共用：环境覆盖解析。
 pub fn resolve_level(default: log::LevelFilter) -> log::LevelFilter {
-    for key in ["ZSTORE_LOG", "RUST_LOG"] {
+    for key in ["YEZI_LOG", "RUST_LOG"] {
         if let Ok(v) = std::env::var(key) {
             if let Some(lv) = parse_level_str(&v) {
                 return lv;
@@ -676,7 +676,7 @@ fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, Strin
         zip.write_all(clean.as_bytes()).map_err(|e| e.to_string())?;
     }
     let readme = format!(
-        "ZStore log bundle\nidentifier=com.zstore.app\nkeep_days={}\nmax_total_bytes={}\n",
+        "YeZi log bundle\nidentifier=com.yezi.app\nkeep_days={}\nmax_total_bytes={}\n",
         KEEP_DAYS, MAX_TOTAL_BYTES
     );
     zip.start_file("README.txt", options)
@@ -697,7 +697,7 @@ pub async fn zlog_export_bundle(app: AppHandle) -> crate::AppResult<Option<Strin
         .map_err(|e| crate::AppError::new(e.to_string()))?;
     std::fs::create_dir_all(&log_dir)?;
     let stamp = crate::now_secs();
-    let default_name = format!("zstore-logs-{}.zip", stamp);
+    let default_name = format!("yezi-logs-{}.zip", stamp);
 
     let res = tokio::task::spawn_blocking(move || {
         let picked = rfd::FileDialog::new()
@@ -769,10 +769,10 @@ mod tests {
 
     #[test]
     fn test_level_override_parse() {
-        // ZSTORE_LOG / RUST_LOG 覆盖解析锁定：双 cfg 分支共用。
+        // YEZI_LOG / RUST_LOG 覆盖解析锁定：双 cfg 分支共用。
         assert_eq!(parse_level_str("debug"), Some(log::LevelFilter::Debug));
         assert_eq!(
-            parse_level_str("Z_STORE_LIB=DEBUG"),
+            parse_level_str("YEZI_LIB=DEBUG"),
             Some(log::LevelFilter::Debug)
         );
         assert_eq!(parse_level_str("warn"), Some(log::LevelFilter::Warn));
@@ -815,14 +815,14 @@ mod tests {
         assert_eq!(short_level(log::Level::Debug), "DBG");
 
         assert_eq!(domain_tag("webview:home"), "ui");
-        assert_eq!(domain_tag("zstore_lib::commands::catalog_detail"), "detail");
-        assert_eq!(domain_tag("zstore_lib::commands::updates_check"), "updater");
+        assert_eq!(domain_tag("yezi_lib::commands::catalog_detail"), "detail");
+        assert_eq!(domain_tag("yezi_lib::commands::updates_check"), "updater");
         assert_eq!(
-            domain_tag("zstore_lib::installer::downloader_http"),
+            domain_tag("yezi_lib::installer::downloader_http"),
             "download"
         );
-        assert_eq!(domain_tag("zstore_lib::mirror"), "network");
-        assert_eq!(domain_tag("zstore_lib::config"), "app");
+        assert_eq!(domain_tag("yezi_lib::mirror"), "network");
+        assert_eq!(domain_tag("yezi_lib::config"), "app");
 
         assert_eq!(
             resolve_webview_tag_and_body("[trends] board=daily error"),
@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn test_prune_expired_and_oversize() {
-        let dir = std::env::temp_dir().join(format!("zstore-log-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yezi-log-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         // 旧文件（mtime 改为 20 天前）
         let old = dir.join("old.log");
@@ -910,7 +910,7 @@ mod tests {
     fn test_write_log_bundle_zip_redacts_logs() {
         use std::io::Read as _;
         let dir = std::env::temp_dir().join(format!(
-            "zstore-log-bundle-test-{}-{}",
+            "yezi-log-bundle-test-{}-{}",
             std::process::id(),
             crate::now_secs()
         ));

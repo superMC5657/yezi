@@ -8,7 +8,7 @@ import type {
 export const MAKER_NOTE_MAX_LENGTH = 140;
 
 const DEFAULT_LAUNCHPAD_SUBMIT_ISSUE_URL =
-  'https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml';
+  'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml';
 
 export const LAUNCHPAD_CATEGORIES = [
   'dev',
@@ -25,7 +25,7 @@ export const LAUNCHPAD_CATEGORIES = [
 
 export type LaunchpadCategoryKey = (typeof LAUNCHPAD_CATEGORIES)[number];
 
-/** 与 `z-store-launchpad/.github/ISSUE_TEMPLATE/submit-launchpad.yml` 完全一致的分类下拉原文。 */
+/** 与 `yezi-launchpad/.github/ISSUE_TEMPLATE/submit-launchpad.yml` 完全一致的分类下拉原文。 */
 const LAUNCHPAD_ISSUE_CATEGORY_OPTIONS: Readonly<Record<LaunchpadCategoryKey, string>> = {
   dev: 'dev — 开发编程 / Developer tools',
   system: 'system — 系统实用 / System utilities',
@@ -254,7 +254,7 @@ export function buildPreviewLaunchpadEntry(
     launched_at: new Date().toISOString(),
     latest_release_at: null,
     stars_7d_delta: 0,
-    discussion_repo: 'superMC5657/z-store-launchpad',
+    discussion_repo: 'superMC5657/yezi-launchpad',
     discussion_number: 0,
     discussion_node_id: null,
     discussion_url: '',

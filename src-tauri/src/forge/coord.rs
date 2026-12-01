@@ -392,8 +392,8 @@ mod tests {
             "rustdesk/rustdesk"
         );
         assert_eq!(
-            canonical_app_id_from_parts("SuperMC5657", "Z-Store"),
-            "supermc5657/z-store"
+            canonical_app_id_from_parts("SuperMC5657", "YeZi"),
+            "supermc5657/yezi"
         );
         // 前后空白被归一（DB/事件键全同）。
         assert_eq!(canonical_app_id_from_parts("  O  ", "  R  "), "o/r");
@@ -406,14 +406,14 @@ mod tests {
     fn test_three_keys_unified_db_event_keys_identical() {
         // `canonical_app_id` / `icon_key`（事件 id）/
         // `resolve_icon_coord` canonical（DB 主键）全同。
-        let joined = canonical_app_id_from_parts("SuperMC5657", "Z-Store");
+        let joined = canonical_app_id_from_parts("SuperMC5657", "YeZi");
         assert_eq!(
-            crate::forge::canonical_app_id("SuperMC5657/Z-Store").as_deref(),
+            crate::forge::canonical_app_id("SuperMC5657/YeZi").as_deref(),
             Some(joined.as_str())
         );
-        assert_eq!(crate::icons::icon_key("SuperMC5657", "Z-Store"), joined);
+        assert_eq!(crate::icons::icon_key("SuperMC5657", "YeZi"), joined);
         assert_eq!(
-            crate::icons::resolve_icon_coord("SuperMC5657/Z-Store")
+            crate::icons::resolve_icon_coord("SuperMC5657/YeZi")
                 .unwrap()
                 .0,
             joined

@@ -5,14 +5,14 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const localWebPublic = resolve(__dirname, '../../web_workplace/z-store-web/public');
+const localWebPublic = resolve(__dirname, '../../web_workplace/yezi-web/public');
 const defaultOutDir = existsSync(localWebPublic)
   ? resolve(localWebPublic, 'live-demo')
   : 'dist-demo';
 
 // Live-demo 嵌入页：用于 `/live-demo` 嵌入场景的浏览器静态打包配置。
 // 约定：
-// 1. 本地开发且邻近存在 z-store-web 时，默认输出至 z-store-web/public/live-demo 供本地集成验证
+// 1. 本地开发且邻近存在 yezi-web 时，默认输出至 yezi-web/public/live-demo 供本地集成验证
 // 2. CI/独立打包时，输出至 dist-demo（可通过环境变量 DEMO_OUT_DIR 覆盖）
 process.env.VITE_DEMO ??= '1';
 

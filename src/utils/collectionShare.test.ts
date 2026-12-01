@@ -49,7 +49,7 @@ describe('collectionShare helpers', () => {
 
     expect(res.appIds).toHaveLength(COLLECTION_MAX_APPS);
     expect(res.appIds[0]).toBe('rustdesk/rustdesk');
-    expect(res.url.startsWith('zstore://collection?ids=rustdesk/rustdesk,owner0/repo0')).toBe(true);
+    expect(res.url.startsWith('yezi://collection?ids=rustdesk/rustdesk,owner0/repo0')).toBe(true);
     expect(res.url).toContain(`title=${encodeURIComponent('Rust 装机清单')}`);
     expect(res.url).not.toContain('note=');
     expect(res.exceedsMaxLen).toBe(false);
@@ -109,9 +109,9 @@ describe('collectionShare helpers', () => {
     });
     expect(fallbackMd).toContain('# Custom Fallback Heading');
     expect(fallbackMd).toContain('| App | Repository | License | Description |');
-    expect(fallbackMd).not.toContain('zstore://collection');
+    expect(fallbackMd).not.toContain('yezi://collection');
 
-    const overUrl = `zstore://collection?ids=${Array.from({ length: 200 }, (_, i) => `owner${i}/repo${i}`).join(',')}`;
+    const overUrl = `yezi://collection?ids=${Array.from({ length: 200 }, (_, i) => `owner${i}/repo${i}`).join(',')}`;
     expect(overUrl.length).toBeGreaterThan(COLLECTION_MAX_DEEPLINK_LEN);
     const omittedOverMd = buildCollectionMarkdown({
       title: 'Oversized Link',
@@ -119,7 +119,7 @@ describe('collectionShare helpers', () => {
       deepLinkUrl: overUrl,
       locale: 'zh-CN',
     });
-    expect(omittedOverMd).not.toContain('zstore://collection');
+    expect(omittedOverMd).not.toContain('yezi://collection');
   });
 
   it('round-trips generated deep links and guards NUL, UTF-8 bytes, and multiline whitespace', () => {
@@ -135,16 +135,16 @@ describe('collectionShare helpers', () => {
     });
 
     const thirty = Array.from({ length: 30 }, (_, i) => `o${i}/r${i}`).join(',');
-    expect(parseCollectionDeepLink(`zstore://collection/${thirty}?ids=%00`)).toBeNull();
-    expect(parseCollectionDeepLink(`zstore://collection?ids=${thirty},x%00y`)).toBeNull();
+    expect(parseCollectionDeepLink(`yezi://collection/${thirty}?ids=%00`)).toBeNull();
+    expect(parseCollectionDeepLink(`yezi://collection?ids=${thirty},x%00y`)).toBeNull();
 
     // 700 个 3 字节汉字在 UTF-16 长度为 700+25 <= 2048，但 UTF-8 字节 > 2048，必须拒绝
-    const multiByteUrl = `zstore://collection?ids=a/b&note=${'汉'.repeat(700)}`;
+    const multiByteUrl = `yezi://collection?ids=a/b&note=${'汉'.repeat(700)}`;
     expect(multiByteUrl.length).toBeLessThan(COLLECTION_MAX_DEEPLINK_LEN);
     expect(parseCollectionDeepLink(multiByteUrl)).toBeNull();
 
     expect(
-      parseCollectionDeepLink('zstore://collection?title=hello%0Aworld&note=foo%09bar&ids=a/b'),
+      parseCollectionDeepLink('yezi://collection?title=hello%0Aworld&note=foo%09bar&ids=a/b'),
     ).toEqual({
       title: 'hello world',
       note: 'foo bar',

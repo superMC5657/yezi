@@ -8,8 +8,8 @@ fn client() -> reqwest::Client {
 #[test]
 fn repo_coordinates_are_strictly_validated() {
     assert_eq!(
-        validate_discussion_repo("superMC5657/z-store-launchpad").unwrap(),
-        ("supermc5657".to_string(), "z-store-launchpad".to_string())
+        validate_discussion_repo("superMC5657/yezi-launchpad").unwrap(),
+        ("supermc5657".to_string(), "yezi-launchpad".to_string())
     );
     for bad in [
         "",
@@ -410,7 +410,7 @@ fn graphql_comments_total_includes_nested_replies_when_unpaginated() {
         r#"{
           "repository": { "discussion": {
             "id": "D_3", "number": 3, "title": "ZViewer", "body": "desc",
-            "url": "https://github.com/superMC5657/z-store-launchpad/discussions/3",
+            "url": "https://github.com/superMC5657/yezi-launchpad/discussions/3",
             "createdAt": "2026-11-17T03:23:57Z", "locked": false, "closed": false,
             "category": { "name": "Launches" },
             "author": { "login": "github-actions[bot]", "avatarUrl": "", "url": "" },
@@ -453,7 +453,7 @@ fn rest_discussion_groups_flat_replies_under_parent_comment() {
        "user":{"login":"superMC5657","avatar_url":"","html_url":""}}
     ]"#;
     let (detail, _) =
-        parse_rest_discussion("superMC5657", "z-store-launchpad", 3, d, Some(c)).unwrap();
+        parse_rest_discussion("superMC5657", "yezi-launchpad", 3, d, Some(c)).unwrap();
     assert_eq!(detail.comments_total, 2);
     assert_eq!(detail.comments.len(), 1);
     assert_eq!(detail.comments[0].id, "DC_1");

@@ -47,10 +47,10 @@ export const OAuthAccountCard: React.FC = () => {
     mountedRef.current = true;
     loadUser();
     const refresh = () => loadUser();
-    window.addEventListener('zstore:oauth-changed', refresh);
+    window.addEventListener('yezi:oauth-changed', refresh);
     return () => {
       mountedRef.current = false;
-      window.removeEventListener('zstore:oauth-changed', refresh);
+      window.removeEventListener('yezi:oauth-changed', refresh);
       pollCancelledRef.current = true;
       stopPolling();
     };
@@ -83,7 +83,7 @@ export const OAuthAccountCard: React.FC = () => {
           await loadUser();
           // 设备码授权在浏览器里完成，回到应用时这是唯一的完成提示。
           notifyToast(t('oauth.login_success'), 'success');
-          window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
+          window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
         } else if (res.status === 'expired' || res.status === 'denied') {
           stopPolling();
           setSession(null);
@@ -181,7 +181,7 @@ export const OAuthAccountCard: React.FC = () => {
       return;
     }
     setUser(null);
-    window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
+    window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
   };
 
   return (

@@ -46,7 +46,7 @@ src-tauri/gen/schemas
 .openchamber
 
 # Standalone catalog repository scaffold
-publish/z-store-catalog
+publish/yezi-catalog
 
 # BEGIN oh-my-opencode-slim worktrees
 .slim/worktrees/

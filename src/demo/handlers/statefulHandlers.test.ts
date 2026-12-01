@@ -87,7 +87,7 @@ describe('custom apps mock', () => {
   it('builds the prefilled catalog Issue url and normalized payload', () => {
     const collected = byStatus('collected');
     const url = handleGetCustomAppPrUrl({ id: collected.id });
-    expect(url.startsWith('https://github.com/superMC5657/z-store-catalog/issues/new?title=')).toBe(true);
+    expect(url.startsWith('https://github.com/superMC5657/yezi-catalog/issues/new?title=')).toBe(true);
     expect(decodeURIComponent(url)).toContain(`[收录申请] ${collected.id}`);
 
     const payload = JSON.parse(handleGetCustomAppPrPayload({ id: collected.id })) as Record<string, unknown>;

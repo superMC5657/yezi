@@ -232,7 +232,7 @@ fn default_local_path() -> String {
 }
 
 fn default_source_url() -> String {
-    "https://raw.githubusercontent.com/superMC5657/z-store-catalog/main/catalog.json".to_string()
+    "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json".to_string()
 }
 
 impl Default for CatalogConfig {
@@ -259,21 +259,21 @@ pub struct LaunchpadConfig {
 }
 
 fn default_launchpad_source_url() -> String {
-    "https://raw.githubusercontent.com/superMC5657/z-store-launchpad/main/launchpad.json"
+    "https://raw.githubusercontent.com/superMC5657/yezi-launchpad/main/launchpad.json"
         .to_string()
 }
 
 fn default_launchpad_discussions_repo() -> String {
-    "superMC5657/z-store-launchpad".to_string()
+    "superMC5657/yezi-launchpad".to_string()
 }
 
 fn default_launchpad_submit_issue_url() -> String {
-    "https://github.com/superMC5657/z-store-launchpad/issues/new?template=submit-launchpad.yml"
+    "https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
         .to_string()
 }
 
 fn default_launchpad_submit_web_url() -> String {
-    "https://z-store-web.pages.dev/launchpad/submit".to_string()
+    "https://yezi-web.pages.dev/launchpad/submit".to_string()
 }
 
 impl Default for LaunchpadConfig {

@@ -107,7 +107,7 @@ fn parse_collection_ids(raw_segments: &[&str]) -> Option<Vec<String>> {
     (!app_ids.is_empty()).then_some(app_ids)
 }
 
-/// 解析 `zstore://collection`（支持标准查询与 `collection/{ids}` 简写）。
+/// 解析 `yezi://collection`（支持标准查询与 `collection/{ids}` 简写）。
 fn parse_collection_route(
     path_ids: Option<&str>,
     query_part: Option<&str>,
@@ -164,14 +164,14 @@ impl DeepLinkParser {
             return None;
         }
 
-        // 必须以 zstore:// 开头 (大小写不敏感)。
-        // 用 `get(..9)` 而非 `s[..9]`：第 9 字节落在多字节 UTF-8 字符中间时后者
+        // 必须以 yezi:// 开头 (大小写不敏感)。
+        // 用 `get(..7)` 而非 `s[..7]`：第 7 字节落在多字节 UTF-8 字符中间时后者
         // 直接 panic（畸形深链即可崩进程），`get` 返回 None 一律按不匹配拒绝。
         let without_proto = if s
-            .get(..9)
-            .is_some_and(|p| p.eq_ignore_ascii_case("zstore://"))
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("yezi://"))
         {
-            &s[9..]
+            &s[7..]
         } else {
             return None;
         };
@@ -184,7 +184,7 @@ impl DeepLinkParser {
             None => (after_scheme.trim_end_matches('/'), None),
         };
 
-        // 1. 搜索路由：zstore://search?q={query}
+        // 1. 搜索路由：yezi://search?q={query}
         if path_part.eq_ignore_ascii_case("search") {
             if let Some(query_str) = query_part {
                 for pair in query_str.split('&') {
@@ -202,7 +202,7 @@ impl DeepLinkParser {
             });
         }
 
-        // 2. 应用详情路由：zstore://app/{app_id}
+        // 2. 应用详情路由：yezi://app/{app_id}
         if let Some(app_id) = path_part.strip_prefix("app/") {
             let id = decode_payload(app_id)?;
             if !id.trim().is_empty() {
@@ -212,7 +212,7 @@ impl DeepLinkParser {
             }
         }
 
-        // 3. 安装应用路由：zstore://install/{app_id}
+        // 3. 安装应用路由：yezi://install/{app_id}
         if let Some(app_id) = path_part.strip_prefix("install/") {
             let id = decode_payload(app_id)?;
             if !id.trim().is_empty() {
@@ -222,7 +222,7 @@ impl DeepLinkParser {
             }
         }
 
-        // 4. 开发者主页路由：zstore://developer/{owner}
+        // 4. 开发者主页路由：yezi://developer/{owner}
         if let Some(owner) = path_part.strip_prefix("developer/") {
             let o = decode_payload(owner)?;
             if crate::github::is_valid_github_username(&o) {
@@ -231,14 +231,14 @@ impl DeepLinkParser {
             return None;
         }
 
-        // 5. 视图切换路由：zstore://view/{view}
+        // 5. 视图切换路由：yezi://view/{view}
         if let Some(view) = path_part.strip_prefix("view/") {
             return Some(DeepLinkAction::OpenView {
                 view: view.to_string(),
             });
         }
 
-        // 6. 广场：zstore://launchpad → 视图；zstore://launchpad/{app_id} → 定位新品
+        // 6. 广场：yezi://launchpad → 视图；yezi://launchpad/{app_id} → 定位新品
         if path_part.eq_ignore_ascii_case("launchpad") {
             return Some(DeepLinkAction::OpenView {
                 view: "launchpad".to_string(),
@@ -258,7 +258,7 @@ impl DeepLinkParser {
             });
         }
 
-        // 7. 应用清单 / 专题合集路由：zstore://collection?title=...&note=...&ids=... 或 zstore://collection/{ids}
+        // 7. 应用清单 / 专题合集路由：yezi://collection?title=...&note=...&ids=... 或 yezi://collection/{ids}
         if path_part.eq_ignore_ascii_case("collection") {
             return parse_collection_route(None, query_part);
         }
@@ -270,7 +270,7 @@ impl DeepLinkParser {
             return parse_collection_route(Some(rest), query_part);
         }
 
-        // 8. 如果直接是 zstore://{app_id} (例如 zstore://rustdesk 或 zstore://localsend/localsend)
+        // 8. 如果直接是 yezi://{app_id} (例如 yezi://rustdesk 或 yezi://localsend/localsend)
         if !path_part.is_empty() && !path_part.contains('?') {
             let lower = path_part.to_lowercase();
             if lower == "app"
@@ -303,13 +303,13 @@ pub fn register_windows_protocol() -> Result<bool, String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let path = std::path::Path::new("Software")
         .join("Classes")
-        .join("zstore");
+        .join("yezi");
 
     let (key, _) = hkcu
         .create_subkey_with_flags(&path, KEY_ALL_ACCESS)
         .map_err(|e| format!("无法创建注册表项: {}", e))?;
 
-    key.set_value("", &"URL:ZStore Protocol")
+    key.set_value("", &"URL:YeZi Protocol")
         .map_err(|e| format!("设置默认值失败: {}", e))?;
     key.set_value("URL Protocol", &"")
         .map_err(|e| format!("设置 URL Protocol 失败: {}", e))?;
@@ -344,30 +344,30 @@ mod tests {
             view: "launchpad".to_string(),
         };
         assert_eq!(
-            DeepLinkParser::parse("zstore://view/launchpad"),
+            DeepLinkParser::parse("yezi://view/launchpad"),
             Some(view.clone())
         );
         assert_eq!(
-            DeepLinkParser::parse("zstore://launchpad"),
+            DeepLinkParser::parse("yezi://launchpad"),
             Some(view.clone())
         );
         assert_eq!(
-            DeepLinkParser::parse("zstore://launchpad/"),
+            DeepLinkParser::parse("yezi://launchpad/"),
             Some(view.clone())
         );
-        assert_eq!(DeepLinkParser::parse("ZSTORE://Launchpad"), Some(view));
+        assert_eq!(DeepLinkParser::parse("YEZI://Launchpad"), Some(view));
         assert_eq!(
-            DeepLinkParser::parse("zstore://launchpad/Acme/Hyper-Term"),
+            DeepLinkParser::parse("yezi://launchpad/Acme/Hyper-Term"),
             Some(DeepLinkAction::LaunchpadApp {
                 app_id: "acme/hyper-term".to_string()
             })
         );
-        assert_eq!(DeepLinkParser::parse("zstore://launchpad/%00bad"), None);
+        assert_eq!(DeepLinkParser::parse("yezi://launchpad/%00bad"), None);
     }
 
     #[test]
     fn test_parse_app_detail() {
-        let res = DeepLinkParser::parse("zstore://app/rustdesk/rustdesk").unwrap();
+        let res = DeepLinkParser::parse("yezi://app/rustdesk/rustdesk").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::AppDetail {
@@ -376,7 +376,7 @@ mod tests {
         );
 
         // 简短直达语法
-        let direct = DeepLinkParser::parse("zstore://localsend/localsend").unwrap();
+        let direct = DeepLinkParser::parse("yezi://localsend/localsend").unwrap();
         assert_eq!(
             direct,
             DeepLinkAction::AppDetail {
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn test_parse_install_app() {
-        let res = DeepLinkParser::parse("zstore://install/videolan/vlc").unwrap();
+        let res = DeepLinkParser::parse("yezi://install/videolan/vlc").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::InstallApp {
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn test_parse_search() {
-        let res = DeepLinkParser::parse("zstore://search?q=video+editor").unwrap();
+        let res = DeepLinkParser::parse("yezi://search?q=video+editor").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::Search {
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn test_parse_developer() {
-        let res = DeepLinkParser::parse("zstore://developer/rustdesk").unwrap();
+        let res = DeepLinkParser::parse("yezi://developer/rustdesk").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::DeveloperProfile {
@@ -417,7 +417,7 @@ mod tests {
             }
         );
         for valid in ["a", "foo-bar", "Foo123", &"a".repeat(39)] {
-            let url = format!("zstore://developer/{valid}");
+            let url = format!("yezi://developer/{valid}");
             assert_eq!(
                 DeepLinkParser::parse(&url),
                 Some(DeepLinkAction::DeveloperProfile {
@@ -427,20 +427,20 @@ mod tests {
             );
         }
         for bad in [
-            "zstore://developer/..%2Fuser%2Femails",
-            "zstore://developer/../user/emails",
-            "zstore://developer/foo/bar",
-            "zstore://developer/foo%5Cbar",
-            "zstore://developer/..",
-            "zstore://developer/.",
-            "zstore://developer/foo%3Fper_page=1",
-            "zstore://developer/foo%23frag",
-            "zstore://developer/foo%25bar",
-            "zstore://developer/foo%20bar",
-            "zstore://developer/-leading",
-            "zstore://developer/trailing-",
-            "zstore://developer/double--hyphen",
-            &format!("zstore://developer/{}", "a".repeat(40)),
+            "yezi://developer/..%2Fuser%2Femails",
+            "yezi://developer/../user/emails",
+            "yezi://developer/foo/bar",
+            "yezi://developer/foo%5Cbar",
+            "yezi://developer/..",
+            "yezi://developer/.",
+            "yezi://developer/foo%3Fper_page=1",
+            "yezi://developer/foo%23frag",
+            "yezi://developer/foo%25bar",
+            "yezi://developer/foo%20bar",
+            "yezi://developer/-leading",
+            "yezi://developer/trailing-",
+            "yezi://developer/double--hyphen",
+            &format!("yezi://developer/{}", "a".repeat(40)),
         ] {
             assert_eq!(
                 DeepLinkParser::parse(bad),
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_parse_view() {
-        let res = DeepLinkParser::parse("zstore://view/settings").unwrap();
+        let res = DeepLinkParser::parse("yezi://view/settings").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::OpenView {
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn test_parse_encoded_and_utf8() {
         // 中文 UTF-8 查询测试
-        let res = DeepLinkParser::parse("zstore://search?q=%E6%92%AD%E6%94%BE%E5%99%A8").unwrap();
+        let res = DeepLinkParser::parse("yezi://search?q=%E6%92%AD%E6%94%BE%E5%99%A8").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::Search {
@@ -473,7 +473,7 @@ mod tests {
         );
 
         // 编码斜杠应用 ID
-        let res2 = DeepLinkParser::parse("zstore://app/localsend%2Flocalsend").unwrap();
+        let res2 = DeepLinkParser::parse("yezi://app/localsend%2Flocalsend").unwrap();
         assert_eq!(
             res2,
             DeepLinkAction::AppDetail {
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn test_parse_app_id_normalizes_canonical() {
-        let mixed = DeepLinkParser::parse("zstore://app/RustDesk/RustDesk").unwrap();
+        let mixed = DeepLinkParser::parse("yezi://app/RustDesk/RustDesk").unwrap();
         assert_eq!(
             mixed,
             DeepLinkAction::AppDetail {
@@ -492,14 +492,14 @@ mod tests {
             }
         );
         let url_form =
-            DeepLinkParser::parse("zstore://app/https://github.com/RustDesk/RustDesk").unwrap();
+            DeepLinkParser::parse("yezi://app/https://github.com/RustDesk/RustDesk").unwrap();
         assert_eq!(
             url_form,
             DeepLinkAction::AppDetail {
                 app_id: "rustdesk/rustdesk".to_string()
             }
         );
-        let install = DeepLinkParser::parse("zstore://install/VideoLAN/VLC").unwrap();
+        let install = DeepLinkParser::parse("yezi://install/VideoLAN/VLC").unwrap();
         assert_eq!(
             install,
             DeepLinkAction::InstallApp {
@@ -507,7 +507,7 @@ mod tests {
             }
         );
         // 单段裸 id 不可解析：小写回退（执行层 `require_app_id` 再拒绝），不断路由。
-        let bare = DeepLinkParser::parse("zstore://RustDesk").unwrap();
+        let bare = DeepLinkParser::parse("yezi://RustDesk").unwrap();
         assert_eq!(
             bare,
             DeepLinkAction::AppDetail {
@@ -520,23 +520,23 @@ mod tests {
     fn test_parse_invalid() {
         assert!(DeepLinkParser::parse("https://google.com").is_none());
         assert!(DeepLinkParser::parse("").is_none());
-        assert!(DeepLinkParser::parse("zstore://app").is_none());
-        assert!(DeepLinkParser::parse("zstore://app/").is_none());
-        assert!(DeepLinkParser::parse("zstore://install").is_none());
-        assert!(DeepLinkParser::parse("zstore://install/").is_none());
-        assert!(DeepLinkParser::parse("zstore://developer").is_none());
-        assert!(DeepLinkParser::parse("zstore://developer/").is_none());
+        assert!(DeepLinkParser::parse("yezi://app").is_none());
+        assert!(DeepLinkParser::parse("yezi://app/").is_none());
+        assert!(DeepLinkParser::parse("yezi://install").is_none());
+        assert!(DeepLinkParser::parse("yezi://install/").is_none());
+        assert!(DeepLinkParser::parse("yezi://developer").is_none());
+        assert!(DeepLinkParser::parse("yezi://developer/").is_none());
     }
 
     #[test]
     fn multibyte_at_prefix_boundary_does_not_panic() {
         // 第 9 字节落在多字节 UTF-8 字符中间：按字节切片会 panic（畸形深链
         // 即可崩进程），必须按不匹配拒绝。
-        assert!(DeepLinkParser::parse("zstore:/é").is_none());
-        assert!(DeepLinkParser::parse("ZSTORE:/é").is_none());
-        assert!(DeepLinkParser::parse("zstore:/播放器").is_none());
+        assert!(DeepLinkParser::parse("yezi:/é").is_none());
+        assert!(DeepLinkParser::parse("YEZI:/é").is_none());
+        assert!(DeepLinkParser::parse("yezi:/播放器").is_none());
         // 大小写不敏感前缀语义保留
-        let res = DeepLinkParser::parse("ZSTORE://app/rustdesk/rustdesk").unwrap();
+        let res = DeepLinkParser::parse("YEZI://app/rustdesk/rustdesk").unwrap();
         assert_eq!(
             res,
             DeepLinkAction::AppDetail {
@@ -547,26 +547,26 @@ mod tests {
 
     #[test]
     fn oversized_deeplink_rejected() {
-        let long = format!("zstore://app/{}", "a".repeat(4096));
+        let long = format!("yezi://app/{}", "a".repeat(4096));
         assert!(DeepLinkParser::parse(&long).is_none());
-        let ok = format!("zstore://app/{}", "a".repeat(64));
+        let ok = format!("yezi://app/{}", "a".repeat(64));
         assert!(DeepLinkParser::parse(&ok).is_some());
     }
 
     #[test]
     fn nul_payload_rejected_and_decode_fallback_kept() {
         // %00 解码为 NUL：畸形载荷整链拒绝
-        assert!(DeepLinkParser::parse("zstore://app/foo%00bar").is_none());
-        assert!(DeepLinkParser::parse("zstore://search?q=%00").is_none());
-        assert!(DeepLinkParser::parse("zstore://install/a%00b").is_none());
+        assert!(DeepLinkParser::parse("yezi://app/foo%00bar").is_none());
+        assert!(DeepLinkParser::parse("yezi://search?q=%00").is_none());
+        assert!(DeepLinkParser::parse("yezi://install/a%00b").is_none());
         // 解码失败回退原串的既有语义保留（非法编码不 panic、不断路由）
-        assert!(DeepLinkParser::parse("zstore://app/%FF%FE").is_some());
+        assert!(DeepLinkParser::parse("yezi://app/%FF%FE").is_some());
     }
 
     #[test]
     fn collection_parses_query_and_shorthand_formats() {
         let query = DeepLinkParser::parse(
-            "zstore://collection?title=Rust+%E8%A3%85%E6%9C%BA&note=%E5%BC%80%E5%8F%91%E5%BF%85%E5%A4%87&ids=RustDesk/RustDesk,localsend/localsend",
+            "yezi://collection?title=Rust+%E8%A3%85%E6%9C%BA&note=%E5%BC%80%E5%8F%91%E5%BF%85%E5%A4%87&ids=RustDesk/RustDesk,localsend/localsend",
         )
         .unwrap();
         assert_eq!(
@@ -582,7 +582,7 @@ mod tests {
         );
 
         let encoded = DeepLinkParser::parse(
-            "ZSTORE://Collection?ids=rustdesk%2Frustdesk%2Ccodeberg%3AFreeTubeApp%2FFreeTube",
+            "YEZI://Collection?ids=rustdesk%2Frustdesk%2Ccodeberg%3AFreeTubeApp%2FFreeTube",
         )
         .unwrap();
         assert_eq!(
@@ -598,7 +598,7 @@ mod tests {
         );
 
         let shorthand = DeepLinkParser::parse(
-            "zstore://collection/rustdesk/rustdesk,gitlab:Inkscape/Inkscape?title=Media+Pack",
+            "yezi://collection/rustdesk/rustdesk,gitlab:Inkscape/Inkscape?title=Media+Pack",
         )
         .unwrap();
         assert_eq!(
@@ -625,7 +625,7 @@ mod tests {
         for i in 0..40 {
             raw_ids.push(format!("Owner{i}/Repo{i}"));
         }
-        let url = format!("zstore://collection?ids={}", raw_ids.join(","));
+        let url = format!("yezi://collection?ids={}", raw_ids.join(","));
         let parsed = DeepLinkParser::parse(&url).unwrap();
         let DeepLinkAction::Collection { app_ids, .. } = parsed else {
             panic!("expected Collection");
@@ -636,26 +636,26 @@ mod tests {
         assert_eq!(app_ids[29], "owner28/repo28");
 
         // 全无效或空列表返回 None
-        assert!(DeepLinkParser::parse("zstore://collection").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection/").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection?ids=").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection?ids=bad1,not_a_repo").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection/invalid-only").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection/").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection?ids=").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection?ids=bad1,not_a_repo").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection/invalid-only").is_none());
     }
 
     #[test]
     fn collection_rejects_nul_oversized_and_sanitizes_text() {
         // %00 NUL 注入拦截（含超出 30 条后的尾部片段）
-        assert!(DeepLinkParser::parse("zstore://collection?ids=a/b,%00").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection?title=hi%00&ids=a/b").is_none());
-        assert!(DeepLinkParser::parse("zstore://collection?note=%00&ids=a/b").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection?ids=a/b,%00").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection?title=hi%00&ids=a/b").is_none());
+        assert!(DeepLinkParser::parse("yezi://collection?note=%00&ids=a/b").is_none());
         let thirty_ids = (0..30)
             .map(|i| format!("o{i}/r{i}"))
             .collect::<Vec<_>>()
             .join(",");
-        let trailing_seg = format!("zstore://collection/{thirty_ids}?ids=%00");
+        let trailing_seg = format!("yezi://collection/{thirty_ids}?ids=%00");
         assert!(DeepLinkParser::parse(&trailing_seg).is_none());
-        let trailing_comma = format!("zstore://collection?ids={thirty_ids},x%00y");
+        let trailing_comma = format!("yezi://collection?ids={thirty_ids},x%00y");
         assert!(DeepLinkParser::parse(&trailing_comma).is_none());
 
         // 超长 2048 拒绝
@@ -663,7 +663,7 @@ mod tests {
             .map(|i| format!("owner{i}/repo{i}"))
             .collect::<Vec<_>>()
             .join(",");
-        let over_url = format!("zstore://collection?ids={huge_ids}");
+        let over_url = format!("yezi://collection?ids={huge_ids}");
         assert!(over_url.len() > MAX_DEEPLINK_LEN);
         assert!(DeepLinkParser::parse(&over_url).is_none());
 
@@ -671,7 +671,7 @@ mod tests {
         let long_title = format!("  A\x07\x1B   {}  ", "字".repeat(70));
         let long_note = format!("\t\n{}\r\n", "n".repeat(160));
         let url = format!(
-            "zstore://collection?title={}&note={}&ids=a/b",
+            "yezi://collection?title={}&note={}&ids=a/b",
             urlencoding::encode(&long_title),
             urlencoding::encode(&long_note),
         );
@@ -689,7 +689,7 @@ mod tests {
         assert!(!note.chars().any(char::is_control));
 
         let multiline =
-            DeepLinkParser::parse("zstore://collection?title=hello%0Aworld&note=foo%09bar&ids=a/b")
+            DeepLinkParser::parse("yezi://collection?title=hello%0Aworld&note=foo%09bar&ids=a/b")
                 .unwrap();
         assert_eq!(
             multiline,
@@ -702,7 +702,7 @@ mod tests {
 
         // 仅空白或控制字符的 note 归一为 None
         let blank_note =
-            DeepLinkParser::parse("zstore://collection?note=%07%20%09&ids=a/b").unwrap();
+            DeepLinkParser::parse("yezi://collection?note=%07%20%09&ids=a/b").unwrap();
         assert_eq!(
             blank_note,
             DeepLinkAction::Collection {

@@ -77,7 +77,7 @@ function collectToasts(): string[] {
     const detail = (e as CustomEvent).detail as { text?: string } | undefined;
     if (detail?.text) texts.push(detail.text);
   };
-  window.addEventListener('zstore:toast', handler);
+  window.addEventListener('yezi:toast', handler);
   return texts;
 }
 

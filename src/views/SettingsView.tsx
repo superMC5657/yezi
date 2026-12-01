@@ -86,9 +86,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await tauriApi.syncCatalog(true);
       setSyncFeedback({ message: res.message, isError: false });
       setTimeout(() => setSyncFeedback(null), 5000);
-      window.dispatchEvent(new CustomEvent('zstore:catalog-synced'));
+      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
       // 同步可能触发转正归档：通知 customApps 重载，收录页/计数立即跟随（无需重启）。
-      window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed'));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     } catch (e) {
       setSyncFeedback({ message: t('settings.catalog_sync_failed', { error: String(e) }), isError: true });
     } finally {

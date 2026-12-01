@@ -140,12 +140,12 @@ pub fn shared_http_client() -> reqwest::Client {
 }
 
 pub static GLOBAL_QUOTA_TX: OnceLock<UnboundedSender<models::HostQuotaEvent>> = OnceLock::new();
-/// 关注更新通知事件通道（`zstore://watch-updated`）。
+/// 关注更新通知事件通道（`yezi://watch-updated`）。
 pub static GLOBAL_WATCH_TX: OnceLock<UnboundedSender<models::WatchUpdatedPayload>> =
     OnceLock::new();
-/// GitHub OAuth 登录凭证失效通知通道（`zstore://oauth-expired`）。
+/// GitHub OAuth 登录凭证失效通知通道（`yezi://oauth-expired`）。
 pub static GLOBAL_AUTH_EXPIRED_TX: OnceLock<UnboundedSender<()>> = OnceLock::new();
-/// 本地用户亲和度画像变更通知通道（`zstore://affinity-updated`）。
+/// 本地用户亲和度画像变更通知通道（`yezi://affinity-updated`）。
 pub static GLOBAL_AFFINITY_TX: OnceLock<UnboundedSender<()>> = OnceLock::new();
 
 pub fn notify_auth_expired() {
@@ -277,7 +277,7 @@ pub fn get_app_data_dir() -> std::path::PathBuf {
 }
 
 pub fn resolve_default_app_data_dir() -> std::path::PathBuf {
-    const IDENTIFIER: &str = "com.zstore.app";
+    const IDENTIFIER: &str = "com.yezi.app";
 
     #[cfg(target_os = "windows")]
     {
@@ -337,7 +337,7 @@ pub fn run() {
 
             let db_dir = get_app_data_dir();
             let _ = std::fs::create_dir_all(&db_dir);
-            let db_path = db_dir.join("z_store.db");
+            let db_path = db_dir.join("yezi.db");
 
             let config_source = crate::config::config_source_summary();
             let strict_errors = crate::config::is_strict_errors();
@@ -440,14 +440,14 @@ pub fn run() {
                             ev.rate_limit_reset,
                         );
                     }
-                    let _ = handle.emit("zstore://quota-updated", ev);
+                    let _ = handle.emit("yezi://quota-updated", ev);
                 }
             });
             let watch_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 use tauri::Emitter;
                 while let Some(ev) = watch_rx.recv().await {
-                    let _ = watch_handle.emit("zstore://watch-updated", ev);
+                    let _ = watch_handle.emit("yezi://watch-updated", ev);
                 }
             });
             let auth_handle = app.handle().clone();
@@ -463,7 +463,7 @@ pub fn run() {
                             crate::oauth::RevokeReason::AuthExpired401,
                         );
                     }
-                    let _ = auth_handle.emit("zstore://oauth-expired", ());
+                    let _ = auth_handle.emit("yezi://oauth-expired", ());
                 }
             });
 
@@ -471,7 +471,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 use tauri::Emitter;
                 while affinity_rx.recv().await.is_some() {
-                    let _ = affinity_handle.emit("zstore://affinity-updated", ());
+                    let _ = affinity_handle.emit("yezi://affinity-updated", ());
                 }
             });
 
@@ -486,7 +486,7 @@ pub fn run() {
                             app_state
                                 .startup_catalog_synced
                                 .store(true, std::sync::atomic::Ordering::Release);
-                            let _ = catalog_sync_handle.emit("zstore://catalog-synced", ());
+                            let _ = catalog_sync_handle.emit("yezi://catalog-synced", ());
                         }
                     }
                 }
@@ -641,6 +641,6 @@ mod tests {
     fn test_resolve_default_app_data_dir() {
         let dir = resolve_default_app_data_dir();
         let s = dir.to_string_lossy();
-        assert!(s.ends_with("com.zstore.app") || s.ends_with(".com.zstore.app"));
+        assert!(s.ends_with("com.yezi.app") || s.ends_with(".com.yezi.app"));
     }
 }

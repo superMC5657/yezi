@@ -547,8 +547,8 @@ where
 
 #[tokio::test]
 async fn add_repo_to_star_list_paginates_lists_and_items_preserving_all_memberships() {
-    // 场景：第 1 页 lists 含 z-store-list（无目标仓）与 BigList（items 有下一页，目标仓在第 2 页）；
-    // 第 2 页 lists 含 Page2List（首屏即含目标仓）。最终 updateUserListsForItem 必须保留 BigList + Page2List + z-store-list。
+    // 场景：第 1 页 lists 含 yezi-list（无目标仓）与 BigList（items 有下一页，目标仓在第 2 页）；
+    // 第 2 页 lists 含 Page2List（首屏即含目标仓）。最终 updateUserListsForItem 必须保留 BigList + Page2List + yezi-list。
     let (base, seen) = spawn_graphql_mock(|req| {
         let q = req.get("query").and_then(|v| v.as_str()).unwrap_or("");
         let vars = req.get("variables");
@@ -596,8 +596,8 @@ async fn add_repo_to_star_list_paginates_lists_and_items_preserving_all_membersh
                             "lists": {
                                 "nodes": [
                                     {
-                                        "id": "L_ZSTORE",
-                                        "name": "z-store-list",
+                                        "id": "L_YEZI",
+                                        "name": "yezi-list",
                                         "items": {
                                             "nodes": [{ "__typename": "Repository", "id": "R_OTHER" }],
                                             "pageInfo": { "hasNextPage": false, "endCursor": null }
@@ -670,7 +670,7 @@ async fn add_repo_to_star_list_paginates_lists_and_items_preserving_all_membersh
         .collect();
     assert!(list_ids.contains(&"L_BIG"), "{list_ids:?}");
     assert!(list_ids.contains(&"L_PAGE2"), "{list_ids:?}");
-    assert!(list_ids.contains(&"L_ZSTORE"), "{list_ids:?}");
+    assert!(list_ids.contains(&"L_YEZI"), "{list_ids:?}");
 }
 
 #[tokio::test]
@@ -690,8 +690,8 @@ async fn add_repo_to_star_list_aborts_without_overwrite_on_incomplete_pagination
                         "lists": {
                             "nodes": [
                                 {
-                                    "id": "L_ZSTORE",
-                                    "name": "z-store-list",
+                                    "id": "L_YEZI",
+                                    "name": "yezi-list",
                                     "items": {
                                         "nodes": [],
                                         "pageInfo": { "hasNextPage": false, "endCursor": null }
@@ -773,8 +773,8 @@ async fn add_repo_to_star_list_skips_mutation_when_already_in_target_list() {
                         "lists": {
                             "nodes": [
                                 {
-                                    "id": "L_ZSTORE",
-                                    "name": "z-store-list",
+                                    "id": "L_YEZI",
+                                    "name": "yezi-list",
                                     "items": {
                                         "nodes": [{ "__typename": "Repository", "id": "R_TARGET" }],
                                         "pageInfo": { "hasNextPage": false, "endCursor": null }

@@ -18,7 +18,7 @@ import { isLocalLibraryStatus, rowAliasKeys } from '../selectors';
 /** 演示站：无后端持久化与系统浏览器，Issue 预填缺席，收录页据此显示「仅桌面端」提示。 */
 const DEMO_MODE = Boolean(import.meta.env.VITE_DEMO);
 
-const CUSTOM_APPS_CHANGED_EVENT = 'zstore:custom-apps-changed';
+const CUSTOM_APPS_CHANGED_EVENT = 'yezi:custom-apps-changed';
 
 interface UseCustomAppsOptions {
   /** 缺省取构建期 `VITE_DEMO`。 */
@@ -100,7 +100,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     async (mutate: () => Promise<unknown>) => {
       await mutate();
       await reloadCustomApps();
-      window.dispatchEvent(new CustomEvent('zstore:catalog-synced'));
+      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
     },
     [reloadCustomApps],
   );

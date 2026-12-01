@@ -626,16 +626,16 @@ mod tests {
         db.save_launchpad_feed_cache(
             "https://x/launchpad.json",
             r#"{"version":1,"items":[{"id":"acme/hyper","owner":"acme","repo":"hyper","forge":"github",
-                "discussion_repo":"superMC5657/z-store-launchpad","discussion_number":3,
+                "discussion_repo":"superMC5657/yezi-launchpad","discussion_number":3,
                 "discussion_node_id":"D_3","discussion_comments_count":2,"discussion_upvotes":4,"stars":10}]}"#,
         )
         .unwrap();
 
         // 首次局部顶帖：从静态快照继承已有评论数 2
-        db.record_launchpad_upvote("superMC5657/z-store-launchpad", 3, "", 5, true, 200)
+        db.record_launchpad_upvote("superMC5657/yezi-launchpad", 3, "", 5, true, 200)
             .unwrap();
         let st = db
-            .get_launchpad_discussion_state("supermc5657/z-store-launchpad", 3)
+            .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -645,11 +645,11 @@ mod tests {
         assert_eq!(st.node_id, "D_3");
 
         // 发表评论：保留顶帖计数 5 与本人已顶态，评论数 +1 → 3
-        db.record_launchpad_comment_added("superMC5657/z-store-launchpad", 3, None, 210)
+        db.record_launchpad_comment_added("superMC5657/yezi-launchpad", 3, None, 210)
             .unwrap();
         // 匿名非权威刷新（REST +1=0）不冲零已落盘的原生顶帖 5，也不虚增 repo_synced_at
         db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
-            discussion_repo: "superMC5657/z-store-launchpad".to_string(),
+            discussion_repo: "superMC5657/yezi-launchpad".to_string(),
             discussion_number: 3,
             node_id: None,
             upvote_count: 0,
@@ -663,7 +663,7 @@ mod tests {
         })
         .unwrap();
         let st = db
-            .get_launchpad_discussion_state("supermc5657/z-store-launchpad", 3)
+            .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -674,7 +674,7 @@ mod tests {
 
         // 局部仓库统计更新但 discussion 字段缺失（comments_count: None）时，保留已有评论数 4 与顶帖 5
         db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
-            discussion_repo: "superMC5657/z-store-launchpad".to_string(),
+            discussion_repo: "superMC5657/yezi-launchpad".to_string(),
             discussion_number: 3,
             node_id: None,
             upvote_count: 0,
@@ -688,7 +688,7 @@ mod tests {
         })
         .unwrap();
         let st = db
-            .get_launchpad_discussion_state("supermc5657/z-store-launchpad", 3)
+            .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
         assert_eq!((st.upvote_count, st.comments_count), (5, 4));
@@ -703,7 +703,7 @@ mod tests {
         db.adjust_launchpad_repo_stars("acme", "hyper", 1).unwrap();
         db.clear_launchpad_viewer_upvotes().unwrap();
         let st = db
-            .get_launchpad_discussion_state("supermc5657/z-store-launchpad", 3)
+            .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
         assert_eq!(st.stars, Some(26));

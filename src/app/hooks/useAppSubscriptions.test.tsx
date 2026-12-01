@@ -311,7 +311,7 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     expect(mocks.checkForUpdates).not.toHaveBeenCalled();
   });
 
-  it('订阅后端 zstore://catalog-synced：StrictMode 双挂载只保留 1 个有效监听且收到事件后刷新目录', async () => {
+  it('订阅后端 yezi://catalog-synced：StrictMode 双挂载只保留 1 个有效监听且收到事件后刷新目录', async () => {
     const seededRows = [makeRow('acme/seed')];
     const remoteRows = [makeRow('acme/remote-new')];
     mocks.searchApps
@@ -322,8 +322,8 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     const syncedEvents: string[] = [];
     const onSynced = () => syncedEvents.push('catalog');
     const onCustom = () => syncedEvents.push('custom');
-    window.addEventListener('zstore:catalog-synced', onSynced);
-    window.addEventListener('zstore:custom-apps-changed', onCustom);
+    window.addEventListener('yezi:catalog-synced', onSynced);
+    window.addEventListener('yezi:custom-apps-changed', onCustom);
     try {
       const { deps } = renderSubs({}, { strict: true });
       await flush();
@@ -341,8 +341,8 @@ describe('useAppSubscriptions：初始加载扇出', () => {
       expect(deps.setApps).toHaveBeenLastCalledWith(remoteRows);
       expect(deps.showToast).not.toHaveBeenCalled();
     } finally {
-      window.removeEventListener('zstore:catalog-synced', onSynced);
-      window.removeEventListener('zstore:custom-apps-changed', onCustom);
+      window.removeEventListener('yezi:catalog-synced', onSynced);
+      window.removeEventListener('yezi:custom-apps-changed', onCustom);
     }
   });
 
@@ -358,8 +358,8 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     const syncedEvents: string[] = [];
     const onSynced = () => syncedEvents.push('catalog');
     const onCustom = () => syncedEvents.push('custom');
-    window.addEventListener('zstore:catalog-synced', onSynced);
-    window.addEventListener('zstore:custom-apps-changed', onCustom);
+    window.addEventListener('yezi:catalog-synced', onSynced);
+    window.addEventListener('yezi:custom-apps-changed', onCustom);
     try {
       const { deps } = renderSubs({}, { strict: true });
       await flush();
@@ -369,8 +369,8 @@ describe('useAppSubscriptions：初始加载扇出', () => {
       expect(syncedEvents).toEqual(['catalog', 'custom']);
       expect(deps.setApps).toHaveBeenLastCalledWith(remoteRows);
     } finally {
-      window.removeEventListener('zstore:catalog-synced', onSynced);
-      window.removeEventListener('zstore:custom-apps-changed', onCustom);
+      window.removeEventListener('yezi:catalog-synced', onSynced);
+      window.removeEventListener('yezi:custom-apps-changed', onCustom);
     }
   });
 
@@ -389,8 +389,8 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     const syncedEvents: string[] = [];
     const onSynced = () => syncedEvents.push('catalog');
     const onCustom = () => syncedEvents.push('custom');
-    window.addEventListener('zstore:catalog-synced', onSynced);
-    window.addEventListener('zstore:custom-apps-changed', onCustom);
+    window.addEventListener('yezi:catalog-synced', onSynced);
+    window.addEventListener('yezi:custom-apps-changed', onCustom);
     try {
       renderSubs();
       await flush();
@@ -403,14 +403,14 @@ describe('useAppSubscriptions：初始加载扇出', () => {
 
       expect(syncedEvents).toEqual(['catalog', 'custom']);
     } finally {
-      window.removeEventListener('zstore:catalog-synced', onSynced);
-      window.removeEventListener('zstore:custom-apps-changed', onCustom);
+      window.removeEventListener('yezi:catalog-synced', onSynced);
+      window.removeEventListener('yezi:custom-apps-changed', onCustom);
     }
   });
 });
 
 describe('useAppSubscriptions：目录同步与图标升级', () => {
-  it('zstore:catalog-synced：重拉目录 + localApps 黄标重标最近浏览', async () => {
+  it('yezi:catalog-synced：重拉目录 + localApps 黄标重标最近浏览', async () => {
     const localApps = [makeRow('acme/atlas', { source: 'local', status: 'collected' })];
     mocks.getRecentlyViewedApps.mockResolvedValue([makeRow('acme/atlas')]);
     const { deps } = renderSubs({ localApps });
@@ -419,7 +419,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     mocks.searchApps.mockResolvedValue([makeRow('acme/atlas')]);
     await act(async () => {
-      window.dispatchEvent(new Event('zstore:catalog-synced'));
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
       await flush();
     });
 
@@ -429,7 +429,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(restamped[0].source).toBe('local');
   });
 
-  it('zstore:catalog-synced：localApps 因转正归档清空([])时也应校准最近浏览为 remote 蓝标', async () => {
+  it('yezi:catalog-synced：localApps 因转正归档清空([])时也应校准最近浏览为 remote 蓝标', async () => {
     const emptyLocal: AppSummary[] = [];
     mocks.getRecentlyViewedApps.mockResolvedValue([
       makeRow('acme/graduated', { source: 'local', status: 'collected', is_cataloged: true }),
@@ -440,7 +440,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     mocks.searchApps.mockResolvedValue([makeRow('acme/graduated')]);
     await act(async () => {
-      window.dispatchEvent(new Event('zstore:catalog-synced'));
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
       await flush();
     });
 
@@ -452,7 +452,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(restamped[0].status).toBeUndefined();
   });
 
-  it('初始 searchApps 晚于 zstore:catalog-synced 返回时不得覆盖同步后新目录', async () => {
+  it('初始 searchApps 晚于 yezi:catalog-synced 返回时不得覆盖同步后新目录', async () => {
     let resolveInitial!: (rows: AppSummary[]) => void;
     const initialPromise = new Promise<AppSummary[]>((r) => {
       resolveInitial = r;
@@ -463,7 +463,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     const { deps } = renderSubs();
     await act(async () => {
-      window.dispatchEvent(new Event('zstore:catalog-synced'));
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
       await flush();
     });
     expect(deps.setApps).toHaveBeenLastCalledWith(freshRows);
@@ -515,7 +515,7 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
     const onEvt = (e: Event): void => {
       oauthEvents.push(e);
     };
-    window.addEventListener('zstore:oauth-changed', onEvt);
+    window.addEventListener('yezi:oauth-changed', onEvt);
 
     try {
       await act(async () => {
@@ -527,7 +527,7 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
       // 单实例语义：初始加载 1 次 + 过期事件直调重载 1 次 + oauth-changed 派发回放 1 次。
       expect(mocks.getOAuthUser).toHaveBeenCalledTimes(3);
     } finally {
-      window.removeEventListener('zstore:oauth-changed', onEvt);
+      window.removeEventListener('yezi:oauth-changed', onEvt);
     }
   });
 
@@ -597,7 +597,7 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
     clearRepoEnrichCache();
   });
 
-  it('zstore:data-imported：设置/收藏全量回放', async () => {
+  it('yezi:data-imported：设置/收藏全量回放', async () => {
     mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, theme: 'light' });
     mocks.getFavorites.mockResolvedValue(['acme/atlas']);
     const { deps } = renderSubs();
@@ -606,7 +606,7 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
     deps.setFavoriteIds.mockClear();
 
     await act(async () => {
-      window.dispatchEvent(new Event('zstore:data-imported'));
+      window.dispatchEvent(new Event('yezi:data-imported'));
       await flush();
     });
 

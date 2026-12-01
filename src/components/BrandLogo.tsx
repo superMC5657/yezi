@@ -13,7 +13,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 22, className = '' 
     src={brandIconUrl}
     width={size}
     height={size}
-    alt="ZStore"
+    alt="YeZi"
     draggable={false}
     data-tauri-drag-region
   />
