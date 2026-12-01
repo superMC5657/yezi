@@ -1,4 +1,4 @@
-/** 测试详情顶栏收录按钮：官方收录隐藏，本地收录/草稿为按下态，未收录可移入。 */
+/** 测试详情顶栏移入收录按钮：精选收录不渲染，已移入为按下态，未收录可移入。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import i18n from '../../i18n';
@@ -29,7 +29,10 @@ vi.mock('../../services/api', () => {
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
-function fixture(overrides: Partial<AppDetailViewModel> & Record<string, unknown> = {}): AppDetailViewModel {
+/** 详情投影上的收录来源标记（`AppDetail` 类型外的运行期字段）。 */
+type SourceMarks = { source?: string; status?: string };
+
+function fixture(overrides: Partial<AppDetailViewModel> & SourceMarks = {}): AppDetailViewModel {
   return {
     id: 'test/demo-app',
     name: 'Demo App',
@@ -54,15 +57,14 @@ function fixture(overrides: Partial<AppDetailViewModel> & Record<string, unknown
     platforms: ['windows'],
     isLoading: false,
     ...overrides,
-  } as AppDetailViewModel;
+  };
 }
 
 let Header: typeof import('./Header').Header;
-let resolveDetailCollectState: typeof import('./Header').resolveDetailCollectState;
 
 beforeEach(async () => {
   vi.resetModules();
-  ({ Header, resolveDetailCollectState } = await import('./Header'));
+  ({ Header } = await import('./Header'));
   await i18n.changeLanguage('zh-CN');
 });
 
@@ -73,7 +75,7 @@ afterEach(() => {
 
 function renderHeader(
   app: AppDetailViewModel,
-  props: { isDraftExisting?: boolean; isMovingIn?: boolean; onMoveIn?: () => void } = {},
+  props: { isCustomExisting?: boolean; isMovingIn?: boolean; onMoveIn?: () => void } = {},
 ) {
   return render(
     <Header
@@ -88,27 +90,11 @@ function renderHeader(
   );
 }
 
-describe('resolveDetailCollectState', () => {
-  it.each([
-    ['官方蓝标', { is_cataloged: true, is_verified: true }, false, 'hidden'],
-    ['官方蓝标即使草稿存在仍隐藏', { is_cataloged: true, is_verified: true }, true, 'hidden'],
-    ['远端目录行', { is_cataloged: true, source: 'remote' }, false, 'hidden'],
-    ['本地收录黄标', { is_cataloged: true, source: 'local' }, false, 'collected'],
-    ['已提交本地收录', { is_cataloged: true, status: 'submitted' }, false, 'collected'],
-    ['草稿行', { is_cataloged: true, source: 'custom' }, false, 'collected'],
-    ['未收录但草稿已存在', { is_cataloged: false }, true, 'collected'],
-    ['未收录', { is_cataloged: false }, false, 'available'],
-    ['收录位缺席按未收录', {}, false, 'available'],
-  ] as const)('%s', (_label, app, draft, expected) => {
-    expect(resolveDetailCollectState(app, draft)).toBe(expected);
-  });
-});
-
-describe('Header 收录按钮', () => {
+describe('Header 移入收录按钮', () => {
   it('未收录：渲染可点击按钮，点击触发移入', () => {
     const onMoveIn = vi.fn();
     renderHeader(fixture({ is_cataloged: false }), { onMoveIn });
-    const btn = screen.getByTestId('detail-collect-btn');
+    const btn = screen.getByTestId('detail-move-in-btn');
     expect(btn.getAttribute('aria-pressed')).toBe('false');
     expect(btn.getAttribute('aria-label')).toBe('收录');
     fireEvent.click(btn);
@@ -117,37 +103,44 @@ describe('Header 收录按钮', () => {
 
   it('草稿已存在：按下态且点击不再移入', () => {
     const onMoveIn = vi.fn();
-    renderHeader(fixture({ is_cataloged: false }), { onMoveIn, isDraftExisting: true });
-    const btn = screen.getByTestId('detail-collect-btn');
+    renderHeader(fixture({ is_cataloged: false }), { onMoveIn, isCustomExisting: true });
+    const btn = screen.getByTestId('detail-move-in-btn');
     expect(btn.getAttribute('aria-pressed')).toBe('true');
-    expect(btn.getAttribute('aria-label')).toBe('已收录');
+    expect(btn.getAttribute('aria-label')).toBe('已移入收录');
     fireEvent.click(btn);
     expect(onMoveIn).not.toHaveBeenCalled();
   });
 
-  it('移入进行中：点击被忽略', () => {
+  it('本地库黄标：按下态', () => {
+    renderHeader(fixture({ is_cataloged: true, source: 'local' }), { onMoveIn: vi.fn() });
+    expect(screen.getByTestId('detail-move-in-btn').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('移入进行中：禁用', () => {
     const onMoveIn = vi.fn();
     renderHeader(fixture({ is_cataloged: false }), { onMoveIn, isMovingIn: true });
-    const btn = screen.getByTestId('detail-collect-btn');
+    const btn = screen.getByTestId('detail-move-in-btn') as HTMLButtonElement;
     expect(btn.getAttribute('aria-label')).toBe('收录中…');
-    fireEvent.click(btn);
-    expect(onMoveIn).not.toHaveBeenCalled();
+    expect(btn.disabled).toBe(true);
   });
 
-  it('官方收录不渲染', () => {
-    renderHeader(fixture({ is_cataloged: true, is_verified: true }), { onMoveIn: vi.fn() });
-    expect(screen.queryByTestId('detail-collect-btn')).toBeNull();
+  it.each([
+    ['蓝标', fixture({ is_cataloged: true, is_verified: true }), false],
+    ['远端目录行（转正归档草稿仍在草稿集）', fixture({ is_cataloged: true, source: 'remote' }), true],
+  ])('精选收录不渲染：%s', (_label, app, existing) => {
+    renderHeader(app, { onMoveIn: vi.fn(), isCustomExisting: existing });
+    expect(screen.queryByTestId('detail-move-in-btn')).toBeNull();
   });
 
   it('加载中且收录位未落定时不渲染', () => {
     const app = fixture({ isLoading: true });
     delete (app as { is_cataloged?: unknown }).is_cataloged;
     renderHeader(app, { onMoveIn: vi.fn() });
-    expect(screen.queryByTestId('detail-collect-btn')).toBeNull();
+    expect(screen.queryByTestId('detail-move-in-btn')).toBeNull();
   });
 
   it('未传 onMoveIn 不渲染', () => {
     renderHeader(fixture({ is_cataloged: false }));
-    expect(screen.queryByTestId('detail-collect-btn')).toBeNull();
+    expect(screen.queryByTestId('detail-move-in-btn')).toBeNull();
   });
 });
