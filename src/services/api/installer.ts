@@ -62,6 +62,11 @@ export async function launchApp(appId: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.launchApp, { appId });
 }
 
+/** 手动探测单个应用版本（运行其主程序的 `--version`），返回探测到的版本号并已写回安装记录。 */
+export async function probeAppVersion(appId: string): Promise<string> {
+  return tauriInvoke<string>(CMD.probeAppVersion, { appId });
+}
+
 export async function checkForUpdates(forceRefresh = false): Promise<UpdateItem[]> {
   return tauriInvoke<UpdateItem[]>(CMD.checkForUpdates, { forceRefresh });
 }

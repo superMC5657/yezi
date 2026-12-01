@@ -56,6 +56,11 @@ export function useMyAppsState({
     onAppUpdateRemovedRef.current(id);
   }, []);
 
+  const onVersionDetectedRef = useRef<() => void>(() => {});
+  const notifyVersionDetected = useCallback(() => {
+    onVersionDetectedRef.current();
+  }, []);
+
   const installDomain = useInstallState({
     currentView,
     apps: catalogLists.apps,
@@ -63,6 +68,7 @@ export function useMyAppsState({
     t,
     onAppRemoved: notifyUpdateRemoved,
     onAppInstalled: notifyUpdateRemoved,
+    onVersionDetected: notifyVersionDetected,
     installedState,
   });
   const installExecutor = useMemo(
@@ -82,6 +88,7 @@ export function useMyAppsState({
     installExecutor,
   });
   onAppUpdateRemovedRef.current = updatesDomain.handleInstalledAppRemoved;
+  onVersionDetectedRef.current = updatesDomain.refreshUpdatesSnapshotFromDb;
   const { loadInstalledApps } = installDomain;
 
   // 受管态门控：已装列表首读落定（成功或失败）即可信；IPC 迟迟不回时超时放行，避免中性占位永久悬挂。

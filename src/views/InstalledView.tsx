@@ -39,7 +39,11 @@ import {
   resolveAppIconInfo,
   resolveInstalledAppName,
 } from '../utils/appHelper';
-import { InstalledItemActions, type RowUpdateActions } from './InstalledView/InstalledItemActions';
+import {
+  InstalledItemActions,
+  type ConfirmActionKind,
+  type RowUpdateActions,
+} from './InstalledView/InstalledItemActions';
 import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
 import { CheckProgressBanner } from './InstalledView/CheckProgressBanner';
@@ -97,6 +101,8 @@ interface InstalledViewProps extends AppContextProps {
   onLaunch?: (id: string) => void;
   onUninstall?: (id: string) => void;
   onUnmanage?: (id: string) => void;
+  /** 手动探测单个版本未知应用的版本（运行其主程序 `--version`）；返回是否成功。 */
+  onProbeVersion?: (id: string) => Promise<boolean>;
   onScanSystemApps?: () => void;
   updateRules?: UpdateRule[];
   /** 规则按钮角标；缺席时按 `updateRules.length` 计。 */
@@ -136,6 +142,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     onLaunch: rawOnLaunch,
     onUninstall: rawOnUninstall,
     onUnmanage: rawOnUnmanage,
+    onProbeVersion: rawOnProbeVersion,
     onScanSystemApps,
     updateRules: rawUpdateRules,
     updateRulesCount,
@@ -164,6 +171,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const onLaunch = rawOnLaunch ?? myApps?.handleLaunchApp ?? NOOP;
   const onUninstall = rawOnUninstall ?? myApps?.handleUninstallApp ?? NOOP;
   const onUnmanage = rawOnUnmanage ?? myApps?.handleUnmanageApp;
+  const onProbeVersion = rawOnProbeVersion ?? myApps?.handleProbeVersion;
   const updateRules = rawUpdateRules ?? myApps?.updateRules ?? EMPTY_RULES;
   const onToggleRuleFrozen = rawOnToggleRuleFrozen ?? myApps?.handleToggleRuleFrozen;
   const onToggleRuleHidden = rawOnToggleRuleHidden ?? myApps?.handleToggleRuleHidden;
@@ -172,8 +180,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const totalInstalledCount = rawTotalInstalledCount ?? myApps?.installedApps.length;
   const installedPlatformRows = rawInstalledPlatformRows ?? myApps?.installedPlatformRows;
   const { t, i18n } = useTranslation();
-  const [confirmingUninstallId, setConfirmingUninstallId] = useState<string | null>(null);
-  const [confirmingUnmanageId, setConfirmingUnmanageId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{ kind: ConfirmActionKind; id: string } | null>(null);
+  const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const resetTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
@@ -335,31 +343,47 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     }
   };
 
+  const confirmOrRun = (kind: ConfirmActionKind, id: string, run: () => void) => {
+    if (pendingConfirm?.kind === kind && pendingConfirm.id === id) {
+      setPendingConfirm(null);
+      run();
+      return;
+    }
+    setPendingConfirm({ kind, id });
+    resetLater(
+      () => setPendingConfirm((prev) => (prev?.kind === kind && prev.id === id ? null : prev)),
+      4000,
+    );
+  };
+
   const handleTriggerUninstall = (id: string) => {
     if (uninstallingAppIds?.has(normalizeId(id))) return;
-    if (confirmingUninstallId === id) {
-      onUninstall(id);
-      setConfirmingUninstallId(null);
-    } else {
-      setConfirmingUninstallId(id);
-      setConfirmingUnmanageId(null);
-      resetLater(() => setConfirmingUninstallId((prev) => (prev === id ? null : prev)), 4000);
-    }
+    confirmOrRun('uninstall', id, () => onUninstall(id));
   };
 
   const handleTriggerUnmanage = (id: string) => {
-    if (confirmingUnmanageId === id) {
+    confirmOrRun('unmanage', id, () => {
       if (onUnmanage) {
         onUnmanage(id);
       } else {
         onUninstall(id);
       }
-      setConfirmingUnmanageId(null);
-    } else {
-      setConfirmingUnmanageId(id);
-      setConfirmingUninstallId(null);
-      resetLater(() => setConfirmingUnmanageId((prev) => (prev === id ? null : prev)), 4000);
-    }
+    });
+  };
+
+  // 探测版本会运行该程序，需二次确认；确认后单次执行，进行中不可重复触发。
+  const handleTriggerProbeVersion = (id: string) => {
+    if (!onProbeVersion || probingIds.has(id)) return;
+    confirmOrRun('probe', id, () => {
+      setProbingIds((prev) => new Set(prev).add(id));
+      void onProbeVersion(id).finally(() => {
+        setProbingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      });
+    });
   };
 
   const handleCopyPath = async (id: string, path: string) => {
@@ -698,14 +722,12 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       isHidden={false}
                       isMenuOpen={isMenuOpen}
                       isUninstallingLoading={uninstallingAppIds?.has(appKey)}
-                      confirmingUninstallId={confirmingUninstallId}
-                      confirmingUnmanageId={confirmingUnmanageId}
+                      confirmingKind={pendingConfirm?.id === app.app_id ? pendingConfirm.kind : null}
+                      isProbingVersion={probingIds.has(app.app_id)}
                       onTriggerUninstall={handleTriggerUninstall}
                       onTriggerUnmanage={handleTriggerUnmanage}
-                      onCancelConfirm={() => {
-                        setConfirmingUninstallId(null);
-                        setConfirmingUnmanageId(null);
-                      }}
+                      onTriggerProbeVersion={onProbeVersion ? handleTriggerProbeVersion : undefined}
+                      onCancelConfirm={() => setPendingConfirm(null)}
                       onLaunch={onLaunch}
                       onOpenDetail={onOpenDetail}
                       onCopyPath={(id, path) => void handleCopyPath(id, path)}
