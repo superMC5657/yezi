@@ -1,6 +1,6 @@
 /** 测试 `SettingsView` 保存自定义应用收录源时的二次确认与持久化交互。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../i18n';
 
 vi.mock('../services/api', () => {
@@ -241,8 +241,8 @@ describe('SettingsView custom catalog source confirm', () => {
   });
 });
 
-describe('SettingsView proxy save failure', () => {
-  it('镜像切换失败：不持久化 active_mirror，失败反馈留在反馈位', async () => {
+describe('SettingsView proxy save', () => {
+  it('镜像切换失败：不持久化 active_mirror，错误留在行内', async () => {
     const onSelectMirror = vi.fn(async () => {
       throw new Error('switchMirror rejected');
     });
@@ -254,56 +254,72 @@ describe('SettingsView proxy save failure', () => {
     fireEvent.click(screen.getByText('保存'));
 
     await waitFor(() => {
-      expect(screen.getByText(/代理保存失败/)).toBeTruthy();
+      expect(screen.getByTestId('proxy-error').textContent).toMatch(/代理保存失败/);
     });
-    const fb = screen.getByTestId('proxy-feedback');
-    expect(fb.getAttribute('data-error')).toBe('true');
-    expect(fb.style.color).toContain('var(--status-danger)');
     expect(onSelectMirror).toHaveBeenCalledWith('https://bad.example.com');
     expect(calls).toEqual([]);
   });
 
-  it('前一次保存成功的 3.5s 定时器不会抹掉随后的保存失败错误（F-37）', async () => {
-    vi.useFakeTimers();
+  it('保存成功不出任何提示；失败错误留在行内，下次保存成功时清除', async () => {
+    const toasts: unknown[] = [];
+    const onToast = (e: Event): void => {
+      toasts.push((e as CustomEvent).detail);
+    };
+    window.addEventListener('zstore:toast', onToast);
     try {
       const onSelectMirror = vi
         .fn()
         .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('bad mirror'));
-      renderSettings(baseSettings(), onSelectMirror);
+        .mockRejectedValueOnce(new Error('bad mirror'))
+        .mockResolvedValueOnce(undefined);
+      const { calls } = renderSettings(baseSettings(), onSelectMirror);
       const input = screen.getByPlaceholderText(/留空为直连/);
-      const saveBtn = screen.getByText('保存');
+      const saveBtn = screen.getByText('保存').closest('button')!;
 
-      // 第一次成功：启动 3.5s 清空定时器
-      fireEvent.change(input, { target: { value: 'https://good.example.com' } });
+      fireEvent.change(input, { target: { value: 'good.example.com' } });
       fireEvent.click(saveBtn);
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
+      await waitFor(() => {
+        expect(calls).toEqual([{ key: 'active_mirror', value: 'https://good.example.com' }]);
       });
-      expect(screen.getByTestId('proxy-feedback').getAttribute('data-error')).toBe('false');
+      expect(saveBtn.querySelector('svg')).toBeNull();
+      expect(screen.queryByTestId('proxy-error')).toBeNull();
 
-      // 1s 后第二次失败：应清掉之前的成功定时器并保留错误反馈
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
       fireEvent.change(input, { target: { value: 'https://bad.example.com' } });
       fireEvent.click(saveBtn);
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
+      await waitFor(() => {
+        expect(screen.getByTestId('proxy-error').textContent).toContain('代理保存失败');
       });
-      expect(screen.getByTestId('proxy-feedback').getAttribute('data-error')).toBe('true');
 
-      // 推进超过原 3.5s 窗口后错误提示依然存在
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(4000);
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.click(saveBtn);
+      await waitFor(() => {
+        expect(screen.queryByTestId('proxy-error')).toBeNull();
       });
-      const fb = screen.getByTestId('proxy-feedback');
-      expect(fb.getAttribute('data-error')).toBe('true');
-      expect(fb.textContent).toContain('代理保存失败');
+      expect(calls.at(-1)).toEqual({ key: 'active_mirror', value: 'direct' });
+      expect(toasts).toEqual([]);
     } finally {
-      vi.useRealTimers();
+      window.removeEventListener('zstore:toast', onToast);
+    }
+  });
+});
+
+describe('SettingsView setting changes', () => {
+  it('切换主题 / 语言等设置项不出现任何「已应用」徽标或 Toast', async () => {
+    const toasts: unknown[] = [];
+    const onToast = (e: Event): void => {
+      toasts.push((e as CustomEvent).detail);
+    };
+    window.addEventListener('zstore:toast', onToast);
+    try {
+      renderSettings(baseSettings());
+      const container = document.body;
+      fireEvent.click(screen.getByText('明亮'));
+      fireEvent.click(screen.getByText('125%'));
+      const badges = Array.from(container.querySelectorAll('.setting-applied-badge')).map((el) => el.textContent);
+      expect(badges.some((text) => /明亮|125%/.test(text ?? ''))).toBe(false);
+      expect(toasts).toEqual([]);
+    } finally {
+      window.removeEventListener('zstore:toast', onToast);
     }
   });
 });

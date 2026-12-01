@@ -363,8 +363,6 @@ export function useSearchState({
           if (!pageRes.is_stale) {
             persistOnlinePage(q, 1, deduped, hasMore, hasPrivate);
           }
-          // 后台重验静默完成，不重复提示。
-          if (!hadCacheHit) showToast(t('search.online_success'), 'success');
         } else {
           // 同词缓存已直展时不清空。
           if (hadCacheHit) return;

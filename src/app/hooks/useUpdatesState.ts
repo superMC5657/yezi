@@ -235,7 +235,6 @@ export function useUpdatesState({
     isUpdatingAllRef.current = true;
     setIsUpdatingAll(true);
     try {
-      showToastRef.current(tRef.current('toast.batch_update_starting'), 'info');
       let successCount = 0;
       let failCount = 0;
       const updatedIds = new Set<string>();
@@ -281,7 +280,6 @@ export function useUpdatesState({
   const handleCheckUpdates = async (
     countVisibleUpdatable?: (updates: UpdateItem[], rules: UpdateRule[]) => number,
   ) => {
-    showToastRef.current(tRef.current('toast.checking_updates'), 'info');
     setIsCheckingUpdates(true);
     setUpdateCheckProgress({ checked: 0, total: 0, app_id: '', app_name: '' });
     try {

@@ -222,7 +222,6 @@ export const App: React.FC = () => {
       openCollection: setActiveCollection,
     },
     showToast,
-    t,
   });
 
   // 应用级订阅总线
@@ -329,10 +328,9 @@ export const App: React.FC = () => {
   const handleClearRecentViews = () => {
     maskRecentViews(recentlyViewedApps);
     setRecentlyViewedApps([]);
-    showToast(t('toast.clear_history_success'), 'info');
   };
 
-  // 切换收藏状态（稳定回调，供 memo 卡片复用；入口归一，读写一致；批量调用可传 silent 静默并凭返回值汇总）
+  // 切换收藏状态（稳定回调，供 memo 卡片复用；入口归一，读写一致）。成功由按钮态呈现不弹 Toast；批量调用可传 silent 连失败也静默、凭返回值汇总
   // 后端 reject 时保持原态：收藏集合仅在成功后更新，失败无乐观态可回滚
   const handleToggleFavorite = useCallback(async (id: string, options?: { silent?: boolean }): Promise<boolean> => {
     const key = normalizeId(id);
@@ -347,17 +345,8 @@ export const App: React.FC = () => {
     }
     setFavoriteIds((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-        if (!options?.silent) {
-          showToast(t('toast.favorite_removed'), 'info');
-        }
-      } else {
-        next.add(key);
-        if (!options?.silent) {
-          showToast(t('toast.favorite_added'), 'success');
-        }
-      }
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
     return true;
@@ -669,7 +658,6 @@ export const App: React.FC = () => {
           sha256={stagedDeepLinkSha256}
           onCancel={() => {
             setStagedDeepLinkInstall(null);
-            showToast(t('toast.deeplink_cancelled'), 'info');
           }}
           onConfirm={() => {
             const id = stagedDeepLinkInstall;
@@ -688,10 +676,7 @@ export const App: React.FC = () => {
           appName={myApps.unverifiedInstallPrompt.id}
           repoLine={myApps.unverifiedInstallPrompt.id}
           source={t('install_confirm.unverified_source')}
-          onCancel={() => {
-            myApps.dismissUnverifiedInstall();
-            showToast(t('toast.unverified_install_cancelled'), 'info');
-          }}
+          onCancel={myApps.dismissUnverifiedInstall}
           onConfirm={myApps.confirmUnverifiedInstall}
         />
       )}

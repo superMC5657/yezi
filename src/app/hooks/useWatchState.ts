@@ -105,13 +105,8 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
       }
       setWatchedIds((prev) => {
         const next = new Set(prev);
-        if (next.has(key)) {
-          next.delete(key);
-          showToastRef.current(tRef.current('toast.watch_unfollowed'), 'info');
-        } else {
-          next.add(key);
-          showToastRef.current(tRef.current('toast.watch_followed'), 'success');
-        }
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
         return next;
       });
       if (isWatched) {

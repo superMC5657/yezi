@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import {
   RotateCcw,
   Zap,
-  Check,
   ChevronUp,
   ChevronDown,
   RefreshCw,
@@ -12,11 +11,6 @@ import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
 
 export interface CatalogSyncFeedback {
   message: string;
-  isError: boolean;
-}
-
-export interface ProxyFeedback {
-  text: string;
   isError: boolean;
 }
 
@@ -29,14 +23,12 @@ interface NetworkDataSectionProps {
     latency_ms: number;
     text: string;
   } | null;
-  proxyFeedback: ProxyFeedback | null;
-  highlightRow: string | null;
-  activeNotice: { key: string; text: string } | null;
+  /** 保存代理失败的文案；成功不提示。 */
+  proxyError: string | null;
   handleTestProxy: () => void;
   handleSaveProxy: () => void;
   catalogSourceUrl: string;
   setCatalogSourceUrl: (url: string) => void;
-  setCatalogUrlSaved: (saved: boolean) => void;
   isSyncingCatalog: boolean;
   syncFeedback: CatalogSyncFeedback | null;
   showAdvancedSource: boolean;
@@ -45,7 +37,6 @@ interface NetworkDataSectionProps {
   setIsCatalogSourceConfirming: (confirming: boolean) => void;
   handleSyncCatalog: () => void;
   handleSaveCatalogSource: () => void;
-  catalogUrlSaved: boolean;
 }
 
 export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
@@ -53,14 +44,11 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   setProxyInput,
   isTestingProxy,
   proxyTestResult,
-  proxyFeedback,
-  highlightRow,
-  activeNotice,
+  proxyError,
   handleTestProxy,
   handleSaveProxy,
   catalogSourceUrl,
   setCatalogSourceUrl,
-  setCatalogUrlSaved,
   isSyncingCatalog,
   syncFeedback,
   showAdvancedSource,
@@ -69,7 +57,6 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   setIsCatalogSourceConfirming,
   handleSyncCatalog,
   handleSaveCatalogSource,
-  catalogUrlSaved,
 }) => {
   const { t } = useTranslation();
 
@@ -79,7 +66,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
         <OAuthAccountCard />
       </div>
 
-      <div className={`settings-row ${highlightRow === 'proxy' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 510 }}>{t('settings.proxy_title')}</span>
@@ -99,23 +86,16 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                 <span>{proxyTestResult.text}</span>
               </span>
             )}
-            {proxyFeedback && (
+            {proxyError && (
               <span
-                data-testid="proxy-feedback"
-                data-error={proxyFeedback.isError ? 'true' : 'false'}
+                data-testid="proxy-error"
                 style={{
                   fontSize: 'var(--font-sm)',
-                  color: proxyFeedback.isError ? 'var(--status-danger)' : 'var(--status-success, #10b981)',
+                  color: 'var(--status-danger)',
                   fontWeight: 500,
                 }}
               >
-                {proxyFeedback.text}
-              </span>
-            )}
-            {activeNotice?.key === 'proxy' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
+                {proxyError}
               </span>
             )}
           </div>
@@ -124,7 +104,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
         <div className="settings-input-group" style={{ maxWidth: '460px' }}>
           <input
             type="text"
-            className={`settings-input ${highlightRow === 'proxy' ? 'input-highlight' : ''}`}
+            className="settings-input"
             value={proxyInput}
             onChange={(e) => setProxyInput(e.target.value)}
             placeholder={t('settings.proxy_placeholder')}
@@ -143,23 +123,15 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             className="btn-fluent btn-fill btn-compact"
             onClick={handleSaveProxy}
           >
-            {t('settings.save_proxy')}
+            <span>{t('settings.save_proxy')}</span>
           </button>
         </div>
       </div>
 
-      <div className={`settings-row ${highlightRow === 'catalog_source' || highlightRow === 'catalog_sync' ? 'row-highlight' : ''}`} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
+      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
           <div className="settings-row-info">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontWeight: 510 }}>{t('settings.catalog_sync_title')}</span>
-              {(activeNotice?.key === 'catalog_source' || activeNotice?.key === 'catalog_sync') && (
-                <span className="setting-applied-badge">
-                  <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                  <span>{activeNotice.text}</span>
-                </span>
-              )}
-            </div>
+            <span style={{ fontWeight: 510 }}>{t('settings.catalog_sync_title')}</span>
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button
@@ -196,7 +168,6 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
               value={catalogSourceUrl}
               onChange={(e) => {
                 setCatalogSourceUrl(e.target.value);
-                setCatalogUrlSaved(false);
                 setIsCatalogSourceConfirming(false);
               }}
               placeholder="https://.../catalog.json"
@@ -224,8 +195,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                 className="btn-fluent btn-fill btn-compact"
                 onClick={handleSaveCatalogSource}
               >
-                {catalogUrlSaved && <Check size={13} />}
-                <span>{catalogUrlSaved ? t('common.save') : t('settings.catalog_save_btn')}</span>
+                <span>{t('settings.catalog_save_btn')}</span>
               </button>
             )}
           </div>
