@@ -1,12 +1,15 @@
 /** 测试系统应用导入确认弹窗的置信度默认勾选与提交载荷构造。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AppMatchResult, ImportAppRequest } from '../types';
+import type { AppMatchResult, CustomScanDirEntry, ImportAppRequest } from '../types';
 import i18n from '../i18n';
 
 const hooks = vi.hoisted(() => ({
   scan: vi.fn<() => Promise<AppMatchResult[]>>(),
   importApps: vi.fn<(apps: ImportAppRequest[]) => Promise<number>>(),
+  listDirs: vi.fn<() => Promise<CustomScanDirEntry[]>>(),
+  saveDirs: vi.fn<(dirs: string[]) => Promise<CustomScanDirEntry[]>>(),
+  selectFolder: vi.fn<() => Promise<string | null>>(),
 }));
 
 vi.mock('../services/api', () => {
@@ -17,6 +20,9 @@ vi.mock('../services/api', () => {
         if (prop === 'then') return undefined;
         if (prop === 'scanAndMatchLocalApps') return () => hooks.scan();
         if (prop === 'importMatchedApps') return (apps: ImportAppRequest[]) => hooks.importApps(apps);
+        if (prop === 'listCustomScanDirs') return () => hooks.listDirs();
+        if (prop === 'saveCustomScanDirs') return (dirs: string[]) => hooks.saveDirs(dirs);
+        if (prop === 'selectFolder') return () => hooks.selectFolder();
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
       },
@@ -91,12 +97,20 @@ function checkboxOf(name: string): HTMLInputElement {
   return rowOf(name).querySelector('input[type="checkbox"]') as HTMLInputElement;
 }
 
-async function renderModal() {
-  hooks.scan.mockResolvedValue(RESULTS);
+async function renderModal(
+  results: AppMatchResult[] = RESULTS,
+  dirs: CustomScanDirEntry[] = [],
+) {
+  hooks.scan.mockResolvedValue(results);
+  hooks.listDirs.mockResolvedValue(dirs);
   const onImportSuccess = vi.fn();
   const onClose = vi.fn();
   render(<AppImportModal isOpen onClose={onClose} onImportSuccess={onImportSuccess} />);
-  await waitFor(() => expect(screen.getByText('VS Code', { selector: 'span' })).toBeTruthy());
+  if (results.length > 0) {
+    await waitFor(() => expect(screen.getByText(results[0].name, { selector: 'span' })).toBeTruthy());
+  } else {
+    await waitFor(() => expect(hooks.scan).toHaveBeenCalled());
+  }
   return { onImportSuccess, onClose };
 }
 
@@ -167,5 +181,82 @@ describe('AppImportModal', () => {
       installed_at: 1_700_000_000,
     });
     await waitFor(() => expect(onImportSuccess).toHaveBeenCalledWith(3));
+  });
+
+  it('adds and removes custom scan directories, displays missing markers & errors, and re-scans', async () => {
+    hooks.selectFolder.mockResolvedValueOnce('D:\\PortableApps');
+    hooks.saveDirs
+      .mockResolvedValueOnce([
+        { path: 'D:\\MissingDir', exists: false },
+        { path: 'D:\\PortableApps', exists: true },
+      ])
+      .mockResolvedValueOnce([{ path: 'D:\\PortableApps', exists: true }]);
+
+    await renderModal(RESULTS, [{ path: 'D:\\MissingDir', exists: false }]);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.custom_paths_add')));
+
+    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\MissingDir', 'D:\\PortableApps']));
+    await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('D:\\MissingDir')).toBeTruthy();
+    expect(screen.getByText(new RegExp(i18n.t('import_modal.custom_paths_missing')))).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByLabelText(`${i18n.t('import_modal.custom_paths_remove')} D:\\MissingDir`),
+    );
+    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\PortableApps']));
+    await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(3));
+
+    // 校验错误展示而不清空扫描结果
+    hooks.selectFolder.mockResolvedValueOnce('C:\\');
+    hooks.saveDirs.mockRejectedValueOnce(new Error('不允许添加磁盘或文件系统根目录: C:\\'));
+    fireEvent.click(screen.getByText(i18n.t('import_modal.custom_paths_add')));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('不允许添加磁盘或文件系统根目录'));
+  });
+
+  it('switches inline between primary and alternative sources and submits chosen install_method', async () => {
+    const dualMatch: AppMatchResult = {
+      ...match('anomalyco/opencode', 'OpenCode', 'OpenCode', 0.96, 'high', ['exact_name', 'executable'], {
+        source_kind: 'registry',
+      }),
+      alternative_sources: [
+        {
+          scanned: {
+            display_name: 'opencode-ai',
+            display_version: '1.2.3',
+            install_location: 'D:\\nodejs\\node_modules\\opencode-ai',
+            display_icon: 'D:\\nodejs\\opencode.cmd',
+            source_kind: 'npm',
+            package_name: 'opencode-ai',
+            cli_command: 'opencode',
+            repository_url: 'anomalyco/opencode',
+          },
+          local_version: '1.2.3',
+          confidence: 0.78,
+          confidence_tier: 'high',
+          resolved_executable_path: 'D:\\nodejs\\opencode.cmd',
+          match_reasons: ['repository_coord'],
+        },
+      ],
+    };
+
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([dualMatch]);
+
+    const switcher = screen.getByLabelText(
+      `OpenCode ${i18n.t('import_modal.source_switch_label')}`,
+    ) as HTMLSelectElement;
+    fireEvent.change(switcher, { target: { value: '1' } });
+    expect(rowOf('OpenCode').textContent).toContain('opencode-ai');
+    expect(rowOf('OpenCode').textContent).toContain('v1.2.3');
+
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledTimes(1));
+    expect(hooks.importApps.mock.calls[0][0][0]).toMatchObject({
+      app_id: 'anomalyco/opencode',
+      version: '1.2.3',
+      install_path: 'D:\\nodejs\\node_modules\\opencode-ai',
+      install_method: 'npm',
+      package_name: 'opencode-ai',
+    });
   });
 });

@@ -14,6 +14,7 @@ pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "font_size",
     "portable_dir",
     "download_dir",
+    "custom_scan_dirs",
     "active_mirror",
     "launch_on_startup",
     "update_frequency",

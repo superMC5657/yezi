@@ -53,6 +53,7 @@ const buildBackupSettings = (
     font_size: settings.font_size as string | undefined,
     portable_dir: settings.portable_dir as string | undefined,
     download_dir: settings.download_dir as string | undefined,
+    custom_scan_dirs: settings.custom_scan_dirs as string | undefined,
     active_mirror: settings.active_mirror as string | undefined,
     launch_on_startup: toOptionalBool(settings.launch_on_startup),
     update_frequency: settings.update_frequency as string | undefined,

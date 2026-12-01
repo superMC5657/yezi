@@ -7,6 +7,7 @@ import {
   type HydratedRepoCard,
   type ImportAppRequest,
   type MatchReason,
+  type MatchedSourceCandidate,
   type RecommendationReason,
   type SearchListCacheEntry,
   type SimilarAppItem,
@@ -420,6 +421,7 @@ interface DemoScanSample {
   executable?: string;
   confidence: number;
   reasons: MatchReason[];
+  alternativeSources?: MatchedSourceCandidate[];
 }
 
 const DEMO_SCAN_SAMPLES: readonly DemoScanSample[] = [
@@ -432,6 +434,37 @@ const DEMO_SCAN_SAMPLES: readonly DemoScanSample[] = [
     executable: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
     confidence: 1,
     reasons: ['exact_name', 'executable', 'publisher'],
+  },
+  {
+    id: 'anomalyco/opencode',
+    displayName: 'OpenCode',
+    version: '1.2.4',
+    publisher: 'Anomaly',
+    location: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\OpenCode',
+    executable: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\OpenCode\\OpenCode.exe',
+    confidence: 0.96,
+    reasons: ['exact_name', 'executable'],
+    alternativeSources: [
+      {
+        scanned: {
+          display_name: 'opencode-ai',
+          display_version: '1.2.3',
+          publisher: 'Anomaly',
+          install_location: 'C:\\Users\\Demo\\AppData\\Roaming\\npm\\node_modules\\opencode-ai',
+          display_icon: 'C:\\Users\\Demo\\AppData\\Roaming\\npm\\opencode.cmd',
+          registry_key: 'opencode-ai',
+          source_kind: 'npm',
+          repository_url: 'anomalyco/opencode',
+          package_name: 'opencode-ai',
+          cli_command: 'opencode',
+        },
+        local_version: '1.2.3',
+        confidence: 0.78,
+        confidence_tier: 'high',
+        resolved_executable_path: 'C:\\Users\\Demo\\AppData\\Roaming\\npm\\opencode.cmd',
+        match_reasons: ['repository_coord'],
+      },
+    ],
   },
   {
     id: 'obsproject/obs-studio',
@@ -516,6 +549,7 @@ export function handleScanAndMatchLocalApps(): AppMatchResult[] {
       confidence_tier: tier,
       resolved_executable_path: sample.executable,
       match_reasons: sample.reasons,
+      ...(sample.alternativeSources ? { alternative_sources: sample.alternativeSources } : {}),
     });
   }
   return out;
@@ -534,15 +568,17 @@ export function handleImportMatchedApps(a: InvokeArgs): number {
     const s = findSummary(req.app_id);
     const id = s?.id ?? req.app_id;
     if (list.some((i) => i.app_id.toLowerCase() === id.toLowerCase())) continue;
+    const method = req.install_method?.trim() || 'system_import';
+    const isNodePm = method === 'npm' || method === 'pnpm' || method === 'yarn' || method === 'bun';
     list.push({
       app_id: id,
       app_name: req.app_name || s?.name || id,
       version: req.version ?? '',
       installed_at: req.installed_at ?? now,
-      install_method: 'system_import',
+      install_method: method,
       install_path: req.install_path ?? '',
-      asset_name: '',
-      asset_sha256: '',
+      asset_name: isNodePm ? (req.package_name ?? '') : method === 'portable_zip' ? 'portable_detected' : '',
+      asset_sha256: isNodePm ? 'package_manager_managed' : '',
       uninstall_command: req.uninstall_command,
       icon: s?.icon,
       icon_bg: s?.icon_bg,

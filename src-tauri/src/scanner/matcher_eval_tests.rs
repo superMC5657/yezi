@@ -503,3 +503,152 @@ fn linux_platform_index_recalls_linux_identifiers_and_windows_fallback() {
         "expected linux fallback from windows .exe identifier: {npp:?}"
     );
 }
+
+fn eval_node_raw(
+    pkg: &str,
+    cli: Option<&str>,
+    repo: Option<&str>,
+    version: &str,
+) -> ScannedRawApp {
+    ScannedRawApp {
+        display_name: pkg.to_string(),
+        display_version: version.to_string(),
+        publisher: None,
+        install_location: Some(format!(r"C:\Users\demo\AppData\Roaming\npm\node_modules\{pkg}")),
+        display_icon: None,
+        uninstall_string: None,
+        installed_at: None,
+        registry_key: Some(pkg.to_string()),
+        source_kind: Some(super::types::SourceKind::Npm),
+        repository_url: repo.map(str::to_string),
+        package_name: Some(pkg.to_string()),
+        cli_command: cli.map(str::to_string),
+    }
+}
+
+#[test]
+fn real_catalog_node_pm_uncataloged_zero_false_positives() {
+    let catalog = real_catalog();
+    let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
+    let uncataloged = [
+        ("typescript", Some("tsc"), Some("microsoft/TypeScript")),
+        ("eslint", Some("eslint"), Some("eslint/eslint")),
+        ("prettier", Some("prettier"), Some("prettier/prettier")),
+        ("npm-check-updates", Some("ncu"), Some("raineorshine/npm-check-updates")),
+        ("nodemon", Some("nodemon"), Some("remy/nodemon")),
+        ("tsx", Some("tsx"), Some("privatenumber/tsx")),
+        ("ts-node", Some("ts-node"), Some("TypeStrong/ts-node")),
+        ("pnpm", Some("pnpm"), Some("pnpm/pnpm")),
+        ("yarn", Some("yarn"), Some("yarnpkg/berry")),
+        ("corepack", Some("corepack"), Some("nodejs/corepack")),
+        ("@anthropic-ai/sdk", None, Some("anthropics/anthropic-sdk-typescript")),
+    ];
+    let scanned: Vec<ScannedRawApp> = uncataloged
+        .iter()
+        .map(|(pkg, cli, repo)| eval_node_raw(pkg, *cli, *repo, "1.0.0"))
+        .collect();
+
+    let results = super::AppScanner::match_with_index(&scanned, &index);
+    assert!(
+        results.is_empty(),
+        "uncataloged global Node packages must produce zero matches, got: {results:?}"
+    );
+}
+
+#[test]
+fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
+    use super::types::{MatchReason, SourceKind};
+
+    let catalog = real_catalog();
+    let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
+    let scanned = [
+        eval_node_raw("opencode-ai", Some("opencode"), Some("anomalyco/opencode"), "0.1.30"),
+        eval_node_raw("@openai/codex", Some("codex"), Some("openai/codex"), "0.1.0"),
+        ScannedRawApp {
+            display_name: "OpenCode Portable".to_string(),
+            display_version: "1.0.0".to_string(),
+            publisher: None,
+            install_location: Some(
+                r"C:\Users\demo\AppData\Local\Programs\z-store-apps\anomalyco-opencode".to_string(),
+            ),
+            display_icon: Some(
+                r"C:\Users\demo\AppData\Local\Programs\z-store-apps\anomalyco-opencode\OpenCode.exe"
+                    .to_string(),
+            ),
+            uninstall_string: None,
+            installed_at: None,
+            registry_key: Some("anomalyco-opencode".to_string()),
+            source_kind: Some(SourceKind::PortableDir),
+            repository_url: None,
+            package_name: None,
+            cli_command: None,
+        },
+    ];
+
+    // Separately verify each signal so multi-source grouping on anomalyco/opencode doesn't hide PortableDir.
+    let node_results = super::AppScanner::match_with_index(&scanned[..2], &index);
+    let opencode = node_results
+        .iter()
+        .find(|r| r.catalog_id == "anomalyco/opencode")
+        .expect("opencode-ai matched");
+    assert_eq!(opencode.confidence_tier, ConfidenceTier::High);
+    assert!(opencode.match_reasons.contains(&MatchReason::RepositoryCoord));
+
+    let codex = node_results
+        .iter()
+        .find(|r| r.catalog_id == "openai/codex")
+        .expect("@openai/codex matched");
+    assert_eq!(codex.confidence_tier, ConfidenceTier::High);
+    assert!(codex.match_reasons.contains(&MatchReason::RepositoryCoord));
+
+    let portable_results = super::AppScanner::match_with_index(&scanned[2..], &index);
+    assert_eq!(portable_results.len(), 1);
+    let portable = &portable_results[0];
+    assert_eq!(portable.catalog_id, "anomalyco/opencode");
+    assert_eq!(portable.confidence_tier, ConfidenceTier::High);
+    assert!(portable.match_reasons.contains(&MatchReason::PortableDirId));
+}
+
+#[test]
+fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
+    use super::types::SourceKind;
+
+    let catalog = real_catalog();
+    let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
+    let scanned = vec![
+        ScannedRawApp {
+            display_name: "OpenCode".to_string(),
+            display_version: "1.2.0".to_string(),
+            publisher: Some("anomalyco".to_string()),
+            install_location: Some(r"C:\Program Files\OpenCode".to_string()),
+            display_icon: Some(r"C:\Program Files\OpenCode\OpenCode.exe".to_string()),
+            uninstall_string: Some(r#""C:\Program Files\OpenCode\unins000.exe""#.to_string()),
+            installed_at: None,
+            registry_key: Some("OpenCode".to_string()),
+            source_kind: Some(SourceKind::Registry),
+            repository_url: None,
+            package_name: None,
+            cli_command: None,
+        },
+        eval_node_raw("opencode-ai", Some("opencode"), Some("anomalyco/opencode"), "0.1.30"),
+    ];
+
+    let results = super::AppScanner::match_with_index(&scanned, &index);
+    assert_eq!(
+        results.len(),
+        1,
+        "dual install must collapse into one grouped AppMatchResult, got: {results:?}"
+    );
+    let grouped = &results[0];
+    assert_eq!(grouped.catalog_id, "anomalyco/opencode");
+    assert_eq!(grouped.scanned.source_kind, Some(SourceKind::Registry));
+    assert_eq!(grouped.alternative_sources.len(), 1);
+    assert_eq!(
+        grouped.alternative_sources[0].scanned.source_kind,
+        Some(SourceKind::Npm)
+    );
+    assert_eq!(
+        grouped.alternative_sources[0].scanned.package_name.as_deref(),
+        Some("opencode-ai")
+    );
+}

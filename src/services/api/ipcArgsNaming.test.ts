@@ -259,6 +259,8 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.testProxy('http://proxy'));
     await swallow(settings.fetchTrendsText('https://example.com/t'));
     await swallow(settings.saveSetting('k', 'v'));
+    await swallow(settings.listCustomScanDirs());
+    await swallow(settings.saveCustomScanDirs(['D:\\Tools']));
     await swallow(settings.handleDeepLink('zstore://x'));
     await swallow(settings.importUserData('{}'));
     await swallow(settings.exportBackupFile('backup.json', '{}'));

@@ -453,6 +453,8 @@ export const LIST_FALLBACK = new Set([
   'get_favorites',
   'get_category_apps',
   'scan_and_match_local_apps',
+  'list_custom_scan_dirs',
+  'save_custom_scan_dirs',
   'get_update_rules',
   'get_search_history',
   'get_recently_viewed_apps',

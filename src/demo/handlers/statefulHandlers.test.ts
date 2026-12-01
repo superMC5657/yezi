@@ -20,6 +20,8 @@ import {
 import {
   handleGetSettings,
   handleImportUserData,
+  handleListCustomScanDirs,
+  handleSaveCustomScanDirs,
   handleSaveSetting,
   handleSwitchMirror,
 } from './settings';
@@ -232,5 +234,33 @@ describe('settings & icon cycle demo parity (F-23)', () => {
       expect(cycled!.level).toBeGreaterThanOrEqual(1);
       expect(cycled!.level).toBeLessThanOrEqual(cycled!.total_levels!);
     }
+  });
+
+  it('handleSaveCustomScanDirs validates, persists, and imports Node PM install_method cleanly', () => {
+    expect(() => handleSaveCustomScanDirs({ dirs: ['C:\\'] })).toThrow();
+    const saved = handleSaveCustomScanDirs({ dirs: ['D:\\PortableApps\\', 'D:\\MissingTools'] });
+    expect(saved).toEqual([
+      { path: 'D:\\PortableApps', exists: true },
+      { path: 'D:\\MissingTools', exists: false },
+    ]);
+    hydrateDemoStore();
+    expect(handleListCustomScanDirs()).toEqual(saved);
+
+    const added = handleImportMatchedApps({
+      apps: [
+        {
+          app_id: 'openai/codex',
+          app_name: 'Codex',
+          version: '0.9.0',
+          install_path: 'D:\\nodejs\\node_modules\\@openai\\codex',
+          install_method: 'npm',
+          package_name: '@openai/codex',
+        },
+      ],
+    });
+    expect(added).toBe(1);
+    const installed = handleGetInstalledApps().find((a) => a.app_id === 'openai/codex');
+    expect(installed?.install_method).toBe('npm');
+    expect(installed?.asset_name).toBe('@openai/codex');
   });
 });

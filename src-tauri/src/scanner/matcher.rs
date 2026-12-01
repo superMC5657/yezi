@@ -1,12 +1,13 @@
 //! 存量应用匹配引擎：构建倒排索引对系统应用召回候选并打分，按分数一对一指派。
 
 use super::types::{
-    is_installer_asset_identifier, ConfidenceTier, MatchReason, MIN_QUALIFIED_SCORE,
+    is_installer_asset_identifier, ConfidenceTier, MatchReason, MatchedSourceCandidate, SourceKind,
+    MIN_QUALIFIED_SCORE,
 };
 use super::version::same_version;
 use super::{AppMatchResult, AppScanner, ScannedRawApp};
 use crate::github::CatalogItem;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// 原生主程序 / 应用包标识精确命中（精校标识）
 pub const SCORE_CURATED_EXECUTABLE: f32 = 0.48;
@@ -30,6 +31,10 @@ pub const SCORE_INSTALL_DIR_WITH_EXE: f32 = 0.10;
 pub const SCORE_PUBLISHER_MATCH: f32 = 0.22;
 /// 非平凡版本号一致
 pub const SCORE_VERSION_MATCH: f32 = 0.05;
+/// `package.json` `repository` / `homepage` 归一化后命中规范仓库坐标
+pub const SCORE_REPOSITORY_COORD: f32 = 0.78;
+/// 内置 `portable_dir` `<owner>-<repo>` 子目录名精确命中规范 ID
+pub const SCORE_PORTABLE_DIR_ID: f32 = 0.80;
 /// 收录项是某上游的衍生版（Fork），而本机证据里没有它的变体词
 pub const PENALTY_VARIANT_MISMATCH: f32 = 0.35;
 
@@ -367,6 +372,9 @@ fn contains_tokens_inside(tokens: &[String], needle: &[String]) -> bool {
 /// 预归一化的收录条目。
 struct IndexedEntry<'a> {
     cat: &'a CatalogItem,
+    canonical_id: String,
+    owner_repo_lower: String,
+    portable_dir_key: String,
     /// 名称、repo、简短英文标题的比较键与紧凑键
     exact_keys: Vec<String>,
     exact_compacts: Vec<String>,
@@ -390,6 +398,8 @@ pub struct CatalogMatchIndex<'a> {
     by_exe_stem: HashMap<String, Vec<usize>>,
     by_dir_seg: HashMap<String, Vec<usize>>,
     by_publisher: HashMap<String, Vec<usize>>,
+    by_canonical_id: HashMap<String, Vec<usize>>,
+    by_portable_dir: HashMap<String, Vec<usize>>,
 }
 
 /// 单个候选对的打分结果。
@@ -413,6 +423,8 @@ struct ScannedView {
     exe_stems: Vec<String>,
     dir_segments: Vec<String>,
     publisher_tokens: Vec<String>,
+    repo_coord: Option<String>,
+    portable_dir_key: Option<String>,
     /// 名称、包标识、安装路径与图标路径的全部词元（变体词佐证用）
     evidence_tokens: HashSet<String>,
 }
@@ -435,6 +447,12 @@ impl ScannedView {
         let mut exe_stems: Vec<String> = Vec::new();
         if let Some(name) = icon.as_deref().and_then(last_segment) {
             exe_stems.push(exe_stem(name));
+        }
+        if let Some(cli) = s.cli_command.as_deref() {
+            let stem = exe_stem(cli);
+            if !stem.is_empty() && !exe_stems.contains(&stem) {
+                exe_stems.push(stem);
+            }
         }
         if let Some(l) = loc.as_deref() {
             let is_file_path = l.to_lowercase().ends_with(".exe") || l.starts_with('/');
@@ -470,11 +488,20 @@ impl ScannedView {
             .as_deref()
             .map(|k| k.trim().to_lowercase())
             .filter(|k| !k.is_empty());
+        let repo_coord = s
+            .repository_url
+            .as_deref()
+            .and_then(super::node_pm::normalize_repo_coord);
+        let portable_dir_key = (s.source_kind == Some(SourceKind::PortableDir))
+            .then(|| key_lower.clone())
+            .flatten();
         let evidence_tokens: HashSet<String> = [
             Some(title.as_str()),
             key_lower.as_deref(),
             loc.as_deref(),
             icon.as_deref(),
+            s.cli_command.as_deref(),
+            s.package_name.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -497,6 +524,8 @@ impl ScannedView {
             exe_stems,
             dir_segments,
             publisher_tokens,
+            repo_coord,
+            portable_dir_key,
             evidence_tokens,
         }
     }
@@ -597,8 +626,19 @@ impl<'a> IndexedEntry<'a> {
             .map(|(_, markers)| *markers)
             .collect();
 
+        let canonical_id = crate::forge::canonical_lookup_id(&cat.id);
+        let owner_repo_lower = format!(
+            "{}/{}",
+            cat.owner.trim().to_lowercase(),
+            cat.repo.trim().to_lowercase()
+        );
+        let portable_dir_key = crate::installer::paths::sanitize_dir_name(&cat.id).to_lowercase();
+
         Self {
             cat,
+            canonical_id,
+            owner_repo_lower,
+            portable_dir_key,
             exact_keys,
             exact_compacts,
             name_token_seqs,
@@ -782,6 +822,14 @@ impl<'a> IndexedEntry<'a> {
         let (name_score, name_reason, name_len, exact) = self.name_score(view, stripped);
         let dir_hit = self.install_dir_hit(view);
         let bundle_hit = exe_reason == Some(MatchReason::BundleId);
+        let repo_coord_hit = view
+            .repo_coord
+            .as_deref()
+            .is_some_and(|c| c == self.canonical_id || c == self.owner_repo_lower);
+        let portable_dir_hit = view
+            .portable_dir_key
+            .as_deref()
+            .is_some_and(|k| k == self.portable_dir_key);
         let mut publisher = self.publisher_hit(view);
 
         let mut exe_score = exe_score;
@@ -790,7 +838,15 @@ impl<'a> IndexedEntry<'a> {
         if let Some(r) = name_reason {
             reasons.push(r);
         }
-        if self.variant_mismatch(view) {
+        if repo_coord_hit {
+            score += SCORE_REPOSITORY_COORD;
+            reasons.push(MatchReason::RepositoryCoord);
+        }
+        if portable_dir_hit {
+            score += SCORE_PORTABLE_DIR_ID;
+            reasons.push(MatchReason::PortableDirId);
+        }
+        if !repo_coord_hit && !portable_dir_hit && self.variant_mismatch(view) {
             // 衍生版与上游共用主程序名与发布者，这两项不能证明本机装的是衍生版
             if !(dir_hit || bundle_hit) {
                 exe_score = 0.0;
@@ -817,7 +873,9 @@ impl<'a> IndexedEntry<'a> {
             score += SCORE_PUBLISHER_MATCH;
             reasons.push(MatchReason::Publisher);
         }
-        if (name_score > 0.0 || exe_score > 0.0) && !scanned.display_version.trim().is_empty() {
+        if (name_score > 0.0 || exe_score > 0.0 || repo_coord_hit || portable_dir_hit)
+            && !scanned.display_version.trim().is_empty()
+        {
             let v = scanned.display_version.trim();
             let bare = v.strip_prefix(['v', 'V']).unwrap_or(v);
             if same_version(v, &self.cat.default_version) && !TRIVIAL_VERSIONS.contains(&bare) {
@@ -828,7 +886,7 @@ impl<'a> IndexedEntry<'a> {
 
         PairScore {
             score: score.clamp(0.0, 1.0),
-            has_curated_exe: curated,
+            has_curated_exe: curated || repo_coord_hit || portable_dir_hit,
             has_exact_name: exact,
             name_len,
             reasons,
@@ -868,10 +926,18 @@ impl<'a> CatalogMatchIndex<'a> {
         let mut by_exe_stem = HashMap::new();
         let mut by_dir_seg = HashMap::new();
         let mut by_publisher = HashMap::new();
+        let mut by_canonical_id = HashMap::new();
+        let mut by_portable_dir = HashMap::new();
         let mut entries = Vec::with_capacity(items.len());
 
         for (idx, cat) in items.iter().enumerate() {
             let entry = IndexedEntry::new(cat, idx, &primary_owners, platform);
+
+            push_bucket(&mut by_canonical_id, entry.canonical_id.clone(), idx);
+            if entry.owner_repo_lower != entry.canonical_id {
+                push_bucket(&mut by_canonical_id, entry.owner_repo_lower.clone(), idx);
+            }
+            push_bucket(&mut by_portable_dir, entry.portable_dir_key.clone(), idx);
 
             for seq in &entry.name_token_seqs {
                 for t in seq {
@@ -917,6 +983,8 @@ impl<'a> CatalogMatchIndex<'a> {
             by_exe_stem,
             by_dir_seg,
             by_publisher,
+            by_canonical_id,
+            by_portable_dir,
         }
     }
 
@@ -957,6 +1025,12 @@ impl<'a> CatalogMatchIndex<'a> {
         for p in &view.publisher_tokens {
             take(self.by_publisher.get(p));
         }
+        if let Some(coord) = &view.repo_coord {
+            take(self.by_canonical_id.get(coord));
+        }
+        if let Some(p_key) = &view.portable_dir_key {
+            take(self.by_portable_dir.get(p_key));
+        }
         out.sort_unstable();
         out
     }
@@ -976,6 +1050,7 @@ impl<'a> CatalogMatchIndex<'a> {
 pub struct Assignment<'a> {
     pub scanned_index: usize,
     pub catalog: &'a CatalogItem,
+    #[cfg_attr(not(test), allow(dead_code))]
     score: PairScore,
 }
 
@@ -990,10 +1065,36 @@ impl Assignment<'_> {
     }
 }
 
+/// 多源归并后的指派结果：同一收录项按来源优先级选出主候选，其余置于 `alternatives`。
+struct GroupedAssignment<'a> {
+    catalog: &'a CatalogItem,
+    primary: (usize, PairScore),
+    alternatives: Vec<(usize, PairScore)>,
+}
+
+fn source_priority(kind: Option<SourceKind>) -> u8 {
+    match kind {
+        Some(SourceKind::Registry | SourceKind::MacosApp | SourceKind::Desktop | SourceKind::Appimage) => 5,
+        Some(SourceKind::PortableDir | SourceKind::Scoop) => 4,
+        Some(SourceKind::Npm | SourceKind::Pnpm | SourceKind::Yarn | SourceKind::Bun) => 3,
+        Some(SourceKind::CustomDir) => 2,
+        Some(SourceKind::Shortcut) | None => 1,
+    }
+}
+
+fn source_dedup_signature(scanned: &ScannedRawApp) -> (Option<u8>, String) {
+    let kind_code = scanned.source_kind.map(|k| k as u8);
+    let path = scanned
+        .install_location
+        .as_deref()
+        .or(scanned.display_icon.as_deref())
+        .map(super::version::normalize_path)
+        .unwrap_or_default();
+    (kind_code, path)
+}
+
 impl<'a> CatalogMatchIndex<'a> {
-    /// 对全部本机条目召回候选并打分，再按 (分数, 精校主程序, 精确名称, 名称长度) 全局降序
-    /// 贪心一对一指派；同分按输入顺序决定，结果与收录库顺序无关。
-    pub fn assign(&self, scanned_apps: &[ScannedRawApp]) -> Vec<Assignment<'a>> {
+    fn collect_sorted_qualified(&self, scanned_apps: &[ScannedRawApp]) -> Vec<QualifiedPair> {
         let mut qualified: Vec<QualifiedPair> = Vec::new();
         let mut seen = vec![0u32; self.len()];
         for (s_idx, scanned) in scanned_apps.iter().enumerate() {
@@ -1022,6 +1123,13 @@ impl<'a> CatalogMatchIndex<'a> {
                         .cmp(&self.entries[b.c_idx].cat.id),
                 )
         });
+        qualified
+    }
+
+    /// 对全部本机条目召回候选并打分，再按 (分数, 精校主程序, 精确名称, 名称长度) 全局降序
+    /// 贪心一对一指派；同分按输入顺序决定，结果与收录库顺序无关。
+    pub fn assign(&self, scanned_apps: &[ScannedRawApp]) -> Vec<Assignment<'a>> {
+        let qualified = self.collect_sorted_qualified(scanned_apps);
 
         let mut used_scanned = vec![false; scanned_apps.len()];
         let mut used_cat = vec![false; self.len()];
@@ -1039,6 +1147,66 @@ impl<'a> CatalogMatchIndex<'a> {
             });
         }
         out
+    }
+
+    /// 多源并存指派：每个本机条目仍至多指派给 1 个收录项（防串包），但同一收录项可聚合并存的多个来源候选。
+    fn assign_grouped(&self, scanned_apps: &[ScannedRawApp]) -> Vec<GroupedAssignment<'a>> {
+        let qualified = self.collect_sorted_qualified(scanned_apps);
+
+        let mut used_scanned = vec![false; scanned_apps.len()];
+        let mut by_catalog: BTreeMap<usize, Vec<(usize, PairScore)>> = BTreeMap::new();
+        for q in qualified {
+            if used_scanned[q.s_idx] {
+                continue;
+            }
+            used_scanned[q.s_idx] = true;
+            by_catalog.entry(q.c_idx).or_default().push((q.s_idx, q.pair));
+        }
+
+        let mut groups = Vec::with_capacity(by_catalog.len());
+        for (c_idx, mut members) in by_catalog {
+            members.sort_by(|(sa, pa), (sb, pb)| {
+                let raw_a = &scanned_apps[*sa];
+                let raw_b = &scanned_apps[*sb];
+                source_priority(raw_b.source_kind)
+                    .cmp(&source_priority(raw_a.source_kind))
+                    .then_with(|| pb.score.total_cmp(&pa.score))
+                    .then_with(|| {
+                        raw_b
+                            .display_icon
+                            .is_some()
+                            .cmp(&raw_a.display_icon.is_some())
+                    })
+                    .then_with(|| sa.cmp(sb))
+            });
+
+            let mut deduped: Vec<(usize, PairScore)> = Vec::with_capacity(members.len());
+            let mut seen_sigs: HashSet<(Option<u8>, String)> = HashSet::new();
+            for (s_idx, pair) in members {
+                let sig = source_dedup_signature(&scanned_apps[s_idx]);
+                if seen_sigs.insert(sig) {
+                    deduped.push((s_idx, pair));
+                }
+            }
+
+            if let Some(primary) = deduped.first().cloned() {
+                let alternatives = deduped.into_iter().skip(1).collect();
+                groups.push(GroupedAssignment {
+                    catalog: self.entries[c_idx].cat,
+                    primary,
+                    alternatives,
+                });
+            }
+        }
+
+        groups.sort_by(|a, b| {
+            b.primary
+                .1
+                .score
+                .total_cmp(&a.primary.1.score)
+                .then_with(|| a.catalog.id.cmp(&b.catalog.id))
+        });
+        groups
     }
 }
 
@@ -1059,33 +1227,83 @@ impl AppScanner {
         Self::match_with_index(scanned_apps, &CatalogMatchIndex::build(catalog))
     }
 
-    fn match_with_index(
+    pub(super) fn match_with_index(
         scanned_apps: &[ScannedRawApp],
         index: &CatalogMatchIndex<'_>,
     ) -> Vec<AppMatchResult> {
         index
-            .assign(scanned_apps)
+            .assign_grouped(scanned_apps)
             .into_iter()
-            .map(|a| Self::build_result(&scanned_apps[a.scanned_index], a.catalog, a.score))
+            .map(|g| {
+                let primary =
+                    Self::build_candidate(&scanned_apps[g.primary.0], g.catalog, g.primary.1);
+                let alternatives = g
+                    .alternatives
+                    .into_iter()
+                    .map(|(s_idx, pair)| {
+                        Self::build_candidate(&scanned_apps[s_idx], g.catalog, pair)
+                    })
+                    .collect();
+                Self::assemble_match_result(primary, g.catalog, alternatives)
+            })
             .collect()
     }
 
-    fn build_result(scanned: &ScannedRawApp, cat: &CatalogItem, pair: PairScore) -> AppMatchResult {
+    fn build_candidate(
+        scanned: &ScannedRawApp,
+        cat: &CatalogItem,
+        pair: PairScore,
+    ) -> MatchedSourceCandidate {
         let confidence = pair.score;
         let tier = ConfidenceTier::from_score(confidence);
-
-        let resolved_exe = Self::resolve_executable_path(
-            scanned.install_location.as_deref(),
-            scanned.display_icon.as_deref(),
-            cat,
+        let is_node_pm = matches!(
+            scanned.source_kind,
+            Some(SourceKind::Npm | SourceKind::Pnpm | SourceKind::Yarn | SourceKind::Bun)
         );
+
+        let resolved_exe = if is_node_pm {
+            scanned
+                .display_icon
+                .as_deref()
+                .map(super::version::unquote_path)
+                .filter(|p| !p.is_empty() && std::path::Path::new(p).is_file())
+                .map(str::to_string)
+        } else if matches!(
+            scanned.source_kind,
+            Some(SourceKind::PortableDir | SourceKind::CustomDir)
+        ) {
+            scanned
+                .display_icon
+                .as_deref()
+                .map(super::version::unquote_path)
+                .filter(|p| !p.is_empty() && std::path::Path::new(p).exists())
+                .map(str::to_string)
+                .or_else(|| {
+                    Self::resolve_executable_path(
+                        scanned.install_location.as_deref(),
+                        scanned.display_icon.as_deref(),
+                        cat,
+                    )
+                })
+        } else {
+            Self::resolve_executable_path(
+                scanned.install_location.as_deref(),
+                scanned.display_icon.as_deref(),
+                cat,
+            )
+        };
+
         // 版本未知时留空，绝不以收录库最新版冒充（否则永远检测不到更新）
-        let local_version = Self::detect_local_version(
-            &scanned.display_version,
-            resolved_exe.as_deref(),
-            Self::read_exe_version,
-        )
-        .unwrap_or_default();
+        let local_version = if is_node_pm {
+            scanned.display_version.trim().to_string()
+        } else {
+            Self::detect_local_version(
+                &scanned.display_version,
+                resolved_exe.as_deref(),
+                Self::read_exe_version,
+            )
+            .unwrap_or_default()
+        };
 
         let mut scanned_entry = scanned.clone();
         if scanned_entry.installed_at.is_none() {
@@ -1100,8 +1318,23 @@ impl AppScanner {
                 });
         }
 
-        AppMatchResult {
+        MatchedSourceCandidate {
             scanned: scanned_entry,
+            local_version,
+            confidence,
+            confidence_tier: tier,
+            resolved_executable_path: resolved_exe,
+            match_reasons: pair.reasons,
+        }
+    }
+
+    fn assemble_match_result(
+        primary: MatchedSourceCandidate,
+        cat: &CatalogItem,
+        alternative_sources: Vec<MatchedSourceCandidate>,
+    ) -> AppMatchResult {
+        AppMatchResult {
+            scanned: primary.scanned,
             catalog_id: cat.id.clone(),
             name: cat.name.clone(),
             owner: cat.owner.clone(),
@@ -1109,12 +1342,13 @@ impl AppScanner {
             icon: cat.icon.clone(),
             icon_bg: cat.icon_bg.clone(),
             description: cat.description.clone(),
-            local_version,
+            local_version: primary.local_version,
             catalog_version: cat.default_version.clone(),
-            confidence,
-            confidence_tier: tier,
-            resolved_executable_path: resolved_exe,
-            match_reasons: pair.reasons,
+            confidence: primary.confidence,
+            confidence_tier: primary.confidence_tier,
+            resolved_executable_path: primary.resolved_executable_path,
+            match_reasons: primary.match_reasons,
+            alternative_sources,
         }
     }
 

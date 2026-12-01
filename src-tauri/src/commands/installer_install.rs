@@ -34,6 +34,61 @@ pub async fn install_app(
 ) -> AppResult<InstalledApp> {
     // 归一化入站 app_id（支持 URL/前缀形态），未知标识直接拒绝。
     let app_id = super::require_app_id(&app_id)?;
+
+    // Node 全局包管理器原地升级分流：不下载 GitHub 资产，不触发无 SHA-256 校验弹窗。
+    if asset_name.is_none() {
+        let existing_node_pm = {
+            let db = state.db()?;
+            db.get_installed_app(&app_id)
+                .ok()
+                .flatten()
+                .filter(|app| crate::installer::node_pm::is_node_pm_method(&app.install_method))
+        };
+        if let Some(mut existing) = existing_node_pm {
+            let method = existing.install_method.clone();
+            let pkg = crate::installer::node_pm::validate_npm_package_name(&existing.asset_name)
+                .map_err(|e| format!("无法升级 {}（包名无效）: {e}", existing.app_name))?
+                .to_string();
+            let pkg_for_run = pkg.clone();
+            crate::installer::run_blocking(move || {
+                crate::installer::node_pm::upgrade_package(&method, &pkg_for_run)
+            })
+            .await??;
+
+            let disk_version = {
+                let install_path = existing.install_path.clone();
+                crate::installer::run_blocking(move || {
+                    crate::installer::node_pm::read_package_meta(std::path::Path::new(
+                        &install_path,
+                    ))
+                    .map(|m| m.version)
+                    .filter(|v| !v.trim().is_empty())
+                })
+                .await?
+            };
+            let new_version = match disk_version {
+                Some(v) if !crate::scanner::version::same_version(&v, &existing.version) => v,
+                Some(v) => {
+                    match crate::installer::node_pm::fetch_latest_npm_version(&pkg).await {
+                        Ok(latest) if !latest.trim().is_empty() => latest,
+                        _ => v,
+                    }
+                }
+                None => crate::installer::node_pm::fetch_latest_npm_version(&pkg)
+                    .await
+                    .unwrap_or_else(|_| existing.version.clone()),
+            };
+            existing.version = new_version;
+            existing.installed_at = crate::now_secs();
+            {
+                let db = state.db()?;
+                crate::installer::managed::record_installed(&db, &existing)
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(existing);
+        }
+    }
+
     // 读取用户配置（绿色便携根路径）
     let custom_portable_dir = {
         if let Ok(db) = state.db() {

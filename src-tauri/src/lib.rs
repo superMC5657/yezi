@@ -568,6 +568,8 @@ pub fn run() {
             commands::save_trend_board_cache,
             commands::scan_and_match_local_apps,
             commands::import_matched_apps,
+            commands::list_custom_scan_dirs,
+            commands::save_custom_scan_dirs,
             commands::launch_app,
             commands::get_update_rules,
             commands::set_app_skip_version,

@@ -89,7 +89,7 @@ pub fn expand_env_path(path_str: &str) -> PathBuf {
 }
 
 /// 将 canonical id 中的 `/` 折叠为 `-` 并过滤危险字符，生成安全的安装目录名。
-fn sanitize_dir_name(app_id: &str) -> String {
+pub fn sanitize_dir_name(app_id: &str) -> String {
     let safe_id: String = app_id
         .chars()
         .map(|c| if c == '/' { '-' } else { c })
@@ -100,6 +100,14 @@ fn sanitize_dir_name(app_id: &str) -> String {
     } else {
         safe_id
     }
+}
+
+/// 平台默认便携应用根目录（不含具体 `<owner>-<repo>` 子目录）。
+pub fn default_portable_base_dir() -> PathBuf {
+    dirs_or_fallback("x")
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| std::env::temp_dir().join("z-store-apps"))
 }
 
 pub fn dirs_or_fallback_with_base(app_id: &str, custom_base: Option<&str>) -> PathBuf {

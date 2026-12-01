@@ -204,6 +204,9 @@ pub fn merge_missing_fields(existing: &mut ScannedRawApp, incoming: ScannedRawAp
     fill(&mut existing.installed_at, incoming.installed_at);
     fill(&mut existing.registry_key, incoming.registry_key);
     fill(&mut existing.source_kind, incoming.source_kind);
+    fill(&mut existing.repository_url, incoming.repository_url);
+    fill(&mut existing.package_name, incoming.package_name);
+    fill(&mut existing.cli_command, incoming.cli_command);
 }
 
 /// 已有条目的覆盖索引：归一化安装目录集合 + 归一化 DisplayIcon 主程序集合。
@@ -334,6 +337,7 @@ pub fn scan_scoop_apps_in_dir(apps_dir: &Path) -> Vec<ScannedRawApp> {
             installed_at: AppScanner::detect_path_installed_at(&current_str),
             registry_key: Some(slug),
             source_kind: Some(SourceKind::Scoop),
+            ..Default::default()
         });
     }
     out
@@ -473,6 +477,7 @@ impl AppScanner {
                 installed_at: Self::detect_path_installed_at(&target_str),
                 registry_key: None,
                 source_kind: Some(SourceKind::Shortcut),
+                ..Default::default()
             };
             covered.insert(&app);
             out.push(app);
@@ -580,6 +585,7 @@ impl AppScanner {
                     installed_at,
                     registry_key: registry_key_label(&key_name),
                     source_kind: Some(SourceKind::Registry),
+                    ..Default::default()
                 };
 
                 let dedup_key = format!("{}::{}", lower_name, display_version);

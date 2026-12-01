@@ -98,6 +98,8 @@ import {
   handleHandleDeepLink,
   handleImportUserData,
   handleExportBackupFile,
+  handleListCustomScanDirs,
+  handleSaveCustomScanDirs,
   handleZlogGetDir,
   handleZlogExportBundle,
   handleOpenUrl,
@@ -384,6 +386,10 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetSettings(resolveDemoDisplayDefaults());
     case 'save_setting':
       return handleSaveSetting(a);
+    case 'list_custom_scan_dirs':
+      return handleListCustomScanDirs();
+    case 'save_custom_scan_dirs':
+      return handleSaveCustomScanDirs(a);
     case 'handle_deep_link':
       return handleHandleDeepLink(a);
     case 'get_cli_deep_link':

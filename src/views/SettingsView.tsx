@@ -212,8 +212,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     t('settings.storage_paths'),
     t('settings.download_dir'),
     t('settings.portable_dir'),
-    '存储', '安装', '下载', '便携', '路径', '目录', '浏览',
-    'download', 'portable', 'storage', 'path', 'dir', 'browse',
+    t('settings.custom_scan_dirs'),
+    '存储', '安装', '下载', '便携', '路径', '目录', '浏览', '扫描', '自定义',
+    'download', 'portable', 'storage', 'path', 'dir', 'browse', 'scan', 'custom',
   ]);
 
   const showNetwork = matchGroup([

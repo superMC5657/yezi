@@ -184,6 +184,38 @@ fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str) {
     cleanup_desktop_shortcuts_in(&desktop, app_name, app_id);
 }
 
+async fn uninstall_system_app_non_destructive(app: &InstalledApp) -> Result<(), String> {
+    let resolved_uninst = {
+        let (name, id, path, cmd) = (
+            app.app_name.clone(),
+            app.app_id.clone(),
+            app.install_path.clone(),
+            app.uninstall_command.clone(),
+        );
+        crate::installer::run_blocking(move || {
+            resolve_uninstaller_command(&name, &id, &path, cmd.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+
+    if let Some(cmd_str) = resolved_uninst {
+        crate::installer::executor::execute_uninstallation(
+            &cmd_str,
+            &app.install_path,
+            &app.app_name,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err(format!(
+            "未在系统中检测到 {} 的官方卸载程序。如需从 ZStore 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
+            app.app_name
+        ))
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
@@ -240,34 +272,20 @@ pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppRes
         let path = std::path::PathBuf::from(&app.install_path);
         let owned = owned_portable_dirs.clone();
         crate::installer::run_blocking(move || cleanup_portable_path_in(&path, &owned)).await??;
-    } else {
-        // 安装版与系统导入版：定位并执行官方卸载程序
-        let resolved_uninst = {
-            let (name, id, path, cmd) = (
-                app.app_name.clone(),
-                app.app_id.clone(),
-                app.install_path.clone(),
-                app.uninstall_command.clone(),
-            );
-            crate::installer::run_blocking(move || {
-                resolve_uninstaller_command(&name, &id, &path, cmd.as_deref())
-            })
-            .await?
-        };
+    } else if crate::installer::node_pm::is_node_pm_method(&app.install_method) {
+        let method = app.install_method.clone();
+        let pkg = app.asset_name.clone();
+        crate::installer::run_blocking(move || {
+            crate::installer::node_pm::uninstall_package(&method, &pkg)
+        })
+        .await??;
 
-        if let Some(cmd_str) = resolved_uninst {
-            crate::installer::executor::execute_uninstallation(
-                &cmd_str,
-                &app.install_path,
-                &app.app_name,
-            )
-            .await?;
-        } else {
-            return Err(format!(
-                "未在系统中检测到 {} 的官方卸载程序。如需从 ZStore 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
-                app.app_name
-            ).into());
-        }
+        let db = state.db()?;
+        let res = crate::installer::managed::remove_managed(&db, &app_id).map_err(|e| e.to_string());
+        return Ok(res?);
+    } else {
+        // 安装版与系统导入版（含外部自定义目录）：仅定位并执行官方卸载程序，绝不自动删除外部目录
+        uninstall_system_app_non_destructive(&app).await?;
     }
 
     // 清理残余自有便携缓存目录（便携版覆盖自定义与默认目录，其余覆盖默认目录；均经 containment 校验）
@@ -426,6 +444,41 @@ mod portable_uninstall_safety_tests {
         assert!(
             other_file.exists(),
             "other portable app in the same custom base must survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn uninstall_external_custom_dir_system_import_never_deletes_user_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let custom_app_dir = temp.path().join("MyExternalGreenApp");
+        fs::create_dir_all(&custom_app_dir).unwrap();
+        let exe = custom_app_dir.join("uniquecustomapp999.exe");
+        let user_data = custom_app_dir.join("user-config.ini");
+        fs::write(&exe, b"fake").unwrap();
+        fs::write(&user_data, b"important").unwrap();
+
+        let app = crate::models::InstalledApp {
+            app_id: "custom/uniquecustomapp999".to_string(),
+            app_name: "UniqueCustomApp999".to_string(),
+            version: "1.0.0".to_string(),
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_path: exe.to_string_lossy().to_string(),
+            asset_name: "system_detected".to_string(),
+            asset_sha256: "system_verified".to_string(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+
+        let err = super::uninstall_system_app_non_destructive(&app)
+            .await
+            .expect_err("system_import without official uninstaller must return error");
+        assert!(err.contains("从列表移除"));
+        assert!(exe.exists(), "external binary must never be deleted");
+        assert!(
+            user_data.exists(),
+            "external user directory and files must remain intact"
         );
     }
 }

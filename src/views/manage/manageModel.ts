@@ -20,6 +20,10 @@ const INSTALL_METHOD_LABELS: Readonly<Record<string, string>> = {
   external: 'External',
   scanned: 'Local',
   system_import: 'Local',
+  npm: 'npm',
+  pnpm: 'pnpm',
+  yarn: 'Yarn',
+  bun: 'Bun',
 };
 
 /** 将后端 `install_method` 字段映射为简短规范的技术标签；未知值安全回退原串或空。 */

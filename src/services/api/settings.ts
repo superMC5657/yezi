@@ -1,4 +1,5 @@
 import type {
+  CustomScanDirEntry,
   DeepLinkAction,
   ImportUserDataCounts,
   ProxyTestResult,
@@ -36,6 +37,14 @@ export async function getSettings(): Promise<Record<string, string>> {
 
 export async function saveSetting(key: string, value: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.saveSetting, { key, value });
+}
+
+export async function listCustomScanDirs(): Promise<CustomScanDirEntry[]> {
+  return tauriInvoke<CustomScanDirEntry[]>(CMD.listCustomScanDirs);
+}
+
+export async function saveCustomScanDirs(dirs: string[]): Promise<CustomScanDirEntry[]> {
+  return tauriInvoke<CustomScanDirEntry[]>(CMD.saveCustomScanDirs, { dirs });
 }
 
 export async function handleDeepLink(url: string): Promise<DeepLinkAction> {
