@@ -10,7 +10,8 @@ import { CachedAvatar } from '../../components/CachedAvatar';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../../components/VerifiedBadge';
 import { ForgeIcon, PlatformIcon } from '../../components/icons/PlatformIcons';
 import { PLATFORM_META, type PlatformId } from '../../lib/platformFilter';
-import { getAppDescription, getCategoryLabel, isAppCataloged } from '../../utils/appHelper';
+import { getAppDescription, getCategoryLabel } from '../../utils/appHelper';
+import { resolveMoveInState } from '../../components/moveInState';
 import { formatStars, isPlaceholderDescription } from '../../services/trends';
 
 interface LaunchpadCardProps {
@@ -153,7 +154,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
   const showManaged = !showUnknown && isManaged === true;
   const showDetailOnly = !isInstalled && !hasPlatforms;
   const showMoveIn =
-    Boolean(onMoveInApp) && !isAppCataloged(app) && badgeVariant === null && !isCustomExisting;
+    Boolean(onMoveInApp) && resolveMoveInState(app, isCustomExisting) === 'available';
   const makerLogin = entry.maker.login || app.owner;
   const makerLabel = t('launchpad.maker_profile', { login: makerLogin });
   const supportedLabel = t('app.supported_devices');
