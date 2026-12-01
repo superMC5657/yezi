@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, OAuthUser, ReleaseAsset } from '../../types';
 import { tauriApi, type AppIconCycleResult } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
+import { formatStars } from '../../services/trends';
 import { AppIconFrame } from '../AppIconFrame';
 import { ShareBadgeModal } from '../ShareBadgeModal';
 import { admitIconCycleResult, pickCyclePersistIconUrl } from '../../services/iconStore';
@@ -580,7 +581,7 @@ export const Header: React.FC<HeaderProps> = ({
           </p>
         )}
         <div className="modal-tags">
-          <span className="modal-tag">★ {((app.stars || 0) / 1000).toFixed(1)}k</span>
+          <span className="modal-tag">★ {formatStars(app.stars || 0)}</span>
           <span className="modal-tag">{app.license}</span>
           <span className="modal-tag">{displayCategory}</span>
           {(() => {
