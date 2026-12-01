@@ -33,7 +33,10 @@
 .readme-markdown-body h2 { font-size: var(--font-lg); }
 .readme-markdown-body h3 { font-size: var(--font-md); font-weight: 590; margin-top: 14px; margin-bottom: 8px; letter-spacing: -0.015em; }
 
+/* 解除 base.css 中全局 p { max-width: 80ch }：README 段落需与标题/列表/引用同宽，
+   否则 <p align="center"> 会在 80ch 窄盒内居中，整体偏左并提前换行 */
 .readme-markdown-body p {
+  max-width: none;
   margin-bottom: 10px;
   letter-spacing: -0.011em;
 }
