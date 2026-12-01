@@ -184,7 +184,8 @@ fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str) {
     cleanup_desktop_shortcuts_in(&desktop, app_name, app_id);
 }
 
-async fn uninstall_system_app_non_destructive(app: &InstalledApp) -> Result<(), String> {
+/// 定位并运行应用的官方卸载程序；找不到时报错并提示「从列表移除」，从不自行删除安装目录。
+async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
     let resolved_uninst = {
         let (name, id, path, cmd) = (
             app.app_name.clone(),
@@ -224,6 +225,32 @@ pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppRes
     let mut start_ev = crate::z_log::WideEvent::new("installer", "uninstall start");
     start_ev.field("id", &app_id).field("t", &trace);
     start_ev.info();
+
+    let res = uninstall_app_inner(&state, &app_id).await;
+    match &res {
+        Ok((_, method)) => {
+            let mut ev =
+                crate::z_log::WideEvent::new("installer", "uninstall done").with_started(started);
+            ev.field("id", &app_id)
+                .field("t", &trace)
+                .dev("method", method);
+            ev.info();
+        }
+        Err(e) => {
+            let mut ev =
+                crate::z_log::WideEvent::new("installer", "uninstall failed").with_started(started);
+            ev.field("id", &app_id)
+                .field("reason", crate::log_support::short_reason(&e.to_string()))
+                .field("t", &trace);
+            ev.error();
+        }
+    }
+    res.map(|(hit, _)| hit)
+}
+
+/// 卸载主流程；返回（是否命中纳管记录, 安装方式）。
+async fn uninstall_app_inner(state: &AppState, app_id: &str) -> AppResult<(bool, String)> {
+    let app_id = app_id.to_string();
     let (installed_app, custom_portable_dir) = {
         let db = state.db()?;
         let installed = db.get_installed_app(&app_id).map_err(|e| e.to_string())?;
@@ -272,20 +299,16 @@ pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppRes
         let path = std::path::PathBuf::from(&app.install_path);
         let owned = owned_portable_dirs.clone();
         crate::installer::run_blocking(move || cleanup_portable_path_in(&path, &owned)).await??;
-    } else if crate::installer::node_pm::is_node_pm_method(&app.install_method) {
-        let method = app.install_method.clone();
-        let pkg = app.asset_name.clone();
-        crate::installer::run_blocking(move || {
-            crate::installer::node_pm::uninstall_package(&method, &pkg)
-        })
-        .await??;
-
+    } else if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
+        // 包管理器自行管理全局目录与 shim：卸载并确认包目录已移除后只删记录，不触碰 ZStore 便携目录
+        crate::installer::node_pm::uninstall_managed(&app).await?;
         let db = state.db()?;
-        let res = crate::installer::managed::remove_managed(&db, &app_id).map_err(|e| e.to_string());
-        return Ok(res?);
+        let hit =
+            crate::installer::managed::remove_managed(&db, &app_id).map_err(|e| e.to_string())?;
+        return Ok((hit, app.install_method));
     } else {
         // 安装版与系统导入版（含外部自定义目录）：仅定位并执行官方卸载程序，绝不自动删除外部目录
-        uninstall_system_app_non_destructive(&app).await?;
+        run_official_uninstaller(&app).await?;
     }
 
     // 清理残余自有便携缓存目录（便携版覆盖自定义与默认目录，其余覆盖默认目录；均经 containment 校验）
@@ -317,28 +340,8 @@ pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppRes
 
     // 卸载核验通过后再移除数据库记录
     let db = state.db()?;
-    let res = crate::installer::managed::remove_managed(&db, &app_id).map_err(|e| e.to_string());
-
-    match &res {
-        Ok(_) => {
-            let mut ev =
-                crate::z_log::WideEvent::new("installer", "uninstall done").with_started(started);
-            ev.field("id", &app_id)
-                .field("t", &trace)
-                .dev("method", &app.install_method);
-            ev.info();
-        }
-        Err(e) => {
-            let mut ev =
-                crate::z_log::WideEvent::new("installer", "uninstall failed").with_started(started);
-            ev.field("id", &app_id)
-                .field("reason", crate::log_support::short_reason(e))
-                .field("t", &trace);
-            ev.error();
-        }
-    }
-
-    Ok(res?)
+    let hit = crate::installer::managed::remove_managed(&db, &app_id).map_err(|e| e.to_string())?;
+    Ok((hit, app.install_method))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -471,7 +474,7 @@ mod portable_uninstall_safety_tests {
             icon_bg: None,
         };
 
-        let err = super::uninstall_system_app_non_destructive(&app)
+        let err = super::run_official_uninstaller(&app)
             .await
             .expect_err("system_import without official uninstaller must return error");
         assert!(err.contains("从列表移除"));

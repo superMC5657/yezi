@@ -101,11 +101,6 @@
     "select_portable_dir": "选择便携版目录",
     "custom_scan_dirs": "自定义扫描路径",
     "custom_scan_dirs_desc": "添加绿色便携目录、CLI 工具目录或自定义 Node 全局目录；系统安装、内置便携目录与 Node 全局工具会自动扫描。",
-    "custom_scan_dirs_add": "添加目录",
-    "custom_scan_dirs_select": "选择自定义扫描目录",
-    "custom_scan_dirs_empty": "暂未添加自定义扫描路径",
-    "custom_scan_dirs_missing": "路径不存在",
-    "custom_scan_dirs_remove": "移除目录",
     "export_apps": "导出应用列表",
     "export_and_backup_title": "导出与备份",
     "export_and_backup_desc": "导出已安装应用列表、备份或恢复用户数据，以及导出脱敏诊断日志；保存时默认定位至日志目录，也可点击「打开目录」查看。",
@@ -1086,10 +1081,6 @@
     "confidence_low": "低置信度",
     "scan_scope_title": "扫描范围与自定义路径",
     "scan_scope_builtin": "默认覆盖：系统安装 · 内置便携目录 · Node 全局工具（npm / pnpm / yarn / bun）",
-    "custom_paths_add": "添加目录",
-    "custom_paths_select": "选择扫描目录",
-    "custom_paths_missing": "路径不存在",
-    "custom_paths_remove": "移除",
     "source_switch_label": "切换来源",
     "package_name": "包名: {{pkg}}",
     "sources": {
@@ -1118,6 +1109,13 @@
       "repository_coord": "仓库坐标一致",
       "portable_dir_id": "便携目录标识"
     }
+  },
+  "custom_scan_dirs": {
+    "add": "添加目录",
+    "select": "选择要扫描的目录",
+    "empty": "暂未添加自定义扫描路径",
+    "missing": "路径不存在",
+    "remove": "移除目录"
   },
   "search": {
     "local_results": "本地结果",

@@ -102,14 +102,6 @@ pub fn sanitize_dir_name(app_id: &str) -> String {
     }
 }
 
-/// 平台默认便携应用根目录（不含具体 `<owner>-<repo>` 子目录）。
-pub fn default_portable_base_dir() -> PathBuf {
-    dirs_or_fallback("x")
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| std::env::temp_dir().join("z-store-apps"))
-}
-
 pub fn dirs_or_fallback_with_base(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     let clean_id = sanitize_dir_name(app_id);
 
@@ -124,16 +116,14 @@ pub fn dirs_or_fallback_with_base(app_id: &str, custom_base: Option<&str>) -> Pa
     dirs_or_fallback(app_id)
 }
 
-pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
-    let clean_id = sanitize_dir_name(app_id);
-
+/// 平台默认便携应用根目录（不含具体 `<owner>-<repo>` 子目录）。
+pub fn default_portable_base_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(app_data) = std::env::var("LOCALAPPDATA") {
             return PathBuf::from(app_data)
                 .join("Programs")
-                .join("z-store-apps")
-                .join(clean_id);
+                .join("z-store-apps");
         }
     }
     #[cfg(target_os = "macos")]
@@ -141,8 +131,7 @@ pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
                 .join("Applications")
-                .join("z-store-apps")
-                .join(clean_id);
+                .join("z-store-apps");
         }
     }
     #[cfg(target_os = "linux")]
@@ -151,16 +140,19 @@ pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
             return PathBuf::from(home)
                 .join(".local")
                 .join("bin")
-                .join("z-store-apps")
-                .join(clean_id);
+                .join("z-store-apps");
         }
     }
 
     if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        PathBuf::from(home).join(".z-store-apps").join(clean_id)
+        PathBuf::from(home).join(".z-store-apps")
     } else {
-        std::env::temp_dir().join("z-store-apps").join(clean_id)
+        std::env::temp_dir().join("z-store-apps")
     }
+}
+
+pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
+    default_portable_base_dir().join(sanitize_dir_name(app_id))
 }
 
 /// 当前用户桌面目录（`%USERPROFILE%\Desktop`，缺失时回退公共桌面）。
@@ -881,6 +873,22 @@ pub fn resolve_uninstaller_command_in(
     }
 
     None
+}
+
+/// 判定 Windows UNC 或设备命名空间网络路径（仅放行 `\\?\<盘符>:\...` 本地路径），
+/// 避免触发 SMB 连接导致 NTLM 凭据外泄。
+pub fn is_windows_network_path(raw: &str) -> bool {
+    let s = raw.trim().replace('/', "\\");
+    if !s.starts_with(r"\\") {
+        return false;
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => {
+            let b = rest.as_bytes();
+            !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        }
+        None => true,
+    }
 }
 
 #[cfg(test)]

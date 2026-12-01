@@ -1264,7 +1264,8 @@ fn mid_string_name_match_requires_multi_token_sequence() {
 }
 
 #[test]
-fn scan_portable_dir_detects_owner_repo_subdirs_without_mutating_custom_dirs() {
+fn scan_portable_dir_detects_owner_repo_subdirs_as_independent_source() {
+    // portable_dir 是独立扫描源：自定义扫描路径为空时也会被扫描
     let temp = temp_test_dir(".test_portable_scan_");
     let app_dir = temp.path().join("anomalyco-opencode");
     let hidden_dir = temp.path().join(".cache");
@@ -1287,6 +1288,13 @@ fn scan_portable_dir_detects_owner_repo_subdirs_without_mutating_custom_dirs() {
         Some(exe.to_string_lossy().as_ref())
     );
     assert!(super::custom_paths::scan_portable_dir(&temp.path().join("missing")).is_empty());
+
+    let custom_dirs: Vec<std::path::PathBuf> = Vec::new();
+    let all = AppScanner::scan_all_sources(Some(temp.path()), &custom_dirs);
+    assert!(all
+        .iter()
+        .any(|a| a.source_kind == Some(SourceKind::PortableDir)
+            && a.registry_key.as_deref() == Some("anomalyco-opencode")));
 }
 
 #[test]
@@ -1300,7 +1308,10 @@ fn scan_custom_dir_handles_layouts_and_depth_limit() {
     let parent = temp.path().join("PortableApps");
     let motrix = parent.join("Motrix");
     let obsidian = parent.join("Obsidian");
-    let deep_nested = parent.join("Container").join("NestedLevel2").join("DeepApp");
+    let deep_nested = parent
+        .join("Container")
+        .join("NestedLevel2")
+        .join("DeepApp");
     std::fs::create_dir_all(&motrix).unwrap();
     std::fs::create_dir_all(&obsidian).unwrap();
     std::fs::create_dir_all(&deep_nested).unwrap();
@@ -1336,7 +1347,11 @@ fn scan_custom_dir_handles_layouts_and_depth_limit() {
     assert!(cmds.contains(&Some("ripgrep")));
     assert!(cmds.contains(&Some("codex")));
     assert!(!cmds.contains(&Some("uninstall")));
-    assert_eq!(layout3.len(), 2, "codex.cmd and codex.ps1 deduplicated by stem");
+    assert_eq!(
+        layout3.len(),
+        2,
+        "codex.cmd and codex.ps1 deduplicated by stem"
+    );
 }
 
 #[test]
@@ -1424,5 +1439,166 @@ fn repository_coord_portable_dir_and_multi_source_grouping() {
     assert_eq!(
         dual[0].alternative_sources[0].scanned.source_kind,
         Some(SourceKind::Npm)
+    );
+}
+
+#[test]
+fn npm_and_pnpm_copies_of_one_package_group_with_npm_primary() {
+    let catalog = vec![catalog_item("openai/codex", "Codex", &[])];
+    let codex = |kind: SourceKind, loc: &str| ScannedRawApp {
+        display_name: "codex".into(),
+        display_version: "0.9.0".into(),
+        install_location: Some(loc.into()),
+        registry_key: Some("@openai/codex".into()),
+        source_kind: Some(kind),
+        repository_url: Some("openai/codex".into()),
+        package_name: Some("@openai/codex".into()),
+        cli_command: Some("codex".into()),
+        ..Default::default()
+    };
+    // pnpm 在前输入，主来源仍按固定优先级（同级取更高置信度，再按输入顺序）选出
+    let pnpm = codex(
+        SourceKind::Pnpm,
+        r"C:\pnpm\global\5\node_modules\@openai\codex",
+    );
+    let npm = codex(SourceKind::Npm, r"C:\npm\node_modules\@openai\codex");
+    let grouped = AppScanner::match_apps(&[pnpm, npm], &catalog);
+    assert_eq!(grouped.len(), 1);
+    let kinds: Vec<Option<SourceKind>> = std::iter::once(grouped[0].scanned.source_kind)
+        .chain(
+            grouped[0]
+                .alternative_sources
+                .iter()
+                .map(|c| c.scanned.source_kind),
+        )
+        .collect();
+    assert_eq!(kinds.len(), 2);
+    assert!(kinds.contains(&Some(SourceKind::Npm)));
+    assert!(kinds.contains(&Some(SourceKind::Pnpm)));
+    assert!(grouped[0]
+        .alternative_sources
+        .iter()
+        .all(|c| c.confidence_tier == ConfidenceTier::High));
+}
+
+#[test]
+fn invalid_primary_source_is_replaced_by_valid_alternative() {
+    let temp = temp_test_dir(".test_promote_alt_");
+    let pkg_dir = temp.path().join("node_modules").join("opencode-ai");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+
+    let mut catalog = catalog_item("anomalyco/opencode", "OpenCode", &[]);
+    catalog.identifiers.insert(
+        CatalogItem::current_platform_key().to_string(),
+        vec!["OpenCode.exe".into()],
+    );
+    let registry_gone = ScannedRawApp {
+        display_name: "OpenCode".into(),
+        display_version: "1.2.4".into(),
+        install_location: Some(temp.path().join("gone").to_string_lossy().to_string()),
+        display_icon: Some(
+            temp.path()
+                .join("gone")
+                .join("OpenCode.exe")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        source_kind: Some(SourceKind::Registry),
+        ..Default::default()
+    };
+    let npm = ScannedRawApp {
+        display_name: "opencode-ai".into(),
+        display_version: "1.2.3".into(),
+        install_location: Some(pkg_dir.to_string_lossy().to_string()),
+        registry_key: Some("opencode-ai".into()),
+        source_kind: Some(SourceKind::Npm),
+        repository_url: Some("anomalyco/opencode".into()),
+        package_name: Some("opencode-ai".into()),
+        cli_command: Some("opencode".into()),
+        ..Default::default()
+    };
+    let grouped = AppScanner::match_apps(&[registry_gone, npm], &[catalog]);
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].scanned.source_kind, Some(SourceKind::Registry));
+
+    let kept = AppScanner::ensure_import_path(grouped.into_iter().next().unwrap())
+        .expect("valid npm alternative must survive an invalid primary");
+    assert_eq!(kept.scanned.source_kind, Some(SourceKind::Npm));
+    assert_eq!(kept.local_version, "1.2.3");
+    assert!(kept.alternative_sources.is_empty());
+}
+
+#[test]
+fn scan_custom_dir_keeps_app_subdirs_and_bare_clis_in_one_parent() {
+    let temp = temp_test_dir(".test_mixed_layout_");
+    let tools = temp.path().join("Tools");
+    let motrix = tools.join("Motrix");
+    std::fs::create_dir_all(&motrix).unwrap();
+    std::fs::write(motrix.join("Motrix.exe"), b"fake").unwrap();
+    std::fs::write(tools.join("rg.exe"), b"fake").unwrap();
+    std::fs::write(tools.join("fd.exe"), b"fake").unwrap();
+
+    let found = super::custom_paths::scan_custom_dir(&tools);
+    let names: Vec<&str> = found.iter().map(|a| a.display_name.as_str()).collect();
+    assert!(names.contains(&"Motrix"), "{names:?}");
+    assert!(names.contains(&"rg"), "{names:?}");
+    assert!(names.contains(&"fd"), "{names:?}");
+    assert_eq!(found.len(), 3);
+}
+
+#[test]
+fn single_package_json_dir_ignores_site_homepage_and_unsafe_bin_names() {
+    let temp = temp_test_dir(".test_single_pkg_");
+    let site_only = temp.path().join("site-only");
+    std::fs::create_dir_all(&site_only).unwrap();
+    std::fs::write(
+        site_only.join("package.json"),
+        r#"{"name":"opencode-ai","version":"1.0.0","homepage":"https://opencode.ai/docs/en","bin":{"opencode":"x.js"}}"#,
+    )
+    .unwrap();
+    let found = super::custom_paths::scan_custom_dir(&site_only);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].repository_url, None, "site homepage is not a repo");
+    assert_eq!(found[0].cli_command.as_deref(), Some("opencode"));
+    assert_eq!(found[0].source_kind, Some(SourceKind::CustomDir));
+
+    let unsafe_bin = temp.path().join("unsafe-bin");
+    std::fs::create_dir_all(&unsafe_bin).unwrap();
+    std::fs::write(
+        unsafe_bin.join("package.json"),
+        r#"{"name":"evil","repository":"github:a/b","bin":{"x & calc":"x.js"}}"#,
+    )
+    .unwrap();
+    let found = super::custom_paths::scan_custom_dir(&unsafe_bin);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].cli_command, None);
+    assert_eq!(found[0].repository_url.as_deref(), Some("a/b"));
+}
+
+#[test]
+fn scan_custom_dir_reads_desktop_entries_in_app_subdirs() {
+    let temp = temp_test_dir(".test_desktop_subdir_");
+    let parent = temp.path().join("Apps");
+    let app = parent.join("motrix-portable");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("motrix"), b"bin").unwrap();
+    std::fs::write(
+        app.join("motrix.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Motrix\nX-AppImage-Version=1.8.19\nExec=motrix %U\n",
+    )
+    .unwrap();
+    let other = parent.join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("Other.exe"), b"fake").unwrap();
+
+    let found = super::custom_paths::scan_custom_dir(&parent);
+    let motrix = found
+        .iter()
+        .find(|a| a.display_name == "Motrix")
+        .expect("desktop entry recognised");
+    assert_eq!(motrix.display_version, "1.8.19");
+    assert_eq!(
+        motrix.display_icon.as_deref(),
+        Some(app.join("motrix").to_string_lossy().as_ref())
     );
 }

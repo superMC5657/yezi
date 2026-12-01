@@ -332,6 +332,20 @@ export type ScanSourceKind =
   | 'yarn'
   | 'bun';
 
+export type NodePmSourceKind = Extract<ScanSourceKind, 'npm' | 'pnpm' | 'yarn' | 'bun'>;
+
+const NODE_PM_SOURCE_KINDS: ReadonlySet<string> = new Set<NodePmSourceKind>([
+  'npm',
+  'pnpm',
+  'yarn',
+  'bun',
+]);
+
+/** 来源（或 `install_method`）是否为 Node 全局包管理器。 */
+export function isNodePmSource(kind: string | null | undefined): kind is NodePmSourceKind {
+  return typeof kind === 'string' && NODE_PM_SOURCE_KINDS.has(kind);
+}
+
 type ConfidenceTier = 'high' | 'medium' | 'low';
 
 export const HIGH_CONFIDENCE_THRESHOLD = 0.7;

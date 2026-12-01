@@ -373,7 +373,8 @@ fn contains_tokens_inside(tokens: &[String], needle: &[String]) -> bool {
 struct IndexedEntry<'a> {
     cat: &'a CatalogItem,
     canonical_id: String,
-    owner_repo_lower: String,
+    /// `(owner, repo)` 生成的规范坐标（与 `canonical_id` 不同时同样参与仓库坐标召回）
+    owner_repo_id: String,
     portable_dir_key: String,
     /// 名称、repo、简短英文标题的比较键与紧凑键
     exact_keys: Vec<String>,
@@ -406,7 +407,8 @@ pub struct CatalogMatchIndex<'a> {
 #[derive(Debug, Clone)]
 struct PairScore {
     score: f32,
-    has_curated_exe: bool,
+    /// 精校主程序 / 应用包标识，或仓库坐标 / 便携目录标识命中（同分时优先指派）
+    has_identity_hit: bool,
     has_exact_name: bool,
     name_len: usize,
     reasons: Vec<MatchReason>,
@@ -627,17 +629,13 @@ impl<'a> IndexedEntry<'a> {
             .collect();
 
         let canonical_id = crate::forge::canonical_lookup_id(&cat.id);
-        let owner_repo_lower = format!(
-            "{}/{}",
-            cat.owner.trim().to_lowercase(),
-            cat.repo.trim().to_lowercase()
-        );
+        let owner_repo_id = crate::forge::canonical_app_id_from_parts(&cat.owner, &cat.repo);
         let portable_dir_key = crate::installer::paths::sanitize_dir_name(&cat.id).to_lowercase();
 
         Self {
             cat,
             canonical_id,
-            owner_repo_lower,
+            owner_repo_id,
             portable_dir_key,
             exact_keys,
             exact_compacts,
@@ -825,7 +823,7 @@ impl<'a> IndexedEntry<'a> {
         let repo_coord_hit = view
             .repo_coord
             .as_deref()
-            .is_some_and(|c| c == self.canonical_id || c == self.owner_repo_lower);
+            .is_some_and(|c| c == self.canonical_id || c == self.owner_repo_id);
         let portable_dir_hit = view
             .portable_dir_key
             .as_deref()
@@ -886,7 +884,7 @@ impl<'a> IndexedEntry<'a> {
 
         PairScore {
             score: score.clamp(0.0, 1.0),
-            has_curated_exe: curated || repo_coord_hit || portable_dir_hit,
+            has_identity_hit: curated || repo_coord_hit || portable_dir_hit,
             has_exact_name: exact,
             name_len,
             reasons,
@@ -934,8 +932,8 @@ impl<'a> CatalogMatchIndex<'a> {
             let entry = IndexedEntry::new(cat, idx, &primary_owners, platform);
 
             push_bucket(&mut by_canonical_id, entry.canonical_id.clone(), idx);
-            if entry.owner_repo_lower != entry.canonical_id {
-                push_bucket(&mut by_canonical_id, entry.owner_repo_lower.clone(), idx);
+            if entry.owner_repo_id != entry.canonical_id {
+                push_bucket(&mut by_canonical_id, entry.owner_repo_id.clone(), idx);
             }
             push_bucket(&mut by_portable_dir, entry.portable_dir_key.clone(), idx);
 
@@ -1046,39 +1044,40 @@ impl<'a> CatalogMatchIndex<'a> {
     }
 }
 
-/// 一对一指派结果（纯打分，不触盘）。
-pub struct Assignment<'a> {
-    pub scanned_index: usize,
-    pub catalog: &'a CatalogItem,
-    #[cfg_attr(not(test), allow(dead_code))]
-    score: PairScore,
-}
-
-#[cfg(test)]
-impl Assignment<'_> {
-    pub fn confidence(&self) -> f32 {
-        self.score.score
-    }
-
-    pub fn reasons(&self) -> &[MatchReason] {
-        &self.score.reasons
-    }
-}
-
 /// 多源归并后的指派结果：同一收录项按来源优先级选出主候选，其余置于 `alternatives`。
-struct GroupedAssignment<'a> {
+pub(super) struct GroupedAssignment<'a> {
     catalog: &'a CatalogItem,
     primary: (usize, PairScore),
     alternatives: Vec<(usize, PairScore)>,
 }
 
+#[cfg(test)]
+impl<'a> GroupedAssignment<'a> {
+    pub(super) fn catalog(&self) -> &'a CatalogItem {
+        self.catalog
+    }
+
+    /// 主来源在前、备选在后的 `(本机条目下标, 置信度, 依据)`。
+    pub(super) fn members(&self) -> impl Iterator<Item = (usize, f32, &[MatchReason])> {
+        std::iter::once(&self.primary)
+            .chain(self.alternatives.iter())
+            .map(|(s_idx, pair)| (*s_idx, pair.score, pair.reasons.as_slice()))
+    }
+}
+
+/// 同一收录项多来源并存时的默认主来源优先级（越大越优先）。
 fn source_priority(kind: Option<SourceKind>) -> u8 {
     match kind {
-        Some(SourceKind::Registry | SourceKind::MacosApp | SourceKind::Desktop | SourceKind::Appimage) => 5,
+        Some(
+            SourceKind::Registry
+            | SourceKind::MacosApp
+            | SourceKind::Desktop
+            | SourceKind::Appimage,
+        ) => 5,
         Some(SourceKind::PortableDir | SourceKind::Scoop) => 4,
-        Some(SourceKind::Npm | SourceKind::Pnpm | SourceKind::Yarn | SourceKind::Bun) => 3,
+        Some(k) if k.is_node_pm() => 3,
         Some(SourceKind::CustomDir) => 2,
-        Some(SourceKind::Shortcut) | None => 1,
+        _ => 1,
     }
 }
 
@@ -1112,7 +1111,7 @@ impl<'a> CatalogMatchIndex<'a> {
             b.pair
                 .score
                 .total_cmp(&a.pair.score)
-                .then(b.pair.has_curated_exe.cmp(&a.pair.has_curated_exe))
+                .then(b.pair.has_identity_hit.cmp(&a.pair.has_identity_hit))
                 .then(b.pair.has_exact_name.cmp(&a.pair.has_exact_name))
                 .then(b.pair.name_len.cmp(&a.pair.name_len))
                 .then(a.s_idx.cmp(&b.s_idx))
@@ -1126,31 +1125,11 @@ impl<'a> CatalogMatchIndex<'a> {
         qualified
     }
 
-    /// 对全部本机条目召回候选并打分，再按 (分数, 精校主程序, 精确名称, 名称长度) 全局降序
-    /// 贪心一对一指派；同分按输入顺序决定，结果与收录库顺序无关。
-    pub fn assign(&self, scanned_apps: &[ScannedRawApp]) -> Vec<Assignment<'a>> {
-        let qualified = self.collect_sorted_qualified(scanned_apps);
-
-        let mut used_scanned = vec![false; scanned_apps.len()];
-        let mut used_cat = vec![false; self.len()];
-        let mut out = Vec::new();
-        for q in qualified {
-            if used_scanned[q.s_idx] || used_cat[q.c_idx] {
-                continue;
-            }
-            used_scanned[q.s_idx] = true;
-            used_cat[q.c_idx] = true;
-            out.push(Assignment {
-                scanned_index: q.s_idx,
-                catalog: self.entries[q.c_idx].cat,
-                score: q.pair,
-            });
-        }
-        out
-    }
-
     /// 多源并存指派：每个本机条目仍至多指派给 1 个收录项（防串包），但同一收录项可聚合并存的多个来源候选。
-    fn assign_grouped(&self, scanned_apps: &[ScannedRawApp]) -> Vec<GroupedAssignment<'a>> {
+    pub(super) fn assign_grouped(
+        &self,
+        scanned_apps: &[ScannedRawApp],
+    ) -> Vec<GroupedAssignment<'a>> {
         let qualified = self.collect_sorted_qualified(scanned_apps);
 
         let mut used_scanned = vec![false; scanned_apps.len()];
@@ -1160,7 +1139,10 @@ impl<'a> CatalogMatchIndex<'a> {
                 continue;
             }
             used_scanned[q.s_idx] = true;
-            by_catalog.entry(q.c_idx).or_default().push((q.s_idx, q.pair));
+            by_catalog
+                .entry(q.c_idx)
+                .or_default()
+                .push((q.s_idx, q.pair));
         }
 
         let mut groups = Vec::with_capacity(by_catalog.len());
@@ -1256,10 +1238,7 @@ impl AppScanner {
     ) -> MatchedSourceCandidate {
         let confidence = pair.score;
         let tier = ConfidenceTier::from_score(confidence);
-        let is_node_pm = matches!(
-            scanned.source_kind,
-            Some(SourceKind::Npm | SourceKind::Pnpm | SourceKind::Yarn | SourceKind::Bun)
-        );
+        let is_node_pm = scanned.source_kind.is_some_and(SourceKind::is_node_pm);
 
         let resolved_exe = if is_node_pm {
             scanned
