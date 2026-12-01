@@ -225,8 +225,8 @@
     "move_in_hint": "存为本地草稿",
     "moved_in": "已存为收录草稿：{{id}}",
     "move_in_failed": "收录失败：{{error}}",
-    "collected": "已收录",
-    "collected_title": "已在本地收录（含草稿）"
+    "moved_in_state": "已移入收录",
+    "moved_in_state_title": "已在收录页（草稿或本地库）"
   },
   "latest": {
     "title": "最新入库",

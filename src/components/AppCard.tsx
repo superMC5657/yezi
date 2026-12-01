@@ -11,7 +11,8 @@ import { cardActivationKeyDown, cardDescription } from './cardDisplay';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from './VerifiedBadge';
 import { PlatformIcon, ForgeIcon, WatchEyeIcon } from './icons/PlatformIcons';
 import { PLATFORM_META, type PlatformId } from '../lib/platformFilter';
-import { arePlatformsEqual, getCategoryLabel, isAppCataloged } from '../utils/appHelper';
+import { arePlatformsEqual, getCategoryLabel } from '../utils/appHelper';
+import { resolveMoveInState } from './moveInState';
 
 interface AppCardProps {
   app: AppSummary;
@@ -158,14 +159,9 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   // 判定仅看 source，不改 isAppCataloged 口径。
   const isCustomRow = (app as { source?: unknown }).source === 'custom';
   const customBadgeLabel = t('app.custom_badge');
-  // 移入收录入口门控：仅未收录且未认证/未本地收录的行生效；
-  // 已收录 / 已认证蓝标 / 本地收录黄标 / custom 草稿行 / custom 已存在一律不渲染，避免误点。
+  // 移入收录入口仅对未收录行渲染（精选收录与已移入的行一律不渲染，避免误点）。
   const showMoveIn =
-    Boolean(onMoveInApp) &&
-    !isAppCataloged(app) &&
-    !isCustomRow &&
-    badgeVariant === null &&
-    !isCustomExisting;
+    Boolean(onMoveInApp) && resolveMoveInState(app, isCustomExisting) === 'available';
   const moveInLabel = isMovingIn
     ? t('custom.moving_in')
     : t('custom.move_in');

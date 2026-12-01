@@ -742,7 +742,7 @@ export const App: React.FC = () => {
             onRetry={(retryId) => handleOpenDetail(retryId)}
             onRefresh={(refreshId) => handleOpenDetail(refreshId, true)}
             onOpenDetail={(detailId) => handleOpenDetail(detailId)}
-            isDraftExisting={hasIdAliasMatch(selectedApp, customIds)}
+            isCustomExisting={hasIdAliasMatch(selectedApp, customIds)}
             isMovingIn={isDetailMovingIn(selectedApp.id)}
             onMoveIn={(detailApp) => void handleDetailMoveIn(detailApp)}
           />

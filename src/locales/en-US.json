@@ -225,8 +225,8 @@
     "move_in_hint": "Save as local draft",
     "moved_in": "Saved as local draft: {{id}}",
     "move_in_failed": "Failed to collect: {{error}}",
-    "collected": "Collected",
-    "collected_title": "Already in your local collection (drafts included)"
+    "moved_in_state": "Moved in",
+    "moved_in_state_title": "Already on the Pending page (draft or local library)"
   },
   "latest": {
     "title": "Latest",

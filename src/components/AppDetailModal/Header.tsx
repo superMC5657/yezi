@@ -7,7 +7,6 @@ import {
   Share2,
   X,
   Globe,
-  Inbox,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, OAuthUser, ReleaseAsset } from '../../types';
@@ -18,6 +17,7 @@ import { ShareBadgeModal } from '../ShareBadgeModal';
 import { admitIconCycleResult, pickCyclePersistIconUrl } from '../../services/iconStore';
 import { notifyToast } from '../../useToasts';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../VerifiedBadge';
+import { resolveMoveInState } from '../moveInState';
 import {
   buildAppRepoUrl,
   formatBytes,
@@ -59,27 +59,41 @@ interface HeaderProps {
   onToggleFavorite?: (id: string) => void;
   onToggleWatch?: (id: string) => void;
   onOpenDeveloperProfile?: (developer: string) => void;
-  /** 收录草稿已存在（含 owner/repo 别名与乐观移入），与富卡「移入收录」抑制集同口径。 */
-  isDraftExisting?: boolean;
+  /** 收录草稿已存在（含 owner/repo 别名与乐观移入），与富卡同口径。 */
+  isCustomExisting?: boolean;
   /** 移入进行中（防重复提交）。 */
   isMovingIn?: boolean;
-  /** 移入收录回调：缺席时不渲染收录按钮。 */
+  /** 移入收录回调：缺席时不渲染移入收录按钮。 */
   onMoveIn?: () => void;
 }
 
-/**
- * 详情顶栏收录按钮状态：官方收录（蓝标或远端目录行）不渲染；
- * 本地收录、草稿行或草稿已存在为已收录（按下态）；其余为可移入。
- */
-export function resolveDetailCollectState(
-  app: { is_cataloged?: unknown; is_verified?: unknown; source?: unknown; status?: unknown },
-  isDraftExisting: boolean,
-): 'hidden' | 'collected' | 'available' {
-  const variant = resolveVerifiedBadgeVariant(app);
-  if (variant === 'verified') return 'hidden';
-  if (isDraftExisting || variant === 'local' || app.source === 'custom') return 'collected';
-  return isCatalogedFailClosed(app.is_cataloged) ? 'hidden' : 'available';
-}
+/** 旋转中的刷新箭头（标星与移入收录进行中共用）。 */
+const SpinningArrowIcon: React.FC = () => (
+  <svg className="icon-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+  </svg>
+);
+
+/** 收件箱图标：已移入时主体半透明填充，与关注眼睛的按下态同形。 */
+const MoveInIcon: React.FC<{ movedIn: boolean }> = ({ movedIn }) => (
+  <svg
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path
+      d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"
+      fill={movedIn ? 'color-mix(in srgb, currentColor 16%, transparent)' : 'none'}
+    />
+    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+  </svg>
+);
 
 export const Header: React.FC<HeaderProps> = ({
   app,
@@ -97,16 +111,16 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleFavorite,
   onToggleWatch,
   onOpenDeveloperProfile,
-  isDraftExisting = false,
+  isCustomExisting = false,
   isMovingIn = false,
   onMoveIn,
 }) => {
   const { t } = useTranslation();
-  // 加载中且收录位未落定时先不渲染，避免官方收录应用首帧闪出可移入态。
-  const collectPending = Boolean(app.isLoading) && typeof app.is_cataloged !== 'boolean';
-  const collectState =
-    onMoveIn && !collectPending ? resolveDetailCollectState(app, isDraftExisting) : 'hidden';
-  const isCollected = collectState === 'collected';
+  // 加载中且收录位未落定时先不渲染，避免精选应用首帧闪出可移入态。
+  const moveInPending = Boolean(app.isLoading) && typeof app.is_cataloged !== 'boolean';
+  const moveInState =
+    onMoveIn && !moveInPending ? resolveMoveInState(app, isCustomExisting) : 'official';
+  const isMovedIn = moveInState === 'moved_in';
 
   // 图标轮换态（T3 刷新图标）
   const [iconCycle, setIconCycle] = useState<AppIconCycleResult | null>(null);
@@ -418,39 +432,33 @@ export const Header: React.FC<HeaderProps> = ({
           }
         >
           {isStarring ? (
-            <svg className="icon-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-            </svg>
+            <SpinningArrowIcon />
           ) : (
             <svg width="14" height="14" viewBox="0 0 24 24" fill={isStarred ? '#eab308' : 'none'} stroke={isStarred ? '#eab308' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
             </svg>
           )}
         </button>
-        {collectState !== 'hidden' && (
+        {moveInState !== 'official' && (
           <button
             type="button"
             className="modal-header-btn"
-            data-testid="detail-collect-btn"
+            data-testid="detail-move-in-btn"
+            // 已移入为按下态而非禁用态：不走 disabled 的半透明样式，点击由此处拦截。
             onClick={() => {
-              if (!isCollected && !isMovingIn) onMoveIn?.();
+              if (!isMovedIn) onMoveIn?.();
             }}
-            aria-pressed={isCollected}
-            aria-disabled={isCollected || isMovingIn}
-            aria-label={isCollected ? t('custom.collected') : isMovingIn ? t('custom.moving_in') : t('custom.move_in')}
-            title={isCollected ? t('custom.collected_title') : t('custom.move_in_hint')}
+            disabled={isMovingIn}
+            aria-pressed={isMovedIn}
+            aria-disabled={isMovedIn || undefined}
+            aria-label={isMovedIn ? t('custom.moved_in_state') : isMovingIn ? t('custom.moving_in') : t('custom.move_in')}
+            title={isMovedIn ? t('custom.moved_in_state_title') : t('custom.move_in_hint')}
             style={{
-              color: isCollected ? 'var(--brand-primary)' : 'var(--text-secondary)',
-              cursor: isCollected || isMovingIn ? 'default' : undefined,
+              color: isMovedIn ? 'var(--brand-primary)' : 'var(--text-secondary)',
+              cursor: isMovedIn ? 'default' : undefined,
             }}
           >
-            {isMovingIn ? (
-              <svg className="icon-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-              </svg>
-            ) : (
-              <Inbox size={14} strokeWidth={isCollected ? 2 : 1.5} aria-hidden="true" />
-            )}
+            {isMovingIn ? <SpinningArrowIcon /> : <MoveInIcon movedIn={isMovedIn} />}
           </button>
         )}
         <button
