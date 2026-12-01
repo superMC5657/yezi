@@ -281,12 +281,8 @@ export function useInstallState({
 
   // 启动应用
   const handleLaunchApp = async (id: string) => {
-    const key = normalizeId(id);
-    const app = installedApps.find((a) => normalizeId(a.app_id) === key);
-    const appName = app ? app.app_name : id;
     try {
       await tauriApi.launchApp(id);
-      showToast(t('toast.launch_success', { name: appName }), 'success');
     } catch (err) {
       showToast(t('toast.launch_failed', { error: String(err) }), 'error');
     }

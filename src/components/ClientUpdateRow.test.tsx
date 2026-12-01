@@ -89,3 +89,47 @@ describe('ClientUpdateRow fallback download link', () => {
     );
   });
 });
+
+describe('ClientUpdateRow toast only when the row is gone', () => {
+  const collectToasts = () => {
+    const toasts: { text: string; type: string }[] = [];
+    const handler = (e: Event) => toasts.push((e as CustomEvent).detail);
+    window.addEventListener('zstore:toast', handler);
+    return { toasts, stop: () => window.removeEventListener('zstore:toast', handler) };
+  };
+
+  it('check failure while still on Settings stays inline, no toast', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({}) }));
+    const { toasts, stop } = collectToasts();
+    try {
+      render(<ClientUpdateRow />);
+      fireEvent.click(screen.getByRole('button', { name: /检查更新|Check for Updates/ }));
+      await waitFor(() => expect(screen.getByText(/检查客户端更新失败/)).toBeTruthy());
+      expect(toasts).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('check failure after leaving Settings is reported by toast', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({}) }));
+    const { check } = await import('@tauri-apps/plugin-updater');
+    let rejectCheck!: (e: Error) => void;
+    vi.mocked(check).mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectCheck = reject; }),
+    );
+    const { toasts, stop } = collectToasts();
+    try {
+      const { unmount } = render(<ClientUpdateRow />);
+      fireEvent.click(screen.getByRole('button', { name: /检查更新|Check for Updates/ }));
+      await waitFor(() => expect(vi.mocked(check)).toHaveBeenCalled());
+      unmount();
+      rejectCheck(new Error('offline'));
+      await waitFor(() => expect(toasts).toHaveLength(1));
+      expect(toasts[0].type).toBe('error');
+      expect(toasts[0].text).toMatch(/检查客户端更新失败/);
+    } finally {
+      stop();
+    }
+  });
+});

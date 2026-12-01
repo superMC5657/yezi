@@ -371,7 +371,8 @@ describe('useSearchState：用户选择在线搜索', () => {
     expect(rendered.result.current.isOnlineResultSet).toBe(true);
     expect(rendered.result.current.onlineQueryRef.current).toBe('netword');
     expect(deps.lazyBackfillPlatforms).toHaveBeenCalled();
-    expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'success');
+    // 结果直接出现在列表里，成功不弹 Toast。
+    expect(deps.showToast).not.toHaveBeenCalled();
     // 搜索列表缓存写入（薄：只存行）。
     expect(readSearchListCacheEntry({ query: 'netword', page: 1, perPage: ONLINE_SEARCH_PER_PAGE })?.rows.length).toBe(
       ONLINE_SEARCH_PER_PAGE,

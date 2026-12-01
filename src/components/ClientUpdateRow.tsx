@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Search, Download, RotateCcw, CheckCircle2, Sparkles, AlertTriangle } from 'lucide-react';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
@@ -23,10 +23,21 @@ export const ClientUpdateRow: React.FC = () => {
   const [updateHandle, setUpdateHandle] = useState<Update | null>(null);
   const [manualRestartHint, setManualRestartHint] = useState(false);
   const checkTokenRef = useRef(0);
+  // 设置页仅在当前视图渲染：结果落地时若本行已卸载（用户已离开设置页），行内状态无人可见，改由 Toast 告知。
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const notifyIfAway = (message: string, type: 'success' | 'error') => {
+    if (!mountedRef.current) notifyToast(message, type);
+  };
 
   const fail = (message: string) => {
     setPhase({ kind: 'error', message });
-    notifyToast(message, 'error');
+    notifyIfAway(message, 'error');
   };
 
   const handleCheck = async () => {
@@ -42,7 +53,6 @@ export const ClientUpdateRow: React.FC = () => {
       const update = await check();
       if (!update) {
         setPhase({ kind: 'latest', currentVersion: '' });
-        notifyToast(t('client_update.is_latest_toast'), 'success');
         return;
       }
       setUpdateHandle(update);
@@ -114,7 +124,7 @@ export const ClientUpdateRow: React.FC = () => {
         setPhase({ kind: 'downloading', version, percent });
       });
       setPhase({ kind: 'ready', version });
-      notifyToast(t('client_update.ready_toast', { version }), 'success');
+      notifyIfAway(t('client_update.ready_toast', { version }), 'success');
     } catch (e) {
       fail(t('client_update.download_failed', { error: String(e) }));
     } finally {
@@ -134,7 +144,6 @@ export const ClientUpdateRow: React.FC = () => {
     } catch {
       // 未注册 plugin-process（本仓库未引入该依赖）：提示用户手动重启
       setManualRestartHint(true);
-      notifyToast(t('client_update.manual_restart_toast'), 'warning');
     }
   };
 
