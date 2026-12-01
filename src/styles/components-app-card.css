@@ -120,6 +120,14 @@
   font-size: var(--icon-frame-emoji-font);
 }
 
+/* 透明底单色图标的反差底板（`data-tone` 由 AppIcon 解码后按像素判定，见 services/iconTone.ts）：
+ * 深色线条在暗色主题、浅色线条在亮色主题下垫一块接近正文色的底，其余组合保持透明。
+ * 这里只定义变量；AppIcon 的内联 background 引用 `var(--app-icon-plate, transparent)` 才使之生效 */
+[data-theme="dark"] .app-icon-container[data-tone="dark"],
+:root:not([data-theme="dark"]) .app-icon-container[data-tone="light"] {
+  --app-icon-plate: color-mix(in srgb, var(--text-primary) 88%, transparent);
+}
+
 .app-icon-image {
   width: 100%;
   height: 100%;
