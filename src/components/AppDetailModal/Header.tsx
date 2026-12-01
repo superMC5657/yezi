@@ -441,8 +441,6 @@ export const Header: React.FC<HeaderProps> = ({
             title={isCollected ? t('custom.collected_title') : t('custom.move_in_hint')}
             style={{
               color: isCollected ? 'var(--brand-primary)' : 'var(--text-secondary)',
-              background: isCollected ? 'var(--brand-subtle)' : undefined,
-              borderColor: isCollected ? 'var(--border-nav-active)' : undefined,
               cursor: isCollected || isMovingIn ? 'default' : undefined,
             }}
           >
