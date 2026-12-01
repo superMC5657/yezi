@@ -1,5 +1,6 @@
 import {
   confidenceTierForScore,
+  isNodePmSource,
   type AffinityProfileSummary,
   type AppDetail,
   type AppMatchResult,
@@ -568,8 +569,11 @@ export function handleImportMatchedApps(a: InvokeArgs): number {
     const s = findSummary(req.app_id);
     const id = s?.id ?? req.app_id;
     if (list.some((i) => i.app_id.toLowerCase() === id.toLowerCase())) continue;
-    const method = req.install_method?.trim() || 'system_import';
-    const isNodePm = method === 'npm' || method === 'pnpm' || method === 'yarn' || method === 'bun';
+    // 与后端同口径：Node 包管理器须带包名；未知安装方式一律按 system_import 纳管
+    const rawMethod = req.install_method?.trim().toLowerCase() ?? '';
+    const isNodePm = isNodePmSource(rawMethod);
+    if (isNodePm && !req.package_name) continue;
+    const method = isNodePm || rawMethod === 'portable_zip' ? rawMethod : 'system_import';
     list.push({
       app_id: id,
       app_name: req.app_name || s?.name || id,

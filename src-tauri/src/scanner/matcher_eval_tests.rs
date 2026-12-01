@@ -33,14 +33,15 @@ fn assign_ids(
     // 测试样本均为 Windows 注册表/安装路径形态，跨平台 CI（Linux/macOS）需固定按 windows 标识建索引。
     let index = CatalogMatchIndex::build_for_platform(catalog, "windows");
     index
-        .assign(scanned)
-        .into_iter()
-        .map(|a| {
+        .assign_grouped(scanned)
+        .iter()
+        .flat_map(|g| g.members().map(move |m| (g.catalog(), m)))
+        .map(|(cat, (s_idx, confidence, reasons))| {
             (
-                scanned[a.scanned_index].display_name.clone(),
-                a.catalog.id.clone(),
-                a.confidence(),
-                a.reasons()
+                scanned[s_idx].display_name.clone(),
+                cat.id.clone(),
+                confidence,
+                reasons
                     .iter()
                     .map(|r| match serde_json::to_value(r) {
                         Ok(serde_json::Value::String(code)) => code,
@@ -472,15 +473,18 @@ fn linux_platform_index_recalls_linux_identifiers_and_windows_fallback() {
             None,
         ),
     ];
+    let scanned = &scanned;
     let matches: Vec<(String, String, Vec<MatchReason>)> = index
-        .assign(&scanned)
-        .into_iter()
-        .map(|a| {
-            (
-                scanned[a.scanned_index].display_name.clone(),
-                a.catalog.id.clone(),
-                a.reasons().to_vec(),
-            )
+        .assign_grouped(scanned)
+        .iter()
+        .flat_map(|g| {
+            g.members().map(move |(s_idx, _, reasons)| {
+                (
+                    scanned[s_idx].display_name.clone(),
+                    g.catalog().id.clone(),
+                    reasons.to_vec(),
+                )
+            })
         })
         .collect();
     let clash = matches
@@ -504,26 +508,31 @@ fn linux_platform_index_recalls_linux_identifiers_and_windows_fallback() {
     );
 }
 
+/// 经真实 `package.json` 解析器构造 npm 全局包条目：`repository` 取包内原样写法，
+/// 以便评测覆盖仓库 URL 归一化而不是直接喂入归一化后的坐标。
 fn eval_node_raw(
     pkg: &str,
     cli: Option<&str>,
-    repo: Option<&str>,
+    repository: Option<&str>,
     version: &str,
 ) -> ScannedRawApp {
-    ScannedRawApp {
-        display_name: pkg.to_string(),
-        display_version: version.to_string(),
-        publisher: None,
-        install_location: Some(format!(r"C:\Users\demo\AppData\Roaming\npm\node_modules\{pkg}")),
-        display_icon: None,
-        uninstall_string: None,
-        installed_at: None,
-        registry_key: Some(pkg.to_string()),
-        source_kind: Some(super::types::SourceKind::Npm),
-        repository_url: repo.map(str::to_string),
-        package_name: Some(pkg.to_string()),
-        cli_command: cli.map(str::to_string),
+    let mut manifest = serde_json::json!({ "name": pkg, "version": version });
+    if let Some(cli) = cli {
+        manifest["bin"] = serde_json::json!({ cli: "bin/cli.js" });
     }
+    if let Some(repo) = repository {
+        manifest["repository"] = serde_json::json!({ "type": "git", "url": repo });
+    }
+    let pkg_dir = std::path::PathBuf::from(format!(
+        r"C:\Users\demo\AppData\Roaming\npm\node_modules\{pkg}"
+    ));
+    super::node_pm::parse_package_json_value(
+        &manifest,
+        &pkg_dir,
+        None,
+        super::types::SourceKind::Npm,
+    )
+    .expect("eval package has a bin or repository")
 }
 
 #[test]
@@ -531,17 +540,57 @@ fn real_catalog_node_pm_uncataloged_zero_false_positives() {
     let catalog = real_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
     let uncataloged = [
-        ("typescript", Some("tsc"), Some("microsoft/TypeScript")),
-        ("eslint", Some("eslint"), Some("eslint/eslint")),
-        ("prettier", Some("prettier"), Some("prettier/prettier")),
-        ("npm-check-updates", Some("ncu"), Some("raineorshine/npm-check-updates")),
-        ("nodemon", Some("nodemon"), Some("remy/nodemon")),
+        (
+            "typescript",
+            Some("tsc"),
+            Some("https://github.com/microsoft/TypeScript.git"),
+        ),
+        (
+            "eslint",
+            Some("eslint"),
+            Some("git+https://github.com/eslint/eslint.git"),
+        ),
+        (
+            "prettier",
+            Some("prettier"),
+            Some("github:prettier/prettier"),
+        ),
+        (
+            "npm-check-updates",
+            Some("ncu"),
+            Some("https://github.com/raineorshine/npm-check-updates"),
+        ),
+        (
+            "nodemon",
+            Some("nodemon"),
+            Some("git+https://github.com/remy/nodemon.git"),
+        ),
         ("tsx", Some("tsx"), Some("privatenumber/tsx")),
-        ("ts-node", Some("ts-node"), Some("TypeStrong/ts-node")),
-        ("pnpm", Some("pnpm"), Some("pnpm/pnpm")),
-        ("yarn", Some("yarn"), Some("yarnpkg/berry")),
-        ("corepack", Some("corepack"), Some("nodejs/corepack")),
-        ("@anthropic-ai/sdk", None, Some("anthropics/anthropic-sdk-typescript")),
+        (
+            "ts-node",
+            Some("ts-node"),
+            Some("git://github.com/TypeStrong/ts-node.git"),
+        ),
+        (
+            "pnpm",
+            Some("pnpm"),
+            Some("git+https://github.com/pnpm/pnpm.git"),
+        ),
+        (
+            "yarn",
+            Some("yarn"),
+            Some("git+https://github.com/yarnpkg/berry.git"),
+        ),
+        (
+            "corepack",
+            Some("corepack"),
+            Some("https://github.com/nodejs/corepack.git"),
+        ),
+        (
+            "@anthropic-ai/sdk",
+            None,
+            Some("git@github.com:anthropics/anthropic-sdk-typescript.git"),
+        ),
     ];
     let scanned: Vec<ScannedRawApp> = uncataloged
         .iter()
@@ -562,8 +611,18 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
     let catalog = real_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
     let scanned = [
-        eval_node_raw("opencode-ai", Some("opencode"), Some("anomalyco/opencode"), "0.1.30"),
-        eval_node_raw("@openai/codex", Some("codex"), Some("openai/codex"), "0.1.0"),
+        eval_node_raw(
+            "opencode-ai",
+            Some("opencode"),
+            Some("git+https://github.com/anomalyco/opencode.git"),
+            "0.1.30",
+        ),
+        eval_node_raw(
+            "@openai/codex",
+            Some("codex"),
+            Some("git+https://github.com/openai/codex.git"),
+            "0.1.0",
+        ),
         ScannedRawApp {
             display_name: "OpenCode Portable".to_string(),
             display_version: "1.0.0".to_string(),
@@ -592,7 +651,9 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
         .find(|r| r.catalog_id == "anomalyco/opencode")
         .expect("opencode-ai matched");
     assert_eq!(opencode.confidence_tier, ConfidenceTier::High);
-    assert!(opencode.match_reasons.contains(&MatchReason::RepositoryCoord));
+    assert!(opencode
+        .match_reasons
+        .contains(&MatchReason::RepositoryCoord));
 
     let codex = node_results
         .iter()
@@ -630,7 +691,12 @@ fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
             package_name: None,
             cli_command: None,
         },
-        eval_node_raw("opencode-ai", Some("opencode"), Some("anomalyco/opencode"), "0.1.30"),
+        eval_node_raw(
+            "opencode-ai",
+            Some("opencode"),
+            Some("git+https://github.com/anomalyco/opencode.git"),
+            "0.1.30",
+        ),
     ];
 
     let results = super::AppScanner::match_with_index(&scanned, &index);
@@ -648,7 +714,10 @@ fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
         Some(SourceKind::Npm)
     );
     assert_eq!(
-        grouped.alternative_sources[0].scanned.package_name.as_deref(),
+        grouped.alternative_sources[0]
+            .scanned
+            .package_name
+            .as_deref(),
         Some("opencode-ai")
     );
 }

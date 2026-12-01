@@ -9,6 +9,7 @@ pub mod macos;
 pub mod matcher;
 pub mod node_pm;
 pub mod registry;
+pub mod scan_dirs;
 pub mod types;
 pub mod version;
 
@@ -18,7 +19,7 @@ mod matcher_eval_tests;
 mod tests;
 
 pub use types::{
-    AppMatchResult, ConfidenceTier, ImportAppRequest, MatchReason, MatchedSourceCandidate,
+    AppMatchResult, ConfidenceTier, ImportAppRequest, MatchReason, MatchedSourceCandidate, NodePm,
     ScanConfig, ScanOutcome, ScannedRawApp, SourceKind,
 };
 
@@ -46,87 +47,25 @@ impl AppScanner {
     }
 
     /// 四源联合发现：系统原生源 + 内置 portable_dir + Node 全局包管理器 + 用户自定义扫描路径。
+    /// 非 Node 来源之间按 `CoveredPaths` 去重；Node 包管理器条目只在彼此之间按包目录去重，
+    /// 以便桌面版与 npm 版并存时都进入多源合并、供用户切换。
     pub fn scan_all_sources(
         portable_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> Vec<ScannedRawApp> {
-        let mut out = Self::scan_system_apps();
-        let mut covered = registry::CoveredPaths::from_apps(&out);
-
+        let mut sources = SourceAccumulator::new(Self::scan_system_apps());
         if let Some(p_dir) = portable_dir {
-            for app in custom_paths::scan_portable_dir(p_dir) {
-                let is_covered = app
-                    .install_location
-                    .as_deref()
-                    .is_some_and(|loc| covered.covers(loc))
-                    || app
-                        .display_icon
-                        .as_deref()
-                        .is_some_and(|ico| covered.covers(ico));
-                if !is_covered {
-                    covered.insert(&app);
-                    out.push(app);
-                }
-            }
+            sources.extend(custom_paths::scan_portable_dir(p_dir));
         }
-
-        // Node 全局包管理器保持与 Registry/PortableDir 独立，以便桌面版与 npm 版并存时供用户切换，
-        // 仅在 Node 包管理器之间按规范包目录去重。
-        let mut seen_node_pkg_dirs: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        for app in node_pm::scan_global_node_packages() {
-            let key = app
-                .install_location
-                .as_deref()
-                .map(version::normalize_path)
-                .unwrap_or_default();
-            if key.is_empty() || seen_node_pkg_dirs.insert(key) {
-                out.push(app);
-            }
-        }
-
+        sources.extend(node_pm::scan_global_node_packages());
         for dir in custom_scan_dirs {
-            for app in custom_paths::scan_custom_dir(dir) {
-                let is_node_pm = matches!(
-                    app.source_kind,
-                    Some(
-                        SourceKind::Npm
-                            | SourceKind::Pnpm
-                            | SourceKind::Yarn
-                            | SourceKind::Bun
-                    )
-                );
-                if is_node_pm {
-                    let key = app
-                        .install_location
-                        .as_deref()
-                        .map(version::normalize_path)
-                        .unwrap_or_default();
-                    if key.is_empty() || seen_node_pkg_dirs.insert(key) {
-                        out.push(app);
-                    }
-                } else {
-                    let is_covered = app
-                        .install_location
-                        .as_deref()
-                        .is_some_and(|loc| covered.covers(loc))
-                        || app
-                            .display_icon
-                            .as_deref()
-                            .is_some_and(|ico| covered.covers(ico));
-                    if !is_covered {
-                        covered.insert(&app);
-                        out.push(app);
-                    }
-                }
-            }
+            sources.extend(custom_paths::scan_custom_dir(dir));
         }
-
-        out
+        sources.out
     }
 
-    /// 扫描全部四源已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的匹配。
-    pub fn scan_unmanaged_with_sources(
+    /// 扫描全部四源已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的来源。
+    pub fn scan_unmanaged(
         catalog: &[crate::github::CatalogItem],
         installed_ids: impl IntoIterator<Item = String>,
         portable_dir: Option<&std::path::Path>,
@@ -144,46 +83,98 @@ impl AppScanner {
         }
     }
 
-    /// 扫描系统已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的匹配。
-    pub fn scan_unmanaged(
-        catalog: &[crate::github::CatalogItem],
-        installed_ids: impl IntoIterator<Item = String>,
-    ) -> ScanOutcome {
-        Self::scan_unmanaged_with_sources(catalog, installed_ids, None, &[])
+    /// 确保匹配结果的每个来源都带有磁盘上存在的导入路径：路径失效的来源被剔除，
+    /// 主来源失效时由下一个有效来源顶上；全部失效返回 `None`。
+    fn ensure_import_path(mut m: AppMatchResult) -> Option<AppMatchResult> {
+        let alternatives = std::mem::take(&mut m.alternative_sources);
+        let primary = m.primary_candidate();
+        let repaired_primary = Self::ensure_candidate_import_path(primary, || {
+            Self::resolve_installed_app_path(&m.name, &m.catalog_id, Some(&m.repo))
+        });
+        let mut valid: Vec<MatchedSourceCandidate> = repaired_primary
+            .into_iter()
+            .chain(
+                alternatives
+                    .into_iter()
+                    .filter_map(|c| Self::ensure_candidate_import_path(c, || None)),
+            )
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        m.set_primary(valid.remove(0));
+        m.alternative_sources = valid;
+        Some(m)
     }
 
-    /// 确保匹配结果带有磁盘上存在的导入路径（保留已有或通过路径修复补齐，缺失返回 `None`）。
-    fn ensure_import_path(mut m: AppMatchResult) -> Option<AppMatchResult> {
+    /// 单个来源的导入路径校验：主程序或安装目录存在即保留；Node 包要求包目录存在；
+    /// 其余来源在两者都失效时尝试 `repair` 定位真实主程序。
+    fn ensure_candidate_import_path(
+        mut c: MatchedSourceCandidate,
+        repair: impl FnOnce() -> Option<String>,
+    ) -> Option<MatchedSourceCandidate> {
         let exists = |p: &str| {
             let p = version::unquote_path(p);
             !p.is_empty() && std::path::Path::new(p).exists()
         };
-        m.alternative_sources.retain(|cand| {
-            cand.resolved_executable_path.as_deref().is_some_and(exists)
-                || cand.scanned.install_location.as_deref().is_some_and(exists)
-        });
-        let is_node_pm = matches!(
-            m.scanned.source_kind,
-            Some(SourceKind::Npm | SourceKind::Pnpm | SourceKind::Yarn | SourceKind::Bun)
-        );
-        if is_node_pm {
-            if m.scanned.install_location.as_deref().is_some_and(exists) {
-                return Some(m);
+        let location_exists = c.scanned.install_location.as_deref().is_some_and(exists);
+        if c.scanned.source_kind.is_some_and(SourceKind::is_node_pm) {
+            return location_exists.then_some(c);
+        }
+        if c.resolved_executable_path.as_deref().is_some_and(exists) {
+            return Some(c);
+        }
+        if location_exists {
+            c.resolved_executable_path = None;
+            return Some(c);
+        }
+        let repaired = repair()?;
+        if c.local_version.trim().is_empty() {
+            c.local_version = Self::read_exe_version(&repaired).unwrap_or_default();
+        }
+        c.resolved_executable_path = Some(repaired);
+        Some(c)
+    }
+}
+
+/// 多源扫描结果的累加与去重。
+struct SourceAccumulator {
+    out: Vec<ScannedRawApp>,
+    covered: registry::CoveredPaths,
+    seen_node_pkg_dirs: std::collections::HashSet<String>,
+}
+
+impl SourceAccumulator {
+    fn new(system_apps: Vec<ScannedRawApp>) -> Self {
+        Self {
+            covered: registry::CoveredPaths::from_apps(&system_apps),
+            out: system_apps,
+            seen_node_pkg_dirs: std::collections::HashSet::new(),
+        }
+    }
+
+    fn extend(&mut self, apps: impl IntoIterator<Item = ScannedRawApp>) {
+        for app in apps {
+            self.push(app);
+        }
+    }
+
+    fn push(&mut self, app: ScannedRawApp) {
+        if app.source_kind.is_some_and(SourceKind::is_node_pm) {
+            let key = app
+                .install_location
+                .as_deref()
+                .map(version::normalize_path)
+                .unwrap_or_default();
+            if key.is_empty() || self.seen_node_pkg_dirs.insert(key) {
+                self.out.push(app);
             }
-            return None;
+            return;
         }
-        if m.resolved_executable_path.as_deref().is_some_and(exists) {
-            return Some(m);
+        let covered = |p: Option<&str>| p.is_some_and(|p| self.covered.covers(p));
+        if !covered(app.install_location.as_deref()) && !covered(app.display_icon.as_deref()) {
+            self.covered.insert(&app);
+            self.out.push(app);
         }
-        if m.scanned.install_location.as_deref().is_some_and(exists) {
-            m.resolved_executable_path = None;
-            return Some(m);
-        }
-        let repaired = Self::resolve_installed_app_path(&m.name, &m.catalog_id, Some(&m.repo))?;
-        if m.local_version.trim().is_empty() {
-            m.local_version = Self::read_exe_version(&repaired).unwrap_or_default();
-        }
-        m.resolved_executable_path = Some(repaired);
-        Some(m)
     }
 }

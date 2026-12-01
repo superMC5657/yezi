@@ -1,54 +1,42 @@
 use crate::models::InstalledApp;
+use crate::scanner::scan_dirs::{self, CustomScanDirEntry};
+use crate::scanner::NodePm;
 use crate::AppState;
-use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CustomScanDirEntry {
-    pub path: String,
-    pub exists: bool,
+fn stored_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<String>> {
+    let db = state.db()?;
+    Ok(scan_dirs::parse_stored(
+        db.get_setting("custom_scan_dirs").ok().flatten().as_deref(),
+    ))
 }
 
-fn build_custom_scan_dir_entries(dirs: &[String]) -> Vec<CustomScanDirEntry> {
-    dirs.iter()
-        .map(|p| {
-            let expanded = crate::installer::paths::expand_env_path(p);
-            CustomScanDirEntry {
-                path: p.clone(),
-                exists: expanded.is_dir(),
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn list_custom_scan_dirs_inner(state: &AppState) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    let raw = {
-        let db = state.db()?;
-        db.get_setting("custom_scan_dirs").ok().flatten()
-    };
-    let dirs: Vec<String> = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-        .unwrap_or_default();
-    Ok(build_custom_scan_dir_entries(&dirs))
+pub(crate) fn list_custom_scan_dirs_inner(
+    state: &AppState,
+) -> crate::AppResult<Vec<CustomScanDirEntry>> {
+    Ok(scan_dirs::entries_with_existence(&stored_custom_scan_dirs(
+        state,
+    )?))
 }
 
 pub(crate) fn save_custom_scan_dirs_inner(
     state: &AppState,
     dirs: Vec<String>,
 ) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    let normalized = super::settings::validate_and_normalize_custom_scan_dirs(&dirs)
-        .map_err(crate::AppError::new)?;
-    let json = serde_json::to_string(&normalized).map_err(|e| crate::AppError::new(e.to_string()))?;
+    let normalized = scan_dirs::validate_and_normalize(&dirs).map_err(crate::AppError::new)?;
+    let json =
+        serde_json::to_string(&normalized).map_err(|e| crate::AppError::new(e.to_string()))?;
     {
         let db = state.db()?;
         db.set_setting("custom_scan_dirs", &json)?;
     }
-    Ok(build_custom_scan_dir_entries(&normalized))
+    Ok(scan_dirs::entries_with_existence(&normalized))
 }
 
 #[tauri::command]
-pub fn list_custom_scan_dirs(state: State<'_, AppState>) -> crate::AppResult<Vec<CustomScanDirEntry>> {
+pub fn list_custom_scan_dirs(
+    state: State<'_, AppState>,
+) -> crate::AppResult<Vec<CustomScanDirEntry>> {
     list_custom_scan_dirs_inner(&state)
 }
 
@@ -60,29 +48,25 @@ pub fn save_custom_scan_dirs(
     save_custom_scan_dirs_inner(&state, dirs)
 }
 
-fn resolve_scan_inputs(state: &AppState) -> (Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-    let (portable_raw, custom_raw) = match state.db() {
-        Ok(db) => (
-            db.get_setting("portable_dir").ok().flatten(),
-            db.get_setting("custom_scan_dirs").ok().flatten(),
-        ),
-        Err(_) => (None, None),
-    };
-    let portable_dir = portable_raw
-        .as_deref()
-        .map(str::trim)
+/// 用户设置的便携根目录（未设置时为空）。
+fn configured_portable_dir(state: &AppState) -> Option<String> {
+    let db = state.db().ok()?;
+    db.get_setting("portable_dir")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(crate::installer::paths::expand_env_path)
-        .unwrap_or_else(crate::installer::paths::default_portable_base_dir);
-    let custom_dirs = custom_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
-        .unwrap_or_default()
-        .into_iter()
+}
+
+/// 本轮扫描输入：便携根目录（未设置时取平台默认）与当前存在的自定义扫描路径。
+fn resolve_scan_inputs(state: &AppState) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    let portable_dir = configured_portable_dir(state)
         .map(|s| crate::installer::paths::expand_env_path(&s))
-        .filter(|p| p.is_dir())
-        .collect();
-    (Some(portable_dir), custom_dirs)
+        .unwrap_or_else(crate::installer::paths::default_portable_base_dir);
+    let custom_dirs = stored_custom_scan_dirs(state)
+        .map(|dirs| scan_dirs::existing_scan_roots(&dirs))
+        .unwrap_or_default();
+    (portable_dir, custom_dirs)
 }
 
 #[tauri::command]
@@ -106,10 +90,10 @@ pub async fn scan_and_match_local_apps(
             };
             let (portable_dir, custom_dirs) = resolve_scan_inputs(&state);
 
-            let outcome = crate::scanner::AppScanner::scan_unmanaged_with_sources(
+            let outcome = crate::scanner::AppScanner::scan_unmanaged(
                 &catalog_items,
                 installed_ids,
-                portable_dir.as_deref(),
+                Some(&portable_dir),
                 &custom_dirs,
             );
 
@@ -128,23 +112,42 @@ pub async fn scan_and_match_local_apps(
     Ok(unmanaged)
 }
 
-fn normalize_import_method(raw: Option<&str>) -> String {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("npm") => "npm".to_string(),
-        Some("pnpm") => "pnpm".to_string(),
-        Some("yarn") => "yarn".to_string(),
-        Some("bun") => "bun".to_string(),
-        Some("portable_zip") => "portable_zip".to_string(),
-        _ => "system_import".to_string(),
-    }
+/// 导入记录的纳管方式（决定 `install_method` / `asset_name` / 卸载命令的落库口径）。
+enum ImportKind {
+    NodePm { pm: NodePm, pkg: String },
+    Portable,
+    System,
 }
 
-fn default_node_pm_uninstall_cmd(method: &str, pkg: &str) -> String {
-    match method {
-        "pnpm" => format!("pnpm remove -g {pkg}"),
-        "yarn" => format!("yarn global remove {pkg}"),
-        "bun" => format!("bun remove -g {pkg}"),
-        _ => format!("npm uninstall -g {pkg}"),
+impl ImportKind {
+    /// 解析导入请求：Node 包管理器须带合法包名；`portable_zip` 只在路径确实落在 ZStore 自有便携隔离目录内时保留，
+    /// 否则卸载时的便携清理会触及外部文件；其余一律按 `system_import` 纳管。
+    fn resolve(
+        req: &crate::scanner::ImportAppRequest,
+        app_id: &str,
+        portable_dir: Option<&str>,
+    ) -> Result<Self, String> {
+        let raw = req.install_method.as_deref().map(str::trim).unwrap_or("");
+        if let Some(pm) = NodePm::from_method(raw) {
+            let raw_pkg = req
+                .package_name
+                .as_deref()
+                .ok_or_else(|| format!("{} 纳管导入缺少 package_name", app_id))?;
+            let pkg = crate::scanner::node_pm::validate_npm_package_name(raw_pkg)?.to_string();
+            return Ok(Self::NodePm { pm, pkg });
+        }
+        if raw.eq_ignore_ascii_case("portable_zip") {
+            let install_path = req.install_path.as_deref().unwrap_or("");
+            let path = std::path::Path::new(install_path.trim().trim_matches('"'));
+            let in_owned_dir =
+                super::installer_uninstall::resolve_owned_portable_dirs(app_id, portable_dir)
+                    .iter()
+                    .any(|owned| super::installer_uninstall::is_owned_portable_dir(path, owned));
+            if in_owned_dir {
+                return Ok(Self::Portable);
+            }
+        }
+        Ok(Self::System)
     }
 }
 
@@ -166,74 +169,63 @@ fn normalize_node_pm_install_path(raw: &str) -> String {
 fn prepare_import_records(
     apps: Vec<crate::scanner::ImportAppRequest>,
     now: i64,
+    portable_dir: Option<&str>,
     mut lookup_icon: impl FnMut(&str) -> (Option<String>, Option<String>),
     mut resolve_installed_at: impl FnMut(&str, &str, &str) -> Option<i64>,
 ) -> Result<Vec<InstalledApp>, String> {
     // 1. 全量前置校验：任一 ID 或 Node PM 包名非法直接拒绝整批，避免慢 IO 探测与部分落库。
-    let mut validated: Vec<(String, String, Option<String>, crate::scanner::ImportAppRequest)> =
-        Vec::with_capacity(apps.len());
+    let mut validated = Vec::with_capacity(apps.len());
     for req in apps {
         let app_id = super::require_app_id(&req.app_id)?;
-        let install_method = normalize_import_method(req.install_method.as_deref());
-        let validated_pkg = if matches!(
-            install_method.as_str(),
-            "npm" | "pnpm" | "yarn" | "bun"
-        ) {
-            let raw_pkg = req
-                .package_name
-                .as_deref()
-                .ok_or_else(|| format!("{} 纳管导入缺少 package_name", app_id))?;
-            Some(
-                crate::scanner::node_pm::validate_npm_package_name(raw_pkg)?
-                    .to_string(),
-            )
-        } else {
-            None
-        };
-        validated.push((app_id, install_method, validated_pkg, req));
+        let kind = ImportKind::resolve(&req, &app_id, portable_dir)?;
+        validated.push((app_id, kind, req));
     }
 
     // 2. 锁外构造待写入记录（含慢 IO 的 installed_at 回溯）。
     let mut records = Vec::with_capacity(validated.len());
-    for (app_id, install_method, validated_pkg, req) in validated {
+    for (app_id, kind, req) in validated {
         let (icon, icon_bg) = lookup_icon(&app_id);
         let raw_install_path = req.install_path.unwrap_or_default();
-        let is_node_pm = validated_pkg.is_some();
-        let install_path = if is_node_pm {
-            normalize_node_pm_install_path(&raw_install_path)
-        } else {
-            raw_install_path
+        let (install_method, install_path, asset_name, asset_sha256, uninstall_command) = match kind
+        {
+            ImportKind::NodePm { pm, pkg } => {
+                let uninst = req
+                    .uninstall_command
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| pm.manual_uninstall_command(&pkg));
+                (
+                    pm.as_method().to_string(),
+                    normalize_node_pm_install_path(&raw_install_path),
+                    pkg,
+                    "package_manager_managed".to_string(),
+                    Some(uninst),
+                )
+            }
+            ImportKind::Portable => (
+                "portable_zip".to_string(),
+                raw_install_path,
+                "portable_detected".to_string(),
+                "system_verified".to_string(),
+                req.uninstall_command,
+            ),
+            ImportKind::System => (
+                "system_import".to_string(),
+                raw_install_path,
+                "system_detected".to_string(),
+                "system_verified".to_string(),
+                req.uninstall_command,
+            ),
         };
         let installed_at = req
             .installed_at
             .or_else(|| {
-                if is_node_pm {
+                if NodePm::from_method(&install_method).is_some() {
                     crate::scanner::AppScanner::detect_path_installed_at(&install_path)
                 } else {
                     resolve_installed_at(&req.app_name, &app_id, &install_path)
                 }
             })
             .unwrap_or(now);
-
-        let (asset_name, asset_sha256, uninstall_command) = match validated_pkg {
-            Some(pkg) => {
-                let uninst = req
-                    .uninstall_command
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| default_node_pm_uninstall_cmd(&install_method, &pkg));
-                (pkg, "package_manager_managed".to_string(), Some(uninst))
-            }
-            None if install_method == "portable_zip" => (
-                "portable_detected".to_string(),
-                "system_verified".to_string(),
-                req.uninstall_command,
-            ),
-            None => (
-                "system_detected".to_string(),
-                "system_verified".to_string(),
-                req.uninstall_command,
-            ),
-        };
 
         records.push(InstalledApp {
             app_id,
@@ -282,9 +274,11 @@ pub async fn import_matched_apps(
         let state = app_handle.state::<AppState>();
         let now = crate::now_secs();
 
+        let portable_dir = configured_portable_dir(&state);
         let records = prepare_import_records(
             apps,
             now,
+            portable_dir.as_deref(),
             |app_id| {
                 state
                     .catalog
@@ -335,6 +329,7 @@ mod import_matched_apps_tests {
         let err = prepare_import_records(
             apps,
             1_700_000_000,
+            None,
             |_| (None, None),
             |_, _, _| {
                 probed += 1;
@@ -363,6 +358,7 @@ mod import_matched_apps_tests {
         let records = prepare_import_records(
             apps,
             1_700_000_000,
+            None,
             |id| (Some(format!("icon:{id}")), Some("#111".to_string())),
             |name, id, path| {
                 probe_calls.push((name.to_string(), id.to_string(), path.to_string()));
@@ -393,9 +389,7 @@ mod import_matched_apps_tests {
     #[test]
     fn custom_scan_dirs_round_trip_and_exists_flags() {
         let state = crate::AppState {
-            db: std::sync::Arc::new(std::sync::Mutex::new(
-                Database::open_in_memory().unwrap(),
-            )),
+            db: std::sync::Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap())),
             catalog: crate::github::CatalogService::with_items(vec![]),
             mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
             github_token: std::sync::Mutex::new(None),
@@ -426,6 +420,16 @@ mod import_matched_apps_tests {
 
     #[test]
     fn prepare_import_records_persists_node_pm_and_portable_zip_metadata() {
+        let portable_base = tempfile::tempdir().unwrap();
+        let owned_exe = portable_base
+            .path()
+            .join("anomalyco-opencode")
+            .join("OpenCode.exe");
+        std::fs::create_dir_all(owned_exe.parent().unwrap()).unwrap();
+        std::fs::write(&owned_exe, b"fake").unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let external_exe = external.path().join("OpenCode.exe");
+        std::fs::write(&external_exe, b"fake").unwrap();
         let apps = vec![
             ImportAppRequest {
                 app_id: "openai/codex".to_string(),
@@ -441,7 +445,17 @@ mod import_matched_apps_tests {
                 app_id: "anomalyco/opencode".to_string(),
                 app_name: "OpenCode".to_string(),
                 version: "1.0.0".to_string(),
-                install_path: Some(r"C:\Apps\anomalyco-opencode\OpenCode.exe".to_string()),
+                install_path: Some(owned_exe.to_string_lossy().to_string()),
+                uninstall_command: None,
+                installed_at: Some(1_700_000_002),
+                install_method: Some("portable_zip".to_string()),
+                package_name: None,
+            },
+            ImportAppRequest {
+                app_id: "anomalyco/opencode".to_string(),
+                app_name: "OpenCode".to_string(),
+                version: "1.0.0".to_string(),
+                install_path: Some(external_exe.to_string_lossy().to_string()),
                 uninstall_command: None,
                 installed_at: Some(1_700_000_002),
                 install_method: Some("portable_zip".to_string()),
@@ -459,8 +473,15 @@ mod import_matched_apps_tests {
             },
         ];
 
-        let records = prepare_import_records(apps, 1_700_000_000, |_| (None, None), |_, _, _| None)
-            .expect("valid import requests should succeed");
+        let base = portable_base.path().to_string_lossy().to_string();
+        let records = prepare_import_records(
+            apps,
+            1_700_000_000,
+            Some(&base),
+            |_| (None, None),
+            |_, _, _| None,
+        )
+        .expect("valid import requests should succeed");
         assert_eq!(records[0].install_method, "npm");
         assert_eq!(records[0].asset_name, "@openai/codex");
         assert_eq!(records[0].asset_sha256, "package_manager_managed");
@@ -472,8 +493,12 @@ mod import_matched_apps_tests {
         assert_eq!(records[1].install_method, "portable_zip");
         assert_eq!(records[1].asset_name, "portable_detected");
 
+        // portable_zip 指向 ZStore 便携目录之外：降级为 system_import，卸载时绝不删除外部文件
         assert_eq!(records[2].install_method, "system_import");
         assert_eq!(records[2].asset_name, "system_detected");
+
+        assert_eq!(records[3].install_method, "system_import");
+        assert_eq!(records[3].asset_name, "system_detected");
 
         let invalid_pkg = vec![ImportAppRequest {
             app_id: "openai/codex".to_string(),
@@ -485,9 +510,13 @@ mod import_matched_apps_tests {
             install_method: Some("npm".to_string()),
             package_name: Some("bad; rm -rf /".to_string()),
         }];
-        assert!(
-            prepare_import_records(invalid_pkg, 1_700_000_000, |_| (None, None), |_, _, _| None)
-                .is_err()
-        );
+        assert!(prepare_import_records(
+            invalid_pkg,
+            1_700_000_000,
+            None,
+            |_| (None, None),
+            |_, _, _| None
+        )
+        .is_err());
     }
 }

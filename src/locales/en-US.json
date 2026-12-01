@@ -101,11 +101,6 @@
     "select_portable_dir": "Select portable directory",
     "custom_scan_dirs": "Custom Scan Paths",
     "custom_scan_dirs_desc": "Add portable app folders, bare CLI bin folders, or custom Node global directories. System apps, built-in portable dir, and Node globals are scanned automatically.",
-    "custom_scan_dirs_add": "Add Folder",
-    "custom_scan_dirs_select": "Select custom scan directory",
-    "custom_scan_dirs_empty": "No custom scan paths added",
-    "custom_scan_dirs_missing": "Path not found",
-    "custom_scan_dirs_remove": "Remove folder",
     "export_apps": "Export Apps",
     "export_and_backup_title": "Export & Backup",
     "export_and_backup_desc": "Export installed apps, back up or restore user data, and export sanitized diagnostic logs. Save dialogs default to the log folder.",
@@ -1086,10 +1081,6 @@
     "confidence_low": "Low confidence",
     "scan_scope_title": "Scan Scope & Custom Paths",
     "scan_scope_builtin": "Built-in coverage: System installs · Portable dir · Node globals (npm / pnpm / yarn / bun)",
-    "custom_paths_add": "Add Folder",
-    "custom_paths_select": "Select scan directory",
-    "custom_paths_missing": "Path not found",
-    "custom_paths_remove": "Remove",
     "source_switch_label": "Source",
     "package_name": "Package: {{pkg}}",
     "sources": {
@@ -1118,6 +1109,13 @@
       "repository_coord": "Repository URL",
       "portable_dir_id": "Portable dir ID"
     }
+  },
+  "custom_scan_dirs": {
+    "add": "Add Folder",
+    "select": "Select custom scan directory",
+    "empty": "No custom scan paths added",
+    "missing": "Path not found",
+    "remove": "Remove folder"
   },
   "search": {
     "local_results": "Local",
