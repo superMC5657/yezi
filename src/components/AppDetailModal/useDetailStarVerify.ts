@@ -9,12 +9,11 @@ export function useDetailStarVerify(opts: {
   appId: string;
   owner: string;
   repo: string;
-  appName: string;
   oauthLogin?: string | null;
   onRefresh?: (id: string) => void | Promise<unknown>;
   isLoading?: boolean;
 }) {
-  const { appId, owner, repo, appName, oauthLogin, isLoading } = opts;
+  const { appId, owner, repo, oauthLogin, isLoading } = opts;
   const { t } = useTranslation();
 
   // GitHub 标星态（仅登录可见；后端未就绪时一律按未标星降级）
@@ -60,7 +59,6 @@ export function useDetailStarVerify(opts: {
     if (isStarring) return;
     const reqAppId = normalizeId(appId);
     const rawAppId = appId;
-    const targetName = appName;
     const wasStarred = isStarred;
     setIsStarring(true);
     try {
@@ -68,16 +66,11 @@ export function useDetailStarVerify(opts: {
         await tauriApi.unstarApp(rawAppId);
         if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
         setIsStarred(false);
-        notifyToast(t('detail.star.unstarred', { name: targetName }), 'info');
       } else {
         const res = await tauriApi.starApp(rawAppId);
         if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
         setIsStarred(true);
-        if (res.warning) {
-          notifyToast(res.warning, 'warning');
-        } else {
-          notifyToast(t('detail.star.starred', { name: targetName }), 'success');
-        }
+        if (res.warning) notifyToast(res.warning, 'warning');
       }
     } catch (e) {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;

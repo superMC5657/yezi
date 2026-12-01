@@ -1,4 +1,3 @@
-import type { TFunction } from 'i18next';
 import { useEffect, useRef, useState } from 'react';
 import { tauriApi } from '../../services/api';
 import { resolveViewTarget, type CollectionModalData, type Navigate, type ViewFocus } from '../../types';
@@ -20,7 +19,6 @@ interface DeepLinkRoutes {
 interface UseDeepLinkParams {
   routes: DeepLinkRoutes;
   showToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
-  t: TFunction;
 }
 
 /** 全局深链分发器类型（window 挂载点唯一声明处，挂载/卸载见 useDeepLink effect）。 */
@@ -33,7 +31,6 @@ declare global {
 export function useDeepLink({
   routes,
   showToast,
-  t,
 }: UseDeepLinkParams) {
   const {
     openDetail: handleOpenDetail,
@@ -57,7 +54,6 @@ export function useDeepLink({
         // 绝不直接自深链自动安装——打开详情视图并弹出显式确认弹窗；安装仅在用户点击确认后启动。
         handleOpenDetail(action.payload.app_id);
         setStagedDeepLinkInstall(action.payload.app_id);
-        showToast(t('toast.deeplink_confirm_notice', { id: action.payload.app_id }), 'warning');
       } else if (action.action === 'search') {
         handleSearchChange(action.payload.query);
       } else if (action.action === 'developer_profile') {
@@ -78,7 +74,6 @@ export function useDeepLink({
         // 合集深链：仅弹出合集预览弹窗，绝不触碰 stagedDeepLinkInstall 或自动安装。
         openCollection?.(action.payload);
       }
-      showToast(t('toast.deeplink_responded', { url: rawUrl }), 'info');
     } catch (e) {
       showToast(String(e), 'error');
     }

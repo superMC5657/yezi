@@ -1,7 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Check,
   Sun,
   Moon,
   Laptop,
@@ -17,12 +16,10 @@ interface AppearanceSectionProps {
   language: string;
   uiScale: string;
   fontSize: AppSettings['font_size'];
-  highlightRow: string | null;
-  activeNotice: { key: string; text: string } | null;
   onSelectTheme: (theme: 'light' | 'dark' | 'system') => void;
   onSelectLanguage: (lang: 'zh-CN' | 'en-US') => void;
   onSelectUiScale: (scale: '100' | '110' | '125' | '150') => void;
-  onSelectFontSize: (val: AppSettings['font_size'], label: string) => void;
+  onSelectFontSize: (val: AppSettings['font_size']) => void;
 }
 
 const UI_SCALE_OPTIONS = ['100', '110', '125', '150'] as const;
@@ -38,8 +35,6 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
   language,
   uiScale,
   fontSize,
-  highlightRow,
-  activeNotice,
   onSelectTheme,
   onSelectLanguage,
   onSelectUiScale,
@@ -55,17 +50,9 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
 
   return (
     <>
-      <div className={`settings-row ${highlightRow === 'theme' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.theme_mode')}</span>
-            {activeNotice?.key === 'theme' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.theme_mode')}</span>
         </div>
         <SegmentedControl
           variant="inset"
@@ -103,17 +90,9 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
         />
       </div>
 
-      <div className={`settings-row ${highlightRow === 'language' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.language_title')}</span>
-            {activeNotice?.key === 'language' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.language_title')}</span>
         </div>
         <SegmentedControl
           variant="inset"
@@ -142,17 +121,9 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
         />
       </div>
 
-      <div className={`settings-row ${highlightRow === 'ui_scale' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.ui_scale')}</span>
-            {activeNotice?.key === 'ui_scale' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.ui_scale')}</span>
         </div>
         <SegmentedControl
           variant="inset"
@@ -165,25 +136,14 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
         />
       </div>
 
-      <div className={`settings-row ${highlightRow === 'font_size' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.font_size')}</span>
-            {activeNotice?.key === 'font_size' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.font_size')}</span>
         </div>
         <SegmentedControl
           variant="inset"
           value={activeFontSize}
-          onChange={(val) => {
-            const matched = fontSizeOptions.find((opt) => opt.value === val);
-            onSelectFontSize(val as AppSettings['font_size'], String(matched?.label || `${val}px`));
-          }}
+          onChange={(val) => onSelectFontSize(val as AppSettings['font_size'])}
           options={fontSizeOptions}
         />
       </div>

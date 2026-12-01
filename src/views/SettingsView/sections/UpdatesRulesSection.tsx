@@ -1,7 +1,7 @@
 import React from 'react';
 import { CountBadge } from '../../../components/CountBadge';
 import { useTranslation } from 'react-i18next';
-import { Check, Shield } from 'lucide-react';
+import { Shield } from 'lucide-react';
 import { SegmentedControl } from '../../../components/SegmentedControl';
 import { ClientUpdateRow } from '../../../components/ClientUpdateRow';
 import type { AppSettings } from '../../../types';
@@ -10,10 +10,8 @@ interface UpdatesRulesSectionProps {
   updateFrequency: AppSettings['update_frequency'];
   watchNotifyFrequency: string;
   updateRulesCount: number;
-  highlightRow: string | null;
-  activeNotice: { key: string; text: string } | null;
-  onSelectUpdateFrequency: (freq: AppSettings['update_frequency'], label: string) => void;
-  onSelectWatchFrequency: (freq: 'startup' | 'daily', label: string) => void;
+  onSelectUpdateFrequency: (freq: AppSettings['update_frequency']) => void;
+  onSelectWatchFrequency: (freq: 'startup' | 'daily') => void;
   onOpenRules: () => void;
 }
 
@@ -21,8 +19,6 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
   updateFrequency,
   watchNotifyFrequency,
   updateRulesCount,
-  highlightRow,
-  activeNotice,
   onSelectUpdateFrequency,
   onSelectWatchFrequency,
   onOpenRules,
@@ -31,28 +27,14 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
 
   return (
     <>
-      <div className={`settings-row ${highlightRow === 'update_frequency' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.update_frequency')}</span>
-            {activeNotice?.key === 'update_frequency' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.update_frequency')}</span>
         </div>
         <SegmentedControl
           variant="inset"
           value={updateFrequency}
-          onChange={(val) => {
-            const opt = [
-              { id: 'startup', label: t('settings.freq_startup') },
-              { id: 'manual', label: t('settings.freq_manual') },
-            ].find((u) => u.id === val);
-            onSelectUpdateFrequency(val, opt?.label || val);
-          }}
+          onChange={(val) => onSelectUpdateFrequency(val)}
           options={[
             { value: 'startup', label: t('settings.freq_startup') },
             { value: 'manual', label: t('settings.freq_manual') },
@@ -62,28 +44,14 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
 
       <ClientUpdateRow />
 
-      <div className={`settings-row ${highlightRow === 'watch_notify_frequency' ? 'row-highlight' : ''}`}>
+      <div className="settings-row">
         <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.watch_notify_frequency')}</span>
-            {activeNotice?.key === 'watch_notify_frequency' && (
-              <span className="setting-applied-badge">
-                <Check size={11} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                <span>{activeNotice.text}</span>
-              </span>
-            )}
-          </div>
+          <span style={{ fontWeight: 510 }}>{t('settings.watch_notify_frequency')}</span>
         </div>
         <SegmentedControl
           variant="inset"
           value={watchNotifyFrequency}
-          onChange={(val) => {
-            const opt = [
-              { id: 'startup', label: t('settings.watch_startup') },
-              { id: 'daily', label: t('settings.watch_daily') },
-            ].find((o) => o.id === val);
-            onSelectWatchFrequency(val as 'startup' | 'daily', opt?.label || val);
-          }}
+          onChange={(val) => onSelectWatchFrequency(val as 'startup' | 'daily')}
           options={[
             { value: 'startup', label: t('settings.watch_startup') },
             { value: 'daily', label: t('settings.watch_daily') },

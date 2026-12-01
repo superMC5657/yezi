@@ -284,7 +284,6 @@ export const Header: React.FC<HeaderProps> = ({
     appId: app.id,
     owner: app.owner,
     repo: app.repo,
-    appName: app.name,
     oauthLogin: oauthUser?.login,
     onRefresh,
     isLoading: app.isLoading,

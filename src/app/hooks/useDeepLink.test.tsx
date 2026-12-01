@@ -39,10 +39,6 @@ function renderDeepLink(options: { strict?: boolean } = {}) {
     onFocusLaunchpadApp: vi.fn(),
     openCollection: vi.fn(),
     showToast: vi.fn(),
-    t: ((key: string, opts?: Record<string, unknown>) => {
-      const interpolation = opts ? ` ${JSON.stringify(opts)}` : '';
-      return `${key}${interpolation}`;
-    }) as never,
   };
   const rendered = renderHook(
     (props: typeof handlers) =>
@@ -57,7 +53,6 @@ function renderDeepLink(options: { strict?: boolean } = {}) {
           openCollection: props.openCollection,
         },
         showToast: props.showToast,
-        t: props.t,
       }),
     {
       initialProps: handlers,
@@ -113,11 +108,11 @@ describe('useDeepLink：五类动作分发', () => {
     expect(mocks.handleDeepLink).toHaveBeenCalledWith('zstore://app/acme/atlas');
     expect(handlers.handleOpenDetail).toHaveBeenCalledWith('acme/atlas');
     expect(rendered.result.current.stagedDeepLinkInstall).toBeNull();
-    const ts = toastsOf(handlers.showToast);
-    expect(ts.some((x) => x.msg.startsWith('toast.deeplink_responded') && x.type === 'info')).toBe(true);
+    // 打开的详情即响应结果，不弹 Toast。
+    expect(handlers.showToast).not.toHaveBeenCalled();
   });
 
-  it('install_app：只开详情 + 暂存待确认 + warning 警示，绝不直接安装', async () => {
+  it('install_app：只开详情 + 暂存待确认（由确认弹窗警示，不另弹 Toast），绝不直接安装', async () => {
     const { rendered, handlers } = renderDeepLink();
     mocks.handleDeepLink.mockResolvedValue({ action: 'install_app', payload: { app_id: 'acme/atlas' } });
 
@@ -128,8 +123,7 @@ describe('useDeepLink：五类动作分发', () => {
     expect(handlers.handleOpenDetail).toHaveBeenCalledTimes(1);
     expect(handlers.handleOpenDetail).toHaveBeenCalledWith('acme/atlas');
     expect(rendered.result.current.stagedDeepLinkInstall).toBe('acme/atlas');
-    const ts = toastsOf(handlers.showToast);
-    expect(ts.some((x) => x.msg.startsWith('toast.deeplink_confirm_notice') && x.type === 'warning')).toBe(true);
+    expect(handlers.showToast).not.toHaveBeenCalled();
     // 分发器面上没有安装入口：暂存后唯一推进方式是用户显式确认（App 层弹窗按钮）。
     expect(Object.keys(rendered.result.current)).toEqual(
       expect.arrayContaining(['stagedDeepLinkInstall', 'setStagedDeepLinkInstall', 'handleDispatchDeepLink']),

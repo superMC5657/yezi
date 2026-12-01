@@ -184,11 +184,7 @@
   position: relative;
 }
 
-.settings-row.row-highlight {
-  background: var(--bg-acrylic-hover);
-}
-
-/* 实时设置反馈徽标（Linear 极简中性微标签） */
+/* 设置行内的中性微标签 */
 .setting-applied-badge {
   display: inline-flex;
   align-items: center;
@@ -287,10 +283,6 @@
   color: var(--placeholder-search);
 }
 
-.settings-input.input-highlight {
-  border-color: var(--brand-primary);
-}
-
 /* 设置页输入框：与 inset 分段、填充按钮同一无描边浅填充质感，尺寸沿用全局 28px 档 */
 .settings-group .settings-input {
   background: var(--bg-fill-control);
@@ -302,7 +294,6 @@
   border-color: transparent;
 }
 
-.settings-group .settings-input:focus,
-.settings-group .settings-input.input-highlight {
+.settings-group .settings-input:focus {
   border-color: var(--brand-primary);
 }

@@ -172,16 +172,15 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'info');
   });
 
-  it('启动成功/失败 toast 各归其位', async () => {
+  it('启动成功不弹 Toast，失败弹 error', async () => {
     const { rendered, deps } = renderInstall();
     rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]);
     mocks.launchApp.mockResolvedValueOnce(undefined);
     await act(async () => {
       await rendered.result.current.handleLaunchApp('acme/atlas');
     });
-    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.launch_success'), 'success');
+    expect(deps.showToast).not.toHaveBeenCalled();
 
-    deps.showToast.mockClear();
     mocks.launchApp.mockRejectedValueOnce(new Error('missing exe'));
     await act(async () => {
       await rendered.result.current.handleLaunchApp('acme/atlas');
@@ -257,20 +256,6 @@ describe('useInstallState：移除后清理与大小写归一', () => {
       await rendered.result.current.handleUninstallApp('acme/atlas');
     });
     expect(deps.onAppRemoved).toHaveBeenCalledWith('acme/atlas');
-  });
-
-  it('启动：大小写不同仍取到已装行名称', async () => {
-    const { rendered, deps } = renderInstall();
-    act(() => {
-      rendered.result.current.setInstalledApps([makeInstalled('owner/repo')]);
-    });
-    await act(async () => {
-      await rendered.result.current.handleLaunchApp('Owner/Repo');
-    });
-    expect(deps.showToast).toHaveBeenCalledWith(
-      expect.stringContaining('owner/repo App'),
-      'success',
-    );
   });
 });
 

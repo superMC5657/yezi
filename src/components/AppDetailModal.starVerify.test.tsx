@@ -82,7 +82,7 @@ function collectToasts(): string[] {
 }
 
 describe('star characterization (real AppDetailModal path)', () => {
-  it('star toggle calls tauriApi.starApp and toasts success', async () => {
+  it('star toggle calls tauriApi.starApp; the button state is the only success feedback', async () => {
     const toasts = collectToasts();
     render(
       <AppDetailModal
@@ -106,7 +106,7 @@ describe('star characterization (real AppDetailModal path)', () => {
       expect(hooks.starApp).toHaveBeenCalledWith(APP_ID);
     });
     expect(screen.getByRole('button', { name: '取消 GitHub 标星' })).toBeTruthy();
-    expect(toasts.some((t) => t.includes('标星'))).toBe(true);
+    expect(toasts).toEqual([]);
   });
 
   it('re-fetches starred status when oauthUser login changes (F-32)', async () => {

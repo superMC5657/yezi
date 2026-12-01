@@ -81,6 +81,7 @@ export const OAuthAccountCard: React.FC = () => {
           setSession(null);
           setError(null);
           await loadUser();
+          // 设备码授权在浏览器里完成，回到应用时这是唯一的完成提示。
           notifyToast(t('oauth.login_success'), 'success');
           window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
         } else if (res.status === 'expired' || res.status === 'denied') {
@@ -180,7 +181,6 @@ export const OAuthAccountCard: React.FC = () => {
       return;
     }
     setUser(null);
-    notifyToast(t('oauth.logged_out'), 'info');
     window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
   };
 

@@ -73,15 +73,6 @@ export const AffinityPrivacyRow: React.FC = () => {
       // 画像随开关重算：刷新偏好分类与语言。
       void loadSummary();
       window.dispatchEvent(new CustomEvent('zstore:affinity-updated'));
-      const toast =
-        source === 'local'
-          ? next
-            ? t('affinity_privacy.local_on_toast')
-            : t('affinity_privacy.local_off_toast')
-          : next
-            ? t('affinity_privacy.github_on_toast')
-            : t('affinity_privacy.github_off_toast');
-      showFeedback(toast, false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showFeedback(t('affinity_privacy.action_failed', { error: msg }), true);
