@@ -26,8 +26,13 @@ fn strip_component_tag_prefix(raw: &str) -> &str {
 }
 
 /// 判断 `latest` 是否严格高于 `current`（SemVer 优先，4 段纯数字末段为 0 视为 3 段，2 段纯数字补 `.0`）。
-/// 仅两侧都不可解析为 SemVer 时退化为归一化字符串不等；单侧不可解析返回 `false` 以防误报。
+/// 任一侧为空（版本未知）返回 `false`；仅两侧都不可解析为 SemVer 时退化为归一化字符串不等；
+/// 单侧不可解析返回 `false` 以防误报。
 pub fn is_version_newer(current: &str, latest: &str) -> bool {
+    if current.trim().is_empty() || latest.trim().is_empty() {
+        return false;
+    }
+
     /// 归一化：去组件前缀与 `v`/`V` 前缀与空白；4 段式纯数字 MSI 且末段为 0 时截断为 3 段；
     /// 无后缀的 2 段纯数字（`0.16`、`10.38`）补成 3 段，以便与 PE 版本资源的 `0.15.0` 比较。
     fn normalize(s: &str) -> String {
@@ -85,7 +90,7 @@ pub fn should_include_update(
 }
 
 /// 用上次查到的远端版本按给定本地版本与当前规则重算判定行；无判定行或版本未知时删行，等下次检查。
-fn rebase_cached_update(db: &Database, app_id: &str, version: &str) {
+pub(super) fn rebase_cached_update(db: &Database, app_id: &str, version: &str) {
     let latest = db
         .get_cached_update_version(app_id)
         .ok()
@@ -324,7 +329,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
                 &app.install_path,
                 crate::scanner::AppScanner::read_exe_version,
             ) {
-                if !crate::scanner::version::same_version(&detected, &app.version) {
+                if should_apply_detected_version(&detected, &app.version) {
                     corrected_versions.push((app.app_id.clone(), detected.clone()));
                     app.version = detected;
                     app_changed = true;
@@ -365,6 +370,30 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
     }
 }
 
+/// 刷新探测到的版本是否应覆盖记录：空探测结果（注册表与版本资源都没有）不得冲掉
+/// 已有版本，否则手动探测出的版本会在下次刷新时丢失。
+fn should_apply_detected_version(detected: &str, current: &str) -> bool {
+    !detected.trim().is_empty() && !crate::scanner::version::same_version(detected, current)
+}
+
+/// 路径是否像下载临时目录或安装包（直接运行会调起安装向导），启动与探测版本都不碰它。
+pub(crate) fn is_temp_installer_path(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower.contains(r"\temp\")
+        || lower.contains(r"/temp/")
+        || [
+            "-setup.exe",
+            "_setup.exe",
+            "-installer.exe",
+            ".msi",
+            ".dmg",
+            ".deb",
+            ".rpm",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
 fn spawn_in_parent_dir(exe_path: &std::path::Path, err_ctx: &str) -> Result<(), String> {
     let parent = exe_path
         .parent()
@@ -401,21 +430,8 @@ pub fn launch_installed_app(state: &AppState, app_id: &str) -> AppResult<bool> {
     };
 
     let path_obj = std::path::Path::new(&target_path);
-    let lower = target_path.to_lowercase();
     // 临时下载目录中的安装包不直启，避免误重新调起安装向导。
-    let is_temp_installer = lower.contains(r"\temp\")
-        || lower.contains(r"/temp/")
-        || [
-            "-setup.exe",
-            "_setup.exe",
-            "-installer.exe",
-            ".msi",
-            ".dmg",
-            ".deb",
-            ".rpm",
-        ]
-        .iter()
-        .any(|suffix| lower.ends_with(suffix));
+    let is_temp_installer = is_temp_installer_path(&target_path);
 
     if !is_temp_installer {
         #[cfg(target_os = "macos")]
@@ -719,6 +735,34 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].app_id, "owner/healthy");
         assert_eq!(hide_ghost_apps(apps, &[]).len(), 2);
+    }
+
+    #[test]
+    fn blank_detection_never_overwrites_a_recorded_version() {
+        assert!(!should_apply_detected_version("", "1.2.3"));
+        assert!(!should_apply_detected_version("  ", "1.2.3"));
+        assert!(!should_apply_detected_version("v1.2.3", "1.2.3"));
+        assert!(should_apply_detected_version("1.2.4", "1.2.3"));
+        assert!(should_apply_detected_version("1.2.3", ""));
+    }
+
+    #[test]
+    fn temp_installer_paths_are_recognised() {
+        assert!(is_temp_installer_path(
+            r"C:\Users\a\AppData\Local\Temp\x\app.exe"
+        ));
+        assert!(is_temp_installer_path(r"D:\dl\Foo-Setup.exe"));
+        assert!(is_temp_installer_path("/home/a/pkg.deb"));
+        assert!(!is_temp_installer_path(r"D:\Apps\Foo\foo.exe"));
+    }
+
+    #[test]
+    fn is_version_newer_is_false_when_either_side_is_blank() {
+        assert!(!is_version_newer("", "1.2.3"));
+        assert!(!is_version_newer("  ", "v26.02-v1.5.7-R2"));
+        assert!(!is_version_newer("", "nightly"));
+        assert!(!is_version_newer("1.2.3", ""));
+        assert!(!is_version_newer("", ""));
     }
 
     #[test]

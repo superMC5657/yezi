@@ -8,6 +8,14 @@ pub async fn get_installed_apps(state: State<'_, AppState>) -> AppResult<Vec<Ins
     crate::installer::managed::load_installed_apps(&state).await
 }
 
+/// 手动探测单个应用的版本：运行其主程序的 `--version` 并写回安装记录，返回探测到的版本号。
+/// 仅由用户在版本未知的应用上显式触发，扫描与刷新从不调用（ADR-0033）。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn probe_app_version(state: State<'_, AppState>, app_id: String) -> AppResult<String> {
+    let app_id = super::require_app_id(&app_id)?;
+    crate::installer::version_probe::probe_installed_version(&state, &app_id).await
+}
+
 /// 启动应用：在阻塞线程池中解析可执行路径并启动进程。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn launch_app(app_handle: AppHandle, app_id: String) -> AppResult<bool> {

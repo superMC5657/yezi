@@ -83,6 +83,7 @@ import {
   handleInstallApp,
   handleLaunchApp,
   handleOpenFolder,
+  handleProbeAppVersion,
   handleSelectFolder,
   handleSetAppFrozen,
   handleSetAppHidden,
@@ -338,6 +339,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleUnmanageApp(a);
     case 'launch_app':
       return handleLaunchApp();
+    case 'probe_app_version':
+      return handleProbeAppVersion(a);
     case 'check_for_updates':
       return handleCheckForUpdates();
     case 'get_cached_updates':

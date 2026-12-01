@@ -294,6 +294,48 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
   });
 
+  it('offers 探测版本 only for unknown-version non-npm apps and runs it after an inline confirm', async () => {
+    const onProbeVersion = vi.fn(async () => true);
+    const unknown: InstalledApp = {
+      ...INSTALLED_LIST[2],
+      version: '',
+      install_method: 'system_import',
+    };
+    const nodePm: InstalledApp = {
+      ...unknown,
+      app_id: 'openai/codex',
+      app_name: 'Codex',
+      version: '',
+      install_method: 'npm',
+      install_path: 'C:\\npm\\node_modules\\@openai\\codex',
+    };
+    const { rerender } = render(
+      <InstalledView installedApps={[unknown]} onLaunch={() => {}} onProbeVersion={onProbeVersion} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByText('探测版本'));
+    // 运行程序前先二次确认，未确认不调用
+    expect(onProbeVersion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认探测' }));
+    expect(onProbeVersion).toHaveBeenCalledWith('alex/alpha');
+    await waitFor(() => expect(screen.getByRole('button', { name: '启动' })).toBeTruthy());
+
+    // 版本已知或由包管理器托管的应用不提供入口
+    rerender(
+      <InstalledView
+        installedApps={[{ ...unknown, version: '1.0.0' }, nodePm]}
+        onLaunch={() => {}}
+        onProbeVersion={onProbeVersion}
+      />,
+    );
+    for (const menu of screen.getAllByRole('button', { name: '更多操作' })) {
+      fireEvent.click(menu);
+      expect(screen.queryByText('探测版本')).toBeNull();
+      fireEvent.click(menu);
+    }
+  });
+
   it('lands on the Updates tab when a focus request arrives and reports it consumed', () => {
     const onFocusConsumed = vi.fn();
     render(

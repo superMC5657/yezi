@@ -571,6 +571,7 @@ pub fn run() {
             commands::list_custom_scan_dirs,
             commands::save_custom_scan_dirs,
             commands::launch_app,
+            commands::probe_app_version,
             commands::get_update_rules,
             commands::set_app_skip_version,
             commands::set_app_frozen,

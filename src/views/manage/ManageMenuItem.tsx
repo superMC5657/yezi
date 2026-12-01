@@ -5,6 +5,7 @@ interface ManageMenuItemProps {
   label: string;
   badge?: string;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   title?: string;
 }
@@ -17,6 +18,7 @@ export const ManageMenuItem: React.FC<ManageMenuItemProps> = ({
   label,
   badge,
   danger = false,
+  disabled = false,
   onClick,
   title,
 }) => (
@@ -24,6 +26,7 @@ export const ManageMenuItem: React.FC<ManageMenuItemProps> = ({
     type="button"
     className={`flyout-item ${danger ? 'flyout-item-danger' : ''}`.trim()}
     onClick={onClick}
+    disabled={disabled}
     title={title}
   >
     <span className="flyout-item-icon">{icon}</span>

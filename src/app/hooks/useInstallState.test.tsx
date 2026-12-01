@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   uninstallApp: vi.fn(async () => {}),
   unmanageApp: vi.fn(async () => {}),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
+  probeAppVersion: vi.fn(async (): Promise<string> => '1.2.3'),
 }));
 
 vi.mock('../../services/api', async () => {
@@ -23,6 +24,7 @@ vi.mock('../../services/api', async () => {
         if (prop === 'uninstallApp') return mocks.uninstallApp;
         if (prop === 'unmanageApp') return mocks.unmanageApp;
         if (prop === 'getInstalledApps') return mocks.getInstalledApps;
+        if (prop === 'probeAppVersion') return mocks.probeAppVersion;
         return (target as Record<string | symbol, unknown>)[prop];
       },
     }),
@@ -186,6 +188,48 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
       await rendered.result.current.handleLaunchApp('acme/atlas');
     });
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.launch_failed'), 'error');
+  });
+
+  it('探测版本成功：写回该行版本、通知调用方并弹 success；失败弹 error 且不改列表', async () => {
+    const onVersionDetected = vi.fn();
+    const showToast = vi.fn();
+    const rendered = renderHook(() =>
+      useInstallState({
+        currentView: 'home',
+        apps: [],
+        showToast,
+        onVersionDetected,
+        t: ((key: string, opts?: Record<string, unknown>) =>
+          `${key}${opts ? ` ${JSON.stringify(opts)}` : ''}`) as never,
+      } as Parameters<typeof useInstallState>[0]),
+    );
+    rendered.result.current.setInstalledApps([
+      makeInstalled('acme/atlas', { version: '' }),
+      makeInstalled('beta/bravo', { version: '' }),
+    ]);
+
+    let ok = false;
+    await act(async () => {
+      ok = await rendered.result.current.handleProbeVersion('Acme/Atlas');
+    });
+    expect(ok).toBe(true);
+    expect(mocks.probeAppVersion).toHaveBeenCalledWith('Acme/Atlas');
+    const versions = rendered.result.current.installedApps.map((a) => [a.app_id, a.version]);
+    expect(versions).toEqual([
+      ['acme/atlas', '1.2.3'],
+      ['beta/bravo', ''],
+    ]);
+    expect(onVersionDetected).toHaveBeenCalledWith('Acme/Atlas');
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('toast.probe_version_success'), 'success');
+
+    mocks.probeAppVersion.mockRejectedValueOnce(new Error('输出中没有识别到版本号'));
+    await act(async () => {
+      ok = await rendered.result.current.handleProbeVersion('beta/bravo');
+    });
+    expect(ok).toBe(false);
+    expect(rendered.result.current.installedApps[1].version).toBe('');
+    expect(onVersionDetected).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.probe_version_failed'), 'error');
   });
 
   it('取消管理：移出列表 + info，本地文件不动', async () => {

@@ -5,6 +5,7 @@ pub mod managed;
 pub mod node_pm;
 pub mod paths;
 pub mod selector;
+pub mod version_probe;
 
 #[cfg(test)]
 mod tests;

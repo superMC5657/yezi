@@ -12,13 +12,17 @@ import {
   MoreHorizontal,
   Play,
   RotateCcw,
+  Search,
   SkipForward,
   Trash2,
   Unlock,
 } from 'lucide-react';
-import type { InstalledApp, UpdateItem } from '../../types';
+import { isNodePmSource, type InstalledApp, type UpdateItem } from '../../types';
 import { FlyoutMenu } from '../../components/FlyoutMenu';
 import { ManageMenuItem } from '../manage/ManageMenuItem';
+
+/** 行内需要二次确认的动作类型。 */
+export type ConfirmActionKind = 'uninstall' | 'unmanage' | 'probe';
 
 interface InstalledItemActionsProps {
   app: InstalledApp;
@@ -26,10 +30,13 @@ interface InstalledItemActionsProps {
   isHidden: boolean;
   isMenuOpen: boolean;
   isUninstallingLoading?: boolean;
-  confirmingUninstallId: string | null;
-  confirmingUnmanageId: string | null;
+  confirmingKind?: ConfirmActionKind | null;
+  /** 该应用正在探测版本：菜单项置灰。 */
+  isProbingVersion?: boolean;
   onTriggerUninstall: (id: string) => void;
   onTriggerUnmanage: (id: string) => void;
+  /** 手动探测版本（运行主程序 `--version`）；缺席时不提供入口。 */
+  onTriggerProbeVersion?: (id: string) => void;
   onCancelConfirm: () => void;
   onLaunch: (id: string) => void;
   onOpenDetail?: (id: string) => void;
@@ -54,7 +61,7 @@ export interface RowUpdateActions {
   onSkip?: () => Promise<boolean | void>;
 }
 
-/** 卸载 / 取消管理二次确认的按钮变体与文案键。 */
+/** 卸载 / 取消管理 / 探测版本二次确认的按钮变体与文案键。 */
 const CONFIRM_VARIANTS = {
   uninstall: {
     className: 'btn-danger btn-tinted',
@@ -66,19 +73,25 @@ const CONFIRM_VARIANTS = {
     label: 'installed.confirm_unmanage',
     tooltip: 'installed.confirm_unmanage_tooltip',
   },
+  probe: {
+    className: 'btn-secondary',
+    label: 'installed.confirm_probe_version',
+    tooltip: 'installed.confirm_probe_version_tooltip',
+  },
 } as const;
 
-/** 已装行固定宽度的动作簇，支持就地展开卸载/取消管理的二次确认。 */
+/** 已装行固定宽度的动作簇，支持就地展开卸载/取消管理/探测版本的二次确认。 */
 export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   app,
   isFrozen,
   isHidden,
   isMenuOpen,
   isUninstallingLoading = false,
-  confirmingUninstallId,
-  confirmingUnmanageId,
+  confirmingKind = null,
+  isProbingVersion = false,
   onTriggerUninstall,
   onTriggerUnmanage,
+  onTriggerProbeVersion,
   onCancelConfirm,
   onLaunch,
   onOpenDetail,
@@ -90,12 +103,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   updateActions,
 }) => {
   const { t } = useTranslation();
-  const confirming =
-    confirmingUninstallId === app.app_id
-      ? 'uninstall'
-      : confirmingUnmanageId === app.app_id
-        ? 'unmanage'
-        : null;
 
   if (isUninstallingLoading) {
     return (
@@ -113,15 +120,21 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
     );
   }
 
-  if (confirming) {
-    const variant = CONFIRM_VARIANTS[confirming];
-    const onConfirm = confirming === 'uninstall' ? onTriggerUninstall : onTriggerUnmanage;
+  const confirmHandlers: Record<ConfirmActionKind, ((id: string) => void) | undefined> = {
+    uninstall: onTriggerUninstall,
+    unmanage: onTriggerUnmanage,
+    probe: onTriggerProbeVersion,
+  };
+  const activeConfirmHandler = confirmingKind ? confirmHandlers[confirmingKind] : undefined;
+
+  if (confirmingKind && activeConfirmHandler) {
+    const variant = CONFIRM_VARIANTS[confirmingKind];
     return (
       <div className="installed-actions-group" role="group" aria-live="polite">
         <button
           type="button"
           className={`btn-fluent btn-compact ${variant.className}`}
-          onClick={() => onConfirm(app.app_id)}
+          onClick={() => activeConfirmHandler(app.app_id)}
           title={t(variant.tooltip)}
         >
           {t(variant.label)}
@@ -143,6 +156,9 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
     ? t('installed.collapse_changelog')
     : t('installed.view_changelog');
   const hasNavItems = Boolean(u) || Boolean(onOpenDetail) || Boolean(app.install_path && onCopyPath);
+  // 版本未知且不由包管理器托管的应用，才提供手动探测入口。
+  const canProbeVersion =
+    Boolean(onTriggerProbeVersion) && !app.version.trim() && !isNodePmSource(app.install_method);
   const hasRuleItems = Boolean(onToggleRuleFrozen) || Boolean(onToggleRuleHidden) || Boolean(u?.onSkip);
 
   return (
@@ -231,6 +247,19 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
                 onClick={() => {
                   onCloseMenu();
                   onCopyPath(app.app_id, app.install_path);
+                }}
+              />
+            )}
+
+            {canProbeVersion && (
+              <ManageMenuItem
+                icon={<Search size={13} strokeWidth={1.5} />}
+                label={isProbingVersion ? t('installed.probing_version') : t('installed.probe_version')}
+                title={t('installed.probe_version_tooltip')}
+                disabled={isProbingVersion}
+                onClick={() => {
+                  onCloseMenu();
+                  onTriggerProbeVersion?.(app.app_id);
                 }}
               />
             )}

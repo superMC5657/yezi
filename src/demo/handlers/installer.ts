@@ -82,6 +82,18 @@ export function handleLaunchApp(): boolean {
   return true;
 }
 
+/** 演示：版本未知的应用探测出一个固定版本，已有版本的应用原样返回。 */
+export function handleProbeAppVersion(a: InvokeArgs): string {
+  const key = argStr(a, 'appId').toLowerCase();
+  const list = demoStore().installed;
+  const hit = list.find((i) => i.app_id.toLowerCase() === key);
+  if (!hit) throw new Error(`demo: unknown app "${argStr(a, 'appId')}"`);
+  if (hit.version.trim()) return hit.version;
+  const version = '1.0.0';
+  setInstalled(list.map((i) => (i === hit ? { ...i, version } : i)));
+  return version;
+}
+
 export function handleOpenFolder(): boolean {
   return true;
 }
