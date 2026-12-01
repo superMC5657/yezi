@@ -44,4 +44,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist-demo --project-name=z-store-demo --branch=main
+          command: pages deploy dist-demo --project-name=yezi-demo --branch=main

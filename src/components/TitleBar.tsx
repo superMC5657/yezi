@@ -254,7 +254,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
         <div className="app-brand-badge" data-tauri-drag-region>
           <BrandLogo size={22} />
-          <span data-tauri-drag-region>ZStore</span>
+          <span data-tauri-drag-region>YeZi</span>
         </div>
       </div>
 

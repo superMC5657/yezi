@@ -13,7 +13,7 @@ import type {
 } from '../../types';
 
 /** 趋势榜选项卡记忆键（localStorage 同步读写，首绘即恢复）。 */
-export const TREND_BOARD_STORAGE_KEY = 'zstore.trends.opts';
+export const TREND_BOARD_STORAGE_KEY = 'yezi.trends.opts';
 
 /** 同步读上次选中的榜单：信封 `{ board: string }` 解析；缺失/损坏/非法一律 undefined（经 SSOT resolve）。 */
 export function loadPersistedTrendBoard(): TrendBoardId | undefined {

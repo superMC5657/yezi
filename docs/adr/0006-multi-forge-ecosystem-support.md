@@ -24,7 +24,7 @@
    - 实现 `RepositoryUrlParser`，支持解析各受支持平台仓库 URL 并在全局搜索与详情页直接获取、安装与更新。
 
 4. **多主机速率记录与只读令牌读取 (`host_tokens`)**：
-   - 在本地 SQLite `host_tokens` 表中按主机持久化 Rate Limit 配额快照（`rate_limit_remaining`、`rate_limit_limit`、`rate_limit_reset`）供配额监控事件 `zstore://quota-updated` 使用；若表中存在对应主机的非空 `token` 记录，后端各平台 API 请求路径按只读方式携带（前端不暴露 PAT 读写或测试命令）。
+   - 在本地 SQLite `host_tokens` 表中按主机持久化 Rate Limit 配额快照（`rate_limit_remaining`、`rate_limit_limit`、`rate_limit_reset`）供配额监控事件 `yezi://quota-updated` 使用；若表中存在对应主机的非空 `token` 记录，后端各平台 API 请求路径按只读方式携带（前端不暴露 PAT 读写或测试命令）。
 
 ## 后果与收益
 

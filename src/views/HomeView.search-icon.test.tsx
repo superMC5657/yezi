@@ -1,4 +1,4 @@
-/** 测试搜索页首屏图标通过 `zstore://icon-ready` 事件与回声 sid 门控回填。 */
+/** 测试搜索页首屏图标通过 `yezi://icon-ready` 事件与回声 sid 门控回填。 */
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 

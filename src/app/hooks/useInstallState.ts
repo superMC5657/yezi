@@ -310,7 +310,7 @@ export function useInstallState({
     }
   };
 
-  // 取消管理应用（从 ZStore 列表中移除，保留本地文件完好）
+  // 取消管理应用（从 YeZi 列表中移除，保留本地文件完好）
   const handleUnmanageApp = async (id: string) => {
     const key = normalizeId(id);
     const app = installedApps.find((a) => normalizeId(a.app_id) === key);

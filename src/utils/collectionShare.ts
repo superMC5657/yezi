@@ -56,7 +56,7 @@ function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
   return out;
 }
 
-/** 构建 `zstore://collection?...` 分享深链并测算 2048 字节协议上限余量。 */
+/** 构建 `yezi://collection?...` 分享深链并测算 2048 字节协议上限余量。 */
 export function buildCollectionDeepLink({
   title,
   note = '',
@@ -87,7 +87,7 @@ export function buildCollectionDeepLink({
     params.push(`note=${encodeURIComponent(cleanNote)}`);
   }
 
-  const url = `zstore://collection?${params.join('&')}`;
+  const url = `yezi://collection?${params.join('&')}`;
   const length = utf8ByteLength(url);
   return {
     url,
@@ -108,13 +108,13 @@ function decodeDeepLinkPayload(raw: string): string | null {
   }
 }
 
-/** 解析 `zstore://collection?...` 或 `zstore://collection/{ids}`（与后端 `deeplink.rs` 同口径）。 */
+/** 解析 `yezi://collection?...` 或 `yezi://collection/{ids}`（与后端 `deeplink.rs` 同口径）。 */
 export function parseCollectionDeepLink(rawUrl: string): CollectionModalData | null {
   const s = rawUrl.trim();
   if (!s || utf8ByteLength(s) > COLLECTION_MAX_DEEPLINK_LEN || s.includes('\0')) return null;
-  if (s.slice(0, 9).toLowerCase() !== 'zstore://') return null;
+  if (s.slice(0, 7).toLowerCase() !== 'yezi://') return null;
 
-  const afterScheme = s.slice(9).replace(/^\/+/, '');
+  const afterScheme = s.slice(7).replace(/^\/+/, '');
   const qIdx = afterScheme.indexOf('?');
   const pathPart = (qIdx >= 0 ? afterScheme.slice(0, qIdx) : afterScheme).replace(/\/+$/, '');
   const queryPart = qIdx >= 0 ? afterScheme.slice(qIdx + 1) : '';
@@ -194,7 +194,7 @@ interface BuildCollectionMarkdownInput {
   fallbackHeading?: string;
 }
 
-/** 生成排版规范的 Markdown 推荐清单（含表格与 `zstore://collection` 一键打开提示）。 */
+/** 生成排版规范的 Markdown 推荐清单（含表格与 `yezi://collection` 一键打开提示）。 */
 export function buildCollectionMarkdown({
   title,
   note = '',
@@ -241,8 +241,8 @@ export function buildCollectionMarkdown({
     lines.push(
       '',
       isZh
-        ? `> 在 ZStore 客户端中打开此合集预览与批量安装：\`${safeDeepLinkUrl}\``
-        : `> Open in ZStore to preview and batch install: \`${safeDeepLinkUrl}\``,
+        ? `> 在 YeZi 客户端中打开此合集预览与批量安装：\`${safeDeepLinkUrl}\``
+        : `> Open in YeZi to preview and batch install: \`${safeDeepLinkUrl}\``,
     );
   }
 

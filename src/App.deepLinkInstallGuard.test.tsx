@@ -116,8 +116,8 @@ afterEach(() => {
 });
 
 function dispatchDeepLink(url: string): void {
-  const fn = (window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink'];
-  if (typeof fn !== 'function') throw new Error('dispatchZStoreDeepLink not wired');
+  const fn = (window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink'];
+  if (typeof fn !== 'function') throw new Error('dispatchYeZiDeepLink not wired');
   (fn as (url: string) => Promise<void>)(url);
 }
 
@@ -129,11 +129,11 @@ describe('deeplink install guard (real App path)', () => {
     });
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     await act(async () => {
-      dispatchDeepLink('zstore://install/testowner/testrepo');
+      dispatchDeepLink('yezi://install/testowner/testrepo');
     });
 
     // 关卡门控：未经显式点击确认，绝不可启动安装。
@@ -166,11 +166,11 @@ describe('deeplink install guard (real App path)', () => {
     });
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     await act(async () => {
-      dispatchDeepLink('zstore://install/testowner/testrepo');
+      dispatchDeepLink('yezi://install/testowner/testrepo');
     });
     await screen.findByRole('dialog', { name: /确认安装/ });
 
@@ -184,7 +184,7 @@ describe('deeplink install guard (real App path)', () => {
   it('sibling deeplink branches behave as before and never install', async () => {
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     hooks.handleDeepLinkImpl.mockResolvedValueOnce({
@@ -192,7 +192,7 @@ describe('deeplink install guard (real App path)', () => {
       payload: { app_id: 'testowner/testrepo' },
     });
     await act(async () => {
-      dispatchDeepLink('zstore://app/testowner/testrepo');
+      dispatchDeepLink('yezi://app/testowner/testrepo');
     });
     await waitFor(() => {
       expect(hooks.getAppDetailsImpl).toHaveBeenCalledWith('testowner/testrepo', false);
@@ -204,7 +204,7 @@ describe('deeplink install guard (real App path)', () => {
       payload: { query: 'editor' },
     });
     await act(async () => {
-      dispatchDeepLink('zstore://search?query=editor');
+      dispatchDeepLink('yezi://search?query=editor');
     });
     await waitFor(() => {
       expect(hooks.searchApps).toHaveBeenCalledWith('editor');
@@ -215,7 +215,7 @@ describe('deeplink install guard (real App path)', () => {
       payload: { owner: 'testowner' },
     });
     await act(async () => {
-      dispatchDeepLink('zstore://developer/testowner');
+      dispatchDeepLink('yezi://developer/testowner');
     });
     await waitFor(() => {
       expect(screen.getByLabelText('关闭开发者详情')).toBeTruthy();
@@ -226,7 +226,7 @@ describe('deeplink install guard (real App path)', () => {
       payload: { view: 'settings' },
     });
     await act(async () => {
-      dispatchDeepLink('zstore://view/settings');
+      dispatchDeepLink('yezi://view/settings');
     });
     // 设置页整树挂载较重，全量并行跑时可能超过 waitFor 默认 1s。
     await waitFor(

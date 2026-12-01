@@ -111,13 +111,13 @@ export function useDetailCacheSync({
     const clearCache = () => {
       appDetailMemoryCache.current.clear();
     };
-    window.addEventListener('zstore:custom-apps-changed', clearCache);
-    window.addEventListener('zstore:catalog-synced', clearCache);
-    window.addEventListener('zstore:oauth-changed', clearCache);
+    window.addEventListener('yezi:custom-apps-changed', clearCache);
+    window.addEventListener('yezi:catalog-synced', clearCache);
+    window.addEventListener('yezi:oauth-changed', clearCache);
     return () => {
-      window.removeEventListener('zstore:custom-apps-changed', clearCache);
-      window.removeEventListener('zstore:catalog-synced', clearCache);
-      window.removeEventListener('zstore:oauth-changed', clearCache);
+      window.removeEventListener('yezi:custom-apps-changed', clearCache);
+      window.removeEventListener('yezi:catalog-synced', clearCache);
+      window.removeEventListener('yezi:oauth-changed', clearCache);
     };
   }, []);
 

@@ -24,7 +24,7 @@ interface UseDeepLinkParams {
 /** 全局深链分发器类型（window 挂载点唯一声明处，挂载/卸载见 useDeepLink effect）。 */
 declare global {
   interface Window {
-    dispatchZStoreDeepLink?: (rawUrl: string) => void;
+    dispatchYeZiDeepLink?: (rawUrl: string) => void;
   }
 }
 
@@ -85,7 +85,7 @@ export function useDeepLink({
   const cliCheckedRef = useRef(false);
 
   useEffect(() => {
-    window.dispatchZStoreDeepLink = (rawUrl: string) =>
+    window.dispatchYeZiDeepLink = (rawUrl: string) =>
       void handleDispatchDeepLinkRef.current(rawUrl);
 
     if (!cliCheckedRef.current) {
@@ -99,7 +99,7 @@ export function useDeepLink({
     }
 
     return () => {
-      delete window.dispatchZStoreDeepLink;
+      delete window.dispatchYeZiDeepLink;
     };
   }, []);
 

@@ -106,14 +106,14 @@ describe('browserLockdown', () => {
 
       // 3. 点击 a[target="_blank"] 事件委托走 tauriApi.openUrl
       const link = document.createElement('a');
-      link.href = 'https://github.com/superMC5657/z-store';
+      link.href = 'https://github.com/superMC5657/yezi';
       link.target = '_blank';
       document.body.appendChild(link);
 
       const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
       link.dispatchEvent(evt);
       expect(evt.defaultPrevented).toBe(true);
-      expect(tauriApi.openUrl).toHaveBeenCalledWith('https://github.com/superMC5657/z-store');
+      expect(tauriApi.openUrl).toHaveBeenCalledWith('https://github.com/superMC5657/yezi');
 
       document.body.removeChild(link);
     });
@@ -214,21 +214,21 @@ describe('browserLockdown', () => {
 
     beforeEach(() => {
       initBrowserLockdown();
-      savedNative = w['__ZSTORE_NATIVE_OPEN__'];
-      savedDemo = w['__ZSTORE_DEMO_NATIVE_OPEN__'];
+      savedNative = w['__YEZI_NATIVE_OPEN__'];
+      savedDemo = w['__YEZI_DEMO_NATIVE_OPEN__'];
     });
 
     afterEach(() => {
       vi.restoreAllMocks();
-      if (savedNative === undefined) delete w['__ZSTORE_NATIVE_OPEN__'];
-      else w['__ZSTORE_NATIVE_OPEN__'] = savedNative;
-      if (savedDemo === undefined) delete w['__ZSTORE_DEMO_NATIVE_OPEN__'];
-      else w['__ZSTORE_DEMO_NATIVE_OPEN__'] = savedDemo;
+      if (savedNative === undefined) delete w['__YEZI_NATIVE_OPEN__'];
+      else w['__YEZI_NATIVE_OPEN__'] = savedNative;
+      if (savedDemo === undefined) delete w['__YEZI_DEMO_NATIVE_OPEN__'];
+      else w['__YEZI_DEMO_NATIVE_OPEN__'] = savedDemo;
     });
 
     it('hijacked: prefers the pre-hijack cached native open', () => {
       const nativeSpy = vi.fn().mockReturnValue({} as unknown as Window);
-      w['__ZSTORE_NATIVE_OPEN__'] = nativeSpy;
+      w['__YEZI_NATIVE_OPEN__'] = nativeSpy;
       const hijackedSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
       const fallback = resolveFallbackOpener();
@@ -245,8 +245,8 @@ describe('browserLockdown', () => {
     });
 
     it('non-hijacked: without cache keys returns the current window.open', () => {
-      delete w['__ZSTORE_NATIVE_OPEN__'];
-      delete w['__ZSTORE_DEMO_NATIVE_OPEN__'];
+      delete w['__YEZI_NATIVE_OPEN__'];
+      delete w['__YEZI_DEMO_NATIVE_OPEN__'];
       const handle = {} as unknown as Window;
       const currentSpy = vi.spyOn(window, 'open').mockReturnValue(handle);
 
@@ -262,8 +262,8 @@ describe('browserLockdown', () => {
     });
 
     it('null: without keys and without window.open returns null', () => {
-      delete w['__ZSTORE_NATIVE_OPEN__'];
-      delete w['__ZSTORE_DEMO_NATIVE_OPEN__'];
+      delete w['__YEZI_NATIVE_OPEN__'];
+      delete w['__YEZI_DEMO_NATIVE_OPEN__'];
       const original = window.open;
       (window as unknown as Record<string, unknown>).open = undefined;
       try {

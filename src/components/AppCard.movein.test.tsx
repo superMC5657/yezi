@@ -194,7 +194,7 @@ describe('SearchResultsView 在线段内部入口接线', () => {
     const onChanged = (e: Event) => {
       seen.push(String((e as CustomEvent<{ id?: string }>).detail?.id ?? ''));
     };
-    window.addEventListener('zstore:custom-apps-changed', onChanged);
+    window.addEventListener('yezi:custom-apps-changed', onChanged);
     try {
       const { container } = renderOnline();
       const entries = container.querySelectorAll('[data-testid="move-in-o/a"]');
@@ -206,7 +206,7 @@ describe('SearchResultsView 在线段内部入口接线', () => {
       expect(draft.id).toBe('o/a');
       await waitFor(() => expect(seen).toEqual(['o/a']));
     } finally {
-      window.removeEventListener('zstore:custom-apps-changed', onChanged);
+      window.removeEventListener('yezi:custom-apps-changed', onChanged);
     }
   });
 
@@ -343,7 +343,7 @@ describe('TrendsView 未收录行入口位置', () => {
     const onChanged = (e: Event) => {
       seen.push(String((e as CustomEvent<{ id?: string }>).detail?.id ?? ''));
     };
-    window.addEventListener('zstore:custom-apps-changed', onChanged);
+    window.addEventListener('yezi:custom-apps-changed', onChanged);
     try {
       const { container } = renderBoard();
       const btn = await screen.findByTestId('move-in-acme/atlas');
@@ -355,7 +355,7 @@ describe('TrendsView 未收录行入口位置', () => {
       await waitFor(() => expect(seen).toEqual(['acme/atlas']));
       void container;
     } finally {
-      window.removeEventListener('zstore:custom-apps-changed', onChanged);
+      window.removeEventListener('yezi:custom-apps-changed', onChanged);
     }
   });
 

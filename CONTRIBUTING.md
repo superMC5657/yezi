@@ -1,10 +1,10 @@
-# Contributing to ZStore
+# Contributing to YeZi
 
-Thank you for considering contributing to **ZStore**!
+Thank you for considering contributing to **YeZi**!
 
 ## Contributor License Agreement (Dual-Licensing Grant)
 
-ZStore is released under `GPL-3.0-only` and also offered under commercial licenses by the copyright holder (`superMC`).
+YeZi is released under `GPL-3.0-only` and also offered under commercial licenses by the copyright holder (`superMC`).
 
 By submitting a pull request, patch, or other contribution to this repository, you agree that:
 

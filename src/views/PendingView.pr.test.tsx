@@ -53,7 +53,7 @@ function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }): Custom
   };
 }
 
-const BATCH_URL = 'https://github.com/superMC5657/z-store-catalog/issues/new?title=batch';
+const BATCH_URL = 'https://github.com/superMC5657/yezi-catalog/issues/new?title=batch';
 
 // 许可名单唯一源头为后端；组件测试经 onGetLicenseAllowlist 注入快照桩。
 const TEST_GATE: LicenseAllowlistResult = {

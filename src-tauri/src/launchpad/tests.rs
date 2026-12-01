@@ -13,7 +13,7 @@ fn item(id: &str) -> RawLaunchpadItem {
         forge_host: "github.com".to_string(),
         maker_note: "hello".to_string(),
         launched_at: "2027-01-10T00:00:00Z".to_string(),
-        discussion_repo: "superMC5657/z-store-launchpad".to_string(),
+        discussion_repo: "superMC5657/yezi-launchpad".to_string(),
         discussion_number: 1,
         ..Default::default()
     }
@@ -180,7 +180,7 @@ fn entry_projection_normalizes_platforms_and_discussion_url() {
     assert_eq!(e.summary.core.platforms, vec!["windows", "linux"]);
     assert_eq!(
         e.discussion_url,
-        "https://github.com/superMC5657/z-store-launchpad/discussions/42"
+        "https://github.com/superMC5657/yezi-launchpad/discussions/42"
     );
     assert_eq!(e.maker_note, "line one line two");
     assert_eq!(e.stars_7d_delta, 0);

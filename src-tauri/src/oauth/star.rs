@@ -127,7 +127,7 @@ pub async fn check_starred(token: &str, owner: &str, repo: &str) -> Result<bool,
 }
 
 /// Star 指定仓库（幂等，PUT 成功返回 204）。
-/// 并自动尝试将仓库归入 GitHub User List（z-store-list 列表）。
+/// 并自动尝试将仓库归入 GitHub User List（yezi-list 列表）。
 pub async fn star_repo(token: &str, owner: &str, repo: &str) -> Result<StarRepoOutcome, String> {
     let (owner, repo) = validate_github_repo_parts(owner, repo)?;
     let resp = super::authed_req(
@@ -139,7 +139,7 @@ pub async fn star_repo(token: &str, owner: &str, repo: &str) -> Result<StarRepoO
     )
     .await?;
     if resp.status().is_success() {
-        // 自动同步归入 GitHub User List（z-store-list）
+        // 自动同步归入 GitHub User List（yezi-list）
         let list_outcome = add_repo_to_star_list(token, owner, repo).await;
         match list_outcome {
             Ok(AddToListOutcome::Success) => Ok(StarRepoOutcome {
@@ -150,7 +150,7 @@ pub async fn star_repo(token: &str, owner: &str, repo: &str) -> Result<StarRepoO
             Ok(AddToListOutcome::InsufficientScopes) => Ok(StarRepoOutcome {
                 starred: true,
                 in_list: false,
-                warning: Some("已在 GitHub 标星！但检测到当前登录凭据缺少「user」权限，未能归入 z-store-list 列表。请在「设置」中重新登录 GitHub 账号以授权新权限。".to_string()),
+                warning: Some("已在 GitHub 标星！但检测到当前登录凭据缺少「user」权限，未能归入 yezi-list 列表。请在「设置」中重新登录 GitHub 账号以授权新权限。".to_string()),
             }),
             Ok(AddToListOutcome::OrgRestricted(org)) => Ok(StarRepoOutcome {
                 starred: true,
@@ -249,7 +249,7 @@ fn nodes_contain_repo(nodes: &[serde_json::Value], repo_id: &str) -> bool {
         .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(repo_id))
 }
 
-/// 将已 Star 的仓库归入 GitHub User List（默认列表名：z-store-list）。
+/// 将已 Star 的仓库归入 GitHub User List（默认列表名：yezi-list）。
 /// 若当前令牌缺少 `user` scope 或 GraphQL 返回权限错误，返回 InsufficientScopes，保证调用方获得准确反馈。
 /// 完整翻页所有 `lists` 与每张列表的 `items`；若任一分页未读完或异常，安全中止写入而不覆盖既有归属。
 pub async fn add_repo_to_star_list(
@@ -409,7 +409,7 @@ pub(crate) async fn add_repo_to_star_list_with_base(
             }
             let name = n.get("name").and_then(|v| v.as_str()).unwrap_or_default();
             let lower = name.trim().to_lowercase();
-            if lower == "z-store-list" || lower == "star-list" {
+            if lower == "yezi-list" || lower == "star-list" {
                 target_list_id = Some(id.to_string());
             }
             let Some(items_conn) = n.get("items") else {
@@ -572,13 +572,13 @@ pub(crate) async fn add_repo_to_star_list_with_base(
         }
     }
 
-    // 若列表不存在，则尝试通过 GraphQL 创建 z-store-list
+    // 若列表不存在，则尝试通过 GraphQL 创建 yezi-list
     let target_list_id = match target_list_id {
         Some(id) => id,
         None => {
             let create_mutation = r#"
                 mutation {
-                  createUserList(input: { name: "z-store-list", description: "ZStore 标星应用清单 (Star List)" }) {
+                  createUserList(input: { name: "yezi-list", description: "YeZi 标星应用清单 (Star List)" }) {
                     list {
                       id
                       name

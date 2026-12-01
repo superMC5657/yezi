@@ -34,7 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete w['__TAURI_INTERNALS__'];
-  delete w['__ZSTORE_DEMO_MOCK__'];
+  delete w['__YEZI_DEMO_MOCK__'];
 });
 
 describe('AppIcon 真实 Tauri 后端单飞', () => {
@@ -93,7 +93,7 @@ describe('AppIcon 真实 Tauri 后端单飞', () => {
   });
 
   it('Demo mock 下保持同步直出远端 <img>', async () => {
-    w['__ZSTORE_DEMO_MOCK__'] = true;
+    w['__YEZI_DEMO_MOCK__'] = true;
     vi.mocked(getOrFetchIcon).mockResolvedValue(DATA);
     const { container } = render(<AppIcon icon={ICON} name="Demo" appId="o/r" />);
     expect(container.querySelector('img')?.getAttribute('src')).toBe(ICON);

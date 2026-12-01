@@ -18,8 +18,8 @@ const ASSET_RESOLVE_CONCURRENCY = 4;
 /** 渐进回填节流：避免每张图都整块重设 innerHTML。 */
 const FLUSH_THROTTLE_MS = 200;
 
-const PENDING_SRC_ATTR = 'data-zstore-src';
-const PENDING_SRCSET_ATTR = 'data-zstore-srcset';
+const PENDING_SRC_ATTR = 'data-yezi-src';
+const PENDING_SRCSET_ATTR = 'data-yezi-srcset';
 
 const resolvedAssetMemCache = new Map<string, string>();
 let resolvedAssetChars = 0;

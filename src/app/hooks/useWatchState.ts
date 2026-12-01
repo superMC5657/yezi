@@ -76,7 +76,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         // 忽略：后端未就绪时保持现状
       }
     };
-    listenWindowEvent(ctx, 'zstore:data-imported', handleDataImported);
+    listenWindowEvent(ctx, 'yezi:data-imported', handleDataImported);
     void refreshDismissedWatches();
 
     return () => {

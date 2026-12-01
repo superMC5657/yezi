@@ -37,10 +37,10 @@ describe('ShareBadgeModal', () => {
       />,
     );
 
-    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('zstore://launchpad/acme/hyper-term');
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('ZStore-acme%2Fhyper--term-111111');
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://z-store-web.pages.dev)');
-    expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="https://z-store-web.pages.dev">');
+    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('yezi://launchpad/acme/hyper-term');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain('YeZi-acme%2Fhyper--term-111111');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://yezi-web.pages.dev)');
+    expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="https://yezi-web.pages.dev">');
 
     // Preview shows only the real shields.io badge
     expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-111111?');
@@ -49,7 +49,7 @@ describe('ShareBadgeModal', () => {
     // Switch to light monochrome style (#f4f4f5)
     fireEvent.click(screen.getByRole('tab', { name: '浅色 #f4f4f5' }));
     expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-f4f4f5?');
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('ZStore-acme%2Fhyper--term-f4f4f5');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain('YeZi-acme%2Fhyper--term-f4f4f5');
 
     // Real badge fails to load (e.g. offline) → local fallback replaces it
     fireEvent.error(screen.getByTestId('share-badge-preview-img'));
@@ -61,19 +61,19 @@ describe('ShareBadgeModal', () => {
     expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-111111?');
     expect(screen.queryByTestId('share-badge-preview-pill')).toBeNull();
 
-    // Switch click target to zstore:// deep link and back
-    fireEvent.click(screen.getByRole('tab', { name: 'zstore:// 深链' }));
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](zstore://launchpad/acme/hyper-term)');
-    expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="zstore://launchpad/acme/hyper-term">');
+    // Switch click target to yezi:// deep link and back
+    fireEvent.click(screen.getByRole('tab', { name: 'yezi:// 深链' }));
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](yezi://launchpad/acme/hyper-term)');
+    expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="yezi://launchpad/acme/hyper-term">');
 
     fireEvent.click(screen.getByRole('tab', { name: '官网着陆页 (推荐)' }));
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://z-store-web.pages.dev)');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://yezi-web.pages.dev)');
 
     // Copy deep link
     await act(async () => {
       fireEvent.click(screen.getByTestId('share-copy-deeplink'));
     });
-    expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledWith('zstore://launchpad/acme/hyper-term');
+    expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledWith('yezi://launchpad/acme/hyper-term');
     expect(screen.getByRole('status').textContent).toBe('已复制到剪贴板');
 
     // Copy Markdown
@@ -114,7 +114,7 @@ describe('ShareBadgeModal', () => {
     const dialogs = screen.getAllByRole('dialog');
     expect(dialogs).toHaveLength(2);
     expect(dialogs[1].closest('.modal-backdrop')?.className).toContain('modal-layer-confirm');
-    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('zstore://app/localsend/localsend');
+    expect(screen.getByTestId('share-code-deeplink').textContent).toBe('yezi://app/localsend/localsend');
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onShareClose).toHaveBeenCalledTimes(1);

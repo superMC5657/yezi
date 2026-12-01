@@ -148,14 +148,14 @@ export async function onWatchUpdated(
   callback: (payload: WatchUpdatedPayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<WatchUpdatedPayload>('zstore://watch-updated', (e) => {
+  return listen<WatchUpdatedPayload>('yezi://watch-updated', (e) => {
     callback(e.payload);
   });
 }
 
 export async function onOAuthExpired(callback: () => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen('zstore://oauth-expired', () => {
+  return listen('yezi://oauth-expired', () => {
     callback();
   });
 }

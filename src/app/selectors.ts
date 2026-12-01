@@ -266,7 +266,7 @@ export function buildInstalledIdSet(installedApps: InstalledApp[]): Set<string> 
   return set;
 }
 
-/** 判断应用是否已纳入 ZStore 管理（大小写归一）。 */
+/** 判断应用是否已纳入 YeZi 管理（大小写归一）。 */
 export function isManaged(id: string, managedIds: Set<string>): boolean {
   if (!id || managedIds.size === 0) return false;
   if (managedIds.has(id)) return true;

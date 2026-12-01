@@ -42,7 +42,7 @@ pub enum IconFetchCtx {
     Launchpad { gen: u64 },
 }
 
-/// 图标就绪事件载荷（`zstore://icon-ready`）。
+/// 图标就绪事件载荷（`yezi://icon-ready`）。
 /// `level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IconReadyPayload {
@@ -99,9 +99,9 @@ pub fn icon_ready_payload(
     }
 }
 
-/// 发送 `zstore://icon-ready` 事件。
+/// 发送 `yezi://icon-ready` 事件。
 pub fn emit_icon_ready(handle: &AppHandle, payload: &IconReadyPayload) {
-    let _ = handle.emit("zstore://icon-ready", payload);
+    let _ = handle.emit("yezi://icon-ready", payload);
 }
 
 /// L2 探测：SimpleIcons 品牌库（免鉴权），超时取配置或回退 8s。
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn search_icon_key_is_lowercased_owner_repo() {
-        assert_eq!(icon_key("SuperMC5657", "Z-Store"), "supermc5657/z-store");
+        assert_eq!(icon_key("SuperMC5657", "YeZi"), "supermc5657/yezi");
         assert_eq!(icon_key("o", "r"), "o/r");
     }
 

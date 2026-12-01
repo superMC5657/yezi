@@ -148,7 +148,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
         >
           {badgeImgFailed ? (
             <span className="share-badge-pill" data-testid="share-badge-preview-pill" data-style={style}>
-              <span className="share-badge-pill-label">ZStore</span>
+              <span className="share-badge-pill-label">YeZi</span>
               <span className={`share-badge-pill-value is-${style}`}>{id}</span>
             </span>
           ) : (

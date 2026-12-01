@@ -613,7 +613,7 @@ export async function moveInToDraft(app: AppSummary): Promise<MoveInResult> {
     };
   }
   window.dispatchEvent(
-    new CustomEvent('zstore:custom-apps-changed', { detail: { id: draft.id } }),
+    new CustomEvent('yezi:custom-apps-changed', { detail: { id: draft.id } }),
   );
   return { ok: true, id: draft.id, item: draft };
 }

@@ -77,7 +77,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'launchpad_app', payload: { app_id: 'acme/hyper-term' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://launchpad/acme/hyper-term');
+      await rendered.result.current.handleDispatchDeepLink('yezi://launchpad/acme/hyper-term');
     });
 
     expect(handlers.navigate).toHaveBeenCalledWith('launchpad');
@@ -91,7 +91,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'open_view', payload: { view: 'launchpad' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://launchpad');
+      await rendered.result.current.handleDispatchDeepLink('yezi://launchpad');
     });
 
     expect(handlers.navigate).toHaveBeenCalledWith('launchpad');
@@ -102,10 +102,10 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'app_detail', payload: { app_id: 'acme/atlas' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://app/acme/atlas');
+      await rendered.result.current.handleDispatchDeepLink('yezi://app/acme/atlas');
     });
 
-    expect(mocks.handleDeepLink).toHaveBeenCalledWith('zstore://app/acme/atlas');
+    expect(mocks.handleDeepLink).toHaveBeenCalledWith('yezi://app/acme/atlas');
     expect(handlers.handleOpenDetail).toHaveBeenCalledWith('acme/atlas');
     expect(rendered.result.current.stagedDeepLinkInstall).toBeNull();
     // 打开的详情即响应结果，不弹 Toast。
@@ -117,7 +117,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'install_app', payload: { app_id: 'acme/atlas' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://install/acme/atlas');
+      await rendered.result.current.handleDispatchDeepLink('yezi://install/acme/atlas');
     });
 
     expect(handlers.handleOpenDetail).toHaveBeenCalledTimes(1);
@@ -135,7 +135,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'search', payload: { query: 'rustdesk' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://search?q=rustdesk');
+      await rendered.result.current.handleDispatchDeepLink('yezi://search?q=rustdesk');
     });
 
     expect(handlers.handleSearchChange).toHaveBeenCalledWith('rustdesk');
@@ -146,7 +146,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'developer_profile', payload: { owner: 'acme' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://dev/acme');
+      await rendered.result.current.handleDispatchDeepLink('yezi://dev/acme');
     });
 
     expect(handlers.setSelectedDeveloper).toHaveBeenCalledWith('acme');
@@ -157,13 +157,13 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'open_view', payload: { view: 'trends' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://view/trends');
+      await rendered.result.current.handleDispatchDeepLink('yezi://view/trends');
     });
     expect(handlers.navigate).toHaveBeenCalledWith('trends');
 
     mocks.handleDeepLink.mockResolvedValue({ action: 'open_view', payload: { view: 'javascript:alert(1)' } });
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://view/hax');
+      await rendered.result.current.handleDispatchDeepLink('yezi://view/hax');
     });
     // 非法视图在 useDeepLink 侧即被 resolveViewTarget 拒绝，不下发给集中导航。
     expect(handlers.navigate).toHaveBeenCalledTimes(1);
@@ -176,7 +176,7 @@ describe('useDeepLink：五类动作分发', () => {
     mocks.handleDeepLink.mockResolvedValue({ action: 'open_view', payload: { view: 'updates' } });
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://view/updates');
+      await rendered.result.current.handleDispatchDeepLink('yezi://view/updates');
     });
     expect(handlers.navigate).toHaveBeenCalledWith('installed');
     expect(handlers.focusView).toHaveBeenCalledWith('updates');
@@ -193,7 +193,7 @@ describe('useDeepLink：五类动作分发', () => {
 
     await act(async () => {
       await rendered.result.current.handleDispatchDeepLink(
-        'zstore://collection?title=Rust+%E8%A3%85%E6%9C%BA&ids=rustdesk/rustdesk,localsend/localsend',
+        'yezi://collection?title=Rust+%E8%A3%85%E6%9C%BA&ids=rustdesk/rustdesk,localsend/localsend',
       );
     });
 
@@ -209,7 +209,7 @@ describe('useDeepLink：失败与生命周期', () => {
     mocks.handleDeepLink.mockRejectedValue(new Error('scheme not handled'));
 
     await act(async () => {
-      await rendered.result.current.handleDispatchDeepLink('zstore://bogus');
+      await rendered.result.current.handleDispatchDeepLink('yezi://bogus');
     });
 
     const ts = toastsOf(handlers.showToast);
@@ -220,30 +220,30 @@ describe('useDeepLink：失败与生命周期', () => {
 
   it('window 挂载点：挂载即注册、卸载即删除', async () => {
     const { rendered } = renderDeepLink();
-    expect(typeof window.dispatchZStoreDeepLink).toBe('function');
-    const dispatcher = window.dispatchZStoreDeepLink;
+    expect(typeof window.dispatchYeZiDeepLink).toBe('function');
+    const dispatcher = window.dispatchYeZiDeepLink;
     mocks.handleDeepLink.mockResolvedValue({ action: 'app_detail', payload: { app_id: 'x/y' } });
     await act(async () => {
-      dispatcher?.('zstore://app/x/y');
+      dispatcher?.('yezi://app/x/y');
     });
-    expect(mocks.handleDeepLink).toHaveBeenCalledWith('zstore://app/x/y');
+    expect(mocks.handleDeepLink).toHaveBeenCalledWith('yezi://app/x/y');
 
     rendered.unmount();
-    expect(window.dispatchZStoreDeepLink).toBeUndefined();
+    expect(window.dispatchYeZiDeepLink).toBeUndefined();
   });
 
   it('CLI 参数深链：挂载即分发', async () => {
-    mocks.getCliDeepLink.mockResolvedValue('zstore://app/cli/app');
+    mocks.getCliDeepLink.mockResolvedValue('yezi://app/cli/app');
     const { handlers } = renderDeepLink();
     mocks.handleDeepLink.mockResolvedValue({ action: 'app_detail', payload: { app_id: 'cli/app' } });
 
     await act(async () => {});
-    expect(mocks.handleDeepLink).toHaveBeenCalledWith('zstore://app/cli/app');
+    expect(mocks.handleDeepLink).toHaveBeenCalledWith('yezi://app/cli/app');
     expect(handlers.handleOpenDetail).toHaveBeenCalledWith('cli/app');
   });
 
   it('StrictMode 双挂载与父组件重渲染不会重复读取或派发 CLI 深链', async () => {
-    mocks.getCliDeepLink.mockResolvedValue('zstore://app/cli/once');
+    mocks.getCliDeepLink.mockResolvedValue('yezi://app/cli/once');
     mocks.handleDeepLink.mockResolvedValue({ action: 'app_detail', payload: { app_id: 'cli/once' } });
     const { rendered, handlers } = renderDeepLink({ strict: true });
 

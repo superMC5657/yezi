@@ -18,7 +18,7 @@ fn sibling_temp_dir(dest_dir: &Path, tag: &str) -> Result<PathBuf, String> {
         .unwrap_or("app");
     let nonce = STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
     Ok(parent.join(format!(
-        ".{}.zstore-{}-{}-{}",
+        ".{}.yezi-{}-{}-{}",
         base_name,
         tag,
         std::process::id(),
@@ -1108,7 +1108,7 @@ mod extract_guard_tests {
             );
             write_raw_tar_entry(
                 &mut f,
-                b"/etc/zstore_evil.txt",
+                b"/etc/yezi_evil.txt",
                 tar::EntryType::Regular,
                 None,
                 b"pwn3",
@@ -1329,7 +1329,7 @@ mod extract_guard_tests {
     fn atomic_swap_dir_restores_v1_from_backup_when_commit_rename_fails() {
         let base = tempfile::tempdir().unwrap();
         let dest = base.path().join("owner-repo");
-        let staged = base.path().join(".owner-repo.zstore-stage-test");
+        let staged = base.path().join(".owner-repo.yezi-stage-test");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("app.txt"), b"v1-live").unwrap();
         std::fs::create_dir_all(&staged).unwrap();

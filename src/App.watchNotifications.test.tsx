@@ -24,7 +24,7 @@ const hooks = vi.hoisted(() => {
     pending.unshift({ app_id: item.app_id, version: item.version });
     return true;
   });
-  // 捕获实时提醒订阅回调，供用例模拟 `zstore://watch-updated` 事件
+  // 捕获实时提醒订阅回调，供用例模拟 `yezi://watch-updated` 事件
   const live: { emit: ((p: WatchUpdatedPayload) => void) | null } = { emit: null };
   const watched: string[] = [];
   const getWatchedApps = vi.fn(async () =>

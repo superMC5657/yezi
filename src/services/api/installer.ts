@@ -79,7 +79,7 @@ export async function getCachedUpdates(): Promise<UpdateItem[]> {
 
 export async function onUpdateItemFound(callback: (item: UpdateItem) => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<UpdateItem>('zstore://update-item-found', (e) => {
+  return listen<UpdateItem>('yezi://update-item-found', (e) => {
     callback(e.payload);
   });
 }
@@ -88,7 +88,7 @@ export async function onUpdateCheckProgress(
   callback: (payload: UpdateCheckProgressPayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<UpdateCheckProgressPayload>('zstore://update-check-progress', (e) => {
+  return listen<UpdateCheckProgressPayload>('yezi://update-check-progress', (e) => {
     callback(e.payload);
   });
 }
@@ -97,7 +97,7 @@ export async function onUpdateCheckFinished(
   callback: (payload: { total_checked: number; total_found: number }) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<{ total_checked: number; total_found: number }>('zstore://update-check-finished', (e) => {
+  return listen<{ total_checked: number; total_found: number }>('yezi://update-check-finished', (e) => {
     callback(e.payload);
   });
 }
@@ -106,7 +106,7 @@ export async function onDownloadProgress(
   callback: (payload: DownloadProgressPayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<DownloadProgressPayload>('zstore://download-progress', (e) => {
+  return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
     callback(e.payload);
   });
 }

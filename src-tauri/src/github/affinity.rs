@@ -117,7 +117,7 @@ impl CatalogService {
         should_sync_affinity_on_startup(last, now_secs)
     }
 
-    /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 `zstore://affinity-updated`。
+    /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 `yezi://affinity-updated`。
     pub fn spawn_github_affinity_sync(db: Arc<Mutex<Database>>, token: String) {
         let clean = token.trim().to_string();
         if clean.is_empty() {

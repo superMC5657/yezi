@@ -6,12 +6,12 @@
 let isInitialized = false;
 let openExternalHandler: ((url: string) => unknown) | null = null;
 
-/** 解析绕过劫持的原生 opener（优先 `__ZSTORE_NATIVE_OPEN__` / `__ZSTORE_DEMO_NATIVE_OPEN__`）。 */
+/** 解析绕过劫持的原生 opener（优先 `__YEZI_NATIVE_OPEN__` / `__YEZI_DEMO_NATIVE_OPEN__`）。 */
 export function resolveFallbackOpener(): typeof window.open | null {
   if (typeof window === 'undefined') return null;
   try {
     const w = window as unknown as Record<string, unknown>;
-    const stored = w['__ZSTORE_NATIVE_OPEN__'] ?? w['__ZSTORE_DEMO_NATIVE_OPEN__'];
+    const stored = w['__YEZI_NATIVE_OPEN__'] ?? w['__YEZI_DEMO_NATIVE_OPEN__'];
     if (typeof stored === 'function') {
       return (stored as typeof window.open).bind(window);
     }
@@ -174,8 +174,8 @@ export function initBrowserLockdown(openExternal?: (url: string) => unknown): vo
   // 保留原生 opener 供未注入 handler 时的兜底调用
   try {
     const w = window as unknown as Record<string, unknown>;
-    if (typeof w.__ZSTORE_NATIVE_OPEN__ !== 'function' && typeof window.open === 'function') {
-      w.__ZSTORE_NATIVE_OPEN__ = window.open.bind(window);
+    if (typeof w.__YEZI_NATIVE_OPEN__ !== 'function' && typeof window.open === 'function') {
+      w.__YEZI_NATIVE_OPEN__ = window.open.bind(window);
     }
   } catch {
     /* 忽略 */

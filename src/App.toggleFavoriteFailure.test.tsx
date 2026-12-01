@@ -108,7 +108,7 @@ describe('toggleFavorite failure (real App path)', () => {
   it('toasts the failure and keeps the card unfavorited', async () => {
     render(<App />);
     await waitFor(() => {
-      expect((window as unknown as Record<string, unknown>)['dispatchZStoreDeepLink']).toBeTypeOf('function');
+      expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
     });
 
     // 精选页的货架卡片不带收藏按钮，收藏切换在分类浏览的应用列表里进行

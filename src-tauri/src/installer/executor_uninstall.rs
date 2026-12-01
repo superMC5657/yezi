@@ -591,7 +591,7 @@ mod lnk_launch_guard_tests {
 
     #[test]
     fn accepts_existing_lnk_without_metachars() {
-        let dir = std::env::temp_dir().join(format!("zstore-lnk-ok-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yezi-lnk-ok-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lnk = dir.join("Uninstall App.lnk");
         std::fs::write(&lnk, b"lnk").unwrap();

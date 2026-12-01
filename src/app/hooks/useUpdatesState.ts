@@ -109,7 +109,7 @@ export function useUpdatesState({
         })
         .catch(() => {});
     };
-    listenWindowEvent(ctx, 'zstore:oauth-changed', handleOAuthChanged);
+    listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
 
     return () => {
       releaseMountCtx(ctx);

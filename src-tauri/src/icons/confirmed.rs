@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn materialize_falls_back_to_remote_for_l1_to_l3_and_catalog_url() {
-        let dir = std::env::temp_dir().join("z-store-test-confirmed-icons-empty");
+        let dir = std::env::temp_dir().join("yezi-test-confirmed-icons-empty");
         let remote = DeferredIcon::confirmed(ConfirmedIconPlan::from_cycle(&cycle(
             "a/b",
             "a",

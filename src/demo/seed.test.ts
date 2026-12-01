@@ -111,7 +111,7 @@ describe('demo custom apps', () => {
 
   it('submitted rows link into the catalog repo issues', () => {
     for (const e of entries.filter((x) => x.status === 'submitted')) {
-      expect(e.pr_url).toMatch(/^https:\/\/github\.com\/superMC5657\/z-store-catalog\/issues\?/);
+      expect(e.pr_url).toMatch(/^https:\/\/github\.com\/superMC5657\/yezi-catalog\/issues\?/);
     }
     for (const e of entries.filter((x) => x.status !== 'submitted')) expect(e.pr_url).toBeNull();
   });

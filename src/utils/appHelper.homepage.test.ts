@@ -9,7 +9,7 @@ describe('formatHomepageDisplay', () => {
     ['https://zed.dev', 'zed.dev'],
     ['  https://www.dshtui.com/  ', 'dshtui.com'],
     ['HTTPS://WWW.Example.com', 'Example.com'],
-    ['https://demo.example.org/docs?ref=zstore#top', 'demo.example.org/docs'],
+    ['https://demo.example.org/docs?ref=yezi#top', 'demo.example.org/docs'],
     ['https://github.com/apps/desktop//', 'github.com/apps/desktop'],
     ['http://localhost:8080/app', 'localhost:8080/app'],
     ['https://例子.测试/路径', '例子.测试/路径'],
@@ -116,7 +116,7 @@ describe('resolveExternalHomepageUrl：非法输入返回 null', () => {
       'mailto:hi@example.com',
       'ftp://files.example.com',
       'file:///C:/test',
-      'zstore://app/o/r',
+      'yezi://app/o/r',
     ]) {
       expect(resolveExternalHomepageUrl(v, repo)).toBeNull();
     }

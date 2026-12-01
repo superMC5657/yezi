@@ -168,12 +168,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
     };
     load();
-    window.addEventListener('zstore:oauth-changed', load);
-    window.addEventListener('zstore:data-imported', load);
+    window.addEventListener('yezi:oauth-changed', load);
+    window.addEventListener('yezi:data-imported', load);
     return () => {
       cancelled = true;
-      window.removeEventListener('zstore:oauth-changed', load);
-      window.removeEventListener('zstore:data-imported', load);
+      window.removeEventListener('yezi:oauth-changed', load);
+      window.removeEventListener('yezi:data-imported', load);
     };
   }, []);
   const { t } = useTranslation();

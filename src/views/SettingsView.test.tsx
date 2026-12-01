@@ -27,7 +27,7 @@ vi.mock('../services/api', () => {
     getSettings: async () => ({ theme: 'dark' }),
     listCustomApps: async () => [],
     exportBackupFile: async (fileName: string) => `C:\\Users\\Demo\\logs\\${fileName}`,
-    exportLogBundle: async () => 'C:\\Users\\Demo\\logs\\zstore-logs-123.zip',
+    exportLogBundle: async () => 'C:\\Users\\Demo\\logs\\yezi-logs-123.zip',
   };
   return { tauriApi };
 });
@@ -50,7 +50,7 @@ function baseSettings(overrides?: Partial<AppSettings>): AppSettings {
     language: 'zh-CN',
     ui_scale: '100',
     font_size: '14',
-    portable_dir: '%LOCALAPPDATA%\\Programs\\z-store-apps',
+    portable_dir: '%LOCALAPPDATA%\\Programs\\yezi-apps',
     download_dir: '~/Downloads',
     active_mirror: 'direct',
     launch_on_startup: false,
@@ -227,8 +227,8 @@ describe('SettingsView custom catalog source confirm', () => {
     const onCustom = (): void => {
       fired.push('custom-apps-changed');
     };
-    window.addEventListener('zstore:catalog-synced', onCatalog);
-    window.addEventListener('zstore:custom-apps-changed', onCustom);
+    window.addEventListener('yezi:catalog-synced', onCatalog);
+    window.addEventListener('yezi:custom-apps-changed', onCustom);
     try {
       renderSettings(baseSettings());
       fireEvent.click(screen.getByText('立即同步'));
@@ -237,8 +237,8 @@ describe('SettingsView custom catalog source confirm', () => {
         expect(fired).toContain('custom-apps-changed');
       });
     } finally {
-      window.removeEventListener('zstore:catalog-synced', onCatalog);
-      window.removeEventListener('zstore:custom-apps-changed', onCustom);
+      window.removeEventListener('yezi:catalog-synced', onCatalog);
+      window.removeEventListener('yezi:custom-apps-changed', onCustom);
     }
   });
 });
@@ -267,7 +267,7 @@ describe('SettingsView proxy save', () => {
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       const onSelectMirror = vi
         .fn()
@@ -300,7 +300,7 @@ describe('SettingsView proxy save', () => {
       expect(calls.at(-1)).toEqual({ key: 'active_mirror', value: 'direct' });
       expect(toasts).toEqual([]);
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 });
@@ -311,7 +311,7 @@ describe('SettingsView setting changes', () => {
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
       const container = document.body;
@@ -321,7 +321,7 @@ describe('SettingsView setting changes', () => {
       expect(badges.some((text) => /明亮|125%/.test(text ?? ''))).toBe(false);
       expect(toasts).toEqual([]);
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 });
@@ -332,16 +332,16 @@ describe('SettingsView unified export feedback', () => {
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
       fireEvent.click(screen.getByText('导出用户数据'));
       await waitFor(() => {
-        expect(screen.getByText(/C:\\Users\\Demo\\logs\\z-store-backup-\d{8}-\d{6}\.json/)).toBeTruthy();
+        expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-backup-\d{8}-\d{6}\.json/)).toBeTruthy();
       });
       expect(toasts).toEqual([]);
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 
@@ -350,16 +350,16 @@ describe('SettingsView unified export feedback', () => {
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
       fireEvent.click(screen.getByText('导出日志'));
       await waitFor(() => {
-        expect(screen.getByText(/C:\\Users\\Demo\\logs\\zstore-logs-123\.zip/)).toBeTruthy();
+        expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-logs-123\.zip/)).toBeTruthy();
       });
       expect(toasts).toEqual([]);
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 
@@ -368,7 +368,7 @@ describe('SettingsView unified export feedback', () => {
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       render(
         <SettingsView
@@ -385,12 +385,12 @@ describe('SettingsView unified export feedback', () => {
       fireEvent.click(screen.getByText('导出应用列表'));
       await waitFor(() => {
         expect(
-          screen.getByText(/应用列表已导出: C:\\Users\\Demo\\logs\\zstore-installed-backup-\d{8}-\d{6}\.json/),
+          screen.getByText(/应用列表已导出: C:\\Users\\Demo\\logs\\yezi-installed-backup-\d{8}-\d{6}\.json/),
         ).toBeTruthy();
       });
       expect(toasts).toEqual([]);
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 

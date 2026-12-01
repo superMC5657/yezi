@@ -372,8 +372,8 @@ export function scheduleSettleConfirm(schedule: SettleSchedule): () => void {
   };
 }
 
-export const PLATFORM_FILTER_STORAGE_KEY = 'zstore:platform-filter:v2';
-const PLATFORM_RESET_EVENT = 'zstore:reset-platform-filter';
+export const PLATFORM_FILTER_STORAGE_KEY = 'yezi:platform-filter:v2';
+const PLATFORM_RESET_EVENT = 'yezi:reset-platform-filter';
 
 /** 解析 localStorage 字符串为平台集合；仅在缺失或无效 JSON 时回退全选（有效 `[]` 保持为空）。 */
 export function parseSelectedPlatforms(raw: string | null | undefined): Set<PlatformId> {

@@ -121,13 +121,13 @@ fn test_extract_and_strip_logo_from_readme() {
 fn test_clean_image_url_rejects_local_paths() {
     // 本地盘路径一律拒收为空：Windows 盘符、编码形盘符、UNC、file/asset scheme、缓存目录特征。
     for dirty in [
-        r"C:\Users\supermc\AppData\Roaming\com.zstore.app\cache\assets\31\313fde161a94b966.png",
+        r"C:\Users\supermc\AppData\Roaming\com.yezi.app\cache\assets\31\313fde161a94b966.png",
         "c:/users/supermc/logo.png",
-        "C%3A%5CUsers%5Csupermc%5CAppData%5CRoaming%5Ccom.zstore.app%5Ccache%5Cassets%5C31%5C313fde161a94b966.png",
+        "C%3A%5CUsers%5Csupermc%5CAppData%5CRoaming%5Ccom.yezi.app%5Ccache%5Cassets%5C31%5C313fde161a94b966.png",
         r"\\SERVER\share\logo.png",
         "file:///C:/Users/supermc/logo.png",
         "asset://localhost/C%3A/Users/supermc/logo.png",
-        "https://example.com/com.zstore.app/logo.png",
+        "https://example.com/com.yezi.app/logo.png",
     ] {
         assert_eq!(
             CatalogService::clean_image_url(dirty, "o", "r"),
@@ -151,7 +151,7 @@ fn test_extract_skips_local_path_logo() {
     // 库里混入本地路径的正文：L4 候选为空，不入库、不下载。
     let sample = concat!(
         "<p align=\"center\">\n",
-        "  <img src=\"C:\\Users\\supermc\\AppData\\Roaming\\com.zstore.app\\cache\\assets\\31\\logo.png\" width=\"100\" alt=\"Logo\" />\n",
+        "  <img src=\"C:\\Users\\supermc\\AppData\\Roaming\\com.yezi.app\\cache\\assets\\31\\logo.png\" width=\"100\" alt=\"Logo\" />\n",
         "</p>\n# Demo\n",
     );
     let (logo, _) = CatalogService::extract_and_strip_logo_from_readme(sample, "o", "r");

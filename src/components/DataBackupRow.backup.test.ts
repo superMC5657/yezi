@@ -100,7 +100,7 @@ describe('DataBackupRow backup schema', () => {
       const msg = await exportUserDataBackup(i18n.t.bind(i18n));
       expect(exportSpy).toHaveBeenCalledTimes(1);
       const [fileName, content] = exportSpy.mock.calls[0];
-      expect(fileName).toMatch(/^z-store-backup-\d{8}-\d{6}\.json$/);
+      expect(fileName).toMatch(/^yezi-backup-\d{8}-\d{6}\.json$/);
       expect(JSON.parse(content)).toMatchObject({ version: 1, favorites: ['a/b'] });
       expect(msg).toContain(`C:\\logs\\${fileName}`);
     } finally {

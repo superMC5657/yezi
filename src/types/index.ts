@@ -171,7 +171,7 @@ interface ViewTarget {
   focus?: ViewFocus;
 }
 
-/** 外部链接视图别名（如 `zstore://view/updates` 指向已安装页的「有更新」筛选）。 */
+/** 外部链接视图别名（如 `yezi://view/updates` 指向已安装页的「有更新」筛选）。 */
 const VIEW_LINK_ALIASES: Readonly<Record<string, ViewTarget>> = {
   updates: { view: 'installed', focus: 'updates' },
 };
@@ -518,7 +518,7 @@ export type DeepLinkAction =
   | { action: 'launchpad_app'; payload: { app_id: string } }
   | { action: 'collection'; payload: CollectionModalData };
 
-// 关注（Watch）/ 订阅更新 —— 后端事件 `zstore://watch-updated` 载荷
+// 关注（Watch）/ 订阅更新 —— 后端事件 `yezi://watch-updated` 载荷
 export interface WatchUpdatedPayload {
   app_id: string;
   version: string;

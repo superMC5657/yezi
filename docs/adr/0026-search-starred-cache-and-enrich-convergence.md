@@ -43,7 +43,7 @@
 ### 2.5 Star 同步快照（Starred Feed Cache）
 
 - SQLite `starred_feed_cache(cache_key, owner_scope, payload_json, payload_bytes, cached_at)` 纯透存信封 `{ v: 1, rows, pages, hasMore, emptyPages?, confirmedOther? }`：前端截至 3 页 / 60 条、剥离 `data:` 与收录标注、256KB 预检逐级降级；后端单条 512KiB 硬拒绝，启动清扫 7 天以上的行并只保留最近 15 个目标。
-- 新鲜度由前端判定：12h 内新鲜，更旧的仅作离线兜底与 SWR 首绘。`localStorage['zstore.starred.opts']` 只记查询模式与公开用户名。
+- 新鲜度由前端判定：12h 内新鲜，更旧的仅作离线兜底与 SWR 首绘。`localStorage['yezi.starred.opts']` 只记查询模式与公开用户名。
 - `StarredFeed`：进入视图先从分页缓存恢复最近一次查询，没有则读快照零网络直展并用 `get_confirmed_icons_batch` 补本地图标，不自动联网；切换目标先查分页缓存（新鲜直出，否则先展示再同步第 1 页），再查快照（12h 内直出，更旧先展示再同步）；对当前目标点同步时旧卡片留在屏上，第 1 页带强刷位经条件请求更新。与 GitHub 同步过的目标，结果、页数与平台落定变化后防抖 800ms 写透快照（未经网络的快照不续期）。
 - 隐私：`owner_scope` 以 `@me:` 开头的快照随会话吊销唯一入口 `oauth::revoke_oauth_session`（手动登出与 401 失效共用）在无 `github.com` 主机令牌兜底时删除，`/user/` ETag 恒删除；前端登出或换账号时清掉内存中的 `@me:` 分页缓存与查询记录。
 

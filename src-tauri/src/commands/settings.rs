@@ -15,7 +15,7 @@ const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
     ("font_size", SettingDefault::Static("14")),
     (
         "portable_dir",
-        SettingDefault::Static("%LOCALAPPDATA%\\Programs\\z-store-apps"),
+        SettingDefault::Static("%LOCALAPPDATA%\\Programs\\yezi-apps"),
     ),
     ("download_dir", SettingDefault::Static("~/Downloads")),
     ("custom_scan_dirs", SettingDefault::Static("[]")),
@@ -99,10 +99,10 @@ pub fn sync_launch_on_startup(enabled: bool) {
         if enabled {
             if let Ok(exe_path) = std::env::current_exe() {
                 let cmd = format!("\"{}\"", exe_path.to_string_lossy());
-                let _ = key.set_value("ZStore", &cmd);
+                let _ = key.set_value("YeZi", &cmd);
             }
         } else {
-            let _ = key.delete_value("ZStore");
+            let _ = key.delete_value("YeZi");
         }
     }
 }

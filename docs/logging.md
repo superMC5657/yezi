@@ -1,23 +1,23 @@
-# 统一日志（z-store logging）
+# 统一日志（yezi logging）
 
 > 范围：本项目内落盘日志。**不上报**：自动上报网络开关默认关闭，
 > 仅落盘 + 导出。禁止引入 tracing / sentry / 自动上报。
 
 ## 1. 落盘目录（OS 路径）
 
-后端 `app.path().app_log_dir()`（tauri-plugin-log v2 `TargetKind::LogDir`），identifier `com.zstore.app`：
+后端 `app.path().app_log_dir()`（tauri-plugin-log v2 `TargetKind::LogDir`），identifier `com.yezi.app`：
 
 | OS | LogDir |
 |---|---|
-| Windows | `%LOCALAPPDATA%/com.zstore.app/logs` |
-| macOS | `~/Library/Logs/com.zstore.app` |
-| Linux | `~/.local/share/com.zstore.app/logs`（XDG） |
+| Windows | `%LOCALAPPDATA%/com.yezi.app/logs` |
+| macOS | `~/Library/Logs/com.yezi.app` |
+| Linux | `~/.local/share/com.yezi.app/logs`（XDG） |
 
 查询命令：`zlog_get_dir`（透出 `app_log_dir` 绝对路径，供设置页 / 问题反馈用）。
 
 ## 2. dev / release 矩阵
 
-| | release | dev（`debug_assertions` / `ZSTORE_LOG=debug`） |
+| | release | dev（`debug_assertions` / `YEZI_LOG=debug`） |
 |---|---|---|
 | 后端 targets（`z_log::init`） | 仅 `LogDir`（Level::Info） | `Stdout` + `LogDir` + `Webview`（Level::Debug） |
 | 宽事件诊断扩展（`WideEvent`） | 仅输出核心字段（操作/对象/结果/耗时/短原因） | **不增加行数**，在同一行追加 `steps=`、`url=`、`rate=`、缓存与淘汰原因 |
@@ -68,13 +68,13 @@
 
 ## 6. 保留、清理与导出（prune 14d / 25MB）
 
-- `z_log::prune` 在 `setup` 中执行：`KEEP_DAYS = 14`、`MAX_TOTAL_BYTES = 25MB`、`MAX_SINGLE_FILE_BYTES = 5MB`、`ROTATION_KEEP_COUNT = 5`。仅清理 `*.log` / `*.log.bak`，不动 `.zip`、`.json` 与业务 SQLite（`z_store.db`）。
+- `z_log::prune` 在 `setup` 中执行：`KEEP_DAYS = 14`、`MAX_TOTAL_BYTES = 25MB`、`MAX_SINGLE_FILE_BYTES = 5MB`、`ROTATION_KEEP_COUNT = 5`。仅清理 `*.log` / `*.log.bak`，不动 `.zip`、`.json` 与业务 SQLite（`yezi.db`）。
 - 导出命令：`zlog_get_dir` / `zlog_export_bundle`（打包前再过一次 `redact()`）；`zlog_export_bundle` 与备份命令 `export_backup_file` 均通过系统保存文件对话框（`rfd::FileDialog`）以 `app_log_dir` 作为初始默认目录，允许用户改选保存位置，取消时返回 `None`。
-- 禁止将日志写入业务 SQLite；`z_store.db` 打开失败回退内存库时在 `setup()` 中记一条 `[ERR][app] db open failed fallback to in-memory`。
+- 禁止将日志写入业务 SQLite；`yezi.db` 打开失败回退内存库时在 `setup()` 中记一条 `[ERR][app] db open failed fallback to in-memory`。
 
 ## 7. 静默策略（禁止刷屏点位）
 
-- 下载进度回调、字节流循环：零日志（走 `zstore://download-progress` 事件）。
+- 下载进度回调、字节流循环：零日志（走 `yezi://download-progress` 事件）。
 - 后台图标补探（`icons/fetch.rs`、`icons/probe.rs`）、单张图标下载/404/格式校验（`icons/mod.rs`、`asset_fetch.rs`）：零独立日志，详情图标来源仅折叠在 `[detail]` 宽事件的 Dev `steps` 中。
 - 高频状态流水：本地 0~5ms 搜索（`search_apps`）、DB-only 快照读（`get_cached_updates`）、Trends 正常抓榜/缓存命中/`lite-skip`、页面切换（`switch view`）、点击按钮埋点、常规 Toast 提示、OAuth 正常轮询过程，一律静音不落盘。
 - 业务代码禁用 `println!` / `eprint!` / `dbg!`。

@@ -89,7 +89,7 @@ fn build_download_client(
     let net_conf = &crate::config::get_project_config().network;
     let dl_builder = reqwest::Client::builder()
         .user_agent(concat!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ZStore/",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) YeZi/",
             env!("CARGO_PKG_VERSION")
         ))
         .connect_timeout(std::time::Duration::from_secs(net_conf.connect_timeout_seconds))
@@ -542,7 +542,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_with_progress_verified_and_local_sha256_skip() {
-        let payload = b"zstore-verified-installer-payload".to_vec();
+        let payload = b"yezi-verified-installer-payload".to_vec();
         let expected = sha256_hex(&payload);
         let (url, hits) = spawn_one_shot_http("200 OK", payload.clone()).await;
 

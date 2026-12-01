@@ -9,7 +9,7 @@ import backendConfigToml from '../../../src-tauri/config.toml?raw';
  */
 
 /** 与后端 `CATALOG_REPO_ISSUES_URL` 同值。 */
-const CATALOG_REPO_ISSUES_NEW_URL = 'https://github.com/superMC5657/z-store-catalog/issues/new';
+const CATALOG_REPO_ISSUES_NEW_URL = 'https://github.com/superMC5657/yezi-catalog/issues/new';
 
 /** 与 `services/custom.isCollectedStatus` 同口径（`local_collected` 为存储同义值）。 */
 function isCollectedStatus(status: string): boolean {

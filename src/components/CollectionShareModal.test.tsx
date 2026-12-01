@@ -91,7 +91,7 @@ describe('CollectionShareModal', () => {
     });
 
     const preview = screen.getByTestId('collection-deeplink-preview').textContent ?? '';
-    expect(preview).toContain('zstore://collection?ids=owner1/repo1,owner3/repo3');
+    expect(preview).toContain('yezi://collection?ids=owner1/repo1,owner3/repo3');
     expect(preview).toContain(`title=${encodeURIComponent('Rust 装机')}`);
     expect(preview).toContain(`note=${encodeURIComponent('开箱即用')}`);
     expect(parseCollectionDeepLink(preview)).toEqual({
@@ -139,6 +139,6 @@ describe('CollectionShareModal', () => {
     });
     const copiedMd = writeTextMock.mock.calls[0][0];
     expect(copiedMd).toContain('| App 0 |');
-    expect(copiedMd).not.toContain('zstore://collection');
+    expect(copiedMd).not.toContain('yezi://collection');
   });
 });

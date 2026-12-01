@@ -122,7 +122,7 @@ mod fallback_tests {
         // 直调路径下缺失资产的 spawn 失败必须如实冒泡为 Err；
         // 若回退经 cmd.exe start，cmd 自身总是被成功拉起，错误与注入面都会被掩盖。
         let missing =
-            std::env::temp_dir().join(format!("zstore-missing-{}.exe", std::process::id()));
+            std::env::temp_dir().join(format!("yezi-missing-{}.exe", std::process::id()));
         assert!(install_fallback_default(&missing).await.is_err());
     }
 }

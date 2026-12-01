@@ -86,7 +86,7 @@ fn is_local_disk_path(trimmed: &str) -> bool {
     if trimmed.starts_with(r"\\") {
         return true;
     }
-    lower.starts_with("file:") || lower.starts_with("asset:") || lower.contains("com.zstore.app")
+    lower.starts_with("file:") || lower.starts_with("asset:") || lower.contains("com.yezi.app")
 }
 
 impl CatalogService {

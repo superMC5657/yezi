@@ -1,4 +1,4 @@
-; Custom NSIS installer template for ZStore (based on tauri-cli v2.11.4 stock template).
+; Custom NSIS installer template for YeZi (based on tauri-cli v2.11.4 stock template).
 ; Default `currentUser` install directory lives under `$LOCALAPPDATA\Programs\${PRODUCTNAME}`
 ; (see the `INSTALLMODE == "currentUser"` branch inside `.onInit`).
 ; Referenced from tauri.conf.json: bundle.windows.nsis.template.

@@ -943,7 +943,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
     expect(params.setSelectedApp).not.toHaveBeenCalled();
   });
 
-  it('zstore:oauth-changed（登出或 401 失效）清空 appDetailMemoryCache，防止私有仓库详情从内存残留回放', async () => {
+  it('yezi:oauth-changed（登出或 401 失效）清空 appDetailMemoryCache，防止私有仓库详情从内存残留回放', async () => {
     const { result, params } = renderSync();
     result.current.appDetailMemoryCache.current.set(
       'alice/private-repo',
@@ -958,7 +958,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
     expect(result.current.appDetailMemoryCache.current.has('alice/private-repo')).toBe(true);
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('zstore:oauth-changed'));
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
     });
 
     expect(result.current.appDetailMemoryCache.current.size).toBe(0);

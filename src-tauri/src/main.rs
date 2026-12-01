@@ -2,6 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    zstore_lib::z_log::install_panic_hook();
-    zstore_lib::run();
+    yezi_lib::z_log::install_panic_hook();
+    yezi_lib::run();
 }

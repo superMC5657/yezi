@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
 import { isTauri } from '../services/api';
 import { restartApp } from '../services/desktop';
-import { resolveUpdateFeed, ZSTORE_REPO } from '../utils/updateManifest';
+import { resolveUpdateFeed, YEZI_REPO } from '../utils/updateManifest';
 
 type UpdatePhase =
   | { kind: 'idle' }
@@ -65,7 +65,7 @@ export const ClientUpdateRow: React.FC = () => {
     } catch (e) {
       fail(t('client_update.check_failed', { error: String(e) }));
       try {
-        const feed = await resolveUpdateFeed({ repo: ZSTORE_REPO, timeoutMs: 10000 });
+        const feed = await resolveUpdateFeed({ repo: YEZI_REPO, timeoutMs: 10000 });
         if (checkTokenRef.current !== currentToken) {
           return;
         }

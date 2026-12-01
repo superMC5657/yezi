@@ -109,7 +109,7 @@ describe('useWatchState：关注集与提醒流', () => {
     expect(rendered.result.current.activeDismissedWatches.map((d) => d.app_id)).toEqual(['beta/bravo']);
   });
 
-  it('zstore:data-imported 重载关注集；卸载后迟到订阅立即解绑', async () => {
+  it('yezi:data-imported 重载关注集；卸载后迟到订阅立即解绑', async () => {
     mocks.getWatchedApps
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ app_id: 'beta/bravo' }]);
@@ -118,7 +118,7 @@ describe('useWatchState：关注集与提醒流', () => {
 
     mocks.getWatchedApps.mockResolvedValue([{ app_id: 'beta/bravo' }]);
     await act(async () => {
-      window.dispatchEvent(new Event('zstore:data-imported'));
+      window.dispatchEvent(new Event('yezi:data-imported'));
     });
     await waitFor(() => {
       expect(rendered.result.current.watchedIds).toEqual(new Set(['beta/bravo']));

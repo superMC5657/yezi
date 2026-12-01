@@ -1435,7 +1435,7 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
     // 后端列表在挂载后才出现条目：经跨视图变更事件重拉
     backend.rows.push(entryToWire(draftEntry({ id: 'o/b', status: 'submitted' })));
     act(() => {
-      window.dispatchEvent(new CustomEvent('zstore:custom-apps-changed'));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     });
     await waitFor(() => expect(screen.getByTestId('pending-tab-submitted').getAttribute('aria-selected')).toBe('true'));
     expect(listItemIds(container)).toEqual(['o/b']);

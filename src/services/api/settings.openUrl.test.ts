@@ -5,15 +5,15 @@ import { openUrl } from './settings';
 describe('settings.openUrl direct/fallback/true-failure', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    delete (window as unknown as Record<string, unknown>).__ZSTORE_NATIVE_OPEN__;
-    delete (window as unknown as Record<string, unknown>).__ZSTORE_DEMO_NATIVE_OPEN__;
+    delete (window as unknown as Record<string, unknown>).__YEZI_NATIVE_OPEN__;
+    delete (window as unknown as Record<string, unknown>).__YEZI_DEMO_NATIVE_OPEN__;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    delete (window as unknown as Record<string, unknown>).__ZSTORE_NATIVE_OPEN__;
-    delete (window as unknown as Record<string, unknown>).__ZSTORE_DEMO_NATIVE_OPEN__;
+    delete (window as unknown as Record<string, unknown>).__YEZI_NATIVE_OPEN__;
+    delete (window as unknown as Record<string, unknown>).__YEZI_DEMO_NATIVE_OPEN__;
   });
 
   it('direct success returns without touching window.open', async () => {
@@ -103,7 +103,7 @@ describe('settings.openUrl direct/fallback/true-failure', () => {
     vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValue(new Error('Not in Tauri environment'));
     const nativeHandle = {} as unknown as Window;
     const nativeSpy = vi.fn().mockReturnValue(nativeHandle);
-    (window as unknown as Record<string, unknown>).__ZSTORE_NATIVE_OPEN__ = nativeSpy;
+    (window as unknown as Record<string, unknown>).__YEZI_NATIVE_OPEN__ = nativeSpy;
     const hijackedSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
     await expect(openUrl('https://example.com/prefill?body=4')).resolves.toBeUndefined();
@@ -119,7 +119,7 @@ describe('settings.openUrl direct/fallback/true-failure', () => {
     vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValue(new Error('Not in Tauri environment'));
     const nativeHandle = {} as unknown as Window;
     const demoSpy = vi.fn().mockReturnValue(nativeHandle);
-    (window as unknown as Record<string, unknown>).__ZSTORE_DEMO_NATIVE_OPEN__ = demoSpy;
+    (window as unknown as Record<string, unknown>).__YEZI_DEMO_NATIVE_OPEN__ = demoSpy;
     const hijackedSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
     await expect(openUrl('https://example.com/prefill?body=5')).resolves.toBeUndefined();

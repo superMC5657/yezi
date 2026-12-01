@@ -109,7 +109,7 @@ pub async fn check_for_updates(
 
     // 发送初始进度通知
     let _ = app_handle.emit(
-        "zstore://update-check-progress",
+        "yezi://update-check-progress",
         serde_json::json!({
             "checked": 0,
             "total": total,
@@ -164,7 +164,7 @@ pub async fn check_for_updates(
                                 icon_bg,
                             };
                             // 发现更新立即单项流式推送
-                            let _ = app_handle.emit("zstore://update-item-found", &update_item);
+                            let _ = app_handle.emit("yezi://update-item-found", &update_item);
                             found_item = Some(update_item);
                         }
                     }
@@ -180,7 +180,7 @@ pub async fn check_for_updates(
 
                 let curr_checked = checked_count.fetch_add(1, Ordering::SeqCst) + 1;
                 let _ = app_handle.emit(
-                    "zstore://update-check-progress",
+                    "yezi://update-check-progress",
                     serde_json::json!({
                         "checked": curr_checked,
                         "total": total,
@@ -217,7 +217,7 @@ pub async fn check_for_updates(
 
     // 发送检查完成事件
     let _ = app_handle.emit(
-        "zstore://update-check-finished",
+        "yezi://update-check-finished",
         serde_json::json!({
             "total_checked": total,
             "total_found": updates.len(),

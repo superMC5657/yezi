@@ -132,7 +132,7 @@ describe('StarredFeed', () => {
     const onToast = (e: Event) => {
       toasts.push((e as CustomEvent<{ text: string; type: string }>).detail);
     };
-    window.addEventListener('zstore:toast', onToast);
+    window.addEventListener('yezi:toast', onToast);
     try {
       render(<StarredFeed {...baseProps} onToggleFavorite={onToggleFavorite} />);
       await queryAs('octocat');
@@ -160,7 +160,7 @@ describe('StarredFeed', () => {
       expect(toasts[0].type).toBe('success');
       expect(toasts[0].text).toContain('2');
     } finally {
-      window.removeEventListener('zstore:toast', onToast);
+      window.removeEventListener('yezi:toast', onToast);
     }
   });
 
@@ -393,7 +393,7 @@ describe('StarredFeed', () => {
     const onChanged = (e: Event) => {
       seen.push(String((e as CustomEvent<{ id?: string }>).detail?.id ?? ''));
     };
-    window.addEventListener('zstore:custom-apps-changed', onChanged);
+    window.addEventListener('yezi:custom-apps-changed', onChanged);
     try {
       const { container } = render(
         <StarredFeed
@@ -424,7 +424,7 @@ describe('StarredFeed', () => {
       expect(onOpenDetail).not.toHaveBeenCalled();
       await waitFor(() => expect(seen).toEqual(['acme/guess-dev']));
     } finally {
-      window.removeEventListener('zstore:custom-apps-changed', onChanged);
+      window.removeEventListener('yezi:custom-apps-changed', onChanged);
     }
   });
 

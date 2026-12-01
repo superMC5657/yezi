@@ -81,7 +81,7 @@ pub async fn get_repo_cards_batch(
     card_hydrator::repo_cards(&state, &ids).await
 }
 
-/// 批量本地水合合集应用概要（零网络）：用于 `zstore://collection` 预览弹窗。
+/// 批量本地水合合集应用概要（零网络）：用于 `yezi://collection` 预览弹窗。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn resolve_collection_apps(
     state: State<'_, AppState>,

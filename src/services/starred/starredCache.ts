@@ -7,7 +7,7 @@ import { normalizeId } from '../normalizeId';
 import { utf8ByteLength } from '../trends';
 import { createSerializedKeyWriter } from '../../lib/serializedKeyWriter';
 
-export const STARRED_OPTS_STORAGE_KEY = 'zstore.starred.opts';
+export const STARRED_OPTS_STORAGE_KEY = 'yezi.starred.opts';
 /** 快照新鲜期：12h（与趋势榜 L2 同口径）。 */
 export const STARRED_L2_TTL_MS = 12 * 60 * 60 * 1000;
 export const STARRED_L2_MAX_PERSISTED_PAGES = 3;

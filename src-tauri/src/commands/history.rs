@@ -105,7 +105,7 @@ pub fn get_watched_apps(state: State<'_, AppState>) -> crate::AppResult<Vec<Watc
     Ok(db.get_watched_apps()?)
 }
 
-/// 待处理的关注提醒（持久化，重启后可读回）；实时提醒仍经 `zstore://watch-updated` 推送。
+/// 待处理的关注提醒（持久化，重启后可读回）；实时提醒仍经 `yezi://watch-updated` 推送。
 #[tauri::command]
 pub fn get_watch_notifications(
     state: State<'_, AppState>,
@@ -255,19 +255,19 @@ mod export_file_tests {
     #[test]
     fn accepts_valid_json_file_names() {
         assert_eq!(
-            validate_export_file_name("z-store-backup-20261113-120000.json").unwrap(),
-            "z-store-backup-20261113-120000.json"
+            validate_export_file_name("yezi-backup-20261113-120000.json").unwrap(),
+            "yezi-backup-20261113-120000.json"
         );
         assert_eq!(
-            validate_export_file_name("zstore-installed-backup-20261113-120000.json").unwrap(),
-            "zstore-installed-backup-20261113-120000.json"
+            validate_export_file_name("yezi-installed-backup-20261113-120000.json").unwrap(),
+            "yezi-installed-backup-20261113-120000.json"
         );
     }
 
     #[test]
     fn write_export_json_creates_parent_and_writes_payload() {
         let dir = std::env::temp_dir().join(format!(
-            "zstore-export-test-{}-{}",
+            "yezi-export-test-{}-{}",
             std::process::id(),
             crate::now_secs()
         ));

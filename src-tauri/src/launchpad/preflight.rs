@@ -184,7 +184,7 @@ pub fn evaluate_launchpad_preflight(
         let detail = if raw_license.is_empty() || raw_license.eq_ignore_ascii_case("NOASSERTION") {
             "未检测到明确的 OSI SPDX 协议（缺失 LICENSE 或返回 NOASSERTION）".to_string()
         } else {
-            format!("协议 {raw_license} 不在 ZStore 37 项 OSI 白名单内")
+            format!("协议 {raw_license} 不在 YeZi 37 项 OSI 白名单内")
         };
         checks.push(PreflightCheckItem {
             key: PreflightCheckKey::License,

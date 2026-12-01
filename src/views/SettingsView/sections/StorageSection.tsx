@@ -67,9 +67,9 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
           <input
             type="text"
             className="settings-input"
-            value={portableDir || '%LOCALAPPDATA%\\Programs\\z-store-apps'}
+            value={portableDir || '%LOCALAPPDATA%\\Programs\\yezi-apps'}
             onChange={(e) => onUpdateSetting('portable_dir', e.target.value)}
-            placeholder="%LOCALAPPDATA%\Programs\z-store-apps"
+            placeholder="%LOCALAPPDATA%\Programs\yezi-apps"
           />
           <button
             type="button"

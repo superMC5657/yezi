@@ -92,7 +92,7 @@ export const App: React.FC = () => {
   const [activeCollection, setActiveCollection] = useState<CollectionModalData | null>(null);
   // 一次性落点请求：深链要求「我的应用」落在「有更新」签；InstalledView 消费后复位
   const [focusMyAppsUpdates, setFocusMyAppsUpdates] = useState(false);
-  // 广场深链定位目标（`zstore://launchpad/{id}`），视图高亮后清除。
+  // 广场深链定位目标（`yezi://launchpad/{id}`），视图高亮后清除。
   const [launchpadFocusId, setLaunchpadFocusId] = useState<string | null>(null);
   const clearLaunchpadFocus = useCallback(() => setLaunchpadFocusId(null), []);
   const {
@@ -681,7 +681,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 合集预览与批量安装弹窗（zstore://collection 深链唤起） */}
+      {/* 合集预览与批量安装弹窗（yezi://collection 深链唤起） */}
       {activeCollection && (
         <React.Suspense fallback={null}>
           <CollectionPreviewModal

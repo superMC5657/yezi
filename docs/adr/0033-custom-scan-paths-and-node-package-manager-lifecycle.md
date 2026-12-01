@@ -8,7 +8,7 @@
 
 存量应用扫描最初仅覆盖系统注册表（Windows Uninstall / macOS `.app` / Linux `.desktop` + AppImage）、Scoop 与桌面快捷方式。实际使用中存在两类典型遗漏：
 
-1. **内置便携目录与用户自己的软件目录**：通过 Z-Store 安装在默认便携目录（`%LOCALAPPDATA%\Programs\z-store-apps\<owner>-<repo>`）下的便携应用在重装系统、清空数据库或导入配置后需要自动重新发现；用户自行解压或存放在其他目录（如 `D:\PortableApps`）中的软件也需要纳入扫描。
+1. **内置便携目录与用户自己的软件目录**：通过 YeZi 安装在默认便携目录（`%LOCALAPPDATA%\Programs\yezi-apps\<owner>-<repo>`）下的便携应用在重装系统、清空数据库或导入配置后需要自动重新发现；用户自行解压或存放在其他目录（如 `D:\PortableApps`）中的软件也需要纳入扫描。
 2. **Node 全局包**：越来越多开发者 CLI 工具（如 `opencode-ai`、`@openai/codex`）通过 `npm`、`pnpm`、`yarn`、`bun` 全局安装，其包名往往与 GitHub 仓库名不同（如 `opencode-ai` 对应 `anomalyco/opencode`），且后续更新、卸载与终端启动均需由原包管理器托管而非当作桌面安装器处理。
 
 同时需要处理同一软件被多来源重复安装的情况（例如同时通过桌面安装器与 `npm -g` 安装），避免导入列表中出现重复条目或跨候选误匹配。
@@ -42,7 +42,7 @@
 
 ### 4. 纳管落库与生命周期
 
-- **落库**：Node 全局包记为 `install_method = "npm" | "pnpm" | "yarn" | "bun"`、`install_path` 为包目录、`asset_name` 为校验后的包名、`uninstall_command` 为可复制的包管理器卸载命令。`portable_zip` 只在路径确实位于 ZStore 自有便携隔离目录内时保留，否则降为 `system_import`。
+- **落库**：Node 全局包记为 `install_method = "npm" | "pnpm" | "yarn" | "bun"`、`install_path` 为包目录、`asset_name` 为校验后的包名、`uninstall_command` 为可复制的包管理器卸载命令。`portable_zip` 只在路径确实位于 YeZi 自有便携隔离目录内时保留，否则降为 `system_import`。
 - **版本比较**：剥离 `<字母前缀>-v<semver>` 形态的组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`），复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）保持原有判定。
 - **更新检查**：`check_for_updates` 对 Node 全局包优先查询公开 npm registry（读取 npmrc 时仅取无 userinfo 的 `http(s)` `registry=`；scoped 包 `/latest` 返回 404/405 时改读 packument `dist-tags.latest`），失败记一行 `[updater] npm registry fallback` 并回退 GitHub Release。
 - **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。

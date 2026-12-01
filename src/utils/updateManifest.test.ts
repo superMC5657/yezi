@@ -8,7 +8,7 @@ import {
   releasesPageUrl,
   resolveUpdateFeed,
   DEFAULT_MIRROR_PREFIX,
-  ZSTORE_REPO,
+  YEZI_REPO,
   type UpdateManifest,
 } from './updateManifest';
 
@@ -52,7 +52,7 @@ describe('detectRegion 环境嗅探', () => {
 
 describe('releasesPageUrl', () => {
   it('正确拼接 latest release 页面 URL', () => {
-    expect(releasesPageUrl(ZSTORE_REPO)).toBe('https://github.com/superMC5657/z-store/releases/latest');
+    expect(releasesPageUrl(YEZI_REPO)).toBe('https://github.com/superMC5657/yezi/releases/latest');
     expect(releasesPageUrl('/owner/repo/')).toBe('https://github.com/owner/repo/releases/latest');
   });
 });
@@ -65,9 +65,9 @@ describe('resolveUpdateFeed 回落链契约', () => {
       pub_date: '2026-09-29T00:00:00Z',
       platforms: {
         'windows-x86_64': {
-          url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/z-store/releases/download/v1.2.0/z-store-setup.exe`,
+          url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/yezi/releases/download/v1.2.0/yezi-setup.exe`,
           signature: 'MOCK_SIGNATURE',
-          name: 'z-store-setup.exe',
+          name: 'yezi-setup.exe',
           size: 10485760,
           sha256: 'abc123def456',
         },
@@ -75,7 +75,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     };
 
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      expect(url).toBe('https://github.com/superMC5657/z-store/releases/latest/download/latest-cn.json');
+      expect(url).toBe('https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json');
       return {
         ok: true,
         status: 200,
@@ -84,7 +84,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
@@ -102,14 +102,14 @@ describe('resolveUpdateFeed 回落链契约', () => {
       version: '1.2.0',
       platforms: {
         'windows-x86_64': {
-          url: 'https://github.com/superMC5657/z-store/releases/download/v1.2.0/z-store-setup.exe',
+          url: 'https://github.com/superMC5657/yezi/releases/download/v1.2.0/yezi-setup.exe',
           signature: 'MOCK_SIGNATURE',
         },
       },
     };
 
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      expect(url).toBe('https://github.com/superMC5657/z-store/releases/latest/download/latest.json');
+      expect(url).toBe('https://github.com/superMC5657/yezi/releases/latest/download/latest.json');
       return {
         ok: true,
         status: 200,
@@ -118,7 +118,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'global',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
@@ -136,7 +136,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
       version: '1.2.0',
       platforms: {
         'windows-x86_64': {
-          url: 'https://github.com/superMC5657/z-store/releases/download/v1.2.0/z-store-setup.exe',
+          url: 'https://github.com/superMC5657/yezi/releases/download/v1.2.0/yezi-setup.exe',
           signature: 'SIG_GLOBAL',
         },
       },
@@ -160,14 +160,14 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
     expect(calledUrls).toEqual([
-      'https://github.com/superMC5657/z-store/releases/latest/download/latest-cn.json',
-      'https://github.com/superMC5657/z-store/releases/latest/download/latest.json',
+      'https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json',
+      'https://github.com/superMC5657/yezi/releases/latest/download/latest.json',
     ]);
     expect(result).toEqual({
       source: 'manifest',
@@ -181,7 +181,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
       version: '1.2.0',
       platforms: {
         'windows-x86_64': {
-          url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/z-store/releases/download/v1.2.0/z-store-setup.exe`,
+          url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/yezi/releases/download/v1.2.0/yezi-setup.exe`,
           signature: 'SIG_CN',
         },
       },
@@ -201,14 +201,14 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'global',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
     expect(calledUrls).toEqual([
-      'https://github.com/superMC5657/z-store/releases/latest/download/latest.json',
-      'https://github.com/superMC5657/z-store/releases/latest/download/latest-cn.json',
+      'https://github.com/superMC5657/yezi/releases/latest/download/latest.json',
+      'https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json',
     ]);
     expect(result).toEqual({
       source: 'manifest',
@@ -237,22 +237,22 @@ describe('resolveUpdateFeed 回落链契约', () => {
           assets: [
             {
               name: 'setup.exe',
-              browser_download_url: 'https://github.com/superMC5657/z-store/releases/download/v2.0.1/setup.exe',
+              browser_download_url: 'https://github.com/superMC5657/yezi/releases/download/v2.0.1/setup.exe',
               size: 204800,
             },
             {
               name: 'setup.exe.sig',
-              browser_download_url: 'https://github.com/superMC5657/z-store/releases/download/v2.0.1/setup.exe.sig',
+              browser_download_url: 'https://github.com/superMC5657/yezi/releases/download/v2.0.1/setup.exe.sig',
               size: 128,
             },
             {
               name: 'latest.json',
-              browser_download_url: 'https://github.com/superMC5657/z-store/releases/download/v2.0.1/latest.json',
+              browser_download_url: 'https://github.com/superMC5657/yezi/releases/download/v2.0.1/latest.json',
               size: 512,
             },
             {
               name: 'checksums.txt',
-              browser_download_url: 'https://github.com/superMC5657/z-store/releases/download/v2.0.1/checksums.txt',
+              browser_download_url: 'https://github.com/superMC5657/yezi/releases/download/v2.0.1/checksums.txt',
               size: 256,
             },
           ],
@@ -261,12 +261,12 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    expect(calledUrls[2]).toBe('https://api.github.com/repos/superMC5657/z-store/releases/latest');
+    expect(calledUrls[2]).toBe('https://api.github.com/repos/superMC5657/yezi/releases/latest');
     expect(result).toEqual({
       source: 'releases-api',
       manifest: {
@@ -274,7 +274,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
         notes: '更新日志说明',
         platforms: {
           'setup.exe': {
-            url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/z-store/releases/download/v2.0.1/setup.exe`,
+            url: `${DEFAULT_MIRROR_PREFIX}https://github.com/superMC5657/yezi/releases/download/v2.0.1/setup.exe`,
             signature: '',
             name: 'setup.exe',
             size: 204800,
@@ -296,7 +296,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
@@ -304,7 +304,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     expect(fetchCount).toBe(3);
     expect(result).toEqual({
       source: 'releases-page',
-      url: 'https://github.com/superMC5657/z-store/releases/latest',
+      url: 'https://github.com/superMC5657/yezi/releases/latest',
     });
   });
 
@@ -337,7 +337,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
@@ -402,7 +402,7 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       timeoutMs: 5,
       fetchImpl: steppedFetchMock as unknown as typeof fetch,
@@ -443,14 +443,14 @@ describe('resolveUpdateFeed 回落链契约', () => {
     });
 
     const result = await resolveUpdateFeed({
-      repo: ZSTORE_REPO,
+      repo: YEZI_REPO,
       region: 'cn',
       fetchImpl: mockDispatcher as unknown as typeof fetch,
     });
 
     expect(result).toEqual({
       source: 'releases-page',
-      url: 'https://github.com/superMC5657/z-store/releases/latest',
+      url: 'https://github.com/superMC5657/yezi/releases/latest',
     });
   });
 });

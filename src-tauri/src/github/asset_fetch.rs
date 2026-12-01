@@ -125,7 +125,7 @@ static ASSET_QUOTA_THROTTLE: crate::icons::QuotaThrottle =
 /// 缓存根目录下已有数据库文件时打开连接，不存在返回空（测试注入路径用）。
 #[cfg(test)]
 fn open_asset_db(root: &std::path::Path) -> Option<crate::db::Database> {
-    let path = root.join("z_store.db");
+    let path = root.join("yezi.db");
     if !path.is_file() {
         return None;
     }
@@ -238,7 +238,7 @@ pub async fn fetch_or_cache_asset_url_inner(db: &SharedDb, url: &str, app_id: &s
     fetch_or_cache_asset_url_with(&crate::get_app_data_dir(), Some(db), url, app_id).await
 }
 
-/// 下载网关（缓存根可注入，测试用）：根目录下已有 `z_store.db` 时本次调用只打开一次并全程复用。
+/// 下载网关（缓存根可注入，测试用）：根目录下已有 `yezi.db` 时本次调用只打开一次并全程复用。
 #[cfg(test)]
 pub(crate) async fn fetch_or_cache_asset_url_in(
     root: &std::path::Path,

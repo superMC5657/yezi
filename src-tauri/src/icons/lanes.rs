@@ -2,7 +2,7 @@
 //!
 //! 流式探测命中按 ADR-0015 双重世代新鲜度检查合入 `app_icon_cycles`（新鲜世代全量收编，
 //! 过期世代只补空槽）并同步 `repo_card_cache` 图标；仅当前世代经 [`IconEventSink`] 发射
-//! `zstore://icon-ready`。
+//! `yezi://icon-ready`。
 
 use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;
@@ -59,7 +59,7 @@ impl IconLane {
     }
 }
 
-/// `zstore://icon-ready` 事件接收端：生产注入 `AppHandle`，测试注入内存收集器。
+/// `yezi://icon-ready` 事件接收端：生产注入 `AppHandle`，测试注入内存收集器。
 pub trait IconEventSink: Send + Sync {
     fn icon_ready(&self, payload: &IconReadyPayload);
 }

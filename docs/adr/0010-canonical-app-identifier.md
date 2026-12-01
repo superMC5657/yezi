@@ -6,7 +6,7 @@
 
 ## 背景
 
-应用标识（AppId）贯穿 Z-Store 全链路：清单条目、深链、收藏/关注/更新规则、已安装记录、详情缓存与便携版安装目录命名。如果允许同一应用在不同入口使用多种别名、大小写或外部网址形态而不先做归一化，会导致收藏、关注、更新规则与详情缓存出现重复键碎片化，因此全系统以单一 canonical 规范统一收敛。
+应用标识（AppId）贯穿 YeZi 全链路：清单条目、深链、收藏/关注/更新规则、已安装记录、详情缓存与便携版安装目录命名。如果允许同一应用在不同入口使用多种别名、大小写或外部网址形态而不先做归一化，会导致收藏、关注、更新规则与详情缓存出现重复键碎片化，因此全系统以单一 canonical 规范统一收敛。
 
 ## 决策
 
@@ -14,7 +14,7 @@
 
 2. **不使用显示名 `name` 参与标识**：显示名可能随品牌或本地化变动；`owner/repo` 由托管平台保证唯一，且 id 即坐标本身，确保单一事实来源。
 
-3. **不采用 UUID/随机 hash**：可读性是深链（`zstore://app/localsend/localsend`）与开放清单仓库社区 PR 审阅的硬需求（类似 winget 的 `Publisher.PackageName`、homebrew/scoop 的 formula/slug）。
+3. **不采用 UUID/随机 hash**：可读性是深链（`yezi://app/localsend/localsend`）与开放清单仓库社区 PR 审阅的硬需求（类似 winget 的 `Publisher.PackageName`、homebrew/scoop 的 formula/slug）。
 
 4. **数据库只存 canonical id；目录检索仅按 id 精确匹配**。
 

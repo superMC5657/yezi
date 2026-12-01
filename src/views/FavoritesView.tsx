@@ -35,7 +35,7 @@ interface FavoritesViewProps extends ViewAppActions {
   catalogApps?: readonly AppSummary[];
   /** 占位行手动加载（缓存缺失空壳行经行内按钮拉详情升级富卡；缺席即无按钮）。 */
   onLoadUncatalogedDetail?: (id: string) => void;
-  /** 关注应用的待处理新版本提醒（经 zstore://watch-updated 聚合）；有提醒时默认落在「关注」签。 */
+  /** 关注应用的待处理新版本提醒（经 yezi://watch-updated 聚合）；有提醒时默认落在「关注」签。 */
   watchNotifications?: WatchUpdatedPayload[];
   onDismissWatch?: (appId: string) => void;
   /** 每次进入「关注」签时调用；是否真正检查关注应用新版本由上层节流（每会话一次）。 */

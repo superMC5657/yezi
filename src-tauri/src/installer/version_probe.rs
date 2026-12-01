@@ -295,7 +295,7 @@ mod tests {
         assert!(resolve_probe_target(&app).unwrap_err().contains("没有记录"));
 
         app.install_path = std::env::temp_dir()
-            .join("zstore-probe-missing-path")
+            .join("yezi-probe-missing-path")
             .to_string_lossy()
             .into_owned();
         assert!(resolve_probe_target(&app).unwrap_err().contains("不存在"));

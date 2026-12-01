@@ -33,7 +33,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
       speed_bytes_per_sec: 5 * 1024 * 1024,
       state: 'downloading',
     };
-    emitDemoEvent('zstore://download-progress', payload);
+    emitDemoEvent('yezi://download-progress', payload);
     await delay(220);
   }
   const done: DownloadProgressPayload = {
@@ -43,7 +43,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
     speed_bytes_per_sec: 5 * 1024 * 1024,
     state: 'verified',
   };
-  emitDemoEvent('zstore://download-progress', done);
+  emitDemoEvent('yezi://download-progress', done);
   const installed: InstalledApp = {
     ...summaryToInstalled(hit),
     installed_at: Math.floor(Date.now() / 1000),

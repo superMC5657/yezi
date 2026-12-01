@@ -723,7 +723,7 @@ describe('TrendsView 平台过滤与榜单口径计数', () => {
   });
 });
 
-describe('TrendsView 榜单选项卡记忆（zstore.trends.opts）', () => {
+describe('TrendsView 榜单选项卡记忆（yezi.trends.opts）', () => {
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   type EnrichFn = (repos: { owner: string; repo: string }[]) => Promise<(AppSummary | null)[]>;
@@ -1222,9 +1222,9 @@ describe('图标唯一通道：icon-ready → admitIconHit（无窗口总线）'
       expect(card.querySelector('img.app-icon-image')).toBeTruthy();
     });
 
-    // 未订阅 `zstore:icon-changed` 窗口事件：dispatch 后行内图标保持不动（不跟随、不裂图）
+    // 未订阅 `yezi:icon-changed` 窗口事件：dispatch 后行内图标保持不动（不跟随、不裂图）
     window.dispatchEvent(
-      new CustomEvent('zstore:icon-changed', { detail: { appId: 'acme/atlas', icon: '' } }),
+      new CustomEvent('yezi:icon-changed', { detail: { appId: 'acme/atlas', icon: '' } }),
     );
 
     await new Promise((r) => setTimeout(r, 50));

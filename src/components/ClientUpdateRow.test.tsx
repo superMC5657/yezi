@@ -45,7 +45,7 @@ describe('ClientUpdateRow fallback download link', () => {
 
     const link = await waitFor(() => screen.getByRole('link', { name: '前往发布页下载' }));
     expect(link).toBeTruthy();
-    expect(link.getAttribute('href')).toBe('https://github.com/superMC5657/z-store/releases/latest');
+    expect(link.getAttribute('href')).toBe('https://github.com/superMC5657/yezi/releases/latest');
     expect(screen.getByText(/检查客户端更新失败/)).toBeTruthy();
   });
 
@@ -54,7 +54,7 @@ describe('ClientUpdateRow fallback download link', () => {
       version: '2.0.0',
       platforms: {
         'windows-x86_64': {
-          url: 'https://gh-proxy.com/https://github.com/superMC5657/z-store/releases/download/v2.0.0/z-store_2.0.0_x64-setup.exe',
+          url: 'https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/v2.0.0/yezi_2.0.0_x64-setup.exe',
           signature: 'sig-test',
         },
       },
@@ -85,7 +85,7 @@ describe('ClientUpdateRow fallback download link', () => {
     const link = await waitFor(() => screen.getByRole('link', { name: '手动下载 2.0.0' }));
     expect(link).toBeTruthy();
     expect(link.getAttribute('href')).toBe(
-      'https://gh-proxy.com/https://github.com/superMC5657/z-store/releases/download/v2.0.0/z-store_2.0.0_x64-setup.exe',
+      'https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/v2.0.0/yezi_2.0.0_x64-setup.exe',
     );
   });
 });
@@ -94,8 +94,8 @@ describe('ClientUpdateRow toast only when the row is gone', () => {
   const collectToasts = () => {
     const toasts: { text: string; type: string }[] = [];
     const handler = (e: Event) => toasts.push((e as CustomEvent).detail);
-    window.addEventListener('zstore:toast', handler);
-    return { toasts, stop: () => window.removeEventListener('zstore:toast', handler) };
+    window.addEventListener('yezi:toast', handler);
+    return { toasts, stop: () => window.removeEventListener('yezi:toast', handler) };
   };
 
   it('check failure while still on Settings stays inline, no toast', async () => {

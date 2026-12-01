@@ -628,10 +628,10 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
             display_version: "1.0.0".to_string(),
             publisher: None,
             install_location: Some(
-                r"C:\Users\demo\AppData\Local\Programs\z-store-apps\anomalyco-opencode".to_string(),
+                r"C:\Users\demo\AppData\Local\Programs\yezi-apps\anomalyco-opencode".to_string(),
             ),
             display_icon: Some(
-                r"C:\Users\demo\AppData\Local\Programs\z-store-apps\anomalyco-opencode\OpenCode.exe"
+                r"C:\Users\demo\AppData\Local\Programs\yezi-apps\anomalyco-opencode\OpenCode.exe"
                     .to_string(),
             ),
             uninstall_string: None,

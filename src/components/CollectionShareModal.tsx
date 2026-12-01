@@ -309,7 +309,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             </span>
           </div>
           <code className="share-badge-code" data-testid="collection-deeplink-preview">
-            {deepLink.url || 'zstore://collection?ids=...'}
+            {deepLink.url || 'yezi://collection?ids=...'}
           </code>
           {(deepLink.exceedsMaxLen || deepLink.nearMaxLen) && (
             <div

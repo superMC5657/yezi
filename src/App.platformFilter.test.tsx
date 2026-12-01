@@ -48,8 +48,8 @@ afterEach(() => {
 });
 
 describe('task3: platform-filter persistence (Decision B select-nothing)', () => {
-  it('uses the stable storage key zstore:platform-filter:v2', () => {
-    expect(PLATFORM_FILTER_STORAGE_KEY).toBe('zstore:platform-filter:v2');
+  it('uses the stable storage key yezi:platform-filter:v2', () => {
+    expect(PLATFORM_FILTER_STORAGE_KEY).toBe('yezi:platform-filter:v2');
   });
 
   it('no key (null) → full 5-platform set', () => {
@@ -127,12 +127,12 @@ describe('task3: platform-filter persistence (Decision B select-nothing)', () =>
   });
 
   it('v2 key absent while a foreign key exists → full set (only v2 is read)', () => {
-    window.localStorage.setItem('zstore:platform-filter:v1', JSON.stringify(['windows', 'ios']));
+    window.localStorage.setItem('yezi:platform-filter:v1', JSON.stringify(['windows', 'ios']));
     expect(loadSelectedPlatforms()).toEqual(new Set(PLATFORM_IDS));
   });
 
   it('v2 key present → read as-is, ignoring any foreign key', () => {
-    window.localStorage.setItem('zstore:platform-filter:v1', JSON.stringify(['windows']));
+    window.localStorage.setItem('yezi:platform-filter:v1', JSON.stringify(['windows']));
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify(['ios']));
     expect(loadSelectedPlatforms()).toEqual(new Set(['ios']));
   });
