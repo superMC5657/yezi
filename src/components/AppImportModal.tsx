@@ -309,7 +309,6 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
           <EmptyState
             icon={<CheckCircle2 size={40} strokeWidth={1.5} style={{ color: 'var(--status-success)' }} />}
             title={t('import_modal.empty_title')}
-            description={t('import_modal.empty_desc')}
           />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>

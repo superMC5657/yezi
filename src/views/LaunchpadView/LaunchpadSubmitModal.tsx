@@ -58,7 +58,6 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   const appNameErrorId = `${baseId}-name-error`;
   const categorySelectId = `${baseId}-category`;
   const noteInputId = `${baseId}-note`;
-  const noteHintId = `${baseId}-note-hint`;
   const noteErrorId = `${baseId}-note-error`;
   const noteEnInputId = `${baseId}-note-en`;
   const noteEnErrorId = `${baseId}-note-en-error`;
@@ -408,9 +407,6 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                   {noteValidation.length} / {MAKER_NOTE_MAX_LENGTH}
                 </span>
               </div>
-              <span id={noteHintId} className="launchpad-field-hint">
-                {t('launchpad.wizard.maker_note_hint')}
-              </span>
               <textarea
                 ref={noteInputRef}
                 id={noteInputId}
@@ -423,7 +419,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                 placeholder={t('launchpad.wizard.maker_note_placeholder')}
                 required
                 aria-invalid={showNoteError ? 'true' : 'false'}
-                aria-describedby={showNoteError ? `${noteHintId} ${noteErrorId}` : noteHintId}
+                aria-describedby={showNoteError ? noteErrorId : undefined}
               />
               {showNoteError && (
                 <div id={noteErrorId} className="launchpad-field-error">
@@ -566,7 +562,6 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
 
             <div className="launchpad-preview-head">
               <h4>{t('launchpad.wizard.preview_title')}</h4>
-              <span className="launchpad-preview-hint">{t('launchpad.wizard.preview_hint')}</span>
             </div>
             <div className="launchpad-preview-stage" data-testid="launchpad-wizard-preview">
               <LaunchpadCard

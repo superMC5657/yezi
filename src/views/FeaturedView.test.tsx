@@ -110,7 +110,7 @@ describe('FeaturedView: profile states', () => {
     vi.mocked(tauriApi.getFeaturedPage).mockResolvedValue(pageFor('cold'));
     renderView();
     await screen.findByTestId('interest-picker');
-    expect(screen.getByTestId('featured-shelf-fresh')).toBeTruthy();
+    expect(screen.getByTestId('featured-shelf-fresh').textContent).not.toContain('2026-11-01');
     expect(screen.queryByTestId('featured-hero')).toBeNull();
     expect(screen.queryByTestId('featured-hero-side')).toBeNull();
   });

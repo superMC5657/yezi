@@ -1243,11 +1243,6 @@ button.launchpad-comment-author:hover {
   gap: 8px;
 }
 
-.launchpad-preview-hint {
-  font-size: var(--font-xs);
-  color: var(--text-tertiary);
-}
-
 .launchpad-preview-stage {
   border: 1px dashed var(--border-color);
   border-radius: var(--radius-lg);

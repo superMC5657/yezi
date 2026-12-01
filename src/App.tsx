@@ -521,7 +521,7 @@ export const App: React.FC = () => {
                       }
                       description={
                         isSearchingLocal || isSearchingOnline
-                          ? t('search.searching_online_desc')
+                          ? undefined
                           : onlineSearchPerformed
                             ? t('search.online_empty_desc')
                             : t('search.local_empty_online_hint')
