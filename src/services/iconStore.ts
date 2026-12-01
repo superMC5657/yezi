@@ -258,7 +258,8 @@ const iconPendingPromises = new Map<string, Promise<string>>();
 /** 图标内存容器与预热队列的单表条数上限（FIFO 淘汰，已落盘条目淘汰后由后端重新读取）。 */
 export const ICON_STORE_MAX_ENTRIES = 600;
 
-function trimBoundedMap<T>(map: Map<string, T>): void {
+/** 按插入顺序淘汰最旧条目，使表长不超过 `ICON_STORE_MAX_ENTRIES`（图标相关的内存表共用）。 */
+export function trimBoundedMap<T>(map: Map<string, T>): void {
   while (map.size > ICON_STORE_MAX_ENTRIES) {
     const oldest = map.keys().next().value as string | undefined;
     if (oldest === undefined) break;

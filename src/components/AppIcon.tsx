@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   getBufferedIcon,
   getCachedIconDataUri,
@@ -9,6 +9,7 @@ import {
   subscribeIconDataReady,
   subscribeIconWrites,
 } from '../services/iconStore';
+import { getIconPlateTone, iconToneKey, measureIconTone } from '../services/iconTone';
 import { normalizeId } from '../services/normalizeId';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
 
@@ -136,6 +137,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
   }, [appIdNorm, activeIcon]);
 
   const displaySrc = resolveDisplaySrc(activeIcon, iconOverride !== undefined, appIdNorm);
+  const toneKey = useMemo(() => iconToneKey(displaySrc), [displaySrc]);
 
   // 按需触发本地磁盘缓存读取（解除前 30 项预热上限，使任意滚动位置的卡片均能优先走本地缓存）
   useEffect(() => {
@@ -206,9 +208,15 @@ export const AppIcon: React.FC<AppIconProps> = ({
       (iconOverride !== undefined && !isUrl));
 
   const isInset = insetPadding !== undefined;
+  // 透明底单色图标写出 `data-tone`；底板色 `--app-icon-plate` 由 components-app-card.css
+  // 按主题定义，须经内联 background 引用（内联样式优先于样式表）。
+  const tone = showImg && loadedSrc === displaySrc ? getIconPlateTone(toneKey) : undefined;
   const containerStyle: React.CSSProperties = {
     // 内缩模式下底板由外层框提供，回退色改铺在内块上。
-    background: isImageActive || isInset ? (style?.background ?? 'transparent') : iconBg,
+    background:
+      isImageActive || isInset
+        ? (style?.background ?? (tone ? 'var(--app-icon-plate, transparent)' : 'transparent'))
+        : iconBg,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -263,7 +271,11 @@ export const AppIcon: React.FC<AppIconProps> = ({
   );
 
   return (
-    <div className={`app-icon-container ${className}`} style={containerStyle}>
+    <div
+      className={`app-icon-container ${className}`}
+      style={containerStyle}
+      data-tone={tone}
+    >
       {showImg ? (
         <>
           {loadedSrc !== displaySrc && placeholder}
@@ -273,7 +285,10 @@ export const AppIcon: React.FC<AppIconProps> = ({
             className="app-icon-image"
             decoding="async"
             loading={loading}
-            onLoad={() => setLoadedSrc(displaySrc)}
+            onLoad={(event) => {
+              measureIconTone(toneKey, event.currentTarget);
+              setLoadedSrc(displaySrc);
+            }}
             onError={handleError}
             style={{
               // 定位后按文档顺序叠在占位之上
