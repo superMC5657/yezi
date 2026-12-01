@@ -23,6 +23,8 @@ interface UseInstallStateParams {
   onAppRemoved?: (id: string) => void;
   /** 安装或更新成功后回调（入参为调用方传入的原始 id），供调用方清理该应用的残留更新项。 */
   onAppInstalled?: (id: string, app: InstalledApp) => void;
+  /** 手动探测版本成功后回调（入参为调用方传入的原始 id），供调用方按新版本重读更新快照。 */
+  onVersionDetected?: (id: string) => void;
   /** 由上层状态域持有的已装列表（`useMyAppsState` 与更新域共享同一份）；缺省用内部状态。 */
   installedState?: [InstalledApp[], Dispatch<SetStateAction<InstalledApp[]>>];
 }
@@ -34,6 +36,7 @@ export function useInstallState({
   t,
   onAppRemoved,
   onAppInstalled,
+  onVersionDetected,
   installedState,
 }: UseInstallStateParams) {
   const ownInstalledState = useState<InstalledApp[]>([]);
@@ -288,6 +291,25 @@ export function useInstallState({
     }
   };
 
+  // 手动探测版本：运行主程序 `--version` 并写回记录，成功后按新版本复核更新判定；返回是否探测成功
+  const handleProbeVersion = async (id: string): Promise<boolean> => {
+    const key = normalizeId(id);
+    const app = installedApps.find((a) => normalizeId(a.app_id) === key);
+    const name = app?.app_name || id;
+    try {
+      const version = await tauriApi.probeAppVersion(id);
+      setInstalledApps((prev) =>
+        prev.map((a) => (normalizeId(a.app_id) === key ? { ...a, version } : a)),
+      );
+      onVersionDetected?.(id);
+      showToast(t('toast.probe_version_success', { name, version }), 'success');
+      return true;
+    } catch (err) {
+      showToast(t('toast.probe_version_failed', { name, error: String(err) }), 'error');
+      return false;
+    }
+  };
+
   // 取消管理应用（从 ZStore 列表中移除，保留本地文件完好）
   const handleUnmanageApp = async (id: string) => {
     const key = normalizeId(id);
@@ -377,6 +399,7 @@ export function useInstallState({
     handleBatchUpdateApp,
     handleQuickInstall,
     handleLaunchApp,
+    handleProbeVersion,
     handleUnmanageApp,
     handleUninstallApp,
     unverifiedInstallPrompt,

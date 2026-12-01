@@ -32,7 +32,7 @@
   3. **形态 1 — 多应用父目录**：逐个探测一级子目录（`*.app`、`package.json`、Linux `.desktop`、主程序）与平铺的 AppImage。
   4. **形态 3 — 裸 CLI 目录**：平铺多个可执行文件或含 `.cmd` / `.ps1` shim 时，每个文件生成独立候选；与形态 1 同处一个父目录时两者结果一并保留。
   
-  **严禁对未知可执行文件执行 `--version` 或任何探测子进程**，版本只取 PE VERSIONINFO、`Info.plist`、`.desktop`、`package.json` 或文件名。
+  **扫描、导入与刷新阶段严禁对任何可执行文件执行 `--version` 或其他探测子进程**，版本只取 PE VERSIONINFO、`Info.plist`、`.desktop`、`package.json` 或文件名；读不到时记为版本未知，唯一的例外是 §4 的用户手动探测版本。
 - **零子进程 Node 全局包发现（`SourceKind::Npm` / `Pnpm` / `Yarn` / `Bun`）**：不调用任何包管理器 CLI，只读取环境变量（`npm_config_prefix` / `NPM_CONFIG_PREFIX`、`NVM_HOME` / `NVM_SYMLINK`、`FNM_MULTISHELL_PATH`、`VOLTA_HOME`、`NODIST_PREFIX`、`PNPM_HOME`、`XDG_DATA_HOME`、`YARN_GLOBAL_FOLDER`、`BUN_INSTALL`）、npmrc（只取 `prefix=`，凭据键从不读取）、pnpm rc（只取 `global-dir=` / `pnpm-home=`）、`PATH` 中包管理器所在目录及各平台默认路径；枚举全局 `node_modules` 顶层 `<pkg>` 与 `@scope/<pkg>` 的 `package.json`（不递归包内 `node_modules`，跳过包管理器自身），提取名称、版本、作者、归一化仓库坐标与首选 `bin` 命令。`homepage` 只在指向 GitHub / GitLab / Codeberg 时才作为仓库坐标。
 
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
@@ -47,10 +47,15 @@
 - **更新检查**：`check_for_updates` 对 Node 全局包优先查询公开 npm registry（读取 npmrc 时仅取无 userinfo 的 `http(s)` `registry=`；scoped 包 `/latest` 返回 404/405 时改读 packument `dist-tags.latest`），失败记一行 `[updater] npm registry fallback` 并回退 GitHub Release。
 - **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。
 - **`system_import` 卸载**：只运行官方卸载程序；找不到时报错并提示「从列表移除」，**绝不自行删除外部目录**。`portable_zip` 卸载维持便携隔离目录清理策略。
+- **版本未知的应用与手动探测版本**：注册表 `DisplayVersion`、PE 版本资源等都读不到时，本地版本留空并显示「版本未知」，不以收录库的最新版冒充；版本为空的应用不参与更新判定（`is_version_newer` 任一侧为空即返回 `false`），其启动、卸载、锁定、隐藏与取消管理不受影响。用户可对**单个**版本未知的非 Node 应用在「我的应用」行内更多菜单触发「探测版本」（命令 `probe_app_version`，参数 `{ appId }`），经二次确认后才运行：
+  - **目标**：只运行已纳管记录解析出的主程序（Windows 仅 `.exe`；排除 `.lnk` / `.cmd` / `.ps1`、`.desktop`、`.app` 目录与安装包形态路径，临时下载目录及 `-setup.exe` 等沿用启动路径的安装包守卫）；Node 全局包版本取自 `package.json`，不提供该入口。
+  - **执行**：参数固定为 `--version`、以参数数组直接运行（不经 shell）、工作目录为主程序所在目录、stdin 置空、Windows `CREATE_NO_WINDOW`；stdout 与 stderr 各只读取前 16 KiB，5 秒未退出即终止进程并取已读到的输出；退出码不参与判定。图形程序忽略 `--version` 时超时且无输出，如实报错而不猜测版本。
+  - **解析与写回**：取输出中第一个 `1.2`、`1.2.3`、`1.2.3.4` 或带明确预发布标记（`-beta.1`、`-rc2` 等）的版本号，不从字母数字或点之后截取，构建标记不并入版本；解析不到即报错、不改记录。成功后写回 `installed_apps.version` 并按新版本重算更新判定行，前端同步重读更新快照。
+  - **刷新不回退**：刷新探测到空版本（注册表条目存在但无版本、exe 也无版本资源）时不覆盖已有版本，手动探测出的版本不会在下次刷新丢失；刷新读到非空且不同的版本时仍以其为准。
 - **刷新与启动**：刷新时回读包目录 `package.json` 同步外部升级的版本，包已不存在时作幽灵隐藏。启动时在包所属全局目录附近定位 CLI shim 并以绝对路径运行，找不到时交给 PATH 解析命令名；终端工作目录固定为用户主目录（Windows 依次尝试 `wt.exe`、`pwsh` / `powershell`、`cmd start`）。
 
 ## 权衡与后果
 
 - **收益**：重装或迁移后可找回便携目录、自定义扫描路径与 Node 全局包中的应用；扫描阶段零子进程执行消除了恶意或卡死二进制带来的安全与阻塞风险；多源重复安装归并为单条可切换记录。
-- **约束**：不在环境变量、npmrc、`PATH` 或默认路径覆盖范围内的 Node 版本管理器安装不会被自动发现，用户可把其全局目录加入自定义扫描路径（形态 4）。Volta 托管的包与无法识别布局的包需按提示手动升级或卸载。
-- **测试保障**：真实 `catalog.json` 评测（原始 `repository` 写法经真实解析器归一化后：未收录包零误匹配、真实包与便携目录高置信召回、双源归并）；四种摆放形态、多源主来源失效顶替、包管理器全局位置绑定、子进程大输出与超时、npmrc 凭据隔离与 `system_import` 非破坏卸载的单元测试；前端 `countDisplay` / `cmdAlignment` / `ipcArgsNaming` 护栏持续验证。
+- **约束**：手动探测会运行用户纳管的程序本身，因此只在用户逐个确认后触发，且不提供批量入口；不支持 `--version` 的程序仍无法得到版本，需等待后续的手动设置版本或按发布变化提示。不在环境变量、npmrc、`PATH` 或默认路径覆盖范围内的 Node 版本管理器安装不会被自动发现，用户可把其全局目录加入自定义扫描路径（形态 4）。Volta 托管的包与无法识别布局的包需按提示手动升级或卸载。
+- **测试保障**：真实 `catalog.json` 评测（原始 `repository` 写法经真实解析器归一化后：未收录包零误匹配、真实包与便携目录高置信召回、双源归并）；四种摆放形态、多源主来源失效顶替、包管理器全局位置绑定、子进程大输出与超时、npmrc 凭据隔离与 `system_import` 非破坏卸载的单元测试；版本输出解析、探测目标校验、输出上限与超时终止、空版本不触发更新与刷新不覆盖已有版本的单元测试；前端 `countDisplay` / `cmdAlignment` / `ipcArgsNaming` 护栏持续验证。
