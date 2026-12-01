@@ -39,6 +39,11 @@ interface AppDetailModalProps {
   onRetry?: (id: string) => void;
   onRefresh?: (id: string) => void;
   onOpenDetail?: (id: string) => void;
+  /** 收录草稿已存在（详情顶栏收录按钮按下态）。 */
+  isDraftExisting?: boolean;
+  isMovingIn?: boolean;
+  /** 移入收录：缺席时顶栏不渲染收录按钮。 */
+  onMoveIn?: (app: AppDetailViewModel) => void;
 }
 
 export const AppDetailModal: React.FC<AppDetailModalProps> = ({
@@ -64,6 +69,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   onRetry,
   onRefresh,
   onOpenDetail,
+  isDraftExisting = false,
+  isMovingIn = false,
+  onMoveIn,
 }) => {
   const { t, i18n } = useTranslation();
   const displayName = app.name;
@@ -372,6 +380,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         onRefresh={onRefresh}
         onToggleFavorite={onToggleFavorite}
         onToggleWatch={onToggleWatch}
+        isDraftExisting={isDraftExisting}
+        isMovingIn={isMovingIn}
+        onMoveIn={onMoveIn ? () => onMoveIn(app) : undefined}
         onOpenDeveloperProfile={onOpenDeveloperProfile}
       />
 
