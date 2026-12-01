@@ -32,6 +32,34 @@ async fn latest_release(
     .await
 }
 
+/// 统一获取已安装应用的目标最新版本与更新日志：
+/// Node 全局包管理器纳管条目优先查询公开 npm registry，失败静默回退 GitHub Release。
+async fn latest_version_for_app(
+    state: &AppState,
+    app: &crate::models::InstalledApp,
+    rule_opt: Option<&UpdateRule>,
+    force_refresh: Option<bool>,
+) -> Result<(String, String), String> {
+    if crate::installer::node_pm::is_node_pm_method(&app.install_method)
+        && crate::installer::node_pm::validate_npm_package_name(&app.asset_name).is_ok()
+    {
+        if let Ok(npm_ver) = crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
+            let changelog = if should_include_update(&app.version, &npm_ver, rule_opt) {
+                latest_release(state, &app.app_id, force_refresh)
+                    .await
+                    .map(|r| r.body)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            return Ok((npm_ver, changelog));
+        }
+    }
+    latest_release(state, &app.app_id, force_refresh)
+        .await
+        .map(|rel| (rel.tag, rel.body))
+}
+
 /// 读取全量更新规则并按 `app_id` 建表；读取失败必须中止，避免已冻结/已隐藏/已跳过应用误报或误发提醒。
 fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRule>> {
     let db = state.db()?;
@@ -94,9 +122,8 @@ pub async fn check_for_updates(
                 let mut found_item: Option<UpdateItem> = None;
                 let mut write_row: Option<crate::db::UpdateCheckRow> = None;
 
-                match latest_release(state_ref, &app.app_id, force_refresh).await {
-                    Ok(rel) => {
-                        let (latest_version, changelog) = (rel.tag, rel.body);
+                match latest_version_for_app(state_ref, &app, rule_opt.as_ref(), force_refresh).await {
+                    Ok((latest_version, changelog)) => {
                         let has_update =
                             should_include_update(&app.version, &latest_version, rule_opt.as_ref());
                         let (icon, icon_bg) =

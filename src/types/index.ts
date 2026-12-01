@@ -223,6 +223,12 @@ export interface AppSettings {
   // 推荐画像信号源开关（默认开启）：本地应用信息 / GitHub 用户信息
   enable_local_affinity?: boolean;
   enable_github_affinity?: boolean;
+  custom_scan_dirs?: string;
+}
+
+export interface CustomScanDirEntry {
+  path: string;
+  exists: boolean;
 }
 
 interface AffinityCategoryStat {
@@ -312,13 +318,19 @@ export interface SyncCatalogResult {
   message: string;
 }
 
-type ScanSourceKind =
+export type ScanSourceKind =
   | 'registry'
   | 'scoop'
   | 'shortcut'
   | 'desktop'
   | 'appimage'
-  | 'macos_app';
+  | 'macos_app'
+  | 'portable_dir'
+  | 'custom_dir'
+  | 'npm'
+  | 'pnpm'
+  | 'yarn'
+  | 'bun';
 
 type ConfidenceTier = 'high' | 'medium' | 'low';
 
@@ -340,6 +352,8 @@ const MATCH_REASONS = [
   'install_dir',
   'publisher',
   'version',
+  'repository_coord',
+  'portable_dir_id',
 ] as const;
 
 export type MatchReason = (typeof MATCH_REASONS)[number];
@@ -348,7 +362,7 @@ export function isKnownMatchReason(reason: string): reason is MatchReason {
   return (MATCH_REASONS as readonly string[]).includes(reason);
 }
 
-interface ScannedRawApp {
+export interface ScannedRawApp {
   display_name: string;
   display_version: string;
   publisher?: string;
@@ -358,6 +372,18 @@ interface ScannedRawApp {
   installed_at?: number;
   registry_key?: string;
   source_kind?: ScanSourceKind;
+  repository_url?: string;
+  package_name?: string;
+  cli_command?: string;
+}
+
+export interface MatchedSourceCandidate {
+  scanned: ScannedRawApp;
+  local_version: string;
+  confidence: number;
+  confidence_tier: ConfidenceTier;
+  resolved_executable_path?: string;
+  match_reasons?: (MatchReason | (string & {}))[];
 }
 
 export interface AppMatchResult {
@@ -375,6 +401,7 @@ export interface AppMatchResult {
   confidence_tier: ConfidenceTier;
   resolved_executable_path?: string;
   match_reasons?: (MatchReason | (string & {}))[];
+  alternative_sources?: MatchedSourceCandidate[];
 }
 
 export interface ImportAppRequest {
@@ -384,6 +411,8 @@ export interface ImportAppRequest {
   install_path?: string;
   uninstall_command?: string;
   installed_at?: number;
+  install_method?: string;
+  package_name?: string;
 }
 
 export interface UpdateRule {
@@ -541,6 +570,7 @@ export interface UserDataBackupSettings {
   font_size?: string;
   portable_dir?: string;
   download_dir?: string;
+  custom_scan_dirs?: string;
   active_mirror?: string;
   launch_on_startup?: boolean;
   update_frequency?: string;

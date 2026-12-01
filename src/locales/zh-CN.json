@@ -99,6 +99,13 @@
     "test_failed": "测速失败: {{error}}",
     "select_download_dir": "选择下载目录",
     "select_portable_dir": "选择便携版目录",
+    "custom_scan_dirs": "自定义扫描路径",
+    "custom_scan_dirs_desc": "添加绿色便携目录、CLI 工具目录或自定义 Node 全局目录；系统安装、内置便携目录与 Node 全局工具会自动扫描。",
+    "custom_scan_dirs_add": "添加目录",
+    "custom_scan_dirs_select": "选择自定义扫描目录",
+    "custom_scan_dirs_empty": "暂未添加自定义扫描路径",
+    "custom_scan_dirs_missing": "路径不存在",
+    "custom_scan_dirs_remove": "移除目录",
     "export_apps": "导出应用列表",
     "export_and_backup_title": "导出与备份",
     "export_and_backup_desc": "导出已安装应用列表、备份或恢复用户数据，以及导出脱敏诊断日志；保存时默认定位至日志目录，也可点击「打开目录」查看。",
@@ -1077,6 +1084,28 @@
     "confidence_high": "高置信度",
     "confidence_medium": "中等置信度",
     "confidence_low": "低置信度",
+    "scan_scope_title": "扫描范围与自定义路径",
+    "scan_scope_builtin": "默认覆盖：系统安装 · 内置便携目录 · Node 全局工具（npm / pnpm / yarn / bun）",
+    "custom_paths_add": "添加目录",
+    "custom_paths_select": "选择扫描目录",
+    "custom_paths_missing": "路径不存在",
+    "custom_paths_remove": "移除",
+    "source_switch_label": "切换来源",
+    "package_name": "包名: {{pkg}}",
+    "sources": {
+      "registry": "系统安装",
+      "scoop": "Scoop",
+      "shortcut": "快捷方式",
+      "desktop": "桌面应用",
+      "appimage": "AppImage",
+      "macos_app": "macOS 应用",
+      "portable_dir": "便携目录",
+      "custom_dir": "自定义目录",
+      "npm": "npm",
+      "pnpm": "pnpm",
+      "yarn": "Yarn",
+      "bun": "Bun"
+    },
     "reasons": {
       "exact_name": "名称精确",
       "prefix_name": "名称近似",
@@ -1085,7 +1114,9 @@
       "bundle_id": "包标识命中",
       "install_dir": "目录命中",
       "publisher": "发布者一致",
-      "version": "版本吻合"
+      "version": "版本吻合",
+      "repository_coord": "仓库坐标一致",
+      "portable_dir_id": "便携目录标识"
     }
   },
   "search": {

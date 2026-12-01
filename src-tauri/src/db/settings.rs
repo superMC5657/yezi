@@ -104,6 +104,10 @@ pub fn normalize_setting_value(key: &str, value: &str) -> String {
         normalize_watch_notify_frequency(value)
     } else if key == "strict_errors" {
         normalize_strict_errors(value).to_string()
+    } else if key == "custom_scan_dirs" {
+        crate::commands::settings::parse_and_validate_custom_scan_dirs_json(value)
+            .and_then(|dirs| serde_json::to_string(&dirs).map_err(|e| e.to_string()))
+            .unwrap_or_else(|_| value.to_string())
     } else {
         value.to_string()
     }

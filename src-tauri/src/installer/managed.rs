@@ -5,13 +5,34 @@ use crate::db::Database;
 use crate::models::{InstalledApp, UpdateRule};
 use crate::{AppResult, AppState};
 
+/// 剥离纯粹非数字的仓库组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`、`sdk-typescript-v0.1.30` → `0.1.30`），
+/// 保持复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）原样不变以免误判。
+fn strip_component_tag_prefix(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    for (i, win) in bytes.windows(3).enumerate() {
+        if win[0] == b'-' && (win[1] == b'v' || win[1] == b'V') && win[2].is_ascii_digit() {
+            let prefix = &raw[..i];
+            if !prefix.is_empty()
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'))
+            {
+                return &raw[i + 2..];
+            }
+        }
+    }
+    raw
+}
+
 /// 判断 `latest` 是否严格高于 `current`（SemVer 优先，4 段纯数字末段为 0 视为 3 段，2 段纯数字补 `.0`）。
 /// 仅两侧都不可解析为 SemVer 时退化为归一化字符串不等；单侧不可解析返回 `false` 以防误报。
 pub fn is_version_newer(current: &str, latest: &str) -> bool {
-    /// 归一化：去 `v` 前缀与空白；4 段式纯数字 MSI 且末段为 0 时截断为 3 段；
+    /// 归一化：去组件前缀与 `v`/`V` 前缀与空白；4 段式纯数字 MSI 且末段为 0 时截断为 3 段；
     /// 无后缀的 2 段纯数字（`0.16`、`10.38`）补成 3 段，以便与 PE 版本资源的 `0.15.0` 比较。
     fn normalize(s: &str) -> String {
-        let clean = s.trim_start_matches('v').trim();
+        let stripped = strip_component_tag_prefix(s.trim());
+        let clean = stripped.trim_start_matches(['v', 'V']).trim();
         let parts: Vec<&str> = clean.split('.').collect();
         if parts.len() == 2
             && parts.iter().all(|p| {
@@ -240,6 +261,34 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
 
     for app in &mut apps {
         let mut app_changed = false;
+
+        if super::node_pm::is_node_pm_method(&app.install_method) {
+            let pkg_dir = std::path::Path::new(&app.install_path);
+            if let Some(meta) = super::node_pm::read_package_meta(pkg_dir) {
+                if !meta.version.trim().is_empty()
+                    && !crate::scanner::version::same_version(&meta.version, &app.version)
+                {
+                    corrected_versions.push((app.app_id.clone(), meta.version.clone()));
+                    app.version = meta.version;
+                    app_changed = true;
+                }
+                if let Some(real_time) =
+                    crate::scanner::AppScanner::detect_path_installed_at(&app.install_path)
+                {
+                    if real_time != app.installed_at && real_time > 0 {
+                        app.installed_at = real_time;
+                        app_changed = true;
+                    }
+                }
+            } else {
+                ghost_app_ids.push(app.app_id.clone());
+            }
+            if app_changed {
+                updated.push(app.clone());
+            }
+            continue;
+        }
+
         let is_empty = app.install_path.trim().is_empty();
         let not_exist = !is_empty && !std::path::Path::new(&app.install_path).exists();
         if is_empty || not_exist {
@@ -336,11 +385,31 @@ pub fn launch_installed_app(state: &AppState, app_id: &str) -> AppResult<bool> {
     };
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
-        (
-            app.app_name.clone(),
-            app.install_path.trim().trim_matches('"').to_string(),
-            None,
-        )
+        let clean_path = app.install_path.trim().trim_matches('"').to_string();
+        if super::node_pm::is_node_pm_method(&app.install_method) {
+            let pkg_dir = std::path::Path::new(&clean_path);
+            let meta = super::node_pm::read_package_meta(pkg_dir);
+            let cli_cmd = meta
+                .as_ref()
+                .and_then(|m| m.cli_command.clone())
+                .or_else(|| super::node_pm::default_cli_command_from_pkg_name(&app.asset_name))
+                .ok_or_else(|| {
+                    format!(
+                        "未能从 {} 解析可执行 CLI 命令",
+                        app.app_name
+                    )
+                })?;
+            if meta.is_none() && !pkg_dir.exists() {
+                return Err(format!(
+                    "未能定位到该 Node CLI 包目录：{}。可能已被外部卸载。",
+                    clean_path
+                )
+                .into());
+            }
+            super::node_pm::launch_cli_in_terminal(&cli_cmd, pkg_dir)?;
+            return Ok(true);
+        }
+        (app.app_name.clone(), clean_path, None)
     } else if let Some(c) = state.catalog.get_catalog_item(app_id) {
         let p =
             crate::scanner::AppScanner::resolve_installed_app_path(&c.name, &c.id, Some(&c.repo))
@@ -395,6 +464,14 @@ pub fn launch_installed_app(state: &AppState, app_id: &str) -> AppResult<bool> {
             } else if ext.eq_ignore_ascii_case("exe") {
                 spawn_in_parent_dir(path_obj, "启动应用程序失败")?;
                 return Ok(true);
+            } else if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1") {
+                if let Some(stem) = path_obj.file_stem().and_then(|s| s.to_str()) {
+                    super::node_pm::launch_cli_in_terminal(
+                        stem,
+                        path_obj.parent().unwrap_or(path_obj),
+                    )?;
+                    return Ok(true);
+                }
             } else {
                 // .desktop 交给下方 Exec 解析直启，不把桌面文件当二进制执行。
                 #[cfg(target_os = "linux")]
@@ -664,5 +741,44 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].app_id, "owner/healthy");
         assert_eq!(hide_ghost_apps(apps, &[]).len(), 2);
+    }
+
+    #[test]
+    fn is_version_newer_strips_component_tag_prefixes_safely() {
+        assert!(is_version_newer("0.166.0", "rust-v0.167.0"));
+        assert!(!is_version_newer("0.167.0", "rust-v0.167.0"));
+        assert!(is_version_newer("0.1.29", "sdk-typescript-v0.1.30"));
+        assert!(!is_version_newer("1.0.0", "v26.02-v1.5.7-R2"));
+    }
+
+    #[test]
+    fn refresh_installed_apps_syncs_node_pm_package_json_and_ghosts_when_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("@openai").join("codex");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("package.json"),
+            r#"{"name":"@openai/codex","version":"0.9.5","bin":{"codex":"bin/codex.js"}}"#,
+        )
+        .unwrap();
+
+        let mut app = sample_app("openai/codex", "0.9.0");
+        app.install_method = "npm".to_string();
+        app.install_path = pkg_dir.to_string_lossy().to_string();
+        app.asset_name = "@openai/codex".to_string();
+
+        let refreshed = refresh_installed_apps(vec![app.clone()]);
+        assert!(refreshed.ghost_app_ids.is_empty());
+        assert_eq!(refreshed.apps[0].version, "0.9.5");
+        assert_eq!(
+            refreshed.corrected_versions,
+            vec![("openai/codex".to_string(), "0.9.5".to_string())]
+        );
+        assert_eq!(refreshed.updated.len(), 1);
+
+        // 删除 package.json 模拟用户在终端外部卸载，刷新后记为幽灵隐藏
+        std::fs::remove_file(pkg_dir.join("package.json")).unwrap();
+        let ghosted = refresh_installed_apps(vec![app]);
+        assert_eq!(ghosted.ghost_app_ids, vec!["openai/codex".to_string()]);
     }
 }

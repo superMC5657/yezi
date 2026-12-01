@@ -1262,3 +1262,167 @@ fn mid_string_name_match_requires_multi_token_sequence() {
     assert_eq!(results[0].catalog_id, "obsproject/obs-studio");
     assert!(results[0].match_reasons.contains(&MatchReason::PrefixName));
 }
+
+#[test]
+fn scan_portable_dir_detects_owner_repo_subdirs_without_mutating_custom_dirs() {
+    let temp = temp_test_dir(".test_portable_scan_");
+    let app_dir = temp.path().join("anomalyco-opencode");
+    let hidden_dir = temp.path().join(".cache");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&hidden_dir).unwrap();
+    let exe = app_dir.join("OpenCode.exe");
+    std::fs::write(&exe, b"fake-exe").unwrap();
+    std::fs::write(hidden_dir.join("ignored.exe"), b"fake").unwrap();
+
+    let found = super::custom_paths::scan_portable_dir(temp.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source_kind, Some(SourceKind::PortableDir));
+    assert_eq!(found[0].registry_key.as_deref(), Some("anomalyco-opencode"));
+    assert_eq!(
+        found[0].install_location.as_deref(),
+        Some(app_dir.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        found[0].display_icon.as_deref(),
+        Some(exe.to_string_lossy().as_ref())
+    );
+    assert!(super::custom_paths::scan_portable_dir(&temp.path().join("missing")).is_empty());
+}
+
+#[test]
+fn scan_custom_dir_handles_layouts_and_depth_limit() {
+    let temp = temp_test_dir(".test_custom_layouts_");
+
+    // 1. 不存在路径静默返回空
+    assert!(super::custom_paths::scan_custom_dir(&temp.path().join("does-not-exist")).is_empty());
+
+    // 2. 形态 1：多应用父目录（且不跨入第 3 层深嵌套子目录）
+    let parent = temp.path().join("PortableApps");
+    let motrix = parent.join("Motrix");
+    let obsidian = parent.join("Obsidian");
+    let deep_nested = parent.join("Container").join("NestedLevel2").join("DeepApp");
+    std::fs::create_dir_all(&motrix).unwrap();
+    std::fs::create_dir_all(&obsidian).unwrap();
+    std::fs::create_dir_all(&deep_nested).unwrap();
+    std::fs::write(motrix.join("Motrix.exe"), b"fake").unwrap();
+    std::fs::write(obsidian.join("Obsidian.exe"), b"fake").unwrap();
+    std::fs::write(deep_nested.join("DeepApp.exe"), b"fake").unwrap();
+
+    let layout1 = super::custom_paths::scan_custom_dir(&parent);
+    let names1: Vec<&str> = layout1.iter().map(|a| a.display_name.as_str()).collect();
+    assert_eq!(names1, vec!["Motrix", "Obsidian"]);
+    assert!(layout1
+        .iter()
+        .all(|a| a.source_kind == Some(SourceKind::CustomDir)));
+
+    // 3. 形态 2：单个应用目录（含主程序或 bin/ 子目录）
+    let single = temp.path().join("MyApp");
+    std::fs::create_dir_all(single.join("bin")).unwrap();
+    std::fs::write(single.join("bin").join("MyApp.exe"), b"fake").unwrap();
+    let layout2 = super::custom_paths::scan_custom_dir(&single);
+    assert_eq!(layout2.len(), 1);
+    assert_eq!(layout2[0].display_name, "MyApp");
+    assert_eq!(layout2[0].source_kind, Some(SourceKind::CustomDir));
+
+    // 4. 形态 3：裸 CLI 可执行目录（.exe 与 .cmd/.ps1 shim，跳过辅助二进制）
+    let cli_dir = temp.path().join("bin");
+    std::fs::create_dir_all(&cli_dir).unwrap();
+    std::fs::write(cli_dir.join("ripgrep.exe"), b"fake").unwrap();
+    std::fs::write(cli_dir.join("codex.cmd"), b"@echo off").unwrap();
+    std::fs::write(cli_dir.join("codex.ps1"), b"echo ok").unwrap();
+    std::fs::write(cli_dir.join("uninstall.exe"), b"aux").unwrap();
+    let layout3 = super::custom_paths::scan_custom_dir(&cli_dir);
+    let cmds: Vec<Option<&str>> = layout3.iter().map(|a| a.cli_command.as_deref()).collect();
+    assert!(cmds.contains(&Some("ripgrep")));
+    assert!(cmds.contains(&Some("codex")));
+    assert!(!cmds.contains(&Some("uninstall")));
+    assert_eq!(layout3.len(), 2, "codex.cmd and codex.ps1 deduplicated by stem");
+}
+
+#[test]
+fn repository_coord_portable_dir_and_multi_source_grouping() {
+    let mut opencode = catalog_item("anomalyco/opencode", "OpenCode", &[]);
+    opencode.identifiers.insert(
+        CatalogItem::current_platform_key().to_string(),
+        vec!["OpenCode.exe".into()],
+    );
+    let mut codex = catalog_item("openai/codex", "Codex", &[]);
+    codex.identifiers.insert(
+        CatalogItem::current_platform_key().to_string(),
+        vec!["codex".into()],
+    );
+    let catalog = vec![opencode, codex];
+
+    // 1. opencode-ai via npm matches anomalyco/opencode with RepositoryCoord + High
+    let npm_opencode = ScannedRawApp {
+        display_name: "opencode-ai".into(),
+        display_version: "1.2.3".into(),
+        install_location: Some(r"C:\npm\node_modules\opencode-ai".into()),
+        registry_key: Some("opencode-ai".into()),
+        source_kind: Some(SourceKind::Npm),
+        repository_url: Some("https://github.com/anomalyco/opencode".into()),
+        package_name: Some("opencode-ai".into()),
+        cli_command: Some("opencode".into()),
+        ..Default::default()
+    };
+    let npm_matches = AppScanner::match_apps(std::slice::from_ref(&npm_opencode), &catalog);
+    assert_eq!(npm_matches.len(), 1);
+    assert_eq!(npm_matches[0].catalog_id, "anomalyco/opencode");
+    assert_eq!(npm_matches[0].confidence_tier, ConfidenceTier::High);
+    assert!(npm_matches[0]
+        .match_reasons
+        .contains(&MatchReason::RepositoryCoord));
+
+    // 2. @openai/codex via pnpm matches openai/codex with High
+    let pnpm_codex = ScannedRawApp {
+        display_name: "codex".into(),
+        display_version: "0.9.0".into(),
+        install_location: Some(r"C:\pnpm\global\5\node_modules\@openai\codex".into()),
+        registry_key: Some("@openai/codex".into()),
+        source_kind: Some(SourceKind::Pnpm),
+        repository_url: Some("git+https://github.com/openai/codex.git".into()),
+        package_name: Some("@openai/codex".into()),
+        cli_command: Some("codex".into()),
+        ..Default::default()
+    };
+    let codex_matches = AppScanner::match_apps(&[pnpm_codex], &catalog);
+    assert_eq!(codex_matches.len(), 1);
+    assert_eq!(codex_matches[0].catalog_id, "openai/codex");
+    assert_eq!(codex_matches[0].confidence_tier, ConfidenceTier::High);
+
+    // 3. PortableDir anomalyco-opencode matches with PortableDirId + High
+    let portable_opencode = ScannedRawApp {
+        display_name: "anomalyco-opencode".into(),
+        display_version: "1.0.0".into(),
+        install_location: Some(r"C:\Apps\anomalyco-opencode".into()),
+        display_icon: Some(r"C:\Apps\anomalyco-opencode\OpenCode.exe".into()),
+        registry_key: Some("anomalyco-opencode".into()),
+        source_kind: Some(SourceKind::PortableDir),
+        ..Default::default()
+    };
+    let portable_matches = AppScanner::match_apps(&[portable_opencode], &catalog);
+    assert_eq!(portable_matches.len(), 1);
+    assert_eq!(portable_matches[0].catalog_id, "anomalyco/opencode");
+    assert_eq!(portable_matches[0].confidence_tier, ConfidenceTier::High);
+    assert!(portable_matches[0]
+        .match_reasons
+        .contains(&MatchReason::PortableDirId));
+
+    // 4. Dual-installed Registry + Npm collapses into 1 AppMatchResult (Registry primary, Npm in alternative_sources)
+    let reg_opencode = ScannedRawApp {
+        display_name: "OpenCode".into(),
+        display_version: "1.2.4".into(),
+        install_location: Some(r"C:\Program Files\OpenCode".into()),
+        display_icon: Some(r"C:\Program Files\OpenCode\OpenCode.exe".into()),
+        source_kind: Some(SourceKind::Registry),
+        ..Default::default()
+    };
+    let dual = AppScanner::match_apps(&[npm_opencode, reg_opencode], &catalog);
+    assert_eq!(dual.len(), 1);
+    assert_eq!(dual[0].scanned.source_kind, Some(SourceKind::Registry));
+    assert_eq!(dual[0].alternative_sources.len(), 1);
+    assert_eq!(
+        dual[0].alternative_sources[0].scanned.source_kind,
+        Some(SourceKind::Npm)
+    );
+}

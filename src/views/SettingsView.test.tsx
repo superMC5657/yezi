@@ -7,6 +7,8 @@ vi.mock('../services/api', () => {
   const tauriApi = {
     syncCatalog: async () => ({ updated: false, count: 0, message: 'ok' }),
     selectFolder: async () => null,
+    listCustomScanDirs: async () => [],
+    saveCustomScanDirs: async (dirs: string[]) => dirs.map((path) => ({ path, exists: true })),
     testProxy: async () => ({ success: true, latency_ms: 10, message: 'ok' }),
     getInstalledApps: async () => [
       {
@@ -389,6 +391,38 @@ describe('SettingsView unified export feedback', () => {
       expect(toasts).toEqual([]);
     } finally {
       window.removeEventListener('zstore:toast', onToast);
+    }
+  });
+
+  it('在存储与安装区渲染自定义扫描路径管理并支持添加与移除', async () => {
+    const { tauriApi } = await import('../services/api');
+    const listSpy = vi
+      .spyOn(tauriApi, 'listCustomScanDirs')
+      .mockResolvedValue([{ path: 'D:\\MissingTools', exists: false }]);
+    const selectSpy = vi.spyOn(tauriApi, 'selectFolder').mockResolvedValue('D:\\PortableApps');
+    const saveSpy = vi.spyOn(tauriApi, 'saveCustomScanDirs').mockResolvedValue([
+      { path: 'D:\\MissingTools', exists: false },
+      { path: 'D:\\PortableApps', exists: true },
+    ]);
+
+    try {
+      renderSettings(baseSettings());
+      await waitFor(() => expect(screen.getByText('D:\\MissingTools')).toBeTruthy());
+      expect(screen.getByText('路径不存在')).toBeTruthy();
+
+      fireEvent.click(screen.getByText('添加目录'));
+      await waitFor(() =>
+        expect(saveSpy).toHaveBeenCalledWith(['D:\\MissingTools', 'D:\\PortableApps']),
+      );
+      await waitFor(() => expect(screen.getByText('D:\\PortableApps')).toBeTruthy());
+
+      saveSpy.mockResolvedValueOnce([{ path: 'D:\\PortableApps', exists: true }]);
+      fireEvent.click(screen.getByLabelText('移除目录 D:\\MissingTools'));
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
+    } finally {
+      listSpy.mockRestore();
+      selectSpy.mockRestore();
+      saveSpy.mockRestore();
     }
   });
 });
