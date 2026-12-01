@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, Languages, Moon, Sun, X } from 'lucide-react';
+import { Clock, Moon, Sun, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { BrandLogo } from './BrandLogo';
 import { tauriApi } from '../services/api';
@@ -357,7 +357,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             title={t('titlebar.lang_toggle_tooltip')}
             aria-label={t('titlebar.lang_toggle_tooltip')}
           >
-            <Languages size={13} strokeWidth={1.5} />
             <span>{currentLang.startsWith('en') ? t('titlebar.lang_target_zh') : 'EN'}</span>
           </button>
         )}

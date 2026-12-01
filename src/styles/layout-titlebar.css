@@ -255,34 +255,16 @@
   transform: scale(0.97);
 }
 
-.lang-toggle-btn {
-  width: 48px !important;
-  min-width: 48px !important;
-  max-width: 48px !important;
-  height: 28px !important;
-  min-height: 28px !important;
-  max-height: 28px !important;
-  padding: 0 4px !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 4px !important;
-  font-size: var(--font-xs) !important;
-  font-weight: 510 !important;
-  line-height: 1 !important;
-  flex-shrink: 0 !important;
-  box-sizing: border-box !important;
-  border: 1px solid transparent !important;
-}
-
-.lang-toggle-btn:hover {
-  background: var(--bg-acrylic-hover) !important;
-  color: var(--text-primary) !important;
-  border-color: var(--border-subtle) !important;
-}
-
-.lang-toggle-btn:active {
-  transform: scale(0.97) !important;
+/* Fixed width so "中文" and "EN" render the same-sized button. */
+.theme-toggle-btn.lang-toggle-btn {
+  width: 40px;
+  padding: 0;
+  flex-shrink: 0;
+  font-size: var(--font-xs);
+  font-weight: 510;
+  line-height: 1;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
 }
 
 .win-controls {
