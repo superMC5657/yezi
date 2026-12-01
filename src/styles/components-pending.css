@@ -30,13 +30,6 @@
   letter-spacing: var(--letter-spacing-tight);
 }
 
-.pending-header-desc {
-  margin: 0;
-  font-size: var(--font-sm);
-  color: var(--text-tertiary);
-  line-height: 1.5;
-}
-
 /* 左右分栏：宽屏列表（横向收窄至220~260px） + 编辑区并排；中小宽度上下堆叠。 */
 .pending-layout {
   display: grid;
@@ -339,15 +332,6 @@
   border-radius: var(--radius-xs);
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pending-preview-header-hint {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  font-weight: var(--font-weight-regular);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -168,7 +168,6 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
           <span>{t('trends.title')}</span>
           {!isLoading && !errorKind && <CountBadge value={displayItems.length} />}
         </h3>
-        {t('trends.subtitle') ? <p className="trends-subtitle">{t('trends.subtitle')}</p> : null}
       </div>
 
       <div className="trends-toolbar">

@@ -233,11 +233,6 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
               <CountBadge value={totalCount} />
             )}
           </h3>
-          {t('latest.subtitle') ? (
-            <p className="trends-subtitle" style={{ margin: '4px 0 0 0', color: 'var(--text-secondary)', fontSize: '13px' }}>
-              {t('latest.subtitle')}
-            </p>
-          ) : null}
         </div>
       </div>
 
@@ -322,7 +317,6 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
                 isInstalling={installingIds?.has(appKey)}
                 isFavorite={favoriteIds.has(appKey)}
                 isWatched={watchedIds?.has(appKey)}
-                showAddedAtBadge={true}
                 onOpenDetail={onOpenDetail}
                 onQuickInstall={onQuickInstall}
                 onToggleFavorite={onToggleFavorite}

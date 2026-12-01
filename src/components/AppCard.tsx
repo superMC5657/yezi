@@ -30,8 +30,6 @@ interface AppCardProps {
   className?: string;
   /** 首屏卡片传入 true（图标 eager），其余默认 lazy，避免全网格抢加载。 */
   eager?: boolean;
-  /** 收录时间徽标（最新入库视图传入 true）：透出收录日期。不传则不渲染。 */
-  showAddedAtBadge?: boolean;
   onOpenDetail: (id: string) => void;
   onQuickInstall: (id: string) => void;
   onToggleFavorite?: (id: string) => void;
@@ -80,7 +78,6 @@ function isAppVisualEqual(prev: AppSummary, next: AppSummary): boolean {
     prev.forge === next.forge &&
     prev.forge_host === next.forge_host &&
     prev.homepage === next.homepage &&
-    prev.added_at === next.added_at &&
     prevCataloged === nextCataloged &&
     prevSource === nextSource &&
     prevStatus === nextStatus &&
@@ -104,7 +101,6 @@ function areAppCardPropsEqual(prev: AppCardProps, next: AppCardProps): boolean {
     prev.trendGainText === next.trendGainText &&
     prev.className === next.className &&
     (prev.eager ?? false) === (next.eager ?? false) &&
-    (prev.showAddedAtBadge ?? false) === (next.showAddedAtBadge ?? false) &&
     (prev.isMovingIn ?? false) === (next.isMovingIn ?? false) &&
     (prev.isCustomExisting ?? false) === (next.isCustomExisting ?? false) &&
     (prev.showLoadDetail ?? false) === (next.showLoadDetail ?? false) &&
@@ -132,7 +128,6 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   trendGainText,
   className,
   eager = false,
-  showAddedAtBadge = false,
   onOpenDetail,
   onQuickInstall,
   onToggleFavorite,
@@ -251,18 +246,6 @@ export const AppCard: React.FC<AppCardProps> = memo(({
       <div className="app-card-footer">
         <div className="app-tags">
           <StarTag stars={app.stars} />
-          {showAddedAtBadge && app.added_at && (
-            <span
-              className="app-tag"
-              title={t('latest.added_at_badge', { date: app.added_at })}
-              style={{
-                fontSize: '11px',
-                color: 'var(--text-tertiary)',
-              }}
-            >
-              <span>{t('latest.added_at_badge', { date: app.added_at })}</span>
-            </span>
-          )}
           {isCustomRow && (
             <span
               className="app-tag app-tag-custom"

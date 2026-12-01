@@ -841,7 +841,6 @@ describe('PendingView 4 tabs 计数分区', () => {
     });
     fireEvent.click(screen.getByTestId('pending-tab-submitted'));
     expect(screen.getByText('暂无已提交应用')).toBeTruthy();
-    expect(screen.getByText('已提交等待收录的应用显示在此。')).toBeTruthy();
   });
 });
 

@@ -426,11 +426,6 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
             <Inbox size={18} strokeWidth={1.5} aria-hidden="true" />
             <span>{t('pending.title')}</span>
           </h3>
-          {t('pending.subtitle') ? (
-            <p className="pending-header-desc">
-              {t('pending.subtitle')}
-            </p>
-          ) : null}
         </div>
       </div>
 
@@ -486,7 +481,6 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
               <FilterEmptyState
                 icon={<PencilLine size={24} strokeWidth={1.25} aria-hidden="true" />}
                 title={t('pending.pick_hint_title')}
-                description={t('pending.pick_hint_desc')}
                 resetLabel={t('pending.new_draft')}
                 variant="secondary"
                 onReset={handleStartCreate}

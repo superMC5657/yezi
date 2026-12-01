@@ -21,7 +21,7 @@ export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPaylo
         <span>
           <strong>{t('installed.progress_title')}</strong>
           <span style={{ color: 'var(--text-secondary)' }}>
-            {progress && hasTotal ? (
+            {progress && hasTotal && (
               <>
                 {' '}
                 {t('installed.progress_checked', {
@@ -32,8 +32,6 @@ export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPaylo
                     : '',
                 })}
               </>
-            ) : (
-              t('installed.progress_hint')
             )}
           </span>
         </span>

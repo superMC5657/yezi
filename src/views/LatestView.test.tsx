@@ -241,7 +241,7 @@ describe('LatestView component', () => {
     expect(onNavigateCategories).toHaveBeenCalledTimes(1);
   });
 
-  it('renders added_at badge on app cards', async () => {
+  it('does not render the added_at date on app cards', async () => {
     mockGetLatestCatalogApps.mockResolvedValueOnce({
       items: [makeSummary('demo/app1', 'App One', '2026-10-16')],
       total: 1,
@@ -263,8 +263,9 @@ describe('LatestView component', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('收录于 2026-10-16')).toBeDefined();
+      expect(screen.getAllByText('App One').length).toBeGreaterThan(0);
     });
+    expect(screen.queryByText(/2026-10-16/)).toBeNull();
   });
 
   it('displays total available count from backend total rather than first page item count', async () => {

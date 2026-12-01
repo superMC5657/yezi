@@ -42,9 +42,6 @@ export const PendingPreviewLane: React.FC<PendingPreviewLaneProps> = ({
               {resolvedId}
             </span>
           )}
-          {t('pending.preview.hint') ? (
-            <span className="pending-preview-header-hint">{t('pending.preview.hint')}</span>
-          ) : null}
         </div>
         <div className="pending-preview-header-actions">
           <button

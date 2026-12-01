@@ -33,10 +33,9 @@ function formatReason(
       return t('featured.reason.owner', { owner: reason.owner });
     case 'keywords':
       return t('featured.reason.keywords', { tokens: reason.tokens.join(' / ') });
-    case 'fresh':
-      return t('featured.reason.fresh', { date: reason.added_at });
     case 'explore':
       return t('featured.reason.explore', { category: categoryName(t, reason.category) });
+    // 'fresh' 只带入库日期，不对用户展示；落到这里返回空串，卡片不渲染该理由。
     default:
       return '';
   }

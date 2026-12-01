@@ -40,11 +40,11 @@ export const PendingListColumn: React.FC<PendingListColumnProps> = ({
               ? t('pending.platform_empty_title')
               : t(`pending.group_empty.${activeGroup}.title`)}
           </div>
-          <div style={{ fontSize: 'var(--font-xs)', color: 'var(--text-tertiary)' }}>
-            {hiddenByPlatformFilter
-              ? t('pending.platform_empty_desc')
-              : t(`pending.group_empty.${activeGroup}.desc`)}
-          </div>
+          {hiddenByPlatformFilter && (
+            <div style={{ fontSize: 'var(--font-xs)', color: 'var(--text-tertiary)' }}>
+              {t('pending.platform_empty_desc')}
+            </div>
+          )}
           {hiddenByPlatformFilter && (
             <button
               type="button"
