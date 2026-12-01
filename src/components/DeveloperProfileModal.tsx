@@ -202,7 +202,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
 
       {/* 弹窗内容区：代码仓库列表 */}
       <div className="modal-body" style={{ padding: '24px 28px', maxHeight: '55vh', overflowY: 'auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', marginBottom: '16px' }}>
           <h4 style={{ margin: 0, fontSize: 'calc(15px * var(--font-scale))', fontWeight: 590, display: 'flex', alignItems: 'center', gap: '6px', letterSpacing: '-0.015em' }}>
             <FolderOpen size={15} strokeWidth={1.5} />
             <span>{t('developer_profile.projects_matrix')}</span>
@@ -214,9 +214,6 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
               </span>
             )}
           </h4>
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
-            {t('developer_profile.cataloged_hint')}
-          </span>
         </div>
 
         {loading ? (

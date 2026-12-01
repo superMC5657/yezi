@@ -535,13 +535,11 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
               />
             }
             title={t('installed.stream_checking_title')}
-            description={t('installed.stream_checking_desc')}
           />
         ) : (
           <EmptyState
             icon={<CheckCircle2 size={40} strokeWidth={1.5} style={{ color: 'var(--status-success)' }} />}
             title={t('installed.all_latest_title')}
-            description={t('installed.all_latest_desc')}
           />
         )
       ) : visibleApps.length === 0 ? (

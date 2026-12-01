@@ -228,7 +228,6 @@
   },
   "latest": {
     "title": "最新入库",
-    "subtitle": "",
     "filter_7d": "7 天",
     "filter_30d": "30 天",
     "filter_90d": "90 天",
@@ -238,7 +237,6 @@
     "switch_to_30d": "查看 30 天",
     "switch_to_90d": "查看 90 天",
     "explore_categories": "浏览分类",
-    "added_at_badge": "收录于 {{date}}",
     "list_loading": "正在加载…",
     "list_error": "加载失败，请重试",
     "load_more": "加载更多",
@@ -281,7 +279,6 @@
   },
   "pending": {
     "title": "收录",
-    "subtitle": "",
     "new_draft": "新建草稿",
     "save": "保存草稿",
     "delete": "删除",
@@ -311,7 +308,6 @@
     "empty_title": "暂无收录草稿",
     "empty_desc": "暂存草稿，完善后可提交收录。",
     "pick_hint_title": "选择或新建草稿",
-    "pick_hint_desc": "从左侧选择草稿，或点击新建。",
     "archived_badge": "已转正归档",
     "submit_title": "收录申请提交",
     "mark_submitted": "标记已提交",
@@ -339,20 +335,16 @@
     },
     "group_empty": {
       "draft": {
-        "title": "暂无草稿",
-        "desc": "新建草稿后显示在此。"
+        "title": "暂无草稿"
       },
       "to_submit": {
-        "title": "暂无待提交应用",
-        "desc": "已收录未提交的应用显示在此。"
+        "title": "暂无待提交应用"
       },
       "submitted": {
-        "title": "暂无已提交应用",
-        "desc": "已提交等待收录的应用显示在此。"
+        "title": "暂无已提交应用"
       },
       "archived": {
-        "title": "暂无已归档应用",
-        "desc": "已被正式收录的应用显示在此。"
+        "title": "暂无已归档应用"
       }
     },
     "platform_empty_title": "当前平台下暂无条目",
@@ -386,7 +378,6 @@
     "duplicate_as_new_draft": "复制为新草稿",
     "preview": {
       "title": "收录预览",
-      "hint": "",
       "collapse": "收起预览",
       "expand": "展开预览",
       "empty_name": "未填写名称",
@@ -494,11 +485,8 @@
     "progress_title": "正在检查更新",
     "progress_checked": "（已检查 {{checked}} / {{total}} 款{{current}}）",
     "progress_comparing": " · 正在比对 {{name}}",
-    "progress_hint": "",
     "all_latest_title": "已是最新版本",
-    "all_latest_desc": "所有应用均为最新版本。",
     "stream_checking_title": "正在比对最新版本...",
-    "stream_checking_desc": "正在比对版本…",
     "current_version": "当前: {{version}}",
     "latest_version": "最新: {{version}}",
     "view_changelog": "查看日志",
@@ -557,7 +545,6 @@
       "category": "你常看{{category}}",
       "owner": "来自你关注的作者 {{owner}}",
       "keywords": "相关：{{tokens}}",
-      "fresh": "{{date}} 入库",
       "explore": "换个方向：{{category}}"
     },
     "feedback": {
@@ -588,7 +575,6 @@
       "category_label": "功能分类",
       "maker_note_label": "一句话自荐语",
       "maker_note_placeholder": "单行精简介绍项目亮点（不含换行，上限 140 字）",
-      "maker_note_hint": "上限 140 字，禁止换行",
       "maker_note_en_label": "英文自荐语（可选）",
       "maker_note_en_placeholder": "可选，英文界面优先展示（单行 ≤ 140 字）",
       "launch_tier_label": "上架档位",
@@ -605,7 +591,6 @@
       "checks_title": "预检清单",
       "checks_empty": "输入仓库地址后点击「运行上架预检」，当场核验协议、安装包与图标。",
       "preview_title": "广场卡片实时预览",
-      "preview_hint": "预览仅用于排版确认，卡片内交互已禁用",
       "preview_disabled_notice": "预览卡片已禁用实际请求",
       "status_pass": "通过",
       "status_warn": "提示",
@@ -714,7 +699,6 @@
   },
   "trends": {
     "title": "趋势榜单",
-    "subtitle": "",
     "board_daily": "日趋势",
     "board_daily_desc": "24 小时涨星最快",
     "board_weekly": "周趋势",
@@ -1079,7 +1063,6 @@
     "followers": "{{count}} 关注者",
     "projects_matrix": "项目",
     "truncated_hint": "展示最近 {{count}} 个",
-    "cataloged_hint": "已收录项目可直接安装",
     "loading_repos": "正在加载项目...",
     "empty_repos": "暂无公开仓库",
     "cataloged_badge": "✓ 已收录",
@@ -1100,7 +1083,6 @@
     "scanning": "正在扫描已安装软件...",
     "comparing": "正在匹配收录库...",
     "empty_title": "未发现可导入的应用",
-    "empty_desc": "未检测到可匹配的开源应用。",
     "match_rate": "{{rate}}% 匹配",
     "local_version": "本地检测: v{{version}}",
     "local_version_unknown": "本地检测: 版本未知",
@@ -1146,7 +1128,6 @@
     "searching_online": "正在搜索...",
     "no_online_results": "未找到相关应用",
     "no_local_results": "本地未找到匹配应用",
-    "searching_online_desc": "正在检索数据...",
     "online_empty_desc": "未找到匹配结果，可尝试其他关键词",
     "local_empty_online_hint": "本地未找到匹配应用，可在线搜索更多开源项目",
     "retry_online": "重新在线搜索",

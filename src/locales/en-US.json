@@ -228,7 +228,6 @@
   },
   "latest": {
     "title": "Latest",
-    "subtitle": "",
     "filter_7d": "7 Days",
     "filter_30d": "30 Days",
     "filter_90d": "90 Days",
@@ -238,7 +237,6 @@
     "switch_to_30d": "View 30 Days",
     "switch_to_90d": "View 90 Days",
     "explore_categories": "Browse Categories",
-    "added_at_badge": "Added {{date}}",
     "list_loading": "Loading…",
     "list_error": "Failed to load. Please retry.",
     "load_more": "Load more",
@@ -281,7 +279,6 @@
   },
   "pending": {
     "title": "Pending",
-    "subtitle": "",
     "new_draft": "New Draft",
     "save": "Save draft",
     "delete": "Delete",
@@ -311,7 +308,6 @@
     "empty_title": "No Drafts",
     "empty_desc": "Stash drafts and submit when ready.",
     "pick_hint_title": "Select or New Draft",
-    "pick_hint_desc": "Select a draft from left or create new.",
     "archived_badge": "Graduated",
     "submit_title": "Inclusion submission",
     "mark_submitted": "Mark submitted",
@@ -339,20 +335,16 @@
     },
     "group_empty": {
       "draft": {
-        "title": "No drafts",
-        "desc": "New drafts appear here."
+        "title": "No drafts"
       },
       "to_submit": {
-        "title": "No apps to submit",
-        "desc": "Collected apps awaiting submission appear here."
+        "title": "No apps to submit"
       },
       "submitted": {
-        "title": "No submitted apps",
-        "desc": "Submitted apps awaiting acceptance appear here."
+        "title": "No submitted apps"
       },
       "archived": {
-        "title": "No archived apps",
-        "desc": "Apps accepted into the catalog appear here."
+        "title": "No archived apps"
       }
     },
     "platform_empty_title": "Nothing for the selected platforms",
@@ -386,7 +378,6 @@
     "duplicate_as_new_draft": "Duplicate as new draft",
     "preview": {
       "title": "Preview",
-      "hint": "",
       "collapse": "Collapse preview",
       "expand": "Expand preview",
       "empty_name": "Name not set",
@@ -494,11 +485,8 @@
     "progress_title": "Checking for updates",
     "progress_checked": "(Checked {{checked}} / {{total}} apps{{current}})",
     "progress_comparing": " · Comparing {{name}}",
-    "progress_hint": "",
     "all_latest_title": "Up to Date",
-    "all_latest_desc": "All applications are up to date.",
     "stream_checking_title": "Checking for latest releases...",
-    "stream_checking_desc": "Comparing versions…",
     "current_version": "Current: {{version}}",
     "latest_version": "Latest: {{version}}",
     "view_changelog": "Changelog",
@@ -557,7 +545,6 @@
       "category": "You often browse {{category}}",
       "owner": "From {{owner}}, an author you follow",
       "keywords": "Related: {{tokens}}",
-      "fresh": "Added {{date}}",
       "explore": "Something different: {{category}}"
     },
     "feedback": {
@@ -588,7 +575,6 @@
       "category_label": "Category",
       "maker_note_label": "One-line maker note",
       "maker_note_placeholder": "Concise single-line pitch (no line breaks, max 140 chars)",
-      "maker_note_hint": "Max 140 characters, single line",
       "maker_note_en_label": "English maker note (optional)",
       "maker_note_en_placeholder": "Optional pitch shown in English UI (single line, max 140 chars)",
       "launch_tier_label": "Launch tier",
@@ -605,7 +591,6 @@
       "checks_title": "Preflight checks",
       "checks_empty": "Enter a repository and click Run preflight check to verify license, release assets, and icon.",
       "preview_title": "Live Launchpad card preview",
-      "preview_hint": "Preview only — interactive actions are disabled",
       "preview_disabled_notice": "Network actions are disabled in preview",
       "status_pass": "Pass",
       "status_warn": "Warn",
@@ -714,7 +699,6 @@
   },
   "trends": {
     "title": "Trending",
-    "subtitle": "",
     "board_daily": "Daily",
     "board_daily_desc": "Fastest 24h star growth",
     "board_weekly": "Weekly",
@@ -1079,7 +1063,6 @@
     "followers": "{{count}} followers",
     "projects_matrix": "Projects",
     "truncated_hint": "Showing {{count}} recent",
-    "cataloged_hint": "Cataloged projects can be installed directly",
     "loading_repos": "Loading projects...",
     "empty_repos": "No public repositories",
     "cataloged_badge": "✓ Cataloged",
@@ -1100,7 +1083,6 @@
     "scanning": "Scanning installed software...",
     "comparing": "Matching catalog...",
     "empty_title": "No apps to import",
-    "empty_desc": "No matching open-source software detected.",
     "match_rate": "{{rate}}% Match",
     "local_version": "Detected: v{{version}}",
     "local_version_unknown": "Detected: unknown version",
@@ -1146,7 +1128,6 @@
     "searching_online": "Searching...",
     "no_online_results": "No apps found",
     "no_local_results": "No local matches",
-    "searching_online_desc": "Searching for apps...",
     "online_empty_desc": "No matches found. Try other keywords",
     "local_empty_online_hint": "No local matches. Try searching online repositories",
     "retry_online": "Retry",
