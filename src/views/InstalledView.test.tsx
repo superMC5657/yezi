@@ -504,6 +504,7 @@ describe('manageModel installed counting rules', () => {
     ['rpm', ['linux']],
     ['appimage', ['linux']],
     ['portable_zip', ['linux']],
+    ['portable_binary', ['linux']],
     [undefined, ['linux']],
   ])('inferInstalledFallbackPlatforms(%s) on a linux host → %j', (method, expected) => {
     expect(inferInstalledFallbackPlatforms(method, 'linux')).toEqual(expected);

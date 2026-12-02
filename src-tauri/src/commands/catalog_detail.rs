@@ -318,6 +318,7 @@ mod catalog_platform_tests {
             os: String::new(),
             arch: String::new(),
             kind: String::new(),
+            recommended: false,
         }
     }
 

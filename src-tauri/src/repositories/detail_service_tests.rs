@@ -62,6 +62,7 @@ fn asset(name: &str, url: &str) -> ReleaseAsset {
         os,
         arch,
         kind,
+        recommended: false,
     }
 }
 
@@ -622,6 +623,7 @@ fn platforms_lite_stale_row_heals_misclassified_maccy_assets_and_respects_catalo
         os: "windows".to_string(),
         arch: "universal".to_string(),
         kind: "portable_zip".to_string(),
+        recommended: false,
     }];
 
     let rel = decide_shallow_release(&EtagGetOutcome::Failed, None, Some(&maccy_stale), None)

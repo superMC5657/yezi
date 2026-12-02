@@ -152,10 +152,37 @@ pub async fn install_app(
         detail.core.repo.clone(),
     );
     let mut real_install_path = {
-        let (id, name, repo) = (core_id.clone(), core_name.clone(), core_repo.clone());
+        let (id, name, repo, binary_file_name) = (
+            core_id.clone(),
+            core_name.clone(),
+            core_repo.clone(),
+            // 与安装器同源：便携二进制按落盘文件名清洗，避免与 `asset.name` 不一致。
+            dest_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| asset.name.clone()),
+        );
         let kind = kind.clone();
         let portable_dir = effective_portable_dir.clone();
         crate::installer::run_blocking(move || match kind {
+            crate::installer::AssetKind::PortableBinary => {
+                let app_dir =
+                    crate::installer::dirs_or_fallback_with_base(&id, portable_dir.as_deref());
+                let bin_name = crate::installer::executor::portable::clean_portable_binary_name(
+                    &binary_file_name,
+                );
+                let target = app_dir.join(bin_name);
+                if target.is_file() {
+                    target.to_string_lossy().to_string()
+                } else {
+                    crate::scanner::AppScanner::resolve_executable_path(
+                        Some(&app_dir.to_string_lossy()),
+                        None,
+                        &repo,
+                    )
+                    .unwrap_or_else(|| app_dir.to_string_lossy().to_string())
+                }
+            }
             crate::installer::AssetKind::PortableZip
             | crate::installer::AssetKind::PortableTarball => {
                 let app_dir =
@@ -174,10 +201,7 @@ pub async fn install_app(
     };
 
     // 针对外部向导安装，若未立即捕获路径，进行短暂重试嗅探 (最多 5 次，每次 500ms)
-    if real_install_path.is_empty()
-        && kind != crate::installer::AssetKind::PortableZip
-        && kind != crate::installer::AssetKind::PortableTarball
-    {
+    if real_install_path.is_empty() && !kind.is_portable() {
         for _ in 0..5 {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             let (id, name, repo) = (core_id.clone(), core_name.clone(), core_repo.clone());
@@ -278,6 +302,7 @@ mod unverified_gate_tests {
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
             kind: "setup_exe".to_string(),
+            recommended: false,
         }
     }
 

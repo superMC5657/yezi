@@ -16,7 +16,10 @@ pub use paths::{
     default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
     expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
 };
-pub use selector::{classify_asset, score_asset, select_best_asset};
+pub use selector::{
+    classify_asset, mark_recommended_asset, score_asset, score_asset_for_repo, select_best_asset,
+    select_best_asset_for_repo,
+};
 
 /// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。
 pub async fn run_blocking<T, F>(f: F) -> crate::AppResult<T>
@@ -35,6 +38,7 @@ pub enum AssetKind {
     SetupExe,
     PortableZip,
     PortableTarball,
+    PortableBinary,
     Deb,
     Rpm,
     AppImage,
@@ -52,6 +56,7 @@ impl AssetKind {
             AssetKind::SetupExe => "setup_exe",
             AssetKind::PortableZip => "portable_zip",
             AssetKind::PortableTarball => "portable_tarball",
+            AssetKind::PortableBinary => "portable_binary",
             AssetKind::Deb => "deb",
             AssetKind::Rpm => "rpm",
             AssetKind::AppImage => "appimage",
@@ -60,6 +65,13 @@ impl AssetKind {
             AssetKind::Apk => "apk",
             AssetKind::Other => "other",
         }
+    }
+
+    pub fn is_portable(&self) -> bool {
+        matches!(
+            self,
+            AssetKind::PortableZip | AssetKind::PortableTarball | AssetKind::PortableBinary
+        )
     }
 }
 
