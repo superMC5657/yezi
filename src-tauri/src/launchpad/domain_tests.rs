@@ -488,14 +488,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
     let v2_ts = crate::launchpad::parse_rfc3339_secs(v2.generated_at.as_deref().unwrap()).unwrap();
     db.lock()
         .unwrap()
-        .record_launchpad_upvote(
-            "superMC5657/yezi-launchpad",
-            3,
-            "D_3",
-            5,
-            true,
-            v2_ts + 60,
-        )
+        .record_launchpad_upvote("superMC5657/yezi-launchpad", 3, "D_3", 5, true, v2_ts + 60)
         .unwrap();
 
     let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&v2, v2_ts + 120);

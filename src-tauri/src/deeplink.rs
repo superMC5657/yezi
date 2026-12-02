@@ -701,8 +701,7 @@ mod tests {
         );
 
         // 仅空白或控制字符的 note 归一为 None
-        let blank_note =
-            DeepLinkParser::parse("yezi://collection?note=%07%20%09&ids=a/b").unwrap();
+        let blank_note = DeepLinkParser::parse("yezi://collection?note=%07%20%09&ids=a/b").unwrap();
         assert_eq!(
             blank_note,
             DeepLinkAction::Collection {

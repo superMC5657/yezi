@@ -245,8 +245,7 @@ mod tests {
 
     #[test]
     fn cli_deep_link_parses_case_insensitively_and_consumes_once() {
-        let found =
-            super::find_cli_deep_link_in_args(["yezi.exe", "--flag", "YEZI://app/o/r"]);
+        let found = super::find_cli_deep_link_in_args(["yezi.exe", "--flag", "YEZI://app/o/r"]);
         assert_eq!(found.as_deref(), Some("YEZI://app/o/r"));
         assert_eq!(
             super::find_cli_deep_link_in_args(["yezi.exe", "https://example.com"]),
