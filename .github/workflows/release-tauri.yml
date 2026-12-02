@@ -102,7 +102,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      # 收集产物: windows = exe+sig; macos = 各自 .app.tar.gz+sig 与 .dmg; linux = AppImage+sig 与 deb
+      # 收集产物: windows = exe+sig; macos = 各自 .app.tar.gz+sig 与 .dmg; linux = AppImage+sig 与 deb+sig
       - name: Collect artifacts
         shell: bash
         run: |
@@ -167,13 +167,16 @@ jobs:
               echo "::error::未找到 linux-x86_64 安装包 (AppImage/deb)"
               exit 1
             fi
-
-            mkdir -p artifacts/linux-x86_64 artifacts/deb
-            cp "$APPIMAGE" artifacts/linux-x86_64/
-            if [ -f "$APPIMAGE.sig" ]; then
-              cp "$APPIMAGE.sig" artifacts/linux-x86_64/
+            if [ ! -f "$APPIMAGE.sig" ] || [ ! -f "$DEB.sig" ]; then
+              echo "::error::未找到 linux-x86_64 签名文件 (.AppImage.sig / .deb.sig)"
+              exit 1
             fi
-            cp "$DEB" artifacts/deb/
+
+            mkdir -p artifacts/linux-x86_64 artifacts/linux-x86_64-deb
+            cp "$APPIMAGE" artifacts/linux-x86_64/
+            cp "$APPIMAGE.sig" artifacts/linux-x86_64/
+            cp "$DEB" artifacts/linux-x86_64-deb/
+            cp "$DEB.sig" artifacts/linux-x86_64-deb/
           fi
 
       - name: Upload artifacts
@@ -230,15 +233,43 @@ jobs:
         shell: bash
         run: |
           set -e
-          EXE=$(basename "$(ls artifacts/windows-x86_64/*.exe 2>/dev/null | head -1 || true)")
-          APPIMAGE=$(basename "$(ls artifacts/linux-x86_64/*.AppImage 2>/dev/null | head -1 || true)")
-          DARWIN_ARM=$(basename "$(ls artifacts/darwin-aarch64/*.app.tar.gz 2>/dev/null | head -1 || true)")
-          DARWIN_X64=$(basename "$(ls artifacts/darwin-x86_64/*.app.tar.gz 2>/dev/null | head -1 || true)")
-          if [ -z "$EXE" ] || [ -z "$APPIMAGE" ] || [ -z "$DARWIN_ARM" ] || [ -z "$DARWIN_X64" ]; then
-            echo "::error::安装包不完整: windows-x86_64=$EXE, linux-x86_64=$APPIMAGE, darwin-aarch64=$DARWIN_ARM, darwin-x86_64=$DARWIN_X64"
+          first_basename() {
+            local p
+            p=$(ls "$@" 2>/dev/null | head -1 || true)
+            [ -n "$p" ] && basename "$p" || true
+          }
+          EXE=$(first_basename artifacts/windows-x86_64/*.exe)
+          APPIMAGE=$(first_basename artifacts/linux-x86_64/*.AppImage)
+          DEB=$(first_basename artifacts/linux-x86_64-deb/*.deb)
+          DARWIN_ARM=$(first_basename artifacts/darwin-aarch64/*.app.tar.gz)
+          DARWIN_X64=$(first_basename artifacts/darwin-x86_64/*.app.tar.gz)
+          DMG_ARM=$(first_basename artifacts/dmg/*aarch64*.dmg)
+          DMG_X64=$(first_basename artifacts/dmg/*x64*.dmg artifacts/dmg/*x86_64*.dmg)
+          if [ -z "$EXE" ] || [ -z "$APPIMAGE" ] || [ -z "$DEB" ] || [ -z "$DARWIN_ARM" ] || [ -z "$DARWIN_X64" ] || [ -z "$DMG_ARM" ] || [ -z "$DMG_X64" ]; then
+            echo "::error::安装包不完整: windows-x86_64=$EXE, linux-x86_64=$APPIMAGE, linux-x86_64-deb=$DEB, darwin-aarch64=$DARWIN_ARM, darwin-x86_64=$DARWIN_X64, dmg-arm64=$DMG_ARM, dmg-x64=$DMG_X64"
             exit 1
           fi
-          ASSETS_JSON="[{\"target\":\"windows-x86_64\",\"file\":\"$EXE\"},{\"target\":\"linux-x86_64\",\"file\":\"$APPIMAGE\"},{\"target\":\"darwin-aarch64\",\"file\":\"$DARWIN_ARM\"},{\"target\":\"darwin-x86_64\",\"file\":\"$DARWIN_X64\"}]"
+          ASSETS_JSON=$(EXE="$EXE" APPIMAGE="$APPIMAGE" DEB="$DEB" DARWIN_ARM="$DARWIN_ARM" DARWIN_X64="$DARWIN_X64" node -e '
+            const e = process.env;
+            console.log(JSON.stringify([
+              { target: "windows-x86_64", file: e.EXE },
+              { target: "linux-x86_64-deb", file: e.DEB },
+              { target: "linux-x86_64-appimage", dir: "linux-x86_64", file: e.APPIMAGE },
+              { target: "linux-x86_64", file: e.APPIMAGE },
+              { target: "darwin-aarch64", file: e.DARWIN_ARM },
+              { target: "darwin-x86_64", file: e.DARWIN_X64 },
+            ]));
+          ')
+          DOWNLOADS_JSON=$(EXE="$EXE" APPIMAGE="$APPIMAGE" DEB="$DEB" DMG_ARM="$DMG_ARM" DMG_X64="$DMG_X64" node -e '
+            const e = process.env;
+            console.log(JSON.stringify([
+              { platform: "windows", arch: "x64", kind: "exe", dir: "windows-x86_64", file: e.EXE },
+              { platform: "linux", arch: "x64", kind: "appimage", dir: "linux-x86_64", file: e.APPIMAGE },
+              { platform: "linux", arch: "x64", kind: "deb", dir: "linux-x86_64-deb", file: e.DEB },
+              { platform: "macos", arch: "arm64", kind: "dmg", dir: "dmg", file: e.DMG_ARM },
+              { platform: "macos", arch: "x64", kind: "dmg", dir: "dmg", file: e.DMG_X64 },
+            ]));
+          ')
 
           # 双清单模式(带扩展字段，updater 忽略未知字段；仅 URL 前缀不同)：直连 latest.json / 国内加速 latest-cn.json
           node scripts/build-latest-json.mjs \
@@ -246,6 +277,7 @@ jobs:
             --repo "$RELEASES_REPO" \
             --tag "$TAG" \
             --assets "$ASSETS_JSON" \
+            --downloads "$DOWNLOADS_JSON" \
             --dir artifacts \
             --proxy-prefix "" \
             --extended \
@@ -256,6 +288,7 @@ jobs:
             --repo "$RELEASES_REPO" \
             --tag "$TAG" \
             --assets "$ASSETS_JSON" \
+            --downloads "$DOWNLOADS_JSON" \
             --dir artifacts \
             --extended \
             --output artifacts/latest-cn.json

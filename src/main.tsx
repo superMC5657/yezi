@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import './i18n';
+import i18n from './i18n';
 import './styles/fluent.css';
 import { initZLog } from './lib/z-log';
 import { appZoomFactor, fontScaleFor } from './utils/density';
@@ -30,7 +30,6 @@ async function bootstrap(): Promise<void> {
       }
       if (display.language) {
         document.documentElement.lang = display.language;
-        const i18n = (await import('./i18n')).default;
         void i18n.changeLanguage(display.language);
       }
     } catch {
