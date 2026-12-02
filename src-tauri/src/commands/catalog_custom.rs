@@ -9,8 +9,7 @@ use crate::AppState;
 use tauri::State;
 
 /// 生态清单仓库收录申请 Issue 页。
-pub const CATALOG_REPO_ISSUES_URL: &str =
-    "https://github.com/superMC5657/yezi-catalog/issues/new";
+pub const CATALOG_REPO_ISSUES_URL: &str = "https://github.com/superMC5657/yezi-catalog/issues/new";
 
 /// 预填正文中的本地校验说明。
 const PR_BODY_CHECK_NOTE: &str =

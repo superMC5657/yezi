@@ -383,7 +383,10 @@ mod tests {
             .parent()
             .unwrap()
             .to_path_buf();
-        tempfile::Builder::new().prefix(prefix).tempdir_in(base).unwrap()
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(base)
+            .unwrap()
     }
 
     #[test]
@@ -416,12 +419,8 @@ mod tests {
     #[test]
     fn directory_target_stays_within_recorded_dir() {
         let dir = non_temp_test_dir(".probe_in_dir_");
-        let exe_name = if cfg!(target_os = "windows") {
-            "mytool.exe"
-        } else {
-            "mytool"
-        };
-        let exe_path = dir.path().join(exe_name);
+        // 扫描器的候选名在所有平台都含 `<name>.exe`，裸名候选仅 Linux 才有。
+        let exe_path = dir.path().join("mytool.exe");
         std::fs::write(&exe_path, b"x").unwrap();
         #[cfg(unix)]
         {
