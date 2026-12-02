@@ -120,20 +120,6 @@ function isRecordCataloged(record: ReadonlyMap<string, boolean>, key: string): b
   return record.get(key) ?? false;
 }
 
-/** 判定是否为无实质元数据与星叉数的空壳占位行。 */
-export function isFavoritePlaceholderRow(app: AppSummary): boolean {
-  if (!app) return false;
-  const emptyText = (v: unknown): boolean => typeof v !== 'string' || v.trim() === '';
-  return (
-    emptyText(app.description) &&
-    emptyText(app.description_en) &&
-    emptyText(app.latest_version) &&
-    emptyText(app.icon) &&
-    (app.stars ?? 0) === 0 &&
-    (app.forks ?? 0) === 0
-  );
-}
-
 /** 图标为空或非远端 URL 时需要触发轮换回填。 */
 export function needsFavoriteIconWarm(icon: unknown): boolean {
   if (typeof icon !== 'string') return true;

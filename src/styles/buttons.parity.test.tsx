@@ -259,20 +259,14 @@ describe('Component sibling button parity', () => {
         onOpenDetail={() => {}}
         onQuickInstall={() => {}}
         onMoveInApp={() => {}}
-        showLoadDetail={true}
-        onLoadDetail={() => {}}
       />,
     );
     const moveIn = getByTestId('move-in-acme/tool');
-    const loadDetail = getByTestId('load-detail-acme/tool');
     const installBtn = container.querySelector('.btn-install') as HTMLElement;
     expect(moveIn.className).toContain('btn-compact');
-    expect(loadDetail.className).toContain('btn-compact');
     expect(installBtn).toBeTruthy();
     expect(moveIn.style.padding).toBe('');
     expect(moveIn.style.height).toBe('');
-    expect(loadDetail.style.padding).toBe('');
-    expect(loadDetail.style.height).toBe('');
   });
 
   it('InlineConfirmButton supports typed size prop and propagates to cancel button', () => {

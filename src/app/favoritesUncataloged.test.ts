@@ -9,7 +9,6 @@ import { normalizeId, normalizeIdLowerSet } from '../services/normalizeId';
 import {
   buildRecordCatalogedMap,
   favoriteSummaryFromDetail,
-  isFavoritePlaceholderRow,
   makeFavoritePlaceholderSummary,
   markFavoriteRowByRecord,
   markFavoriteUncatalogedRow,
@@ -219,17 +218,6 @@ describe('buildRecordCatalogedMap (record wins, false wins)', () => {
     expect(map.get('o/old')).toBe(false);
     expect(map.size).toBe(1);
     expect(buildRecordCatalogedMap(undefined, null).size).toBe(0);
-  });
-
-  it('占位行判定：空壳即占位，富卡行（任一实质字段非空）即非占位', () => {
-    expect(isFavoritePlaceholderRow(makeFavoritePlaceholderSummary('o/x'))).toBe(true);
-    expect(
-      isFavoritePlaceholderRow({ ...makeFavoritePlaceholderSummary('o/x'), description: 'desc' }),
-    ).toBe(false);
-    expect(
-      isFavoritePlaceholderRow({ ...makeFavoritePlaceholderSummary('o/x'), stars: 10 }),
-    ).toBe(false);
-    expect(isFavoritePlaceholderRow(null as unknown as AppSummary)).toBe(false);
   });
 });
 

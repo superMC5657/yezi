@@ -756,7 +756,6 @@
     "starred_zero_desc": "This account hasn't starred any public repositories.",
     "not_synced_title": "Browse GitHub Stars",
     "not_synced_desc": "Enter a username and click Browse to page through stars, newest first.",
-    "load_detail": "Load details",
     "watch_released": "Watched {{name}} released {{version}}",
     "dismiss_watch": "Got it",
     "watch_updates_title": "New releases",

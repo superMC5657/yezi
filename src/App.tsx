@@ -607,7 +607,6 @@ export const App: React.FC = () => {
                 allApps={allFavoritesPoolApps}
                 onConfirmPlatformOtherIds={confirmPlatformOtherIds}
                 catalogApps={mergedAppsForJoins}
-                onLoadUncatalogedDetail={loadUncatalogedDetail}
                 watchNotifications={watchNotifications}
                 onDismissWatch={handleDismissWatchNotification}
                 onEnterWatchedTab={handleEnterWatchedTab}

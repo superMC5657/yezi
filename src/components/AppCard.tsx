@@ -1,10 +1,9 @@
 import React, { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { Inbox, Download } from 'lucide-react';
-import { AppSummary, FeedbackScope } from '../types';
+import { Inbox } from 'lucide-react';
+import { AppSummary } from '../types';
 import { AppIconFrame } from './AppIconFrame';
-import { FeedbackMenu } from './FeedbackMenu';
 import { InstallActionButton } from './InstallActionButton';
 import { StarTag } from './StarTag';
 import { cardActivationKeyDown, cardDescription } from './cardDisplay';
@@ -41,15 +40,8 @@ interface AppCardProps {
   isMovingIn?: boolean;
   /** 草稿已存在（隐藏移入入口，避免重复添加）。 */
   isCustomExisting?: boolean;
-  /** 占位行手动加载详情开关（点击触发 `onLoadDetail`）。 */
-  showLoadDetail?: boolean;
-  onLoadDetail?: (id: string) => void;
-  /** 推荐理由（精选页传入，已格式化）：描述下方一行次要文字，缺席不渲染。 */
-  reasonText?: string;
   /** 商业软件平替命中词（搜索结果页按需传入）：以 `.status-tag` 展示「可替代 X」。 */
   alternativeHint?: string;
-  /** 推荐负反馈入口（精选页推荐区块传入）：「不感兴趣」与「少推这类」，缺席不渲染菜单。 */
-  onDismiss?: (app: AppSummary, scope: FeedbackScope) => void;
 }
 
 function isAppVisualEqual(prev: AppSummary, next: AppSummary): boolean {
@@ -104,16 +96,12 @@ function areAppCardPropsEqual(prev: AppCardProps, next: AppCardProps): boolean {
     (prev.eager ?? false) === (next.eager ?? false) &&
     (prev.isMovingIn ?? false) === (next.isMovingIn ?? false) &&
     (prev.isCustomExisting ?? false) === (next.isCustomExisting ?? false) &&
-    (prev.showLoadDetail ?? false) === (next.showLoadDetail ?? false) &&
-    prev.reasonText === next.reasonText &&
     prev.alternativeHint === next.alternativeHint &&
-    prev.onDismiss === next.onDismiss &&
     prev.onOpenDetail === next.onOpenDetail &&
     prev.onQuickInstall === next.onQuickInstall &&
     prev.onToggleFavorite === next.onToggleFavorite &&
     prev.onToggleWatch === next.onToggleWatch &&
-    prev.onMoveInApp === next.onMoveInApp &&
-    prev.onLoadDetail === next.onLoadDetail
+    prev.onMoveInApp === next.onMoveInApp
   );
 }
 
@@ -136,11 +124,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   onMoveInApp,
   isMovingIn = false,
   isCustomExisting = false,
-  showLoadDetail = false,
-  onLoadDetail,
-  reasonText,
   alternativeHint,
-  onDismiss,
 }) => {
   const { t, i18n } = useTranslation();
   const displayName = app.name;
@@ -165,9 +149,6 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   const moveInLabel = isMovingIn
     ? t('custom.moving_in')
     : t('custom.move_in');
-  // 占位行手动加载：仅调用方显式传入 showLoadDetail 时渲染，点击拉详情升级富卡。
-  const showLoadRow = showLoadDetail && typeof onLoadDetail === 'function';
-  const loadDetailLabel = t('favorites.load_detail');
 
   return (
     <div
@@ -233,11 +214,6 @@ export const AppCard: React.FC<AppCardProps> = memo(({
       </div>
 
       <p className="app-desc" title={displayDesc}>{displayDesc}</p>
-      {reasonText && (
-        <p className="app-reason" title={reasonText} data-testid={`reason-${app.id}`}>
-          {reasonText}
-        </p>
-      )}
 
       <div className="app-card-footer">
         <div className="app-tags">
@@ -338,29 +314,11 @@ export const AppCard: React.FC<AppCardProps> = memo(({
             <span>{moveInLabel}</span>
           </button>
         )}
-        {showLoadRow && (
-          <button
-            type="button"
-            data-testid={`load-detail-${app.id}`}
-            className="btn-fluent btn-secondary btn-compact"
-            onClick={(e) => {
-              e.stopPropagation();
-              onLoadDetail?.(app.id);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-            title={loadDetailLabel}
-            aria-label={loadDetailLabel}
-          >
-            <Download size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>{loadDetailLabel}</span>
-          </button>
-        )}
         <InstallActionButton
           app={app}
           status={{ isInstalled, isManaged, isInstalling }}
           actions={{ onOpenDetail, onQuickInstall }}
         />
-        {onDismiss && <FeedbackMenu app={app} categoryLabel={displayCategory} onDismiss={onDismiss} />}
       </div>
     </div>
   );

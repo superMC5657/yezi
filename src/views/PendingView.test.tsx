@@ -1140,7 +1140,7 @@ describe('PendingView 富卡 stars/forks 取真值（pendingDraftToAppSummary）
     expect(document.querySelector('.pending-editor .app-tag-star')?.textContent).toContain('12.0k');
   });
 
-  it('收录富卡（AppCard）渲染关注与收藏按钮占位，点击安全无副作用（NOOP）', async () => {
+  it('收录富卡（AppCard）预览整体 inert，渲染关注与收藏按钮占位，点击安全无副作用（NOOP）', async () => {
     await i18n.changeLanguage('zh-CN');
     const entry = draftEntry({ id: 'o/a', status: 'collected' });
     await renderPending({
@@ -1149,6 +1149,11 @@ describe('PendingView 富卡 stars/forks 取真值（pendingDraftToAppSummary）
     });
     fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
     fireEvent.click(screen.getByText('o/a'));
+
+    // 预览容器 inert：整卡、关注/收藏与主操作按钮一并不可点击、不可聚焦
+    const preview = screen.getByTestId('pending-card-preview');
+    expect(preview.hasAttribute('inert')).toBe(true);
+    expect(preview.querySelector('.btn-install')).not.toBeNull();
 
     const headerButtons = document.querySelectorAll('.pending-editor .app-card-header .btn-fav-card');
     expect(headerButtons.length).toBe(2);
