@@ -121,17 +121,13 @@ pub fn default_portable_base_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(app_data) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(app_data)
-                .join("Programs")
-                .join("yezi-apps");
+            return PathBuf::from(app_data).join("Programs").join("yezi-apps");
         }
     }
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home)
-                .join("Applications")
-                .join("yezi-apps");
+            return PathBuf::from(home).join("Applications").join("yezi-apps");
         }
     }
     #[cfg(target_os = "linux")]
@@ -1086,10 +1082,7 @@ mod shortcut_name_tests {
             assert!(!arg.contains("evil") && !arg.contains("Remove-Item"));
         }
         let get = |k: &str| envs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
-        assert_eq!(
-            get("YEZI_LNK_TARGET"),
-            Some(exe.as_os_str().to_os_string())
-        );
+        assert_eq!(get("YEZI_LNK_TARGET"), Some(exe.as_os_str().to_os_string()));
         assert_eq!(
             get("YEZI_LNK_WORKDIR"),
             Some(exe.parent().unwrap().as_os_str().to_os_string())
