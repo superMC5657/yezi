@@ -12,7 +12,6 @@ import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, res
 import { useAppContextProps } from '../app/AppContext';
 import { isPlatformLoading, type PlatformId } from '../lib/platformFilter';
 import { normalizeId, normalizeIdLowerSet } from '../services/normalizeId';
-import { isFavoritePlaceholderRow } from '../app/favoritesUncataloged';
 import { queueAssembledRowIcons } from '../services/iconStore';
 import {
   isInstalled as selectIsInstalled,
@@ -33,8 +32,6 @@ interface FavoritesViewProps extends ViewAppActions {
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
   /** 合并后目录全量，供 Star 页显式标注已收录与本地角标。 */
   catalogApps?: readonly AppSummary[];
-  /** 占位行手动加载（缓存缺失空壳行经行内按钮拉详情升级富卡；缺席即无按钮）。 */
-  onLoadUncatalogedDetail?: (id: string) => void;
   /** 关注应用的待处理新版本提醒（经 yezi://watch-updated 聚合）；有提醒时默认落在「关注」签。 */
   watchNotifications?: WatchUpdatedPayload[];
   onDismissWatch?: (appId: string) => void;
@@ -64,7 +61,6 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     onQuickInstall = noopAction,
     onToggleFavorite = noopAction,
     onToggleWatch,
-    onLoadUncatalogedDetail,
     watchNotifications = [],
     onDismissWatch,
     onEnterWatchedTab,
@@ -253,8 +249,6 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
                 isInstalling={installingIds?.has(normalizeId(app.id))}
                 isFavorite={true}
                 isWatched={watchedIdsLower.has(normalizeId(app.id))}
-                showLoadDetail={onLoadUncatalogedDetail !== undefined && isFavoritePlaceholderRow(app)}
-                onLoadDetail={onLoadUncatalogedDetail}
                 onOpenDetail={onOpenDetail}
                 onQuickInstall={onQuickInstall}
                 onToggleFavorite={onToggleFavorite}
@@ -305,8 +299,6 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
                   isInstalling={installingIds?.has(normalizeId(app.id))}
                   isFavorite={favoriteIdsLower.has(normalizeId(app.id))}
                   isWatched={true}
-                  showLoadDetail={onLoadUncatalogedDetail !== undefined && isFavoritePlaceholderRow(app)}
-                  onLoadDetail={onLoadUncatalogedDetail}
                   onOpenDetail={onOpenDetail}
                   onQuickInstall={onQuickInstall}
                   onToggleFavorite={onToggleFavorite}

@@ -756,7 +756,6 @@
     "starred_zero_desc": "该账号还没有 Star 任何公开仓库。",
     "not_synced_title": "查看 GitHub Star",
     "not_synced_desc": "输入用户名后点击「查看」，按 Star 时间逐页浏览。",
-    "load_detail": "加载详情",
     "watch_released": "你关注的 {{name}} 发布了 {{version}}",
     "dismiss_watch": "知道了",
     "watch_updates_title": "有新版本",

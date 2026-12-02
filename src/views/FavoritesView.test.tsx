@@ -106,38 +106,6 @@ describe('rows kept and counts from full sets', () => {
     expect(container.textContent).toContain('AppA');
     expect(screen.getByRole('tab', { name: '收藏 1' })).not.toBeNull();
   });
-
-  it('占位行渲染行内加载按钮并透传 id；富卡行无按钮', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const placeholder = makeFavoritePlaceholderSummary('Unknown/App');
-    const rich = makeApp({ id: 'owner/app-a', name: 'AppA' });
-    const onLoadUncatalogedDetail = vi.fn(async () => {});
-    const { container } = render(
-      <FavoritesView
-        apps={[placeholder, rich]}
-        favoriteIds={new Set(['Unknown/App', 'owner/app-a'])}
-        onLoadUncatalogedDetail={onLoadUncatalogedDetail}
-        {...baseLocal}
-      />,
-    );
-    const buttons = container.querySelectorAll('[data-testid^="load-detail-"]');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0].textContent).toContain('加载详情');
-    fireEvent.click(buttons[0]);
-    expect(onLoadUncatalogedDetail).toHaveBeenCalledWith('Unknown/App');
-  });
-
-  it('未传 onLoadUncatalogedDetail 时占位行无加载按钮', () => {
-    const placeholder = makeFavoritePlaceholderSummary('Unknown/App');
-    const { container } = render(
-      <FavoritesView
-        apps={[placeholder]}
-        favoriteIds={new Set(['Unknown/App'])}
-        {...baseLocal}
-      />,
-    );
-    expect(container.querySelectorAll('[data-testid^="load-detail-"]')).toHaveLength(0);
-  });
 });
 
 describe('watch release alerts live on the Watched tab', () => {
