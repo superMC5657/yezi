@@ -1,25 +1,5 @@
 /* components-featured.css · 精选页：推荐理由、负反馈菜单、个性化关闭提示条、货架卡片网格、兴趣选择卡 */
 
-/* 行式卡片中的推荐理由：位于描述之后，次要文字，单行省略 */
-.app-reason {
-  flex: 0 1 auto;
-  max-width: 32%;
-  margin: 0;
-  font-size: var(--font-xs);
-  line-height: 1.4;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-@media (max-width: 1024px) {
-  .app-reason {
-    display: none;
-  }
-}
-
 /* 推荐负反馈菜单 */
 .card-feedback {
   position: relative;
