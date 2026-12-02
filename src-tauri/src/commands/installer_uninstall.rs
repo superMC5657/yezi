@@ -8,9 +8,12 @@ pub(crate) fn resolve_managed_app_id(raw: &str) -> Result<String, String> {
     super::require_app_id(raw)
 }
 
-/// 判断安装方式是否为便携解压版（`.zip` 与 `.tar.*` 统一走便携清理路径）。
+/// 判断安装方式是否为便携版（`.zip`、`.tar.*` 与单文件便携二进制统一走便携清理路径）。
 pub(crate) fn is_portable_install_method(method: &str) -> bool {
-    matches!(method, "portable_zip" | "portable_tarball")
+    matches!(
+        method,
+        "portable_zip" | "portable_tarball" | "portable_binary"
+    )
 }
 
 /// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
@@ -411,9 +414,10 @@ mod portable_uninstall_safety_tests {
     }
 
     #[test]
-    fn portable_method_covers_zip_and_tarball() {
+    fn portable_method_covers_zip_tarball_and_binary() {
         assert!(super::is_portable_install_method("portable_zip"));
         assert!(super::is_portable_install_method("portable_tarball"));
+        assert!(super::is_portable_install_method("portable_binary"));
         assert!(!super::is_portable_install_method("msi"));
         assert!(!super::is_portable_install_method("setup_exe"));
         assert!(!super::is_portable_install_method("system_import"));

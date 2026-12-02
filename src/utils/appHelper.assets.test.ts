@@ -101,7 +101,7 @@ describe('isInstallableAssetKind', () => {
   });
 
   it('portable_tarball：本平台可装（os 一致或 all），跨平台仅下载', () => {
-    for (const k of ['portable_tarball', 'Portable_Tarball']) {
+    for (const k of ['portable_tarball', 'Portable_Tarball', 'portable_binary', 'Portable_Binary']) {
       // os 匹配 => 可装
       expect(isInstallableAssetKind(k, 'linux', 'linux')).toBe(true);
       expect(isInstallableAssetKind(k, 'macos', 'macos')).toBe(true);
@@ -125,6 +125,8 @@ describe('isInstallableAssetKind', () => {
     expect(isInstallableAssetKind('portable_tarball', 'linux', undefined)).toBe(false);
     expect(isInstallableAssetKind('portable_tarball', 'linux', null as unknown as string)).toBe(false);
     expect(isInstallableAssetKind('portable_tarball', 'linux', '')).toBe(false);
+    expect(isInstallableAssetKind('portable_binary', 'linux')).toBe(false);
+    expect(isInstallableAssetKind('portable_binary', 'linux', '')).toBe(false);
   });
 
   it('tar 裸名无 os 场景：未解析出 os 的 tar.gz 只下载不安装', () => {
@@ -167,8 +169,9 @@ describe('sortAssetsByRelevance', () => {
     expect(names[0]).toBe('app-1.0-x86_64.deb');
   });
 
-  it('tar 便携包垫底：有原生包永远选原生，只有 tar 时才选中', () => {
+  it('tar 与单文件二进制便携包垫底：有原生包永远选原生，tar 优于单文件 bin', () => {
     const mixed = [
+      { name: 'app-linux-x86_64', os: 'linux', arch: 'x86_64', kind: 'portable_binary' },
       { name: 'app-1.0-x86_64.tar.gz', os: 'linux', arch: 'x86_64', kind: 'portable_tarball' },
       { name: 'app-1.0-x86_64.deb', os: 'linux', arch: 'x86_64', kind: 'deb' },
       { name: 'app-1.0-x86_64.zip', os: 'linux', arch: 'x86_64', kind: 'portable_zip' },
@@ -178,7 +181,27 @@ describe('sortAssetsByRelevance', () => {
       'app-1.0-x86_64.deb',
       'app-1.0-x86_64.zip',
       'app-1.0-x86_64.tar.gz',
+      'app-linux-x86_64',
     ]);
+  });
+
+  it('同分时后端标记的首选资产排在前面，不被文件名顺序压过', () => {
+    const tied = [
+      { name: 'aux-linux-x86_64', os: 'linux', arch: 'x86_64', kind: 'portable_binary' },
+      { name: 'tool-linux-x86_64', os: 'linux', arch: 'x86_64', kind: 'portable_binary', recommended: true },
+    ];
+    expect(sortAssetsByRelevance(tied, 'linux', 'x86_64').map((a) => a.name)).toEqual([
+      'tool-linux-x86_64',
+      'aux-linux-x86_64',
+    ]);
+  });
+
+  it('首选标记只打破平局，不改变档位：原生包仍排在被标记的便携二进制之前', () => {
+    const mixed = [
+      { name: 'tool-linux-x86_64', os: 'linux', arch: 'x86_64', kind: 'portable_binary', recommended: true },
+      { name: 'tool-1.0-x86_64.deb', os: 'linux', arch: 'x86_64', kind: 'deb' },
+    ];
+    expect(sortAssetsByRelevance(mixed, 'linux', 'x86_64')[0].name).toBe('tool-1.0-x86_64.deb');
   });
 
   it('不修改入参数组，分数相同时按文件名稳定排序', () => {

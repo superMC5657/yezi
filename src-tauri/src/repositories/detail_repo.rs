@@ -352,6 +352,7 @@ mod tests {
             os: "windows".to_string(),
             arch: "universal".to_string(),
             kind: "portable_zip".to_string(),
+            recommended: false,
         }];
         db.save_app_detail("p0deje/maccy", &poisoned_detail)
             .unwrap();

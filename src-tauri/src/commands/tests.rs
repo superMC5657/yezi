@@ -11,6 +11,7 @@ fn test_select_best_asset() {
             os: "macos".to_string(),
             arch: "universal".to_string(),
             kind: "dmg".to_string(),
+            recommended: false,
         },
         crate::models::ReleaseAsset {
             name: "app-setup.exe".to_string(),
@@ -20,6 +21,7 @@ fn test_select_best_asset() {
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
             kind: "setup_exe".to_string(),
+            recommended: false,
         },
         crate::models::ReleaseAsset {
             name: "app-linux.AppImage".to_string(),
@@ -29,6 +31,7 @@ fn test_select_best_asset() {
             os: "linux".to_string(),
             arch: "x86_64".to_string(),
             kind: "appimage".to_string(),
+            recommended: false,
         },
     ];
 
@@ -52,6 +55,7 @@ fn test_select_best_asset_arch_priority() {
             os: "windows".to_string(),
             arch: "aarch64".to_string(),
             kind: "setup_exe".to_string(),
+            recommended: false,
         },
         crate::models::ReleaseAsset {
             name: "rustdesk-1.4.9-x86_64.msi".to_string(),
@@ -61,6 +65,7 @@ fn test_select_best_asset_arch_priority() {
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
             kind: "msi".to_string(),
+            recommended: false,
         },
     ];
 

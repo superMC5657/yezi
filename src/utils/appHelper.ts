@@ -180,11 +180,17 @@ export function isProductAssetName(name: string): boolean {
   return true;
 }
 
+/** 判断资产类型是否属于免安装便携系列（zip / tarball / 单文件二进制）。 */
+export function isPortableAssetKind(kind: string): boolean {
+  const k = (kind || '').toLowerCase();
+  return k === 'portable_zip' || k === 'portable_tarball' || k === 'portable_binary';
+}
+
 /** 判断资产类型是否支持在当前宿主原生安装或便携接入（便携包仅限与宿主同 OS 或 `all`）。 */
 export function isInstallableAssetKind(kind: string, hostOs: string, assetOs?: string): boolean {
   const k = (kind || '').toLowerCase();
   const os = (hostOs || '').toLowerCase();
-  if (k === 'portable_zip' || k === 'portable_tarball') {
+  if (isPortableAssetKind(k)) {
     if (assetOs === undefined || assetOs === null) return false;
     const aOs = String(assetOs).toLowerCase();
     if (!aOs) return false;
@@ -196,8 +202,9 @@ export function isInstallableAssetKind(kind: string, hostOs: string, assetOs?: s
   return false;
 }
 
-/** 便携包类型档位单映射（与后端 SCORE_ASSET_KIND_* 对齐，tar +5 < zip +10 < 原生，垫底）。 */
+/** 便携包类型档位单映射（与后端 SCORE_ASSET_KIND_* 对齐，binary +3 < tar +5 < zip +10 < 原生，垫底）。 */
 const PORTABLE_KIND_TIER_SCORE: Record<string, number> = {
+  portable_binary: 3,
   portable_tarball: 5,
   portable_zip: 10,
 };
@@ -232,6 +239,7 @@ interface AssetRelevance {
   arch: string;
   kind: string;
   name: string;
+  recommended?: boolean;
 }
 
 /** 计算资产相对宿主的匹配分（与后端 `score_asset` 权重对齐）。 */
@@ -252,7 +260,7 @@ function scoreAssetRelevance(a: AssetRelevance, hostOs: string, hostArch: string
   return score;
 }
 
-/** 按宿主相关度降序排列资产副本（同分按文件名排序）。 */
+/** 按宿主相关度降序排列资产副本（同分时后端标记的首选资产在前，其余按文件名排序）。 */
 export function sortAssetsByRelevance<T extends AssetRelevance>(
   assets: T[],
   hostOs: string,
@@ -261,6 +269,7 @@ export function sortAssetsByRelevance<T extends AssetRelevance>(
   return [...assets].sort((x, y) => {
     const diff = scoreAssetRelevance(y, hostOs, hostArch) - scoreAssetRelevance(x, hostOs, hostArch);
     if (diff !== 0) return diff;
+    if (Boolean(x.recommended) !== Boolean(y.recommended)) return x.recommended ? -1 : 1;
     return x.name.localeCompare(y.name);
   });
 }
