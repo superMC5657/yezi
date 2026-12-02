@@ -60,6 +60,9 @@ pub struct ReleaseAsset {
     pub os: String,
     pub arch: String,
     pub kind: String,
+    /// 后端按宿主平台与仓库名择出的首选资产（至多一个）；前端在同分资产间据此打破平局。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

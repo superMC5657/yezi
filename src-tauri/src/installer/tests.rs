@@ -137,6 +137,7 @@ fn test_tarball_score_bottom_and_no_cross_os_fallback() {
             os: os.to_string(),
             arch: arch.to_string(),
             kind: kind.to_string(),
+            recommended: false,
         }
     }
 
@@ -386,6 +387,7 @@ fn test_select_best_asset_fail_closed_no_cross_os_fallback() {
         os: foreign_os.to_string(),
         arch: "x86_64".to_string(),
         kind: "deb".to_string(),
+        recommended: false,
     }];
     assert!(
         select_best_asset(&assets).is_none(),
@@ -603,4 +605,179 @@ mod version_rules {
         // 6. 规则跳过了 v2.0.0，但推出了更新的 v2.1.0 -> 应当恢复提示！
         assert!(should_include_update("v1.0.0", "v2.1.0", Some(&skip_rule)));
     }
+}
+
+#[test]
+fn test_classify_bare_unix_binary_and_reject_extensions_and_docs() {
+    let positive = [
+        ("herdr-linux-aarch64", "linux", "aarch64"),
+        ("herdr-linux-x86_64", "linux", "x86_64"),
+        ("herdr-macos-aarch64", "macos", "aarch64"),
+        ("herdr-macos-x86_64", "macos", "x86_64"),
+        ("tool-v1.2.3-linux-amd64", "linux", "x86_64"),
+        ("tool.linux.amd64", "linux", "x86_64"),
+        ("tool-linux-1.2.3", "linux", "universal"),
+        ("mytool-darwin-arm64", "macos", "aarch64"),
+        ("tool-x86_64-unknown-linux-gnu", "linux", "x86_64"),
+        ("tool-linux-x86_64-musl", "linux", "x86_64"),
+        ("tool-linux-v1.2", "linux", "universal"),
+    ];
+    for (name, expected_os, expected_arch) in positive {
+        let (kind, os, arch) = classify_asset(name);
+        assert_eq!(
+            kind,
+            AssetKind::PortableBinary,
+            "must be PortableBinary: {name}"
+        );
+        assert_eq!(os, expected_os, "os mismatch for {name}");
+        assert_eq!(arch, expected_arch, "arch mismatch for {name}");
+    }
+
+    let negative = [
+        "herdr-windows-x86_64",
+        "README-linux",
+        "LICENSE-macos",
+        "SHA256SUMS-linux-amd64",
+        "checksums-linux",
+        "app-linux-x64.flatpak",
+        "app-linux-x64.tar.zst",
+        "app-linux-x64.unknown-ext",
+        "app-linux-x64.sh",
+        ".hidden-linux",
+        // 平台词之后还有其他词：同一发布里的配套工具，不是主程序
+        "app-linux-cli",
+        "tool-linux-helper-x86_64",
+        "tool-linux-installer",
+        // 缺少程序名
+        "linux-x86_64",
+    ];
+    for name in negative {
+        let (kind, _, _) = classify_asset(name);
+        assert_eq!(kind, AssetKind::Other, "must stay Other: {name}");
+    }
+}
+
+#[test]
+fn test_portable_binary_score_bottom_and_fail_closed() {
+    use crate::models::ReleaseAsset;
+    let target_os = selector::current_target_os();
+    let target_arch = selector::current_target_arch();
+
+    let mk = |os: &str, arch: &str, kind: &str, name: &str| ReleaseAsset {
+        name: name.to_string(),
+        download_url: "https://example.com/download".to_string(),
+        size_bytes: 20_000_000,
+        sha256: None,
+        os: os.to_string(),
+        arch: arch.to_string(),
+        kind: kind.to_string(),
+        recommended: false,
+    };
+
+    let tar = mk(target_os, target_arch, "portable_tarball", "app.tar.gz");
+    let bin = mk(
+        target_os,
+        target_arch,
+        "portable_binary",
+        "app-linux-x86_64",
+    );
+    assert!(selector::score_asset(&tar) > selector::score_asset(&bin));
+    assert_eq!(
+        selector::score_asset(&tar) - selector::score_asset(&bin),
+        selector::SCORE_ASSET_KIND_TARBALL - selector::SCORE_ASSET_KIND_PORTABLE_BINARY
+    );
+
+    #[cfg(target_os = "windows")]
+    let foreign_os = "linux";
+    #[cfg(target_os = "macos")]
+    let foreign_os = "linux";
+    #[cfg(target_os = "linux")]
+    let foreign_os = "macos";
+    let foreign = vec![mk(
+        foreign_os,
+        target_arch,
+        "portable_binary",
+        "herdr-foreign",
+    )];
+    assert!(select_best_asset(&foreign).is_none());
+}
+
+#[test]
+fn test_repo_name_breaks_ties_between_portable_binaries_without_beating_tarball() {
+    use crate::models::ReleaseAsset;
+    let target_os = selector::current_target_os();
+    let target_arch = selector::current_target_arch();
+
+    let mk = |kind: &str, name: &str| ReleaseAsset {
+        name: name.to_string(),
+        download_url: "https://example.com/download".to_string(),
+        size_bytes: 20_000_000,
+        sha256: None,
+        os: target_os.to_string(),
+        arch: target_arch.to_string(),
+        kind: kind.to_string(),
+        recommended: false,
+    };
+
+    // 配套工具排在最后：同分时 `max_by_key` 取最后一个，没有仓库名加成就会选错
+    let companion = mk("portable_binary", "gitsign-linux-amd64");
+    let main = mk("portable_binary", "cosign-linux-amd64");
+    let assets = vec![main.clone(), companion.clone()];
+
+    let picked = select_best_asset_for_repo(&assets, "cosign").unwrap();
+    assert_eq!(picked.name, main.name);
+    // 仓库名比较忽略大小写与分隔符
+    let picked = select_best_asset_for_repo(&assets, "Cosign").unwrap();
+    assert_eq!(picked.name, main.name);
+
+    assert_eq!(
+        selector::score_asset_for_repo(&main, "cosign"),
+        selector::score_asset(&main) + selector::SCORE_ASSET_NAME_MATCHES_REPO
+    );
+    assert_eq!(
+        selector::score_asset_for_repo(&companion, "cosign"),
+        selector::score_asset(&companion)
+    );
+    // 空仓库名不产生加成
+    assert_eq!(
+        selector::score_asset_for_repo(&main, ""),
+        selector::score_asset(&main)
+    );
+
+    // 加成不会让便携二进制超过 tarball
+    let tar = mk("portable_tarball", "app.tar.gz");
+    assert!(selector::score_asset_for_repo(&main, "cosign") < selector::score_asset(&tar));
+    // 非便携二进制不吃加成
+    assert_eq!(
+        selector::score_asset_for_repo(&tar, "app"),
+        selector::score_asset(&tar)
+    );
+}
+
+#[test]
+fn test_mark_recommended_asset_flags_only_the_repo_named_binary() {
+    use crate::models::ReleaseAsset;
+    let target_os = selector::current_target_os();
+    let target_arch = selector::current_target_arch();
+    let mk = |name: &str| ReleaseAsset {
+        name: name.to_string(),
+        download_url: "https://example.com/download".to_string(),
+        size_bytes: 20_000_000,
+        sha256: None,
+        os: target_os.to_string(),
+        arch: target_arch.to_string(),
+        kind: "portable_binary".to_string(),
+        recommended: true,
+    };
+    let mut assets = vec![mk("cosign-linux-amd64"), mk("gitsign-linux-amd64")];
+    mark_recommended_asset(&mut assets, "cosign");
+    assert_eq!(
+        assets.iter().map(|a| a.recommended).collect::<Vec<_>>(),
+        vec![true, false],
+        "旧标记被清除，仅仓库同名二进制被标记"
+    );
+
+    let mut empty: Vec<ReleaseAsset> = Vec::new();
+    mark_recommended_asset(&mut empty, "cosign");
+    assert!(empty.is_empty());
 }

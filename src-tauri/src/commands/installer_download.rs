@@ -139,7 +139,10 @@ pub(crate) async fn select_download_asset(
     };
 
     let asset = selected_asset
-        .or_else(|| super::select_best_asset(&detail.releases).cloned())
+        .or_else(|| {
+            crate::installer::select_best_asset_for_repo(&detail.releases, &detail.core.repo)
+                .cloned()
+        })
         .ok_or_else(|| missing_asset_err.to_string())?;
 
     Ok((detail, asset))
@@ -260,6 +263,7 @@ mod download_fallback_tests {
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
             kind: "portable_zip".to_string(),
+            recommended: false,
         }
     }
 

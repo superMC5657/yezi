@@ -46,7 +46,7 @@
 - **版本比较**：剥离 `<字母前缀>-v<semver>` 形态的组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`），复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）保持原有判定。
 - **更新检查**：`check_for_updates` 对 Node 全局包优先查询公开 npm registry（读取 npmrc 时仅取无 userinfo 的 `http(s)` `registry=`；scoped 包 `/latest` 返回 404/405 时改读 packument `dist-tags.latest`），失败记一行 `[updater] npm registry fallback` 并回退 GitHub Release。
 - **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。
-- **`system_import` 卸载**：只运行官方卸载程序；找不到时报错并提示「从列表移除」，**绝不自行删除外部目录**。`portable_zip` 卸载维持便携隔离目录清理策略。
+- **`system_import` 卸载**：只运行官方卸载程序；找不到时报错并提示「从列表移除」，**绝不自行删除外部目录**。`portable_zip` / `portable_tarball` / `portable_binary` 卸载维持便携隔离目录清理策略。
 - **版本未知的应用与手动探测版本**：注册表 `DisplayVersion`、PE 版本资源等都读不到时，本地版本留空并显示「版本未知」，不以收录库的最新版冒充；版本为空的应用不参与更新判定（`is_version_newer` 任一侧为空即返回 `false`），其启动、卸载、锁定、隐藏与取消管理不受影响。用户可对**单个**版本未知的非 Node 应用在「我的应用」行内更多菜单触发「探测版本」（命令 `probe_app_version`，参数 `{ appId }`），经二次确认后才运行：
   - **目标**：只运行已纳管记录解析出的主程序（Windows 仅 `.exe`；排除 `.lnk` / `.cmd` / `.ps1`、`.desktop`、`.app` 目录与安装包形态路径，临时下载目录及 `-setup.exe` 等沿用启动路径的安装包守卫）；Node 全局包版本取自 `package.json`，不提供该入口。
   - **执行**：参数固定为 `--version`、以参数数组直接运行（不经 shell）、工作目录为主程序所在目录、stdin 置空、Windows `CREATE_NO_WINDOW`；stdout 与 stderr 各只读取前 16 KiB，5 秒未退出即终止进程并取已读到的输出；退出码不参与判定。图形程序忽略 `--version` 时超时且无输出，如实报错而不猜测版本。

@@ -255,6 +255,8 @@ async fn resolve_forge_detail(
     if let Some(ref cat) = catalog_item {
         cat.overlay_detail_core(&mut detail.core);
     }
+    let repo_name = detail.core.repo.clone();
+    crate::installer::mark_recommended_asset(&mut detail.releases, &repo_name);
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {

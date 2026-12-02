@@ -11,6 +11,7 @@ const INSTALL_METHOD_LABELS: Readonly<Record<string, string>> = {
   installer: 'Installer',
   portable_zip: 'Portable',
   portable_tarball: 'Portable',
+  portable_binary: 'Portable',
   dmg: 'DMG',
   pkg: 'PKG',
   deb: 'DEB',

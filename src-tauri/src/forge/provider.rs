@@ -94,6 +94,7 @@ pub(crate) fn parse_assets(
                 os,
                 arch,
                 kind,
+                recommended: false,
             }
         })
         .collect()

@@ -404,6 +404,7 @@ pub(crate) async fn fill_release_checksums(
 fn build_release_assets(
     assets: Vec<GitHubAssetResponse>,
     checksums: &HashMap<String, String>,
+    repo: &str,
 ) -> Vec<ReleaseAsset> {
     let mut releases = Vec::new();
     for asset in assets {
@@ -423,11 +424,13 @@ fn build_release_assets(
             os,
             arch,
             kind,
+            recommended: false,
         });
     }
 
     // 按当前宿主系统和 CPU 架构智能打分降序排列，最优资产置于 index 0
-    releases.sort_by_key(|b| std::cmp::Reverse(crate::installer::score_asset(b)));
+    releases.sort_by_key(|b| std::cmp::Reverse(crate::installer::score_asset_for_repo(b, repo)));
+    crate::installer::mark_recommended_asset(&mut releases, repo);
     releases
 }
 
@@ -1066,7 +1069,7 @@ impl CatalogService {
             Self::extract_and_strip_logo_from_readme(&raw_readme, &owner, &repo);
         let readme_markdown = Self::rewrite_readme_images(&cleaned_readme, &owner, &repo);
 
-        let releases = build_release_assets(release_resp.assets, &checksums);
+        let releases = build_release_assets(release_resp.assets, &checksums, &repo);
 
         let final_platforms = super::detail_assets::platforms_with_catalog_priority(
             &releases,
@@ -1862,6 +1865,7 @@ mod tests {
                 os: "windows".to_string(),
                 arch: "universal".to_string(),
                 kind: "portable_zip".to_string(),
+                recommended: false,
             }],
             cached_at: Some(12345),
             is_stale: Some(true),

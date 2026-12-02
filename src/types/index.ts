@@ -39,6 +39,8 @@ export interface ReleaseAsset {
   os: string;
   arch: string;
   kind: string;
+  /** 后端按宿主平台与仓库名择出的首选资产（至多一个）；缺省视为 false。 */
+  recommended?: boolean;
 }
 
 export interface AppDetail {

@@ -4,7 +4,7 @@ import '../../i18n';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, OAuthUser, ReleaseAsset } from '../../types';
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
-import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
+import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
 import { InstallActions } from './InstallActions';
 import { AssetList } from './AssetList';
@@ -334,9 +334,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     try {
       setIsInstalling(true);
       let customInstallDir: string | undefined = undefined;
-      // 如果目标是免安装便携版 (PortableZip / PortableTarball)，调用系统原生文件夹选择器让用户自主指定安装/解压位置
-      const portableKind = (primaryAsset?.kind || '').toLowerCase();
-      if (portableKind === 'portable_zip' || portableKind === 'portable_tarball') {
+      // 如果目标是免安装便携版 (PortableZip / PortableTarball / PortableBinary)，调用系统原生文件夹选择器让用户自主指定安装/解压位置
+      if (isPortableAssetKind(primaryAsset?.kind || '')) {
         const picked = await tauriApi.selectFolder();
         if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) {
           return;

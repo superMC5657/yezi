@@ -134,6 +134,7 @@ pub fn is_valid_installer_asset(name: &str, size_bytes: u64) -> bool {
         | crate::installer::AssetKind::Apk => true,
         crate::installer::AssetKind::PortableZip => true,
         crate::installer::AssetKind::PortableTarball => true,
+        crate::installer::AssetKind::PortableBinary => true,
         crate::installer::AssetKind::Other => {
             // msix 扩展名支持
             lower.ends_with(".msix")
@@ -220,9 +221,11 @@ pub fn heal_cached_detail(
             .releases
             .retain(|r| is_valid_installer_asset(&r.name, r.size_bytes));
         refresh_release_assets_classification(&mut detail.releases);
+        let repo = detail.core.repo.clone();
         detail
             .releases
-            .sort_by_key(|b| std::cmp::Reverse(crate::installer::score_asset(b)));
+            .sort_by_key(|b| std::cmp::Reverse(crate::installer::score_asset_for_repo(b, &repo)));
+        crate::installer::mark_recommended_asset(&mut detail.releases, &repo);
         detail.core.platforms = platforms_with_catalog_priority(
             &detail.releases,
             catalog_item.map(|i| i.platforms.as_slice()),
@@ -452,6 +455,7 @@ pub(crate) fn lite_platforms_for_github_assets(
             os: String::new(),
             arch: String::new(),
             kind: String::new(),
+            recommended: false,
         })
         .collect();
     platforms_from_assets(&lite)
@@ -532,6 +536,7 @@ mod tests {
                 os: String::new(),
                 arch: String::new(),
                 kind: String::new(),
+                recommended: false,
             }
         }
 
@@ -568,6 +573,7 @@ mod tests {
                 os: String::new(),
                 arch: String::new(),
                 kind: String::new(),
+                recommended: false,
             }
         }
 
@@ -599,6 +605,26 @@ mod tests {
 
         // .app.tar.gz is a binary bundle archive, not a source tarball
         assert!(is_valid_installer_asset("Maccy.app.tar.gz", 5_288_775));
+
+        // 无后缀 Unix 单文件二进制放行并正确推导 linux / macos 平台，文档/占位包/Windows 无后缀仍过滤
+        let bare_unix = vec![
+            make_asset("herdr-linux-aarch64", 26_600_000),
+            make_asset("herdr-linux-x86_64", 28_900_000),
+            make_asset("herdr-macos-aarch64", 21_500_000),
+            make_asset("herdr-macos-x86_64", 23_200_000),
+            make_asset("README-linux", 2_000_000),
+            make_asset("herdr-windows-x86_64", 25_000_000),
+            make_asset("tiny-linux-x86_64", 500_000),
+        ];
+        assert_eq!(
+            platforms_from_assets(&bare_unix),
+            vec!["macos".to_string(), "linux".to_string()]
+        );
+        assert!(!is_valid_installer_asset("README-linux", 2_000_000));
+        assert!(!is_valid_installer_asset(
+            "herdr-windows-x86_64",
+            25_000_000
+        ));
     }
 
     #[test]
@@ -728,6 +754,7 @@ mod tests {
             os: String::new(),
             arch: String::new(),
             kind: String::new(),
+            recommended: false,
         }];
 
         // 收录库非空时优先取收录库（保留 android / ios / macos 等）

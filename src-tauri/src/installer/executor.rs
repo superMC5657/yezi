@@ -297,6 +297,27 @@ async fn execute_installation_inner(
             .await
             .map_err(|e| e.to_string())?
         }
+        AssetKind::PortableBinary => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let (path, id, name, dir) =
+                    owned_portable_args(installer_path, app_id, app_name, custom_portable_dir);
+                tokio::task::spawn_blocking(move || {
+                    portable::install_portable_binary_with_name(
+                        &path,
+                        &id,
+                        name.as_deref(),
+                        dir.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                platform_skipped("当前平台跳过单文件便携二进制安装", installer_path)
+            }
+        }
         AssetKind::Dmg => run_on_target!(
             macos => macos::install_dmg(installer_path).await,
             skip => "非 macOS 平台跳过 DMG 挂载与解构安装", installer_path

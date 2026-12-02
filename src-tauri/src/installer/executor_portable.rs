@@ -347,6 +347,53 @@ pub fn install_portable_zip_with_name(
     )
 }
 
+/// 便携安装统一暂存事务：创建父目录与 `StagingDirGuard`，调用 `populate(&staging_dir)` 写入内容并返回
+/// `(promote_dir, staged_main_exe)`，再原子提交至 `app_dir`（失败自动保留旧版）并在 Windows 上按需建快捷方式。
+fn commit_portable_staging<F>(
+    app_dir: &Path,
+    shortcut_label: &str,
+    success_prefix: &str,
+    populate: F,
+) -> Result<InstallOutcome, String>
+where
+    F: FnOnce(&Path) -> Result<(PathBuf, Option<PathBuf>), String>,
+{
+    if let Some(parent) = app_dir.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
+    }
+    let staging_path = sibling_temp_dir(app_dir, "stage")?;
+    let mut staging_guard = StagingDirGuard::new(staging_path);
+    let staging_dir = staging_guard.path().to_path_buf();
+
+    let (promote_dir, staged_main_exe) = populate(&staging_dir)?;
+
+    atomic_swap_dir(&promote_dir, app_dir)?;
+    if promote_dir == staging_dir {
+        staging_guard.disarm();
+    }
+    // tarball 剥离唯一顶层目录时 promote_dir 是 staging_dir 的子目录，此时 staging_guard 析构会清理空壳外层暂存目录；
+    // ZIP 与单文件二进制的 promote_dir 即 staging_dir，已被换入 app_dir，无需再清理。
+
+    let main_exe = staged_main_exe.and_then(|p| {
+        p.strip_prefix(&promote_dir)
+            .ok()
+            .map(|rel| app_dir.join(rel))
+    });
+
+    #[cfg(target_os = "windows")]
+    if let Some(ref exe) = main_exe {
+        crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (&main_exe, shortcut_label);
+
+    Ok(InstallOutcome::Installed(format!(
+        "{}: {:?}",
+        success_prefix, app_dir
+    )))
+}
+
 fn install_portable_zip_into(
     installer_path: &Path,
     shortcut_label: &str,
@@ -362,43 +409,20 @@ fn install_portable_zip_into(
         )
     })?;
 
-    if let Some(parent) = app_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
-    }
-    let staging_path = sibling_temp_dir(app_dir, "stage")?;
-    let mut staging_guard = StagingDirGuard::new(staging_path);
-    let staging_dir = staging_guard.path().to_path_buf();
-
-    let mut tracker = ExtractTracker::new(limits);
-    let staged_main_exe = match unpack_zip_entries(&mut archive, &staging_dir, &mut tracker) {
-        Ok(main_exe) => main_exe,
-        Err(reason) => {
-            tracker.rollback();
-            return Err(abort_message(&reason));
-        }
-    };
-
-    atomic_swap_dir(&staging_dir, app_dir)?;
-    staging_guard.disarm();
-
-    let main_exe = staged_main_exe.and_then(|p| {
-        p.strip_prefix(&staging_dir)
-            .ok()
-            .map(|rel| app_dir.join(rel))
-    });
-
-    #[cfg(target_os = "windows")]
-    if let Some(ref exe) = main_exe {
-        crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = (&main_exe, shortcut_label);
-
-    Ok(InstallOutcome::Installed(format!(
-        "已解压至便携目录: {:?}",
-        app_dir
-    )))
+    commit_portable_staging(
+        app_dir,
+        shortcut_label,
+        "已解压至便携目录",
+        |staging_dir| {
+            let mut tracker = ExtractTracker::new(limits);
+            let main_exe =
+                unpack_zip_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
+                    tracker.rollback();
+                    abort_message(&reason)
+                })?;
+            Ok((staging_dir.to_path_buf(), main_exe))
+        },
+    )
 }
 
 fn unpack_zip_entries<R: Read + io::Seek>(
@@ -585,54 +609,208 @@ fn install_portable_tarball_into(
             ));
         };
 
-    if let Some(parent) = app_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
-    }
-    let staging_path = sibling_temp_dir(app_dir, "stage")?;
-    let mut staging_guard = StagingDirGuard::new(staging_path);
-    let staging_dir = staging_guard.path().to_path_buf();
+    commit_portable_staging(
+        app_dir,
+        shortcut_label,
+        "已解压至便携目录",
+        |staging_dir| {
+            let mut archive = tar::Archive::new(reader);
+            let mut tracker = ExtractTracker::new(limits);
+            let main_exe =
+                unpack_tar_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
+                    tracker.rollback();
+                    format!(
+                        "解压 {} 归档失败 (文件: {}): {}",
+                        kind,
+                        installer_path.display(),
+                        abort_message(&reason)
+                    )
+                })?;
 
-    let mut archive = tar::Archive::new(reader);
-    let mut tracker = ExtractTracker::new(limits);
-    let staged_main_exe = match unpack_tar_entries(&mut archive, &staging_dir, &mut tracker) {
-        Ok(main_exe) => main_exe,
-        Err(reason) => {
-            tracker.rollback();
-            return Err(format!(
-                "解压 {} 归档失败 (文件: {}): {}",
-                kind,
-                installer_path.display(),
-                abort_message(&reason)
-            ));
+            // 仅当全部条目共享唯一顶层公共目录时剥离该目录，多根或含顶层文件时完整保留原结构。
+            let promote_dir =
+                single_top_level_dir(staging_dir).unwrap_or_else(|| staging_dir.to_path_buf());
+            Ok((promote_dir, main_exe))
+        },
+    )
+}
+
+/// 明确的平台 / 架构 / libc 词：出现在文件名末尾（以 `-` `_` `.` 分隔）即可剥离。
+const BINARY_PLATFORM_TOKENS: &[&str] = &[
+    "x86_64",
+    "x86-64",
+    "gnueabihf",
+    "musleabihf",
+    "musleabi",
+    "aarch64",
+    "riscv64",
+    "ppc64le",
+    "darwin",
+    "macos",
+    "linux",
+    "armv7l",
+    "armv7",
+    "armhf",
+    "arm64",
+    "amd64",
+    "s390x",
+    "i686",
+    "i386",
+    "ia32",
+    "musl",
+    "osx",
+];
+
+/// 单独出现时可能属于程序名（`foo-static`、`x-mac`）的词：仅当紧邻明确平台词，
+/// 或前面已剥离过平台后缀（如 `tool-x86_64-pc-linux-gnu`）时才剥离。
+const BINARY_AMBIGUOUS_TOKENS: &[&str] = &[
+    "universal",
+    "unknown",
+    "apple",
+    "glibc",
+    "static",
+    "unix",
+    "mac",
+    "x86",
+    "x64",
+    "arm",
+    "gnu",
+    "pc",
+];
+
+/// 若 `lower` 以 `<分隔符><tok>` 结尾，返回该分隔符的字节偏移。
+fn suffix_token_sep_idx(lower: &str, tok: &str) -> Option<usize> {
+    if !lower.ends_with(tok) || lower.len() <= tok.len() {
+        return None;
+    }
+    let sep_idx = lower.len() - tok.len() - 1;
+    matches!(lower.as_bytes()[sep_idx], b'-' | b'_' | b'.').then_some(sep_idx)
+}
+
+fn is_version_suffix_token(tok_lower: &str) -> bool {
+    let body = tok_lower.strip_prefix('v').unwrap_or(tok_lower);
+    let parts: Vec<&str> = body.split('.').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 剥离单文件二进制末尾的平台、架构、libc 与版本号后缀（如 `herdr-linux-aarch64` -> `herdr`），
+/// 仅保留安全单段文件名；若剥离后为空则回退原文件名。
+pub fn clean_portable_binary_name(raw_filename: &str) -> String {
+    let base = Path::new(raw_filename.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .replace(['/', '\\'], "");
+    if base.is_empty() || base == "." || base == ".." {
+        return "app".to_string();
+    }
+
+    let mut cur = base.as_str();
+    let mut stripped_platform = false;
+    loop {
+        // ASCII 小写化保持字节长度不变，`lower` 的偏移可直接用于切片 `cur`。
+        let lower = cur.to_ascii_lowercase();
+        let mut stripped_len: Option<usize> = None;
+
+        let platform_hit = BINARY_PLATFORM_TOKENS
+            .iter()
+            .find_map(|tok| suffix_token_sep_idx(&lower, tok));
+        if platform_hit.is_some() {
+            stripped_len = platform_hit;
+            stripped_platform = true;
+        } else if let Some(sep_idx) = BINARY_AMBIGUOUS_TOKENS
+            .iter()
+            .find_map(|tok| suffix_token_sep_idx(&lower, tok))
+        {
+            let prev_is_platform = lower[..sep_idx]
+                .rsplit(['-', '_', '.'])
+                .next()
+                .is_some_and(|prev| BINARY_PLATFORM_TOKENS.contains(&prev));
+            if stripped_platform || prev_is_platform {
+                stripped_len = Some(sep_idx);
+                stripped_platform = true;
+            }
         }
-    };
 
-    // 仅当全部条目共享唯一顶层公共目录时剥离该目录，多根或含顶层文件时完整保留原结构。
-    let promote_dir = single_top_level_dir(&staging_dir).unwrap_or_else(|| staging_dir.clone());
-    atomic_swap_dir(&promote_dir, app_dir)?;
-    if promote_dir == staging_dir {
-        staging_guard.disarm();
+        if stripped_len.is_none() {
+            if let Some(sep_idx) = lower.rfind(['-', '_']) {
+                let tail = &lower[sep_idx + 1..];
+                if is_version_suffix_token(tail) {
+                    stripped_len = Some(sep_idx);
+                }
+            }
+        }
+
+        match stripped_len {
+            Some(idx) if !cur[..idx].is_empty() => cur = &cur[..idx],
+            _ => break,
+        }
     }
-    // 若 promote_dir 为 staging_dir 子目录，staging_guard 析构时清理空壳外层暂存目录。
 
-    let main_exe = staged_main_exe.and_then(|p| {
-        p.strip_prefix(&promote_dir)
-            .ok()
-            .map(|rel| app_dir.join(rel))
-    });
+    cur.to_string()
+}
 
-    #[cfg(target_os = "windows")]
-    if let Some(ref exe) = main_exe {
-        crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
+/// 单文件便携二进制安装体（Linux / macOS 无后缀可执行文件）：
+/// 复制至便携隔离目录、去除平台架构后缀并设置可执行权限（Unix `0o755`）。
+pub fn install_portable_binary_with_name(
+    installer_path: &Path,
+    app_id: &str,
+    app_name: Option<&str>,
+    custom_portable_dir: Option<&str>,
+) -> Result<InstallOutcome, String> {
+    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    install_portable_binary_into(
+        installer_path,
+        portable_shortcut_label(app_name, app_id),
+        &app_dir,
+    )
+}
+
+fn install_portable_binary_into(
+    installer_path: &Path,
+    shortcut_label: &str,
+    app_dir: &Path,
+) -> Result<InstallOutcome, String> {
+    if !installer_path.is_file() {
+        return Err(format!(
+            "便携二进制文件不存在: {}",
+            installer_path.display()
+        ));
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = (&main_exe, shortcut_label);
+    let raw_name = installer_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("无效的便携二进制文件名: {}", installer_path.display()))?;
+    let bin_name = clean_portable_binary_name(raw_name);
 
-    Ok(InstallOutcome::Installed(format!(
-        "已解压至便携目录: {:?}",
-        app_dir
-    )))
+    commit_portable_staging(
+        app_dir,
+        shortcut_label,
+        "已安装单文件便携程序至",
+        |staging_dir| {
+            std::fs::create_dir_all(staging_dir)
+                .map_err(|e| format!("创建暂存目录失败 ({}): {}", staging_dir.display(), e))?;
+            let dest = staging_dir.join(&bin_name);
+            std::fs::copy(installer_path, &dest).map_err(|e| {
+                format!(
+                    "复制便携二进制失败 ({} -> {}): {}",
+                    installer_path.display(),
+                    dest.display(),
+                    e
+                )
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("设置可执行权限失败 ({}): {}", dest.display(), e))?;
+            }
+            Ok((staging_dir.to_path_buf(), None))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1366,5 +1544,64 @@ mod extract_guard_tests {
             portable_shortcut_label(None, "molunerfinn/picgo"),
             "molunerfinn/picgo"
         );
+    }
+
+    #[test]
+    fn clean_portable_binary_name_strips_platform_arch_and_version_suffixes() {
+        assert_eq!(clean_portable_binary_name("herdr-linux-aarch64"), "herdr");
+        assert_eq!(clean_portable_binary_name("herdr-macos-x86_64"), "herdr");
+        assert_eq!(
+            clean_portable_binary_name("my-cli-v1.2.3-linux-x86_64"),
+            "my-cli"
+        );
+        assert_eq!(
+            clean_portable_binary_name("tool-x86_64-unknown-linux-musl"),
+            "tool"
+        );
+        assert_eq!(clean_portable_binary_name("tool_darwin_arm64"), "tool");
+        assert_eq!(clean_portable_binary_name("tool.linux.amd64"), "tool");
+        assert_eq!(clean_portable_binary_name("herdr"), "herdr");
+        assert_eq!(clean_portable_binary_name("tool-x64-linux"), "tool");
+        assert_eq!(
+            clean_portable_binary_name("tool-x86_64-pc-linux-gnu"),
+            "tool"
+        );
+        assert_eq!(clean_portable_binary_name("tool-linux-static"), "tool");
+        assert_eq!(clean_portable_binary_name("tool-macos-universal"), "tool");
+    }
+
+    #[test]
+    fn clean_portable_binary_name_keeps_ambiguous_words_that_belong_to_the_name() {
+        assert_eq!(clean_portable_binary_name("foo-static"), "foo-static");
+        assert_eq!(clean_portable_binary_name("x-mac"), "x-mac");
+        assert_eq!(clean_portable_binary_name("tool-unknown"), "tool-unknown");
+        assert_eq!(clean_portable_binary_name("my-pc"), "my-pc");
+        assert_eq!(clean_portable_binary_name("foo-static-linux-amd64"), "foo");
+    }
+
+    #[test]
+    fn clean_portable_binary_name_handles_non_ascii_names_without_panic() {
+        // `İ`（U+0130）的 Unicode 小写化会改变字节长度，后缀偏移必须仍落在字符边界上。
+        assert_eq!(clean_portable_binary_name("İtool-linux-x86_64"), "İtool");
+        assert_eq!(clean_portable_binary_name("工具-linux-arm64"), "工具");
+        assert_eq!(clean_portable_binary_name("İİ-v1.2.3"), "İİ");
+    }
+
+    #[test]
+    fn install_portable_binary_into_copies_cleans_name_and_upgrades_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let app_dir = base.path().join("owner-herdr");
+
+        let v1_src = dir.path().join("herdr-linux-x86_64");
+        std::fs::write(&v1_src, b"binary-v1").unwrap();
+        install_portable_binary_into(&v1_src, "herdr", &app_dir).unwrap();
+        assert_eq!(std::fs::read(app_dir.join("herdr")).unwrap(), b"binary-v1");
+
+        // 覆盖升级（换名含版本号）应清理旧版并写入新二进制
+        let v2_src = dir.path().join("herdr-v2.0.0-linux-x86_64");
+        std::fs::write(&v2_src, b"binary-v2").unwrap();
+        install_portable_binary_into(&v2_src, "herdr", &app_dir).unwrap();
+        assert_eq!(std::fs::read(app_dir.join("herdr")).unwrap(), b"binary-v2");
     }
 }
