@@ -115,11 +115,6 @@
   margin: 10px 0;
 }
 
-.readme-markdown-body picture {
-  display: inline-block;
-  max-width: 100%;
-}
-
 .readme-markdown-body img {
   max-width: 100%;
   height: auto;
