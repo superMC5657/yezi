@@ -194,11 +194,51 @@ pub struct PlatformsLiteResult {
     pub is_stale: Option<bool>,
 }
 
+/// 已安装应用版本号来源：静态权威来源（`auto`）、手动 `--version` 探测（`probed`）或手动填写（`manual`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionSource {
+    #[default]
+    Auto,
+    Probed,
+    Manual,
+}
+
+impl VersionSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Probed => "probed",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim() {
+            "probed" => Self::Probed,
+            "manual" => Self::Manual,
+            _ => Self::Auto,
+        }
+    }
+
+    pub const fn is_editable(self) -> bool {
+        matches!(self, Self::Manual | Self::Probed)
+    }
+}
+
+impl<'de> Deserialize<'de> for VersionSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|s| Self::from_db(&s))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledApp {
     pub app_id: String,
     pub app_name: String,
     pub version: String,
+    #[serde(default)]
+    pub version_source: VersionSource,
     pub installed_at: i64,
     pub install_method: String,
     pub install_path: String,

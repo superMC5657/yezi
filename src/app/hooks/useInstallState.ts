@@ -291,24 +291,51 @@ export function useInstallState({
     }
   };
 
-  // 手动探测版本：运行主程序 `--version` 并写回记录，成功后按新版本复核更新判定；返回是否探测成功
-  const handleProbeVersion = async (id: string): Promise<boolean> => {
+  // 探测或手动设置版本共享落库状态同步与 Toast 反馈
+  const mutateAppVersion = async (
+    id: string,
+    versionSource: 'probed' | 'manual',
+    action: () => Promise<string>,
+    successMessage: (name: string, version: string) => string,
+    failureMessage: (name: string, error: string) => string,
+  ): Promise<boolean> => {
     const key = normalizeId(id);
     const app = installedApps.find((a) => normalizeId(a.app_id) === key);
     const name = app?.app_name || id;
     try {
-      const version = await tauriApi.probeAppVersion(id);
+      const version = await action();
       setInstalledApps((prev) =>
-        prev.map((a) => (normalizeId(a.app_id) === key ? { ...a, version } : a)),
+        prev.map((a) => (normalizeId(a.app_id) === key ? { ...a, version, version_source: versionSource } : a)),
       );
       onVersionDetected?.(id);
-      showToast(t('toast.probe_version_success', { name, version }), 'success');
+      showToast(successMessage(name, version), 'success');
       return true;
     } catch (err) {
-      showToast(t('toast.probe_version_failed', { name, error: String(err) }), 'error');
+      showToast(failureMessage(name, String(err)), 'error');
       return false;
     }
   };
+
+  // 手动探测版本：运行主程序 `--version` 并写回记录，成功后按新版本复核更新判定；返回是否探测成功
+  const handleProbeVersion = (id: string): Promise<boolean> =>
+    mutateAppVersion(
+      id,
+      'probed',
+      () => tauriApi.probeAppVersion(id),
+      (name, version) => t('toast.probe_version_success', { name, version }),
+      (name, error) => t('toast.probe_version_failed', { name, error }),
+    );
+
+  // 手动设置或清空本地版本：仅无静态版本源的应用可用，成功后按新版本复核更新判定
+  const handleSetVersion = (id: string, rawVersion: string): Promise<boolean> =>
+    mutateAppVersion(
+      id,
+      'manual',
+      () => tauriApi.setAppVersion(id, rawVersion),
+      (name, version) =>
+        version ? t('toast.set_version_success', { name, version }) : t('toast.clear_version_success', { name }),
+      (name, error) => t('toast.set_version_failed', { name, error }),
+    );
 
   // 取消管理应用（从 YeZi 列表中移除，保留本地文件完好）
   const handleUnmanageApp = async (id: string) => {
@@ -400,6 +427,7 @@ export function useInstallState({
     handleQuickInstall,
     handleLaunchApp,
     handleProbeVersion,
+    handleSetVersion,
     handleUnmanageApp,
     handleUninstallApp,
     unverifiedInstallPrompt,

@@ -123,6 +123,7 @@ fn test_import_backup_merges_favorites_watch_and_settings_against_in_memory_db()
         app_id: "rustdesk/rustdesk".to_string(),
         app_name: "RustDesk".to_string(),
         version: "1.0.0".to_string(),
+        version_source: crate::models::VersionSource::Auto,
         installed_at: 1700000000,
         install_method: "test".to_string(),
         install_path: "C:\\test".to_string(),

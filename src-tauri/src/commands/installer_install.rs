@@ -268,6 +268,7 @@ pub async fn install_app(
         app_id: detail.core.id.clone(),
         app_name: detail.core.name.clone(),
         version: detail.core.latest_version.clone(),
+        version_source: crate::models::VersionSource::Auto,
         installed_at: crate::now_secs(),
         install_method: asset.kind.clone(),
         install_path: real_install_path,

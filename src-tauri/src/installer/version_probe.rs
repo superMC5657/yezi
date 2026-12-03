@@ -1,5 +1,5 @@
-//! 手动「探测版本」：用户对单个版本未知的应用显式触发，运行其主程序的 `--version`，
-//! 从输出中取出版本号并写回安装记录。扫描与刷新阶段从不调用本模块（ADR-0033）。
+//! 手动「探测版本 / 重新探测版本」：用户对单个无静态版本源的应用（版本未知，或既往仅通过探测/手动设置版本）
+//! 显式触发，运行其主程序的 `--version`，从输出中取出版本号并写回安装记录。扫描与刷新阶段从不调用本模块（ADR-0033）。
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::models::InstalledApp;
+use crate::models::{InstalledApp, VersionSource};
 use crate::{AppResult, AppState};
 
 /// 探测进程的最长运行时间；图形程序常忽略 `--version` 并弹出窗口，超时即终止。
@@ -28,10 +28,83 @@ fn version_token_re() -> &'static regex::Regex {
     })
 }
 
-/// 从 `--version` 输出取第一个形如 `1.2`、`1.2.3`、`1.2.3.4`、`1.2.3-beta.1` 的版本号（去前导 `v`）。
+fn starts_with_sep_digit(s: &str, sep: u8) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0] == sep && b[1].is_ascii_digit()
+}
+
+fn parse_ipv4_octets(s: &str) -> Option<[u8; 4]> {
+    let mut parts = s.split('.');
+    let a = parts.next()?.parse::<u8>().ok()?;
+    let b = parts.next()?.parse::<u8>().ok()?;
+    let c = parts.next()?.parse::<u8>().ok()?;
+    let d = parts.next()?.parse::<u8>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some([a, b, c, d])
+}
+
+fn is_reserved_ipv4(octets: [u8; 4]) -> bool {
+    matches!(
+        octets,
+        [0, 0, 0, 0]
+            | [127, ..]
+            | [192, 168, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [224..=255, ..]
+    )
+}
+
+fn is_plausible_version_match(line: &str, cap: &regex::Captures<'_>) -> bool {
+    let Some(m) = cap.get(1) else {
+        return false;
+    };
+    let has_v_prefix = m.start() > 0 && matches!(line.as_bytes()[m.start() - 1], b'v' | b'V');
+    let prefix_start = if has_v_prefix {
+        m.start() - 1
+    } else {
+        m.start()
+    };
+    let before = &line[..prefix_start];
+    let after = &line[m.end()..];
+
+    // 排除尾随多余段（如 1.2.3.4.5 或紧接数字）
+    if starts_with_sep_digit(after, b'.')
+        || after.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    // 排除 URL / 主机名 / IPv4:端口 / IPv4 CIDR / 保留 IPv4 上下文
+    if before.ends_with("://") || before.ends_with('@') {
+        return false;
+    }
+    let octets = if !has_v_prefix {
+        parse_ipv4_octets(m.as_str())
+    } else {
+        None
+    };
+    if octets.is_some()
+        && (starts_with_sep_digit(after, b':') || starts_with_sep_digit(after, b'/'))
+    {
+        return false;
+    }
+    if octets.is_some_and(is_reserved_ipv4) {
+        return false;
+    }
+    true
+}
+
+/// 从 `--version` 输出取第一个形如 `1.2`、`1.2.3`、`1.2.3.4`、`1.2.3-beta.1` 的版本号（去前导 `v`），
+/// 过滤 URL、端口、OID 与保留/内网 IPv4（如 `192.168.1.20`）。
 pub(crate) fn parse_version_output(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|line| version_token_re().captures(line).map(|c| c[1].to_string()))
+    text.lines().find_map(|line| {
+        version_token_re()
+            .captures_iter(line)
+            .find(|cap| is_plausible_version_match(line, cap))
+            .map(|cap| cap[1].to_string())
+    })
 }
 
 /// 可作为探测目标的主程序：Windows 仅 `.exe`；其余平台排除桌面文件、脚本与应用包目录。
@@ -53,12 +126,7 @@ fn is_probeable_binary(path: &Path) -> bool {
 
 /// 解析探测目标主程序（阻塞）：记录路径是文件则直用，是目录则仅在其中解析主程序。
 fn resolve_probe_target(app: &InstalledApp) -> Result<PathBuf, String> {
-    if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
-        return Err("包管理器托管的应用版本取自 package.json，无需探测".into());
-    }
-    if !app.version.trim().is_empty() {
-        return Err("该应用已有版本号，无需探测".into());
-    }
+    super::managed::ensure_version_editable(app, true)?;
     let raw = crate::scanner::version::unquote_path(&app.install_path);
     if raw.is_empty() {
         return Err("该应用没有记录安装路径".into());
@@ -205,6 +273,7 @@ pub async fn probe_installed_version(state: &AppState, app_id: &str) -> AppResul
 
     let mut updated = app;
     updated.version = version.clone();
+    updated.version_source = VersionSource::Probed;
     let db = state.db()?;
     db.save_installed_app(&updated).map_err(|e| e.to_string())?;
     super::managed::rebase_cached_update(&db, &updated.app_id, &version);
@@ -220,6 +289,7 @@ mod tests {
             app_id: "o/r".into(),
             app_name: "r".into(),
             version: String::new(),
+            version_source: VersionSource::Manual,
             installed_at: 0,
             install_method: "system_import".into(),
             install_path: String::new(),
@@ -390,15 +460,62 @@ mod tests {
     }
 
     #[test]
-    fn known_version_apps_are_rejected() {
+    fn rejects_ipv4_urls_ports_and_oids_while_keeping_real_versions() {
+        for text in [
+            "192.168.1.20",
+            "Listening on http://192.168.1.20:1068",
+            "bind 127.0.0.1:8080",
+            "server 0.0.0.0:3000",
+            "connect 10.0.0.1:443",
+            "dns 8.8.8.8:53",
+            "subnet 10.0.0.0/24",
+            "gateway 172.16.0.1",
+            "mask 255.255.255.0",
+            "link-local 169.254.10.20",
+            "oid 1.2.3.4.5",
+        ] {
+            assert_eq!(parse_version_output(text), None, "{text}");
+        }
+
+        assert_eq!(
+            parse_version_output("listening http://192.168.1.20:1068\nMacast 0.7.0").as_deref(),
+            Some("0.7.0")
+        );
+        assert_eq!(
+            parse_version_output("host 192.168.1.20 version 2.1.0").as_deref(),
+            Some("2.1.0")
+        );
+        assert_eq!(
+            parse_version_output("app 1.2.3.4").as_deref(),
+            Some("1.2.3.4")
+        );
+        assert_eq!(
+            parse_version_output("app 1.2.3:2026-01-01").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            parse_version_output("tag v192.168.1.20").as_deref(),
+            Some("192.168.1.20")
+        );
+    }
+
+    #[test]
+    fn known_version_apps_are_rejected_unless_probed_or_manual() {
         let dir = non_temp_test_dir(".probe_known_ver_");
         let exe = dir.path().join("tool.exe");
         std::fs::write(&exe, b"x").unwrap();
         let mut app = sample_app();
         app.version = "1.2.3".into();
+        app.version_source = VersionSource::Auto;
         app.install_path = exe.to_string_lossy().into_owned();
         let err = resolve_probe_target(&app).unwrap_err();
         assert!(err.contains("已有版本号"), "{err}");
+
+        app.version_source = VersionSource::Probed;
+        assert_eq!(resolve_probe_target(&app).unwrap(), exe);
+
+        app.version_source = VersionSource::Manual;
+        assert_eq!(resolve_probe_target(&app).unwrap(), exe);
     }
 
     #[test]

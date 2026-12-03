@@ -61,6 +61,7 @@ impl Database {
                 app_id TEXT PRIMARY KEY,
                 app_name TEXT NOT NULL,
                 version TEXT NOT NULL,
+                version_source TEXT NOT NULL DEFAULT 'auto',
                 installed_at INTEGER NOT NULL,
                 install_method TEXT NOT NULL,
                 install_path TEXT NOT NULL,
@@ -452,6 +453,11 @@ impl Database {
             "watched_apps",
             "dismissed_at",
             "ALTER TABLE watched_apps ADD COLUMN dismissed_at INTEGER",
+        )?;
+        self.ensure_column(
+            "installed_apps",
+            "version_source",
+            "ALTER TABLE installed_apps ADD COLUMN version_source TEXT NOT NULL DEFAULT 'auto'",
         )?;
         self.ensure_column(
             "app_details",

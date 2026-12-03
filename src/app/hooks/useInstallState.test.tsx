@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   unmanageApp: vi.fn(async () => {}),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
   probeAppVersion: vi.fn(async (): Promise<string> => '1.2.3'),
+  setAppVersion: vi.fn(async (_id: string, version: string): Promise<string> => version.trim()),
 }));
 
 vi.mock('../../services/api', async () => {
@@ -25,6 +26,7 @@ vi.mock('../../services/api', async () => {
         if (prop === 'unmanageApp') return mocks.unmanageApp;
         if (prop === 'getInstalledApps') return mocks.getInstalledApps;
         if (prop === 'probeAppVersion') return mocks.probeAppVersion;
+        if (prop === 'setAppVersion') return mocks.setAppVersion;
         return (target as Record<string | symbol, unknown>)[prop];
       },
     }),
@@ -219,6 +221,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
       ['acme/atlas', '1.2.3'],
       ['beta/bravo', ''],
     ]);
+    expect(rendered.result.current.installedApps[0].version_source).toBe('probed');
     expect(onVersionDetected).toHaveBeenCalledWith('Acme/Atlas');
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('toast.probe_version_success'), 'success');
 
@@ -230,6 +233,51 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(rendered.result.current.installedApps[1].version).toBe('');
     expect(onVersionDetected).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.probe_version_failed'), 'error');
+  });
+
+  it('手动设置版本：成功写回 manual 版本并通知调用方；清空恢复未知；失败弹 error', async () => {
+    const onVersionDetected = vi.fn();
+    const showToast = vi.fn();
+    const rendered = renderHook(() =>
+      useInstallState({
+        currentView: 'home',
+        apps: [],
+        showToast,
+        onVersionDetected,
+        t: ((key: string, opts?: Record<string, unknown>) =>
+          `${key}${opts ? ` ${JSON.stringify(opts)}` : ''}`) as never,
+      } as Parameters<typeof useInstallState>[0]),
+    );
+    rendered.result.current.setInstalledApps([
+      makeInstalled('xfangfang/macast', { version: '192.168.1.20', version_source: 'probed' }),
+    ]);
+
+    let ok = false;
+    await act(async () => {
+      ok = await rendered.result.current.handleSetVersion('xfangfang/Macast', '0.7.0');
+    });
+    expect(ok).toBe(true);
+    expect(mocks.setAppVersion).toHaveBeenCalledWith('xfangfang/Macast', '0.7.0');
+    expect(rendered.result.current.installedApps[0]).toMatchObject({
+      version: '0.7.0',
+      version_source: 'manual',
+    });
+    expect(onVersionDetected).toHaveBeenCalledWith('xfangfang/Macast');
+    expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.set_version_success'), 'success');
+
+    await act(async () => {
+      ok = await rendered.result.current.handleSetVersion('xfangfang/macast', '');
+    });
+    expect(ok).toBe(true);
+    expect(rendered.result.current.installedApps[0].version).toBe('');
+    expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.clear_version_success'), 'success');
+
+    mocks.setAppVersion.mockRejectedValueOnce(new Error('该应用由系统或安装器自动识别版本'));
+    await act(async () => {
+      ok = await rendered.result.current.handleSetVersion('xfangfang/macast', 'bad');
+    });
+    expect(ok).toBe(false);
+    expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.set_version_failed'), 'error');
   });
 
   it('取消管理：移出列表 + info，本地文件不动', async () => {

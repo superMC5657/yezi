@@ -235,6 +235,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.unmanageApp('o/r'));
     await swallow(installer.launchApp('o/r'));
     await swallow(installer.probeAppVersion('o/r'));
+    await swallow(installer.setAppVersion('o/r', '1.0.0'));
     await swallow(installer.checkForUpdates(true));
     await swallow(installer.setAppSkipVersion('o/r', 'v1'));
     await swallow(installer.setAppFrozen('o/r', true));

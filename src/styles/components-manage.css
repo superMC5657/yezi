@@ -456,6 +456,112 @@
   color: var(--text-secondary);
 }
 
+.manage-version-chip.is-editable {
+  gap: 4px;
+  border-style: dashed;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.manage-version-chip.is-editable:hover:not(:disabled),
+.manage-version-chip.is-editable:focus-visible:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  border-style: solid;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.manage-version-chip.is-editable:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.manage-version-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-version-edit-icon {
+  flex-shrink: 0;
+  opacity: 0.5;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.manage-version-chip.is-editable:hover:not(:disabled) .manage-version-edit-icon,
+.manage-version-chip.is-editable:focus-visible:not(:disabled) .manage-version-edit-icon {
+  opacity: 0.9;
+}
+
+/* 行内原地版本编辑器 */
+.manage-version-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 3px 0 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.manage-version-editor:focus-within {
+  border-color: var(--text-secondary);
+}
+
+.manage-version-input {
+  width: 112px;
+  min-width: 0;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  font-weight: 510;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  outline: none;
+}
+
+.manage-version-input::placeholder {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.manage-version-editor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.manage-version-editor-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.manage-version-editor-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .manage-version-chip.is-target {
   background: var(--brand-subtle);
   border: 1px solid var(--border-nav-active);

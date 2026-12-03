@@ -1,21 +1,24 @@
 use super::{clean, Database};
-use crate::models::InstalledApp;
+use crate::models::{InstalledApp, VersionSource};
 use rusqlite::{params, Result};
 
-const INSTALLED_COLS: &str = "app_id, app_name, version, installed_at, install_method, \
+const INSTALLED_COLS: &str =
+    "app_id, app_name, version, version_source, installed_at, install_method, \
     install_path, asset_name, asset_sha256, uninstall_command";
 
 fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
+    let version_source_raw: String = row.get(3)?;
     Ok(InstalledApp {
         app_id: row.get(0)?,
         app_name: row.get(1)?,
         version: row.get(2)?,
-        installed_at: row.get(3)?,
-        install_method: row.get(4)?,
-        install_path: row.get(5)?,
-        asset_name: row.get(6)?,
-        asset_sha256: row.get(7)?,
-        uninstall_command: row.get(8)?,
+        version_source: VersionSource::from_db(&version_source_raw),
+        installed_at: row.get(4)?,
+        install_method: row.get(5)?,
+        install_path: row.get(6)?,
+        asset_name: row.get(7)?,
+        asset_sha256: row.get(8)?,
+        uninstall_command: row.get(9)?,
         icon: None,
         icon_bg: None,
     })
@@ -47,13 +50,15 @@ impl Database {
     }
 
     pub fn save_installed_app(&self, app: &InstalledApp) -> Result<()> {
+        let version_source = app.version_source.as_str();
         self.exec_write(
             r#"
-            INSERT INTO installed_apps (app_id, app_name, version, installed_at, install_method, install_path, asset_name, asset_sha256, uninstall_command)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            INSERT INTO installed_apps (app_id, app_name, version, version_source, installed_at, install_method, install_path, asset_name, asset_sha256, uninstall_command)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(app_id) DO UPDATE SET
                 app_name = excluded.app_name,
                 version = excluded.version,
+                version_source = excluded.version_source,
                 installed_at = excluded.installed_at,
                 install_method = excluded.install_method,
                 install_path = excluded.install_path,
@@ -65,6 +70,7 @@ impl Database {
                 app.app_id,
                 app.app_name,
                 app.version,
+                version_source,
                 app.installed_at,
                 app.install_method,
                 app.install_path,

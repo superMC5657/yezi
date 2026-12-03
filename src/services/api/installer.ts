@@ -67,6 +67,11 @@ export async function probeAppVersion(appId: string): Promise<string> {
   return tauriInvoke<string>(CMD.probeAppVersion, { appId });
 }
 
+/** 手动设置或清空无静态版本源应用的本地版本号，返回写回后的版本号。 */
+export async function setAppVersion(appId: string, version: string): Promise<string> {
+  return tauriInvoke<string>(CMD.setAppVersion, { appId, version });
+}
+
 export async function checkForUpdates(forceRefresh = false): Promise<UpdateItem[]> {
   return tauriInvoke<UpdateItem[]>(CMD.checkForUpdates, { forceRefresh });
 }
