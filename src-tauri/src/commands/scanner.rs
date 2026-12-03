@@ -227,10 +227,18 @@ fn prepare_import_records(
             })
             .unwrap_or(now);
 
+        let version_source =
+            if NodePm::from_method(&install_method).is_none() && req.version.trim().is_empty() {
+                crate::models::VersionSource::Manual
+            } else {
+                crate::models::VersionSource::Auto
+            };
+
         records.push(InstalledApp {
             app_id,
             app_name: req.app_name,
             version: req.version,
+            version_source,
             installed_at,
             install_method,
             install_path,

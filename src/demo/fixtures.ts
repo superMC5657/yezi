@@ -158,8 +158,9 @@ export function summaryToInstalled(s: AppSummary): InstalledApp {
   };
 }
 
-/** 与后端 `should_include_update` 同口径：锁定不提示；跳过的版本恰为最新版不提示；隐藏照常产出。 */
+/** 与后端 `should_include_update` 同口径：空版本（未知）不参与；锁定不提示；跳过的版本恰为最新版不提示；隐藏照常产出。 */
 function shouldIncludeUpdate(current: string, latest: string, rule: UpdateRule | undefined): boolean {
+  if (!current.trim() || !latest.trim()) return false;
   if (rule?.is_frozen) return false;
   const bare = (v: string): string => v.replace(/^v+/, '').trim();
   if (rule?.skipped_version != null && bare(rule.skipped_version) === bare(latest)) return false;

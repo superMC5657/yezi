@@ -2,7 +2,7 @@
 //! `update_results` 判定快照的统一对齐。命令层只做参数校验与结果映射。
 
 use crate::db::Database;
-use crate::models::{InstalledApp, UpdateRule};
+use crate::models::{InstalledApp, UpdateRule, VersionSource};
 use crate::{AppResult, AppState};
 
 /// 剥离纯粹非数字的仓库组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`、`sdk-typescript-v0.1.30` → `0.1.30`），
@@ -129,6 +129,81 @@ pub fn remove_managed(db: &Database, app_id: &str) -> rusqlite::Result<bool> {
         let _ = db.remove_update_result(app_id);
     }
     Ok(hit)
+}
+
+/// 该已装应用是否允许手动设置/修改或重新探测版本：
+/// Node 全局包版本由 `package.json` 同步；静态自动识别与 YeZi 安装的版本不可手动覆写。
+pub(crate) fn is_version_editable(app: &InstalledApp) -> bool {
+    if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
+        return false;
+    }
+    app.version.trim().is_empty() || app.version_source.is_editable()
+}
+
+/// 校验该已装应用是否允许手动设置或探测版本，统一返回对应业务提示。
+pub(crate) fn ensure_version_editable(app: &InstalledApp, for_probe: bool) -> Result<(), String> {
+    if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
+        return Err(if for_probe {
+            "包管理器托管的应用版本取自 package.json，无需探测"
+        } else {
+            "包管理器托管的应用版本取自 package.json，不支持手动修改"
+        }
+        .to_string());
+    }
+    if !is_version_editable(app) {
+        return Err(if for_probe {
+            "该应用已有版本号，无需探测"
+        } else {
+            "该应用由系统或安装器自动识别版本，不支持手动修改"
+        }
+        .to_string());
+    }
+    Ok(())
+}
+
+/// 校验手动输入的版本号（空字符串表示清空回「版本未知」）。
+fn validate_manual_version(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 64 {
+        return Err("版本号过长（最多 64 个字符）".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("版本号不能包含空白或控制字符".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+    {
+        return Err("版本号仅支持 ASCII 字母、数字及 . - _ +".to_string());
+    }
+    if !trimmed.chars().any(|c| c.is_ascii_digit()) {
+        return Err("版本号至少需包含一位数字".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 手动设置或清空已纳管应用的版本号，并重算更新判定快照。
+pub fn set_installed_version(
+    db: &Database,
+    app_id: &str,
+    raw_version: &str,
+) -> Result<String, String> {
+    let mut app = db
+        .get_installed_app(app_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("未找到已安装或管理的应用: {app_id}"))?;
+
+    ensure_version_editable(&app, false)?;
+
+    let cleaned = validate_manual_version(raw_version)?;
+    app.version = cleaned.clone();
+    app.version_source = VersionSource::Manual;
+    db.save_installed_app(&app).map_err(|e| e.to_string())?;
+    rebase_cached_update(db, &app.app_id, &cleaned);
+    Ok(cleaned)
 }
 
 /// 设置跳过版本并对齐判定行。
@@ -320,20 +395,18 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
             }
         }
 
-        // 版本来源是 Windows 注册表；其他平台的导入版本不在此刷新
-        if cfg!(target_os = "windows") && app.install_method == "system_import" {
+        // 核对系统扫描源（Windows 注册表/Scoop/PE、macOS Info.plist、Linux desktop/包管理器/AppImage）的版本信息；
+        // 无静态版本且主程序仍存在时，将存量 `auto` 归位为 `manual` 以便用户修正。
+        if is_scanned_import(app) {
             let entries =
                 registry_entries.get_or_insert_with(crate::scanner::AppScanner::scan_system_apps);
-            if let Some(detected) = crate::scanner::AppScanner::detect_installed_version(
+            if reconcile_scanned_import_version(
+                app,
                 entries,
-                &app.install_path,
                 crate::scanner::AppScanner::read_exe_version,
+                &mut corrected_versions,
             ) {
-                if should_apply_detected_version(&detected, &app.version) {
-                    corrected_versions.push((app.app_id.clone(), detected.clone()));
-                    app.version = detected;
-                    app_changed = true;
-                }
+                app_changed = true;
             }
         }
 
@@ -374,6 +447,76 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
 /// 已有版本，否则手动探测出的版本会在下次刷新时丢失。
 fn should_apply_detected_version(detected: &str, current: &str) -> bool {
     !detected.trim().is_empty() && !crate::scanner::version::same_version(detected, current)
+}
+
+fn is_scanned_import(app: &InstalledApp) -> bool {
+    app.install_method == "system_import"
+        || (app.install_method == "portable_zip"
+            && app.asset_name == "portable_detected"
+            && app.asset_sha256 == "system_verified")
+}
+
+fn detect_static_version_for_import(
+    entries: &[crate::scanner::ScannedRawApp],
+    app_name: &str,
+    install_path: &str,
+    read_exe: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(v) =
+        crate::scanner::AppScanner::detect_installed_version(entries, install_path, &read_exe)
+            .filter(|v| !v.trim().is_empty())
+    {
+        return Some(v);
+    }
+    let clean = crate::scanner::version::unquote_path(install_path);
+    if clean.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(clean);
+    if path.is_file() {
+        return read_exe(clean).filter(|v| !v.trim().is_empty());
+    }
+    if path.is_dir() {
+        let config = crate::scanner::ScanConfig::from(app_name);
+        if let Some(exe) = crate::scanner::AppScanner::find_exe_in_directory(path, &config) {
+            return read_exe(&exe).filter(|v| !v.trim().is_empty());
+        }
+    }
+    None
+}
+
+/// 核对导入应用的静态版本源（覆盖 Windows 注册表/Scoop/PE、macOS `Info.plist`、Linux desktop/包管理器/AppImage）：
+/// 有静态版本时同步版本并标记为 `auto`；无静态版本且主程序仍存在时，将存量 `auto` 归位为 `manual`（不覆盖已有版本）。
+fn reconcile_scanned_import_version(
+    app: &mut InstalledApp,
+    entries: &[crate::scanner::ScannedRawApp],
+    read_exe: impl Fn(&str) -> Option<String>,
+    corrected_versions: &mut Vec<(String, String)>,
+) -> bool {
+    let mut changed = false;
+    if let Some(detected) =
+        detect_static_version_for_import(entries, &app.app_name, &app.install_path, read_exe)
+    {
+        if should_apply_detected_version(&detected, &app.version) {
+            corrected_versions.push((app.app_id.clone(), detected.clone()));
+            app.version = detected;
+            changed = true;
+        }
+        if app.version_source != VersionSource::Auto {
+            app.version_source = VersionSource::Auto;
+            changed = true;
+        }
+    } else {
+        let clean = crate::scanner::version::unquote_path(&app.install_path);
+        if !clean.is_empty()
+            && std::path::Path::new(clean).exists()
+            && app.version_source == VersionSource::Auto
+        {
+            app.version_source = VersionSource::Manual;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// 路径是否像下载临时目录或安装包（直接运行会调起安装向导），启动与探测版本都不碰它。
@@ -599,6 +742,7 @@ mod tests {
             app_id: id.to_string(),
             app_name: format!("{}-name", id),
             version: version.to_string(),
+            version_source: VersionSource::Auto,
             installed_at: 0,
             install_method: "portable_zip".to_string(),
             install_path: String::new(),
@@ -802,5 +946,125 @@ mod tests {
         std::fs::remove_file(pkg_dir.join("package.json")).unwrap();
         let ghosted = refresh_installed_apps(vec![app]);
         assert_eq!(ghosted.ghost_app_ids, vec!["openai/codex".to_string()]);
+    }
+
+    #[test]
+    fn set_installed_version_updates_editable_records_and_rebases_updates() {
+        let db = Database::open_in_memory().unwrap();
+
+        let mut app = sample_app("o/macast", "192.168.1.20");
+        app.install_method = "system_import".to_string();
+        app.version_source = VersionSource::Probed;
+        record_installed(&db, &app).unwrap();
+        seed_update_row(&db, "o/macast", "192.168.1.20", "v0.8.0", false);
+
+        // 非法字符与自动识别源应拒绝
+        assert!(set_installed_version(&db, "o/macast", "bad version").is_err());
+        assert!(set_installed_version(&db, "o/macast", "abc").is_err());
+
+        // 设为实际较旧版本：写回 manual 且重算为有更新
+        let saved = set_installed_version(&db, "o/macast", " 0.7.0 ").unwrap();
+        assert_eq!(saved, "0.7.0");
+        let stored = db.get_installed_app("o/macast").unwrap().unwrap();
+        assert_eq!(stored.version, "0.7.0");
+        assert_eq!(stored.version_source, VersionSource::Manual);
+        assert_eq!(has_update(&db, "o/macast"), Some(true));
+
+        // 设为最新同版本：重算为无更新
+        set_installed_version(&db, "o/macast", "0.8.0").unwrap();
+        assert_eq!(has_update(&db, "o/macast"), Some(false));
+
+        // 清空版本：恢复版本未知并删除判定行
+        let cleared = set_installed_version(&db, "o/macast", "   ").unwrap();
+        assert_eq!(cleared, "");
+        assert_eq!(
+            db.get_installed_app("o/macast").unwrap().unwrap().version,
+            ""
+        );
+        assert_eq!(has_update(&db, "o/macast"), None);
+
+        // 自动识别与 NodePm 拒绝手动修改
+        let auto_app = sample_app("o/auto", "1.0.0");
+        record_installed(&db, &auto_app).unwrap();
+        assert!(set_installed_version(&db, "o/auto", "2.0.0")
+            .unwrap_err()
+            .contains("自动识别"));
+
+        let mut npm_app = sample_app("o/npm", "");
+        npm_app.install_method = "npm".to_string();
+        record_installed(&db, &npm_app).unwrap();
+        assert!(set_installed_version(&db, "o/npm", "2.0.0")
+            .unwrap_err()
+            .contains("package.json"));
+    }
+
+    #[test]
+    fn reconcile_scanned_import_version_recovers_legacy_and_restores_auto() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("Macast.exe");
+        std::fs::write(&exe, b"fake").unwrap();
+
+        let mut legacy_macast = sample_app("xfangfang/Macast", "192.168.1.20");
+        legacy_macast.install_method = "system_import".to_string();
+        legacy_macast.install_path = exe.to_string_lossy().to_string();
+        legacy_macast.version_source = VersionSource::Auto;
+
+        // 无静态条目且无 PE 版本资源：保留已有版本不丢失，但将 auto 归位为 manual 以开放修改
+        let mut corrected = Vec::new();
+        let changed =
+            reconcile_scanned_import_version(&mut legacy_macast, &[], |_| None, &mut corrected);
+        assert!(changed);
+        assert_eq!(legacy_macast.version, "192.168.1.20");
+        assert_eq!(legacy_macast.version_source, VersionSource::Manual);
+        assert!(corrected.is_empty());
+
+        // 一旦后续版本带上了 PE 版本资源或系统条目版本，同步版本并置回 auto
+        let mut corrected2 = Vec::new();
+        let changed2 = reconcile_scanned_import_version(
+            &mut legacy_macast,
+            &[],
+            |_| Some("0.7.1".to_string()),
+            &mut corrected2,
+        );
+        assert!(changed2);
+        assert_eq!(legacy_macast.version, "0.7.1");
+        assert_eq!(legacy_macast.version_source, VersionSource::Auto);
+        assert_eq!(
+            corrected2,
+            vec![("xfangfang/Macast".to_string(), "0.7.1".to_string())]
+        );
+
+        // 非 PE 场景（如 macOS/Linux 系统条目）：静态条目无版本时归位 manual，有版本时保持 auto
+        let unix_bin = tmp.path().join("tool");
+        std::fs::write(&unix_bin, b"bin").unwrap();
+        let unix_path = unix_bin.to_string_lossy().to_string();
+        let mut unix_app = sample_app("o/unix-tool", "1.0.0");
+        unix_app.install_method = "system_import".to_string();
+        unix_app.install_path = unix_path.clone();
+        unix_app.version_source = VersionSource::Auto;
+
+        let mut unix_corrected = Vec::new();
+        assert!(reconcile_scanned_import_version(
+            &mut unix_app,
+            &[],
+            |_| None,
+            &mut unix_corrected,
+        ));
+        assert_eq!(unix_app.version_source, VersionSource::Manual);
+
+        let entry = crate::scanner::ScannedRawApp {
+            display_name: "unix-tool".to_string(),
+            display_version: "1.1.0".to_string(),
+            install_location: Some(unix_path),
+            ..Default::default()
+        };
+        assert!(reconcile_scanned_import_version(
+            &mut unix_app,
+            &[entry],
+            |_| None,
+            &mut unix_corrected,
+        ));
+        assert_eq!(unix_app.version, "1.1.0");
+        assert_eq!(unix_app.version_source, VersionSource::Auto);
     }
 }

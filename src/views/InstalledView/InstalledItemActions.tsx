@@ -10,6 +10,7 @@ import {
   Lock,
   MinusCircle,
   MoreHorizontal,
+  Pencil,
   Play,
   RotateCcw,
   Search,
@@ -17,7 +18,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
-import { isNodePmSource, type InstalledApp, type UpdateItem } from '../../types';
+import { isInstalledVersionEditable, type InstalledApp, type UpdateItem } from '../../types';
 import { FlyoutMenu } from '../../components/FlyoutMenu';
 import { ManageMenuItem } from '../manage/ManageMenuItem';
 
@@ -33,10 +34,14 @@ interface InstalledItemActionsProps {
   confirmingKind?: ConfirmActionKind | null;
   /** 该应用正在探测版本：菜单项置灰。 */
   isProbingVersion?: boolean;
+  /** 该应用正在行内编辑版本：菜单项置灰。 */
+  isEditingVersion?: boolean;
   onTriggerUninstall: (id: string) => void;
   onTriggerUnmanage: (id: string) => void;
   /** 手动探测版本（运行主程序 `--version`）；缺席时不提供入口。 */
   onTriggerProbeVersion?: (id: string) => void;
+  /** 打开行内版本编辑；缺席时不提供入口。 */
+  onEditVersion?: (id: string) => void;
   onCancelConfirm: () => void;
   onLaunch: (id: string) => void;
   onOpenDetail?: (id: string) => void;
@@ -89,9 +94,11 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   isUninstallingLoading = false,
   confirmingKind = null,
   isProbingVersion = false,
+  isEditingVersion = false,
   onTriggerUninstall,
   onTriggerUnmanage,
   onTriggerProbeVersion,
+  onEditVersion,
   onCancelConfirm,
   onLaunch,
   onOpenDetail,
@@ -155,10 +162,12 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   const changelogLabel = u?.isChangelogOpen
     ? t('installed.collapse_changelog')
     : t('installed.view_changelog');
-  const hasNavItems = Boolean(u) || Boolean(onOpenDetail) || Boolean(app.install_path && onCopyPath);
-  // 版本未知且不由包管理器托管的应用，才提供手动探测入口。
-  const canProbeVersion =
-    Boolean(onTriggerProbeVersion) && !app.version.trim() && !isNodePmSource(app.install_method);
+  const versionEditable = isInstalledVersionEditable(app);
+  // 仅无静态版本源且不由包管理器托管的应用，开放手动设置/修改与探测（含重探）入口。
+  const canEditVersion = Boolean(onEditVersion) && versionEditable;
+  const canProbeVersion = Boolean(onTriggerProbeVersion) && versionEditable;
+  const hasNavItems =
+    Boolean(u) || Boolean(onOpenDetail) || Boolean(app.install_path && onCopyPath) || canEditVersion || canProbeVersion;
   const hasRuleItems = Boolean(onToggleRuleFrozen) || Boolean(onToggleRuleHidden) || Boolean(u?.onSkip);
 
   return (
@@ -251,10 +260,29 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
               />
             )}
 
+            {canEditVersion && (
+              <ManageMenuItem
+                icon={<Pencil size={13} strokeWidth={1.5} />}
+                label={app.version.trim() ? t('installed.edit_version') : t('installed.set_version')}
+                title={t('installed.edit_version_tooltip')}
+                disabled={isProbingVersion || isEditingVersion}
+                onClick={() => {
+                  onCloseMenu();
+                  onEditVersion?.(app.app_id);
+                }}
+              />
+            )}
+
             {canProbeVersion && (
               <ManageMenuItem
                 icon={<Search size={13} strokeWidth={1.5} />}
-                label={isProbingVersion ? t('installed.probing_version') : t('installed.probe_version')}
+                label={
+                  isProbingVersion
+                    ? t('installed.probing_version')
+                    : app.version.trim()
+                      ? t('installed.reprobe_version')
+                      : t('installed.probe_version')
+                }
                 title={t('installed.probe_version_tooltip')}
                 disabled={isProbingVersion}
                 onClick={() => {

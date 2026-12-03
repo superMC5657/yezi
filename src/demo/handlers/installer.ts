@@ -1,9 +1,11 @@
-import type {
-  DownloadAssetResult,
-  DownloadProgressPayload,
-  InstalledApp,
-  UpdateItem,
-  UpdateRule,
+import {
+  isInstalledVersionEditable,
+  isNodePmSource,
+  type DownloadAssetResult,
+  type DownloadProgressPayload,
+  type InstalledApp,
+  type UpdateItem,
+  type UpdateRule,
 } from '../../types';
 import { buildDemoUpdates, summaryToInstalled } from '../fixtures';
 import { demoStore, emitDemoEvent, persistDemo, resolveAnyAppSummary } from '../demoState';
@@ -82,16 +84,48 @@ export function handleLaunchApp(): boolean {
   return true;
 }
 
-/** 演示：版本未知的应用探测出一个固定版本，已有版本的应用原样返回。 */
+/** 演示：无静态版本源的应用探测出一个固定版本并标记为 `probed`。 */
 export function handleProbeAppVersion(a: InvokeArgs): string {
+  warnUnknownArgs(['appId'], a, 'handleProbeAppVersion');
   const key = argStr(a, 'appId').toLowerCase();
   const list = demoStore().installed;
   const hit = list.find((i) => i.app_id.toLowerCase() === key);
   if (!hit) throw new Error(`demo: unknown app "${argStr(a, 'appId')}"`);
-  if (hit.version.trim()) return hit.version;
-  const version = '1.0.0';
-  setInstalled(list.map((i) => (i === hit ? { ...i, version } : i)));
+  if (isNodePmSource(hit.install_method)) {
+    throw new Error('包管理器托管的应用版本取自 package.json，无需探测');
+  }
+  if (!isInstalledVersionEditable(hit)) {
+    throw new Error('该应用已有版本号，无需探测');
+  }
+  const version = hit.version.trim() || '1.0.0';
+  setInstalled(list.map((i) => (i === hit ? { ...i, version, version_source: 'probed' } : i)));
+  demoStore().cachedUpdates = null;
   return version;
+}
+
+/** 演示：手动设置或清空无静态版本源应用的版本，并标记为 `manual`。 */
+export function handleSetAppVersion(a: InvokeArgs): string {
+  warnUnknownArgs(['appId', 'version'], a, 'handleSetAppVersion');
+  const appId = argStr(a, 'appId');
+  const key = appId.toLowerCase();
+  const list = demoStore().installed;
+  const hit = list.find((i) => i.app_id.toLowerCase() === key);
+  if (!hit) throw new Error(`demo: unknown app "${appId}"`);
+  if (isNodePmSource(hit.install_method)) {
+    throw new Error('包管理器托管的应用版本取自 package.json，不支持手动修改');
+  }
+  if (!isInstalledVersionEditable(hit)) {
+    throw new Error('该应用由系统或安装器自动识别版本，不支持手动修改');
+  }
+  const cleaned = argStr(a, 'version').trim();
+  if (cleaned) {
+    if (cleaned.length > 64 || /\s/.test(cleaned) || !/^[A-Za-z0-9._+-]+$/.test(cleaned) || !/\d/.test(cleaned)) {
+      throw new Error('版本号格式无效');
+    }
+  }
+  setInstalled(list.map((i) => (i === hit ? { ...i, version: cleaned, version_source: 'manual' } : i)));
+  demoStore().cachedUpdates = null;
+  return cleaned;
 }
 
 export function handleOpenFolder(): boolean {

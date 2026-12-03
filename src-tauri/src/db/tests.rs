@@ -3,7 +3,7 @@ use crate::models::{AppCore, AppDetail};
 
 pub mod fixtures {
     use crate::db::Database;
-    use crate::models::InstalledApp;
+    use crate::models::{InstalledApp, VersionSource};
 
     pub fn test_db() -> Database {
         Database::open_in_memory().unwrap()
@@ -14,6 +14,7 @@ pub mod fixtures {
             app_id: "rustdesk".to_string(),
             app_name: "RustDesk".to_string(),
             version: "v1.2.6".to_string(),
+            version_source: VersionSource::Auto,
             installed_at: 1700000000,
             install_method: "msi".to_string(),
             install_path: "C:\\Program Files\\RustDesk".to_string(),
@@ -40,6 +41,47 @@ fn test_installed_apps_crud() {
     assert!(removed);
     let apps_after = db.get_installed_apps().unwrap();
     assert_eq!(apps_after.len(), 0);
+}
+
+#[test]
+fn test_installed_apps_persists_version_source_and_migrates_legacy_table() {
+    use crate::models::VersionSource;
+
+    let db = fixtures::test_db();
+    let mut app = fixtures::sample_app();
+    app.version_source = VersionSource::Probed;
+    db.save_installed_app(&app).unwrap();
+    assert_eq!(
+        db.get_installed_app("rustdesk")
+            .unwrap()
+            .unwrap()
+            .version_source,
+        VersionSource::Probed
+    );
+
+    // 模拟旧库无 version_source 列时调用 init_schema 补列并默认 'auto'
+    let raw = rusqlite::Connection::open_in_memory().unwrap();
+    raw.execute_batch(
+        r#"
+        CREATE TABLE installed_apps (
+            app_id TEXT PRIMARY KEY,
+            app_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            installed_at INTEGER NOT NULL,
+            install_method TEXT NOT NULL,
+            install_path TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            asset_sha256 TEXT NOT NULL,
+            uninstall_command TEXT
+        );
+        INSERT INTO installed_apps VALUES ('a/b', 'B', '1.0', 1, 'system_import', 'C:\b.exe', 'system_detected', 'system_verified', NULL);
+        "#,
+    )
+    .unwrap();
+    let migrated = Database { conn: raw };
+    migrated.init_schema().unwrap();
+    let row = migrated.get_installed_app("a/b").unwrap().unwrap();
+    assert_eq!(row.version_source, VersionSource::Auto);
 }
 
 #[test]
