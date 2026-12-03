@@ -1065,9 +1065,8 @@ impl CatalogService {
             homepage: latest_homepage,
         } = resolve_detail_stats(repo_info.as_ref(), catalog_item.as_ref(), &owner, &repo);
 
-        let (extracted_logo, cleaned_readme) =
-            Self::extract_and_strip_logo_from_readme(&raw_readme, &owner, &repo);
-        let readme_markdown = Self::rewrite_readme_images(&cleaned_readme, &owner, &repo);
+        let extracted_logo = Self::extract_logo_from_readme(&raw_readme, &owner, &repo);
+        let readme_markdown = Self::rewrite_readme_images(&raw_readme, &owner, &repo);
 
         let releases = build_release_assets(release_resp.assets, &checksums, &repo);
 

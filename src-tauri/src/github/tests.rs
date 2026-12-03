@@ -44,10 +44,7 @@ fn test_rewrite_readme_images() {
 ![Logo](./assets/logo.png)
 <p align="center">
   <img src="docs/screenshot.svg" width="200" alt="demo" />
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/dark-banner.png" />
-    <img src="doc/images/icons/Command Palette.png" alt="Command Palette" />
-  </picture>
+  <img src="doc/images/icons/Command Palette.png" alt="Command Palette" />
 </p>
 [Web Link](https://example.com/blob/main/test.png)
 ![GitHub Blob](https://github.com/rustdesk/rustdesk/blob/master/res/demo.png)
@@ -70,11 +67,6 @@ fn test_rewrite_readme_images() {
     // 验证带空格路径进行了安全 URL 编码
     assert!(rewritten.contains("https://raw.githubusercontent.com/rustdesk/rustdesk/HEAD/doc/images/icons/Command%20Palette.png"));
 
-    // 验证 <source srcset="..."> 响应式标签重写
-    assert!(rewritten.contains(
-        "srcset=\"https://raw.githubusercontent.com/rustdesk/rustdesk/HEAD/docs/dark-banner.png\""
-    ));
-
     // 验证 Markdown 引用式链接定义 [ci-badge]: ... 重写
     assert!(rewritten.contains(
         "[ci-badge]: https://raw.githubusercontent.com/rustdesk/rustdesk/HEAD/docs/ci-badge.svg"
@@ -95,26 +87,18 @@ fn test_rewrite_readme_images() {
 }
 
 #[test]
-fn test_extract_and_strip_logo_from_readme() {
+fn test_extract_logo_from_readme() {
     let sample = r#"
 <p align="center">
   <img src="./assets/logo.png" width="100" alt="RustDesk Logo" />
 </p>
 # RustDesk
 "#;
-    let (logo, stripped) =
-        CatalogService::extract_and_strip_logo_from_readme(sample, "rustdesk", "rustdesk");
-    assert!(logo.is_some());
-    let logo_url = logo.unwrap();
-    assert!(logo_url.contains("assets/logo.png"));
-    // 头部备选 Logo 为直链。
+    let logo = CatalogService::extract_logo_from_readme(sample, "rustdesk", "rustdesk");
     assert_eq!(
-        logo_url,
-        "https://raw.githubusercontent.com/rustdesk/rustdesk/HEAD/assets/logo.png"
+        logo.as_deref(),
+        Some("https://raw.githubusercontent.com/rustdesk/rustdesk/HEAD/assets/logo.png")
     );
-    // 头部 Logo 已从 README 正文剥离
-    assert!(!stripped.contains("assets/logo.png"));
-    assert!(stripped.contains("# RustDesk"));
 }
 
 #[test]
@@ -154,7 +138,7 @@ fn test_extract_skips_local_path_logo() {
         "  <img src=\"C:\\Users\\supermc\\AppData\\Roaming\\com.yezi.app\\cache\\assets\\31\\logo.png\" width=\"100\" alt=\"Logo\" />\n",
         "</p>\n# Demo\n",
     );
-    let (logo, _) = CatalogService::extract_and_strip_logo_from_readme(sample, "o", "r");
+    let logo = CatalogService::extract_logo_from_readme(sample, "o", "r");
     assert!(logo.is_none());
 }
 

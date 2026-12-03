@@ -765,7 +765,7 @@ async fn probe_readme(
     if let Ok(db) = state.db() {
         if let Ok(Some(detail)) = db.get_app_detail(app_id, None) {
             if !detail.readme_markdown.trim().is_empty() {
-                let (logo, _) = crate::github::CatalogService::extract_and_strip_logo_from_readme(
+                let logo = crate::github::CatalogService::extract_logo_from_readme(
                     &detail.readme_markdown,
                     owner,
                     repo,
@@ -799,7 +799,7 @@ async fn probe_readme(
     {
         if resp.status().is_success() {
             if let Ok(raw_readme) = resp.text().await {
-                let (logo, _) = crate::github::CatalogService::extract_and_strip_logo_from_readme(
+                let logo = crate::github::CatalogService::extract_logo_from_readme(
                     &raw_readme,
                     owner,
                     repo,

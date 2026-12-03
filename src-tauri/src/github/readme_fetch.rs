@@ -501,9 +501,8 @@ impl CatalogService {
             let Some(raw) = raw_opt else {
                 continue;
             };
-            // 清洗管线与 `detail_fetch` 完全一致：先提 Logo 再重写图片。
-            let (_, stripped) = Self::extract_and_strip_logo_from_readme(&raw, &owner, &repo);
-            let markdown = Self::rewrite_readme_images(&stripped, &owner, &repo);
+            // 与 detail_fetch 一致：保留 README 原文并重写图片链接。
+            let markdown = Self::rewrite_readme_images(&raw, &owner, &repo);
             if markdown.trim().is_empty() {
                 continue;
             }
@@ -602,6 +601,58 @@ mod tests {
         assert_eq!(variants[1].lang, "en-US");
         assert_eq!(variants[1].path, "README.md");
         assert!(variants[1].markdown.contains("Hello"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_readme_variants_preserves_centered_logo_container() {
+        use crate::github::developer_starred::test_support::{spawn_mock, MockResp};
+        use std::collections::HashMap;
+
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/repos/o/jb".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: serde_json::json!({"default_branch": "main"}).to_string(),
+                honor_inm: None,
+            },
+        );
+        routes.insert(
+            "/repos/o/jb/contents?ref=main".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: serde_json::json!([
+                    {"name": "README.md", "path": "README.md", "type": "file"}
+                ])
+                .to_string(),
+                honor_inm: None,
+            },
+        );
+        routes.insert(
+            "/repos/o/jb/contents/README.md?ref=main".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: "<p align=\"center\">\n  <img src=\"assets/icon.png\" width=\"128\" height=\"128\" alt=\"jbgit logo\" />\n</p>\n# jbgit".to_string(),
+                honor_inm: None,
+            },
+        );
+        let srv = spawn_mock(routes).await;
+        let svc = crate::github::CatalogService::with_items(Vec::new());
+        let variants = svc
+            .fetch_readme_variants("o/jb", None, Some(&srv.base))
+            .await
+            .expect("mock fetch must succeed");
+        assert_eq!(variants.len(), 1);
+        assert!(variants[0].markdown.contains("<p align=\"center\">"));
+        assert!(variants[0]
+            .markdown
+            .contains("src=\"https://raw.githubusercontent.com/o/jb/HEAD/assets/icon.png\""));
     }
 
     #[tokio::test]
