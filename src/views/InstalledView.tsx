@@ -14,6 +14,7 @@ import {
   FolderOpen,
   Lock,
   Package,
+  Pencil,
   RotateCcw,
   ScanLine,
   Search,
@@ -23,6 +24,7 @@ import {
 import {
   AppSummary,
   InstalledApp,
+  isInstalledVersionEditable,
   UpdateCheckProgressPayload,
   UpdateItem,
   UpdateRule,
@@ -46,6 +48,7 @@ import {
 } from './InstalledView/InstalledItemActions';
 import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
+import { InlineVersionEditor } from './InstalledView/InlineVersionEditor';
 import { CheckProgressBanner } from './InstalledView/CheckProgressBanner';
 import { lazyNamed } from '../lib/lazyNamed';
 import { queueAssembledRowIcons } from '../services/iconStore';
@@ -101,8 +104,10 @@ interface InstalledViewProps extends AppContextProps {
   onLaunch?: (id: string) => void;
   onUninstall?: (id: string) => void;
   onUnmanage?: (id: string) => void;
-  /** 手动探测单个版本未知应用的版本（运行其主程序 `--version`）；返回是否成功。 */
+  /** 手动探测单个无静态版本源应用的版本（运行其主程序 `--version`）；返回是否成功。 */
   onProbeVersion?: (id: string) => Promise<boolean>;
+  /** 手动设置或清空单个无静态版本源应用的版本号；返回是否成功。 */
+  onSetVersion?: (id: string, version: string) => Promise<boolean>;
   onScanSystemApps?: () => void;
   updateRules?: UpdateRule[];
   /** 规则按钮角标；缺席时按 `updateRules.length` 计。 */
@@ -143,6 +148,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     onUninstall: rawOnUninstall,
     onUnmanage: rawOnUnmanage,
     onProbeVersion: rawOnProbeVersion,
+    onSetVersion: rawOnSetVersion,
     onScanSystemApps,
     updateRules: rawUpdateRules,
     updateRulesCount,
@@ -172,6 +178,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const onUninstall = rawOnUninstall ?? myApps?.handleUninstallApp ?? NOOP;
   const onUnmanage = rawOnUnmanage ?? myApps?.handleUnmanageApp;
   const onProbeVersion = rawOnProbeVersion ?? myApps?.handleProbeVersion;
+  const onSetVersion = rawOnSetVersion ?? myApps?.handleSetVersion;
   const updateRules = rawUpdateRules ?? myApps?.updateRules ?? EMPTY_RULES;
   const onToggleRuleFrozen = rawOnToggleRuleFrozen ?? myApps?.handleToggleRuleFrozen;
   const onToggleRuleHidden = rawOnToggleRuleHidden ?? myApps?.handleToggleRuleHidden;
@@ -182,6 +189,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const { t, i18n } = useTranslation();
   const [pendingConfirm, setPendingConfirm] = useState<{ kind: ConfirmActionKind; id: string } | null>(null);
   const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const resetTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
@@ -375,6 +383,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const handleTriggerProbeVersion = (id: string) => {
     if (!onProbeVersion || probingIds.has(id)) return;
     confirmOrRun('probe', id, () => {
+      setEditingVersionId((prev) => (prev === id ? null : prev));
       setProbingIds((prev) => new Set(prev).add(id));
       void onProbeVersion(id).finally(() => {
         setProbingIds((prev) => {
@@ -612,6 +621,43 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             const iconInfo = resolveAppIconInfo(app.app_id, apps, app.icon, app.icon_bg);
             const appDisplayName = resolveInstalledAppName(app, apps);
             const methodLabel = formatInstallMethodLabel(app.install_method);
+            const isProbing = probingIds.has(app.app_id);
+            const isEditingVersion = editingVersionId === app.app_id;
+            const canEditVersion = Boolean(onSetVersion) && isInstalledVersionEditable(app);
+            const displayVersion =
+              (update ? update.current_version : app.version).trim() || t('installed.version_unknown');
+            const versionTitle = update
+              ? canEditVersion
+                ? `${t('installed.current_version', { version: update.current_version })} — ${t('installed.click_to_edit_version')}`
+                : t('installed.current_version', { version: update.current_version })
+              : canEditVersion
+                ? app.version.trim()
+                  ? t('installed.click_to_edit_version')
+                  : t('installed.click_to_set_version')
+                : undefined;
+            const currentVersionNode = isEditingVersion && onSetVersion ? (
+              <InlineVersionEditor
+                initialVersion={app.version}
+                onSave={(ver) => onSetVersion(app.app_id, ver)}
+                onCancel={() => setEditingVersionId(null)}
+              />
+            ) : canEditVersion ? (
+              <button
+                type="button"
+                className="manage-version-chip is-neutral is-editable"
+                disabled={isProbing}
+                onClick={() => setEditingVersionId(app.app_id)}
+                title={versionTitle}
+                aria-label={versionTitle}
+              >
+                <span className="manage-version-chip-text">{displayVersion}</span>
+                <Pencil size={10} strokeWidth={1.5} className="manage-version-edit-icon" aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="manage-version-chip is-neutral" title={versionTitle}>
+                {displayVersion}
+              </span>
+            );
 
             return (
               <div
@@ -646,12 +692,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                             className="manage-version-inline-diff"
                             aria-label={t('installed.update_available')}
                           >
-                            <span
-                              className="manage-version-chip is-neutral"
-                              title={t('installed.current_version', { version: update.current_version })}
-                            >
-                              {update.current_version}
-                            </span>
+                            {currentVersionNode}
                             <ArrowRight
                               size={12}
                               strokeWidth={1.5}
@@ -666,9 +707,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                             </span>
                           </span>
                         ) : (
-                          <span className="manage-version-chip is-neutral">
-                            {app.version.trim() || t('installed.version_unknown')}
-                          </span>
+                          currentVersionNode
                         )}
                         {methodLabel && <span className="manage-micro-tag is-method">{methodLabel}</span>}
                         {isFrozen && (
@@ -723,10 +762,12 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       isMenuOpen={isMenuOpen}
                       isUninstallingLoading={uninstallingAppIds?.has(appKey)}
                       confirmingKind={pendingConfirm?.id === app.app_id ? pendingConfirm.kind : null}
-                      isProbingVersion={probingIds.has(app.app_id)}
+                      isProbingVersion={isProbing}
+                      isEditingVersion={isEditingVersion}
                       onTriggerUninstall={handleTriggerUninstall}
                       onTriggerUnmanage={handleTriggerUnmanage}
                       onTriggerProbeVersion={onProbeVersion ? handleTriggerProbeVersion : undefined}
+                      onEditVersion={onSetVersion ? (id) => setEditingVersionId(id) : undefined}
                       onCancelConfirm={() => setPendingConfirm(null)}
                       onLaunch={onLaunch}
                       onOpenDetail={onOpenDetail}

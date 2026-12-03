@@ -470,6 +470,7 @@ pub async fn upgrade_managed(app: &InstalledApp) -> Result<InstalledApp, String>
 
     let mut updated = app.clone();
     updated.version = meta.version;
+    updated.version_source = crate::models::VersionSource::Auto;
     updated.install_path = pkg_dir.to_string_lossy().into_owned();
     updated.installed_at = installed_at.unwrap_or_else(crate::now_secs);
     Ok(updated)

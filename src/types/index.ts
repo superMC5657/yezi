@@ -89,10 +89,13 @@ export interface AppDetailViewModel extends AppDetail {
   isAuthExpired?: boolean;
 }
 
+export type InstalledVersionSource = 'auto' | 'probed' | 'manual';
+
 export interface InstalledApp {
   app_id: string;
   app_name: string;
   version: string;
+  version_source?: InstalledVersionSource;
   installed_at: number;
   install_method: string;
   install_path: string;
@@ -346,6 +349,15 @@ const NODE_PM_SOURCE_KINDS: ReadonlySet<string> = new Set<NodePmSourceKind>([
 /** 来源（或 `install_method`）是否为 Node 全局包管理器。 */
 export function isNodePmSource(kind: string | null | undefined): kind is NodePmSourceKind {
   return typeof kind === 'string' && NODE_PM_SOURCE_KINDS.has(kind);
+}
+
+/** 该已装应用是否允许手动设置/修改版本或探测版本（Node 全局包与静态自动识别版本除外）。 */
+export function isInstalledVersionEditable(
+  app: Pick<InstalledApp, 'version' | 'install_method' | 'version_source'>,
+): boolean {
+  if (isNodePmSource(app.install_method)) return false;
+  if (!app.version.trim()) return true;
+  return app.version_source === 'manual' || app.version_source === 'probed';
 }
 
 type ConfidenceTier = 'high' | 'medium' | 'low';

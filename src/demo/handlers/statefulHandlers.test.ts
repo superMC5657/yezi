@@ -26,11 +26,15 @@ import {
   handleSwitchMirror,
 } from './settings';
 import {
+  handleCheckForUpdates,
+  handleGetCachedUpdates,
   handleGetInstalledApps,
   handleGetUpdateRules,
+  handleProbeAppVersion,
   handleSetAppFrozen,
   handleSetAppHidden,
   handleSetAppSkipVersion,
+  handleSetAppVersion,
 } from './installer';
 import {
   handleDismissWatchNotification,
@@ -285,5 +289,59 @@ describe('settings & icon cycle demo parity (F-23)', () => {
       'system_import',
     );
     expect(handleGetInstalledApps().some((a) => a.app_id === 'demo-test/node-tool')).toBe(false);
+  });
+});
+
+describe('version probe & manual override mock', () => {
+  it('rejects probing auto and node_pm apps while permitting editable apps', () => {
+    const autoApp = handleGetInstalledApps().find((a) => a.version.trim() && !a.version_source);
+    expect(autoApp).toBeDefined();
+    expect(() => handleProbeAppVersion({ appId: autoApp!.app_id })).toThrow('已有版本号');
+
+    handleImportMatchedApps({
+      apps: [
+        {
+          app_id: 'openai/codex',
+          app_name: 'Codex',
+          version: '0.9.0',
+          install_path: 'D:\\nodejs\\node_modules\\@openai\\codex',
+          install_method: 'npm',
+          package_name: '@openai/codex',
+        },
+      ],
+    });
+    expect(() => handleProbeAppVersion({ appId: 'openai/codex' })).toThrow('package.json');
+
+    handleImportMatchedApps({
+      apps: [
+        {
+          app_id: 'demo-test/unknown-ver',
+          app_name: 'Unknown Ver',
+          version: '',
+          install_path: 'D:\\Tools\\unknown.exe',
+          install_method: 'system_import',
+        },
+      ],
+    });
+    expect(handleProbeAppVersion({ appId: 'demo-test/unknown-ver' })).toBe('1.0.0');
+    expect(
+      handleGetInstalledApps().find((a) => a.app_id === 'demo-test/unknown-ver')?.version_source,
+    ).toBe('probed');
+  });
+
+  it('clearing a version excludes the app from cached and live demo updates', () => {
+    const target = handleGetInstalledApps()[0];
+    expect(target).toBeDefined();
+    demoStore().installed = demoStore().installed.map((item) =>
+      item.app_id === target.app_id ? { ...item, version_source: 'probed' } : item,
+    );
+
+    expect(handleSetAppVersion({ appId: target.app_id, version: '   ' })).toBe('');
+    const updated = handleGetInstalledApps().find((a) => a.app_id === target.app_id);
+    expect(updated?.version).toBe('');
+    expect(updated?.version_source).toBe('manual');
+
+    expect(handleGetCachedUpdates().some((u) => u.app_id === target.app_id)).toBe(false);
+    expect(handleCheckForUpdates().some((u) => u.app_id === target.app_id)).toBe(false);
   });
 });

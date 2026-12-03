@@ -321,10 +321,10 @@ describe('InstalledView redesigned workbench', () => {
     expect(onProbeVersion).toHaveBeenCalledWith('alex/alpha');
     await waitFor(() => expect(screen.getByRole('button', { name: '启动' })).toBeTruthy());
 
-    // 版本已知或由包管理器托管的应用不提供入口
+    // 版本自动识别或由包管理器托管的应用不提供探测入口
     rerender(
       <InstalledView
-        installedApps={[{ ...unknown, version: '1.0.0' }, nodePm]}
+        installedApps={[{ ...unknown, version: '1.0.0', version_source: 'auto' }, nodePm]}
         onLaunch={() => {}}
         onProbeVersion={onProbeVersion}
       />,
@@ -332,8 +332,85 @@ describe('InstalledView redesigned workbench', () => {
     for (const menu of screen.getAllByRole('button', { name: '更多操作' })) {
       fireEvent.click(menu);
       expect(screen.queryByText('探测版本')).toBeNull();
+      expect(screen.queryByText('重新探测版本')).toBeNull();
       fireEvent.click(menu);
     }
+  });
+
+  it('supports inline version editing for unknown/probed/manual apps and blocks auto/nodePm apps', async () => {
+    const onSetVersion = vi.fn(async () => true);
+    const onProbeVersion = vi.fn(async () => true);
+    const onOpenDetail = vi.fn();
+    const probed: InstalledApp = {
+      ...INSTALLED_LIST[2],
+      app_id: 'xfangfang/macast',
+      app_name: 'Macast',
+      version: '192.168.1.20',
+      version_source: 'probed',
+      installed_at: 1795000000,
+      install_method: 'system_import',
+    };
+    const autoDetected: InstalledApp = {
+      ...INSTALLED_LIST[0],
+      installed_at: 1794000000,
+      version_source: 'auto',
+    };
+    const nodePm: InstalledApp = {
+      ...INSTALLED_LIST[2],
+      app_id: 'openai/codex',
+      app_name: 'Codex',
+      version: '',
+      installed_at: 1793000000,
+      install_method: 'npm',
+    };
+
+    render(
+      <InstalledView
+        installedApps={[probed, autoDetected, nodePm]}
+        onLaunch={() => {}}
+        onOpenDetail={onOpenDetail}
+        onSetVersion={onSetVersion}
+        onProbeVersion={onProbeVersion}
+      />,
+    );
+
+    // 点击可编辑版本胶囊原地展开输入框，不误触整行详情弹窗
+    const editableChip = screen.getByRole('button', { name: '点击修改版本' });
+    fireEvent.click(editableChip);
+    expect(onOpenDetail).not.toHaveBeenCalled();
+
+    const input = screen.getByLabelText('版本号') as HTMLInputElement;
+    expect(input.value).toBe('192.168.1.20');
+
+    // IME 组合输入期间按 Enter 不触发提交
+    fireEvent.change(input, { target: { value: '0.7.0' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(onSetVersion).not.toHaveBeenCalled();
+
+    // Esc 取消并恢复胶囊
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onSetVersion).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('版本号')).toBeNull();
+
+    // 从更多菜单打开编辑并提交新版本
+    const menus = screen.getAllByRole('button', { name: '更多操作' });
+    fireEvent.click(menus[0]);
+    expect(screen.getByText('重新探测版本')).toBeTruthy();
+    fireEvent.click(screen.getByText('修改版本'));
+    const input2 = screen.getByLabelText('版本号') as HTMLInputElement;
+    fireEvent.change(input2, { target: { value: '0.7.0' } });
+    fireEvent.keyDown(input2, { key: 'Enter' });
+    await waitFor(() => expect(onSetVersion).toHaveBeenCalledWith('xfangfang/macast', '0.7.0'));
+    await waitFor(() => expect(screen.queryByLabelText('版本号')).toBeNull());
+
+    // 自动识别版本与 NodePm 应用不提供「设置版本 / 修改版本」
+    fireEvent.click(menus[1]);
+    expect(screen.queryByText('修改版本')).toBeNull();
+    expect(screen.queryByText('设置版本')).toBeNull();
+    fireEvent.click(menus[2]);
+    expect(screen.queryByText('修改版本')).toBeNull();
+    expect(screen.queryByText('设置版本')).toBeNull();
   });
 
   it('lands on the Updates tab when a focus request arrives and reports it consumed', () => {
