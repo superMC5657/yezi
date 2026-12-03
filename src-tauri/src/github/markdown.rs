@@ -15,34 +15,6 @@ static LOGO_HTML_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("invalid LOGO_HTML_RE regex")
 });
 
-/// 单独居中的 Logo 容器（`<p align="center">` / `<div align="center">` 内仅一张图与可选 `<br>`）；
-/// 捕获组 1 为内部 `<img>` 标签原文，与命中的 Logo 标签逐字比较后再剥离。
-fn compile_centered_img_regex(tag: &str) -> Regex {
-    let pattern = format!(
-        r#"(?is)<{tag}\s+align=["']center["']>\s*(<img\s[^>]*>)\s*(?:<br\s*/?>)?\s*</{tag}>"#
-    );
-    Regex::new(&pattern).expect("invalid centered img container regex")
-}
-
-static CENTERED_IMG_CONTAINERS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
-    [
-        compile_centered_img_regex("p"),
-        compile_centered_img_regex("div"),
-    ]
-});
-
-/// 剥离首个内部标签恰为 `img_tag` 的居中容器；无命中返回 `None`。
-fn strip_centered_logo_container(re: &Regex, markdown: &str, img_tag: &str) -> Option<String> {
-    let whole = re
-        .captures_iter(markdown)
-        .find(|caps| &caps[1] == img_tag)?
-        .get(0)?;
-    let mut out = String::with_capacity(markdown.len() - whole.len());
-    out.push_str(&markdown[..whole.start()]);
-    out.push_str(&markdown[whole.end()..]);
-    Some(out)
-}
-
 static GITHUB_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)^https?://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/([^?#]+)(?:[?#].*)?$"#)
         .expect("invalid GITHUB_BLOB_RE regex")
@@ -51,11 +23,6 @@ static GITHUB_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
 static GITHUB_RAW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)^https?://github\.com/([^/]+)/([^/]+)/raw/([^/]+)/([^?#]+)(?:[?#].*)?$"#)
         .expect("invalid GITHUB_RAW_RE regex")
-});
-
-static HTML_SOURCE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<source\s+([^>]*?)srcset=["']([^"']+)["']([^>]*?)>"#)
-        .expect("invalid HTML_SOURCE_RE regex")
 });
 
 static MD_REF_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -238,48 +205,15 @@ impl CatalogService {
             format!(r#"<img {}src="{}"{}>"#, before, rewritten_url, after)
         });
 
-        // 4. 重写 HTML <source ... srcset="url" ...> 标签（用于 <picture> 响应式/主题图）
-        let source_replaced =
-            HTML_SOURCE_RE.replace_all(&html_replaced, |caps: &regex::Captures| {
-                let before = &caps[1];
-                let srcset = &caps[2];
-                let after = &caps[3];
-                let rewritten_srcset = srcset
-                    .split(',')
-                    .map(|candidate| {
-                        let parts: Vec<&str> = candidate.split_whitespace().collect();
-                        if parts.is_empty() {
-                            candidate.to_string()
-                        } else {
-                            let cleaned = Self::clean_image_url(parts[0], owner, repo);
-                            if parts.len() > 1 {
-                                format!("{} {}", cleaned, parts[1..].join(" "))
-                            } else {
-                                cleaned
-                            }
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    r#"<source {}srcset="{}"{}>"#,
-                    before, rewritten_srcset, after
-                )
-            });
-
-        source_replaced.into_owned()
+        html_replaced.into_owned()
     }
 
-    pub fn extract_and_strip_logo_from_readme(
-        raw_markdown: &str,
-        owner: &str,
-        repo: &str,
-    ) -> (Option<String>, String) {
+    /// 从 README 前 40 行提取首部 Logo 远端地址（仅提取 URL，不改写正文）。
+    pub fn extract_logo_from_readme(raw_markdown: &str, owner: &str, repo: &str) -> Option<String> {
         let head_text = raw_markdown.lines().take(40).collect::<Vec<_>>().join("\n");
 
         // 1. 优先在 HTML <img> 中寻找带有 logo/icon/brand/splash 的首部图片
         for caps in LOGO_HTML_RE.captures_iter(&head_text) {
-            let full_tag = caps.get(0).unwrap().as_str();
             let src = &caps[1];
             let lower = src.to_lowercase();
             if lower.contains("badge")
@@ -302,17 +236,7 @@ impl CatalogService {
                 if !is_http_url(&cleaned_url) {
                     continue;
                 }
-                // 仅在明确为单独居中的 Logo 容器（如 <p align="center">\s*<img>\s*</p>）时才安全剥离容器
-                for container in CENTERED_IMG_CONTAINERS.iter() {
-                    if let Some(stripped) =
-                        strip_centered_logo_container(container, raw_markdown, full_tag)
-                    {
-                        return (Some(cleaned_url), stripped);
-                    }
-                }
-
-                // 若非纯粹居中容器（例如正文穿插图片或包含文字链接），只提取 Logo URL，绝对不破坏 README 原文内容
-                return (Some(cleaned_url), raw_markdown.to_string());
+                return Some(cleaned_url);
             }
         }
 
@@ -341,42 +265,67 @@ impl CatalogService {
                 if !is_http_url(&cleaned_url) {
                     continue;
                 }
-                // 同样保留 Markdown 原文完整性
-                return (Some(cleaned_url), raw_markdown.to_string());
+                return Some(cleaned_url);
             }
         }
 
-        (None, raw_markdown.to_string())
+        None
     }
 }
 
 #[cfg(test)]
-mod logo_container_tests {
+mod logo_extraction_tests {
     use super::CatalogService;
 
     #[test]
-    fn strips_centered_div_container_with_br() {
-        let sample = "intro\n<div align=\"center\">\n  <img src=\"https://example.com/logo.png\" width=\"96\">\n  <br/>\n</div>\n# App\n";
-        let (logo, stripped) = CatalogService::extract_and_strip_logo_from_readme(sample, "o", "r");
-        assert_eq!(logo.as_deref(), Some("https://example.com/logo.png"));
-        assert_eq!(stripped, "intro\n\n# App\n");
+    fn extracts_logo_from_centered_html_linked_html_and_markdown() {
+        let centered_p = "<p align=\"center\">\n  <img src=\"assets/icon.png\" width=\"128\" height=\"128\" alt=\"jbgit logo\" />\n</p>\n# jbgit\n";
+        assert_eq!(
+            CatalogService::extract_logo_from_readme(centered_p, "o", "r").as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/HEAD/assets/icon.png")
+        );
+
+        let centered_div = "<div align=\"center\">\n  <img src=\"https://example.com/logo.png\" width=\"96\">\n  <br/>\n</div>\n# App\n";
+        assert_eq!(
+            CatalogService::extract_logo_from_readme(centered_div, "o", "r").as_deref(),
+            Some("https://example.com/logo.png")
+        );
+
+        let linked = "<div align=\"center\"><a href=\"https://yezi-web.pages.dev\"><img src=\"src-tauri/icons/128x128@2x.png\" width=\"112\" alt=\"YeZi\"></a></div>\n";
+        assert_eq!(
+            CatalogService::extract_logo_from_readme(linked, "superMC5657", "yezi").as_deref(),
+            Some("https://raw.githubusercontent.com/superMC5657/yezi/HEAD/src-tauri/icons/128x128%402x.png")
+        );
+
+        let md = "![App Logo](./docs/brand.webp)\n# App\n";
+        assert_eq!(
+            CatalogService::extract_logo_from_readme(md, "o", "r").as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/HEAD/docs/brand.webp")
+        );
     }
 
     #[test]
-    fn keeps_readme_when_logo_shares_container_with_text() {
-        let sample =
-            "<p align=\"center\"><img src=\"https://example.com/logo.png\"> Some text</p>\n# App\n";
-        let (logo, stripped) = CatalogService::extract_and_strip_logo_from_readme(sample, "o", "r");
-        assert_eq!(logo.as_deref(), Some("https://example.com/logo.png"));
-        assert_eq!(stripped, sample, "非纯居中容器不得改动原文");
+    fn skips_badges_and_non_logo_images() {
+        let sample = concat!(
+            "![License](https://img.shields.io/badge/license-MIT-blue)\n",
+            "<img src=\"https://github.com/o/r/workflows/CI/badge.svg\">\n",
+            "<img src=\"https://example.com/banner.jpg\" alt=\"preview\">\n",
+            "![Screenshot](./docs/shot.webp)\n",
+        );
+        assert_eq!(
+            CatalogService::extract_logo_from_readme(sample, "o", "r"),
+            None
+        );
     }
 
     #[test]
-    fn only_container_wrapping_the_matched_logo_is_removed() {
-        let sample = "<p align=\"center\"><img src=\"https://example.com/other.gif\"></p>\n<p align=\"center\"><img src=\"https://example.com/logo.png\"></p>\n# App\n";
-        let (logo, stripped) = CatalogService::extract_and_strip_logo_from_readme(sample, "o", "r");
-        assert_eq!(logo.as_deref(), Some("https://example.com/logo.png"));
-        assert!(stripped.contains("other.gif"), "无关居中图片容器必须保留");
-        assert!(!stripped.contains("logo.png"));
+    fn rewrite_readme_images_preserves_centered_logo_container() {
+        let sample = "<p align=\"center\">\n  <img src=\"assets/icon.png\" width=\"128\" height=\"128\" alt=\"jbgit logo\" />\n</p>\n# jbgit\n";
+        let rewritten = CatalogService::rewrite_readme_images(sample, "o", "r");
+        assert!(rewritten.contains("<p align=\"center\">"));
+        assert!(rewritten
+            .contains("src=\"https://raw.githubusercontent.com/o/r/HEAD/assets/icon.png\""));
+        assert!(rewritten.contains("</p>"));
+        assert!(rewritten.contains("# jbgit"));
     }
 }
