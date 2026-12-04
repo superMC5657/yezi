@@ -744,6 +744,7 @@ export const App: React.FC = () => {
             onInstallApp={handleInstallApp}
             installedIds={installedIds}
             managedIds={visibleManagedIds}
+            oauthUser={oauthUser}
           />
         </React.Suspense>
       )}

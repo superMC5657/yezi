@@ -121,6 +121,9 @@ import {
   handleDismissWatchNotification,
   handleRestoreWatchNotification,
   handleFetchStarredStatus,
+  handleCheckGithubFollowing,
+  handleFollowGithubUser,
+  handleUnfollowGithubUser,
   handleOAuthDevicePoll,
   handleOAuthDeviceStart,
   handleOAuthLogout,
@@ -456,6 +459,12 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleUnstarApp(a);
     case 'fetch_starred_status':
       return handleFetchStarredStatus(a);
+    case 'check_github_following':
+      return handleCheckGithubFollowing();
+    case 'follow_github_user':
+      return handleFollowGithubUser();
+    case 'unfollow_github_user':
+      return handleUnfollowGithubUser();
 
     case 'get_launchpad_feed':
       return handleGetLaunchpadFeed(a);

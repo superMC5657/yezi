@@ -218,6 +218,22 @@ impl CatalogStore {
         self.remote.get(key).or_else(|| self.collected.get(key))
     }
 
+    /// 按 canonical id 查合并目录及其来源（远端优先）。
+    pub(crate) fn get_with_origin(&self, key: &str) -> Option<(&CatalogItem, MergedOrigin)> {
+        if let Some(item) = self.remote.get(key) {
+            return Some((
+                item,
+                MergedOrigin::Remote {
+                    verified: item.is_verified,
+                    collected: self.collected.contains(&item.id),
+                },
+            ));
+        }
+        self.collected
+            .get(key)
+            .map(|item| (item, MergedOrigin::Local))
+    }
+
     /// 合并目录中仓库名（小写）相同的条目里星数最高者；并列取合并顺序中最后一条。
     pub(crate) fn top_by_repo_name(&self, repo_lower: &str) -> Option<&CatalogItem> {
         let remote = self

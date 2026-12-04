@@ -202,3 +202,51 @@ pub async fn fetch_starred_status(
     let db = state.db()?;
     Ok(db.is_starred(&owner, &repo).unwrap_or(false))
 }
+
+async fn mutate_github_follow(
+    state: &State<'_, AppState>,
+    username: &str,
+    is_org: Option<bool>,
+    follow: bool,
+) -> crate::AppResult<bool> {
+    let dev = crate::github::validate_github_username(username)?;
+    let token =
+        resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
+    crate::oauth::FollowTarget::from_is_org(is_org)
+        .set_following(&token, dev, follow)
+        .await?;
+    Ok(true)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn check_github_following(
+    state: State<'_, AppState>,
+    username: String,
+    is_org: Option<bool>,
+) -> crate::AppResult<bool> {
+    let dev = crate::github::validate_github_username(&username)?;
+    let Some(token) = resolve_active_github_token(&state) else {
+        return Ok(false);
+    };
+    Ok(crate::oauth::FollowTarget::from_is_org(is_org)
+        .check(&token, dev)
+        .await?)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn follow_github_user(
+    state: State<'_, AppState>,
+    username: String,
+    is_org: Option<bool>,
+) -> crate::AppResult<bool> {
+    mutate_github_follow(&state, &username, is_org, true).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn unfollow_github_user(
+    state: State<'_, AppState>,
+    username: String,
+    is_org: Option<bool>,
+) -> crate::AppResult<bool> {
+    mutate_github_follow(&state, &username, is_org, false).await
+}

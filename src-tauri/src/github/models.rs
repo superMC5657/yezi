@@ -348,6 +348,8 @@ pub(crate) struct GitHubUserResponse {
     pub public_repos: Option<u64>,
     pub followers: Option<u64>,
     pub following: Option<u64>,
+    #[serde(rename = "type", default)]
+    pub user_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -365,6 +367,8 @@ pub(crate) struct GitHubRepoResponse {
     pub default_branch: Option<String>,
     #[serde(default)]
     pub fork: Option<bool>,
+    #[serde(default)]
+    pub archived: Option<bool>,
     #[serde(default)]
     pub pushed_at: Option<String>,
     #[serde(default)]
