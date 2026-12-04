@@ -330,6 +330,12 @@ pub struct DeveloperProfile {
     /// `public_repos` 大于实际返回行数即 `true`——前端据此标注截断，不伪装全量。
     #[serde(default)]
     pub repos_truncated: bool,
+    /// 离线或限流降级标记：`true` 表示 `/users/{dev}` 未成功拉取，仅展示本地目录兜底数据。
+    #[serde(default)]
+    pub is_offline_fallback: bool,
+    /// GitHub 账户是否为组织（`Organization`）；组织不支持用户 Follow 接口。
+    #[serde(default)]
+    pub is_org: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +351,26 @@ pub struct DeveloperRepoItem {
     pub has_releases: bool,
     pub in_catalog: bool,
     pub latest_release_tag: Option<String>,
+    #[serde(default)]
+    pub is_fork: bool,
+    #[serde(default)]
+    pub is_archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_bg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_en: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Star 列表单页：按 Star 时间倒序的应用卡片；已收录行带收录标记，未收录行由仓库 JSON 本地组卡。

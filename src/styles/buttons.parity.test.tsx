@@ -419,7 +419,7 @@ describe('Component sibling button parity', () => {
     );
     await waitFor(() => {
       const compactControls = container.querySelectorAll('.modal-body .btn-fluent.btn-compact');
-      expect(compactControls.length).toBe(4);
+      expect(compactControls.length).toBe(2);
     });
     container.querySelectorAll('.modal-body .btn-fluent.btn-compact').forEach((el) => {
       const htmlEl = el as HTMLElement;

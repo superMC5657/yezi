@@ -1,8 +1,10 @@
-use super::models::{GitHubRepoResponse, GitHubUserResponse};
+use super::catalog_service::{MergedOrigin, CATALOG_SOURCE_LOCAL, CATALOG_SOURCE_REMOTE};
+use super::models::{CatalogItem, GitHubRepoResponse, GitHubUserResponse};
 use super::CatalogService;
 use crate::models::{DeveloperProfile, DeveloperRepoItem};
 use crate::repositories::EtagWrite;
 use reqwest::header::HeaderMap;
+use std::collections::HashSet;
 
 pub(crate) use super::http::EtagGetOutcome;
 
@@ -63,26 +65,91 @@ fn resolve_etag_json<T: serde::de::DeserializeOwned>(
     }
 }
 
+fn non_empty_opt(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn origin_flags(origin: MergedOrigin) -> (bool, String) {
+    match origin {
+        MergedOrigin::Remote { verified, .. } => (verified, CATALOG_SOURCE_REMOTE.to_string()),
+        MergedOrigin::Local => (false, CATALOG_SOURCE_LOCAL.to_string()),
+    }
+}
+
+struct CatalogRepoProjection {
+    name: String,
+    default_version: String,
+    description: Option<String>,
+    description_en: Option<String>,
+    icon: Option<String>,
+    icon_bg: Option<String>,
+    platforms: Vec<String>,
+    license: Option<String>,
+    is_verified: bool,
+    source: String,
+}
+
+impl CatalogRepoProjection {
+    fn from_item(item: &CatalogItem, origin: MergedOrigin) -> Self {
+        let (is_verified, source) = origin_flags(origin);
+        Self {
+            name: item.name.clone(),
+            default_version: item.default_version.clone(),
+            description: non_empty_opt(&item.description),
+            description_en: item.description_en.as_deref().and_then(non_empty_opt),
+            icon: non_empty_opt(&item.icon),
+            icon_bg: non_empty_opt(&item.icon_bg),
+            platforms: item.platforms.clone(),
+            license: non_empty_opt(&item.license),
+            is_verified,
+            source,
+        }
+    }
+}
+
+fn catalog_item_to_repo_item(item: &CatalogItem, origin: MergedOrigin) -> DeveloperRepoItem {
+    let proj = CatalogRepoProjection::from_item(item, origin);
+    DeveloperRepoItem {
+        id: item.id.clone(),
+        name: proj.name,
+        full_name: format!("{}/{}", item.owner, item.repo),
+        description: proj.description,
+        html_url: format!("https://github.com/{}/{}", item.owner, item.repo),
+        stars: item.stars,
+        forks: item.forks,
+        language: None,
+        has_releases: true,
+        in_catalog: true,
+        latest_release_tag: Some(proj.default_version),
+        is_fork: false,
+        is_archived: false,
+        pushed_at: None,
+        license: proj.license,
+        icon: proj.icon,
+        icon_bg: proj.icon_bg,
+        description_en: proj.description_en,
+        platforms: proj.platforms,
+        is_verified: proj.is_verified,
+        source: Some(proj.source),
+    }
+}
+
 impl CatalogService {
-    /// 合并目录中归属 `owner`（大小写不敏感）的条目投影为开发者仓库行（离线兜底，读锁内过滤）。
+    /// 合并目录中归属 `owner`（大小写不敏感）的条目投影为开发者仓库行（离线兜底及远端缺口补并共用）。
     pub fn collect_by_owner(&self, owner: &str) -> Vec<DeveloperRepoItem> {
         self.read_store()
             .merged()
             .filter(|(i, _)| i.owner.eq_ignore_ascii_case(owner))
-            .map(|(i, _)| DeveloperRepoItem {
-                id: i.id.clone(),
-                name: i.name.clone(),
-                full_name: format!("{}/{}", i.owner, i.repo),
-                description: Some(i.description.clone()),
-                html_url: format!("https://github.com/{}/{}", i.owner, i.repo),
-                stars: i.stars,
-                forks: i.forks,
-                language: None,
-                has_releases: true,
-                in_catalog: true,
-                latest_release_tag: Some(i.default_version.clone()),
-            })
+            .map(|(i, origin)| catalog_item_to_repo_item(i, origin))
             .collect()
+    }
+
+    fn catalog_repo_projection(&self, full_name: &str) -> Option<CatalogRepoProjection> {
+        let key = crate::forge::canonical_app_id(full_name)?;
+        self.read_store()
+            .get_with_origin(&key)
+            .map(|(item, origin)| CatalogRepoProjection::from_item(item, origin))
     }
 
     /// 通用 ETag GET（委托到 `super::http::get_with_etag`）。
@@ -174,6 +241,7 @@ impl CatalogService {
             EtagJsonSource::Cached => format!("解析本地 ETag 缓存失败: {}", e),
         })?;
 
+        let is_offline_fallback = parsed_user.is_none();
         let (
             login,
             name,
@@ -186,7 +254,12 @@ impl CatalogService {
             public_repos,
             followers,
             following,
+            is_org,
         ) = if let Some(u) = parsed_user {
+            let is_org = u
+                .user_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("Organization"));
             (
                 u.login,
                 u.name,
@@ -201,9 +274,10 @@ impl CatalogService {
                 u.public_repos.unwrap_or(0),
                 u.followers.unwrap_or(0),
                 u.following.unwrap_or(0),
+                is_org,
             )
         } else {
-            // 离线/限流降级：仅以收录库归属计数作画像提示，不伪造远端数据
+            // 离线/限流降级：仅以收录库归属计数作画像提示，不伪造粉丝数与简介
             let matched_count = self.count_remote_by_owner(dev);
 
             (
@@ -211,13 +285,14 @@ impl CatalogService {
                 Some(dev.to_string()),
                 format!("https://avatars.githubusercontent.com/{}", dev),
                 format!("https://github.com/{}", dev),
-                Some(format!("GitHub 知名开源贡献者/团队 {}", dev)),
+                None,
                 None,
                 None,
                 None,
                 matched_count as u64,
-                100,
                 0,
+                0,
+                false,
             )
         };
 
@@ -233,55 +308,120 @@ impl CatalogService {
         .unwrap_or(None)
         .unwrap_or_default();
 
+        let remote_fetched_count = repo_items.len();
         let mut repos: Vec<DeveloperRepoItem> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+
         if !repo_items.is_empty() {
             for r in repo_items {
                 let repo_name = r.name.unwrap_or_default();
                 let full_name = r
                     .full_name
                     .unwrap_or_else(|| format!("{}/{}", dev, repo_name));
-                let id = full_name.clone();
+                let canonical = crate::forge::canonical_app_id(&full_name)
+                    .unwrap_or_else(|| full_name.to_lowercase());
+                seen_ids.insert(canonical);
 
-                let in_cat = self
-                    .with_catalog_item(&full_name, |c| (c.name.clone(), c.default_version.clone()));
-                let in_catalog = in_cat.is_some();
-                let (name, latest_release_tag) = match in_cat {
-                    Some((name, version)) => (name, Some(version)),
-                    None => (repo_name.clone(), None),
+                let id = full_name.clone();
+                let remote_license = r.license.as_ref().and_then(|l| l.resolve());
+                let is_fork = r.fork.unwrap_or(false);
+                let is_archived = r.archived.unwrap_or(false);
+                let pushed_at = r.pushed_at.or(r.updated_at);
+                let html_url = r
+                    .html_url
+                    .unwrap_or_else(|| format!("https://github.com/{}/{}", dev, repo_name));
+
+                let proj = self.catalog_repo_projection(&full_name);
+                let in_catalog = proj.is_some();
+                let (
+                    name,
+                    description,
+                    description_en,
+                    latest_release_tag,
+                    license,
+                    icon,
+                    icon_bg,
+                    platforms,
+                    is_verified,
+                    source,
+                ) = match proj {
+                    Some(cat) => (
+                        cat.name,
+                        cat.description.or(r.description),
+                        cat.description_en,
+                        Some(cat.default_version),
+                        cat.license.or(remote_license),
+                        cat.icon,
+                        cat.icon_bg,
+                        cat.platforms,
+                        cat.is_verified,
+                        Some(cat.source),
+                    ),
+                    None => (
+                        repo_name,
+                        r.description,
+                        None,
+                        None,
+                        remote_license,
+                        None,
+                        None,
+                        Vec::new(),
+                        false,
+                        None,
+                    ),
                 };
 
                 repos.push(DeveloperRepoItem {
                     id,
                     name,
                     full_name,
-                    description: r.description,
-                    html_url: r
-                        .html_url
-                        .unwrap_or_else(|| format!("https://github.com/{}/{}", dev, repo_name)),
+                    description,
+                    html_url,
                     stars: r.stargazers_count.unwrap_or(0),
                     forks: r.forks_count.unwrap_or(0),
                     language: r.language,
                     has_releases: in_catalog,
                     in_catalog,
                     latest_release_tag,
+                    is_fork,
+                    is_archived,
+                    pushed_at,
+                    license,
+                    icon,
+                    icon_bg,
+                    description_en,
+                    platforms,
+                    is_verified,
+                    source,
                 });
             }
         }
 
-        // 如果未抓取到远程仓库（如离线或限流），从 catalog 补充
+        // 补充远端列表因截断/离线未包含的本地及精选已收录应用（按 canonical id 去重）
         if repos.is_empty() {
             repos = self.collect_by_owner(dev);
+        } else {
+            for cat_repo in self.collect_by_owner(dev) {
+                let key = crate::forge::canonical_app_id(&cat_repo.id)
+                    .unwrap_or_else(|| cat_repo.id.to_lowercase());
+                if seen_ids.insert(key) {
+                    repos.push(cat_repo);
+                }
+            }
         }
 
-        // 截断标注：单页拉取无翻页，`public_repos` 大于实际行数即标注截断，
-        // 前端明示"仅展示最近更新的前 N 个"，不伪装全量（离线兜底分支 public_repos
-        // 归一为 catalog 命中数，与 repos 行数一致，天然不误标）。
-        let effective_public_repos = if public_repos == 0 {
-            repos.len() as u64
+        // 截断标注：离线降级不标截断；在线态按 `public_repos > 远端实拉行数` 判定，
+        // 确保补并本地已收录应用不会反向掩盖远端仓库截断提示。
+        let (effective_public_repos, repos_truncated) = if is_offline_fallback {
+            (repos.len() as u64, false)
         } else {
-            public_repos
+            let eff = if public_repos == 0 {
+                repos.len() as u64
+            } else {
+                public_repos
+            };
+            (eff, eff > remote_fetched_count as u64)
         };
-        let repos_truncated = effective_public_repos > repos.len() as u64;
 
         Ok(DeveloperProfileFetch {
             profile: DeveloperProfile {
@@ -298,6 +438,8 @@ impl CatalogService {
                 following,
                 repos,
                 repos_truncated,
+                is_offline_fallback,
+                is_org,
             },
             etag_writes,
             touched,
@@ -324,7 +466,7 @@ mod developer_profile_tests {
             },
         );
         routes.insert(
-            "/users/someone/repos?sort=updated&per_page=30".to_string(),
+            "/users/someone/repos?sort=updated&per_page=100".to_string(),
             MockResp {
                 status: 200,
                 reason: "OK",
@@ -361,7 +503,7 @@ mod developer_profile_tests {
             Some("\"cached-user-etag\"")
         );
         assert_eq!(
-            seen.get("/users/someone/repos?sort=updated&per_page=30")
+            seen.get("/users/someone/repos?sort=updated&per_page=100")
                 .cloned()
                 .flatten()
                 .as_deref(),
@@ -380,7 +522,7 @@ mod developer_profile_tests {
             Some("\"user-etag-1\"")
         );
         assert_eq!(
-            etag_of("/repos?sort=updated&per_page=30").as_deref(),
+            etag_of("/repos?sort=updated&per_page=100").as_deref(),
             Some("\"repos-etag-1\"")
         );
         assert!(fetched.touched.is_empty());
@@ -400,7 +542,7 @@ mod developer_profile_tests {
             },
         );
         routes.insert(
-            "/users/someone/repos?sort=updated&per_page=30".to_string(),
+            "/users/someone/repos?sort=updated&per_page=100".to_string(),
             MockResp {
                 status: 200,
                 reason: "OK",
@@ -466,7 +608,7 @@ mod developer_profile_tests {
             },
         );
         routes.insert(
-            "/users/someone/repos?sort=updated&per_page=30".to_string(),
+            "/users/someone/repos?sort=updated&per_page=100".to_string(),
             MockResp {
                 status: 200,
                 reason: "OK",
@@ -504,7 +646,7 @@ mod developer_profile_tests {
             },
         );
         routes.insert(
-            "/users/someone/repos?sort=updated&per_page=30".to_string(),
+            "/users/someone/repos?sort=updated&per_page=100".to_string(),
             MockResp {
                 status: 200,
                 reason: "OK",
@@ -574,5 +716,226 @@ mod developer_profile_tests {
         for ok in ["a", "foo-bar", "foo123", &"a".repeat(39)] {
             assert_eq!(crate::github::validate_github_username(ok).unwrap(), ok);
         }
+    }
+
+    fn sample_catalog_item(
+        id: &str,
+        owner: &str,
+        repo: &str,
+        name: &str,
+        verified: bool,
+    ) -> crate::github::models::CatalogItem {
+        crate::github::models::CatalogItem {
+            id: id.to_string(),
+            name: name.to_string(),
+            owner: owner.to_string(),
+            repo: repo.to_string(),
+            icon: "https://example.com/icon.png".to_string(),
+            icon_bg: "#112233".to_string(),
+            description: "中文描述".to_string(),
+            description_en: Some("English desc".to_string()),
+            category: "dev".to_string(),
+            category_name: "开发工具".to_string(),
+            aliases: vec![],
+            alternatives: vec![],
+            default_version: "v1.2.3".to_string(),
+            added_at: None,
+            license: "MIT".to_string(),
+            stars: 42,
+            forks: 7,
+            is_verified: verified,
+            homepage: None,
+            install_dirs: vec![],
+            search_subdirs: vec![],
+            publishers: vec![],
+            platforms: vec!["windows".to_string(), "linux".to_string()],
+            identifiers: std::collections::HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_profile_enriches_catalog_metadata_and_merges_missing_cataloged_items() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/users/someone".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: serde_json::json!({
+                    "login": "someone",
+                    "name": "Someone",
+                    "html_url": "https://github.com/someone",
+                    "public_repos": 5u64,
+                    "followers": 9u64,
+                    "following": 1u64
+                })
+                .to_string(),
+                honor_inm: None,
+            },
+        );
+        routes.insert(
+            "/users/someone/repos?sort=updated&per_page=100".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: serde_json::json!([
+                    {
+                        "name": "r1",
+                        "full_name": "someone/r1",
+                        "html_url": "https://github.com/someone/r1",
+                        "description": "remote desc",
+                        "stargazers_count": 50u64,
+                        "forks_count": 3u64,
+                        "language": "Rust",
+                        "fork": false,
+                        "archived": false,
+                        "pushed_at": "2026-12-01T10:00:00Z"
+                    },
+                    {
+                        "name": "forked",
+                        "full_name": "someone/forked",
+                        "html_url": "https://github.com/someone/forked",
+                        "description": "fork desc",
+                        "stargazers_count": 1u64,
+                        "forks_count": 0u64,
+                        "language": "Go",
+                        "fork": true,
+                        "archived": true,
+                        "pushed_at": "2026-11-01T10:00:00Z",
+                        "license": { "key": "apache-2.0", "spdx_id": "Apache-2.0" }
+                    }
+                ])
+                .to_string(),
+                honor_inm: None,
+            },
+        );
+        let srv = spawn_mock(routes).await;
+
+        let remote_item = sample_catalog_item("someone/r1", "someone", "r1", "App R1", true);
+        let omitted_local =
+            sample_catalog_item("someone/localapp", "someone", "localapp", "Local App", false);
+        let svc = crate::github::CatalogService::with_items(vec![remote_item]);
+        svc.set_collected_items(vec![omitted_local]);
+
+        let profile = svc
+            .fetch_developer_profile_with_cache(
+                "someone",
+                None,
+                CachedEtagPayload::default(),
+                CachedEtagPayload::default(),
+                Some(&srv.base),
+            )
+            .await
+            .unwrap()
+            .profile;
+
+        assert!(!profile.is_offline_fallback);
+        // 远端 2 条 < public_repos 5，即使补并本地 1 条后也必须保持截断提示准确。
+        assert!(profile.repos_truncated);
+        assert_eq!(profile.repos.len(), 3);
+
+        let r1 = profile.repos.iter().find(|r| r.id == "someone/r1").unwrap();
+        assert!(r1.in_catalog);
+        assert_eq!(r1.name, "App R1");
+        assert_eq!(r1.description.as_deref(), Some("中文描述"));
+        assert_eq!(r1.description_en.as_deref(), Some("English desc"));
+        assert_eq!(r1.icon.as_deref(), Some("https://example.com/icon.png"));
+        assert_eq!(r1.icon_bg.as_deref(), Some("#112233"));
+        assert_eq!(r1.platforms, vec!["windows", "linux"]);
+        assert_eq!(r1.license.as_deref(), Some("MIT"));
+        assert!(r1.is_verified);
+        assert_eq!(r1.source.as_deref(), Some("remote"));
+        assert_eq!(r1.pushed_at.as_deref(), Some("2026-12-01T10:00:00Z"));
+        assert!(!r1.is_fork);
+        assert!(!r1.is_archived);
+
+        let forked = profile
+            .repos
+            .iter()
+            .find(|r| r.id == "someone/forked")
+            .unwrap();
+        assert!(!forked.in_catalog);
+        assert!(forked.is_fork);
+        assert!(forked.is_archived);
+        assert_eq!(forked.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(forked.pushed_at.as_deref(), Some("2026-11-01T10:00:00Z"));
+
+        let merged_local = profile
+            .repos
+            .iter()
+            .find(|r| r.id == "someone/localapp")
+            .unwrap();
+        assert!(merged_local.in_catalog);
+        assert!(!merged_local.is_verified);
+        assert_eq!(merged_local.source.as_deref(), Some("local"));
+        assert_eq!(merged_local.platforms, vec!["windows", "linux"]);
+    }
+
+    #[tokio::test]
+    async fn test_profile_offline_fallback_does_not_fabricate_followers_or_bio() {
+        let srv = spawn_mock(HashMap::new()).await;
+        let item = sample_catalog_item("someone/app1", "someone", "app1", "App One", true);
+        let svc = crate::github::CatalogService::with_items(vec![item]);
+
+        let profile = svc
+            .fetch_developer_profile_with_cache(
+                "someone",
+                None,
+                CachedEtagPayload::default(),
+                CachedEtagPayload::default(),
+                Some(&srv.base),
+            )
+            .await
+            .unwrap()
+            .profile;
+
+        assert!(profile.is_offline_fallback);
+        assert!(!profile.is_org);
+        assert_eq!(profile.followers, 0);
+        assert!(profile.bio.is_none());
+        assert!(!profile.repos_truncated);
+        assert_eq!(profile.public_repos, 1);
+        assert_eq!(profile.repos.len(), 1);
+        assert_eq!(profile.repos[0].source.as_deref(), Some("remote"));
+    }
+
+    #[tokio::test]
+    async fn test_profile_marks_organization_accounts() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/users/myorg".to_string(),
+            MockResp {
+                status: 200,
+                reason: "OK",
+                etag: None,
+                body: serde_json::json!({
+                    "login": "myorg",
+                    "name": "My Org",
+                    "html_url": "https://github.com/myorg",
+                    "type": "Organization",
+                    "public_repos": 0u64,
+                    "followers": 12u64,
+                    "following": 0u64
+                })
+                .to_string(),
+                honor_inm: None,
+            },
+        );
+        let srv = spawn_mock(routes).await;
+        let svc = test_service();
+        let profile = svc
+            .fetch_developer_profile_with_cache(
+                "myorg",
+                None,
+                CachedEtagPayload::default(),
+                CachedEtagPayload::default(),
+                Some(&srv.base),
+            )
+            .await
+            .unwrap()
+            .profile;
+        assert!(profile.is_org);
     }
 }

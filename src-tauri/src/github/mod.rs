@@ -30,7 +30,7 @@ pub use models::CatalogItem;
 use std::sync::RwLock;
 
 /// 开发者画像仓库列表单次拉取数量
-pub const DEVELOPER_REPOS_PAGE_SIZE: usize = 30;
+pub const DEVELOPER_REPOS_PAGE_SIZE: usize = 100;
 /// GitHub Starred 列表单页最大数量（GitHub 允许的最大上限，单次拉取最大化配额效益）
 pub const GITHUB_STARRED_MAX_PAGE_SIZE: usize = 100;
 /// GitHub API 基址（生产默认；测试经 `api_base` 覆写指向本地 mock，键仍用此基址保持与

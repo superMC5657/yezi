@@ -101,7 +101,7 @@
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
 4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
    - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）。
-   - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
+   - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:
    - API 请求、图标/CDN 下载、清单同步、安装包下载与趋势直连使用物理隔离的 `reqwest::Client` 池；图标/CDN 池、清单池与趋势直连池绝不携带认证 Token（ADR-0012）；清单池由精选目录与广场共用（`forge/http.rs::manifest_client`）。

@@ -1,5 +1,6 @@
 import type {
   DeveloperProfile,
+  DeveloperRepoItem,
   FavoriteEntry,
   StarAppResult,
   StarredFeedCacheEntry,
@@ -134,16 +135,113 @@ export function handleFetchStarredStatus(a: InvokeArgs): boolean {
   return demoStore().starred.has(id);
 }
 
+function summaryToDeveloperRepo(
+  s: (typeof summaries)[number],
+  language: string | null,
+): DeveloperRepoItem {
+  return {
+    id: s.id,
+    name: s.name,
+    full_name: `${s.owner}/${s.repo}`,
+    description: s.description,
+    description_en: s.description_en,
+    html_url: `https://github.com/${s.owner}/${s.repo}`,
+    stars: s.stars,
+    forks: s.forks,
+    language,
+    has_releases: true,
+    in_catalog: true,
+    latest_release_tag: s.latest_version,
+    icon: s.icon,
+    icon_bg: s.icon_bg,
+    platforms: s.platforms,
+    license: s.license,
+    is_verified: s.is_verified,
+    source: 'remote',
+    is_fork: false,
+    is_archived: false,
+    pushed_at: '2026-12-01T12:00:00Z',
+  };
+}
+
 export function handleGetDeveloperProfile(a: InvokeArgs): DeveloperProfile {
   const login = argStr(a, 'developer', 'login') || 'demo';
+  const lower = login.toLowerCase();
+  const matched = summaries
+    .filter((s) => s.owner.toLowerCase() === lower)
+    .map((s) => summaryToDeveloperRepo(s, null));
+
+  const cataloged =
+    matched.length > 0
+      ? matched
+      : summaries.slice(0, 2).map((s, idx) => summaryToDeveloperRepo(s, idx === 0 ? 'Rust' : 'TypeScript'));
+
+  const extras = [
+    {
+      id: `${login}/starter-kit`,
+      name: 'starter-kit',
+      full_name: `${login}/starter-kit`,
+      description: 'Lightweight cross-platform developer utilities.',
+      html_url: `https://github.com/${login}/starter-kit`,
+      stars: 128,
+      forks: 14,
+      language: 'Rust',
+      has_releases: false,
+      in_catalog: false,
+      latest_release_tag: null,
+      license: 'MIT',
+      is_fork: false,
+      is_archived: false,
+      pushed_at: '2026-12-02T08:00:00Z',
+    },
+    {
+      id: `${login}/docs-site`,
+      name: 'docs-site',
+      full_name: `${login}/docs-site`,
+      description: 'Documentation & changelog site.',
+      html_url: `https://github.com/${login}/docs-site`,
+      stars: 18,
+      forks: 3,
+      language: 'TypeScript',
+      has_releases: false,
+      in_catalog: false,
+      latest_release_tag: null,
+      license: 'Apache-2.0',
+      is_fork: false,
+      is_archived: false,
+      pushed_at: '2026-11-20T08:00:00Z',
+    },
+    {
+      id: `${login}/upstream-patch`,
+      name: 'upstream-patch',
+      full_name: `${login}/upstream-patch`,
+      description: 'Forked repo for upstream PR contribution.',
+      html_url: `https://github.com/${login}/upstream-patch`,
+      stars: 2,
+      forks: 0,
+      language: 'Go',
+      has_releases: false,
+      in_catalog: false,
+      latest_release_tag: null,
+      is_fork: true,
+      is_archived: false,
+      pushed_at: '2026-10-15T08:00:00Z',
+    },
+  ];
+
+  const repos = [...cataloged, ...extras];
   return {
     login,
-    avatar_url: '',
+    name: login,
+    avatar_url: `https://avatars.githubusercontent.com/${login}`,
     html_url: `https://github.com/${login}`,
-    public_repos: 0,
-    followers: 0,
-    following: 0,
-    repos: [],
+    bio: 'Open-source developer & maintainer.',
+    public_repos: repos.length,
+    followers: 42,
+    following: 12,
+    repos,
+    repos_truncated: false,
+    is_offline_fallback: false,
   };
 }
 
@@ -207,5 +305,17 @@ export function handleOAuthDeviceStart(): never {
 }
 
 export function handleOAuthDevicePoll(): never {
+  throw new Error('demo: GitHub OAuth is disabled in the live demo');
+}
+
+export function handleCheckGithubFollowing(): boolean {
+  return false;
+}
+
+export function handleFollowGithubUser(): never {
+  throw new Error('demo: GitHub OAuth is disabled in the live demo');
+}
+
+export function handleUnfollowGithubUser(): never {
   throw new Error('demo: GitHub OAuth is disabled in the live demo');
 }

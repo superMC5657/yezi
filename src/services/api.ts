@@ -151,6 +151,9 @@ export const CMD = {
   starApp: 'star_app',
   unstarApp: 'unstar_app',
   fetchStarredStatus: 'fetch_starred_status',
+  checkGithubFollowing: 'check_github_following',
+  followGithubUser: 'follow_github_user',
+  unfollowGithubUser: 'unfollow_github_user',
   importUserData: 'import_user_data',
   exportBackupFile: 'export_backup_file',
   openUrl: 'open_url',
@@ -296,6 +299,9 @@ export const tauriApi = {
   starApp: socialApi.starApp,
   unstarApp: socialApi.unstarApp,
   fetchStarredStatus: socialApi.fetchStarredStatus,
+  checkGithubFollowing: socialApi.checkGithubFollowing,
+  followGithubUser: socialApi.followGithubUser,
+  unfollowGithubUser: socialApi.unfollowGithubUser,
 
   // Launchpad（广场）
   getLaunchpadFeed: launchpadApi.getLaunchpadFeed,

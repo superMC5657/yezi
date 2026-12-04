@@ -257,6 +257,9 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(social.starApp('o/r'));
     await swallow(social.unstarApp('o/r'));
     await swallow(social.fetchStarredStatus('o/r'));
+    await swallow(social.checkGithubFollowing('dev', true));
+    await swallow(social.followGithubUser('dev', true));
+    await swallow(social.unfollowGithubUser('dev', true));
     await swallow(settings.switchMirror('m'));
     await swallow(settings.testProxy('http://proxy'));
     await swallow(settings.fetchTrendsText('https://example.com/t'));

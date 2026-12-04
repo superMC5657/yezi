@@ -212,3 +212,19 @@ export async function fetchStarredStatus(appId: string): Promise<boolean> {
     return false;
   }
 }
+
+function followArgs(username: string, isOrg?: boolean): { username: string; isOrg?: true } {
+  return isOrg ? { username, isOrg: true } : { username };
+}
+
+export async function checkGithubFollowing(username: string, isOrg?: boolean): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.checkGithubFollowing, followArgs(username, isOrg));
+}
+
+export async function followGithubUser(username: string, isOrg?: boolean): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.followGithubUser, followArgs(username, isOrg));
+}
+
+export async function unfollowGithubUser(username: string, isOrg?: boolean): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.unfollowGithubUser, followArgs(username, isOrg));
+}

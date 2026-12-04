@@ -466,9 +466,13 @@ export interface DeveloperProfile {
   repos: DeveloperRepoItem[];
   /** 列表截断标记：仓库列表单次拉取无翻页，public_repos > 行数即 true，前端明示截断。 */
   repos_truncated?: boolean;
+  /** 离线或限流降级标记：true 表示未能拉取远端档案，仅展示本地目录兜底。 */
+  is_offline_fallback?: boolean;
+  /** GitHub 账户是否为组织（Organization）。 */
+  is_org?: boolean;
 }
 
-interface DeveloperRepoItem {
+export interface DeveloperRepoItem {
   id: string;
   name: string;
   full_name: string;
@@ -480,6 +484,16 @@ interface DeveloperRepoItem {
   has_releases: boolean;
   in_catalog: boolean;
   latest_release_tag?: string | null;
+  is_fork?: boolean;
+  is_archived?: boolean;
+  pushed_at?: string | null;
+  license?: string | null;
+  icon?: string | null;
+  icon_bg?: string | null;
+  description_en?: string | null;
+  platforms?: string[];
+  is_verified?: boolean;
+  source?: string | null;
 }
 
 /** Star 列表单页（按 Star 时间倒序的应用卡片）。 */
