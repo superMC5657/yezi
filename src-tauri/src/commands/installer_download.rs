@@ -140,7 +140,7 @@ pub(crate) async fn select_download_asset(
 
     let asset = selected_asset
         .or_else(|| {
-            crate::installer::select_best_asset_for_repo(&detail.releases, &detail.core.repo)
+            crate::release_assets::select_best_asset_for_repo(&detail.releases, &detail.core.repo)
                 .cloned()
         })
         .ok_or_else(|| missing_asset_err.to_string())?;

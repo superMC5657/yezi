@@ -231,7 +231,11 @@ pub async fn search_apps_online(
                 let release_ok = release_res.is_ok();
                 let (latest_ver, platforms) = match release_res {
                     Ok(r) => {
-                        let plats = crate::github::detail_assets::platforms_from_assets(&r.assets);
+                        let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
+                        let plats = crate::release_assets::platforms_from_assets_with_gate(
+                            &r.assets,
+                            size_gate,
+                        );
                         (r.tag_name, plats)
                     }
                     Err(_) => ("latest".to_string(), Vec::new()),

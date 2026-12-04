@@ -14,6 +14,7 @@ pub mod mirror;
 pub mod models;
 pub mod oauth;
 pub mod proxy;
+pub mod release_assets;
 pub mod repositories;
 pub mod scanner;
 #[cfg(test)]

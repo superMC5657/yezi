@@ -213,6 +213,70 @@ describe('sortAssetsByRelevance', () => {
     expect(sorted.map((a) => a.name)).toEqual(['a.msi', 'b.msi']);
     expect(pair[0].name).toBe('b.msi');
   });
+
+  it('小众架构（riscv64 / armv7）保留并排在宿主原生与 universal 之后', () => {
+    const linuxMixed = [
+      { name: 'tool-1.0-riscv64.deb', os: 'linux', arch: 'riscv64', kind: 'deb' },
+      { name: 'tool-1.0-armv7.deb', os: 'linux', arch: 'armv7', kind: 'deb' },
+      { name: 'tool-1.0-universal.deb', os: 'linux', arch: 'universal', kind: 'deb' },
+      { name: 'tool-1.0-amd64.deb', os: 'linux', arch: 'x86_64', kind: 'deb' },
+    ];
+    expect(sortAssetsByRelevance(linuxMixed, 'linux', 'x86_64').map((a) => a.name)).toEqual([
+      'tool-1.0-amd64.deb',
+      'tool-1.0-universal.deb',
+      'tool-1.0-armv7.deb',
+      'tool-1.0-riscv64.deb',
+    ]);
+  });
+
+  it('降权配套子组件（CLI / remote-server），仓库名含该词时豁免', () => {
+    const localsend = [
+      { name: 'LocalSend-CLI-1.19.0-linux-x86-64.tar.gz', os: 'linux', arch: 'x86_64', kind: 'portable_tarball' },
+      { name: 'LocalSend-1.19.0-linux-x86-64.tar.gz', os: 'linux', arch: 'x86_64', kind: 'portable_tarball' },
+    ];
+    expect(sortAssetsByRelevance(localsend, 'linux', 'x86_64', 'localsend').map((a) => a.name)).toEqual([
+      'LocalSend-1.19.0-linux-x86-64.tar.gz',
+      'LocalSend-CLI-1.19.0-linux-x86-64.tar.gz',
+    ]);
+
+    const zed = [
+      { name: 'zed-remote-server-windows-x86_64.zip', os: 'windows', arch: 'x86_64', kind: 'portable_zip' },
+      { name: 'zed-windows-x86_64.zip', os: 'windows', arch: 'x86_64', kind: 'portable_zip' },
+    ];
+    expect(sortAssetsByRelevance(zed, 'windows', 'x86_64', 'zed').map((a) => a.name)).toEqual([
+      'zed-windows-x86_64.zip',
+      'zed-remote-server-windows-x86_64.zip',
+    ]);
+
+    const cliRepo = [
+      { name: 'my-cli-1.0-linux-x86_64.tar.gz', os: 'linux', arch: 'x86_64', kind: 'portable_tarball' },
+      { name: 'alpha-1.0-linux-x86_64.tar.gz', os: 'linux', arch: 'x86_64', kind: 'portable_tarball' },
+    ];
+    expect(sortAssetsByRelevance(cliRepo, 'linux', 'x86_64', 'my-cli').map((a) => a.name)).toEqual([
+      'alpha-1.0-linux-x86_64.tar.gz',
+      'my-cli-1.0-linux-x86_64.tar.gz',
+    ]);
+  });
+
+  it('轻量降权替代/重量级变体（fixed_webview2 / musl / musllinux）', () => {
+    const winVariants = [
+      { name: 'Clash.Verge_2.5.10_arm64_fixed_webview2-setup.exe', os: 'windows', arch: 'aarch64', kind: 'setup_exe' },
+      { name: 'Clash.Verge_2.5.10_arm64-setup.exe', os: 'windows', arch: 'aarch64', kind: 'setup_exe' },
+    ];
+    expect(sortAssetsByRelevance(winVariants, 'windows', 'aarch64', 'clash-verge-rev').map((a) => a.name)).toEqual([
+      'Clash.Verge_2.5.10_arm64-setup.exe',
+      'Clash.Verge_2.5.10_arm64_fixed_webview2-setup.exe',
+    ]);
+
+    const linuxVariants = [
+      { name: 'yt-dlp_musllinux', os: 'linux', arch: 'x86_64', kind: 'portable_binary' },
+      { name: 'yt-dlp_linux', os: 'linux', arch: 'x86_64', kind: 'portable_binary' },
+    ];
+    expect(sortAssetsByRelevance(linuxVariants, 'linux', 'x86_64', 'yt-dlp').map((a) => a.name)).toEqual([
+      'yt-dlp_linux',
+      'yt-dlp_musllinux',
+    ]);
+  });
 });
 
 describe('detectHostOs & detectHostArch (AppDetailModal UA cascade)', () => {

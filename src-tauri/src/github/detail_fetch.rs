@@ -1,4 +1,3 @@
-use super::detail_assets::is_valid_installer_asset;
 use crate::github::developer_profile::EtagGetOutcome;
 use crate::github::models::{
     is_placeholder_description, CatalogItem, GitHubAssetResponse, GitHubRepoResponse,
@@ -399,39 +398,21 @@ pub(crate) async fn fill_release_checksums(
     (step, why)
 }
 
-/// release 资产组装 seam：校验过滤 → classify（`forge::provider::classify_asset_fields`
-/// 单源，含 `.msix`→setup_exe/windows 特判）→ sha 匹配 → 宿主打分排序。
+/// release 资产组装 seam：交由 `release_assets::analyze_release` 对完整原始资产列表执行
+/// 集合上下文消歧、有效性门禁过滤、sha 匹配与宿主打分排序。
 fn build_release_assets(
-    assets: Vec<GitHubAssetResponse>,
+    assets: &[GitHubAssetResponse],
     checksums: &HashMap<String, String>,
     repo: &str,
-) -> Vec<ReleaseAsset> {
-    let mut releases = Vec::new();
-    for asset in assets {
-        // 安装包校验过滤：排除 .sha256/.sig/.txt、过滤 <=1MB 占位包、排除源码包
-        if !is_valid_installer_asset(&asset.name, asset.size) {
-            continue;
-        }
-
-        let (kind, os, arch) = crate::forge::provider::classify_asset_fields(&asset.name);
-        let matched_sha256 = checksums.get(&asset.name).cloned();
-
-        releases.push(ReleaseAsset {
-            name: asset.name.clone(),
-            download_url: asset.browser_download_url,
-            size_bytes: asset.size,
-            sha256: matched_sha256,
-            os,
-            arch,
-            kind,
-            recommended: false,
-        });
-    }
-
-    // 按当前宿主系统和 CPU 架构智能打分降序排列，最优资产置于 index 0
-    releases.sort_by_key(|b| std::cmp::Reverse(crate::installer::score_asset_for_repo(b, repo)));
-    crate::installer::mark_recommended_asset(&mut releases, repo);
-    releases
+) -> crate::release_assets::AnalyzedRelease {
+    let raw = crate::release_assets::RawAsset::from_github_assets(assets);
+    crate::release_assets::analyze_release(
+        &raw,
+        checksums,
+        repo,
+        crate::release_assets::TargetHost::current(),
+        crate::release_assets::SizeGate::Strict,
+    )
 }
 
 /// 显式 `http(s)://` 前缀（ASCII 大小写不敏感）归一为小写协议头，其余原样保留；
@@ -1068,10 +1049,11 @@ impl CatalogService {
         let extracted_logo = Self::extract_logo_from_readme(&raw_readme, &owner, &repo);
         let readme_markdown = Self::rewrite_readme_images(&raw_readme, &owner, &repo);
 
-        let releases = build_release_assets(release_resp.assets, &checksums, &repo);
+        let analyzed = build_release_assets(&release_resp.assets, &checksums, &repo);
+        let releases = analyzed.assets;
 
-        let final_platforms = super::detail_assets::platforms_with_catalog_priority(
-            &releases,
+        let final_platforms = super::detail_assets::resolve_platforms_catalog_first(
+            analyzed.platforms,
             catalog_item.as_ref().map(|i| i.platforms.as_slice()),
         );
 
@@ -1175,10 +1157,10 @@ pub(crate) async fn extract_checksums_map(
 
     for &(name, download_url) in assets {
         let n = name.to_lowercase();
-        if !super::detail_assets::is_checksum_manifest_asset(&n) {
+        if !crate::release_assets::is_checksum_manifest_asset(&n) {
             continue;
         }
-        let (eligible, reason) = super::detail_assets::checksum_asset_platform_eligible(&n);
+        let (eligible, reason) = crate::release_assets::checksum_asset_platform_eligible(&n);
         if !eligible {
             if first_ineligible.is_none() {
                 first_ineligible = Some((name.to_string(), reason));

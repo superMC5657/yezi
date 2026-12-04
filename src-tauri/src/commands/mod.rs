@@ -47,7 +47,8 @@ pub use trends_cache::*;
 pub use updates_check::*;
 pub use updates_rules::*;
 
-pub use crate::installer::{resolve_uninstaller_command, select_best_asset};
+pub use crate::installer::resolve_uninstaller_command;
+pub use crate::release_assets::select_best_asset;
 
 use crate::AppState;
 
