@@ -5,11 +5,18 @@ import type { DeveloperProfile } from '../../types';
 import { tauriApi } from '../../services/api';
 import { formatStars } from '../../services/trends';
 import { CachedAvatar } from '../CachedAvatar';
-import { computeLanguageBreakdown, computeTotalStars } from './developerProfileModel';
+import {
+  computeLanguageBreakdown,
+  computeTotalStars,
+  getAccountRoleI18nKey,
+  isFollowableAccountType,
+  resolveAccountType,
+} from './developerProfileModel';
 
 export interface ProfileFollowState {
   visible: boolean;
   isLoggedIn: boolean;
+  missingOrgScope?: boolean;
   isFollowing: boolean;
   checking: boolean;
   pending: boolean;
@@ -37,9 +44,12 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
   const langSegments = computeLanguageBreakdown(profile.repos);
   const blogUrl = profile.blog?.trim() ? normalizeBlogUrl(profile.blog) : null;
   const isOffline = Boolean(profile.is_offline_fallback);
+  const accountType = resolveAccountType(profile);
+  const roleKey = getAccountRoleI18nKey(accountType);
   const isLoggedIn = Boolean(follow?.isLoggedIn);
+  const missingOrgScope = Boolean(follow?.missingOrgScope);
   const isFollowing = Boolean(follow?.isFollowing);
-  const followInteractive = isLoggedIn && !isOffline;
+  const followInteractive = isLoggedIn && !isOffline && !missingOrgScope;
   const followDisabled = !followInteractive || Boolean(follow?.checking) || Boolean(follow?.pending);
   const followBtnClass =
     followInteractive && !isFollowing
@@ -49,9 +59,13 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
     ? t('developer_profile.follow_login_hint')
     : isOffline
       ? t('developer_profile.offline_notice')
-      : isFollowing
-        ? t('developer_profile.unfollow_hint')
-        : t('developer_profile.follow_hint');
+      : missingOrgScope
+        ? t('developer_profile.follow_org_scope_hint')
+        : isFollowing
+          ? t('developer_profile.unfollow_hint')
+          : accountType === 'organization'
+            ? t('developer_profile.follow_org_hint')
+            : t('developer_profile.follow_hint');
   const displayFollowers = Math.max(0, profile.followers + (follow?.followerDelta ?? 0));
 
   return (
@@ -67,6 +81,11 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
           <div className="dev-profile-name-group">
             <h3 className="dev-profile-name">{profile.name || profile.login}</h3>
             <span className="dev-profile-login">@{profile.login}</span>
+            {roleKey && (
+              <span className="status-tag dev-profile-role-tag" data-account-type={accountType}>
+                {t(roleKey)}
+              </span>
+            )}
           </div>
           <div className="dev-profile-actions">
             {follow?.visible && (
@@ -146,7 +165,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
             <span className="dev-stat-value">{profile.public_repos}</span>
             <span className="dev-stat-label">{t('developer_profile.stat_repos')}</span>
           </span>
-          {!profile.is_offline_fallback && (
+          {!profile.is_offline_fallback && isFollowableAccountType(accountType) && (
             <>
               <span className="dev-stat-sep" aria-hidden="true" />
               <span className="dev-stat-item">

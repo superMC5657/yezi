@@ -62,6 +62,7 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
         login: "alice".to_string(),
         avatar_url: "https://github.com/alice.png".to_string(),
         has_list_scope: true,
+        has_org_scope: true,
         is_expired: false,
     };
     save_oauth_session(db, "gho_account_a", Some(&user));

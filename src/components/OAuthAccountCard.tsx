@@ -15,6 +15,16 @@ interface DeviceSession {
   intervalMs: number;
 }
 
+type MissingOAuthScope = 'user' | 'read:org';
+
+function getMissingScopes(user: OAuthUser | null): MissingOAuthScope[] {
+  if (!user) return [];
+  const missing: MissingOAuthScope[] = [];
+  if (user.has_list_scope === false) missing.push('user');
+  if (user.has_org_scope === false) missing.push('read:org');
+  return missing;
+}
+
 export const OAuthAccountCard: React.FC = () => {
   const { t } = useTranslation();
   const [user, setUser] = useState<OAuthUser | null>(null);
@@ -184,6 +194,14 @@ export const OAuthAccountCard: React.FC = () => {
     window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
   };
 
+  const missingScopes = getMissingScopes(user);
+  const missingScopeDesc =
+    missingScopes.length === 2
+      ? t('oauth.both_scopes_alert_desc')
+      : missingScopes[0] === 'user'
+        ? t('oauth.scope_alert_desc')
+        : t('oauth.org_scope_alert_desc');
+
   return (
     <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -297,7 +315,7 @@ export const OAuthAccountCard: React.FC = () => {
         </div>
       )}
 
-      {user && user.has_list_scope === false && !session && (
+      {user && !user.is_expired && missingScopes.length > 0 && !session && (
         <div
           style={{
             padding: '10px 14px',
@@ -313,7 +331,9 @@ export const OAuthAccountCard: React.FC = () => {
         >
           <div style={{ fontSize: 'var(--font-sm)', color: 'var(--status-warning)', lineHeight: '1.5', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-            <span><strong>{t('oauth.scope_alert_title')}</strong>: {t('oauth.scope_alert_desc')}</span>
+            <span>
+              <strong>{t('oauth.scope_alert_title')}</strong>: {missingScopeDesc}
+            </span>
           </div>
           <button
             type="button"

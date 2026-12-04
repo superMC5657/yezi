@@ -31,7 +31,7 @@
 
 ### 2.3 零重授权的 GitHub Discussions 混合通道
 
-- 现行 `OAUTH_SCOPE = "public_repo user"` 已覆盖公开仓库 Discussions 的读写与 `PUT/DELETE /user/starred`，存量登录用户无需重新授权。
+- 现行 `OAUTH_SCOPE = "public_repo user read:org"`（广场自身仅依赖其中的 `public_repo user`）已覆盖公开仓库 Discussions 的读写与 `PUT/DELETE /user/starred`，存量登录用户无需重新授权。
 - 已登录：单次 GraphQL 参数化查询（`variables` 绑定，不拼接查询体）取回主帖、顶帖态、30 条评论与每条前 20 条回复（评论总数合并一级评论与二级回复计数）；进入或刷新视图时经 `sync_launchpad_discussions` 按每批 25 条参数化别名 GraphQL 拉取最新讨论顶帖数、评论数、本人顶帖态与 GitHub 源仓统计更新卡片并落入 `launchpad_discussion_cache`；评论经 `addDiscussionComment`，顶帖优先 `addUpvote` / `removeUpvote`，在 `viewerCanUpvote == false` 或 `FORBIDDEN` 时回退 `THUMBS_UP` Reaction，所有读写结果即时写透本地脉冲表。
 - 未登录：不调用 GraphQL（避免 401 登录墙），改走匿名 REST + `api_etag_cache` 只读降级（`sync_launchpad_discussions` 按 5 分钟保鲜窗口与有界并发 4 拉取最新评论数，且不以 REST 缺省的原生顶帖字段覆盖已知顶帖数），限流或离线时回退旧载荷，仍无数据则返回带确定性网页地址的空壳与 `auth_required_for_write = true`，前端引导登录或在浏览器参与。
 - 讨论仓坐标严格校验为双段 GitHub `owner/repo`，拒绝路径穿越、查询串、锚点、forge 前缀与控制字符。
@@ -43,7 +43,7 @@ ADR-0025 仅允许 `catalog.default_source_url` 经镜像回退。`launchpad.def
 
 ### 2.5 应用内只读投稿预检向导与 README 单色徽章分享器
 
-- **零写权限预检向导（`<LaunchpadSubmitModal>`）**：客户端提供 `preflight_launchpad_submission` 只读预检命令，在提交前现场核验跨托管源仓库可达性、广场/精选重复检测、37 项 OSI SPDX 协议门禁（始终按 `[license_gate]` 白名单口径核验，不受本地草稿放行开关影响）、Release 可安装二进制资产与平台推导、以及 D8 `https://` 自定义图标首包魔数嗅探或自动探测，并在弹窗内直接复用 `<LaunchpadCard>` 实时预览卡片渲染效果。预检通过后仍通过系统浏览器打开预填好表单字段的 `submit-launchpad.yml` GitHub Issue Form，由作者本人确认提交，保持 `OAUTH_SCOPE = "public_repo user"` 不扩大上游仓库写权限。
+- **零写权限预检向导（`<LaunchpadSubmitModal>`）**：客户端提供 `preflight_launchpad_submission` 只读预检命令，在提交前现场核验跨托管源仓库可达性、广场/精选重复检测、37 项 OSI SPDX 协议门禁（始终按 `[license_gate]` 白名单口径核验，不受本地草稿放行开关影响）、Release 可安装二进制资产与平台推导、以及 D8 `https://` 自定义图标首包魔数嗅探或自动探测，并在弹窗内直接复用 `<LaunchpadCard>` 实时预览卡片渲染效果。预检通过后仍通过系统浏览器打开预填好表单字段的 `submit-launchpad.yml` GitHub Issue Form，由作者本人确认提交，保持 `OAUTH_SCOPE = "public_repo user read:org"` 不扩大上游仓库写权限。
 - **单色徽章与协议深链分享器（`<ShareBadgeModal>`）**：广场卡片与详情页顶栏统一提供分享入口，一键生成 `yezi://launchpad/{id}` / `yezi://app/{id}` 原生协议深链、D4 单色样式（`#111111` / `#f4f4f5`）Shields 徽章及官网着陆页跳转的 Markdown / HTML 嵌入代码（规避 GitHub README 过滤非 `https://` 协议链接）。
 
 ## 3. 后果

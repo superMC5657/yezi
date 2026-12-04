@@ -496,7 +496,9 @@ describe('DeveloperProfileModal', () => {
   });
 
   it('supports follow for organization accounts via isOrg flag and hides follow on self profile', async () => {
-    mockGetDeveloperProfile.mockResolvedValueOnce(buildSampleProfile({ login: 'stablyai', is_org: true }));
+    mockGetDeveloperProfile.mockResolvedValueOnce(
+      buildSampleProfile({ login: 'stablyai', account_type: 'organization' }),
+    );
     mockCheckGithubFollowing.mockResolvedValueOnce(false);
 
     const { rerender } = render(
@@ -508,7 +510,13 @@ describe('DeveloperProfileModal', () => {
         onInstallApp={async () => {}}
         installedIds={new Set()}
         managedIds={new Set()}
-        oauthUser={{ login: 'viewer', avatar_url: '', has_list_scope: true, is_expired: false }}
+        oauthUser={{
+          login: 'viewer',
+          avatar_url: '',
+          has_list_scope: true,
+          has_org_scope: true,
+          is_expired: false,
+        }}
       />,
     );
 
@@ -525,7 +533,9 @@ describe('DeveloperProfileModal', () => {
       expect(mockFollowGithubUser).toHaveBeenCalledWith('stablyai', true);
     });
 
-    mockGetDeveloperProfile.mockResolvedValueOnce(buildSampleProfile({ login: 'Huzi', is_org: false }));
+    mockGetDeveloperProfile.mockResolvedValueOnce(
+      buildSampleProfile({ login: 'Huzi', account_type: 'user' }),
+    );
     rerender(
       <DeveloperProfileModal
         developer="huzi"
@@ -682,5 +692,133 @@ describe('DeveloperProfileModal', () => {
       expect(mockCheckGithubFollowing).toHaveBeenCalledTimes(2);
       expect(mockCheckGithubFollowing).toHaveBeenLastCalledWith('bob', false);
     });
+  });
+
+  it('renders role tags for non-personal accounts and hides follow on non-followable roles', async () => {
+    mockGetDeveloperProfile.mockResolvedValueOnce(
+      buildSampleProfile({ login: 'spacedriveapp', name: 'Spacedrive', account_type: 'organization' }),
+    );
+    mockCheckGithubFollowing.mockResolvedValueOnce(false);
+    const oauthUser = {
+      login: 'viewer',
+      avatar_url: '',
+      has_list_scope: true,
+      has_org_scope: true,
+      is_expired: false,
+    };
+
+    const { container, rerender } = render(
+      <DeveloperProfileModal
+        developer="spacedriveapp"
+        isOpen
+        onClose={() => {}}
+        onOpenAppDetail={() => {}}
+        onInstallApp={async () => {}}
+        installedIds={new Set()}
+        managedIds={new Set()}
+        oauthUser={oauthUser}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('组织')).toBeTruthy();
+    });
+    const orgFollowBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '关注' }) as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+      return btn;
+    });
+    expect(orgFollowBtn.title).toBe('在 GitHub 上关注该组织');
+    expect(container.querySelector('.dev-profile-role-tag')?.getAttribute('data-account-type')).toBe('organization');
+    expect(screen.getByText('关注者')).toBeTruthy();
+
+    mockGetDeveloperProfile.mockResolvedValueOnce(
+      buildSampleProfile({ login: 'alice', name: 'Alice', account_type: 'user' }),
+    );
+    mockCheckGithubFollowing.mockResolvedValueOnce(false);
+    rerender(
+      <DeveloperProfileModal
+        developer="alice"
+        isOpen
+        onClose={() => {}}
+        onOpenAppDetail={() => {}}
+        onInstallApp={async () => {}}
+        installedIds={new Set()}
+        managedIds={new Set()}
+        oauthUser={oauthUser}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText('@alice')).toBeTruthy();
+    });
+    expect(container.querySelector('.dev-profile-role-tag')).toBeNull();
+    expect(screen.getByText('关注者')).toBeTruthy();
+
+    const probeCountBeforeNonFollowable = mockCheckGithubFollowing.mock.calls.length;
+    for (const [login, accountType, label] of [
+      ['dependabot', 'bot', '机器人'],
+      ['ghost-mannequin', 'mannequin', '占位账号'],
+      ['acme-ent', 'enterprise', '企业'],
+    ] as const) {
+      mockGetDeveloperProfile.mockResolvedValueOnce(
+        buildSampleProfile({ login, name: login, account_type: accountType }),
+      );
+      rerender(
+        <DeveloperProfileModal
+          developer={login}
+          isOpen
+          onClose={() => {}}
+          onOpenAppDetail={() => {}}
+          onInstallApp={async () => {}}
+          installedIds={new Set()}
+          managedIds={new Set()}
+          oauthUser={oauthUser}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.getByText(label)).toBeTruthy();
+      });
+      expect(screen.queryByRole('button', { name: /关注/ })).toBeNull();
+      expect(screen.queryByText('关注者')).toBeNull();
+    }
+    expect(mockCheckGithubFollowing).toHaveBeenCalledTimes(probeCountBeforeNonFollowable);
+  });
+
+  it('gates org follow probe and button when oauthUser.has_org_scope is false', async () => {
+    mockGetDeveloperProfile.mockResolvedValueOnce(
+      buildSampleProfile({ login: 'spacedriveapp', name: 'Spacedrive', account_type: 'organization' }),
+    );
+
+    render(
+      <DeveloperProfileModal
+        developer="spacedriveapp"
+        isOpen
+        onClose={() => {}}
+        onOpenAppDetail={() => {}}
+        onInstallApp={async () => {}}
+        installedIds={new Set()}
+        managedIds={new Set()}
+        oauthUser={{
+          login: 'viewer',
+          avatar_url: '',
+          has_list_scope: true,
+          has_org_scope: false,
+          is_expired: false,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Spacedrive')).toBeTruthy();
+    });
+    expect(mockCheckGithubFollowing).not.toHaveBeenCalled();
+
+    const followBtn = screen.getByRole('button', { name: '关注' }) as HTMLButtonElement;
+    expect(followBtn.disabled).toBe(true);
+    expect(followBtn.className).toContain('btn-secondary');
+    expect(followBtn.title).toBe(i18n.t('developer_profile.follow_org_scope_hint'));
+
+    fireEvent.click(followBtn);
+    expect(mockFollowGithubUser).not.toHaveBeenCalled();
   });
 });

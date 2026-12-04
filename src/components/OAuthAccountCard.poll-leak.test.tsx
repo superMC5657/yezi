@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import i18n from '../i18n';
+import type { OAuthUser } from '../types';
 
+const getOAuthUserMock = vi.fn<() => Promise<OAuthUser | null>>(async () => null);
 const oauthDevicePollMock = vi.fn(async () => ({ status: 'pending' }));
 const oauthDeviceStartMock = vi.fn(async () => ({
   device_code: 'device-code-1',
@@ -16,7 +18,7 @@ const openUrlMock = vi.fn(async () => undefined);
 
 vi.mock('../services/api', () => ({
   tauriApi: {
-    getOAuthUser: async () => null,
+    getOAuthUser: () => getOAuthUserMock(),
     oauthDeviceStart: () => oauthDeviceStartMock(),
     oauthDevicePoll: (...args: unknown[]) => oauthDevicePollMock(...(args as [])),
     oauthLogout: async () => undefined,
@@ -56,6 +58,8 @@ async function startSession() {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  getOAuthUserMock.mockReset();
+  getOAuthUserMock.mockResolvedValue(null);
   oauthDevicePollMock.mockClear();
   oauthDeviceStartMock.mockReset();
   oauthDeviceStartMock.mockImplementation(async () => ({
