@@ -233,8 +233,7 @@ pub async fn search_apps_online(
                     Ok(r) => {
                         let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
                         let plats = crate::release_assets::platforms_from_assets_with_gate(
-                            &r.assets,
-                            size_gate,
+                            &r.assets, size_gate,
                         );
                         (r.tag_name, plats)
                     }

@@ -73,9 +73,9 @@ pub fn is_osi_allowed_license(raw_license: &str, allowed: &[String]) -> bool {
 
 /// 检查 Release 资产中是否包含 SHA-256 校验清单文件。
 pub fn has_checksum_manifest_asset(assets: &[crate::models::ReleaseAsset]) -> bool {
-    assets
-        .iter()
-        .any(|a| crate::release_assets::is_checksum_manifest_asset(&a.name.trim().to_ascii_lowercase()))
+    assets.iter().any(|a| {
+        crate::release_assets::is_checksum_manifest_asset(&a.name.trim().to_ascii_lowercase())
+    })
 }
 
 /// 图标预检探测结果（与网络层解耦，供纯函数决议汇总）。

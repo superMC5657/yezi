@@ -812,8 +812,13 @@ mod developer_profile_tests {
         let srv = spawn_mock(routes).await;
 
         let remote_item = sample_catalog_item("someone/r1", "someone", "r1", "App R1", true);
-        let omitted_local =
-            sample_catalog_item("someone/localapp", "someone", "localapp", "Local App", false);
+        let omitted_local = sample_catalog_item(
+            "someone/localapp",
+            "someone",
+            "localapp",
+            "Local App",
+            false,
+        );
         let svc = crate::github::CatalogService::with_items(vec![remote_item]);
         svc.set_collected_items(vec![omitted_local]);
 
@@ -890,7 +895,10 @@ mod developer_profile_tests {
             .profile;
 
         assert!(profile.is_offline_fallback);
-        assert_eq!(profile.account_type, crate::models::GitHubAccountType::Unknown);
+        assert_eq!(
+            profile.account_type,
+            crate::models::GitHubAccountType::Unknown
+        );
         assert_eq!(profile.followers, 0);
         assert!(profile.bio.is_none());
         assert!(!profile.repos_truncated);
@@ -947,8 +955,16 @@ mod developer_profile_tests {
         let cases = [
             ("alice", Some("User"), GitHubAccountType::User),
             ("dependabot-bot", Some("Bot"), GitHubAccountType::Bot),
-            ("migrated-user", Some("Mannequin"), GitHubAccountType::Mannequin),
-            ("corp-ent", Some("Enterprise"), GitHubAccountType::Enterprise),
+            (
+                "migrated-user",
+                Some("Mannequin"),
+                GitHubAccountType::Mannequin,
+            ),
+            (
+                "corp-ent",
+                Some("Enterprise"),
+                GitHubAccountType::Enterprise,
+            ),
             ("minimal-user", None, GitHubAccountType::User),
             ("mystery", Some("Alien"), GitHubAccountType::Unknown),
         ];

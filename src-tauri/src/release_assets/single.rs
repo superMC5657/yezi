@@ -139,10 +139,7 @@ fn has_only_platform_suffix(name_lower: &str) -> bool {
         .split(['-', '_', '.'])
         .filter(|t| !t.is_empty())
         .collect();
-    let Some(first_platform) = tokens
-        .iter()
-        .position(|t| is_bare_binary_platform_token(t))
-    else {
+    let Some(first_platform) = tokens.iter().position(|t| is_bare_binary_platform_token(t)) else {
         return false;
     };
     first_platform > 0

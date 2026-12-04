@@ -553,10 +553,8 @@ fn persist_github_detail(
         }
     }
     if !detail.releases.is_empty() && detail.core.platforms.is_empty() {
-        let size_gate = crate::release_assets::size_gate_for_app(
-            clean_id,
-            detail.core.forge.as_deref(),
-        );
+        let size_gate =
+            crate::release_assets::size_gate_for_app(clean_id, detail.core.forge.as_deref());
         detail.core.platforms =
             crate::release_assets::platforms_from_assets_with_gate(&detail.releases, size_gate);
     }
@@ -746,10 +744,8 @@ fn platforms_lite_from_cache(state: &AppState, clean_id: &str) -> Option<Platfor
             .get_catalog_item(clean_id)
             .map(|i| i.platforms);
         let platforms = if !cached.releases.is_empty() {
-            let size_gate = crate::release_assets::size_gate_for_app(
-                clean_id,
-                cached.core.forge.as_deref(),
-            );
+            let size_gate =
+                crate::release_assets::size_gate_for_app(clean_id, cached.core.forge.as_deref());
             crate::github::detail_assets::platforms_with_catalog_priority_and_gate(
                 &cached.releases,
                 cat_plats.as_deref(),
@@ -851,10 +847,8 @@ async fn platforms_lite_from_forge(
         }
     };
     let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
-    let platforms = crate::release_assets::platforms_from_assets_with_gate(
-        &release_info.assets,
-        size_gate,
-    );
+    let platforms =
+        crate::release_assets::platforms_from_assets_with_gate(&release_info.assets, size_gate);
     if let Ok(db) = state.db() {
         write_back_lite_platforms(
             state,

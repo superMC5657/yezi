@@ -160,7 +160,9 @@ const ARCH_GROUPS: &[(DetectedArch, &[&str])] = &[
     ),
     (
         DetectedArch::X86_64,
-        &["x86_64", "x86-64", "x64", "amd64", "win64", "64-bit", "64bit"],
+        &[
+            "x86_64", "x86-64", "x64", "amd64", "win64", "64-bit", "64bit",
+        ],
     ),
     (
         DetectedArch::X86,
