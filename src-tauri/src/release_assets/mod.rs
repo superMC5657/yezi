@@ -11,7 +11,6 @@ pub use checksum::{
     checksum_asset_platform_eligible_for_host, is_checksum_manifest_asset,
 };
 pub use context::{size_gate_for_app, size_gate_for_forge, RawAsset, SizeGate};
-pub use vocab::{DetectedArch, DetectedOs};
 pub use rank::{
     current_target_arch, current_target_os, mark_recommended_asset,
     mark_recommended_asset_for_host, score_asset, score_asset_for_host, score_asset_for_repo,
@@ -29,6 +28,7 @@ pub use single::{
     is_excluded_signature_or_text, is_source_package, is_valid_installer_asset,
     SingleClassification, ONE_MB_BYTES,
 };
+pub use vocab::{DetectedArch, DetectedOs};
 
 use crate::models::ReleaseAsset;
 use std::collections::{BTreeSet, HashMap};
@@ -46,9 +46,7 @@ pub fn sort_platforms(platforms: &mut [String]) {
     platforms.sort_by_key(|p| ORDER.iter().position(|&x| x == p.as_str()).unwrap_or(99));
 }
 
-fn collect_platforms<'a>(
-    entries: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Vec<String> {
+fn collect_platforms<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     let mut set = BTreeSet::new();
     for (os, name) in entries {
         if os != "all" && os != "other" && !os.is_empty() {
@@ -96,10 +94,7 @@ pub fn analyze_release(
     AnalyzedRelease { assets, platforms }
 }
 
-fn platforms_and_count_from_raw(
-    raw: &[RawAsset<'_>],
-    size_gate: SizeGate,
-) -> (Vec<String>, usize) {
+fn platforms_and_count_from_raw(raw: &[RawAsset<'_>], size_gate: SizeGate) -> (Vec<String>, usize) {
     let refined = context::refine_release_context(raw, size_gate);
     let mut pairs: Vec<(String, &str)> = Vec::new();
     let mut valid_count = 0usize;

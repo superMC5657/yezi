@@ -54,20 +54,16 @@ pub fn heal_cached_detail(
 ) {
     if !detail.releases.is_empty() {
         let repo = detail.core.repo.clone();
-        let size_gate = crate::release_assets::size_gate_for_app(
-            &detail.core.id,
-            detail.core.forge.as_deref(),
-        );
+        let size_gate =
+            crate::release_assets::size_gate_for_app(&detail.core.id, detail.core.forge.as_deref());
         let deduced = crate::release_assets::heal_release_assets_with_gate(
             &mut detail.releases,
             &repo,
             crate::release_assets::TargetHost::current(),
             size_gate,
         );
-        detail.core.platforms = resolve_platforms_catalog_first(
-            deduced,
-            catalog_item.map(|i| i.platforms.as_slice()),
-        );
+        detail.core.platforms =
+            resolve_platforms_catalog_first(deduced, catalog_item.map(|i| i.platforms.as_slice()));
     } else if let Some(clean) = catalog_item.and_then(|i| clean_catalog_platforms(&i.platforms)) {
         detail.core.platforms = clean;
     }
