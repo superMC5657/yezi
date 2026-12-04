@@ -1,5 +1,6 @@
 //! GitHub OAuth Device Flow、Star 操作及用户资料同步（仅申请 `public_repo user` scope，不触碰私有仓库）。
 
+pub mod follow;
 pub mod star;
 
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod revoke_tests;
 #[cfg(test)]
 mod tests;
 
+pub use follow::FollowTarget;
 pub use star::{check_starred, fetch_oauth_user, star_repo, starred_api_url, unstar_repo};
 
 use serde::{Deserialize, Serialize};
