@@ -1,4 +1,5 @@
 import type { AppSettings, AppSummary } from '../types';
+import { PROJECT_CONFIG } from '../config/projectConfig';
 import * as catalogApi from './api/catalog';
 import * as installerApi from './api/installer';
 import * as launchpadApi from './api/launchpad';
@@ -87,6 +88,7 @@ export const CMD = {
   saveTrendBoardCache: 'save_trend_board_cache',
   zlogGetDir: 'zlog_get_dir',
   zlogExportBundle: 'zlog_export_bundle',
+  getRuntimeConfig: 'get_runtime_config',
   getSettings: 'get_settings',
   saveSetting: 'save_setting',
   getFavorites: 'get_favorites',
@@ -179,13 +181,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   active_mirror: 'ghproxy',
   launch_on_startup: false,
   update_frequency: 'startup',
-  detail_cache_ttl_minutes: 60,
+  detail_cache_ttl_minutes: PROJECT_CONFIG.cache.detailTtlMinutes,
   catalog_source_url: '',
   watch_notify_frequency: 'daily',
 };
 
 /** 在线搜索默认页大小（与后端配置对齐，直查单条只返回 1 条）。 */
-export const ONLINE_SEARCH_PER_PAGE = 20;
+export const ONLINE_SEARCH_PER_PAGE = PROJECT_CONFIG.limits.onlineSearchPageSize;
 
 export const tauriApi = {
   // Catalog / Discovery / Details
@@ -264,6 +266,7 @@ export const tauriApi = {
   switchMirror: settingsApi.switchMirror,
   testProxy: settingsApi.testProxy,
   fetchTrendsText: settingsApi.fetchTrendsText,
+  getRuntimeConfig: settingsApi.getRuntimeConfig,
   getSettings: settingsApi.getSettings,
   saveSetting: settingsApi.saveSetting,
   listCustomScanDirs: settingsApi.listCustomScanDirs,

@@ -1,0 +1,35 @@
+# ADR-0034: 统一配置分层、声明式编译期锁定与前后端同源
+
+- **状态**: 已采纳
+- **日期**: 2026-12-05
+- **关联**: [ADR-0007](0007-open-manifest-catalog-and-configurable-ttl-cache.md), [ADR-0008](0008-outbound-proxy-oauth-hardening-and-settings-restructure.md), [ADR-0009](0009-catalog-manifest-repository-decoupling.md), [ADR-0011](0011-doforce-trends-aggregator-exception.md), [ADR-0018](0018-license-gate-configurable.md), [ADR-0029](0029-launchpad-social-discovery-and-isolated-manifest.md)
+
+## 背景
+
+`src-tauri/config.toml` 是项目级超参与外部源配置的单一数据源（SSOT）。除需要将散落在前后端常量中的外部域名、仓库坐标与日志配额统一迁入 `config.toml` 外，还需要支持在 `config.toml` 自身声明哪些配置段或字段在编译期锁死（避免在 Rust 代码中硬编码锁定清单），同时在任意字段被主动解锁时仍守住防呆与安全底线。
+
+## 决策
+
+### 1. 声明式编译期锁定（`[compile_locks]`）
+
+1. **`src-tauri/config.toml [compile_locks]`**：
+   - `locked` 数组声明需要忽略外部 `config.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"catalog.submit_issue_url"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
+   - `[compile_locks]` 段自身恒取编译期嵌入值，外部 `config.toml` 对本段的修改会被直接忽略并记录启动告警。
+   - 默认锁定清单为 `["license_gate", "launchpad", "trends", "site", "catalog.submit_issue_url"]`，`config.rs` 单测锁定清单中的每条路径均真实存在于 `ProjectConfig` 结构树中。
+
+2. **外部覆写与防呆兜底（fail-closed）**：
+   - 未列在 `[compile_locks].locked` 中的段/字段允许由外部 `config.toml`（可执行文件同目录或用户数据目录）覆写；同时受 SQLite `user_settings` 管理的 5 项默认值（`strict_errors`、`detail_ttl_minutes`、`asset_max_mb`、`asset_max_files`、`catalog.default_source_url`）在用户已显式设置时仍以数据库优先。
+   - 所有外部覆写值在合并后均经 `sanitize_external_overrides` 校验：默认加速镜像与 `doforce_url` 仅接受合法 `https://` 域名（拒绝明文 HTTP、内嵌凭据与裸 IP）；各官网/投稿 URL 仅接受无空白 `https://`；仓库坐标须为 `owner/repo`；`logging` 配额须大于 0；`license_gate` 若出现开启但白名单无有效条目则安全回退编译期基线（外部文件不会触发启动 panic）。
+
+3. **独立接管项（不迁入 `config.toml`）**：
+   - `tauri.conf.json` 中的 `plugins.updater`（由 Tauri 构建与签名流程接管）、第三方平台标准端点（`api.github.com`、`github.com`、`cdn.simpleicons.org`、`img.shields.io`）、内部算法超参及数据库内部缓存表上限。
+
+### 2. 前后端同源与运行期同步
+
+- 前端通过 `src/config/projectConfig.ts` 直接解析 `src-tauri/config.toml?raw` 生成编译期配置快照 `PROJECT_CONFIG`（零依赖 `services/api/client.ts`，保证演示站 mock 图谱与测试隔离）。
+- 后端提供只读命令 `get_runtime_config`，前端启动时拉取并经 `applyRuntimeConfigOverride` 同步运行期生效字段；各消费点通过运行期 getter 读取，确保在 `config.toml` 解锁并由外部文件覆写后前后端行为保持一致。
+
+## 后果
+
+- **正面**：编译期锁定范围完全配置化，可在 `config.toml` 中按段或细粒度字段灵活收紧或放开，无需改动 Rust 锁定逻辑；同时保持零硬编码与外部输入的 fail-closed 安全性。
+- **中性**：`src-tauri/config.toml` 作为前后端构建共同输入，新增配置段或路径须在 `src-tauri/src/config.rs` 与 `src/config/projectConfig.ts` 同步覆盖并由各自单测锁定。

@@ -1,15 +1,17 @@
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
+import { PROJECT_CONFIG, parseLicenseGate } from '../../config/projectConfig';
 import { demoStore, persistDemo } from '../demoState';
 import { argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
-import backendConfigToml from '../../../src-tauri/config.toml?raw';
+
+export { parseLicenseGate };
 
 /**
  * 「收录」草稿域 mock：读写 `DemoStore.customApps`，模拟状态流转门禁、列表排序与 Issue 预填生成。
  */
 
-/** 与后端 `CATALOG_REPO_ISSUES_URL` 同值。 */
-const CATALOG_REPO_ISSUES_NEW_URL = 'https://github.com/superMC5657/yezi-catalog/issues/new';
+/** 与后端 `catalog.submit_issue_url` 同值。 */
+const CATALOG_REPO_ISSUES_NEW_URL = PROJECT_CONFIG.catalog.submitIssueUrl;
 
 /** 与 `services/custom.isCollectedStatus` 同口径（`local_collected` 为存储同义值）。 */
 function isCollectedStatus(status: string): boolean {
@@ -222,16 +224,7 @@ export function handleGetCustomAppPrPayload(a: InvokeArgs): string {
   return prPayloadJson(e.item);
 }
 
-/** 解析后端 `config.toml` 的 `[license_gate]` 段作为唯一许可名单来源。 */
-export function parseLicenseGate(toml: string): { enabled: boolean; allowed: string[] } {
-  const section = /^\[license_gate\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml)?.[1] ?? '';
-  const enabled = !/^\s*enabled\s*=\s*false\b/m.test(section);
-  const list = /^\s*allowed\s*=\s*\[([^\]]*)\]/m.exec(section)?.[1] ?? '';
-  const allowed = [...list.matchAll(/"([^"]*)"/g)].map((m) => m[1]).filter((v) => v.trim() !== '');
-  return { enabled, allowed };
-}
-
-const LICENSE_GATE = parseLicenseGate(backendConfigToml);
+const LICENSE_GATE = PROJECT_CONFIG.licenseGate;
 
 export function handleGetLicenseAllowlist(): { enabled: boolean; allowed: string[] } {
   return { enabled: LICENSE_GATE.enabled, allowed: [...LICENSE_GATE.allowed] };

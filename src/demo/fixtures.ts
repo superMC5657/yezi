@@ -6,6 +6,7 @@ import type {
   UpdateRule,
 } from '../types';
 import catalogRaw from '../../catalog.json';
+import { PROJECT_CONFIG } from '../config/projectConfig';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { resolveAlternatives } from './alternatives';
 import { DEMO_TREND_SNAPSHOT, type DemoTrendRow } from './trendSnapshot';
@@ -302,7 +303,7 @@ function buildDemoGitHubSearchJson(): string {
 
 export function demoTrendsTextForUrl(url: string): string {
   if (url.includes('github.com/trending')) return buildDemoTrendingHtml(url);
-  if (url.includes('trend.doforce.dpdns.org')) return buildDemoDoforceJson();
+  if (url.includes(PROJECT_CONFIG.trends.doforceHost)) return buildDemoDoforceJson();
   if (url.includes('api.github.com/search')) return buildDemoGitHubSearchJson();
   return '';
 }

@@ -44,9 +44,18 @@ pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
         check_note = PR_BODY_CHECK_NOTE,
         payload = pr_single_payload_json(&normalize_pr_item(item)),
     );
+    let base_url = crate::config::get_project_config()
+        .catalog
+        .submit_issue_url
+        .trim();
+    let base_url = if base_url.is_empty() {
+        CATALOG_REPO_ISSUES_URL
+    } else {
+        base_url
+    };
     format!(
         "{}?title={}&body={}",
-        CATALOG_REPO_ISSUES_URL,
+        base_url,
         urlencoding::encode(&title),
         urlencoding::encode(&body),
     )

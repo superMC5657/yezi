@@ -3,11 +3,25 @@ import type {
   DeepLinkAction,
   ImportUserDataCounts,
   ProxyTestResult,
+  RuntimeConfigPayload,
 } from '../../types';
+import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoTrendsTextForUrl } from '../fixtures';
 import { demoStore, persistDemo } from '../demoState';
 import { parseCollectionDeepLink } from '../../utils/collectionShare';
 import { argStr, warnUnknownArgs, type InvokeArgs } from './common';
+
+export function handleGetRuntimeConfig(): RuntimeConfigPayload {
+  return {
+    default_mirror_url: PROJECT_CONFIG.network.defaultMirrorUrl,
+    online_search_page_size: PROJECT_CONFIG.limits.onlineSearchPageSize,
+    web_base_url: PROJECT_CONFIG.site.webBaseUrl,
+    app_repo: PROJECT_CONFIG.site.appRepo,
+    doforce_url: PROJECT_CONFIG.trends.doforceUrl,
+    launchpad_discussions_repo: PROJECT_CONFIG.launchpad.discussionsRepo,
+    launchpad_submit_issue_url: PROJECT_CONFIG.launchpad.submitIssueUrl,
+  };
+}
 
 export function handleGetSettings(displayDefaults: {
   ui_scale: string;
