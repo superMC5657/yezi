@@ -407,3 +407,49 @@ fn preflight_blocks_invalid_custom_icon_scheme_and_warns_on_duplicates() {
         PreflightCheckStatus::Fail
     );
 }
+
+#[test]
+fn preflight_allows_gitlab_zero_size_assets_and_rejects_small_stubs() {
+    let (coord, id) = preflight_coord("https://gitlab.com/inkscape/inkscape");
+    let repo = preflight_repo(Some("GPL-2.0"));
+    let allowed = crate::config::LicenseGateConfig::default().allowed;
+
+    let gitlab_release = preflight_release(
+        "v1.4.0",
+        vec![
+            preflight_asset("Inkscape-1.4-x86_64.AppImage", 0),
+            preflight_asset("Inkscape-1.4-stub.exe", 512),
+        ],
+    );
+    let ok_res = evaluate_launchpad_preflight(LaunchpadPreflightInput {
+        coord: &coord,
+        canonical_id: &id,
+        already_in_launchpad: false,
+        already_in_catalog: false,
+        repo_res: Ok(&repo),
+        release_res: Ok(&gitlab_release),
+        icon_outcome: PreflightIconOutcome::AutoProbed(None),
+        allowed_licenses: &allowed,
+    });
+    assert!(ok_res.ok);
+    assert_eq!(ok_res.installable_asset_count, 1);
+    assert_eq!(ok_res.platforms, vec!["linux"]);
+
+    let stub_only_release = preflight_release(
+        "v1.4.0",
+        vec![preflight_asset("Inkscape-1.4-stub.exe", 512)],
+    );
+    let fail_res = evaluate_launchpad_preflight(LaunchpadPreflightInput {
+        coord: &coord,
+        canonical_id: &id,
+        already_in_launchpad: false,
+        already_in_catalog: false,
+        repo_res: Ok(&repo),
+        release_res: Ok(&stub_only_release),
+        icon_outcome: PreflightIconOutcome::AutoProbed(None),
+        allowed_licenses: &allowed,
+    });
+    assert!(!fail_res.ok);
+    assert_eq!(fail_res.installable_asset_count, 0);
+    assert!(fail_res.platforms.is_empty());
+}

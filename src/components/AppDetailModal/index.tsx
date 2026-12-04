@@ -226,8 +226,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   // 并按宿主相关度（系统/架构/类型档位）降序，宿主最相关的排最前
   const releases = useMemo(() => {
     const products = Array.isArray(app.releases) ? app.releases.filter((r) => isProductAssetName(r?.name)) : [];
-    return sortAssetsByRelevance(products, currentOs, currentArch);
-  }, [app.releases, currentOs, currentArch]);
+    return sortAssetsByRelevance(products, currentOs, currentArch, app.repo);
+  }, [app.releases, currentOs, currentArch, app.repo]);
 
   const hasNoReleases = !releases || releases.length === 0;
   const isAuthExpired = Boolean(oauthUser?.is_expired || app.isAuthExpired);
@@ -237,6 +237,12 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       const found = releases.find((r) => r.name === selectedAssetName);
       if (found) return found;
     }
+    // 0. 优先：后端结合仓库名/上下文选出的宿主推荐资产
+    const backendRecommended = releases.find(
+      (r) => r.recommended === true && (r.os === currentOs || r.os === 'all')
+    );
+    if (backendRecommended) return backendRecommended;
+
     // 1. 优先：宿主系统与 CPU 架构精准完全一致 (例如 x86_64 宿主必须精准匹配 x86_64，绝不混入 32 位包)
     const exactArchMatch = releases.find(
       (r) => (r.os === currentOs || r.os === 'all') && r.arch === currentArch
@@ -257,14 +263,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (x86Match) return x86Match;
     }
 
-    // 4. 排除相异架构（例如 Windows x86_64 宿主排除 aarch64）
-    const oppositeArch = currentArch === 'x86_64' ? 'aarch64' : 'x86_64';
-    const osWithoutOppositeArch = releases.find(
-      (r) => (r.os === currentOs || r.os === 'all') && r.arch !== oppositeArch
-    );
-    if (osWithoutOppositeArch) return osWithoutOppositeArch;
-
-    // 5. 兜底匹配系统
+    // 4. 兜底匹配同系统任意架构（仅在前三档均未命中时回退）
     const osMatch = releases.find((r) => r.os === currentOs || r.os === 'all');
     if (osMatch) return osMatch;
 

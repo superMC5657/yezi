@@ -132,7 +132,7 @@ pub async fn install_app(
     .await?;
 
     // 4. 调用原生安装器或解压便携版（优先使用用户在前端主动选择的目录）
-    let (kind, _, _) = crate::installer::classify_asset(&asset.name);
+    let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
     let effective_portable_dir = custom_install_dir.or(custom_portable_dir);
     // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。
     let _install_note = crate::installer::executor::execute_installation_with_name(

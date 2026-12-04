@@ -189,9 +189,17 @@ async fn resolve_forge_detail(
     )
     .await;
 
+    let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
+    let deduced_platforms = crate::release_assets::heal_release_assets_with_gate(
+        &mut release_info.assets,
+        &coord.repo,
+        crate::release_assets::TargetHost::current(),
+        size_gate,
+    );
+
     let catalog_item = state.catalog.get_catalog_item(clean_id);
-    let platforms = crate::github::detail_assets::platforms_with_catalog_priority(
-        &release_info.assets,
+    let platforms = crate::github::detail_assets::resolve_platforms_catalog_first(
+        deduced_platforms,
         catalog_item.as_ref().map(|i| i.platforms.as_slice()),
     );
     let license = catalog_item
@@ -255,8 +263,6 @@ async fn resolve_forge_detail(
     if let Some(ref cat) = catalog_item {
         cat.overlay_detail_core(&mut detail.core);
     }
-    let repo_name = detail.core.repo.clone();
-    crate::installer::mark_recommended_asset(&mut detail.releases, &repo_name);
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {
@@ -547,8 +553,12 @@ fn persist_github_detail(
         }
     }
     if !detail.releases.is_empty() && detail.core.platforms.is_empty() {
+        let size_gate = crate::release_assets::size_gate_for_app(
+            clean_id,
+            detail.core.forge.as_deref(),
+        );
         detail.core.platforms =
-            crate::github::detail_assets::platforms_from_assets(&detail.releases);
+            crate::release_assets::platforms_from_assets_with_gate(&detail.releases, size_gate);
     }
     if should_skip_persist(detail.is_stale) {
         for w in etag_writes {
@@ -736,9 +746,14 @@ fn platforms_lite_from_cache(state: &AppState, clean_id: &str) -> Option<Platfor
             .get_catalog_item(clean_id)
             .map(|i| i.platforms);
         let platforms = if !cached.releases.is_empty() {
-            crate::github::detail_assets::platforms_with_catalog_priority(
+            let size_gate = crate::release_assets::size_gate_for_app(
+                clean_id,
+                cached.core.forge.as_deref(),
+            );
+            crate::github::detail_assets::platforms_with_catalog_priority_and_gate(
                 &cached.releases,
                 cat_plats.as_deref(),
+                size_gate,
             )
         } else {
             crate::github::detail_assets::resolve_platforms_catalog_first(
@@ -835,7 +850,11 @@ async fn platforms_lite_from_forge(
             return Err(e.into());
         }
     };
-    let platforms = crate::github::detail_assets::platforms_from_assets(&release_info.assets);
+    let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
+    let platforms = crate::release_assets::platforms_from_assets_with_gate(
+        &release_info.assets,
+        size_gate,
+    );
     if let Ok(db) = state.db() {
         write_back_lite_platforms(
             state,

@@ -242,8 +242,54 @@ interface AssetRelevance {
   recommended?: boolean;
 }
 
-/** 计算资产相对宿主的匹配分（与后端 `score_asset` 权重对齐）。 */
-function scoreAssetRelevance(a: AssetRelevance, hostOs: string, hostArch: string): number {
+const ASSET_WORD_DELIM_RE = /[-_.]/;
+
+function containsAssetWord(nameLower: string, word: string): boolean {
+  if (!word) return false;
+  let start = 0;
+  while (true) {
+    const pos = nameLower.indexOf(word, start);
+    if (pos === -1) return false;
+    const end = pos + word.length;
+    const beforeOk = pos === 0 || ASSET_WORD_DELIM_RE.test(nameLower[pos - 1]);
+    const afterOk = end === nameLower.length || ASSET_WORD_DELIM_RE.test(nameLower[end]);
+    if (beforeOk && afterOk) return true;
+    start = pos + 1;
+  }
+}
+
+const COMPANION_PHRASES = [
+  'remote-server',
+  'remote_server',
+  'native-host',
+  'native_host',
+  'helper',
+  'daemon',
+  'agent',
+  'cli',
+  'symbols',
+  'debug',
+  'pdb',
+  'sdk',
+  'headless',
+  'updater',
+] as const;
+
+const HEAVY_OR_ALT_VARIANTS = [
+  'fixed_webview2',
+  'fixed-webview2',
+  'standalone-webview2',
+  'musl',
+  'musllinux',
+] as const;
+
+/** 计算资产相对宿主的匹配分（与后端 `score_asset_for_repo_and_host` 权重对齐）。 */
+function scoreAssetRelevance(
+  a: AssetRelevance,
+  hostOs: string,
+  hostArch: string,
+  repoName?: string
+): number {
   const os = (hostOs || '').toLowerCase();
   const arch = (hostArch || '').toLowerCase();
   const aOs = (a.os || '').toLowerCase();
@@ -257,6 +303,19 @@ function scoreAssetRelevance(a: AssetRelevance, hostOs: string, hostArch: string
   else if (arch === 'x86_64' && aArch === 'x86') score += 10;
   else score -= 50;
   score += assetKindTierScore(a.kind, os);
+
+  const nameLower = (a.name || '').toLowerCase();
+  const repoLower = (repoName || '').toLowerCase();
+  if (
+    COMPANION_PHRASES.some(
+      (tok) => containsAssetWord(nameLower, tok) && (!repoLower || !containsAssetWord(repoLower, tok))
+    )
+  ) {
+    score -= 8;
+  }
+  if (HEAVY_OR_ALT_VARIANTS.some((tok) => containsAssetWord(nameLower, tok))) {
+    score -= 2;
+  }
   return score;
 }
 
@@ -264,10 +323,13 @@ function scoreAssetRelevance(a: AssetRelevance, hostOs: string, hostArch: string
 export function sortAssetsByRelevance<T extends AssetRelevance>(
   assets: T[],
   hostOs: string,
-  hostArch: string
+  hostArch: string,
+  repoName?: string
 ): T[] {
   return [...assets].sort((x, y) => {
-    const diff = scoreAssetRelevance(y, hostOs, hostArch) - scoreAssetRelevance(x, hostOs, hostArch);
+    const diff =
+      scoreAssetRelevance(y, hostOs, hostArch, repoName) -
+      scoreAssetRelevance(x, hostOs, hostArch, repoName);
     if (diff !== 0) return diff;
     if (Boolean(x.recommended) !== Boolean(y.recommended)) return x.recommended ? -1 : 1;
     return x.name.localeCompare(y.name);

@@ -1,4 +1,8 @@
 use super::*;
+use crate::release_assets::{
+    self as selector, classify_asset, mark_recommended_asset, select_best_asset,
+    select_best_asset_for_repo,
+};
 use std::path::{Path, PathBuf};
 
 #[test]

@@ -53,7 +53,7 @@ fn core(id: &str, owner: &str, repo: &str, forge: &str, host: &str) -> AppCore {
 }
 
 fn asset(name: &str, url: &str) -> ReleaseAsset {
-    let (kind, os, arch) = crate::forge::provider::classify_asset_fields(name);
+    let (kind, os, arch) = crate::release_assets::classify_asset_fields(name);
     ReleaseAsset {
         name: name.to_string(),
         download_url: url.to_string(),
