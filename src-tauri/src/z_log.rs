@@ -117,10 +117,14 @@ pub fn is_dev_mode() -> bool {
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
+    let logging = &crate::config::get_project_config().logging;
+    let max_file_size = (logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
+    let keep_count = logging.rotation_keep_count.max(1);
+
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     let builder = Builder::default()
-        .max_file_size(MAX_SINGLE_FILE_BYTES)
-        .rotation_strategy(RotationStrategy::KeepSome(ROTATION_KEEP_COUNT))
+        .max_file_size(max_file_size)
+        .rotation_strategy(RotationStrategy::KeepSome(keep_count))
         .timezone_strategy(TimezoneStrategy::UseLocal)
         .format(move |out, message, record| {
             let now = time::OffsetDateTime::now_local()
@@ -538,9 +542,12 @@ fn redact_emails(s: &str) -> String {
     out
 }
 
-/// 清理过期 / 超量日志：删除超过 KEEP_DAYS 的文件，总量超限时按 mtime 最旧先删。
+/// 清理过期 / 超量日志：删除超过 `logging.keep_days` 的文件，总量超限时按 mtime 最旧先删。
 pub fn prune(log_dir: &Path) {
-    prune_log_dir(log_dir, KEEP_DAYS, MAX_TOTAL_BYTES);
+    let logging = &crate::config::get_project_config().logging;
+    let keep_days = logging.keep_days.max(1);
+    let max_total_bytes = logging.max_total_mb.max(1) * 1024 * 1024;
+    prune_log_dir(log_dir, keep_days, max_total_bytes);
 }
 
 fn prune_log_dir(log_dir: &Path, keep_days: u64, max_total_bytes: u64) {

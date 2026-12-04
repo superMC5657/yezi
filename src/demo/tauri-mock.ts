@@ -96,6 +96,7 @@ import {
 import {
   handleFetchTrendsText,
   handleGetCliDeepLink,
+  handleGetRuntimeConfig,
   handleGetSettings,
   handleHandleDeepLink,
   handleImportUserData,
@@ -391,6 +392,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleTestProxy();
     case 'fetch_trends_text':
       return handleFetchTrendsText(a);
+    case 'get_runtime_config':
+      return handleGetRuntimeConfig();
     case 'get_settings':
       return handleGetSettings(resolveDemoDisplayDefaults());
     case 'save_setting':

@@ -1,5 +1,6 @@
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../services/custom';
 import type { InstalledApp, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload } from '../types';
+import { PROJECT_CONFIG } from '../config/projectConfig';
 import { findSummary } from './fixtures';
 import { DAY_SECS } from './handlers/common';
 
@@ -172,8 +173,8 @@ export function buildSeedWatchNotifications(now: number): SeedWatchNotifications
 
 // 收录页（`custom_apps`）：覆盖草稿 / 已收录 / 已提交 / 已归档四组
 
-/** 清单仓库收录 Issue 列表（与后端 `CATALOG_REPO_ISSUES_URL` 同仓）。 */
-const CATALOG_REPO_ISSUES = 'https://github.com/superMC5657/yezi-catalog/issues';
+/** 清单仓库收录 Issue 列表（派生自 `catalog.submit_issue_url`）。 */
+const CATALOG_REPO_ISSUES = PROJECT_CONFIG.catalog.submitIssueUrl.replace(/\/new\/?$/, '');
 
 interface SeedCustomApp {
   owner: string;

@@ -558,6 +558,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::get_cached_updates,
             commands::switch_mirror,
+            commands::get_runtime_config,
             commands::get_settings,
             commands::save_setting,
             commands::get_favorites,

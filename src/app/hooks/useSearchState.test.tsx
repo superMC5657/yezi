@@ -39,6 +39,10 @@ import {
 } from '../../services/search/searchListCache';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
 import { isSharedRepoConfirmedOther, recordSharedRepoPlatforms } from '../../services/repoEnrichCache';
+import {
+  applyRuntimeConfigOverride,
+  resetRuntimeConfigOverrideForTest,
+} from '../../config/projectConfig';
 import { adoptEchoInWindow, settleMoreEcho, settlePageEcho, useSearchState } from './useSearchState';
 
 function makeApp(id: string, over: Partial<AppSummary> = {}): AppSummary {
@@ -731,5 +735,33 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
       await rendered.result.current.handleSearchSubmit('staleonly');
     });
     expect(mocks.saveSearchListCache).not.toHaveBeenCalled();
+  });
+
+  it('使用运行期覆写的 online_search_page_size 发起请求、计算 hasMore 与写缓存键', async () => {
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.getSearchListCache.mockResolvedValue(null);
+    const rows = Array.from({ length: 10 }, (_, i) => makeApp(`online/rt-${i}`));
+    mocks.searchAppsOnline.mockResolvedValue({ rows, sid: 's-rt' });
+    applyRuntimeConfigOverride({ online_search_page_size: 10 });
+    try {
+      const { rendered } = renderSearch('home');
+      await act(async () => {
+        await rendered.result.current.handleSearchSubmit('rtword');
+      });
+      expect(mocks.searchAppsOnline).toHaveBeenCalledWith(
+        'rtword',
+        expect.any(String),
+        1,
+        10,
+        false,
+      );
+      expect(rendered.result.current.onlineHasMore).toBe(true);
+      await vi.waitFor(() => expect(mocks.saveSearchListCache).toHaveBeenCalledTimes(1));
+      const [cacheKey] = mocks.saveSearchListCache.mock.calls[0];
+      expect(cacheKey).toBe('rtword|1|10');
+      expect(readSearchListCacheEntry({ query: 'rtword', page: 1, perPage: 10 })?.rows).toHaveLength(10);
+    } finally {
+      resetRuntimeConfigOverrideForTest();
+    }
   });
 });

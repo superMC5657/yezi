@@ -3,6 +3,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyRuntimeConfigOverride,
+  resetRuntimeConfigOverrideForTest,
+} from '../config/projectConfig';
+import {
   detectRegion,
   detectRegionFromSignals,
   releasesPageUrl,
@@ -452,5 +456,41 @@ describe('resolveUpdateFeed 回落链契约', () => {
       source: 'releases-page',
       url: 'https://github.com/superMC5657/yezi/releases/latest',
     });
+  });
+
+  it('未传 mirrorPrefix 时使用运行期 getDefaultMirrorUrl() 拼接 CN 安装包地址', async () => {
+    applyRuntimeConfigOverride({ default_mirror_url: 'https://custom-mirror.example.com' });
+    try {
+      const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes('releases/latest/download/')) {
+          return { ok: false, status: 404, json: async () => ({}) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v2.1.0',
+            assets: [
+              { name: 'yezi-setup.exe', browser_download_url: 'https://github.com/superMC5657/yezi/releases/download/v2.1.0/yezi-setup.exe' },
+            ],
+          }),
+        };
+      });
+
+      const result = await resolveUpdateFeed({
+        repo: YEZI_REPO,
+        region: 'cn',
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+
+      expect(result.source).toBe('releases-api');
+      if (result.source === 'releases-api') {
+        expect(result.manifest.platforms['yezi-setup.exe']?.url).toBe(
+          'https://custom-mirror.example.com/https://github.com/superMC5657/yezi/releases/download/v2.1.0/yezi-setup.exe',
+        );
+      }
+    } finally {
+      resetRuntimeConfigOverrideForTest();
+    }
   });
 });

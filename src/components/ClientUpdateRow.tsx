@@ -3,9 +3,10 @@ import { Search, Download, RotateCcw, CheckCircle2, Sparkles, AlertTriangle } fr
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
+import { getAppRepo, getDefaultMirrorUrl } from '../config/projectConfig';
 import { isTauri } from '../services/api';
 import { restartApp } from '../services/desktop';
-import { resolveUpdateFeed, YEZI_REPO } from '../utils/updateManifest';
+import { resolveUpdateFeed } from '../utils/updateManifest';
 
 type UpdatePhase =
   | { kind: 'idle' }
@@ -65,7 +66,13 @@ export const ClientUpdateRow: React.FC = () => {
     } catch (e) {
       fail(t('client_update.check_failed', { error: String(e) }));
       try {
-        const feed = await resolveUpdateFeed({ repo: YEZI_REPO, timeoutMs: 10000 });
+        const rawMirror = getDefaultMirrorUrl();
+        const mirrorPrefix = rawMirror.endsWith('/') ? rawMirror : `${rawMirror}/`;
+        const feed = await resolveUpdateFeed({
+          repo: getAppRepo(),
+          mirrorPrefix,
+          timeoutMs: 10000,
+        });
         if (checkTokenRef.current !== currentToken) {
           return;
         }

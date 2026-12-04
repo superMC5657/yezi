@@ -4,11 +4,9 @@ import type {
   LaunchpadTier,
   OAuthUser,
 } from '../types';
+import { getLaunchpadDiscussionsRepo, getLaunchpadSubmitIssueUrl } from '../config/projectConfig';
 
 export const MAKER_NOTE_MAX_LENGTH = 140;
-
-const DEFAULT_LAUNCHPAD_SUBMIT_ISSUE_URL =
-  'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml';
 
 export const LAUNCHPAD_CATEGORIES = [
   'dev',
@@ -171,7 +169,7 @@ export function buildLaunchpadIssueUrl(
   baseIssueUrl: string | undefined,
   form: LaunchpadSubmitFormInput,
 ): string {
-  const base = (baseIssueUrl ?? '').trim() || DEFAULT_LAUNCHPAD_SUBMIT_ISSUE_URL;
+  const base = (baseIssueUrl ?? '').trim() || getLaunchpadSubmitIssueUrl();
   const url = new URL(base);
   if (!url.searchParams.has('template')) {
     url.searchParams.set('template', 'submit-launchpad.yml');
@@ -254,7 +252,7 @@ export function buildPreviewLaunchpadEntry(
     launched_at: new Date().toISOString(),
     latest_release_at: null,
     stars_7d_delta: 0,
-    discussion_repo: 'superMC5657/yezi-launchpad',
+    discussion_repo: getLaunchpadDiscussionsRepo(),
     discussion_number: 0,
     discussion_node_id: null,
     discussion_url: '',

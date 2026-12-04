@@ -3,9 +3,12 @@
  * 按「本区清单 → 对方清单 → Releases API → Releases 页面」顺序回落，永不 reject。
  */
 
+import { getDefaultMirrorUrl, PROJECT_CONFIG } from '../config/projectConfig';
+
 type UpdateRegion = 'cn' | 'global';
-export const DEFAULT_MIRROR_PREFIX = 'https://gh-proxy.com/';
-export const YEZI_REPO = 'superMC5657/yezi';
+const ensureTrailingSlash = (url: string): string => (url.endsWith('/') ? url : `${url}/`);
+export const DEFAULT_MIRROR_PREFIX = ensureTrailingSlash(PROJECT_CONFIG.network.defaultMirrorUrl);
+export const YEZI_REPO = PROJECT_CONFIG.site.appRepo;
 
 interface UpdateManifestPlatform {
   url: string;
@@ -87,7 +90,7 @@ export function releasesPageUrl(repo: string): string {
 interface ResolveUpdateFeedOptions {
   repo: string;
   region?: UpdateRegion;      // 缺省 detectRegion()
-  mirrorPrefix?: string;      // 缺省 DEFAULT_MIRROR_PREFIX；仅安装包 URL 拼接用（仅安装包通道）
+  mirrorPrefix?: string;      // 缺省运行期 getDefaultMirrorUrl()；仅安装包 URL 拼接用（仅安装包通道）
   fetchImpl?: typeof fetch;   // 缺省 globalThis.fetch（须 typeof 守卫）
   timeoutMs?: number;         // 缺省 15000，单请求超时
 }
@@ -273,7 +276,7 @@ async function tryFetchReleasesApi(
 export async function resolveUpdateFeed(options: ResolveUpdateFeedOptions): Promise<UpdateFeedResult> {
   const cleanRepo = options.repo.replace(/^\/+|\/+$/g, '');
   const region = options.region ?? detectRegion();
-  const rawMirror = options.mirrorPrefix ?? DEFAULT_MIRROR_PREFIX;
+  const rawMirror = options.mirrorPrefix ?? ensureTrailingSlash(getDefaultMirrorUrl());
   const m = rawMirror.endsWith('/') ? rawMirror : `${rawMirror}/`;
   const timeoutMs = options.timeoutMs ?? 15000;
   const fetchFn = options.fetchImpl ?? (typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);

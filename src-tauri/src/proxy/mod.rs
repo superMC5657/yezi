@@ -10,12 +10,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// 镜像默认 host（直连豁免，见 `mirror::DEFAULT_GH_PROXY`）。
+/// 镜像默认 host 基线常量（直连豁免，见 `mirror::DEFAULT_GH_PROXY`）。
 pub const GH_PROXY_HOST: &str = "gh-proxy.com";
-/// 趋势 doforce host：直连优先、失败经系统代理回退（见 `commands::network::fetch_trends_text`）。
+/// 趋势 doforce host 基线常量：直连优先、失败经系统代理回退（见 `commands::network::fetch_trends_text`）。
 pub const TREND_HOST: &str = "trend.doforce.dpdns.org";
 /// 系统代理快照采样冷却：冷却内高频请求直接命中内存快照，零注册表/子进程开销。
 pub const PROXY_CACHE_TTL_MS: u64 = 5_000;
+
+/// 运行期生效的默认加速镜像 host（派生自 `network.default_mirror_url`，回退 `GH_PROXY_HOST`）。
+pub fn default_mirror_host() -> String {
+    let url = crate::mirror::default_mirror_url();
+    host_of_url(&url).unwrap_or_else(|| GH_PROXY_HOST.to_string())
+}
+
+/// 运行期生效的趋势聚合源 host（派生自 `trends.doforce_url`，默认在 `[compile_locks]` 锁定，回退 `TREND_HOST`）。
+pub fn trend_host() -> String {
+    let url = &crate::config::get_project_config().trends.doforce_url;
+    host_of_url(url).unwrap_or_else(|| TREND_HOST.to_string())
+}
 
 /// 某一时刻生效的系统代理配置（纯数据，可比较）。
 /// 系统代理快照的来源。
@@ -115,7 +127,7 @@ pub fn default_no_proxy_entries() -> Vec<String> {
         "localhost".to_string(),
         "127.0.0.1".to_string(),
         "::1".to_string(),
-        GH_PROXY_HOST.to_string(),
+        default_mirror_host(),
     ]
 }
 

@@ -3,6 +3,7 @@ import type {
   DeepLinkAction,
   ImportUserDataCounts,
   ProxyTestResult,
+  RuntimeConfigPayload,
 } from '../../types';
 import { CMD } from '../api';
 import { isTauri, tauriInvoke } from './client';
@@ -29,6 +30,10 @@ export async function fetchTrendsText(url: string): Promise<string> {
     return res.text();
   }
   return tauriInvoke<string>(CMD.fetchTrendsText, { url });
+}
+
+export async function getRuntimeConfig(): Promise<RuntimeConfigPayload> {
+  return tauriInvoke<RuntimeConfigPayload>(CMD.getRuntimeConfig);
 }
 
 export async function getSettings(): Promise<Record<string, string>> {

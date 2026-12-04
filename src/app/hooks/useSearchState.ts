@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState, type MutableRefObject } from 'react';
 import type { TFunction } from 'i18next';
 import type { AppSummary, Navigate, ViewType } from '../../types';
-import { tauriApi, ONLINE_SEARCH_PER_PAGE } from '../../services/api';
+import { tauriApi } from '../../services/api';
+import { getOnlineSearchPageSize } from '../../config/projectConfig';
 import { assembleOnlineRowsWithIcons } from '../../services/search/onlineRows';
 import {
   readDbSearchListCache,
@@ -51,11 +52,12 @@ function recordPageSignals(page: OnlineSearchPage): boolean {
 function persistOnlinePage(
   q: string,
   page: number,
+  perPage: number,
   rows: AppSummary[],
   hasMore: boolean,
   hasPrivate: boolean,
 ): void {
-  const key = { query: q, page, perPage: ONLINE_SEARCH_PER_PAGE };
+  const key = { query: q, page, perPage };
   writeSearchListCache(key, rows, { hasMore, hasPrivate });
   void saveDbSearchListCache(
     key,
@@ -300,15 +302,16 @@ export function useSearchState({
         lazyBackfillPlatforms(assembledCached, seq, false);
         return true;
       };
+      const perPage = getOnlineSearchPageSize();
       const cacheHit = forceRefresh
         ? undefined
-        : readSearchListCacheEntry({ query: q, page: 1, perPage: ONLINE_SEARCH_PER_PAGE });
+        : readSearchListCacheEntry({ query: q, page: 1, perPage });
       if (cacheHit && cacheHit.rows.length > 0) {
         if (paintCached(cacheHit.rows, cacheHit.hasMore) && cacheHit.isFresh) return;
       } else if (!forceRefresh) {
         // L1 未命中（如冷启动）：读 SQLite 有序 id 快照，经目录 + `repo_card_cache` 批量水合首绘；
         // 5min 内且全部水合即零网络返回，否则先展示再后台 ETag 静默重验。
-        const firstKey = { query: q, page: 1, perPage: ONLINE_SEARCH_PER_PAGE };
+        const firstKey = { query: q, page: 1, perPage };
         const l2Hit = await readDbSearchListCache(firstKey, { allowStale: true });
         if (guardFreshSearch(seq)) return;
         if (l2Hit) {
@@ -334,7 +337,7 @@ export function useSearchState({
       // 首个回声到达即立期望（下行回声见下，直播首事件见 App 侧），之后异 sid 才丢。
       currentSearchIdRef.current = '';
       try {
-        const pageRes = await tauriApi.searchAppsOnline(q, searchId, 1, ONLINE_SEARCH_PER_PAGE, forceRefresh);
+        const pageRes = await tauriApi.searchAppsOnline(q, searchId, 1, perPage, forceRefresh);
         if (guardFreshSearch(seq)) return;
         const hasPrivate = recordPageSignals(pageRes);
         const onlineResults = pageRes.rows;
@@ -355,13 +358,13 @@ export function useSearchState({
           onlinePageRef.current = 1;
           onlineQueryRef.current = q;
           // 满页即视为还有下一页（后端仍回数组，无 has_more 字段）；单条直查只回 1 条，天然到底。
-          const hasMore = onlineResults.length >= ONLINE_SEARCH_PER_PAGE;
+          const hasMore = onlineResults.length >= perPage;
           setOnlineHasMore(hasMore);
           onlineHasMoreRef.current = hasMore;
           // 搜索列表缓存 L1 + L2（只存有序 id；卡片在共享富卡池与 `repo_card_cache`）；
           // 联网失败回退的旧载荷不入缓存，下次仍联网重试。
           if (!pageRes.is_stale) {
-            persistOnlinePage(q, 1, deduped, hasMore, hasPrivate);
+            persistOnlinePage(q, 1, perPage, deduped, hasMore, hasPrivate);
           }
         } else {
           // 同词缓存已直展时不清空。
@@ -397,7 +400,8 @@ export function useSearchState({
     sweepExpiredSearchListCache();
     const seq = searchSeqRef.current;
     const nextPage = onlinePageRef.current + 1;
-    const pageKey = { query: q, page: nextPage, perPage: ONLINE_SEARCH_PER_PAGE };
+    const perPage = getOnlineSearchPageSize();
+    const pageKey = { query: q, page: nextPage, perPage };
     const appendCached = (rows: AppSummary[], cachedHasMore: boolean) => {
       // 命中组装同样走回填分支：与旧在线段 sticky 合并 + 缓冲回填，再去重追加。
       const fresh = assembleOnlineRowsWithIcons(onlineAppsRef.current ?? [], rows).filter((item) => {
@@ -450,7 +454,7 @@ export function useSearchState({
         q,
         currentSearchIdRef.current || undefined,
         nextPage,
-        ONLINE_SEARCH_PER_PAGE,
+        perPage,
         false,
       );
       if (!settleMoreEcho(currentSearchIdRef, seq, searchSeqRef.current, moreRes.sid || '')) return;
@@ -472,13 +476,13 @@ export function useSearchState({
         });
         recordSharedRepoPlatforms(assembledMore);
         lazyBackfillPlatforms(assembledMore, seq, false);
-        const hasMore = more.length >= ONLINE_SEARCH_PER_PAGE;
+        const hasMore = more.length >= perPage;
         onlinePageRef.current = nextPage;
         setOnlineHasMore(hasMore);
         onlineHasMoreRef.current = hasMore;
         // 搜索列表缓存 L1 + L2（与首屏同口径）；联网失败回退的旧载荷不入缓存。
         if (!moreRes.is_stale) {
-          persistOnlinePage(q, nextPage, assembledMore, hasMore, morePrivate);
+          persistOnlinePage(q, nextPage, perPage, assembledMore, hasMore, morePrivate);
         }
       } else {
         setOnlineHasMore(false);

@@ -67,6 +67,32 @@ fn is_managed_setting_key(key: &str) -> bool {
     MANAGED_SETTING_DEFS.iter().any(|(k, _)| *k == key)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeConfigPayload {
+    pub default_mirror_url: String,
+    pub online_search_page_size: usize,
+    pub web_base_url: String,
+    pub app_repo: String,
+    pub doforce_url: String,
+    pub launchpad_discussions_repo: String,
+    pub launchpad_submit_issue_url: String,
+}
+
+/// 返回运行期生效的统一项目配置快照（合并外部 `config.toml` 与编译期锁定结果）。
+#[tauri::command]
+pub fn get_runtime_config() -> RuntimeConfigPayload {
+    let cfg = crate::config::get_project_config();
+    RuntimeConfigPayload {
+        default_mirror_url: crate::mirror::default_mirror_url(),
+        online_search_page_size: cfg.limits.online_search_page_size,
+        web_base_url: cfg.site.web_base_url.clone(),
+        app_repo: cfg.site.app_repo.clone(),
+        doforce_url: cfg.trends.doforce_url.clone(),
+        launchpad_discussions_repo: cfg.launchpad.discussions_repo.clone(),
+        launchpad_submit_issue_url: cfg.launchpad.submit_issue_url.clone(),
+    }
+}
+
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> crate::AppResult<HashMap<String, String>> {
     let db = state.db()?;

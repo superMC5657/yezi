@@ -4,6 +4,20 @@ use std::time::Instant;
 
 pub const DEFAULT_GH_PROXY: &str = "https://gh-proxy.com";
 
+/// 读取统一配置中枢中的默认加速镜像地址（去除尾斜杠，空串回退 `DEFAULT_GH_PROXY`）。
+pub fn default_mirror_url() -> String {
+    let raw = crate::config::get_project_config()
+        .network
+        .default_mirror_url
+        .trim()
+        .trim_end_matches('/');
+    if raw.is_empty() {
+        DEFAULT_GH_PROXY.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 /// 从 URL 提取小写 host（经 WHATWG `reqwest::Url::parse` 解析，拒绝非 http(s) 与反斜杠权威混淆）。
 fn url_host(raw_url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(raw_url.trim()).ok()?;
@@ -119,12 +133,13 @@ impl ResolvedDownloadUrl {
     }
 }
 
-/// 公共镜像兜底（`gh-proxy.com`）：非 GitHub 资产原样返回且不豁免任何 host。
+/// 公共镜像兜底：非 GitHub 资产原样返回且不豁免任何 host。
 pub fn wrap_gh_proxy_resolved(raw_url: &str) -> ResolvedDownloadUrl {
     if !is_github_domain(raw_url) {
         return ResolvedDownloadUrl::direct(raw_url);
     }
-    ResolvedDownloadUrl::mirrored(DEFAULT_GH_PROXY, raw_url)
+    let mirror = default_mirror_url();
+    ResolvedDownloadUrl::mirrored(&mirror, raw_url)
 }
 
 pub struct MirrorManager {
@@ -167,7 +182,7 @@ impl MirrorManager {
         let (new_proxy, id) = if trimmed.is_empty() || trimmed == "direct" {
             (None, "direct")
         } else if trimmed == "ghproxy" {
-            (Some(DEFAULT_GH_PROXY.to_string()), "custom")
+            (Some(default_mirror_url()), "custom")
         } else if let Err(reason) = validate_custom_proxy(trimmed) {
             // 自定义镜像准入失败（非 https / 非法域名）：拒绝切换保持现状并记录 WRN
             let mut ev = crate::z_log::WideEvent::new("network", "mirror rejected");
@@ -243,7 +258,7 @@ impl MirrorManager {
             .filter(|s| !s.is_empty() && *s != "direct");
 
         match clean_url {
-            Some("ghproxy") => Ok((DEFAULT_GH_PROXY.to_string(), true)),
+            Some("ghproxy") => Ok((default_mirror_url(), true)),
             Some(p) => {
                 // 测速与保存同一准入口径（https 强制 + 域名校验）：
                 // 允许测 http 却存不进去只会制造困惑。

@@ -58,17 +58,21 @@ pub fn switch_mirror(state: State<'_, AppState>, mirror_id: String) -> crate::Ap
     Ok(ok)
 }
 
-/// 趋势榜单 HTTP 直取白名单：仅允许受信任的 trends 三主源，防 SSRF。
-const TRENDS_TEXT_HOSTS: [&str; 3] = ["github.com", "trend.doforce.dpdns.org", "api.github.com"];
+/// 趋势榜单 HTTP 直取白名单：仅允许 GitHub 官方域及 `[trends].doforce_url` 主机，防 SSRF。
+const TRENDS_GITHUB_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
 
 fn check_trends_text_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "trends: bad url".to_string())?;
     if url.scheme() != "https" {
         return Err("trends: only https allowed".to_string());
     }
+    let trend_host = crate::proxy::trend_host();
     let ok = url
         .host_str()
-        .map(|h| TRENDS_TEXT_HOSTS.contains(&h.to_ascii_lowercase().as_str()))
+        .map(|h| {
+            let lower = h.to_ascii_lowercase();
+            TRENDS_GITHUB_HOSTS.contains(&lower.as_str()) || lower.eq_ignore_ascii_case(&trend_host)
+        })
         .unwrap_or(false);
     if !ok {
         return Err("trends: host not allowlisted".to_string());
@@ -112,11 +116,11 @@ const TREND_DIRECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// doforce 经系统代理重试超时。
 const TREND_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
-/// doforce 直连 Client：`trend.doforce.dpdns.org` 入 per-client `no_proxy`，无任何认证头。
+/// doforce 直连 Client：将 `[trends].doforce_url` 对应 host 纳入 per-client `no_proxy`，无任何认证头。
 fn trend_direct_client() -> reqwest::Client {
     static SLOT: crate::proxy::ClientSlot = crate::proxy::ClientSlot::new();
     let snap = crate::proxy::current_proxy_snapshot();
-    let extra = [crate::proxy::TREND_HOST.to_string()];
+    let extra = [crate::proxy::trend_host()];
     SLOT.get_or_build(&snap.signature(&extra), || {
         let builder = reqwest::Client::builder()
             .connect_timeout(TREND_DIRECT_TIMEOUT)
@@ -250,7 +254,7 @@ pub async fn fetch_trends_text(
     })?;
     let host = parsed.host_str().unwrap_or("?").to_string();
     let path = parsed.path().to_string();
-    let (outcome, via) = if host.eq_ignore_ascii_case(crate::proxy::TREND_HOST) {
+    let (outcome, via) = if host.eq_ignore_ascii_case(&crate::proxy::trend_host()) {
         // doforce：直连优先（不耗代理流量），失败且存在系统代理时经代理重试一次。
         let proxied = crate::proxy::current_proxy_snapshot()
             .has_proxy()

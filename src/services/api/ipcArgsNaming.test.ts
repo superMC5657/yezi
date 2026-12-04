@@ -74,6 +74,17 @@ function stubFor(cmd: string): unknown {
       return false;
     case 'oauth_device_poll':
       return { status: 'pending' };
+    case 'get_runtime_config':
+      return {
+        default_mirror_url: 'https://gh-proxy.com',
+        online_search_page_size: 20,
+        web_base_url: 'https://yezi-web.pages.dev',
+        app_repo: 'superMC5657/yezi',
+        doforce_url: 'https://trend.doforce.dpdns.org/repo',
+        launchpad_discussions_repo: 'superMC5657/yezi-launchpad',
+        launchpad_submit_issue_url:
+          'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',
+      };
     case 'select_folder':
     case 'get_cli_deep_link':
     case 'get_oauth_user':
@@ -263,6 +274,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.switchMirror('m'));
     await swallow(settings.testProxy('http://proxy'));
     await swallow(settings.fetchTrendsText('https://example.com/t'));
+    await swallow(settings.getRuntimeConfig());
     await swallow(settings.saveSetting('k', 'v'));
     await swallow(settings.listCustomScanDirs());
     await swallow(settings.saveCustomScanDirs(['D:\\Tools']));
