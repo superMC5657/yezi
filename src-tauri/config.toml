@@ -1,5 +1,16 @@
 # YeZi 项目基线全局配置 (Project Baseline Configuration)
 
+[compile_locks]
+# 编译期锁定清单（本段自身恒取编译期嵌入值，外部 config.toml 无法修改）：
+# 支持整段名（如 "launchpad"）、点分字段路径（如 "catalog.submit_issue_url"、"limits.icon_fetch.pool"）或 "*" 锁定全部。
+locked = [
+  "license_gate",
+  "launchpad",
+  "trends",
+  "site",
+  "catalog.submit_issue_url",
+]
+
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用
 strict_errors = true
@@ -24,6 +35,8 @@ chunk_timeout_seconds = 30
 api_timeout_seconds = 12
 # 代理与镜像节点测速握手超时（毫秒）
 ping_timeout_ms = 4000
+# 默认 GitHub 下载加速镜像前缀（仅接受 https:// 合法域名，支持外部 config.toml 覆写）
+default_mirror_url = "https://gh-proxy.com"
 
 [limits]
 # 搜索历史记录最大保留条数
@@ -32,6 +45,12 @@ search_history_limit = 20
 view_history_limit = 1000
 # 在线 GitHub 搜索单页结果数量
 online_search_page_size = 20
+
+[limits.icon_fetch]
+# 图标补探并发槽位数
+pool = 5
+# 单批图标补探总超时（秒）
+total_timeout_secs = 15
 
 [oauth]
 # GitHub OAuth Device Flow 默认 Client ID（可通过系统设置覆盖）
@@ -42,6 +61,8 @@ default_client_id = "Ov23lik0b7fDGMLTiOYH"
 local_path = "../catalog.json"
 # 官方精选收录库默认增量同步源（指向独立数据仓库 yezi-catalog 根目录 catalog.json）
 default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
+# 官方收录仓提交申请 Issue 入口（默认由 [compile_locks] 锁定）
+submit_issue_url = "https://github.com/superMC5657/yezi-catalog/issues/new"
 
 [license_gate]
 # 开源协议门禁总开关（默认开 = D1 严格；关闭仅放行本地草稿提交，不改变官方生态仓口径，见 ADR-0018）
@@ -50,11 +71,31 @@ enabled = true
 allowed = ["MIT", "ISC", "APACHE-2.0", "APACHE-1.1", "GPL-2.0", "GPL-2.0-ONLY", "GPL-2.0-OR-LATER", "GPL-3.0", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER", "LGPL-2.0", "LGPL-2.0-ONLY", "LGPL-2.0-OR-LATER", "LGPL-2.1", "LGPL-2.1-ONLY", "LGPL-2.1-OR-LATER", "LGPL-3.0", "LGPL-3.0-ONLY", "LGPL-3.0-OR-LATER", "AGPL-3.0", "AGPL-3.0-ONLY", "AGPL-3.0-OR-LATER", "BSD-2-CLAUSE", "BSD-3-CLAUSE", "MPL-2.0", "MPL-1.1", "MPL-1.0", "MS-PL", "MS-RL", "UNLICENSE", "ZLIB", "ARTISTIC-2.0", "EPL-1.0", "EPL-2.0", "CDDL-1.0", "OSL-3.0", "AFL-3.0"]
 
 [launchpad]
-# 广场静态清单默认同步地址（指向独立数据仓 yezi-launchpad）
+# 广场静态清单默认同步地址（默认由 [compile_locks] 锁定，指向独立数据仓 yezi-launchpad）
 default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-launchpad/main/launchpad.json"
-# 集中托管新品社区讨论的默认 GitHub 仓库坐标（owner/repo）
+# 集中托管新品社区讨论的默认 GitHub 仓库坐标（默认由 [compile_locks] 锁定，owner/repo）
 discussions_repo = "superMC5657/yezi-launchpad"
-# 作者提交作品预填 GitHub Issue Form 地址
+# 作者提交作品预填 GitHub Issue Form 地址（默认由 [compile_locks] 锁定）
 submit_issue_url = "https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
-# 官网广场投稿说明页地址
+# 官网广场投稿说明页地址（默认由 [compile_locks] 锁定）
 submit_web_url = "https://yezi-web.pages.dev/launchpad/submit"
+
+[logging]
+# 日志最长保留天数
+keep_days = 14
+# 日志目录总容量上限（兆字节）
+max_total_mb = 25
+# 单日志切片上限（兆字节）
+max_single_file_mb = 5
+# 归档日志切片保留个数
+rotation_keep_count = 5
+
+[trends]
+# 趋势榜第三方增量聚合源地址（默认由 [compile_locks] 锁定，同步约束 SSRF 白名单与代理豁免）
+doforce_url = "https://trend.doforce.dpdns.org/repo"
+
+[site]
+# 官网根地址（默认由 [compile_locks] 锁定，用于分享徽章着陆页）
+web_base_url = "https://yezi-web.pages.dev"
+# YeZi 主仓库坐标（默认由 [compile_locks] 锁定，用于客户端自更新降级页）
+app_repo = "superMC5657/yezi"

@@ -1,10 +1,12 @@
+import { getWebBaseUrl, PROJECT_CONFIG } from '../config/projectConfig';
+
 export type ShareBadgeKind = 'launchpad' | 'catalog';
 
 export type ShareBadgeStyle = 'dark' | 'light';
 
 export type ShareBadgeLinkTarget = 'landing' | 'deeplink';
 
-export const DEFAULT_SHARE_LANDING_URL = 'https://yezi-web.pages.dev';
+export const DEFAULT_SHARE_LANDING_URL = PROJECT_CONFIG.site.webBaseUrl;
 
 /** 生成 YeZi 原生深链（`yezi://launchpad/{id}` 或 `yezi://app/{id}`）。 */
 export function buildDeepLinkUrl(id: string, kind: ShareBadgeKind): string {
@@ -73,8 +75,9 @@ interface ShareBadgeArtifacts {
 export function buildShareBadgeArtifacts(input: ShareBadgeInput): ShareBadgeArtifacts {
   const style = input.style ?? 'dark';
   const deepLinkUrl = buildDeepLinkUrl(input.id, input.kind);
-  const rawLanding = (input.landingUrl ?? DEFAULT_SHARE_LANDING_URL).trim();
-  const landingUrl = /^https?:\/\//i.test(rawLanding) ? rawLanding : DEFAULT_SHARE_LANDING_URL;
+  const fallbackLanding = getWebBaseUrl();
+  const rawLanding = (input.landingUrl ?? fallbackLanding).trim();
+  const landingUrl = /^https?:\/\//i.test(rawLanding) ? rawLanding : fallbackLanding;
   const linkTarget = input.linkTarget ?? 'landing';
   const badgeHref = linkTarget === 'deeplink' ? deepLinkUrl : landingUrl;
   const shieldsBadgeUrl = buildShieldsBadgeUrl(input.id, style);

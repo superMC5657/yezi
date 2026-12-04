@@ -210,6 +210,8 @@ export interface ToastMessage {
 
 export type ShowToast = (message: string, type?: ToastMessage['type']) => void;
 
+export type { RuntimeConfigPayload } from '../config/projectConfig';
+
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system';
   // 界面语言（支持中英文）

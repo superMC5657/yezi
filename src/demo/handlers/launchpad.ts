@@ -11,10 +11,11 @@ import type {
   LaunchpadUpvoteResult,
 } from '../../types';
 import { canonicalAppId } from '../../services/normalizeId';
+import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoStore } from '../demoState';
 import { argNum, argStr, DAY_SECS, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
-const DISCUSSIONS_REPO = 'superMC5657/yezi-launchpad';
+const DISCUSSIONS_REPO = PROJECT_CONFIG.launchpad.discussionsRepo;
 
 interface DemoSeed {
   id: string;
@@ -258,8 +259,8 @@ export function handleGetLaunchpadFeed(a: InvokeArgs): LaunchpadFeedResponse {
     spotlight: SPOTLIGHT.map((s, i) => withLiveState(toEntry(s, true, i))),
     items: RECENT.map((s, i) => withLiveState(toEntry(s, false, i))),
     discussions_repo: DISCUSSIONS_REPO,
-    submit_issue_url: `https://github.com/${DISCUSSIONS_REPO}/issues/new?template=submit-launchpad.yml`,
-    submit_web_url: 'https://yezi-web.pages.dev/launchpad/submit',
+    submit_issue_url: PROJECT_CONFIG.launchpad.submitIssueUrl,
+    submit_web_url: PROJECT_CONFIG.launchpad.submitWebUrl,
     generated_at: isoDaysAgo(0),
     cached_at: nowSecs(),
     is_stale: false,

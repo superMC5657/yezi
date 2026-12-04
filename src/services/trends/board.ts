@@ -4,6 +4,7 @@
  */
 
 import type { AppSummary, FetchTrendsOptions, TrendBoardId, TrendRepo, TrendsResult } from '../../types';
+import { getDoforceUrl } from '../../config/projectConfig';
 import { tauriApi } from '../api';
 import { hydrateCardsByIds, subscribeRepoCardHeals, type RepoCardHeal } from '../repoEnrichCache';
 import {
@@ -100,8 +101,6 @@ const BOARD_GAIN_KEY: Record<TrendBoardId, TrendGainKey> = {
   healthy: 'week',
 };
 
-const DOFORCE_URL = 'https://trend.doforce.dpdns.org/repo';
-
 /** gain 文案口径查询（BOARD_GAIN_KEY 的唯一出口）。 */
 export function boardGainKey(board: TrendBoardId): TrendGainKey {
   return BOARD_GAIN_KEY[board];
@@ -137,14 +136,9 @@ async function fetchTrendingRepos(
   return parseTrendingHtml(html);
 }
 
-/** 构建 doforce 请求 URL（始终直连，单一出口）。 */
-function buildDoforceUrl(): string {
-  return DOFORCE_URL;
-}
-
 /** doforce 主源：支持纯数组或 `{items|data|repos}` 包装结构。 */
 async function fetchDoforceRepos(): Promise<TrendRepo[]> {
-  const text = await tauriApi.fetchTrendsText(buildDoforceUrl());
+  const text = await tauriApi.fetchTrendsText(getDoforceUrl());
   const json: unknown = JSON.parse(text);
   const items = Array.isArray(json)
     ? json

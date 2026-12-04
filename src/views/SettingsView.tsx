@@ -3,6 +3,7 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { AppSettings } from '../types';
+import { getDefaultMirrorUrl } from '../config/projectConfig';
 import { tauriApi } from '../services/api';
 import { ViewShell } from './ViewShell';
 import { AppearanceSection } from './SettingsView/sections/AppearanceSection';
@@ -52,7 +53,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [proxyInput, setProxyInput] = useState<string>(() => {
     const act = settings.active_mirror;
     if (!act || act === 'direct' || act === 'https://github.com') return '';
-    if (act === 'ghproxy') return 'https://gh-proxy.com';
+    if (act === 'ghproxy') return getDefaultMirrorUrl();
     return act;
   });
   const [isTestingProxy, setIsTestingProxy] = useState(false);
@@ -101,7 +102,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!act || act === 'direct' || act === 'https://github.com') {
       setProxyInput('');
     } else if (act === 'ghproxy') {
-      setProxyInput('https://gh-proxy.com');
+      setProxyInput(getDefaultMirrorUrl());
     } else if (act.startsWith('http://') || act.startsWith('https://')) {
       setProxyInput(act);
     }

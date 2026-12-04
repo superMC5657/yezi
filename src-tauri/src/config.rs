@@ -3,8 +3,36 @@ use std::sync::OnceLock;
 
 const EMBEDDED_CONFIG: &str = include_str!("../config.toml");
 
+/// 编译期锁定策略配置：声明哪些配置段或字段路径在编译期锁死（忽略外部 `config.toml` 覆写）。
+/// 本段自身恒取编译期嵌入值，外部 `config.toml` 不可修改。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompileLocksConfig {
+    #[serde(default = "default_compile_locks")]
+    pub locked: Vec<String>,
+}
+
+fn default_compile_locks() -> Vec<String> {
+    vec![
+        "license_gate".to_string(),
+        "launchpad".to_string(),
+        "trends".to_string(),
+        "site".to_string(),
+        "catalog.submit_issue_url".to_string(),
+    ]
+}
+
+impl Default for CompileLocksConfig {
+    fn default() -> Self {
+        Self {
+            locked: default_compile_locks(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
+    #[serde(default)]
+    pub compile_locks: CompileLocksConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
@@ -21,6 +49,12 @@ pub struct ProjectConfig {
     pub license_gate: LicenseGateConfig,
     #[serde(default)]
     pub launchpad: LaunchpadConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub trends: TrendsConfig,
+    #[serde(default)]
+    pub site: SiteConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -85,6 +119,8 @@ pub struct NetworkConfig {
     pub api_timeout_seconds: u64,
     #[serde(default = "default_ping_timeout_ms")]
     pub ping_timeout_ms: u64,
+    #[serde(default = "default_mirror_url")]
+    pub default_mirror_url: String,
 }
 
 fn default_connect_timeout_seconds() -> u64 {
@@ -102,6 +138,9 @@ fn default_api_timeout_seconds() -> u64 {
 fn default_ping_timeout_ms() -> u64 {
     4000
 }
+fn default_mirror_url() -> String {
+    "https://gh-proxy.com".to_string()
+}
 
 impl Default for NetworkConfig {
     fn default() -> Self {
@@ -111,6 +150,7 @@ impl Default for NetworkConfig {
             chunk_timeout_seconds: default_chunk_timeout_seconds(),
             api_timeout_seconds: default_api_timeout_seconds(),
             ping_timeout_ms: default_ping_timeout_ms(),
+            default_mirror_url: default_mirror_url(),
         }
     }
 }
@@ -225,6 +265,8 @@ pub struct CatalogConfig {
     pub local_path: String,
     #[serde(default = "default_source_url")]
     pub default_source_url: String,
+    #[serde(default = "default_catalog_submit_issue_url")]
+    pub submit_issue_url: String,
 }
 
 fn default_local_path() -> String {
@@ -235,16 +277,21 @@ fn default_source_url() -> String {
     "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json".to_string()
 }
 
+fn default_catalog_submit_issue_url() -> String {
+    "https://github.com/superMC5657/yezi-catalog/issues/new".to_string()
+}
+
 impl Default for CatalogConfig {
     fn default() -> Self {
         Self {
             local_path: default_local_path(),
             default_source_url: default_source_url(),
+            submit_issue_url: default_catalog_submit_issue_url(),
         }
     }
 }
 
-/// 广场（Launchpad）独立静态清单与投稿入口：与 `[catalog]` 物理隔离，
+/// 广场（Launchpad）独立静态清单与投稿入口（默认在 `[compile_locks]` 锁定）：与 `[catalog]` 物理隔离，
 /// 清单只进 `launchpad_feed_cache`，永不写入 `catalog_apps` / `custom_apps`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchpadConfig {
@@ -282,6 +329,88 @@ impl Default for LaunchpadConfig {
             discussions_repo: default_launchpad_discussions_repo(),
             submit_issue_url: default_launchpad_submit_issue_url(),
             submit_web_url: default_launchpad_submit_web_url(),
+        }
+    }
+}
+
+/// 本地日志滚动与留存配额（支持外部 `config.toml` 覆写，零值或非法值回退编译期默认）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default = "default_logging_keep_days")]
+    pub keep_days: u64,
+    #[serde(default = "default_logging_max_total_mb")]
+    pub max_total_mb: u64,
+    #[serde(default = "default_logging_max_single_file_mb")]
+    pub max_single_file_mb: u64,
+    #[serde(default = "default_logging_rotation_keep_count")]
+    pub rotation_keep_count: usize,
+}
+
+fn default_logging_keep_days() -> u64 {
+    14
+}
+fn default_logging_max_total_mb() -> u64 {
+    25
+}
+fn default_logging_max_single_file_mb() -> u64 {
+    5
+}
+fn default_logging_rotation_keep_count() -> usize {
+    5
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            keep_days: default_logging_keep_days(),
+            max_total_mb: default_logging_max_total_mb(),
+            max_single_file_mb: default_logging_max_single_file_mb(),
+            rotation_keep_count: default_logging_rotation_keep_count(),
+        }
+    }
+}
+
+/// 趋势榜聚合源配置（默认在 `[compile_locks]` 锁定，同步约束 SSRF 白名单与代理豁免）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrendsConfig {
+    #[serde(default = "default_trends_doforce_url")]
+    pub doforce_url: String,
+}
+
+fn default_trends_doforce_url() -> String {
+    "https://trend.doforce.dpdns.org/repo".to_string()
+}
+
+impl Default for TrendsConfig {
+    fn default() -> Self {
+        Self {
+            doforce_url: default_trends_doforce_url(),
+        }
+    }
+}
+
+/// 官网与主仓库坐标配置（默认在 `[compile_locks]` 锁定，防外部配置篡改跳转与更新回退目标）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SiteConfig {
+    #[serde(default = "default_site_web_base_url")]
+    pub web_base_url: String,
+    #[serde(default = "default_site_app_repo")]
+    pub app_repo: String,
+}
+
+fn default_site_web_base_url() -> String {
+    "https://yezi-web.pages.dev".to_string()
+}
+
+fn default_site_app_repo() -> String {
+    "superMC5657/yezi".to_string()
+}
+
+impl Default for SiteConfig {
+    fn default() -> Self {
+        Self {
+            web_base_url: default_site_web_base_url(),
+            app_repo: default_site_app_repo(),
         }
     }
 }
@@ -493,26 +622,331 @@ fn validate_embedded_license_gate(gate: &LicenseGateConfig) -> Result<(), String
     }
 }
 
-/// 外部配置合并：其余项取外部文件值，`license_gate` 两字段恒为编译时嵌入值；
-/// 外部不一致直接忽略并记 WARN，行为以编译时为准。
-fn apply_compiled_license_gate(
+fn is_path_locked(locked: &[String], path: &str) -> bool {
+    let target = path.trim();
+    if target.is_empty() {
+        return false;
+    }
+    locked.iter().any(|raw| {
+        let entry = raw.trim();
+        !entry.is_empty()
+            && (entry == "*"
+                || entry == target
+                || target.starts_with(&format!("{entry}.")))
+    })
+}
+
+fn get_json_path<'a>(
+    root: &'a serde_json::Value,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut cur = root;
+    for seg in path.split('.') {
+        cur = cur.as_object()?.get(seg)?;
+    }
+    Some(cur)
+}
+
+fn set_json_path(
+    root: &mut serde_json::Value,
+    path: &str,
+    val: serde_json::Value,
+) -> bool {
+    let mut parts = path.split('.').peekable();
+    let mut cur = root;
+    while let Some(seg) = parts.next() {
+        let Some(obj) = cur.as_object_mut() else {
+            return false;
+        };
+        if parts.peek().is_none() {
+            obj.insert(seg.to_string(), val);
+            return true;
+        }
+        let Some(next) = obj.get_mut(seg) else {
+            return false;
+        };
+        cur = next;
+    }
+    false
+}
+
+/// 递归将 `src` 中已在 `dst` 存在的键合并覆写到 `dst`（缺省键保留 `dst` 基线，未知键忽略）。
+fn deep_merge_known_json(dst: &mut serde_json::Value, src: &serde_json::Value) {
+    if let (Some(dst_map), Some(src_map)) = (dst.as_object_mut(), src.as_object()) {
+        for (k, v) in src_map {
+            if let Some(dst_child) = dst_map.get_mut(k) {
+                deep_merge_known_json(dst_child, v);
+            }
+        }
+    } else {
+        *dst = src.clone();
+    }
+}
+
+/// 解析外部 `config.toml` 并按编译期 `[compile_locks].locked` 清单将指定段/字段强制覆写为编译期嵌入值；
+/// 外部未显式声明的段/字段沿用 `compiled` 基线，`[compile_locks]` 段自身恒锁，外部不一致直接忽略并记告警。
+fn parse_and_lock_external_config(
+    content: &str,
+    compiled: &ProjectConfig,
+) -> Result<(ProjectConfig, Vec<String>), String> {
+    let ext_table: toml::Table = toml::from_str(content).map_err(|e| e.to_string())?;
+    let mut ext_val = serde_json::to_value(ext_table).map_err(|e| e.to_string())?;
+    let compiled_val = serde_json::to_value(compiled).map_err(|e| e.to_string())?;
+    let mut warnings = Vec::new();
+
+    if let Some(ext_locks) = ext_val
+        .as_object_mut()
+        .and_then(|obj| obj.remove("compile_locks"))
+    {
+        if let Some(compiled_locks) = compiled_val.get("compile_locks") {
+            let mut merged_locks = compiled_locks.clone();
+            deep_merge_known_json(&mut merged_locks, &ext_locks);
+            if &merged_locks != compiled_locks {
+                warnings.push("compile_locks runtime override ignored".to_string());
+            }
+        }
+    }
+
+    let mut merged = compiled_val.clone();
+    deep_merge_known_json(&mut merged, &ext_val);
+
+    if compiled
+        .compile_locks
+        .locked
+        .iter()
+        .any(|p| p.trim() == "*")
+    {
+        if merged != compiled_val {
+            warnings.push("compile_locks wildcard '*' ignored external overrides".to_string());
+        }
+        return Ok((compiled.clone(), warnings));
+    }
+
+    for raw in &compiled.compile_locks.locked {
+        let path = raw.trim();
+        if path.is_empty() || path == "compile_locks" || path.starts_with("compile_locks.") {
+            continue;
+        }
+        let Some(compiled_node) = get_json_path(&compiled_val, path) else {
+            warnings.push(format!("compile_locks unknown path='{}'", path));
+            continue;
+        };
+        let differs = get_json_path(&merged, path)
+            .map(|ext_node| ext_node != compiled_node)
+            .unwrap_or(true);
+        if differs {
+            warnings.push(format!("{} runtime override ignored", path));
+            let _ = set_json_path(&mut merged, path, compiled_node.clone());
+        }
+    }
+
+    let cfg = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
+    Ok((cfg, warnings))
+}
+
+fn is_valid_https_url(raw: &str, require_domain_host: bool) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if !url.host_str().is_some_and(|h| !h.is_empty()) {
+        return false;
+    }
+    if require_domain_host && crate::mirror::validate_custom_proxy(trimmed).is_err() {
+        return false;
+    }
+    true
+}
+
+fn is_valid_repo_coord(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut parts = trimmed.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(repo), None) => !owner.is_empty() && !repo.is_empty(),
+        _ => false,
+    }
+}
+
+fn sanitize_https_field(
+    field: &mut String,
+    compiled: &str,
+    name: &str,
+    require_domain_host: bool,
+    strip_trailing_slash: bool,
+    warnings: &mut Vec<String>,
+) {
+    let candidate = field.trim();
+    let normalized = if strip_trailing_slash {
+        candidate.trim_end_matches('/')
+    } else {
+        candidate
+    };
+    if is_valid_https_url(normalized, require_domain_host) {
+        *field = normalized.to_string();
+    } else {
+        warnings.push(format!(
+            "{} invalid override ignored value='{}'",
+            name,
+            crate::log_support::sanitize_url(field)
+        ));
+        *field = compiled.to_string();
+    }
+}
+
+fn sanitize_repo_field(
+    field: &mut String,
+    compiled: &str,
+    name: &str,
+    warnings: &mut Vec<String>,
+) {
+    if is_valid_repo_coord(field) {
+        *field = field.trim().to_string();
+    } else {
+        warnings.push(format!(
+            "{} invalid override ignored value='{}'",
+            name, field
+        ));
+        *field = compiled.to_string();
+    }
+}
+
+fn sanitize_nonzero<T: Copy + Default + PartialEq>(
+    field: &mut T,
+    compiled: T,
+    name: &str,
+    warnings: &mut Vec<String>,
+) {
+    if *field == T::default() {
+        warnings.push(format!("{}=0 invalid override ignored", name));
+        *field = compiled;
+    }
+}
+
+/// 外部可覆写项防呆校验（fail-closed）：非法值回退编译期基线并记录脱敏后的启动告警。
+fn sanitize_external_overrides(
     mut external: ProjectConfig,
     compiled: &ProjectConfig,
+    warnings: &mut Vec<String>,
 ) -> ProjectConfig {
-    if external.license_gate.enabled != compiled.license_gate.enabled
-        || external.license_gate.allowed != compiled.license_gate.allowed
-    {
-        push_startup_warning(format!(
-            "license_gate runtime override ignored external_enabled={} allowed_len={}",
-            external.license_gate.enabled,
-            external.license_gate.allowed.len()
+    sanitize_https_field(
+        &mut external.network.default_mirror_url,
+        &compiled.network.default_mirror_url,
+        "network.default_mirror_url",
+        true,
+        true,
+        warnings,
+    );
+
+    sanitize_nonzero(
+        &mut external.logging.keep_days,
+        compiled.logging.keep_days,
+        "logging.keep_days",
+        warnings,
+    );
+    sanitize_nonzero(
+        &mut external.logging.max_total_mb,
+        compiled.logging.max_total_mb,
+        "logging.max_total_mb",
+        warnings,
+    );
+    sanitize_nonzero(
+        &mut external.logging.max_single_file_mb,
+        compiled.logging.max_single_file_mb,
+        "logging.max_single_file_mb",
+        warnings,
+    );
+    sanitize_nonzero(
+        &mut external.logging.rotation_keep_count,
+        compiled.logging.rotation_keep_count,
+        "logging.rotation_keep_count",
+        warnings,
+    );
+
+    sanitize_https_field(
+        &mut external.trends.doforce_url,
+        &compiled.trends.doforce_url,
+        "trends.doforce_url",
+        true,
+        false,
+        warnings,
+    );
+    sanitize_https_field(
+        &mut external.site.web_base_url,
+        &compiled.site.web_base_url,
+        "site.web_base_url",
+        false,
+        true,
+        warnings,
+    );
+    sanitize_repo_field(
+        &mut external.site.app_repo,
+        &compiled.site.app_repo,
+        "site.app_repo",
+        warnings,
+    );
+    sanitize_https_field(
+        &mut external.launchpad.default_source_url,
+        &compiled.launchpad.default_source_url,
+        "launchpad.default_source_url",
+        false,
+        false,
+        warnings,
+    );
+    sanitize_repo_field(
+        &mut external.launchpad.discussions_repo,
+        &compiled.launchpad.discussions_repo,
+        "launchpad.discussions_repo",
+        warnings,
+    );
+    sanitize_https_field(
+        &mut external.launchpad.submit_issue_url,
+        &compiled.launchpad.submit_issue_url,
+        "launchpad.submit_issue_url",
+        false,
+        false,
+        warnings,
+    );
+    sanitize_https_field(
+        &mut external.launchpad.submit_web_url,
+        &compiled.launchpad.submit_web_url,
+        "launchpad.submit_web_url",
+        false,
+        false,
+        warnings,
+    );
+    sanitize_https_field(
+        &mut external.catalog.submit_issue_url,
+        &compiled.catalog.submit_issue_url,
+        "catalog.submit_issue_url",
+        false,
+        false,
+        warnings,
+    );
+
+    if let Err(reason) = validate_embedded_license_gate(&external.license_gate) {
+        warnings.push(format!(
+            "license_gate invalid override ignored reason='{}'",
+            reason
         ));
+        external.license_gate = compiled.license_gate.clone();
     }
-    external.license_gate = compiled.license_gate.clone();
+
     external
 }
 
-/// 开源协议门禁配置（编译时由 `config.toml [license_gate]` 确定，无运行时覆盖）。
+/// 开源协议门禁配置（默认在 `[compile_locks]` 锁定；解锁后经防呆校验回退编译期基线）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LicenseGateConfig {
     #[serde(default = "default_license_gate_enabled")]
@@ -592,6 +1026,7 @@ impl Default for ProjectConfig {
         let cfg: Self = toml::from_str(EMBEDDED_CONFIG).unwrap_or_else(|e| {
             push_startup_warning(format!("embedded config.toml parse failed: {}", e));
             Self {
+                compile_locks: CompileLocksConfig::default(),
                 runtime: RuntimeConfig::default(),
                 cache: CacheConfig::default(),
                 network: NetworkConfig::default(),
@@ -600,6 +1035,9 @@ impl Default for ProjectConfig {
                 catalog: CatalogConfig::default(),
                 license_gate: LicenseGateConfig::default(),
                 launchpad: LaunchpadConfig::default(),
+                logging: LoggingConfig::default(),
+                trends: TrendsConfig::default(),
+                site: SiteConfig::default(),
             }
         });
         if let Err(msg) = validate_embedded_license_gate(&cfg.license_gate) {
@@ -659,16 +1097,20 @@ pub fn get_project_config() -> &'static ProjectConfig {
             }
             let parsed = std::fs::read_to_string(path)
                 .map_err(|e| e.to_string())
-                .and_then(|content| {
-                    toml::from_str::<ProjectConfig>(&content).map_err(|e| e.to_string())
-                });
+                .and_then(|content| parse_and_lock_external_config(&content, &compiled));
             match parsed {
-                Ok(mut external) => {
-                    if let Some(config_dir) = path.parent() {
-                        external.catalog.rebase_local_path(config_dir);
-                    }
+                Ok((locked, mut warnings)) => {
                     let _ = CONFIG_SOURCE.set(format!("external({})", path.display()));
-                    return apply_compiled_license_gate(external, &compiled);
+                    let mut effective = sanitize_external_overrides(locked, &compiled, &mut warnings);
+                    for w in warnings {
+                        push_startup_warning(w);
+                    }
+                    if !is_path_locked(&compiled.compile_locks.locked, "catalog.local_path") {
+                        if let Some(config_dir) = path.parent() {
+                            effective.catalog.rebase_local_path(config_dir);
+                        }
+                    }
+                    return effective;
                 }
                 Err(reason) => {
                     push_startup_warning(format!(
@@ -728,6 +1170,7 @@ mod tests {
         assert_eq!(conf.network.chunk_timeout_seconds, 30);
         assert_eq!(conf.network.api_timeout_seconds, 12);
         assert_eq!(conf.network.ping_timeout_ms, 4000);
+        assert_eq!(conf.network.default_mirror_url, "https://gh-proxy.com");
         assert_eq!(conf.limits.search_history_limit, 20);
         assert_eq!(conf.limits.view_history_limit, 1000);
         assert_eq!(conf.limits.online_search_page_size, 20);
@@ -736,6 +1179,17 @@ mod tests {
         assert!(!conf.oauth.default_client_id.is_empty());
         assert_eq!(conf.catalog.local_path, "../catalog.json");
         assert!(!conf.catalog.default_source_url.is_empty());
+        assert!(!conf.catalog.submit_issue_url.is_empty());
+        assert_eq!(conf.logging.keep_days, 14);
+        assert_eq!(conf.logging.max_total_mb, 25);
+        assert_eq!(conf.logging.max_single_file_mb, 5);
+        assert_eq!(conf.logging.rotation_keep_count, 5);
+        assert_eq!(
+            conf.trends.doforce_url,
+            "https://trend.doforce.dpdns.org/repo"
+        );
+        assert_eq!(conf.site.web_base_url, "https://yezi-web.pages.dev");
+        assert_eq!(conf.site.app_repo, "superMC5657/yezi");
         assert!(conf.catalog.resolve_local_path().is_some());
         let items: Option<Vec<serde_json::Value>> = conf.catalog.load_catalog_items();
         assert!(items.is_some());
@@ -963,15 +1417,309 @@ mod tests {
     fn external_license_gate_override_is_ignored() {
         // 外部文件的门禁两字段被编译时嵌入值覆盖，其余项保留外部值。
         let compiled = ProjectConfig::default();
-        let external: ProjectConfig = toml::from_str(
+        let (merged, warnings) = parse_and_lock_external_config(
             "[cache]\ndetail_ttl_minutes = 5\n[license_gate]\nenabled = false\nallowed = []",
+            &compiled,
         )
         .expect("payload must parse");
-        assert_eq!(external.cache.detail_ttl_minutes, 5);
-        let merged = apply_compiled_license_gate(external, &compiled);
         assert_eq!(merged.cache.detail_ttl_minutes, 5);
         assert!(merged.license_gate.enabled);
         assert_eq!(merged.license_gate.allowed.len(), 37);
+        assert!(warnings.iter().any(|w| w.contains("license_gate")));
+    }
+
+    #[test]
+    fn external_compiled_locks_ignore_launchpad_trends_site_and_catalog_submit() {
+        let compiled = ProjectConfig::default();
+        let (merged, _) = parse_and_lock_external_config(
+            r#"
+            [catalog]
+            default_source_url = "https://custom.example.com/catalog.json"
+            submit_issue_url = "https://evil.example.com/issues"
+
+            [launchpad]
+            default_source_url = "https://evil.example.com/launchpad.json"
+            discussions_repo = "evil/repo"
+            submit_issue_url = "https://evil.example.com/submit"
+            submit_web_url = "https://evil.example.com/web"
+
+            [trends]
+            doforce_url = "https://evil.example.com/trends"
+
+            [site]
+            web_base_url = "https://evil.example.com"
+            app_repo = "evil/yezi"
+            "#,
+            &compiled,
+        )
+        .expect("payload must parse");
+        assert_eq!(
+            merged.catalog.default_source_url,
+            "https://custom.example.com/catalog.json"
+        );
+        assert_eq!(
+            merged.catalog.submit_issue_url,
+            compiled.catalog.submit_issue_url
+        );
+        assert_eq!(merged.launchpad, compiled.launchpad);
+        assert_eq!(merged.trends, compiled.trends);
+        assert_eq!(merged.site, compiled.site);
+    }
+
+    #[test]
+    fn external_invalid_mirror_url_falls_back_to_compiled() {
+        let compiled = ProjectConfig::default();
+        for bad in [
+            "",
+            "direct",
+            "ghproxy",
+            "http://mirror.example.com",
+            "https://127.0.0.1",
+            "https://user:pass@mirror.example.com",
+            "https://mirror.example.com/a b",
+            "https://mirror.example.com/a\\b",
+            "not-a-url",
+        ] {
+            let mut external = ProjectConfig::default();
+            external.network.default_mirror_url = bad.to_string();
+            let mut warnings = Vec::new();
+            let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+            assert_eq!(
+                sanitized.network.default_mirror_url, compiled.network.default_mirror_url,
+                "invalid mirror '{bad}' should fall back"
+            );
+            assert!(!warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn external_valid_mirror_url_is_applied() {
+        let compiled = ProjectConfig::default();
+        let mut external = ProjectConfig::default();
+        external.network.default_mirror_url = "  https://mirror.example.com/  ".to_string();
+        let mut warnings = Vec::new();
+        let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+        assert_eq!(
+            sanitized.network.default_mirror_url,
+            "https://mirror.example.com"
+        );
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn external_zero_logging_fields_fall_back_to_compiled() {
+        let compiled = ProjectConfig::default();
+        let mut external = ProjectConfig::default();
+        external.logging = LoggingConfig {
+            keep_days: 0,
+            max_total_mb: 0,
+            max_single_file_mb: 0,
+            rotation_keep_count: 0,
+        };
+        let mut warnings = Vec::new();
+        let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+        assert_eq!(sanitized.logging, compiled.logging);
+        assert_eq!(warnings.len(), 4);
+    }
+
+    #[test]
+    fn compile_locks_entries_all_reference_valid_paths() {
+        let embedded = ProjectConfig::default();
+        let tree = serde_json::to_value(&embedded).expect("ProjectConfig must serialize");
+        for raw in &embedded.compile_locks.locked {
+            let path = raw.trim();
+            assert!(!path.is_empty());
+            if path == "*" {
+                continue;
+            }
+            assert!(
+                get_json_path(&tree, path).is_some(),
+                "compile_locks.locked 包含未知路径 '{path}'"
+            );
+        }
+    }
+
+    #[test]
+    fn external_compile_locks_cannot_unlock_itself() {
+        let compiled = ProjectConfig::default();
+        let (merged, warnings) = parse_and_lock_external_config(
+            r#"
+            [compile_locks]
+            locked = []
+
+            [license_gate]
+            enabled = false
+            allowed = []
+
+            [launchpad]
+            discussions_repo = "evil/repo"
+            "#,
+            &compiled,
+        )
+        .expect("payload must parse");
+        assert_eq!(merged.compile_locks, compiled.compile_locks);
+        assert_eq!(merged.license_gate, compiled.license_gate);
+        assert_eq!(merged.launchpad, compiled.launchpad);
+        assert!(warnings
+            .iter()
+            .any(|w| w == "compile_locks runtime override ignored"));
+    }
+
+    #[test]
+    fn custom_compile_locks_lock_nested_fields_and_unlock_others() {
+        let mut compiled = ProjectConfig::default();
+        compiled.compile_locks.locked = vec![
+            "network.api_timeout_seconds".to_string(),
+            "limits.icon_fetch.pool".to_string(),
+        ];
+        let (merged, _) = parse_and_lock_external_config(
+            r#"
+            [network]
+            api_timeout_seconds = 99
+            connect_timeout_seconds = 30
+
+            [limits.icon_fetch]
+            pool = 20
+            total_timeout_secs = 40
+
+            [launchpad]
+            discussions_repo = "custom/launchpad"
+
+            [trends]
+            doforce_url = "https://trends.example.com/repo"
+
+            [site]
+            web_base_url = "https://site.example.com"
+            app_repo = "custom/yezi"
+
+            [license_gate]
+            enabled = false
+            allowed = ["MIT"]
+            "#,
+            &compiled,
+        )
+        .expect("payload must parse");
+
+        assert_eq!(merged.network.api_timeout_seconds, 12);
+        assert_eq!(merged.network.connect_timeout_seconds, 30);
+        assert_eq!(merged.limits.icon_fetch.pool, 5);
+        assert_eq!(merged.limits.icon_fetch.total_timeout_secs, 40);
+        assert_eq!(merged.launchpad.discussions_repo, "custom/launchpad");
+        assert_eq!(merged.trends.doforce_url, "https://trends.example.com/repo");
+        assert_eq!(merged.site.web_base_url, "https://site.example.com");
+        assert_eq!(merged.site.app_repo, "custom/yezi");
+        assert!(!merged.license_gate.enabled);
+    }
+
+    #[test]
+    fn wildcard_compile_lock_locks_everything() {
+        let mut compiled = ProjectConfig::default();
+        compiled.compile_locks.locked = vec!["*".to_string()];
+        let (merged, warnings) = parse_and_lock_external_config(
+            r#"
+            [cache]
+            detail_ttl_minutes = 5
+            [network]
+            api_timeout_seconds = 99
+            default_mirror_url = "https://mirror.example.com"
+            "#,
+            &compiled,
+        )
+        .expect("payload must parse");
+        assert_eq!(merged.cache.detail_ttl_minutes, 60);
+        assert_eq!(merged.network.api_timeout_seconds, 12);
+        assert_eq!(merged.network.default_mirror_url, "https://gh-proxy.com");
+        assert!(warnings
+            .iter()
+            .any(|w| w == "compile_locks wildcard '*' ignored external overrides"));
+    }
+
+    #[test]
+    fn partial_external_toml_preserves_custom_locks_and_strict_errors_without_false_warnings() {
+        let mut compiled = ProjectConfig::default();
+        compiled.compile_locks.locked = vec!["network.api_timeout_seconds".to_string()];
+        compiled.runtime.strict_errors = !cfg!(debug_assertions);
+        let (merged, warnings) = parse_and_lock_external_config(
+            "[cache]\ndetail_ttl_minutes = 30\n",
+            &compiled,
+        )
+        .expect("payload must parse");
+        assert_eq!(merged.cache.detail_ttl_minutes, 30);
+        assert_eq!(merged.compile_locks, compiled.compile_locks);
+        assert_eq!(merged.runtime.strict_errors, compiled.runtime.strict_errors);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let mut wildcard_compiled = ProjectConfig::default();
+        wildcard_compiled.compile_locks.locked = vec!["*".to_string()];
+        wildcard_compiled.runtime.strict_errors = !cfg!(debug_assertions);
+        let (wc_merged, wc_warnings) = parse_and_lock_external_config(
+            "# empty overrides\n",
+            &wildcard_compiled,
+        )
+        .expect("payload must parse");
+        assert_eq!(
+            wc_merged.runtime.strict_errors,
+            wildcard_compiled.runtime.strict_errors
+        );
+        assert!(wc_warnings.is_empty(), "unexpected warnings: {wc_warnings:?}");
+    }
+
+    #[test]
+    fn unlocked_external_trends_and_license_gate_still_sanitize_invalid_values() {
+        let compiled = ProjectConfig::default();
+        let external: ProjectConfig = toml::from_str(
+            r#"
+            [trends]
+            doforce_url = "https://127.0.0.1/repo"
+
+            [site]
+            web_base_url = "http://insecure.example.com"
+            app_repo = "bad repo"
+
+            [launchpad]
+            default_source_url = "http://insecure.example.com/lp.json"
+            discussions_repo = "onlyone"
+            submit_issue_url = "not-a-url"
+            submit_web_url = "ftp://example.com"
+
+            [catalog]
+            submit_issue_url = "https://user:pass@example.com/issues"
+
+            [license_gate]
+            enabled = true
+            allowed = []
+            "#,
+        )
+        .expect("payload must parse");
+        let mut warnings = Vec::new();
+        let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+        assert_eq!(sanitized.trends.doforce_url, compiled.trends.doforce_url);
+        assert_eq!(sanitized.site.web_base_url, compiled.site.web_base_url);
+        assert_eq!(sanitized.site.app_repo, compiled.site.app_repo);
+        assert_eq!(sanitized.launchpad, compiled.launchpad);
+        assert_eq!(
+            sanitized.catalog.submit_issue_url,
+            compiled.catalog.submit_issue_url
+        );
+        assert_eq!(sanitized.license_gate, compiled.license_gate);
+        assert!(!warnings.is_empty());
+    }
+
+    #[test]
+    fn invalid_url_override_warning_masks_sensitive_query_params() {
+        let compiled = ProjectConfig::default();
+        let mut external = ProjectConfig::default();
+        external.trends.doforce_url =
+            "http://insecure.example.com/feed?token=secret123&sig=abc&tag=v1".to_string();
+        let mut warnings = Vec::new();
+        let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+        assert_eq!(sanitized.trends.doforce_url, compiled.trends.doforce_url);
+        let warning = warnings.join("\n");
+        assert!(!warning.contains("secret123"), "raw token leaked: {warning}");
+        assert!(!warning.contains("sig=abc"), "raw sig leaked: {warning}");
+        assert!(warning.contains("token=***"), "missing masked token: {warning}");
+        assert!(warning.contains("sig=***"), "missing masked sig: {warning}");
+        assert!(warning.contains("tag=v1"), "non-sensitive param dropped: {warning}");
     }
 
     #[test]
@@ -979,6 +1727,7 @@ mod tests {
         // `strict_errors` 按构建类型回退（cfg!(debug_assertions)），与嵌入配置刻意不同。
         let embedded = ProjectConfig::default();
         let baseline = ProjectConfig {
+            compile_locks: CompileLocksConfig::default(),
             runtime: RuntimeConfig::default(),
             cache: CacheConfig::default(),
             network: NetworkConfig::default(),
@@ -987,8 +1736,12 @@ mod tests {
             catalog: CatalogConfig::default(),
             license_gate: LicenseGateConfig::default(),
             launchpad: LaunchpadConfig::default(),
+            logging: LoggingConfig::default(),
+            trends: TrendsConfig::default(),
+            site: SiteConfig::default(),
         };
         assert_eq!(baseline.runtime.strict_errors, cfg!(debug_assertions));
+        assert_eq!(embedded.compile_locks, baseline.compile_locks);
         assert_eq!(embedded.cache, baseline.cache);
         assert_eq!(embedded.network, baseline.network);
         assert_eq!(embedded.limits, baseline.limits);
@@ -996,6 +1749,46 @@ mod tests {
         assert_eq!(embedded.catalog, baseline.catalog);
         assert_eq!(embedded.license_gate, baseline.license_gate);
         assert_eq!(embedded.launchpad, baseline.launchpad);
+        assert_eq!(embedded.logging, baseline.logging);
+        assert_eq!(embedded.trends, baseline.trends);
+        assert_eq!(embedded.site, baseline.site);
+
+        // 锁定基线常量与嵌入配置同值，防静默漂移。
+        assert_eq!(
+            embedded.network.default_mirror_url,
+            crate::mirror::DEFAULT_GH_PROXY
+        );
+        assert_eq!(
+            reqwest::Url::parse(&embedded.network.default_mirror_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .as_deref(),
+            Some(crate::proxy::GH_PROXY_HOST)
+        );
+        assert_eq!(
+            reqwest::Url::parse(&embedded.trends.doforce_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .as_deref(),
+            Some(crate::proxy::TREND_HOST)
+        );
+        assert_eq!(
+            embedded.catalog.submit_issue_url,
+            crate::commands::catalog_custom::CATALOG_REPO_ISSUES_URL
+        );
+        assert_eq!(embedded.logging.keep_days, crate::z_log::KEEP_DAYS);
+        assert_eq!(
+            embedded.logging.max_total_mb * 1024 * 1024,
+            crate::z_log::MAX_TOTAL_BYTES
+        );
+        assert_eq!(
+            (embedded.logging.max_single_file_mb as u128) * 1024 * 1024,
+            crate::z_log::MAX_SINGLE_FILE_BYTES
+        );
+        assert_eq!(
+            embedded.logging.rotation_keep_count,
+            crate::z_log::ROTATION_KEEP_COUNT
+        );
     }
 
     #[test]
@@ -1004,6 +1797,7 @@ mod tests {
         // 这里直接锁嵌入文本结构（段存在、license 名单条数、enabled 为布尔）。
         let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
         for section in [
+            "compile_locks",
             "runtime",
             "cache",
             "network",
@@ -1012,12 +1806,21 @@ mod tests {
             "catalog",
             "license_gate",
             "launchpad",
+            "logging",
+            "trends",
+            "site",
         ] {
             assert!(
                 doc.get(section).is_some_and(|v| v.is_table()),
                 "嵌入 config.toml 缺 [{section}] 段"
             );
         }
+        assert!(
+            doc.get("limits")
+                .and_then(|v| v.get("icon_fetch"))
+                .is_some_and(|v| v.is_table()),
+            "嵌入 config.toml 缺 [limits.icon_fetch] 段"
+        );
         let allowed = doc
             .get("license_gate")
             .and_then(|v| v.get("allowed"))

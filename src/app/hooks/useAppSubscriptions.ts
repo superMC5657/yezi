@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { TFunction } from 'i18next';
 import type { AppSummary, OAuthUser } from '../../types';
+import { applyRuntimeConfigOverride } from '../../config/projectConfig';
 import { tauriApi } from '../../services/api';
 import {
   ensureIconReadySubscription,
@@ -137,6 +138,8 @@ export function useAppSubscriptions({
         setRecentlyViewedApps(withLocal);
       })
       .catch(() => {});
+
+    tauriApi.getRuntimeConfig?.().then((cfg) => applyRuntimeConfigOverride(cfg)).catch(() => {});
 
     tauriApi.getSettings().then((persisted) => {
       applyPersistedSettingsRef.current(persisted);
