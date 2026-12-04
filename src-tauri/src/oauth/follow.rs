@@ -23,7 +23,12 @@ impl FollowTarget {
         }
     }
 
-    pub async fn set_following(&self, token: &str, login: &str, follow: bool) -> Result<(), String> {
+    pub async fn set_following(
+        &self,
+        token: &str,
+        login: &str,
+        follow: bool,
+    ) -> Result<(), String> {
         match (self, follow) {
             (Self::User, true) => follow_user_with_base(token, login, None).await,
             (Self::User, false) => unfollow_user_with_base(token, login, None).await,
@@ -56,14 +61,8 @@ async fn check_following_with_base(
     api_base: Option<&str>,
 ) -> Result<bool, String> {
     let url = following_api_url_with_base(username, api_base)?;
-    let resp = super::authed_req(
-        reqwest::Method::GET,
-        &url,
-        token,
-        None,
-        "查询关注状态失败",
-    )
-    .await?;
+    let resp =
+        super::authed_req(reqwest::Method::GET, &url, token, None, "查询关注状态失败").await?;
     match resp.status().as_u16() {
         204 => Ok(true),
         404 => Ok(false),
@@ -179,8 +178,14 @@ async fn post_follow_graphql(
     org: &str,
 ) -> Result<serde_json::Value, String> {
     let url = graphql_url(api_base);
-    let resp = super::authed_req(reqwest::Method::POST, &url, token, Some(payload), action_label)
-        .await?;
+    let resp = super::authed_req(
+        reqwest::Method::POST,
+        &url,
+        token,
+        Some(payload),
+        action_label,
+    )
+    .await?;
     let code = resp.status().as_u16();
     if !resp.status().is_success() {
         let op_ctx = format!("{} org={}", op_tag, org);
@@ -188,7 +193,10 @@ async fn post_follow_graphql(
             code,
             &op_ctx,
             "GitHub 授权已失效 (401)，请重新登录",
-            &format!("{} (403)：令牌缺少 read:org 或 user 权限，或 API 限额已耗尽", action_label),
+            &format!(
+                "{} (403)：令牌缺少 read:org 或 user 权限，或 API 限额已耗尽",
+                action_label
+            ),
         )?;
         return Err(format!("{}，HTTP 状态码: {}", action_label, code));
     }
@@ -243,8 +251,16 @@ async fn mutate_org_follow_with_base(
     api_base: Option<&str>,
 ) -> Result<(), String> {
     let clean = crate::github::validate_github_username(org)?;
-    let action_label = if follow { "关注组织" } else { "取消关注组织" };
-    let op_tag = if follow { "op=follow_org" } else { "op=unfollow_org" };
+    let action_label = if follow {
+        "关注组织"
+    } else {
+        "取消关注组织"
+    };
+    let op_tag = if follow {
+        "op=follow_org"
+    } else {
+        "op=unfollow_org"
+    };
 
     let lookup = post_follow_graphql(
         token,
@@ -502,12 +518,16 @@ mod follow_tests {
         })
         .await;
 
-        assert!(check_org_following_with_base("tok", "stablyai", Some(&base))
-            .await
-            .unwrap());
-        assert!(!check_org_following_with_base("tok", "otherorg", Some(&base))
-            .await
-            .unwrap());
+        assert!(
+            check_org_following_with_base("tok", "stablyai", Some(&base))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !check_org_following_with_base("tok", "otherorg", Some(&base))
+                .await
+                .unwrap()
+        );
 
         mutate_org_follow_with_base("tok", "stablyai", true, Some(&base))
             .await

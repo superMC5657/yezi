@@ -134,10 +134,8 @@ pub(crate) fn refine_release_context(
         let size_ok = size_gate.allows(r.size_bytes);
         let not_excluded = !is_excluded_signature_or_text(&lower);
         let not_source = !is_source_package(&lower);
-        let is_valid = size_ok
-            && not_excluded
-            && not_source
-            && cls.is_supported_desktop_or_mobile_installer();
+        let is_valid =
+            size_ok && not_excluded && not_source && cls.is_supported_desktop_or_mobile_installer();
 
         if size_ok && not_excluded && cls.os_confidence == OsConfidence::Hard {
             match cls.os {
@@ -159,7 +157,10 @@ pub(crate) fn refine_release_context(
 
         if size_ok
             && not_excluded
-            && matches!(cls.os_confidence, OsConfidence::Hard | OsConfidence::Explicit)
+            && matches!(
+                cls.os_confidence,
+                OsConfidence::Hard | OsConfidence::Explicit
+            )
             && cls.os.is_desktop()
         {
             if cls.kind == AssetKind::PortableZip {
@@ -348,10 +349,7 @@ fn pick_winning_os(win_score: i32, mac_score: i32, lin_score: i32) -> DetectedOs
     if best_score <= 0 {
         return DetectedOs::Unknown;
     }
-    let tied = candidates
-        .iter()
-        .filter(|(_, s)| *s == best_score)
-        .count();
+    let tied = candidates.iter().filter(|(_, s)| *s == best_score).count();
     if tied > 1 {
         return DetectedOs::Unknown;
     }

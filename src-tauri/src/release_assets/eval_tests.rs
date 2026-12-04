@@ -16,7 +16,12 @@ fn find_asset<'a>(res: &'a AnalyzedRelease, name: &str) -> &'a crate::models::Re
     res.assets
         .iter()
         .find(|a| a.name == name)
-        .unwrap_or_else(|| panic!("expected asset `{name}` in {:?}", res.assets.iter().map(|a| &a.name).collect::<Vec<_>>()))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected asset `{name}` in {:?}",
+                res.assets.iter().map(|a| &a.name).collect::<Vec<_>>()
+            )
+        })
 }
 
 fn recommended_name(res: &AnalyzedRelease) -> &str {
@@ -78,10 +83,16 @@ fn eval_motrix_v2_5_2_multi_host_and_cache_heal() {
     );
     assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-x64.zip").os, "macos");
     assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-arm64.zip").os, "macos");
-    assert_eq!(find_asset(&win_x64, "Motrix-Setup-2.5.2.exe").arch, "x86_64");
+    assert_eq!(
+        find_asset(&win_x64, "Motrix-Setup-2.5.2.exe").arch,
+        "x86_64"
+    );
     assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-win.zip").arch, "x86_64");
     assert_eq!(recommended_name(&win_x64), "Motrix-Setup-2.5.2.exe");
-    assert!(win_x64.assets.iter().all(|a| !a.name.ends_with(".spk") && !a.name.ends_with(".fpk")));
+    assert!(win_x64
+        .assets
+        .iter()
+        .all(|a| !a.name.ends_with(".spk") && !a.name.ends_with(".fpk")));
     assert_eq!(win_x64.platforms, vec!["windows", "macos", "linux"]);
 
     // Windows arm64
@@ -136,11 +147,19 @@ fn eval_motrix_v2_5_2_multi_host_and_cache_heal() {
         TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
     );
     assert_eq!(
-        cached.iter().find(|a| a.name == "Motrix-2.5.2-x64.zip").unwrap().os,
+        cached
+            .iter()
+            .find(|a| a.name == "Motrix-2.5.2-x64.zip")
+            .unwrap()
+            .os,
         "macos"
     );
     assert_eq!(
-        cached.iter().find(|a| a.name == "Motrix-2.5.2-arm64.zip").unwrap().os,
+        cached
+            .iter()
+            .find(|a| a.name == "Motrix-2.5.2-arm64.zip")
+            .unwrap()
+            .os,
         "macos"
     );
     assert_eq!(
@@ -177,12 +196,30 @@ fn eval_localsend_v1_19_0_hyphen_arch_and_cli_demotion() {
         TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
         SizeGate::Strict,
     );
-    assert_eq!(find_asset(&win, "LocalSend-1.19.0-windows-x86-64.exe").arch, "x86_64");
-    assert_eq!(find_asset(&win, "LocalSend-1.19.0-windows-arm-64.zip").arch, "aarch64");
-    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-arm32v7.apk").arch, "armv7");
-    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-arm64v8.apk").arch, "aarch64");
-    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-x64.apk").arch, "x86_64");
-    assert_eq!(recommended_name(&win), "LocalSend-1.19.0-windows-x86-64.exe");
+    assert_eq!(
+        find_asset(&win, "LocalSend-1.19.0-windows-x86-64.exe").arch,
+        "x86_64"
+    );
+    assert_eq!(
+        find_asset(&win, "LocalSend-1.19.0-windows-arm-64.zip").arch,
+        "aarch64"
+    );
+    assert_eq!(
+        find_asset(&win, "LocalSend-1.19.0-android-arm32v7.apk").arch,
+        "armv7"
+    );
+    assert_eq!(
+        find_asset(&win, "LocalSend-1.19.0-android-arm64v8.apk").arch,
+        "aarch64"
+    );
+    assert_eq!(
+        find_asset(&win, "LocalSend-1.19.0-android-x64.apk").arch,
+        "x86_64"
+    );
+    assert_eq!(
+        recommended_name(&win),
+        "LocalSend-1.19.0-windows-x86-64.exe"
+    );
 
     let lin = analyze_release(
         &raw,
@@ -191,10 +228,24 @@ fn eval_localsend_v1_19_0_hyphen_arch_and_cli_demotion() {
         TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
         SizeGate::Strict,
     );
-    assert_eq!(recommended_name(&lin), "LocalSend-1.19.0-linux-x86-64.AppImage");
-    let gui_tar_pos = lin.assets.iter().position(|a| a.name == "LocalSend-1.19.0-linux-x86-64.tar.gz").unwrap();
-    let cli_tar_pos = lin.assets.iter().position(|a| a.name == "LocalSend-CLI-1.19.0-linux-x86-64.tar.gz").unwrap();
-    assert!(gui_tar_pos < cli_tar_pos, "GUI tarball must outrank CLI companion tarball");
+    assert_eq!(
+        recommended_name(&lin),
+        "LocalSend-1.19.0-linux-x86-64.AppImage"
+    );
+    let gui_tar_pos = lin
+        .assets
+        .iter()
+        .position(|a| a.name == "LocalSend-1.19.0-linux-x86-64.tar.gz")
+        .unwrap();
+    let cli_tar_pos = lin
+        .assets
+        .iter()
+        .position(|a| a.name == "LocalSend-CLI-1.19.0-linux-x86-64.tar.gz")
+        .unwrap();
+    assert!(
+        gui_tar_pos < cli_tar_pos,
+        "GUI tarball must outrank CLI companion tarball"
+    );
 }
 
 #[test]
@@ -254,8 +305,14 @@ fn eval_cosign_v3_1_6_keeps_all_architectures_and_picks_main_binary() {
         SizeGate::Strict,
     );
     assert_eq!(find_asset(&lin, "cosign-3.1.6-1.armv7hl.rpm").arch, "armv7");
-    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.ppc64le.rpm").arch, "ppc64le");
-    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.riscv64.rpm").arch, "riscv64");
+    assert_eq!(
+        find_asset(&lin, "cosign-3.1.6-1.ppc64le.rpm").arch,
+        "ppc64le"
+    );
+    assert_eq!(
+        find_asset(&lin, "cosign-3.1.6-1.riscv64.rpm").arch,
+        "riscv64"
+    );
     assert_eq!(find_asset(&lin, "cosign-3.1.6-1.s390x.rpm").arch, "s390x");
     assert_eq!(recommended_name(&lin), "cosign-3.1.6-1.x86_64.rpm");
 
@@ -307,11 +364,28 @@ fn eval_yt_dlp_musllinux_and_implicit_win_x64() {
         SizeGate::Strict,
     );
     assert_eq!(find_asset(&lin_x64, "yt-dlp_musllinux").os, "linux");
-    assert_eq!(find_asset(&lin_x64, "yt-dlp_musllinux").kind, "portable_binary");
-    assert_eq!(find_asset(&lin_x64, "yt-dlp_linux_armv7l.zip").arch, "armv7");
-    let glibc_pos = lin_x64.assets.iter().position(|a| a.name == "yt-dlp_linux").unwrap();
-    let musl_pos = lin_x64.assets.iter().position(|a| a.name == "yt-dlp_musllinux").unwrap();
-    assert!(glibc_pos < musl_pos, "glibc binary must rank ahead of musllinux");
+    assert_eq!(
+        find_asset(&lin_x64, "yt-dlp_musllinux").kind,
+        "portable_binary"
+    );
+    assert_eq!(
+        find_asset(&lin_x64, "yt-dlp_linux_armv7l.zip").arch,
+        "armv7"
+    );
+    let glibc_pos = lin_x64
+        .assets
+        .iter()
+        .position(|a| a.name == "yt-dlp_linux")
+        .unwrap();
+    let musl_pos = lin_x64
+        .assets
+        .iter()
+        .position(|a| a.name == "yt-dlp_musllinux")
+        .unwrap();
+    assert!(
+        glibc_pos < musl_pos,
+        "glibc binary must rank ahead of musllinux"
+    );
 }
 
 #[test]
@@ -341,8 +415,14 @@ fn eval_lazygit_v0_67_0_freebsd_excluded_and_32bit_armv6() {
         SizeGate::Strict,
     );
     assert!(win.assets.iter().all(|a| !a.name.contains("freebsd")));
-    assert_eq!(find_asset(&win, "lazygit_0.67.0_windows_32-bit.zip").arch, "x86");
-    assert_eq!(find_asset(&win, "lazygit_0.67.0_linux_armv6.tar.gz").arch, "armv6");
+    assert_eq!(
+        find_asset(&win, "lazygit_0.67.0_windows_32-bit.zip").arch,
+        "x86"
+    );
+    assert_eq!(
+        find_asset(&win, "lazygit_0.67.0_linux_armv6.tar.gz").arch,
+        "armv6"
+    );
     assert_eq!(recommended_name(&win), "lazygit_0.67.0_windows_x86_64.zip");
 }
 
@@ -354,9 +434,15 @@ fn eval_ripgrep_triples_and_windows_gnu() {
         ("ripgrep-16.0.0-x86_64-pc-windows-gnu.zip", 1_700_000),
         ("ripgrep-16.0.0-x86_64-pc-windows-msvc.zip", 1_720_000),
         ("ripgrep-16.0.0-aarch64-unknown-linux-gnu.tar.gz", 1_857_628),
-        ("ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz", 1_783_543),
+        (
+            "ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz",
+            1_783_543,
+        ),
         ("ripgrep-16.0.0-i686-pc-windows-msvc.zip", 1_631_464),
-        ("ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz", 1_907_393),
+        (
+            "ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz",
+            1_907_393,
+        ),
     ]);
     let chk = HashMap::new();
 
@@ -367,10 +453,22 @@ fn eval_ripgrep_triples_and_windows_gnu() {
         TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
         SizeGate::Strict,
     );
-    assert_eq!(find_asset(&win, "ripgrep-16.0.0-x86_64-pc-windows-gnu.zip").os, "windows");
-    assert_eq!(find_asset(&win, "ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz").arch, "riscv64");
-    assert_eq!(find_asset(&win, "ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz").arch, "armv7");
-    assert_eq!(find_asset(&win, "ripgrep-16.0.0-i686-pc-windows-msvc.zip").arch, "x86");
+    assert_eq!(
+        find_asset(&win, "ripgrep-16.0.0-x86_64-pc-windows-gnu.zip").os,
+        "windows"
+    );
+    assert_eq!(
+        find_asset(&win, "ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz").arch,
+        "riscv64"
+    );
+    assert_eq!(
+        find_asset(&win, "ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz").arch,
+        "armv7"
+    );
+    assert_eq!(
+        find_asset(&win, "ripgrep-16.0.0-i686-pc-windows-msvc.zip").arch,
+        "x86"
+    );
 }
 
 #[test]
@@ -458,7 +556,10 @@ fn eval_clash_verge_and_maccy_and_gitlab_zero_size() {
         ("Clash.Verge_2.5.10_aarch64.dmg", 80_769_307),
         ("Clash.Verge_2.5.10_amd64.deb", 103_408_266),
         ("Clash.Verge_2.5.10_arm64-setup.exe", 53_759_493),
-        ("Clash.Verge_2.5.10_arm64_fixed_webview2-setup.exe", 232_404_200),
+        (
+            "Clash.Verge_2.5.10_arm64_fixed_webview2-setup.exe",
+            232_404_200,
+        ),
         ("Clash.Verge_2.5.10_armhf.deb", 103_730_238),
         ("Clash.Verge_2.5.10_x64-setup.exe", 60_045_702),
         ("Clash.Verge_2.5.10_x64.dmg", 86_532_364),
@@ -472,9 +573,18 @@ fn eval_clash_verge_and_maccy_and_gitlab_zero_size() {
         TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64),
         SizeGate::Strict,
     );
-    assert_eq!(recommended_name(&win_arm), "Clash.Verge_2.5.10_arm64-setup.exe");
-    assert_eq!(find_asset(&win_arm, "Clash.Verge-2.5.10-1.armhfp.rpm").arch, "armv7");
-    assert_eq!(find_asset(&win_arm, "Clash.Verge_2.5.10_armhf.deb").arch, "armv7");
+    assert_eq!(
+        recommended_name(&win_arm),
+        "Clash.Verge_2.5.10_arm64-setup.exe"
+    );
+    assert_eq!(
+        find_asset(&win_arm, "Clash.Verge-2.5.10-1.armhfp.rpm").arch,
+        "armv7"
+    );
+    assert_eq!(
+        find_asset(&win_arm, "Clash.Verge_2.5.10_armhf.deb").arch,
+        "armv7"
+    );
 
     let maccy_raw = mk_raw(&[("Maccy.app.zip", 5_288_775)]);
     let maccy = analyze_release(
@@ -500,7 +610,10 @@ fn eval_clash_verge_and_maccy_and_gitlab_zero_size() {
         SizeGate::AllowUnknownZero,
     );
     assert_eq!(gitlab_res.assets.len(), 1);
-    assert_eq!(recommended_name(&gitlab_res), "Inkscape-1.4-x86_64.AppImage");
+    assert_eq!(
+        recommended_name(&gitlab_res),
+        "Inkscape-1.4-x86_64.AppImage"
+    );
 }
 
 #[test]
@@ -525,7 +638,10 @@ fn regression_template_key_hyphenated_arch_and_pass_c() {
     assert_eq!(vocab::normalize_template_key("app-1.0-x86-64"), "app");
     assert_eq!(vocab::normalize_template_key("app-1.0-arm-64"), "app");
     assert_eq!(vocab::normalize_template_key("app-1.0-32-bit"), "app");
-    assert_eq!(vocab::normalize_template_key("app-1.0-apple-silicon"), "app");
+    assert_eq!(
+        vocab::normalize_template_key("app-1.0-apple-silicon"),
+        "app"
+    );
     assert_eq!(
         vocab::normalize_template_key("localsend-1.19.0-linux-x86-64"),
         "localsend-linux"
@@ -564,10 +680,7 @@ fn regression_pass_b_never_promotes_source_tarball_via_mac_stem_or_tie() {
     assert_eq!(tied.platforms, vec!["windows", "macos"]);
     assert!(tied.assets.iter().all(|a| a.name != "App-1.0.tar.gz"));
 
-    let mac_raw = mk_raw(&[
-        ("app.dmg", 30_000_000),
-        ("app.tar.gz", 15_000_000),
-    ]);
+    let mac_raw = mk_raw(&[("app.dmg", 30_000_000), ("app.tar.gz", 15_000_000)]);
     let mac = analyze_release(
         &mac_raw,
         &HashMap::new(),
@@ -588,8 +701,14 @@ fn regression_source_package_accepts_all_vocab_os_tokens() {
         "tool-x86_64-msvc.tar.gz",
         "tool-x86_64-musl.tar.gz",
     ] {
-        assert!(!is_source_package(name), "{name} should be a valid binary tarball");
-        assert!(is_valid_installer_asset(name, 20_000_000), "{name} should pass installer gate");
+        assert!(
+            !is_source_package(name),
+            "{name} should be a valid binary tarball"
+        );
+        assert!(
+            is_valid_installer_asset(name, 20_000_000),
+            "{name} should pass installer gate"
+        );
     }
     assert!(is_source_package("lazygit_0.67.0_freebsd_x86_64.tar.gz"));
     assert!(is_source_package("app-1.0.tar.gz"));
