@@ -451,6 +451,14 @@ export interface UpdateRule {
   updated_at: number;
 }
 
+export type GitHubAccountType =
+  | 'user'
+  | 'organization'
+  | 'bot'
+  | 'mannequin'
+  | 'enterprise'
+  | 'unknown';
+
 export interface DeveloperProfile {
   login: string;
   name?: string | null;
@@ -468,8 +476,8 @@ export interface DeveloperProfile {
   repos_truncated?: boolean;
   /** 离线或限流降级标记：true 表示未能拉取远端档案，仅展示本地目录兜底。 */
   is_offline_fallback?: boolean;
-  /** GitHub 账户是否为组织（Organization）。 */
-  is_org?: boolean;
+  /** GitHub 账户角色类型。 */
+  account_type?: GitHubAccountType;
 }
 
 export interface DeveloperRepoItem {
@@ -595,6 +603,7 @@ export interface OAuthUser {
   avatar_url?: string | null;
   html_url?: string | null;
   has_list_scope: boolean;
+  has_org_scope?: boolean;
   is_expired: boolean;
 }
 

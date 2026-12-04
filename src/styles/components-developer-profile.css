@@ -94,6 +94,34 @@
   color: var(--text-tertiary);
 }
 
+.dev-profile-role-tag {
+  align-self: center;
+}
+
+.dev-profile-role-tag[data-account-type="organization"] {
+  color: var(--text-secondary);
+  border-color: var(--border-color);
+  background: var(--bg-fill-control);
+}
+
+.dev-profile-role-tag[data-account-type="bot"] {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  border-color: var(--border-color);
+}
+
+.dev-profile-role-tag[data-account-type="mannequin"] {
+  border-style: dashed;
+  color: var(--text-tertiary);
+  background: transparent;
+}
+
+.dev-profile-role-tag[data-account-type="enterprise"] {
+  color: var(--text-primary);
+  border-color: var(--border-highlight);
+  background: var(--bg-fill-control);
+}
+
 .dev-profile-bio {
   margin: 0;
   font-size: var(--font-base);

@@ -9,7 +9,11 @@ import { ModalShell } from '../ModalShell';
 import { CatalogedAppsGrid } from './CatalogedAppsGrid';
 import { ProfileHeader } from './ProfileHeader';
 import { PublicReposList } from './PublicReposList';
-import { partitionDeveloperRepos } from './developerProfileModel';
+import {
+  isFollowableAccountType,
+  partitionDeveloperRepos,
+  resolveAccountType,
+} from './developerProfileModel';
 
 interface DeveloperProfileModalProps {
   developer: string;
@@ -118,13 +122,17 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
     };
   }, [developer, isOpen, retryNonce]);
 
+  const accountType = profile ? resolveAccountType(profile) : 'user';
+  const isOrg = accountType === 'organization';
+  const missingOrgScope = Boolean(isOrg && isLoggedIn && oauthUser?.has_org_scope === false);
+  const canFollow = Boolean(profile && isFollowableAccountType(accountType));
   const isSelf = Boolean(
     isLoggedIn && profile && oauthUser?.login.toLowerCase() === profile.login.toLowerCase(),
   );
-  const showFollow = Boolean(profile && !isSelf);
+  const showFollow = Boolean(profile && canFollow && !isSelf);
 
   useEffect(() => {
-    if (!isOpen || !profile || !showFollow || !isLoggedIn || profile.is_offline_fallback) {
+    if (!isOpen || !profile || !showFollow || !isLoggedIn || profile.is_offline_fallback || missingOrgScope) {
       setIsFollowing(false);
       setFollowChecking(false);
       return;
@@ -134,7 +142,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
     setFollowError(null);
     setFollowChecking(true);
     tauriApi
-      .checkGithubFollowing(profile.login, Boolean(profile.is_org))
+      .checkGithubFollowing(profile.login, isOrg)
       .then((following) => {
         if (!cancelled) {
           setIsFollowing(following);
@@ -152,15 +160,21 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, profile, showFollow, isLoggedIn]);
+  }, [isOpen, profile, showFollow, isLoggedIn, isOrg, missingOrgScope]);
 
   if (!isOpen) return null;
 
   const handleToggleFollow = async () => {
-    if (!profile || !isLoggedIn || profile.is_offline_fallback || followPending || followChecking) {
+    if (
+      !profile ||
+      !isLoggedIn ||
+      profile.is_offline_fallback ||
+      missingOrgScope ||
+      followPending ||
+      followChecking
+    ) {
       return;
     }
-    const isOrg = Boolean(profile.is_org);
     setFollowPending(true);
     setFollowError(null);
     try {
@@ -255,6 +269,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
             follow={{
               visible: showFollow,
               isLoggedIn,
+              missingOrgScope,
               isFollowing,
               checking: followChecking,
               pending: followPending,

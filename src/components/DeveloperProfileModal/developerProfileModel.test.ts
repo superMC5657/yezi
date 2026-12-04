@@ -6,8 +6,11 @@ import {
   computeTotalStars,
   filterAndSortOtherRepos,
   formatRelativePushTime,
+  getAccountRoleI18nKey,
+  isFollowableAccountType,
   languageColor,
   partitionDeveloperRepos,
+  resolveAccountType,
 } from './developerProfileModel';
 
 function makeRepo(overrides: Partial<DeveloperRepoItem> = {}): DeveloperRepoItem {
@@ -119,5 +122,26 @@ describe('developerProfileModel', () => {
     expect(formatRelativePushTime('2026-11-29T12:00:00Z', mockT, now)).toBe('developer_profile.pushed_days_ago:5');
     expect(formatRelativePushTime('2026-09-20T12:00:00Z', mockT, now)).toBe('developer_profile.pushed_months_ago:2');
     expect(formatRelativePushTime('2024-10-01T12:00:00Z', mockT, now)).toBe('developer_profile.pushed_years_ago:2');
+  });
+
+  it('resolves account roles, followability, and role badge i18n keys', () => {
+    expect(resolveAccountType({})).toBe('user');
+    expect(resolveAccountType({ account_type: 'bot' })).toBe('bot');
+    expect(resolveAccountType({ account_type: 'organization' })).toBe('organization');
+    expect(resolveAccountType({ account_type: 'unknown' })).toBe('unknown');
+
+    expect(isFollowableAccountType('user')).toBe(true);
+    expect(isFollowableAccountType('organization')).toBe(true);
+    expect(isFollowableAccountType('unknown')).toBe(true);
+    expect(isFollowableAccountType('bot')).toBe(false);
+    expect(isFollowableAccountType('mannequin')).toBe(false);
+    expect(isFollowableAccountType('enterprise')).toBe(false);
+
+    expect(getAccountRoleI18nKey('user')).toBeNull();
+    expect(getAccountRoleI18nKey('unknown')).toBeNull();
+    expect(getAccountRoleI18nKey('organization')).toBe('developer_profile.role_organization');
+    expect(getAccountRoleI18nKey('bot')).toBe('developer_profile.role_bot');
+    expect(getAccountRoleI18nKey('mannequin')).toBe('developer_profile.role_mannequin');
+    expect(getAccountRoleI18nKey('enterprise')).toBe('developer_profile.role_enterprise');
   });
 });

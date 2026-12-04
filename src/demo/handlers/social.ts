@@ -2,6 +2,7 @@ import type {
   DeveloperProfile,
   DeveloperRepoItem,
   FavoriteEntry,
+  GitHubAccountType,
   StarAppResult,
   StarredFeedCacheEntry,
   StarredPageResult,
@@ -164,6 +165,44 @@ function summaryToDeveloperRepo(
   };
 }
 
+const DEMO_ORG_OWNERS = new Set([
+  'tauri-apps',
+  'microsoft',
+  'vercel',
+  'rust-lang',
+  'zed-industries',
+  'obsidianmd',
+  'spacedriveapp',
+  'stablyai',
+  'astral-sh',
+  'biomejs',
+  'oven-sh',
+  'vitejs',
+  'neovim',
+  'helix-editor',
+  'localsend',
+  'bitwarden',
+  'syncthing',
+  'keepassxreboot',
+]);
+
+function inferDemoAccountType(lower: string, matchedCount: number): GitHubAccountType {
+  if (lower.endsWith('[bot]') || lower.endsWith('-bot') || lower === 'dependabot') return 'bot';
+  if (lower.includes('mannequin')) return 'mannequin';
+  if (lower.includes('enterprise')) return 'enterprise';
+  if (lower.endsWith('-org') || DEMO_ORG_OWNERS.has(lower) || matchedCount >= 2) return 'organization';
+  return 'user';
+}
+
+const DEMO_ROLE_BIOS: Record<GitHubAccountType, string> = {
+  organization: 'Open-source organization maintaining cross-platform tools.',
+  bot: 'Automated dependency and release maintenance bot.',
+  mannequin: 'Migrated placeholder account.',
+  enterprise: 'Enterprise GitHub account.',
+  user: 'Open-source developer & maintainer.',
+  unknown: 'Open-source developer & maintainer.',
+};
+
 export function handleGetDeveloperProfile(a: InvokeArgs): DeveloperProfile {
   const login = argStr(a, 'developer', 'login') || 'demo';
   const lower = login.toLowerCase();
@@ -230,18 +269,21 @@ export function handleGetDeveloperProfile(a: InvokeArgs): DeveloperProfile {
   ];
 
   const repos = [...cataloged, ...extras];
+  const accountType = inferDemoAccountType(lower, matched.length);
+  const isFollowable = accountType !== 'bot' && accountType !== 'mannequin' && accountType !== 'enterprise';
   return {
     login,
     name: login,
     avatar_url: `https://avatars.githubusercontent.com/${login}`,
     html_url: `https://github.com/${login}`,
-    bio: 'Open-source developer & maintainer.',
+    bio: DEMO_ROLE_BIOS[accountType],
     public_repos: repos.length,
-    followers: 42,
-    following: 12,
+    followers: isFollowable ? 42 : 0,
+    following: isFollowable ? 12 : 0,
     repos,
     repos_truncated: false,
     is_offline_fallback: false,
+    account_type: accountType,
   };
 }
 

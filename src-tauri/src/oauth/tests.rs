@@ -79,33 +79,37 @@ fn test_oauth_user_requires_all_fields() {
     let rejected_json = r#"{"login":"superMC5657","avatar_url":"https://github.com/superMC5657.png","has_list_scope":true}"#;
     assert!(serde_json::from_str::<OAuthUser>(rejected_json).is_err());
 
-    // 完整字段正常解析
+    // 完整字段正常解析（旧快照缺少 has_org_scope 时默认为 false）
     let full_json = r#"{"login":"superMC5657","avatar_url":"https://github.com/superMC5657.png","has_list_scope":true,"is_expired":true}"#;
     let user: OAuthUser = serde_json::from_str(full_json).expect("should deserialize full json");
     assert_eq!(user.login, "superMC5657");
     assert!(user.has_list_scope);
+    assert!(!user.has_org_scope);
     assert!(user.is_expired);
 }
 
 #[test]
 fn test_should_refetch_oauth_user_predicate() {
-    fn user(has_list_scope: bool, is_expired: bool) -> OAuthUser {
+    fn user(has_list_scope: bool, has_org_scope: bool, is_expired: bool) -> OAuthUser {
         OAuthUser {
             login: "u".to_string(),
             avatar_url: "https://github.com/u.png".to_string(),
             has_list_scope,
+            has_org_scope,
             is_expired,
         }
     }
     // 快照缺失 → 有令牌时补拉
     assert!(should_refetch_oauth_user(None));
-    // 未标记 scope 的快照 → 补拉
-    assert!(should_refetch_oauth_user(Some(&user(false, false))));
+    // 未标记完整 scope 的快照 → 补拉
+    assert!(should_refetch_oauth_user(Some(&user(false, false, false))));
+    assert!(should_refetch_oauth_user(Some(&user(true, false, false))));
+    assert!(should_refetch_oauth_user(Some(&user(false, true, false))));
     // 过期快照原样返回 → 不补拉
-    assert!(!should_refetch_oauth_user(Some(&user(true, true))));
-    assert!(!should_refetch_oauth_user(Some(&user(false, true))));
-    // 已标记 scope 的有效快照 → 不补拉
-    assert!(!should_refetch_oauth_user(Some(&user(true, false))));
+    assert!(!should_refetch_oauth_user(Some(&user(true, true, true))));
+    assert!(!should_refetch_oauth_user(Some(&user(false, false, true))));
+    // 已标记完整 scope 的有效快照 → 不补拉
+    assert!(!should_refetch_oauth_user(Some(&user(true, true, false))));
 }
 
 #[test]
@@ -121,6 +125,7 @@ fn test_split_github_repo_id_and_session_roundtrip() {
         login: "alice".to_string(),
         avatar_url: "https://github.com/alice.png".to_string(),
         has_list_scope: true,
+        has_org_scope: true,
         is_expired: false,
     };
     save_oauth_session(&db, "gho_test_token", Some(&user));
@@ -233,6 +238,7 @@ fn seed_session_fixture(db: &crate::db::Database, host_token: Option<&str>) {
         login: "alice".to_string(),
         avatar_url: "https://github.com/alice.png".to_string(),
         has_list_scope: true,
+        has_org_scope: true,
         is_expired: false,
     };
     save_oauth_session(db, "gho_live", Some(&user));

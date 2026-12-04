@@ -7,7 +7,7 @@
 
 ## 1. 背景
 
-应用本地 SQLite 存储两类认证表项：OAuth 访问令牌（`user_settings` 表 `github_oauth_token` 键，随设备授权流程写入）与各主机速率/只读令牌表（`host_tokens` 表：后端写入各主机 Rate Limit 配额快照，并在存在非空 `token` 行时按只读方式使用）。在单用户桌面应用场景下（OAuth 权限限定为 `public_repo user`，见 `oauth/mod.rs::OAUTH_SCOPE`），OS 级用户凭据库（Windows DPAPI / macOS Keychain / Linux Secret Service）无法阻止同用户下的任意进程直接解密或读取内存，引入跨平台 keystore 的依赖、迁移与故障恢复复杂度高于实际边际收益，因此采用 SQLite 明文持久化并严格收口 IPC 与备份导出边界。
+应用本地 SQLite 存储两类认证表项：OAuth 访问令牌（`user_settings` 表 `github_oauth_token` 键，随设备授权流程写入）与各主机速率/只读令牌表（`host_tokens` 表：后端写入各主机 Rate Limit 配额快照，并在存在非空 `token` 行时按只读方式使用）。在单用户桌面应用场景下（OAuth 权限限定为 `public_repo user read:org`（其中 `read:org` 为只读组织元数据权限，不涉及私有仓库内容写入），见 `oauth/mod.rs::OAUTH_SCOPE`），OS 级用户凭据库（Windows DPAPI / macOS Keychain / Linux Secret Service）无法阻止同用户下的任意进程直接解密或读取内存，引入跨平台 keystore 的依赖、迁移与故障恢复复杂度高于实际边际收益，因此采用 SQLite 明文持久化并严格收口 IPC 与备份导出边界。
 
 ## 2. 决策
 
