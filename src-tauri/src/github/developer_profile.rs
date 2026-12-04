@@ -254,12 +254,10 @@ impl CatalogService {
             public_repos,
             followers,
             following,
-            is_org,
+            account_type,
         ) = if let Some(u) = parsed_user {
-            let is_org = u
-                .user_type
-                .as_deref()
-                .is_some_and(|t| t.eq_ignore_ascii_case("Organization"));
+            let account_type =
+                crate::models::GitHubAccountType::from_github_type(u.user_type.as_deref());
             (
                 u.login,
                 u.name,
@@ -274,7 +272,7 @@ impl CatalogService {
                 u.public_repos.unwrap_or(0),
                 u.followers.unwrap_or(0),
                 u.following.unwrap_or(0),
-                is_org,
+                account_type,
             )
         } else {
             // 离线/限流降级：仅以收录库归属计数作画像提示，不伪造粉丝数与简介
@@ -292,7 +290,7 @@ impl CatalogService {
                 matched_count as u64,
                 0,
                 0,
-                false,
+                crate::models::GitHubAccountType::Unknown,
             )
         };
 
@@ -439,7 +437,7 @@ impl CatalogService {
                 repos,
                 repos_truncated,
                 is_offline_fallback,
-                is_org,
+                account_type,
             },
             etag_writes,
             touched,
@@ -892,7 +890,7 @@ mod developer_profile_tests {
             .profile;
 
         assert!(profile.is_offline_fallback);
-        assert!(!profile.is_org);
+        assert_eq!(profile.account_type, crate::models::GitHubAccountType::Unknown);
         assert_eq!(profile.followers, 0);
         assert!(profile.bio.is_none());
         assert!(!profile.repos_truncated);
@@ -936,6 +934,65 @@ mod developer_profile_tests {
             .await
             .unwrap()
             .profile;
-        assert!(profile.is_org);
+        assert_eq!(
+            profile.account_type,
+            crate::models::GitHubAccountType::Organization
+        );
+    }
+
+    #[tokio::test]
+    async fn test_profile_maps_all_github_account_roles() {
+        use crate::models::GitHubAccountType;
+
+        let cases = [
+            ("alice", Some("User"), GitHubAccountType::User),
+            ("dependabot-bot", Some("Bot"), GitHubAccountType::Bot),
+            ("migrated-user", Some("Mannequin"), GitHubAccountType::Mannequin),
+            ("corp-ent", Some("Enterprise"), GitHubAccountType::Enterprise),
+            ("minimal-user", None, GitHubAccountType::User),
+            ("mystery", Some("Alien"), GitHubAccountType::Unknown),
+        ];
+
+        let mut routes = HashMap::new();
+        for (login, raw_type, _) in &cases {
+            let mut body = serde_json::json!({
+                "login": login,
+                "name": login,
+                "html_url": format!("https://github.com/{}", login),
+                "public_repos": 0u64,
+                "followers": 0u64,
+                "following": 0u64
+            });
+            if let Some(t) = raw_type {
+                body["type"] = serde_json::json!(t);
+            }
+            routes.insert(
+                format!("/users/{}", login),
+                MockResp {
+                    status: 200,
+                    reason: "OK",
+                    etag: None,
+                    body: body.to_string(),
+                    honor_inm: None,
+                },
+            );
+        }
+
+        let srv = spawn_mock(routes).await;
+        let svc = test_service();
+        for (login, _, expected_type) in cases {
+            let profile = svc
+                .fetch_developer_profile_with_cache(
+                    login,
+                    None,
+                    CachedEtagPayload::default(),
+                    CachedEtagPayload::default(),
+                    Some(&srv.base),
+                )
+                .await
+                .unwrap()
+                .profile;
+            assert_eq!(profile.account_type, expected_type, "login={}", login);
+        }
     }
 }

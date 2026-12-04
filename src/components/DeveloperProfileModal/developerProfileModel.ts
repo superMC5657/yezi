@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next';
-import type { DeveloperRepoItem } from '../../types';
+import type { DeveloperProfile, DeveloperRepoItem, GitHubAccountType } from '../../types';
 
 export type DeveloperRepoSort = 'updated' | 'stars';
 
@@ -184,4 +184,34 @@ export function formatRelativePushTime(
     return t('developer_profile.pushed_months_ago', { count: Math.max(1, Math.floor(days / 30)) });
   }
   return t('developer_profile.pushed_years_ago', { count: Math.floor(days / 365) });
+}
+
+/** Resolves normalized GitHub account role from `account_type`, defaulting to `'user'`. */
+export function resolveAccountType(
+  profile: Pick<DeveloperProfile, 'account_type'>,
+): GitHubAccountType {
+  return profile.account_type ?? 'user';
+}
+
+/** Returns whether GitHub allows following this account role. */
+export function isFollowableAccountType(accountType: GitHubAccountType): boolean {
+  return accountType !== 'bot' && accountType !== 'mannequin' && accountType !== 'enterprise';
+}
+
+export type AccountRoleI18nKey =
+  | 'developer_profile.role_organization'
+  | 'developer_profile.role_bot'
+  | 'developer_profile.role_mannequin'
+  | 'developer_profile.role_enterprise';
+
+const ROLE_I18N_KEYS: Partial<Record<GitHubAccountType, AccountRoleI18nKey>> = {
+  organization: 'developer_profile.role_organization',
+  bot: 'developer_profile.role_bot',
+  mannequin: 'developer_profile.role_mannequin',
+  enterprise: 'developer_profile.role_enterprise',
+};
+
+/** Returns the i18n key for non-personal account role badges, or null for personal/unknown accounts. */
+export function getAccountRoleI18nKey(accountType: GitHubAccountType): AccountRoleI18nKey | null {
+  return ROLE_I18N_KEYS[accountType] ?? null;
 }

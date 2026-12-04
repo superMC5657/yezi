@@ -312,6 +312,40 @@ pub struct UpdateRule {
     pub updated_at: i64,
 }
 
+/// GitHub 账户角色类型（对应 REST `/users/{login}` 的 `type` 字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHubAccountType {
+    #[default]
+    User,
+    Organization,
+    Bot,
+    Mannequin,
+    Enterprise,
+    Unknown,
+}
+
+impl GitHubAccountType {
+    pub fn from_github_type(raw: Option<&str>) -> Self {
+        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::User;
+        };
+        if trimmed.eq_ignore_ascii_case("User") {
+            Self::User
+        } else if trimmed.eq_ignore_ascii_case("Organization") {
+            Self::Organization
+        } else if trimmed.eq_ignore_ascii_case("Bot") {
+            Self::Bot
+        } else if trimmed.eq_ignore_ascii_case("Mannequin") {
+            Self::Mannequin
+        } else if trimmed.eq_ignore_ascii_case("Enterprise") {
+            Self::Enterprise
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeveloperProfile {
     pub login: String,
@@ -333,9 +367,9 @@ pub struct DeveloperProfile {
     /// 离线或限流降级标记：`true` 表示 `/users/{dev}` 未成功拉取，仅展示本地目录兜底数据。
     #[serde(default)]
     pub is_offline_fallback: bool,
-    /// GitHub 账户是否为组织（`Organization`）；组织不支持用户 Follow 接口。
+    /// GitHub 账户角色类型（`User` / `Organization` / `Bot` / `Mannequin` / `Enterprise` / `Unknown`）。
     #[serde(default)]
-    pub is_org: bool,
+    pub account_type: GitHubAccountType,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

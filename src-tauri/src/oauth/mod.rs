@@ -1,4 +1,4 @@
-//! GitHub OAuth Device Flow、Star 操作及用户资料同步（仅申请 `public_repo user` scope，不触碰私有仓库）。
+//! GitHub OAuth Device Flow、Star 操作及用户资料同步（仅申请 `public_repo user read:org` scope，不触碰私有仓库）。
 
 pub mod follow;
 pub mod star;
@@ -22,8 +22,8 @@ pub const SETTING_OAUTH_CLIENT_ID: &str = "github_oauth_client_id";
 pub const SETTING_OAUTH_TOKEN: &str = "github_oauth_token";
 /// 设置项键：持久化 OAuth 登录用户（JSON：`{login, avatar_url}`）。
 pub const SETTING_OAUTH_USER: &str = "github_oauth_user";
-/// Device Flow 申请的 scope（public_repo + user，支持 Star 与 GitHub Star List 管理）。
-pub const OAUTH_SCOPE: &str = "public_repo user";
+/// Device Flow 申请的 scope（public_repo + user + read:org，支持 Star、GitHub Star List 管理与组织关注）。
+pub const OAUTH_SCOPE: &str = "public_repo user read:org";
 
 pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 pub const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
@@ -153,6 +153,8 @@ pub struct OAuthUser {
     pub login: String,
     pub avatar_url: String,
     pub has_list_scope: bool,
+    #[serde(default)]
+    pub has_org_scope: bool,
     pub is_expired: bool,
 }
 
@@ -288,13 +290,13 @@ pub async fn poll_device_once(
 }
 
 /// 快照缺失或未标记权限范围时需实时补拉（纯谓词，可单元测试）。
-/// `is_expired` 快照原样返回（前端处理重登），`has_list_scope` 快照直接返回；
-/// 其余情况（无快照/损坏快照/未标记 scope）有令牌则补拉一次。
+/// `is_expired` 快照原样返回（前端处理重登），`has_list_scope && has_org_scope` 快照直接返回；
+/// 其余情况（无快照/损坏快照/未标记完整 scope）有令牌则补拉一次。
 pub fn should_refetch_oauth_user(stored: Option<&OAuthUser>) -> bool {
     match stored {
         None => true,
         Some(u) if u.is_expired => false,
-        Some(u) if u.has_list_scope => false,
+        Some(u) if u.has_list_scope && u.has_org_scope => false,
         _ => true,
     }
 }

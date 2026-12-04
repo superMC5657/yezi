@@ -143,6 +143,33 @@ fn graphql_url(api_base: Option<&str>) -> String {
     format!("{}/graphql", resolve_api_base(api_base))
 }
 
+/// 从 GitHub GraphQL `INSUFFICIENT_SCOPES` 错误文本中提取缺失 scope，避免误报成固定 scope。
+fn format_insufficient_scope_error(action_label: &str, raw_msg: &str) -> String {
+    const MARKER: &str = "requires one of the following scopes: [";
+    if let Some(start) = raw_msg.find(MARKER) {
+        let rest = &raw_msg[start + MARKER.len()..];
+        if let Some(end) = rest.find(']') {
+            let scopes: Vec<&str> = rest[..end]
+                .split(',')
+                .map(|s| s.trim().trim_matches(|c| c == '\'' || c == '"'))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !scopes.is_empty() {
+                return format!(
+                    "{}：当前登录凭据缺少 {} 权限，请在「设置」中重新登录",
+                    action_label,
+                    scopes.join(", ")
+                );
+            }
+        }
+    }
+    format!(
+        "{}：当前登录凭据权限不足，请在「设置」中重新登录（{}）",
+        action_label,
+        raw_msg.trim()
+    )
+}
+
 async fn post_follow_graphql(
     token: &str,
     api_base: Option<&str>,
@@ -161,7 +188,7 @@ async fn post_follow_graphql(
             code,
             &op_ctx,
             "GitHub 授权已失效 (401)，请重新登录",
-            &format!("{} (403)：令牌缺少 user:follow 权限或 API 限额已耗尽", action_label),
+            &format!("{} (403)：令牌缺少 read:org 或 user 权限，或 API 限额已耗尽", action_label),
         )?;
         return Err(format!("{}，HTTP 状态码: {}", action_label, code));
     }
@@ -172,17 +199,14 @@ async fn post_follow_graphql(
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         if let Some(first) = errs.first() {
             let err_type = first.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if err_type == "INSUFFICIENT_SCOPES" {
-                return Err(format!(
-                    "{}：当前登录凭据缺少 user 权限，请在「设置」中重新登录",
-                    action_label
-                ));
-            }
-            let msg = first
+            let raw_msg = first
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("GraphQL error");
-            return Err(format!("{}失败: {}", action_label, msg));
+            if err_type == "INSUFFICIENT_SCOPES" {
+                return Err(format_insufficient_scope_error(action_label, raw_msg));
+            }
+            return Err(format!("{}失败: {}", action_label, raw_msg));
         }
     }
     Ok(val)
@@ -512,5 +536,72 @@ mod follow_tests {
                 .is_err());
         }
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_format_insufficient_scope_error_extracts_actual_scopes() {
+        let org_err = format_insufficient_scope_error(
+            "查询组织关注状态",
+            "Your token has not been granted the required scopes to execute this query. The 'organization' field requires one of the following scopes: ['read:org'].",
+        );
+        assert!(org_err.contains("read:org"));
+        assert!(!org_err.contains("缺少 user 权限"));
+
+        let multi_err = format_insufficient_scope_error(
+            "查询组织关注状态",
+            "The 'viewerIsFollowing' field requires one of the following scopes: ['read:user', 'user'].",
+        );
+        assert!(multi_err.contains("read:user, user"));
+
+        let user_err = format_insufficient_scope_error(
+            "关注组织",
+            "The 'followOrganization' field requires one of the following scopes: ['user'].",
+        );
+        assert!(user_err.contains("缺少 user 权限"));
+
+        let fallback = format_insufficient_scope_error("查询组织关注状态", "Custom scope failure");
+        assert!(fallback.contains("Custom scope failure"));
+        assert!(!fallback.contains("缺少 user 权限"));
+    }
+
+    #[tokio::test]
+    async fn test_check_org_following_surfaces_read_org_insufficient_scopes() {
+        let (base, _seen) = spawn_org_graphql_mock(|_| {
+            (
+                200,
+                serde_json::json!({
+                    "errors": [{
+                        "type": "INSUFFICIENT_SCOPES",
+                        "message": "Your token has not been granted the required scopes to execute this query. The 'organization' field requires one of the following scopes: ['read:org']."
+                    }]
+                }),
+            )
+        })
+        .await;
+
+        let err = check_org_following_with_base("tok", "spacedriveapp", Some(&base))
+            .await
+            .expect_err("INSUFFICIENT_SCOPES must surface error");
+        assert!(err.contains("查询组织关注状态"));
+        assert!(err.contains("read:org"));
+        assert!(!err.contains("缺少 user 权限"));
+    }
+
+    #[tokio::test]
+    async fn test_org_graphql_403_surfaces_read_org_and_user_not_user_follow() {
+        let (base, _seen) = spawn_org_graphql_mock(|_| {
+            (
+                403,
+                serde_json::json!({ "message": "Resource not accessible by integration" }),
+            )
+        })
+        .await;
+
+        let err = check_org_following_with_base("tok", "spacedriveapp", Some(&base))
+            .await
+            .expect_err("HTTP 403 must surface error");
+        assert!(err.contains("read:org"));
+        assert!(err.contains("user"));
+        assert!(!err.contains("user:follow"));
     }
 }

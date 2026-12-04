@@ -48,7 +48,7 @@ fn is_insufficient_scopes(err: &serde_json::Value) -> bool {
     err.get("type").and_then(|t| t.as_str()) == Some("INSUFFICIENT_SCOPES")
 }
 
-/// 拉取当前令牌对应的 GitHub 用户（`login` + `avatar_url` + `has_list_scope`）。
+/// 拉取当前令牌对应的 GitHub 用户（`login` + `avatar_url` + `has_list_scope` + `has_org_scope`）。
 pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let client = authed_client()?;
     let resp = client
@@ -58,12 +58,16 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
         .await
         .map_err(|e| format!("获取 GitHub 用户信息失败: {}", e))?;
     crate::notify_rate_limit("github.com", resp.headers());
-    let has_list_scope = resp
+    let scopes: Vec<String> = resp
         .headers()
         .get("x-oauth-scopes")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').any(|part| part.trim() == "user"))
-        .unwrap_or(false);
+        .map(|s| s.split(',').map(|part| part.trim().to_string()).collect())
+        .unwrap_or_default();
+    let has_list_scope = scopes.iter().any(|part| part == "user");
+    let has_org_scope = scopes
+        .iter()
+        .any(|part| matches!(part.as_str(), "read:org" | "write:org" | "admin:org"));
     if crate::check_auth_expired(resp.status().as_u16(), "op=fetch_user") {
         // 401 warn：只记结论与操作，不记 token / body。
         return Err("GitHub 授权已失效 (401)，请重新登录".to_string());
@@ -95,6 +99,7 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
             .avatar_url
             .unwrap_or_else(|| format!("https://github.com/{}.png", body.login)),
         has_list_scope,
+        has_org_scope,
         is_expired: false,
     })
 }
