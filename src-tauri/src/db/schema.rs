@@ -25,15 +25,14 @@ fn heal_poisoned_mac_platforms(
         )
         .ok();
     if let Some(raw_releases) = releases_json {
-        if let Ok(mut releases) =
+        if let Ok(releases) =
             serde_json::from_str::<Vec<crate::models::ReleaseAsset>>(&raw_releases)
         {
             if !releases.is_empty() {
-                releases.retain(|r| {
-                    crate::github::detail_assets::is_valid_installer_asset(&r.name, r.size_bytes)
-                });
-                crate::github::detail_assets::refresh_release_assets_classification(&mut releases);
-                let deduced = crate::github::detail_assets::platforms_from_assets(&releases);
+                let deduced = crate::release_assets::platforms_from_assets_with_gate(
+                    &releases,
+                    crate::release_assets::size_gate_for_app(id, None),
+                );
                 let has_mac = deduced.iter().any(|p| p.eq_ignore_ascii_case("macos"));
                 let has_win = deduced.iter().any(|p| p.eq_ignore_ascii_case("windows"));
                 if has_mac && !has_win {

@@ -73,13 +73,9 @@ pub fn is_osi_allowed_license(raw_license: &str, allowed: &[String]) -> bool {
 
 /// 检查 Release 资产中是否包含 SHA-256 校验清单文件。
 pub fn has_checksum_manifest_asset(assets: &[crate::models::ReleaseAsset]) -> bool {
-    assets.iter().any(|a| {
-        let lower = a.name.trim().to_ascii_lowercase();
-        !lower.is_empty()
-            && (lower.contains("checksum")
-                || lower.contains("sha256")
-                || lower.ends_with(".sha256"))
-    })
+    assets
+        .iter()
+        .any(|a| crate::release_assets::is_checksum_manifest_asset(&a.name.trim().to_ascii_lowercase()))
 }
 
 /// 图标预检探测结果（与网络层解耦，供纯函数决议汇总）。
@@ -197,17 +193,9 @@ pub fn evaluate_launchpad_preflight(
         match release_res {
             Ok(rel) => {
                 let tag = rel.tag_name.trim().to_string();
-                let count = rel
-                    .assets
-                    .iter()
-                    .filter(|a| {
-                        crate::github::detail_assets::is_valid_installer_asset(
-                            &a.name,
-                            a.size_bytes,
-                        )
-                    })
-                    .count();
-                let plats = crate::github::detail_assets::platforms_from_assets(&rel.assets);
+                let size_gate = crate::release_assets::size_gate_for_forge(coord.forge);
+                let (plats, count) =
+                    crate::release_assets::platforms_and_valid_count(&rel.assets, size_gate);
                 let has_chk = has_checksum_manifest_asset(&rel.assets);
                 if tag.is_empty() || count == 0 || plats.is_empty() {
                     ok = false;

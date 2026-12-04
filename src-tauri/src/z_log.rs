@@ -82,7 +82,7 @@ pub fn domain_tag(target: &str) -> &str {
         | "commands::installer_install"
         | "commands::installer_uninstall"
         | "commands::installer_query"
-        | "installer::selector" => "installer",
+        | "release_assets" => "installer",
         "updater" | "commands::updates_check" => "updater",
         "scanner" | "commands::scanner" => "scanner",
         "oauth" | "commands::oauth" => "oauth",
@@ -91,7 +91,9 @@ pub fn domain_tag(target: &str) -> &str {
         other => {
             if other.starts_with("forge::") {
                 "detail"
-            } else if other.starts_with("installer::executor") {
+            } else if other.starts_with("installer::executor")
+                || other.starts_with("release_assets::")
+            {
                 "installer"
             } else if other.starts_with("oauth::") {
                 "oauth"
@@ -823,6 +825,9 @@ mod tests {
         );
         assert_eq!(domain_tag("yezi_lib::mirror"), "network");
         assert_eq!(domain_tag("yezi_lib::config"), "app");
+        assert_eq!(domain_tag("yezi_lib::release_assets"), "installer");
+        assert_eq!(domain_tag("yezi_lib::release_assets::rank"), "installer");
+        assert_eq!(domain_tag("yezi_lib::release_assets::context"), "installer");
 
         assert_eq!(
             resolve_webview_tag_and_body("[trends] board=daily error"),

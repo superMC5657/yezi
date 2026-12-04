@@ -305,8 +305,8 @@ pub async fn get_similar_apps(
 
 #[cfg(test)]
 mod catalog_platform_tests {
-    use crate::github::detail_assets::platforms_from_assets;
     use crate::models::ReleaseAsset;
+    use crate::release_assets::platforms_from_assets;
 
     fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {

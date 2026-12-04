@@ -1,0 +1,715 @@
+use super::*;
+use std::collections::HashMap;
+
+fn mk_raw<'a>(items: &[(&'a str, u64)]) -> Vec<RawAsset<'a>> {
+    items
+        .iter()
+        .map(|&(name, size_bytes)| RawAsset {
+            name,
+            download_url: "https://example.com/dl",
+            size_bytes,
+        })
+        .collect()
+}
+
+fn find_asset<'a>(res: &'a AnalyzedRelease, name: &str) -> &'a crate::models::ReleaseAsset {
+    res.assets
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap_or_else(|| panic!("expected asset `{name}` in {:?}", res.assets.iter().map(|a| &a.name).collect::<Vec<_>>()))
+}
+
+fn recommended_name(res: &AnalyzedRelease) -> &str {
+    res.assets
+        .iter()
+        .find(|a| a.recommended)
+        .map(|a| a.name.as_str())
+        .expect("expected one recommended asset")
+}
+
+#[test]
+fn eval_motrix_v2_5_2_multi_host_and_cache_heal() {
+    let raw_items: &[(&str, u64)] = &[
+        ("latest-mac.yml", 490),
+        ("latest.yml", 500),
+        ("latest-linux.yml", 833),
+        ("Motrix-2.5.2-13-dsm-arm64.spk", 58_910_720),
+        ("Motrix-2.5.2-13-dsm-x64.spk", 59_013_120),
+        ("Motrix-2.5.2-fnos-arm64.fpk", 60_305_607),
+        ("Motrix-2.5.2-fnos-x64.fpk", 60_089_921),
+        ("Motrix-2.5.2-aarch64.flatpak", 98_639_296),
+        ("Motrix-2.5.2-aarch64.pacman", 134_907_578),
+        ("Motrix-2.5.2-arm64.AppImage", 132_416_899),
+        ("Motrix-2.5.2-arm64.AppImage.zsync", 226_529),
+        ("Motrix-2.5.2-arm64.dmg", 138_566_902),
+        ("Motrix-2.5.2-arm64.dmg.blockmap", 146_600),
+        ("Motrix-2.5.2-arm64.zip", 133_869_501),
+        ("Motrix-2.5.2-arm64.zip.blockmap", 141_250),
+        ("Motrix-2.5.2-win-arm64.zip", 165_230_436),
+        ("Motrix-2.5.2-win.zip", 167_952_230),
+        ("Motrix-2.5.2-x64.dmg", 146_000_185),
+        ("Motrix-2.5.2-x64.dmg.blockmap", 154_760),
+        ("Motrix-2.5.2-x64.pacman", 133_634_476),
+        ("Motrix-2.5.2-x64.zip", 141_264_671),
+        ("Motrix-2.5.2-x64.zip.blockmap", 151_629),
+        ("Motrix-2.5.2-x86_64.AppImage", 132_090_047),
+        ("Motrix-2.5.2-x86_64.AppImage.zsync", 225_971),
+        ("Motrix-2.5.2-x86_64.flatpak", 104_257_704),
+        ("Motrix-2.5.2.aarch64.rpm", 95_392_653),
+        ("Motrix-2.5.2.x86_64.rpm", 100_117_217),
+        ("Motrix-Native-Host-2.5.2-linux-x64.tar.gz", 416_352),
+        ("Motrix-Setup-2.5.2-arm64.exe", 127_453_659),
+        ("Motrix-Setup-2.5.2-arm64.exe.blockmap", 134_432),
+        ("Motrix-Setup-2.5.2.exe", 133_536_257),
+        ("Motrix-Setup-2.5.2.exe.blockmap", 140_893),
+        ("Motrix_2.5.2_amd64.deb", 112_719_544),
+        ("Motrix_2.5.2_arm64.deb", 107_629_756),
+    ];
+    let raw = mk_raw(raw_items);
+    let chk = HashMap::new();
+
+    // Windows x86_64: macOS zip 必须归入 macos，且隐式主架构 Setup.exe 推荐为首选
+    let win_x64 = analyze_release(
+        &raw,
+        &chk,
+        "Motrix",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-x64.zip").os, "macos");
+    assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-arm64.zip").os, "macos");
+    assert_eq!(find_asset(&win_x64, "Motrix-Setup-2.5.2.exe").arch, "x86_64");
+    assert_eq!(find_asset(&win_x64, "Motrix-2.5.2-win.zip").arch, "x86_64");
+    assert_eq!(recommended_name(&win_x64), "Motrix-Setup-2.5.2.exe");
+    assert!(win_x64.assets.iter().all(|a| !a.name.ends_with(".spk") && !a.name.ends_with(".fpk")));
+    assert_eq!(win_x64.platforms, vec!["windows", "macos", "linux"]);
+
+    // Windows arm64
+    let win_arm = analyze_release(
+        &raw,
+        &chk,
+        "Motrix",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&win_arm), "Motrix-Setup-2.5.2-arm64.exe");
+
+    // macOS arm64 / x86_64
+    let mac_arm = analyze_release(
+        &raw,
+        &chk,
+        "Motrix",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&mac_arm), "Motrix-2.5.2-arm64.dmg");
+
+    let mac_x64 = analyze_release(
+        &raw,
+        &chk,
+        "Motrix",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&mac_x64), "Motrix-2.5.2-x64.dmg");
+
+    // Linux x86_64 / arm64
+    let lin_x64 = analyze_release(
+        &raw,
+        &chk,
+        "Motrix",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&lin_x64), "Motrix-2.5.2-x86_64.AppImage");
+
+    // 历史 DB 缓存自愈（已缺失 .blockmap 与 .yml）：依然依靠同 stem .dmg + 显式 win.zip 排他纠正为 macos
+    let mut cached = win_x64.assets.clone();
+    for a in &mut cached {
+        if a.name == "Motrix-2.5.2-x64.zip" || a.name == "Motrix-2.5.2-arm64.zip" {
+            a.os = "windows".to_string(); // 模拟旧逻辑污染缓存
+        }
+    }
+    heal_release_assets(
+        &mut cached,
+        "Motrix",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+    );
+    assert_eq!(
+        cached.iter().find(|a| a.name == "Motrix-2.5.2-x64.zip").unwrap().os,
+        "macos"
+    );
+    assert_eq!(
+        cached.iter().find(|a| a.name == "Motrix-2.5.2-arm64.zip").unwrap().os,
+        "macos"
+    );
+    assert_eq!(
+        cached.iter().find(|a| a.recommended).unwrap().name,
+        "Motrix-Setup-2.5.2.exe"
+    );
+}
+
+#[test]
+fn eval_localsend_v1_19_0_hyphen_arch_and_cli_demotion() {
+    let raw = mk_raw(&[
+        ("LocalSend-1.19.0-android-arm32v7.apk", 39_516_499),
+        ("LocalSend-1.19.0-android-arm64v8.apk", 46_760_593),
+        ("LocalSend-1.19.0-android-x64.apk", 49_115_738),
+        ("LocalSend-1.19.0-linux-arm-64.deb", 24_608_686),
+        ("LocalSend-1.19.0-linux-arm-64.tar.gz", 32_289_155),
+        ("LocalSend-1.19.0-linux-x86-64.AppImage", 61_752_512),
+        ("LocalSend-1.19.0-linux-x86-64.deb", 24_632_546),
+        ("LocalSend-1.19.0-linux-x86-64.rpm", 18_170_328),
+        ("LocalSend-1.19.0-linux-x86-64.tar.gz", 31_942_900),
+        ("LocalSend-1.19.0-windows-arm-64.zip", 24_534_315),
+        ("LocalSend-1.19.0-windows-x86-64.exe", 19_907_936),
+        ("LocalSend-1.19.0-windows-x86-64.zip", 26_092_132),
+        ("LocalSend-1.19.0.dmg", 52_878_051),
+        ("LocalSend-CLI-1.19.0-linux-arm-64-musl.tar.gz", 4_724_167),
+        ("LocalSend-CLI-1.19.0-linux-x86-64.tar.gz", 4_769_168),
+    ]);
+    let chk = HashMap::new();
+
+    let win = analyze_release(
+        &raw,
+        &chk,
+        "localsend",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&win, "LocalSend-1.19.0-windows-x86-64.exe").arch, "x86_64");
+    assert_eq!(find_asset(&win, "LocalSend-1.19.0-windows-arm-64.zip").arch, "aarch64");
+    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-arm32v7.apk").arch, "armv7");
+    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-arm64v8.apk").arch, "aarch64");
+    assert_eq!(find_asset(&win, "LocalSend-1.19.0-android-x64.apk").arch, "x86_64");
+    assert_eq!(recommended_name(&win), "LocalSend-1.19.0-windows-x86-64.exe");
+
+    let lin = analyze_release(
+        &raw,
+        &chk,
+        "localsend",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&lin), "LocalSend-1.19.0-linux-x86-64.AppImage");
+    let gui_tar_pos = lin.assets.iter().position(|a| a.name == "LocalSend-1.19.0-linux-x86-64.tar.gz").unwrap();
+    let cli_tar_pos = lin.assets.iter().position(|a| a.name == "LocalSend-CLI-1.19.0-linux-x86-64.tar.gz").unwrap();
+    assert!(gui_tar_pos < cli_tar_pos, "GUI tarball must outrank CLI companion tarball");
+}
+
+#[test]
+fn eval_herdr_bare_unix_binaries() {
+    let raw = mk_raw(&[
+        ("herdr-linux-aarch64", 26_600_000),
+        ("herdr-linux-x86_64", 28_900_000),
+        ("herdr-macos-aarch64", 21_500_000),
+        ("herdr-macos-x86_64", 23_200_000),
+        ("README-linux", 2_000_000),
+        ("herdr-windows-x86_64", 25_000_000),
+    ]);
+    let chk = HashMap::new();
+
+    let lin = analyze_release(
+        &raw,
+        &chk,
+        "herdr",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(lin.platforms, vec!["macos", "linux"]);
+    assert_eq!(lin.assets.len(), 4);
+    assert_eq!(recommended_name(&lin), "herdr-linux-x86_64");
+
+    let mac = analyze_release(
+        &raw,
+        &chk,
+        "herdr",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&mac), "herdr-macos-aarch64");
+}
+
+#[test]
+fn eval_cosign_v3_1_6_keeps_all_architectures_and_picks_main_binary() {
+    let raw = mk_raw(&[
+        ("cosign-3.1.6-1.aarch64.rpm", 57_502_891),
+        ("cosign-3.1.6-1.armv7hl.rpm", 58_454_005),
+        ("cosign-3.1.6-1.ppc64le.rpm", 57_989_591),
+        ("cosign-3.1.6-1.riscv64.rpm", 60_314_201),
+        ("cosign-3.1.6-1.s390x.rpm", 61_758_648),
+        ("cosign-3.1.6-1.x86_64.rpm", 62_785_021),
+        ("cosign-darwin-amd64", 106_948_067),
+        ("cosign-darwin-arm64", 99_904_258),
+        ("cosign-linux-amd64", 98_000_000),
+        ("gitsign-linux-amd64", 88_000_000),
+    ]);
+    let chk = HashMap::new();
+
+    let lin = analyze_release(
+        &raw,
+        &chk,
+        "cosign",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.armv7hl.rpm").arch, "armv7");
+    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.ppc64le.rpm").arch, "ppc64le");
+    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.riscv64.rpm").arch, "riscv64");
+    assert_eq!(find_asset(&lin, "cosign-3.1.6-1.s390x.rpm").arch, "s390x");
+    assert_eq!(recommended_name(&lin), "cosign-3.1.6-1.x86_64.rpm");
+
+    let mac = analyze_release(
+        &raw,
+        &chk,
+        "cosign",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&mac), "cosign-darwin-arm64");
+}
+
+#[test]
+fn eval_yt_dlp_musllinux_and_implicit_win_x64() {
+    let raw = mk_raw(&[
+        ("SHA2-256SUMS", 1_595),
+        ("yt-dlp", 3_073_120),
+        ("yt-dlp.exe", 23_627_865),
+        ("yt-dlp.tar.gz", 6_020_329),
+        ("yt-dlp_arm64.exe", 22_824_772),
+        ("yt-dlp_linux", 41_184_064),
+        ("yt-dlp_linux.zip", 41_243_981),
+        ("yt-dlp_linux_aarch64", 40_807_480),
+        ("yt-dlp_linux_armv7l.zip", 39_372_227),
+        ("yt-dlp_macos", 37_478_576),
+        ("yt-dlp_macos.zip", 54_175_412),
+        ("yt-dlp_musllinux", 41_238_000),
+        ("yt-dlp_musllinux_aarch64", 40_544_760),
+        ("yt-dlp_win.zip", 23_918_721),
+    ]);
+    let chk = HashMap::new();
+
+    let win = analyze_release(
+        &raw,
+        &chk,
+        "yt-dlp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&win, "yt-dlp.exe").arch, "x86_64");
+    assert_eq!(recommended_name(&win), "yt-dlp.exe");
+
+    let lin_x64 = analyze_release(
+        &raw,
+        &chk,
+        "yt-dlp",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&lin_x64, "yt-dlp_musllinux").os, "linux");
+    assert_eq!(find_asset(&lin_x64, "yt-dlp_musllinux").kind, "portable_binary");
+    assert_eq!(find_asset(&lin_x64, "yt-dlp_linux_armv7l.zip").arch, "armv7");
+    let glibc_pos = lin_x64.assets.iter().position(|a| a.name == "yt-dlp_linux").unwrap();
+    let musl_pos = lin_x64.assets.iter().position(|a| a.name == "yt-dlp_musllinux").unwrap();
+    assert!(glibc_pos < musl_pos, "glibc binary must rank ahead of musllinux");
+}
+
+#[test]
+fn eval_lazygit_v0_67_0_freebsd_excluded_and_32bit_armv6() {
+    let raw = mk_raw(&[
+        ("checksums.txt", 1_314),
+        ("lazygit_0.67.0_darwin_arm64.tar.gz", 7_117_936),
+        ("lazygit_0.67.0_darwin_x86_64.tar.gz", 7_665_888),
+        ("lazygit_0.67.0_freebsd_32-bit.tar.gz", 7_127_964),
+        ("lazygit_0.67.0_freebsd_arm64.tar.gz", 6_804_163),
+        ("lazygit_0.67.0_freebsd_x86_64.tar.gz", 7_508_731),
+        ("lazygit_0.67.0_linux_32-bit.tar.gz", 7_181_325),
+        ("lazygit_0.67.0_linux_arm64.tar.gz", 6_841_043),
+        ("lazygit_0.67.0_linux_armv6.tar.gz", 7_142_454),
+        ("lazygit_0.67.0_linux_x86_64.tar.gz", 7_545_602),
+        ("lazygit_0.67.0_windows_32-bit.zip", 7_481_959),
+        ("lazygit_0.67.0_windows_arm64.zip", 6_942_464),
+        ("lazygit_0.67.0_windows_x86_64.zip", 7_787_606),
+    ]);
+    let chk = HashMap::new();
+
+    let win = analyze_release(
+        &raw,
+        &chk,
+        "lazygit",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert!(win.assets.iter().all(|a| !a.name.contains("freebsd")));
+    assert_eq!(find_asset(&win, "lazygit_0.67.0_windows_32-bit.zip").arch, "x86");
+    assert_eq!(find_asset(&win, "lazygit_0.67.0_linux_armv6.tar.gz").arch, "armv6");
+    assert_eq!(recommended_name(&win), "lazygit_0.67.0_windows_x86_64.zip");
+}
+
+#[test]
+fn eval_ripgrep_triples_and_windows_gnu() {
+    let raw = mk_raw(&[
+        ("ripgrep-16.0.0-aarch64-apple-darwin.tar.gz", 1_750_703),
+        ("ripgrep-16.0.0-aarch64-pc-windows-msvc.zip", 1_672_586),
+        ("ripgrep-16.0.0-x86_64-pc-windows-gnu.zip", 1_700_000),
+        ("ripgrep-16.0.0-x86_64-pc-windows-msvc.zip", 1_720_000),
+        ("ripgrep-16.0.0-aarch64-unknown-linux-gnu.tar.gz", 1_857_628),
+        ("ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz", 1_783_543),
+        ("ripgrep-16.0.0-i686-pc-windows-msvc.zip", 1_631_464),
+        ("ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz", 1_907_393),
+    ]);
+    let chk = HashMap::new();
+
+    let win = analyze_release(
+        &raw,
+        &chk,
+        "ripgrep",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&win, "ripgrep-16.0.0-x86_64-pc-windows-gnu.zip").os, "windows");
+    assert_eq!(find_asset(&win, "ripgrep-16.0.0-riscv64gc-unknown-linux-gnu.tar.gz").arch, "riscv64");
+    assert_eq!(find_asset(&win, "ripgrep-16.0.0-armv7-unknown-linux-gnueabihf.tar.gz").arch, "armv7");
+    assert_eq!(find_asset(&win, "ripgrep-16.0.0-i686-pc-windows-msvc.zip").arch, "x86");
+}
+
+#[test]
+fn eval_obsidian_v1_15_1_promotes_sibling_tarballs_and_rejects_asar() {
+    let raw = mk_raw(&[
+        ("Obsidian-1.15.1-arm64.AppImage", 139_388_112),
+        ("obsidian-1.15.1-arm64.tar.gz", 131_605_825),
+        ("Obsidian-1.15.1.apk", 14_971_407),
+        ("Obsidian-1.15.1.AppImage", 138_240_796),
+        ("obsidian-1.15.1.asar.gz", 8_562_390),
+        ("Obsidian-1.15.1.dmg", 233_346_990),
+        ("Obsidian-1.15.1.exe", 339_406_872),
+        ("obsidian-1.15.1.tar.gz", 130_751_630),
+        ("obsidian_1.15.1_amd64.deb", 107_976_848),
+    ]);
+    let chk = HashMap::new();
+
+    let lin = analyze_release(
+        &raw,
+        &chk,
+        "obsidian-releases",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert!(lin.assets.iter().all(|a| !a.name.ends_with(".asar.gz")));
+    assert_eq!(find_asset(&lin, "obsidian-1.15.1.tar.gz").os, "linux");
+    assert_eq!(find_asset(&lin, "obsidian-1.15.1.tar.gz").arch, "x86_64");
+    assert_eq!(find_asset(&lin, "obsidian-1.15.1-arm64.tar.gz").os, "linux");
+    assert_eq!(find_asset(&lin, "Obsidian-1.15.1.AppImage").arch, "x86_64");
+    assert_eq!(recommended_name(&lin), "Obsidian-1.15.1.AppImage");
+    assert_eq!(lin.platforms, vec!["windows", "macos", "linux", "android"]);
+}
+
+#[test]
+fn eval_zed_v1_31_0_demotes_remote_server_companion() {
+    let raw = mk_raw(&[
+        ("bwrap-linux-aarch64.gz", 2_000_000),
+        ("Zed-aarch64.dmg", 90_717_172),
+        ("Zed-aarch64.exe", 59_335_488),
+        ("zed-linux-aarch64.tar.gz", 88_123_149),
+        ("zed-linux-x86_64.tar.gz", 93_625_712),
+        ("zed-remote-server-windows-aarch64.zip", 33_666_078),
+        ("zed-remote-server-windows-x86_64.zip", 36_889_829),
+        ("Zed-x86_64.dmg", 99_789_599),
+        ("Zed-x86_64.exe", 67_076_272),
+    ]);
+    let chk = HashMap::new();
+
+    let win = analyze_release(
+        &raw,
+        &chk,
+        "zed",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert!(win.assets.iter().all(|a| !a.name.starts_with("bwrap-")));
+    assert_eq!(recommended_name(&win), "Zed-x86_64.exe");
+
+    let mac = analyze_release(
+        &raw,
+        &chk,
+        "zed",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&mac), "Zed-aarch64.dmg");
+
+    let lin = analyze_release(
+        &raw,
+        &chk,
+        "zed",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&lin), "zed-linux-x86_64.tar.gz");
+}
+
+#[test]
+fn eval_clash_verge_and_maccy_and_gitlab_zero_size() {
+    let clash_raw = mk_raw(&[
+        ("Clash.Verge-2.5.10-1.aarch64.rpm", 99_578_034),
+        ("Clash.Verge-2.5.10-1.armhfp.rpm", 103_733_756),
+        ("Clash.Verge-2.5.10-1.x86_64.rpm", 103_401_106),
+        ("Clash.Verge_2.5.10_aarch64.app.tar.gz", 82_623_790),
+        ("Clash.Verge_2.5.10_aarch64.dmg", 80_769_307),
+        ("Clash.Verge_2.5.10_amd64.deb", 103_408_266),
+        ("Clash.Verge_2.5.10_arm64-setup.exe", 53_759_493),
+        ("Clash.Verge_2.5.10_arm64_fixed_webview2-setup.exe", 232_404_200),
+        ("Clash.Verge_2.5.10_armhf.deb", 103_730_238),
+        ("Clash.Verge_2.5.10_x64-setup.exe", 60_045_702),
+        ("Clash.Verge_2.5.10_x64.dmg", 86_532_364),
+    ]);
+    let chk = HashMap::new();
+
+    let win_arm = analyze_release(
+        &clash_raw,
+        &chk,
+        "clash-verge-rev",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&win_arm), "Clash.Verge_2.5.10_arm64-setup.exe");
+    assert_eq!(find_asset(&win_arm, "Clash.Verge-2.5.10-1.armhfp.rpm").arch, "armv7");
+    assert_eq!(find_asset(&win_arm, "Clash.Verge_2.5.10_armhf.deb").arch, "armv7");
+
+    let maccy_raw = mk_raw(&[("Maccy.app.zip", 5_288_775)]);
+    let maccy = analyze_release(
+        &maccy_raw,
+        &chk,
+        "Maccy",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(maccy.platforms, vec!["macos"]);
+    assert_eq!(find_asset(&maccy, "Maccy.app.zip").os, "macos");
+
+    // GitLab 链接体积未知 (size_bytes == 0) 在 AllowUnknownZero 门禁下放行，1..=1MB 占位仍拒绝
+    let gitlab_raw = mk_raw(&[
+        ("Inkscape-1.4-x86_64.AppImage", 0),
+        ("Inkscape-1.4-stub.exe", 512),
+    ]);
+    let gitlab_res = analyze_release(
+        &gitlab_raw,
+        &chk,
+        "inkscape",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::AllowUnknownZero,
+    );
+    assert_eq!(gitlab_res.assets.len(), 1);
+    assert_eq!(recommended_name(&gitlab_res), "Inkscape-1.4-x86_64.AppImage");
+}
+
+#[test]
+fn eval_classify_asset_fields_msix_and_unknown() {
+    let (kind, os, arch) = classify_asset_fields("App.Package_1.2.3_x64.msix");
+    assert_eq!(kind, "setup_exe");
+    assert_eq!(os, "windows");
+    assert_eq!(arch, "x86_64");
+
+    let (kind, os, _) = classify_asset_fields("setup-x64.exe");
+    assert_eq!(kind, "setup_exe");
+    assert_eq!(os, "windows");
+
+    let (kind, os, arch) = classify_asset_fields("app.unknown-ext");
+    assert_eq!(kind, "other");
+    assert_eq!(os, "all");
+    assert_eq!(arch, "universal");
+}
+
+#[test]
+fn regression_template_key_hyphenated_arch_and_pass_c() {
+    assert_eq!(vocab::normalize_template_key("app-1.0-x86-64"), "app");
+    assert_eq!(vocab::normalize_template_key("app-1.0-arm-64"), "app");
+    assert_eq!(vocab::normalize_template_key("app-1.0-32-bit"), "app");
+    assert_eq!(vocab::normalize_template_key("app-1.0-apple-silicon"), "app");
+    assert_eq!(
+        vocab::normalize_template_key("localsend-1.19.0-linux-x86-64"),
+        "localsend-linux"
+    );
+
+    let raw = mk_raw(&[
+        ("MyApp-1.0.exe", 20_000_000),
+        ("MyApp-1.0-arm-64.exe", 20_000_000),
+    ]);
+    let res = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "myapp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&res, "MyApp-1.0.exe").arch, "x86_64");
+    assert_eq!(find_asset(&res, "MyApp-1.0-arm-64.exe").arch, "aarch64");
+    assert_eq!(recommended_name(&res), "MyApp-1.0.exe");
+}
+
+#[test]
+fn regression_pass_b_never_promotes_source_tarball_via_mac_stem_or_tie() {
+    let tied_raw = mk_raw(&[
+        ("App-1.0.dmg", 30_000_000),
+        ("App-1.0.exe", 20_000_000),
+        ("App-1.0.tar.gz", 15_000_000),
+    ]);
+    let tied = analyze_release(
+        &tied_raw,
+        &HashMap::new(),
+        "app",
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(tied.platforms, vec!["windows", "macos"]);
+    assert!(tied.assets.iter().all(|a| a.name != "App-1.0.tar.gz"));
+
+    let mac_raw = mk_raw(&[
+        ("app.dmg", 30_000_000),
+        ("app.tar.gz", 15_000_000),
+    ]);
+    let mac = analyze_release(
+        &mac_raw,
+        &HashMap::new(),
+        "app",
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(mac.platforms, vec!["macos"]);
+    assert!(mac.assets.iter().all(|a| a.name != "app.tar.gz"));
+}
+
+#[test]
+fn regression_source_package_accepts_all_vocab_os_tokens() {
+    for name in [
+        "app-mac-arm64.tar.gz",
+        "tool-win64.tar.gz",
+        "app-apple-silicon.tar.gz",
+        "tool-x86_64-msvc.tar.gz",
+        "tool-x86_64-musl.tar.gz",
+    ] {
+        assert!(!is_source_package(name), "{name} should be a valid binary tarball");
+        assert!(is_valid_installer_asset(name, 20_000_000), "{name} should pass installer gate");
+    }
+    assert!(is_source_package("lazygit_0.67.0_freebsd_x86_64.tar.gz"));
+    assert!(is_source_package("app-1.0.tar.gz"));
+}
+
+#[test]
+fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
+    let raw = mk_raw(&[
+        ("latest-mac.yml", 512),
+        ("CoolApp-1.0-x64.zip", 50_000_000),
+        ("CoolApp-1.0-x64.zip.blockmap", 128_000),
+    ]);
+    let analyzed = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "coolapp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(analyzed.platforms, vec!["macos"]);
+    assert_eq!(find_asset(&analyzed, "CoolApp-1.0-x64.zip").os, "macos");
+
+    let mut raw_models: Vec<crate::models::ReleaseAsset> = raw
+        .iter()
+        .map(|r| crate::models::ReleaseAsset {
+            name: r.name.to_string(),
+            download_url: r.download_url.to_string(),
+            size_bytes: r.size_bytes,
+            sha256: None,
+            os: String::new(),
+            arch: String::new(),
+            kind: String::new(),
+            recommended: false,
+        })
+        .collect();
+    let healed_plats = heal_release_assets_with_gate(
+        &mut raw_models,
+        "coolapp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(healed_plats, vec!["macos"]);
+    assert_eq!(raw_models.len(), 1);
+    assert_eq!(raw_models[0].os, "macos");
+}
+
+#[test]
+fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
+    assert_eq!(
+        size_gate_for_app("gitlab:inkscape/inkscape", None),
+        SizeGate::AllowUnknownZero
+    );
+    assert_eq!(
+        size_gate_for_app("custom/id", Some("gitlab")),
+        SizeGate::AllowUnknownZero
+    );
+    assert_eq!(
+        size_gate_for_app("owner/repo", Some("github")),
+        SizeGate::Strict
+    );
+
+    let mut detail = crate::models::AppDetail {
+        core: crate::models::AppCore {
+            id: "gitlab:inkscape/inkscape".to_string(),
+            name: "Inkscape".to_string(),
+            description_en: None,
+            owner: "inkscape".to_string(),
+            repo: "inkscape".to_string(),
+            icon: String::new(),
+            icon_bg: String::new(),
+            description: String::new(),
+            stars: 0,
+            forks: 0,
+            license: "GPL-2.0".to_string(),
+            latest_version: "v1.4".to_string(),
+            category: "graphics".to_string(),
+            category_name: "Graphics".to_string(),
+            is_verified: false,
+            forge: Some("gitlab".to_string()),
+            forge_host: Some("gitlab.com".to_string()),
+            homepage: None,
+            platforms: Vec::new(),
+            is_cataloged: None,
+            source: None,
+            status: None,
+            added_at: None,
+            alternatives: Vec::new(),
+        },
+        changelog: String::new(),
+        readme_markdown: String::new(),
+        readme_variants: None,
+        releases: vec![
+            crate::models::ReleaseAsset {
+                name: "Inkscape-1.4-x86_64.AppImage".to_string(),
+                download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-x86_64.AppImage".to_string(),
+                size_bytes: 0,
+                sha256: None,
+                os: String::new(),
+                arch: String::new(),
+                kind: String::new(),
+                recommended: false,
+            },
+            crate::models::ReleaseAsset {
+                name: "Inkscape-1.4-stub.exe".to_string(),
+                download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-stub.exe".to_string(),
+                size_bytes: 512,
+                sha256: None,
+                os: String::new(),
+                arch: String::new(),
+                kind: String::new(),
+                recommended: false,
+            },
+        ],
+        cached_at: None,
+        is_stale: None,
+        is_private: false,
+    };
+
+    crate::github::detail_assets::heal_cached_detail(&mut detail, None);
+    assert_eq!(detail.releases.len(), 1);
+    assert_eq!(detail.releases[0].name, "Inkscape-1.4-x86_64.AppImage");
+    assert_eq!(detail.core.platforms, vec!["linux"]);
+}
