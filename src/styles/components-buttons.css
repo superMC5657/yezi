@@ -315,20 +315,27 @@
   min-width: 56px;
 }
 
-/* 成功态（已安装）：subtle 灰绿，无高饱和填充；深色主题选择器与 .btn-secondary 的同名规则同权重，靠源码顺序覆盖 */
+/* 已安装态：低对比中性灰，弱于未安装应用「获取」按钮；深色主题选择器与 .btn-secondary 的同名规则同权重，靠源码顺序覆盖 */
 .btn-fluent.btn-installed,
 [data-theme="dark"] .btn-fluent.btn-installed {
-  background: var(--status-success-bg);
-  color: var(--status-success);
-  border-color: rgba(76, 183, 130, 0.25);
+  background: transparent;
+  color: var(--text-tertiary);
+  border-color: var(--border-subtle);
   box-shadow: none;
 }
 
 .btn-fluent.btn-installed:hover:not(:disabled),
-.btn-fluent.btn-installed:active:not(:disabled),
+.btn-fluent.btn-installed:focus-visible:not(:disabled),
 [data-theme="dark"] .btn-fluent.btn-installed:hover:not(:disabled),
+[data-theme="dark"] .btn-fluent.btn-installed:focus-visible:not(:disabled) {
+  background: var(--btn-secondary-hover);
+  border-color: var(--btn-secondary-border);
+  color: var(--text-secondary);
+}
+
+.btn-fluent.btn-installed:active:not(:disabled),
 [data-theme="dark"] .btn-fluent.btn-installed:active:not(:disabled) {
-  background: rgba(76, 183, 130, 0.18);
-  border-color: rgba(76, 183, 130, 0.35);
-  color: var(--status-success);
+  background: var(--btn-secondary-active);
+  border-color: var(--btn-secondary-border);
+  color: var(--text-secondary);
 }
