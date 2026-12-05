@@ -22,7 +22,7 @@
 | **校验清单** | `Checksum Manifest` | Release 附带的 `checksums.txt` / `SHA256SUMS`，记录官方预期 SHA-256 哈希值。 | 哈希表、签名文件 |
 | **加速镜像节点** | `MirrorNode` | 代理文件下载的反代节点（如 `gh-proxy.com`），支持设置页切换、测速与透明重写安装包下载 URL；镜像节点自身直连，不消耗系统代理流量。 | 代理源、加速线路、CDN |
 | **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径与卸载入口。 | 本地应用、已装软件 |
-| **我的应用** | `My Apps` (`installed`) | 侧栏「管理」组下的一级视图，合并展示已安装应用与可用更新（含全部 / 有更新 / 已冻结筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「有更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
+| **我的应用** | `My Apps` (`installed`) | 侧栏「管理」组下的一级视图，合并展示已安装应用与可用更新（含全部 / 更新 / 锁定筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
 | **条件请求缓存** | `ETag Cache` | 存储于本地 SQLite `api_etag_cache` 中的 HTTP 304 缓存机制，通过 `If-None-Match` 实现零配额消耗更新检测；覆盖清单、详情、`releases/latest`、画像同步、趋势 enrich、在线搜索与 Star 列表，按最近检查时间 LRU 限行。 | 本地缓存、HTTP缓存 |
 | **清单同步** | `Manifest Catalog Sync` | 客户端从独立开源收录仓库增量拉取精选元数据的机制，跟随系统代理；官方默认源首跳失败时经加速镜像节点重试并严格校验，详见 ADR-0007、ADR-0009 与 ADR-0025。 | 清单下载、列表更新 |
 | **缓存生存时效** | `Cache TTL` | 客户端本地持久化详情的有效周期（过期后触发带 ETag 的条件重新验证，挡位以后端归一化为准）。仅约束详情浏览：非资产面（搜索/趋势/平台推导/图标/首页）默认自动拉取，资产面（我的应用、收藏）仅手动触发网络。 | 缓存过期时间、过期策略 |
@@ -48,16 +48,16 @@
 | **搜索列表缓存** | `Search List Cache` | 在线搜索与 Star 列表的分页有序 id 索引（前端内存 + 在线搜索 SQLite `search_list_cache`），与卡片数据分离存储、按 id 共享水合；登出时清除私有快照。见 ADR-0027。 | 搜索缓存、结果缓存 |
 | **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
 | **Star 列表快照缓存** | `Starred Feed Cache` | 星标页「Star 同步」的 SQLite 瘦索引快照（`starred_feed_cache`），按页有序保存 id 并配合 `repo_card_cache` 批量水合；`@me:` 私有快照随登出清除。见 ADR-0027。 | Star 缓存、收藏快照 |
-| **收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；收录页分草稿 / 待提交 / 已提交 / 已归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
+| **收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；收录页分草稿 / 本地收录 / 提交 / 归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
 | **收录页** | `Pending` (`pending`) | 侧栏「发现」组下的独立视图（侧栏与页头显示「收录」），整理收录草稿、本地收录并提交 Issue。「收录」一词另有两处用法须区分：卡片上的「收录」按钮即**移入收录**（把未收录应用存为收录草稿，`moveInToDraft`），「已收录/未收录」是卡片收录态；文档与注释中视图写作「收录页」、操作写作「移入收录」。 | 待收录、草稿箱页 |
 | **自维护** | `Maintained` | 用户在本地自维护的收录条目（`custom_apps` 未归档行），经 overlay 合并进入目录视图并以 `source=local` 标识，远端命中后自动转正归档。 | 本地条目、自定义应用 |
 | **转正** | `Graduated` | 自维护草稿被远端精选收录库正式收录（`sync_catalog` 命中 canonical id），本地行自动归档并退出合并视图。 | 毕业、上岸、合并完成 |
 | **已收录/未收录** | `Cataloged/Uncataloged` | 卡片收录态徽标：id 命中精选收录库或本地库为已收录，否则为未收录（走详情或富卡缓存读卡）；与自维护/转正正交。 | 收录状态、有无收录 |
 | **收录标记** | `is_cataloged` | 收藏/关注记录自带的收录态标记（持久化于 `user_favorites` / `watched_apps`），在写入、启动、清单同步及本地收录切换时回填，决定前端按收录库还是详情缓存读卡。 | cataloged 字段、收录位 |
 | **本地收录来源** | `source=local` | 合并目录视图中本地库成员的来源标记（恒 `is_cataloged=true`、`is_verified=false`），由后端目录服务在 `AppSummary` / `AppDetail` 投影时统一盖章。 | 本地来源、收录来源 |
-| **本地收录态** | `collected` / `local_collected` | 处于待提交阶段的本地收录状态（`collected` 为现行写入值，`local_collected` 为存储层同义值），是提交 Issue 与退回草稿的前置门禁状态。 | 已收录态、本地态 |
+| **本地收录态** | `collected` / `local_collected` | 处于「本地收录」分组、尚未提交上游的本地收录状态（`collected` 为现行写入值，`local_collected` 为存储层同义值），是提交 Issue 与退回草稿的前置门禁状态。 | 已收录态、本地态 |
 | **本地库** | `Local Library` | 用户本地可搜可装的自维护条目集合：`custom_apps` 中未归档且处于收录态（`collected`/`local_collected`）或已提交（`submitted`）的行。 | 我的应用、本地列表 |
-| **已提交** | `Submitted` | 已提交 Issue 等待上游收录的本地库成员（`status=submitted` + `pr_url`）；仍可搜可装并带本地徽标，不可重复提交 Issue，可人工退回待提交。 | 待合入、PR 中 |
+| **已提交** | `Submitted` | 已提交 Issue 等待上游收录的本地库成员（`status=submitted` + `pr_url`）；仍可搜可装并带本地徽标，不可重复提交 Issue，可人工退回本地收录。 | 待合入、PR 中 |
 | **本地收录徽标** | `verified-badge-local` | 本地收录行的橘黄徽标变体：已验证蓝标优先，本地收录仅在未验证时叠加，属于 D4 去彩规范中的状态点缀例外。 | 黄标、本地标 |
 | **确认图标** | `Confirmed Icon` | `app_icon_cycles` 表与本地 `icons/` 磁盘缓存已落定的可直显图标；列表挂起或重挂时经批量查询本地零网络回填（M2），失效时按 SWR 回退旧盘文件。 | 落定图标、本地回填 |
 | **收录时间** | `added_at` | 精选收录库与本地库条目正式收录的入库日期（ISO `YYYY-MM-DD`），本地库条目以创建时间投影回填。 | 入库时间、收录日期 |

@@ -302,6 +302,7 @@
     "empty_desc": "暂存草稿，完善后可提交收录。",
     "pick_hint_title": "选择或新建草稿",
     "archived_badge": "已转正归档",
+    "submitted_badge": "已提交",
     "submit_title": "收录申请提交",
     "mark_submitted": "标记已提交",
     "pr": {
@@ -321,9 +322,9 @@
     "identifiers_hint": "每行 platform=标识1, 标识2 (如 windows=app.exe)",
     "groups": {
       "draft": "草稿",
-      "to_submit": "待提交",
-      "submitted": "已提交",
-      "archived": "已归档",
+      "to_submit": "本地收录",
+      "submitted": "提交",
+      "archived": "归档",
       "library": "本地收录"
     },
     "group_empty": {
@@ -331,7 +332,7 @@
         "title": "暂无草稿"
       },
       "to_submit": {
-        "title": "暂无待提交应用"
+        "title": "暂无本地收录应用"
       },
       "submitted": {
         "title": "暂无已提交应用"
@@ -467,7 +468,7 @@
     "installed_date": "安装于 {{date}}",
     "title_label": "我的应用",
     "filter_all": "全部",
-    "filter_frozen": "已锁定",
+    "filter_frozen": "锁定",
     "filter_downloads": "下载",
     "downloads_empty_title": "暂无下载任务",
     "downloads_empty_desc": "正在安装、更新或仅下载的应用会在此显示实时进度。",
@@ -519,7 +520,7 @@
     "changelog_header": "{{current}} → {{latest}} 发布说明",
     "changelog_empty": "该版本未提供发布日志，可打开应用详情查看仓库 Release。",
     "open_app_detail": "查看详情",
-    "filter_updatable": "有更新",
+    "filter_updatable": "更新",
     "check_tooltip": "联网检查新版本，并重新读取已装状态",
     "update_now": "更新",
     "updating": "更新中...",
