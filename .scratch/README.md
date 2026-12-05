@@ -1,6 +1,6 @@
-# ZStore Feature Specs & Issue Tracker 目录索引
+# YeZi Feature Specs & Issue Tracker 目录索引
 
-> 本目录为 ZStore 项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **40 个特性与治理专题**及其演进取舍。
+> 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **43 个特性与治理专题**及其演进取舍。
 
 ---
 
@@ -25,7 +25,7 @@
 | **#05** | Phase 1: MVP 体系 | [`feature-dev-ecosystem`](./feature-dev-ecosystem/spec.md) | 开发者画像与生态互动 | 2026-09-04 | `473a1c2` | ADR-0003 | 4 / 4 Resolved |
 | **#06** | Phase 1: MVP 体系 | [`feature-deep-link`](./feature-deep-link/spec.md) | 系统协议唤起与多端原生引擎（见取舍备注） | 2026-09-04 | `8ff2772` | ADR-0001, 0004 | 4 / 4 Resolved |
 | **#07** | Phase 1: MVP 体系 | [`code-review-2026-09-20`](./code-review-2026-09-20/code-review-report.md) | 全项目双轴代码审查与早期门禁治理 | 2026-09-20 | `de9762b` | ADR-0010 | 报告归档 |
-| **#08** | Phase 2: 趋势与图标 | [`feature-trends-board`](./feature-trends-board/spec.md) | 开源趋势榜单与 L2 缓存治理 | 2026-10-04 | `1b0bbe8` | ADR-0011, 0014 | 6 / 6 Resolved |
+| **#08** | Phase 2: 趋势与图标 | [`feature-trends-board`](./feature-trends-board/spec.md) | 开源趋势榜单与 L2 缓存治理（抓源已迁至后端） | 2026-10-04 | `1b0bbe8` | ADR-0011, 0014 | 6 / 6 Resolved |
 | **#09** | Phase 2: 趋势与图标 | [`icon-fix`](./icon-fix/spec.md) | 本地图标缓存优先与打包图标退役（已由 #15/#24 演进取代） | 2026-10-10 | `a52a1d3` | ADR-0015 | 5 / 5 Resolved |
 | **#10** | Phase 2: 趋势与图标 | [`pending-apps`](./pending-apps/SPEC.md) | 待收录应用生命周期管理与草稿流（批量 PR 已裁撤） | 2026-10-11 | `084156e` | ADR-0017 | 5 / 5 Resolved |
 | **#11** | Phase 2: 趋势与图标 | [`architecture-deepening`](./architecture-deepening/plan.md) | 架构深度治理计划（核心深模块与规范标识） | 2026-10-11 | `fd70c4b` | ADR-0006, 0010 | 14 / 14 Resolved |
@@ -51,13 +51,16 @@
 | **#31** | Phase 7: 底座与优化 | [`backend-security-leaks-and-correctness`](./backend-security-leaks-and-correctness/spec.md) | 后端专题一：安装器安全、异步泄漏与规则健壮性 | 2026-11-17 | `430e222` | ADR-0004, 0028 | 3 / 3 Resolved |
 | **#32** | Phase 7: 底座与优化 | [`backend-asset-icon-io-and-http-resilience`](./backend-asset-icon-io-and-http-resilience/spec.md) | 后端专题二：资产/图标缓存治理与 HTTP 重试收敛 | 2026-11-17 | `8e1fde2` | ADR-0012, 0025 | 3 / 3 Resolved |
 | **#33** | Phase 7: 底座与优化 | [`backend-catalog-index-and-affinity-cache`](./backend-catalog-index-and-affinity-cache/spec.md) | 后端专题三：`CatalogService` 索引与画像预计算 | 2026-11-18 | `867a5d4` | ADR-0010, 0024 | 3 / 3 Resolved |
-| **#34** | Phase 7: 底座与优化 | [`backend-sqlite-batching-and-async-offload`](./backend-sqlite-batching-and-async-offload/spec.md) | 后端专题四：SQLite 批量读写与阻塞 IO 异步卸载 | 2026-11-18 | `67f053e` | ADR-0003, 0027 | 3 / 3 Resolved |
+| **#34** | Phase 7: 底座与优化 | [`backend-sqlite-batching-and-async-offload`](./backend-sqlite-batching-and-async-offload/spec.md) | 后端专题四：SQLite 批量读写、`prepare_cached` 复用与阻塞 IO 异步卸载 | 2026-11-18 | `67f053e` | ADR-0003, 0027 | 3 / 3 Resolved |
 | **#35** | Phase 7: 底座与优化 | [`backend-contract-consistency-and-hygiene`](./backend-contract-consistency-and-hygiene/spec.md) | 后端专题五：元数据校验、端点 SSOT 与构建卫生 | 2026-11-18 | `a5fb3b8` | ADR-0010, 0018 | 2 / 2 Resolved |
 | **#36** | Phase 7: 底座与优化 | [`richcard-pipeline-optimization`](./richcard-pipeline-optimization/spec.md) | 在线搜索 / 趋势榜 / Star 富卡链路收敛与缓存治理 | 2026-11-20 | `b9a3137` | ADR-0011, 0015, 0027 | 5 / 5 Resolved |
-| **#37** | Phase 8: 发现深化与生态工具 | [`feature-launchpad-preflight-and-badges`](./feature-launchpad-preflight-and-badges/spec.md) | 开源广场应用内投稿预检向导与 README 徽章生成器 | 2026-11-20 | — | ADR-0018, 0029 | 4 / 4 Resolved |
-| **#38** | Phase 8: 发现深化与生态工具 | [`feature-shareable-collections`](./feature-shareable-collections/spec.md) | 可分享应用合集深链（`zstore://collection`）与批量预览安装 | 2026-11-20 | — | ADR-0001, 0004, 0010 | 4 / 4 Resolved |
+| **#37** | Phase 8: 发现深化与生态工具 | [`feature-launchpad-preflight-and-badges`](./feature-launchpad-preflight-and-badges/spec.md) | 开源广场应用内投稿预检向导与 README 徽章生成器 | 2026-11-20 | `db74261` | ADR-0018, 0029 | 4 / 4 Resolved |
+| **#38** | Phase 8: 发现深化与生态工具 | [`feature-shareable-collections`](./feature-shareable-collections/spec.md) | 可分享应用合集深链（`yezi://collection`）与批量预览安装 | 2026-11-20 | `02dba03` | ADR-0001, 0004, 0010 | 4 / 4 Resolved |
 | **#39** | Phase 8: 发现深化与生态工具 | [`feature-similar-and-alternatives`](./feature-similar-and-alternatives/spec.md) | 商业软件「开源平替」搜索增强与详情页「相似开源项目」推荐 | 2026-11-20 | `f41772f` | ADR-0023, 0024, 0030 | 4 / 4 Resolved |
-| **#40** | Phase 8: 发现深化与生态工具 | [`module-deepening-v2`](./module-deepening-v2/spec.md) | 全栈深模块收敛与命令层去编排化二期（`AppDetail` / `CardHydrator` / `Launchpad` / `DemoStore`） | 2026-11-22 | — | ADR-0004, 0006, 0015, 0017, 0027, 0029 | 9 / 9 Resolved |
+| **#40** | Phase 8: 发现深化与生态工具 | [`module-deepening-v2`](./module-deepening-v2/spec.md) | 全栈深模块收敛与命令层去编排化二期（`AppDetail` / `CardHydrator` / `Launchpad` / `DemoStore`） | 2026-11-22 | `b9746da` | ADR-0004, 0006, 0015, 0017, 0027, 0029 | 9 / 9 Resolved |
+| **#41** | Phase 9: 全仓审计与纳管重塑 | [`code-review-2026-11-25`](./code-review-2026-11-25/spec.md) | 11-25 全仓 Swarm 审计与六轨并行修复（39 项发现 + 7 项测试缺口） | 2026-11-25 | `555a09e` | ADR-0004, 0015, 0025, 0027 | 12 / 12 Resolved |
+| **#42** | Phase 9: 全仓审计与纳管重塑 | [`custom-scan-paths-and-node-pm`](./custom-scan-paths-and-node-pm/spec.md) | 自定义本地扫描路径、内置便携回扫与 Node 全局包管理器纳管 | 2026-12-01 | `b315d97` | ADR-0004, 0028, 0033 | 6 / 6 已落地（工单仍标 `ready-for-agent`） |
+| **#43** | Phase 9: 全仓审计与纳管重塑 | [`developer-profile-redesign`](./developer-profile-redesign/spec.md) | 开发者主页二级视图重设计、GitHub 关注与账号权限分化 | 2026-12-04 | `ab2b0be` | ADR-0008, 0020 | 5 / 5 Resolved |
 
 ---
 
@@ -65,7 +68,7 @@
 
 ### Phase 1: MVP 雏形与基础架构构建（2026-09-04 ~ 2026-09-20）
 
-奠定 ZStore 跨平台（Windows / Linux / macOS）开源桌面商店的骨架，确立无中心化后端（Serverless Direct API）的核心约束。
+奠定 YeZi 跨平台（Windows / Linux / macOS）开源桌面商店的骨架，确立无中心化后端（Serverless Direct API）的核心约束。
 
 #### #01 · `feature-mvp`
 - **定位**：MVP 跨平台应用商店主体脚手架（6 / 6 Resolved）。
@@ -90,9 +93,9 @@
 
 #### #06 · `feature-deep-link`
 - **定位**：系统协议唤起与跨端能力探索（4 / 4 Resolved）。
-- **交付**：注册 `zstore://` 协议深链直达应用详情、安装确认与视图路由。
+- **交付**：注册 `yezi://`（原 `zstore://`）协议深链直达应用详情、安装确认与视图路由。
 - **取舍备注**：
-  - 早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `zstore://quota-updated` 并在设置页账号卡片展示配额说明。
+  - 早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `yezi://quota-updated` 并在设置页账号卡片展示配额说明。
   - Issue 04「Android Shizuku 静默安装」仅作跨平台技术预研归档，未合入桌面端生产链路。
 
 #### #07 · `code-review-2026-09-20`
@@ -105,6 +108,7 @@
 #### #08 · `feature-trends-board`
 - **定位**：开源趋势榜单与 L2 缓存治理（6 / 6 Resolved）。
 - **交付**：覆盖 6 类榜单（`daily`、`weekly`、`monthly`、`new`、`rising`、`healthy`），确立 DoForce 聚合源豁免、L2 落盘缓存与 SWR 异步富卡水合（[ADR-0011](../docs/adr/0011-doforce-trends-aggregator-exception.md)、[ADR-0014](../docs/adr/0014-trends-l2-and-governance.md)）。
+- **后续演进**：趋势抓源、解析、429 重试与 L2 `trend_board_cache` 读写已由前端下沉至 Rust 后端 `src-tauri/src/trends/`（`b3e9d3e`）。
 
 #### #09 · `icon-fix`
 - **定位**：本地图标缓存优先与打包图标退役（5 / 5 Resolved）。
@@ -114,7 +118,7 @@
 #### #10 · `pending-apps`
 - **定位**：待收录应用生命周期管理与草稿流（5 / 5 Resolved）。
 - **交付**：本地自维护草稿、本地收录、已提交与已归档状态流（[ADR-0017](../docs/adr/0017-custom-apps-overlay.md)）。
-- **取舍备注**：原规划的「批量 PR 提交（Batch PR Submit）」已裁撤并删除，收敛为单应用预填 Issue 提交至 `z-store-catalog`；该流程与 `#29` 开源广场（`z-store-launchpad`）平行共存、互不替代。
+- **取舍备注**：原规划的「批量 PR 提交（Batch PR Submit）」已裁撤并删除，收敛为单应用预填 Issue 提交至 `yezi-catalog`；该流程与 `#29` 开源广场（`yezi-launchpad`）平行共存、互不替代。
 
 #### #11 · `architecture-deepening`
 - **定位**：架构深度治理计划（14 / 14 Resolved）。
@@ -190,7 +194,7 @@
 - **定位**：存量应用匹配引擎 v2（5 / 5 Resolved），以内存倒排索引、边界打分与变体词守卫取代早期启发式子串匹配（[ADR-0028](../docs/adr/0028-inverted-index-and-boundary-safe-local-app-matching.md)）。
 
 #### #29 · `feature-launchpad`
-- **定位**：开源广场（Launchpad）新品发现与社交互动（8 / 8 Resolved），以独立数据仓 `z-store-launchpad` 与精选目录物理隔离，支持置顶推荐（商业赞助由维护者人工审核）与 GitHub Discussions 评论/顶帖（[ADR-0029](../docs/adr/0029-launchpad-social-discovery-and-isolated-manifest.md)）。
+- **定位**：开源广场（Launchpad）新品发现与社交互动（8 / 8 Resolved），以独立数据仓 `yezi-launchpad` 与精选目录物理隔离，支持置顶推荐（商业赞助由维护者人工审核）与 GitHub Discussions 评论/顶帖（[ADR-0029](../docs/adr/0029-launchpad-social-discovery-and-isolated-manifest.md)）。
 
 ---
 
@@ -219,19 +223,47 @@
 
 ---
 
-### Phase 8: 合集分享与开源广场自检工具
+### Phase 8: 发现深化、合集分享与二期模块收敛（2026-11-20 ~ 2026-11-22）
 
 #### #37 · `feature-launchpad-preflight-and-badges`
-- **定位**：开源广场应用内投稿预检向导与 README 徽章生成器（4 / 4 Resolved），提供仓库坐标、OSI 协议、Release 产物与图标探测的本地预检与 `<LaunchpadCard>` 实时预览，并支持一键生成深链与单色 README 徽章。
+- **定位**：开源广场应用内投稿预检向导与 README 徽章生成器（4 / 4 Resolved，`db74261`），提供仓库坐标、OSI 协议、Release 产物与图标探测的本地预检与 `<LaunchpadCard>` 实时预览，并支持一键生成深链与单色 README 徽章。
 
 #### #38 · `feature-shareable-collections`
-- **定位**：可分享应用合集深链与批量预览安装（4 / 4 Resolved），打通 `zstore://collection?...` 协议解析、合集预览与显式批量安装，以及「我的应用 / 收藏」清单深链与 Markdown 导出。
+- **定位**：可分享应用合集深链与批量预览安装（4 / 4 Resolved，`02dba03`、`1d17fb2`），打通 `yezi://collection?...`（原 `zstore://collection?...`）协议解析、合集预览与显式批量安装，以及「我的应用 / 收藏」清单深链与 Markdown 导出。
 
 #### #39 · `feature-similar-and-alternatives`
-- **定位**：商业软件「开源平替」搜索增强与详情页「相似开源项目」推荐（4 / 4 Resolved），引入 `alternatives` 元数据映射与检索评分增强，并复用 `CatalogIdf` 与 `seed_similarity_with_idf` 实现详情页零网络相似应用推荐（[ADR-0030](../docs/adr/0030-similar-apps-and-alternatives-search.md)）。
+- **定位**：商业软件「开源平替」搜索增强与详情页「相似开源项目」推荐（4 / 4 Resolved，`f41772f`），引入 `alternatives` 元数据映射与检索评分增强，并复用 `CatalogIdf` 与 `seed_similarity_with_idf` 实现详情页零网络相似应用推荐（[ADR-0030](../docs/adr/0030-similar-apps-and-alternatives-search.md)）。
 
 #### #40 · `module-deepening-v2`
-- **定位**：全栈深模块收敛与命令层去编排化二期（9 / 9 Resolved），把领域编排从 `commands/*` 下沉到深模块：`CatalogService` 独占精选目录与本地库事务、`installer/managed.rs` 与 `oauth::revoke_oauth_session` 分别收口已纳管应用生命周期与会话清理、`repositories/detail_service.rs` 统一 `AppDetail` / 轻量 Release 跨 `ForgeProvider` 决议与多源 `Checksum Manifest`、`repositories/card_hydrator.rs` 收敛富卡水合与写透、`icons/lanes.rs` 持有四路 `IconFetch` 世代通道、`launchpad/` 与 `forge/http.rs` 共享无令牌清单传输；前端由 `repoEnrichCache.ts` 统一富卡池与详情治愈扇出、`iconStore` 统一 L5 轮换准入、`selectors.ts` 纯化并拆出 `usePlatformFilter` / `useMyAppsState` / `useStarredFeed` / `useTrendSession`，`DemoStore` 对齐 `Local Library` / `Launchpad` 详情与隐藏规则。
+- **定位**：全栈深模块收敛与命令层去编排化二期（9 / 9 Resolved，`8e33087..b9746da`），把领域编排从 `commands/*` 下沉到深模块：`CatalogService` 独占精选目录与本地库事务、`installer/managed.rs` 与 `oauth::revoke_oauth_session` 分别收口已纳管应用生命周期与会话清理、`repositories/detail_service.rs` 统一 `AppDetail` / 轻量 Release 跨 `ForgeProvider` 决议与多源 `Checksum Manifest`、`repositories/card_hydrator.rs` 收敛富卡水合与写透、`icons/lanes.rs` 持有四路 `IconFetch` 世代通道、`launchpad/` 与 `forge/http.rs` 共享无令牌清单传输；前端由 `repoEnrichCache.ts` 统一富卡池与详情治愈扇出、`iconStore` 统一 L5 轮换准入、`selectors.ts` 纯化并拆出 `usePlatformFilter` / `useMyAppsState` / `useStarredFeed` / `useTrendSession`，`DemoStore` 对齐 `Local Library` / `Launchpad` 详情与隐藏规则。
+
+---
+
+### Phase 9: 全仓审计、扫描纳管与体验重塑（2026-11-25 ~ 2026-12-05）
+
+#### #41 · `code-review-2026-11-25`
+- **定位**：11-25 全仓 Swarm 深度代码审计与六轨并行修复（12 / 12 Resolved，`555a09e`、`c4208d1`）。
+- **交付**：由三路只读审计与基线验证汇总结案 **39 个确认发现（`F-01`..`F-39`）** 与 **7 项高价值测试缺口**（见 [`report.md`](./code-review-2026-11-25/report.md) 与 [`execution-plan.md`](./code-review-2026-11-25/execution-plan.md)），按互斥文件所有权拆分 6 条并行修复线并零冲突合入 `main`：覆盖开发者 handle / Forge 坐标防穿越、D3 `Checksum Manifest` 强化、Star List 全分页保真、便携升级/macOS 原子回滚与 `system_import` 卸载安全、`AppDetail.is_private` 跨端隔离与 OAuth 撤回全清、`FlightGuard` 单飞/DB 锁释放、HTML 消毒与浏览器锁定、模态框层叠与计数对齐。
+
+#### #42 · `custom-scan-paths-and-node-pm`
+- **定位**：自定义本地扫描路径、内置便携目录回扫与 Node 全局包管理器纳管（6 / 6 已落地，`b315d97`、`bafaea7`，[ADR-0033](../docs/adr/0033-custom-scan-paths-and-node-package-manager-lifecycle.md)；注：`.scratch/custom-scan-paths-and-node-pm/issues/` 下 6 个工单文件仍保留 `ready-for-agent` 状态字样）。
+- **交付**：打通「系统原生源 + 内置 `portable_dir` + 零子进程 Node 全局包（`npm` / `pnpm` / `yarn` / `bun`）+ 用户 `custom_scan_dirs` 四形态目录」并行扫描管线；新增 `RepositoryCoord` / `PortableDirId` 高置信信号与 `alternative_sources` 多来源行内切换；为 Node 全局包提供公开 npm registry 优先更新检测、参数数组升级/卸载与用户主目录终端启动。
+- **后续延伸**：`3875721`、`7ce4919` 补齐无静态版本源应用的 `probe_app_version` 手动 `--version` 探测、`set_app_version` 行内覆写与 `version_source`（`auto | probed | manual`）追踪。
+
+#### #43 · `developer-profile-redesign`
+- **定位**：开发者主页二级视图视觉与信息架构重设计及 GitHub 关注/账号权限分化（5 / 5 Resolved，`ab2b0be`、`88145fa`）。
+- **交付**：重构 `DeveloperProfileModal` 为径向微光名片顶栏（含语言分布条、统计指标与离线降级条）、已收录应用精装区（由后端 `CatalogService` 零网络就地投影并补并分页遗漏应用）与可排序/搜索/过滤 Fork 的其他公开仓库列表；新增个人 `User`（REST）与组织 `Organization`（GraphQL）双通道 GitHub Follow / Unfollow；`88145fa` 进一步补充 OAuth `read:org` scope 与 OAuth / PAT 账号角色分化（[ADR-0008](../docs/adr/0008-outbound-proxy-oauth-hardening-and-settings-restructure.md)、[ADR-0020](../docs/adr/0020-token-plaintext-risk-acceptance.md)）。
+
+---
+
+## 未单拆 `.scratch/` 专题的直接架构演进（2026-11-23 ~ 2026-12-05）
+
+部分高内聚决策或全仓治理直接随代码与 ADR 落地，未单建 `.scratch/<slug>/` 目录，在此补充索引以保持全貌连贯：
+
+- **关键词优先相似度与按访问轮换（`42648e9`，[ADR-0031](../docs/adr/0031-keyword-first-similarity-and-visit-seed-rotation.md)）**：修订 ADR-0024 与 ADR-0030，以策展关键词 + 全文词元相关度门控阻止「无共享关键词的同分类高星占榜」，并在精选页改用每次访问生成的 `visitSeed` 抽样轮换货架。
+- **单一配色新芽品牌图标（`dbd40c4`，[ADR-0032](../docs/adr/0032-single-scheme-sprout-brand-icon.md)）**：以 `scripts/gen-app-icon.mjs` 生成单一配色的白底绿芽母版并烘焙全平台图标（固定 `48px` 为 ICO 首条目），正式取代 ADR-0005 多模式图标方案。
+- **死代码清理与项目更名 YeZi（`2477400`、`b9aa6cf`、`dbd049f`）**：清理退役的 `get_home_feed` 等前后端死代码；将项目由 ZStore 全面更名为 **YeZi**（crate/包名、深链 `yezi://`、清单仓 `yezi-catalog` / `yezi-launchpad`）。
+- **统一配置分层、趋势下沉与安全收口（`e90b010`、`b3e9d3e`、`7ef5f67`、`6d43083`、`f3b4cde`、`553c381`，[ADR-0034](../docs/adr/0034-unified-config-layering-and-compile-locks.md)）**：将外部源与超参收敛至 `src-tauri/config.toml` 并以 `[compile_locks].locked` 声明编译期锁定路径；将趋势抓源、解析、429 重试与 L2 `trend_board_cache` 整体迁至 Rust 后端 `src-tauri/src/trends/`；移除讨论插图 WebView 远程回退与前端直连更新/外链回退，并收紧 WebView CSP `connect-src`。
 
 ---
 
@@ -240,21 +272,25 @@
 在迭代过程中，部分早期规划、算法或特性做了明确取舍、替换或裁撤，在此集中备注：
 
 ### 1. 已被后续架构取代的实现
-- **`#03 feature-app-import` → `#28 local-app-matcher-v2`**：早期粗粒度子串启发式匹配已退役，替换为内存倒排索引、路径/词边界打分与变体词守卫（[ADR-0028](../docs/adr/0028-inverted-index-and-boundary-safe-local-app-matching.md)）。
+- **`#01` 品牌图标规范（ADR-0005）→ [ADR-0032](../docs/adr/0032-single-scheme-sprout-brand-icon.md)**：明暗/Tinted 多模式图标体系已退役，统一为单套配色新芽母版与脚本烘焙流程。
+- **`#03 feature-app-import` → `#28 local-app-matcher-v2` + `#42 custom-scan-paths-and-node-pm`**：早期粗粒度子串启发式匹配已退役，替换为内存倒排索引、路径/词边界打分、四源扫描与 Node 全局包纳管（[ADR-0028](../docs/adr/0028-inverted-index-and-boundary-safe-local-app-matching.md)、[ADR-0033](../docs/adr/0033-custom-scan-paths-and-node-package-manager-lifecycle.md)）。
+- **`#08` / `#25` 前端趋势抓源 → Rust 后端 `src-tauri/src/trends/`**：原前端直连趋势源及客户端重试/解析已迁入 Rust `get_trend_board`，前端仅保留轻量 L1 内存缓存与 `tauriInvoke` 调用。
 - **`#09 icon-fix` → `#15` / `#24`**：早期 `{owner}_{repo}.png` 命名与回退逻辑演进为基于 URL 哈希的磁盘缓存、`app_icon_cycles` 与动态系统代理资产收敛（[ADR-0015](../docs/adr/0015-unified-icon-fetch-and-search-alignment.md)、[ADR-0025](../docs/adr/0025-dynamic-system-proxy-and-asset-cache-convergence.md)）。
-- **`#20 feature-local-affinity-recommendation` → `#21` + `#23`**：早期单源推荐与静态榜单被双源融合画像（[ADR-0024](../docs/adr/0024-affinity-scoring-v2-and-shelf-sampling.md)）和可解释精选货架（[ADR-0023](../docs/adr/0023-featured-page-explainable-local-recommendation.md)）取代，并移除前端重复打分器。
-- **`#25 richcard-cache-and-pipeline-convergence` → `#26` + `#36`**：列表快照与富卡数据从早期复合信封拆分为「瘦 ID 列表索引」+ 独立 `repo_card_cache`（[ADR-0027](../docs/adr/0027-isolated-repo-card-cache-and-slim-id-list-indexes.md)）。
+- **`#20 feature-local-affinity-recommendation` → `#21` + `#23` + ADR-0031**：早期单源推荐与静态榜单被双源融合画像（[ADR-0024](../docs/adr/0024-affinity-scoring-v2-and-shelf-sampling.md)）、可解释精选货架（[ADR-0023](../docs/adr/0023-featured-page-explainable-local-recommendation.md)）与关键词优先相似度/按访问轮换（[ADR-0031](../docs/adr/0031-keyword-first-similarity-and-visit-seed-rotation.md)）取代，并移除前端重复打分器。
+- **`#25 richcard-cache-and-pipeline-convergence` → `#26` + `#36` + `#40`**：列表快照与富卡数据从早期复合信封拆分为「瘦 ID 列表索引」+ 独立 `repo_card_cache`（[ADR-0027](../docs/adr/0027-isolated-repo-card-cache-and-slim-id-list-indexes.md)），并收敛至 `CardHydrator` 与 `repoEnrichCache`。
 
 ### 2. 明确裁撤、退役或不做的功能取舍
 - **令牌加密存储（`#12` Issue 09 → [ADR-0020](../docs/adr/0020-token-plaintext-risk-acceptance.md)）**：放弃引入 OS 级 DPAPI / Keyring，接受本地 SQLite 明文存储并在导出备份时排除令牌。
 - **安装包数字签名校验（`#04` → [ADR-0004](../docs/adr/0004-streaming-installer-and-checksum-verification.md)）**：放弃 Windows WinTrust Authenticode 校验，统一由流式 SHA-256 与官方 `Checksum Manifest` 保证完整性。
 - **顶栏速率配额胶囊（`#06` → [`CONTEXT.md`](../CONTEXT.md)）**：顶栏 Rate Limit Pill 已退役，仅保留后台限流头解析广播与设置页账号卡说明文案。
-- **待收录「批量 PR 提交」（`#10`）**：已裁撤并删除，保留单应用预填 Issue 提交至 `z-store-catalog`（与 `#29` 开源广场平行共存）。
+- **待收录「批量 PR 提交」（`#10`）**：已裁撤并删除，保留单应用预填 Issue 提交至 `yezi-catalog`（与 `#29` 开源广场平行共存）。
 - **「我的应用」已隐藏筛选签（`#18` 后续精简）**：移除独立「已隐藏」筛选签，隐藏规则统一在规则管理弹窗中管理。
+- **精选页顶部画像状态条与未读信号计数（`d137ace`、`a39be74`）**：已从精选页移除，避免干扰货架主体浏览。
+- **旧版 `get_home_feed`、前端直连更新回退与 WebView 远程插图回退（`2477400`、`6d43083`、`7ef5f67`、`f3b4cde`）**：已全部移除，严格收口 WebView CSP `connect-src`。
 - **Android Shizuku 静默安装（`#06` Issue 04）**：仅作技术预研归档，未合入桌面端生产链路。
 
 ### 3. 工程治理与审查归档（非业务特性）
-- **`#07 code-review-2026-09-20`** 与 **`#12 code-review-2026-10-21`**：分别记录早期代码审查清单与 10-21 安全/工程治理工单。
+- **`#07 code-review-2026-09-20`**、**`#12 code-review-2026-10-21`** 与 **`#41 code-review-2026-11-25`**：分别记录早期代码审查清单、10-21 安全/工程治理工单与 11-25 全仓 Swarm 审计及六轨并行修复记录。
 
 ---
 

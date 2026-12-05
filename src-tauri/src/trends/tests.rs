@@ -348,7 +348,8 @@ fn trend_board_response_serializes_kebab_case_enums() {
     let empty_json = serde_json::to_value(TrendBoardResponse::empty()).unwrap();
     assert_eq!(empty_json["status"], "empty");
 
-    let err_json = serde_json::to_value(TrendBoardResponse::error(TrendErrorKind::RateLimited)).unwrap();
+    let err_json =
+        serde_json::to_value(TrendBoardResponse::error(TrendErrorKind::RateLimited)).unwrap();
     assert_eq!(err_json["status"], "error");
     assert_eq!(err_json["error_kind"], "rate-limited");
 }
@@ -361,7 +362,8 @@ fn parsers_normalize_ids_via_canonical_app_id() {
     assert_eq!(html_items[0].id, "acme/atlas");
     assert_eq!(html_items[0].name, "Acme/Atlas");
 
-    let doforce = r#"{"items":[{"repo":"Foo/Bar","stars":10},{"repo":"codeberg:org/baz","stars":5}]}"#;
+    let doforce =
+        r#"{"items":[{"repo":"Foo/Bar","stars":10},{"repo":"codeberg:org/baz","stars":5}]}"#;
     let doforce_items = parse_doforce_json(doforce).unwrap();
     assert_eq!(doforce_items.len(), 1);
     assert_eq!(doforce_items[0].id, "foo/bar");
