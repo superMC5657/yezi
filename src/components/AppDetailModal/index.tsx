@@ -41,7 +41,6 @@ interface AppDetailModalProps {
   onInstall: (id: string, assetName?: string, customInstallDir?: string) => Promise<any>;
   onLaunch: (id: string) => void;
   onUninstall?: (id: string) => Promise<void> | void;
-  onUnmanage?: (id: string) => Promise<void> | void;
   onToggleFavorite?: (id: string) => void;
   onToggleWatch?: (id: string) => void;
   onOpenDeveloperProfile?: (developer: string) => void;
@@ -74,7 +73,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   onInstall,
   onLaunch,
   onUninstall,
-  onUnmanage,
   onToggleFavorite,
   onToggleWatch,
   onOpenDeveloperProfile,
@@ -448,7 +446,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
           onUninstall={onUninstall}
-          onUnmanage={onUnmanage}
           onOpenAccountSettings={onOpenAccountSettings}
           onClose={onClose}
           onRevealDownload={handleRevealDownload}

@@ -103,25 +103,23 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
             >
               <button
                 type="button"
-                className={`btn-fluent btn-sm ${readmeLang === 'zh-CN' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn-fluent btn-compact ${readmeLang === 'zh-CN' ? 'btn-primary' : 'btn-secondary'}`}
                 onClick={() => setReadmeLang('zh-CN')}
                 disabled={!hasZhVariant || isVariantsLoading}
                 aria-pressed={readmeLang === 'zh-CN'}
                 aria-label={`${t('readme.lang_switch_label')}: ${t('readme.lang_zh')}`}
                 title={t('readme.lang_zh')}
-                style={{ minWidth: '56px' }}
               >
                 <span>{t('readme.lang_zh')}</span>
               </button>
               <button
                 type="button"
-                className={`btn-fluent btn-sm ${readmeLang === 'en-US' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn-fluent btn-compact ${readmeLang === 'en-US' ? 'btn-primary' : 'btn-secondary'}`}
                 onClick={() => setReadmeLang('en-US')}
                 disabled={!hasEnVariant || isVariantsLoading}
                 aria-pressed={readmeLang === 'en-US'}
                 aria-label={`${t('readme.lang_switch_label')}: ${t('readme.lang_en')}`}
                 title={t('readme.lang_en')}
-                style={{ minWidth: '56px' }}
               >
                 <span>{t('readme.lang_en')}</span>
               </button>

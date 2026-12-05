@@ -131,7 +131,7 @@ describe('AppDetailModal in-place app switch', () => {
     );
 
     // Expand asset list on App A
-    const toggleBtn = screen.getByRole('button', { name: /全部资产|All assets/i });
+    const toggleBtn = screen.getByRole('button', { name: /资产|Assets/i });
     fireEvent.click(toggleBtn);
     expect(container.querySelector('.asset-list-scroll')).toBeTruthy();
 
@@ -232,7 +232,7 @@ describe('AppDetailModal in-place app switch', () => {
     });
 
     // App B must NOT show App A's "Open folder" button or refresh success notice
-    expect(screen.queryByRole('button', { name: /打开所在文件夹|Open folder/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /目录|Folder/i })).toBeNull();
     expect(container.querySelector('.modal-tag-success')).toBeNull();
   });
 
@@ -264,7 +264,7 @@ describe('AppDetailModal in-place app switch', () => {
     );
 
     expect(screen.getByText(/2\.0 MB\/s/)).toBeTruthy();
-    const cancelBtn = screen.getByRole('button', { name: '取消下载' }) as HTMLButtonElement;
+    const cancelBtn = screen.getByRole('button', { name: '取消' }) as HTMLButtonElement;
     expect(cancelBtn.disabled).toBe(false);
     fireEvent.click(cancelBtn);
     expect(onCancelDownload).toHaveBeenCalledWith('eugeny/tabby');
@@ -294,7 +294,7 @@ describe('AppDetailModal in-place app switch', () => {
         }}
       />,
     );
-    const cancellingBtn = screen.getByRole('button', { name: '正在取消...' }) as HTMLButtonElement;
+    const cancellingBtn = screen.getByRole('button', { name: '取消中' }) as HTMLButtonElement;
     expect(cancellingBtn.disabled).toBe(true);
 
     // 进入安装阶段隐藏取消下载按钮
@@ -321,7 +321,7 @@ describe('AppDetailModal in-place app switch', () => {
         }}
       />,
     );
-    expect(screen.queryByRole('button', { name: /取消下载|正在取消/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^取消$|^取消中$/ })).toBeNull();
 
     // 仅下载模式同样支持取消下载
     const apkApp = makeApp('acme/apk', 'APK', [
@@ -350,7 +350,7 @@ describe('AppDetailModal in-place app switch', () => {
         }}
       />,
     );
-    expect(screen.getByRole('button', { name: '取消下载' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '取消' })).toBeTruthy();
 
     // 已安装应用的更新下载同样显示取消下载按钮
     const installedApp = makeApp('eugeny/tabby', 'Tabby', [makeAsset({ name: 'tabby-setup.exe' })]);
@@ -378,7 +378,7 @@ describe('AppDetailModal in-place app switch', () => {
         }}
       />,
     );
-    const updateCancelBtn = screen.getByRole('button', { name: '取消下载' });
+    const updateCancelBtn = screen.getByRole('button', { name: '取消' });
     fireEvent.click(updateCancelBtn);
     expect(onCancelDownload).toHaveBeenLastCalledWith('eugeny/tabby');
   });

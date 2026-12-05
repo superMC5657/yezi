@@ -4,9 +4,6 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
-  Trash2,
-  Play,
-  KeyRound,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, ReleaseAsset } from '../../types';
@@ -47,7 +44,6 @@ interface InstallActionsProps {
   onCancelDownload?: () => void;
   onLaunch: (id: string) => void;
   onUninstall?: (id: string) => Promise<void> | void;
-  onUnmanage?: (id: string) => Promise<void> | void;
   onOpenAccountSettings?: () => void;
   onClose: () => void;
   onRevealDownload: () => void;
@@ -85,7 +81,6 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   onCancelDownload,
   onLaunch,
   onUninstall,
-  onUnmanage,
   onOpenAccountSettings,
   onClose,
   onRevealDownload,
@@ -125,18 +120,45 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   const statusTitle = statusLabel;
   const statusText = statusLabel;
   const statusBadge = isUnknown ? 'unknown' : isInstalled && isManaged ? 'managed' : 'none';
+  const renderBusyLabel = (label: string) => (
+    <>
+      <span className="spinner-icon" style={{ width: '12px', height: '12px', borderWidth: '2px' }} />
+      <span>{label}</span>
+    </>
+  );
+
   const cancelDownloadBtn = canCancelDownload && onCancelDownload ? (
     <button
       type="button"
-      className="btn-fluent btn-secondary"
+      className="btn-fluent btn-compact btn-secondary"
       onClick={onCancelDownload}
       disabled={isCancellingDownload}
       title={t('detail.install.cancel_download_title')}
     >
       {isCancellingDownload
-        ? t('detail.install.cancelling_download')
+        ? t('detail.install.cancelling_download_btn')
         : t('detail.install.cancel_download')}
     </button>
+  ) : null;
+
+  const uninstallBtn = onUninstall ? (
+    <InlineConfirmButton
+      variant="danger"
+      confirmVariant="danger"
+      size="compact"
+      confirmText={t('detail.install.confirm_uninstall')}
+      cancelTitle={t('detail.install.cancel_action')}
+      onConfirm={() => onUninstall(app.id)}
+      disabled={isUninstallingGlobal}
+      title={t('detail.install.uninstall_title')}
+      timeoutMs={4000}
+    >
+      {isUninstallingGlobal ? (
+        t('detail.install.uninstalling')
+      ) : (
+        t('detail.install.uninstall_btn')
+      )}
+    </InlineConfirmButton>
   ) : null;
 
   return (
@@ -251,8 +273,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
         {releases && releases.length > 1 && (
           <button
             type="button"
-            className="btn-fluent btn-secondary"
+            className="btn-fluent btn-compact btn-secondary"
             onClick={onToggleShowAllAssets}
+            title={showAllAssets ? undefined : t('detail.install.all_assets_title')}
           >
             {showAllAssets ? (
               t('detail.install.collapse_assets')
@@ -267,36 +290,11 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
 
         {isInstalled ? (
           <>
-            {isExploreMode ? (
-              // 发现与探索模式：纯粹的应用商店体验，不展示任何管理相关操作
-              <>
-                {onUninstall && (
-                  <InlineConfirmButton
-                    variant="danger"
-                    confirmVariant="danger"
-                    confirmText={t('detail.install.confirm_uninstall')}
-                    cancelTitle={t('detail.install.cancel_action')}
-                    onConfirm={() => onUninstall(app.id)}
-                    disabled={isUninstallingGlobal}
-                    title={t('detail.install.uninstall_title')}
-                    timeoutMs={4000}
-                  >
-                    {isUninstallingGlobal ? (
-                      t('detail.install.uninstalling')
-                    ) : (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        <Trash2 size={13} />
-                        <span>{t('detail.install.uninstall_btn')}</span>
-                      </span>
-                    )}
-                  </InlineConfirmButton>
-                )}
-              </>
-            ) : isUnknown ? (
+            {!isExploreMode && isUnknown ? (
               // 未知态中性占位（单色骨架，不可交互）
               <button
                 type="button"
-                className="btn-fluent btn-secondary"
+                className="btn-fluent btn-compact btn-secondary"
                 disabled
                 data-badge="unknown"
                 title={t('detail.install.confirming_status')}
@@ -306,52 +304,15 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                 <span
                   aria-hidden="true"
                   className="skeleton-box"
-                  style={{ width: '64px', height: '12px', borderRadius: '3px', display: 'inline-block' }}
+                  style={{ width: '32px', height: '10px', borderRadius: '3px', display: 'inline-block' }}
                 />
               </button>
             ) : (
-              <>
-                {onUninstall && (
-                  <InlineConfirmButton
-                    variant="danger"
-                    confirmVariant="danger"
-                    confirmText={t('detail.install.confirm_uninstall')}
-                    cancelTitle={t('detail.install.cancel_action')}
-                    onConfirm={() => onUninstall(app.id)}
-                    disabled={isUninstallingGlobal}
-                    title={t('detail.install.uninstall_title')}
-                    timeoutMs={4000}
-                  >
-                    {isUninstallingGlobal ? (
-                      t('detail.install.uninstalling')
-                    ) : (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        <Trash2 size={13} />
-                        <span>{t('detail.install.uninstall_btn')}</span>
-                      </span>
-                    )}
-                  </InlineConfirmButton>
-                )}
-
-                {onUnmanage && (
-                  <InlineConfirmButton
-                    variant="secondary"
-                    confirmVariant="danger"
-                    confirmText={t('detail.install.confirm_unmanage')}
-                    cancelTitle={t('detail.install.cancel_action')}
-                    onConfirm={() => onUnmanage(app.id)}
-                    disabled={isUninstallingGlobal}
-                    title={t('detail.install.unmanage_title')}
-                    timeoutMs={4000}
-                  >
-                    <span>{t('detail.install.unmanage_btn')}</span>
-                  </InlineConfirmButton>
-                )}
-              </>
+              uninstallBtn
             )}
 
-            {/* 卸载/取消管理与主操作「启动」之间留分隔，避免误点相邻的危险按钮 */}
-            {!isUnknown && (onUninstall || (!isExploreMode && onUnmanage)) && (
+            {/* 卸载与主操作「启动」之间留分隔，避免误点相邻的危险按钮 */}
+            {!isUnknown && onUninstall && (
               <span className="install-action-divider" aria-hidden="true" />
             )}
 
@@ -359,36 +320,34 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
 
             <button
               type="button"
-              className="btn-fluent btn-primary"
+              className="btn-fluent btn-compact btn-primary"
               disabled={isUninstallingGlobal || isUnknown}
               onClick={() => onLaunch(app.id)}
               style={isUnknown ? { display: 'none' } : undefined}
             >
-              <Play size={13} strokeWidth={1.5} />
-              <span>{t('app.launch')}</span>
+              {t('app.launch')}
             </button>
           </>
         ) : hasNoReleases && !app.isLoading ? (
           isAuthExpired && onOpenAccountSettings ? (
             <button
               type="button"
-              className="btn-fluent btn-warning"
+              className="btn-fluent btn-compact btn-warning"
               onClick={() => {
                 onClose();
                 onOpenAccountSettings();
               }}
-              style={{ minWidth: '120px' }}
               title={t('detail.install.reauth_title')}
             >
-              <KeyRound size={13} strokeWidth={1.5} />
-              <span>{t('detail.install.reauth_btn')}</span>
+              {t('detail.install.reauth_btn')}
             </button>
           ) : (
             <button
               type="button"
-              className="btn-fluent btn-secondary"
+              className="btn-fluent btn-compact btn-secondary"
               disabled
-              style={{ minWidth: '120px', opacity: 0.6 }}
+              title={t('detail.install.no_matching_asset')}
+              style={{ opacity: 0.6 }}
             >
               {t('detail.install.no_assets_available')}
             </button>
@@ -399,32 +358,26 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
             {downloadedFile && isTauri && (
               <button
                 type="button"
-                className="btn-fluent btn-secondary"
+                className="btn-fluent btn-compact btn-secondary"
                 onClick={onRevealDownload}
                 disabled={isRevealingFolder || isDownloadingOnly}
                 title={t('detail.install.reveal_folder_title')}
               >
-                {isRevealingFolder ? t('detail.install.opening_folder') : t('detail.install.open_folder')}
+                {isRevealingFolder ? t('detail.install.opening_folder_btn') : t('detail.install.open_folder_btn')}
               </button>
             )}
             <button
               type="button"
-              className="btn-fluent btn-primary"
+              className="btn-fluent btn-compact btn-primary"
               onClick={onDownloadPrimary}
               disabled={effectiveIsBusy}
-              style={{ minWidth: '120px' }}
-              title={t('detail.install.download_only_title')}
+              title={downloadedFile ? t('detail.install.redownload_title') : t('detail.install.download_only_title')}
             >
-              {isDownloadingOnly ? (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <span className="spinner-icon" style={{ width: '13px', height: '13px', borderWidth: '2px' }} />
-                  <span>{t('detail.install.downloading_btn')}</span>
-                </span>
-              ) : downloadedFile ? (
-                t('detail.install.redownload')
-              ) : (
-                t('detail.install.download')
-              )}
+              {isDownloadingOnly
+                ? renderBusyLabel(t('detail.install.downloading_btn'))
+                : downloadedFile
+                  ? t('detail.install.redownload')
+                  : t('detail.install.download')}
             </button>
           </>
         ) : (
@@ -432,24 +385,16 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
             {cancelDownloadBtn}
             <button
               type="button"
-              className="btn-fluent btn-primary"
+              className="btn-fluent btn-compact btn-primary"
               onClick={onAction}
               disabled={effectiveIsBusy || Boolean(app.isLoading && hasNoReleases)}
-              style={{ minWidth: '120px', opacity: app.isLoading && hasNoReleases ? 0.75 : 1 }}
+              style={app.isLoading && hasNoReleases ? { opacity: 0.75 } : undefined}
             >
-              {app.isLoading && hasNoReleases ? (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <span className="spinner-icon" />
-                  <span>{t('detail.install.inspecting_version')}</span>
-                </span>
-              ) : effectiveIsInstalling ? (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <span className="spinner-icon" style={{ width: '13px', height: '13px', borderWidth: '2px' }} />
-                  <span>{t('detail.install.installing')}</span>
-                </span>
-              ) : (
-                t('detail.install.install')
-              )}
+              {app.isLoading && hasNoReleases
+                ? renderBusyLabel(t('detail.install.inspecting_version'))
+                : effectiveIsInstalling
+                  ? renderBusyLabel(t('detail.install.installing_btn'))
+                  : t('detail.install.install')}
             </button>
           </>
         )}

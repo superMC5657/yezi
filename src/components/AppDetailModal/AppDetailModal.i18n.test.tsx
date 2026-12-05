@@ -309,8 +309,8 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getByText('当前目标')).toBeTruthy();
     expect(screen.getByText(/目标平台: windows \(x64\) · 类型: zip · 体积: /)).toBeTruthy();
     expect(screen.getByTitle(/官方校验值: abc123def4567890/)).toBeTruthy();
-    expect(screen.getByText('✓ 已选用')).toBeTruthy();
-    expect(screen.getByText('选用此包')).toBeTruthy();
+    expect(screen.getByText('已选')).toBeTruthy();
+    expect(screen.getByText('选用')).toBeTruthy();
     expect(screen.getAllByText('直链').length).toBe(2);
     expect(screen.getAllByTitle('在浏览器中直接下载').length).toBe(2);
     unmount();
@@ -322,9 +322,9 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getByText('Current target')).toBeTruthy();
     expect(screen.getByText(/Target platform: windows \(x64\) · Type: zip · Size: /)).toBeTruthy();
     expect(screen.getByTitle(/Official checksum: abc123def4567890/)).toBeTruthy();
-    expect(screen.getByText('✓ Selected')).toBeTruthy();
-    expect(screen.getByText('Use this package')).toBeTruthy();
-    expect(screen.getAllByText('Direct link').length).toBe(2);
+    expect(screen.getByText('Selected')).toBeTruthy();
+    expect(screen.getByText('Select')).toBeTruthy();
+    expect(screen.getAllByText('Direct').length).toBe(2);
     expect(screen.getAllByTitle('Download directly in your browser').length).toBe(2);
   });
 
@@ -356,7 +356,6 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
       effectiveIsBusy: false,
       onLaunch: () => {},
       onUninstall: () => {},
-      onUnmanage: () => {},
       onOpenAccountSettings: () => {},
       onClose: () => {},
       onRevealDownload: () => {},
@@ -368,7 +367,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     await i18n.changeLanguage('zh-CN');
     const { unmount: unmount1 } = render(<InstallActions {...baseInstallProps} />);
     expect(screen.getByText('推荐版本 · Windows x64')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '全部资产 2' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '资产 2' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '安装' })).toBeTruthy();
     unmount1();
 
@@ -376,11 +375,11 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     await i18n.changeLanguage('en-US');
     const { unmount: unmount2 } = render(<InstallActions {...baseInstallProps} />);
     expect(screen.getByText('Recommended · Windows x64')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'All assets 2' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Assets 2' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Install' })).toBeTruthy();
     unmount2();
 
-    // 3. zh-CN: installed & managed state
+    // 3. zh-CN: installed & managed state (detail modal shows uninstall and launch)
     await i18n.changeLanguage('zh-CN');
     const { unmount: unmount3 } = render(
       <InstallActions
@@ -390,8 +389,8 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
       />,
     );
     expect(screen.getByText('已安装就绪')).toBeTruthy();
-    expect(screen.getByText('取消管理')).toBeTruthy();
-    expect(screen.getByText('卸载应用')).toBeTruthy();
+    expect(screen.queryByText('取消管理')).toBeNull();
+    expect(screen.getByText('卸载')).toBeTruthy();
     expect(screen.getByText('启动')).toBeTruthy();
     unmount3();
 
@@ -405,7 +404,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
       />,
     );
     expect(screen.getByText('Installed and ready')).toBeTruthy();
-    expect(screen.getByText('Unmanage')).toBeTruthy();
+    expect(screen.queryByText('Unmanage')).toBeNull();
     expect(screen.getByText('Uninstall')).toBeTruthy();
     expect(screen.getByText('Launch')).toBeTruthy();
     unmount4();
@@ -513,7 +512,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
       />,
     );
     expect(screen.getByText('获取详情失败: Network 503')).toBeTruthy();
-    expect(screen.getByText('重试加载')).toBeTruthy();
+    expect(screen.getByText('重试')).toBeTruthy();
     unmount1();
 
     // 2. Error state in en-US
