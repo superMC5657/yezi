@@ -38,23 +38,24 @@ afterEach(async () => {
 describe('Settings subcomponents i18n verification', () => {
   it('renders OAuthAccountCard in zh-CN and en-US', async () => {
     await i18n.changeLanguage('zh-CN');
-    const { unmount } = render(<OAuthAccountCard />);
+    const { container, unmount } = render(<OAuthAccountCard />);
     expect(screen.getByText('GitHub 账号')).toBeTruthy();
-    expect(screen.getByText(/登录后享有 5,000 次\/小时配额/)).toBeTruthy();
+    expect(container.querySelector('.settings-row-desc')).toBeNull();
     expect(await screen.findByText('登录')).toBeTruthy();
     unmount();
 
     await i18n.changeLanguage('en-US');
-    render(<OAuthAccountCard />);
+    const enRender = render(<OAuthAccountCard />);
     expect(screen.getByText('GitHub Account')).toBeTruthy();
-    expect(screen.getByText(/Sign in for 5,000 req\/h quota/)).toBeTruthy();
+    expect(enRender.container.querySelector('.settings-row-desc')).toBeNull();
     expect(await screen.findByText('Sign In')).toBeTruthy();
   });
 
   it('renders DataBackupRow in zh-CN and en-US', async () => {
     await i18n.changeLanguage('zh-CN');
-    const { unmount } = render(<DataBackupRow />);
+    const { container, unmount } = render(<DataBackupRow />);
     expect(screen.getByText('导出与备份')).toBeTruthy();
+    expect(container.querySelector('.settings-row-desc')).toBeNull();
     expect(screen.getByText('导出应用列表')).toBeTruthy();
     expect(screen.getByText('导出用户数据')).toBeTruthy();
     expect(screen.getByText('导入用户数据')).toBeTruthy();

@@ -109,10 +109,12 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
 
       expect(screen.getByText('我的应用')).toBeTruthy();
       expect(document.querySelector('.manage-title .count-badge')).toBeNull();
-      expect(screen.getByText('规则')).toBeTruthy();
-      // 顶栏与空列表态各有一个「扫描本地」
-      expect(screen.getAllByRole('button', { name: '扫描本地' })).toHaveLength(2);
+      // 空列表态本身有一个「扫描本地」，顶栏工具收在「更多工具」菜单里
+      expect(screen.getAllByRole('button', { name: '扫描本地' })).toHaveLength(1);
       expect(screen.getByText('暂无已安装应用')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(screen.getByText('规则')).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: '扫描本地' })).toHaveLength(2);
       unmount();
 
       await i18n.changeLanguage('en-US');
@@ -128,9 +130,11 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
 
       expect(screen.getByText('My Apps')).toBeTruthy();
       expect(document.querySelector('.manage-title .count-badge')).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Scan Local' })).toHaveLength(1);
+      expect(screen.getByText('No Installed Apps')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'More Tools' }));
       expect(screen.getByText('Rules')).toBeTruthy();
       expect(screen.getAllByRole('button', { name: 'Scan Local' })).toHaveLength(2);
-      expect(screen.getByText('No Installed Apps')).toBeTruthy();
     });
 
     it('switches installed item action buttons between Chinese and English', async () => {
@@ -277,6 +281,10 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       expect(screen.getByRole('heading', { name: '规则管理' })).toBeTruthy();
       expect(screen.getByText('新建规则')).toBeTruthy();
       expect(screen.getByRole('tab', { name: '全部 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '跳过 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '锁定 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '隐藏 0' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: '已读 0' })).toBeTruthy();
       expect(screen.getByText('跳过 1.3.0')).toBeTruthy();
       expect(screen.getByText('已锁定版本')).toBeTruthy();
       expect(screen.getByText(/生效于: 2023/)).toBeTruthy();
@@ -302,6 +310,10 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       expect(screen.getByRole('heading', { name: 'Rules' })).toBeTruthy();
       expect(screen.getByText('New Rule')).toBeTruthy();
       expect(screen.getByRole('tab', { name: 'All 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Skipped 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Locked 1' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Hidden 0' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Seen 0' })).toBeTruthy();
       expect(screen.getByText('Skip 1.3.0')).toBeTruthy();
       expect(screen.getByText('Version Pinned')).toBeTruthy();
       expect(screen.getByText(/Effective from: .*2023/)).toBeTruthy();
@@ -363,6 +375,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         />,
       );
 
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       const badge = container.querySelector('.manage-actions-cluster .count-badge');
       expect(badge).toBeTruthy();
       expect(badge?.textContent).toBe('2');

@@ -132,14 +132,12 @@ export const AffinityPrivacyRow: React.FC = () => {
       enabled: localEnabled,
       icon: <Monitor size={14} strokeWidth={1.5} />,
       label: 'affinity_privacy.local_source' as const,
-      hint: 'affinity_privacy.local_source_hint' as const,
     },
     {
       id: 'github' as const,
       enabled: githubEnabled,
       icon: <GitHubIcon size={14} />,
       label: 'affinity_privacy.github_source' as const,
-      hint: 'affinity_privacy.github_source_hint' as const,
     },
   ];
 
@@ -153,7 +151,7 @@ export const AffinityPrivacyRow: React.FC = () => {
       data-testid="affinity-privacy-row"
       style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
         <div className="settings-row-info" style={{ flex: 1, minWidth: '240px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <Sparkles size={14} strokeWidth={1.5} />
@@ -184,9 +182,6 @@ export const AffinityPrivacyRow: React.FC = () => {
                 <span>{feedbackText}</span>
               </span>
             )}
-          </div>
-          <div className="settings-row-desc" style={{ marginTop: '4px' }}>
-            {t('affinity_privacy.desc')}
           </div>
         </div>
 
@@ -249,9 +244,6 @@ export const AffinityPrivacyRow: React.FC = () => {
               {source.icon}
               <span>{t(source.label)}</span>
             </span>
-            <div className="settings-row-desc" style={{ marginTop: '2px' }}>
-              {t(source.hint)}
-            </div>
           </div>
           <SegmentedControl
             variant="inset"
