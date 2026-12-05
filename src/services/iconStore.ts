@@ -620,15 +620,6 @@ export function requestIconLocalCache(appId: string | undefined, iconUrl: string
   queueIconFetches([appId ? { id: appId, icon: iconUrl } : iconUrl]);
 }
 
-/** 远端直连触发 `onError` 时清除退避并立即向后端请求缓存读取，成功后通过 `subscribeIconDataReady` 恢复。 */
-export function retryIconFromLocalOrBackend(appId: string | undefined, iconUrl: string): void {
-  if (!isRemoteHttpIconUrl(iconUrl)) return;
-  iconPreloadBackoffUntil.delete(iconUrl);
-  const norm = normalizeIconKey(iconUrl);
-  if (norm) iconPreloadBackoffUntil.delete(norm);
-  queueIconFetches([appId ? { id: appId, icon: iconUrl } : iconUrl]);
-}
-
 /** 对已组装行中的远端图标入队落盘预热（跳过已覆盖项，最多取 `ASSEMBLED_ROW_ICON_QUEUE_CAP` 条）。 */
 export function queueAssembledRowIcons(
   rows: readonly { id?: string; icon?: unknown }[] | undefined,
@@ -775,7 +766,7 @@ function startIconFetch(url: string, ids: Set<string>): void {
       const keys = settleIconFetch(url, aliasSet);
       iconPreloadBackoffUntil.set(url, Date.now() + ICON_PRELOAD_BACKOFF_MS);
       trimBoundedMap(iconPreloadBackoffUntil);
-      // 唤醒等待后端结果的 <AppIcon>：退避期内它们回退为 WebView 直连 <img>。
+      // 唤醒等待后端结果的 <AppIcon>：从占位切换为首字母徽章，不回退 WebView 直连。
       notifyIconDataReady([...keys.urlKeys, ...keys.idKeys]);
       return '';
     });

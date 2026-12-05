@@ -67,7 +67,7 @@ export function getSyncCachedAssetUri(url: string | null | undefined): string | 
   return resolvedAssetMemCache.get(url.trim());
 }
 
-/** 解析远端图片为 `data:` URI（同 URL 并发去重），非真实运行时或非候选 URL 原样返回。 */
+/** 解析远端图片为 `data:` URI（同 URL 并发去重），非真实运行时或非候选 URL 原样返回；真实运行时失败返回空串以防 WebView 直连。 */
 export function resolveCachedAssetUri(url: string, appId?: string): Promise<string> {
   const key = url.trim();
   if (!key || !isRealTauriRuntime() || !isCacheableAssetUrl(key)) {
@@ -80,11 +80,13 @@ export function resolveCachedAssetUri(url: string, appId?: string): Promise<stri
   const p = tauriApi
     .fetchOrCacheAssetUrl(key, appId ?? '')
     .then((res) => {
-      const out = typeof res === 'string' && res ? res : key;
-      if (out.startsWith('data:')) remember(key, out);
-      return out;
+      if (typeof res === 'string' && res.startsWith('data:')) {
+        remember(key, res);
+        return res;
+      }
+      return '';
     })
-    .catch(() => key)
+    .catch(() => '')
     .finally(() => {
       inflightAssetPromises.delete(key);
     });
@@ -163,14 +165,16 @@ export function prepareInitialHtml(baseHtml: string): PreparedMarkdownHtml {
   return { html: changed ? doc.body.innerHTML : baseHtml, pending: Array.from(pending) };
 }
 
-/** 以已解析映射回填占位（未解析者保持占位，等待后续批次）。 */
+/** 以已解析映射回填占位（解析失败时保持透明占位，不回填远端 URL）。 */
 function applyResolved(html: string, resolved: Map<string, string>): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   for (const img of Array.from(doc.querySelectorAll(`img[${PENDING_SRC_ATTR}]`))) {
     const orig = img.getAttribute(PENDING_SRC_ATTR) || '';
     const out = resolved.get(orig);
     if (out !== undefined) {
-      img.setAttribute('src', out);
+      if (out.startsWith('data:')) {
+        img.setAttribute('src', out);
+      }
       img.removeAttribute(PENDING_SRC_ATTR);
     }
   }
@@ -178,7 +182,12 @@ function applyResolved(html: string, resolved: Map<string, string>): string {
     const cands = parseSrcset(img.getAttribute(PENDING_SRCSET_ATTR) || '');
     const ready = cands.every((c) => !isCacheableAssetUrl(c.url) || resolved.has(c.url));
     if (ready) {
-      img.setAttribute('srcset', buildSrcset(cands, (u) => resolved.get(u) ?? u));
+      const allResolved = cands.every(
+        (c) => !isCacheableAssetUrl(c.url) || (resolved.get(c.url) ?? '').startsWith('data:'),
+      );
+      if (allResolved) {
+        img.setAttribute('srcset', buildSrcset(cands, (u) => resolved.get(u) ?? u));
+      }
       img.removeAttribute(PENDING_SRCSET_ATTR);
     }
   }

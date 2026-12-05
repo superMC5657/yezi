@@ -44,6 +44,21 @@ describe('CachedAvatar', () => {
     expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledWith(AVATAR, '');
   });
 
+  it('真实 Tauri：后端失败或返回非 data: 时保持首字母圆形徽章，不挂远端 <img>', async () => {
+    w['__TAURI_INTERNALS__'] = { invoke: vi.fn() };
+    api.fetchOrCacheAssetUrl.mockRejectedValueOnce(new Error('offline'));
+    const { container, rerender } = render(<CachedAvatar src={AVATAR} login="octocat" size={18} />);
+    await flush();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[role="img"]')?.textContent).toBe('O');
+
+    api.fetchOrCacheAssetUrl.mockResolvedValueOnce(AVATAR);
+    rerender(<CachedAvatar src={`${AVATAR}&r=2`} login="octocat" size={18} />);
+    await flush();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[role="img"]')?.textContent).toBe('O');
+  });
+
   it('非 Tauri：原链直出，不调用后端', () => {
     const { container } = render(<CachedAvatar src={AVATAR} login="octocat" size={28} />);
     expect(container.querySelector('img')?.getAttribute('src')).toBe(AVATAR);

@@ -111,15 +111,20 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     expect(imgSrcs(result.current).every((s) => s.startsWith('data:image/png'))).toBe(true);
   });
 
-  it('后端回退原链（如超 5MB 动图）时回填原地址', async () => {
+  it('后端返回原链或抛错时保持透明占位且不暴露远端 URL', async () => {
     api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) => url);
     const { result } = renderHook(() => useResolvedMarkdownImages(`<img src="${GIF}">`, 'o/r'));
     await flush();
-    expect(imgSrcs(result.current)).toEqual([GIF]);
+    expect(imgSrcs(result.current)).toEqual([ASSET_PLACEHOLDER_SRC]);
+    expect(result.current).not.toContain(GIF);
     expect(getSyncCachedAssetUri(GIF)).toBeUndefined();
+    await expect(resolveCachedAssetUri(GIF)).resolves.toBe('');
+
+    api.fetchOrCacheAssetUrl.mockRejectedValueOnce(new Error('network error'));
+    await expect(resolveCachedAssetUri(PNG)).resolves.toBe('');
   });
 
-  it('srcset 未解析前摘除，解析后以 data: 重建', async () => {
+  it('srcset 未解析前摘除，解析后以 data: 重建；部分失败时不还原远端 srcset', async () => {
     api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) => dataFor(url));
     const html = `<img src="${PNG}" srcset="${PNG} 1x, https://example.com/b@2x.png 2x">`;
     const prepared = prepareInitialHtml(html);
@@ -130,6 +135,18 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     const srcset = doc.querySelector('img')?.getAttribute('srcset') || '';
     expect(srcset).toContain('data:image/png;base64,iVBO 1x');
     expect(srcset).not.toContain('https://');
+
+    __resetAssetCacheForTests();
+    api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) =>
+      url === PNG ? dataFor(url) : url,
+    );
+    const { result: partialFail } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    await flush();
+    const partialDoc = new DOMParser().parseFromString(partialFail.current, 'text/html');
+    const imgEl = partialDoc.querySelector('img');
+    expect(imgEl?.getAttribute('srcset')).toBeNull();
+    expect(imgEl?.getAttribute('data-yezi-srcset')).toBeNull();
+    expect(partialFail.current).not.toContain('https://');
   });
 });
 
