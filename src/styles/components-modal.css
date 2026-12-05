@@ -477,6 +477,15 @@
   flex-shrink: 0;
 }
 
+/* 应用详情主操作栏按钮统一最小宽度，保证同排与跨状态尺寸一致（排除纯图标正方形取消钮） */
+.install-action-buttons .btn-fluent:not(.btn-icon-only) {
+  min-width: calc(56px * var(--font-scale));
+}
+
+.asset-list-scroll .detail-asset-btn {
+  min-width: calc(56px * var(--font-scale));
+}
+
 /* 管理/危险操作组与主操作之间的竖向分隔 */
 .install-action-divider {
   width: 1px;

@@ -309,7 +309,6 @@ export const App: React.FC = () => {
     handleBatchInstallApp,
     handleQuickInstall,
     handleLaunchApp,
-    handleUnmanageApp,
     handleUninstallApp,
     updateRules,
     handleSkipVersion,
@@ -721,7 +720,6 @@ export const App: React.FC = () => {
             onInstall={handleInstallApp}
             onLaunch={handleLaunchApp}
             onUninstall={handleUninstallApp}
-            onUnmanage={handleUnmanageApp}
             onToggleFavorite={handleToggleFavorite}
             onToggleWatch={handleToggleWatch}
             onOpenDeveloperProfile={(owner) => setSelectedDeveloper(owner)}

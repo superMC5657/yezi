@@ -168,6 +168,7 @@ describe('CSS button scale & inverted optical parity', () => {
 
   it('does not override .btn-icon-only padding in modal install-action-buttons', () => {
     expect(modalCss).not.toMatch(/\.install-action-buttons\s+\.btn-fluent\s*\{/);
+    expect(modalCss).toMatch(/\.install-action-buttons\s+\.btn-fluent:not\(\.btn-icon-only\)\s*\{[^}]*min-width:\s*calc\(56px \* var\(--font-scale\)\);/s);
     expect(modalCss).toMatch(/\.modal-header-btn\.modal-close-btn\s*\{[^}]*position:\s*relative;/s);
   });
 });
@@ -478,16 +479,24 @@ describe('Component sibling button parity', () => {
 
     const installBtns = container.querySelectorAll('.install-action-buttons button.btn-fluent');
     expect(installBtns.length).toBeGreaterThanOrEqual(2);
+    installBtns.forEach((btn) => {
+      expect(btn.className).toContain('btn-compact');
+      expect((btn as HTMLElement).style.minWidth).toBe('');
+      expect(btn.querySelector('svg')).toBeNull();
+    });
     // 展开全部资产列表并验证资产行双按钮同为 28px btn-compact
     fireEvent.click(installBtns[0]);
     const assetBtns = container.querySelectorAll('.detail-asset-btn.btn-fluent.btn-compact');
     expect(assetBtns.length).toBe(4);
+    const readmeLangBtns = container.querySelectorAll('.readme-lang-header button.btn-fluent.btn-compact');
+    expect(readmeLangBtns.length).toBe(2);
 
     const uninstallBtn = container.querySelector('.install-action-buttons button.btn-danger') as HTMLElement;
     expect(uninstallBtn).toBeTruthy();
     fireEvent.click(uninstallBtn);
     const cancelBtn = container.querySelector('.install-action-buttons button.btn-icon-only') as HTMLElement;
     expect(cancelBtn).toBeTruthy();
+    expect(cancelBtn.className).toContain('btn-compact');
     expect(cancelBtn.style.width).toBe('');
     expect(cancelBtn.style.padding).toBe('');
   });

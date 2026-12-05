@@ -130,8 +130,8 @@
   font-size: var(--font-md);
 }
 
-.readme-lang-header .btn-fluent.btn-sm {
-  min-width: 56px;
+.readme-lang-header .btn-fluent {
+  min-width: calc(56px * var(--font-scale));
 }
 
 .readme-lang-header .btn-fluent:disabled {
