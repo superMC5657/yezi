@@ -8,7 +8,7 @@ import * as socialApi from './api/social';
 import { isTauri, tauriInvoke } from './api/client';
 
 export { isTauri, tauriInvoke };
-export { UNVERIFIED_ASSET_MARKER } from './api/installer';
+export { UNVERIFIED_ASSET_MARKER, DOWNLOAD_CANCELLED_MARKER, isCancelledDownloadError } from './api/installer';
 
 /** 分类页 / 最新入库页的后端分页结果。 */
 export interface FeedPageResult {
@@ -72,6 +72,7 @@ export const CMD = {
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
   downloadAsset: 'download_asset',
+  cancelDownload: 'cancel_download',
   showFileInFolder: 'show_file_in_folder',
   openFolder: 'open_folder',
   uninstallApp: 'uninstall_app',
@@ -241,6 +242,7 @@ export const tauriApi = {
   getInstalledApps: installerApi.getInstalledApps,
   installApp: installerApi.installApp,
   downloadAsset: installerApi.downloadAsset,
+  cancelDownload: installerApi.cancelDownload,
   showFileInFolder: installerApi.showFileInFolder,
   openFolder: installerApi.openFolder,
   uninstallApp: installerApi.uninstallApp,

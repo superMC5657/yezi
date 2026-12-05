@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   AppSummary,
+  DownloadTaskItem,
   InstalledApp,
   isInstalledVersionEditable,
   UpdateCheckProgressPayload,
@@ -51,6 +52,7 @@ import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
 import { InlineVersionEditor } from './InstalledView/InlineVersionEditor';
 import { CheckProgressBanner } from './InstalledView/CheckProgressBanner';
+import { DownloadTaskRow } from './InstalledView/DownloadTaskRow';
 import { lazyNamed } from '../lib/lazyNamed';
 import { queueAssembledRowIcons } from '../services/iconStore';
 import { normalizeId, parseCanonicalCoord } from '../services/normalizeId';
@@ -64,6 +66,7 @@ import {
   buildRulesMap,
   buildUpdatesMap,
   computeInstalledStats,
+  filterAndSortDownloadTasks,
   inferInstalledFallbackPlatforms,
   selectUpdatableInstalled,
   filterAndSortInstalledApps,
@@ -82,6 +85,7 @@ const EMPTY_INSTALLED: InstalledApp[] = [];
 const EMPTY_APPS: AppSummary[] = [];
 const EMPTY_UPDATES: UpdateItem[] = [];
 const EMPTY_RULES: UpdateRule[] = [];
+const EMPTY_DOWNLOADS: DownloadTaskItem[] = [];
 const NOOP = () => {};
 
 interface InstalledViewProps extends AppContextProps {
@@ -93,6 +97,12 @@ interface InstalledViewProps extends AppContextProps {
   installedApps?: InstalledApp[];
   apps?: AppSummary[];
   uninstallingAppIds?: Set<string>;
+  downloadTasks?: DownloadTaskItem[];
+  onCancelDownload?: (id: string) => Promise<void> | void;
+  onDismissDownloadTask?: (id: string) => void;
+  onClearFinishedDownloads?: () => void;
+  onRetryDownloadTask?: (task: DownloadTaskItem) => void;
+  onRevealDownloadFile?: (path: string) => void;
   /** 可用更新快照（读库或手动检查结果）；命中的已装行就地呈现版本差与更新动作。 */
   updates?: UpdateItem[];
   isChecking?: boolean;
@@ -138,6 +148,12 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     apps = EMPTY_APPS,
     installingIds,
     uninstallingAppIds: rawUninstallingAppIds,
+    downloadTasks: rawDownloadTasks,
+    onCancelDownload: rawOnCancelDownload,
+    onDismissDownloadTask: rawOnDismissDownloadTask,
+    onClearFinishedDownloads: rawOnClearFinishedDownloads,
+    onRetryDownloadTask: rawOnRetryDownloadTask,
+    onRevealDownloadFile: rawOnRevealDownloadFile,
     updates: rawUpdates,
     isChecking: rawIsChecking,
     isUpdatingAll: rawIsUpdatingAll,
@@ -169,6 +185,12 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const installedApps = rawInstalledApps ?? myApps?.filteredInstalledApps ?? EMPTY_INSTALLED;
   const effectiveInstallingIds = installingIds ?? myApps?.installingAppIds;
   const uninstallingAppIds = rawUninstallingAppIds ?? myApps?.uninstallingAppIds;
+  const downloadTasks = rawDownloadTasks ?? myApps?.downloadTasks ?? EMPTY_DOWNLOADS;
+  const onCancelDownload = rawOnCancelDownload ?? myApps?.handleCancelDownload;
+  const onDismissDownloadTask = rawOnDismissDownloadTask ?? myApps?.handleDismissDownloadTask;
+  const onClearFinishedDownloads = rawOnClearFinishedDownloads ?? myApps?.handleClearFinishedDownloads;
+  const onRetryDownloadTask = rawOnRetryDownloadTask ?? myApps?.handleRetryDownloadTask;
+  const onRevealDownloadFile = rawOnRevealDownloadFile ?? myApps?.handleRevealDownloadFile;
   const updates = rawUpdates ?? myApps?.filteredUpdates ?? EMPTY_UPDATES;
   const isChecking = rawIsChecking ?? myApps?.isCheckingUpdates ?? false;
   const hasLiftedBatchState = rawIsUpdatingAll !== undefined || myApps !== undefined;
@@ -212,7 +234,9 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   };
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<InstalledFilterTabId>(focusUpdates ? 'updatable' : 'all');
+  const [activeTab, setActiveTab] = useState<InstalledFilterTabId>(
+    focusUpdates ? 'updatable' : 'all',
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<InstalledSortOrder>('recent');
   const [expandedChangelogId, setExpandedChangelogId] = useState<string | null>(null);
@@ -295,6 +319,15 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     [installedApps, rulesByAppId, updatesById],
   );
   const hasUpdates = updatableItems.length > 0;
+
+  const visibleDownloadTasks = useMemo(
+    () => filterAndSortDownloadTasks(downloadTasks, searchQuery),
+    [downloadTasks, searchQuery],
+  );
+  const hasFinishedDownloads = useMemo(
+    () => downloadTasks.some((task) => task.status !== 'downloading' && task.status !== 'installing'),
+    [downloadTasks],
+  );
 
   const visibleApps = useMemo(
     () =>
@@ -410,6 +443,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     { id: 'all', label: t('installed.filter_all'), count: stats.allCount },
     { id: 'updatable', label: t('installed.filter_updatable'), count: stats.updatableCount },
     { id: 'frozen', label: t('installed.filter_frozen'), count: stats.frozenCount },
+    { id: 'downloads', label: t('installed.filter_downloads'), count: visibleDownloadTasks.length },
   ];
 
   const hasBatchUpdatePrimary = Boolean(hasUpdates && onBatchUpdateAll);
@@ -537,7 +571,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
 
       {isChecking && <CheckProgressBanner progress={checkProgress} />}
 
-      {(installedApps.length > 0 || isPlatformFilteredEmpty) && (
+      {(installedApps.length > 0 || isPlatformFilteredEmpty || downloadTasks.length > 0) && (
         <ManageFilterBar<InstalledFilterTabId>
           tabs={filterTabs}
           activeTab={activeTab}
@@ -550,24 +584,76 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             clearLabel: t('installed.clear_search'),
           }}
           rightExtra={
-            <button
-              type="button"
-              className="btn-fluent btn-secondary btn-compact"
-              onClick={() => setSortOrder((prev) => (prev === 'recent' ? 'name' : 'recent'))}
-              title={`${t('installed.sort_tooltip')} · ${
-                sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')
-              }`}
-            >
-              <ArrowUpDown size={13} strokeWidth={1.5} />
-              <span className="manage-sort-label">
-                {sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')}
-              </span>
-            </button>
+            activeTab === 'downloads' ? (
+              hasFinishedDownloads && onClearFinishedDownloads ? (
+                <button
+                  type="button"
+                  className="btn-fluent btn-secondary btn-compact"
+                  onClick={onClearFinishedDownloads}
+                >
+                  <span>{t('installed.downloads_clear_finished')}</span>
+                </button>
+              ) : undefined
+            ) : (
+              <button
+                type="button"
+                className="btn-fluent btn-secondary btn-compact"
+                onClick={() => setSortOrder((prev) => (prev === 'recent' ? 'name' : 'recent'))}
+                title={`${t('installed.sort_tooltip')} · ${
+                  sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')
+                }`}
+              >
+                <ArrowUpDown size={13} strokeWidth={1.5} />
+                <span className="manage-sort-label">
+                  {sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')}
+                </span>
+              </button>
+            )
           }
         />
       )}
 
-      {installedApps.length === 0 && loadError ? (
+      {activeTab === 'downloads' ? (
+        visibleDownloadTasks.length === 0 ? (
+          downloadTasks.length === 0 ? (
+            <EmptyState
+              icon={<DownloadCloud size={40} strokeWidth={1.5} />}
+              title={t('installed.downloads_empty_title')}
+              description={t('installed.downloads_empty_desc')}
+            />
+          ) : (
+            <EmptyState
+              icon={<Search size={36} strokeWidth={1.5} />}
+              title={t('installed.no_match_title')}
+              description={t('installed.no_match_desc')}
+              action={
+                <button
+                  type="button"
+                  className="btn-fluent btn-secondary btn-compact"
+                  onClick={() => setSearchQuery('')}
+                >
+                  {t('installed.clear_search')}
+                </button>
+              }
+            />
+          )
+        ) : (
+          <div className="installed-list-container manage-panel">
+            {visibleDownloadTasks.map((task) => (
+              <DownloadTaskRow
+                key={task.appId}
+                task={task}
+                apps={apps}
+                onOpenDetail={onOpenDetail}
+                onCancel={onCancelDownload}
+                onRetry={onRetryDownloadTask}
+                onDismiss={onDismissDownloadTask}
+                onRevealFile={onRevealDownloadFile}
+              />
+            ))}
+          </div>
+        )
+      ) : installedApps.length === 0 && loadError ? (
         <EmptyState
           icon={<AlertTriangle size={40} strokeWidth={1.5} />}
           title={t('installed.load_failed_title')}

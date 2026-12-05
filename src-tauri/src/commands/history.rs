@@ -301,16 +301,10 @@ mod export_file_tests {
 
     #[test]
     fn import_user_data_syncs_in_memory_mirror() {
-        let state = crate::AppState {
-            db: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::db::Database::open_in_memory().unwrap(),
-            )),
-            catalog: crate::github::CatalogService::with_items(vec![]),
-            mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-            github_token: std::sync::Mutex::new(None),
-            sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-        };
+        let state = crate::AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+        );
         let json = r#"{"version":1,"settings":{"active_mirror":"https://mirror.example.com"}}"#;
         let res = super::import_user_data_inner(&state, json, false).unwrap();
         assert_eq!(res.settings_applied, 1);

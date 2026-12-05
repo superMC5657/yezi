@@ -41,6 +41,23 @@ pub struct AppState {
     pub sync_lock: tokio::sync::Mutex<()>,
     /// 启动后台静默同步是否已完成并产生更新（前端订阅就绪后一次性消费清零，防漏接事件）。
     pub startup_catalog_synced: std::sync::atomic::AtomicBool,
+    /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
+    pub downloads: crate::installer::DownloadRegistry,
+}
+
+#[cfg(test)]
+impl AppState {
+    pub(crate) fn test_with(db: Database, catalog: CatalogService) -> Self {
+        Self {
+            db: Arc::new(Mutex::new(db)),
+            catalog,
+            mirror: Mutex::new(MirrorManager::new()),
+            github_token: Mutex::new(None),
+            sync_lock: tokio::sync::Mutex::new(()),
+            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+            downloads: crate::installer::DownloadRegistry::new(),
+        }
+    }
 }
 
 /// 集中统一秒级 Unix 时间戳，替换各模块手写 SystemTime::now() 样板。
@@ -407,6 +424,7 @@ pub fn run() {
                 github_token: Mutex::new(saved_token.clone()),
                 sync_lock: tokio::sync::Mutex::new(()),
                 startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+                downloads: crate::installer::DownloadRegistry::new(),
             };
             app.manage(state);
 
@@ -552,6 +570,7 @@ pub fn run() {
             commands::get_installed_apps,
             commands::install_app,
             commands::download_asset,
+            commands::cancel_download,
             commands::show_file_in_folder,
             commands::open_folder,
             commands::uninstall_app,

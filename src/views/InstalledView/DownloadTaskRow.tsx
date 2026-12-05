@@ -1,0 +1,194 @@
+import React from 'react';
+import { useTranslation } from 'react-i18next';
+import { AlertTriangle, CheckCircle2, FolderOpen, RotateCcw, X } from 'lucide-react';
+import type { AppSummary, DownloadTaskItem } from '../../types';
+import { AppIconFrame } from '../../components/AppIconFrame';
+import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
+import { rowClickHandler } from '../manage/rowClick';
+
+interface DownloadTaskRowProps {
+  task: DownloadTaskItem;
+  apps: AppSummary[];
+  onOpenDetail?: (id: string) => void;
+  onCancel?: (id: string) => void;
+  onRetry?: (task: DownloadTaskItem) => void;
+  onDismiss?: (id: string) => void;
+  onRevealFile?: (path: string) => void;
+}
+
+const MODE_LABEL_KEY = {
+  install: 'installed.download_mode_install',
+  update: 'installed.download_mode_update',
+  download_only: 'installed.download_mode_only',
+} as const;
+
+export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
+  task,
+  apps,
+  onOpenDetail,
+  onCancel,
+  onRetry,
+  onDismiss,
+  onRevealFile,
+}) => {
+  const { t } = useTranslation();
+  const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon, task.iconBg);
+  const isDownloading = task.status === 'downloading';
+  const isInstalling = task.status === 'installing';
+  const isCompleted = task.status === 'completed';
+  const isCancelled = task.status === 'cancelled';
+  const isError = task.status === 'error';
+
+  const progressPct =
+    task.totalBytes > 0
+      ? Math.min(100, Math.round((task.downloadedBytes / task.totalBytes) * 100))
+      : isCompleted || isInstalling
+        ? 100
+        : 65;
+
+  const progressSummary = isDownloading
+    ? task.isCancelling
+      ? t('installed.download_status_cancelling')
+      : task.totalBytes > 0
+        ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
+        : task.downloadedBytes > 0
+          ? `${formatBytes(task.downloadedBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
+          : task.message || t('installed.download_status_preparing')
+    : isInstalling
+      ? t('installed.download_status_installing')
+      : isCompleted
+        ? t('installed.download_status_completed')
+        : isCancelled
+          ? t('installed.download_status_cancelled')
+          : task.message || t('installed.download_status_failed');
+
+  return (
+    <div className="installed-list-row manage-row">
+      <div
+        className={`manage-row-main ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
+        onClick={rowClickHandler(onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined)}
+      >
+        <div className="manage-identity">
+          <AppIconFrame
+            size="md"
+            icon={iconInfo.icon}
+            name={task.appName}
+            appId={task.rawAppId}
+            iconBg={iconInfo.iconBg}
+            onClick={onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined}
+            title={onOpenDetail ? t('app.view_details') : undefined}
+          />
+
+          <div className="manage-identity-text" style={{ flex: 1, minWidth: 0 }}>
+            <div className="manage-title-line">
+              <span
+                className={`manage-app-name ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
+                title={onOpenDetail ? t('app.view_details') : undefined}
+              >
+                {task.appName}
+              </span>
+              <span className="manage-micro-tag is-method">{t(MODE_LABEL_KEY[task.mode])}</span>
+              {task.assetName && (
+                <span
+                  style={{
+                    fontSize: 'var(--font-xs)',
+                    color: 'var(--text-tertiary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={task.assetName}
+                >
+                  {task.assetName}
+                </span>
+              )}
+            </div>
+
+            <div className="manage-meta-line" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}>
+              <div className={`download-task-status${isError ? ' is-error' : ''}`}>
+                {isDownloading && <RotateCcw size={11} className="icon-spin" aria-hidden="true" />}
+                {isInstalling && <RotateCcw size={11} className="icon-spin" aria-hidden="true" />}
+                {isCompleted && <CheckCircle2 size={11} className="download-task-status-icon-success" aria-hidden="true" />}
+                {isError && <AlertTriangle size={11} aria-hidden="true" />}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {progressSummary}
+                </span>
+              </div>
+              {(isDownloading || isInstalling) && (
+                <div className="install-progress-bar-container" style={{ marginTop: 0, maxWidth: '360px' }}>
+                  <div
+                    className="install-progress-bar"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="manage-row-actions" data-row-click-ignore>
+          <div className="installed-actions-group">
+            {isDownloading && onCancel && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-secondary"
+                disabled={task.isCancelling}
+                onClick={() => onCancel(task.rawAppId)}
+                title={t('installed.cancel_download_tooltip')}
+              >
+                {task.isCancelling
+                  ? t('installed.download_status_cancelling')
+                  : t('installed.cancel_download')}
+              </button>
+            )}
+
+            {isInstalling && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-secondary"
+                disabled
+              >
+                {t('installed.download_status_installing')}
+              </button>
+            )}
+
+            {isCompleted && task.filePath && onRevealFile && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-secondary"
+                onClick={() => onRevealFile(task.filePath!)}
+                title={t('detail.install.reveal_folder_title')}
+              >
+                <FolderOpen size={13} strokeWidth={1.5} />
+                <span>{t('detail.install.open_folder')}</span>
+              </button>
+            )}
+
+            {(isCancelled || isError) && onRetry && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-secondary"
+                onClick={() => onRetry(task)}
+              >
+                <RotateCcw size={12} strokeWidth={1.5} />
+                <span>{t('installed.retry_download')}</span>
+              </button>
+            )}
+
+            {!isDownloading && !isInstalling && onDismiss && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-ghost btn-icon-only"
+                onClick={() => onDismiss(task.appId)}
+                aria-label={t('installed.remove_download_record')}
+                title={t('installed.remove_download_record')}
+              >
+                <X size={13} strokeWidth={1.5} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

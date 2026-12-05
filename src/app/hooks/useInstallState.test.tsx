@@ -1,11 +1,20 @@
 /** 测试 `useInstallState` 的安装/卸载、无校验资产确认门禁与加载错误状态。 */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InstalledApp } from '../../types';
-import { UNVERIFIED_ASSET_MARKER } from '../../services/api';
+import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
+import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
 
 const mocks = vi.hoisted(() => ({
   installApp: vi.fn(),
+  downloadAsset: vi.fn(),
+  cancelDownload: vi.fn(async () => true),
+  onDownloadProgress: vi.fn(async (cb: (p: DownloadProgressPayload) => void) => {
+    mocks.progressCb = cb;
+    return () => {
+      mocks.progressCb = undefined;
+    };
+  }),
+  progressCb: undefined as ((p: DownloadProgressPayload) => void) | undefined,
   launchApp: vi.fn(async () => {}),
   uninstallApp: vi.fn(async () => {}),
   unmanageApp: vi.fn(async () => {}),
@@ -21,6 +30,9 @@ vi.mock('../../services/api', async () => {
     tauriApi: new Proxy(actual.tauriApi, {
       get: (target, prop) => {
         if (prop === 'installApp') return mocks.installApp;
+        if (prop === 'downloadAsset') return mocks.downloadAsset;
+        if (prop === 'cancelDownload') return mocks.cancelDownload;
+        if (prop === 'onDownloadProgress') return mocks.onDownloadProgress;
         if (prop === 'launchApp') return mocks.launchApp;
         if (prop === 'uninstallApp') return mocks.uninstallApp;
         if (prop === 'unmanageApp') return mocks.unmanageApp;
@@ -465,5 +477,136 @@ describe('useInstallState：大小写归一锁与取消管理错误捕获', () =
     expect(rendered.result.current.installedApps).toHaveLength(1);
     expect(deps.onAppRemoved).not.toHaveBeenCalled();
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('db locked'), 'error');
+  });
+});
+
+describe('useInstallState：全局下载任务与协同取消', () => {
+  it('进度事件推进 downloading -> installing -> 安装完成自动移除', async () => {
+    const { rendered } = renderInstall();
+    let release!: (v: InstalledApp) => void;
+    mocks.installApp.mockImplementationOnce(
+      () => new Promise<InstalledApp>((resolve) => { release = resolve; }),
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = rendered.result.current.handleInstallApp('Eugeny/Tabby', 'tabby-setup.exe');
+    });
+
+    await waitFor(() => expect(mocks.progressCb).toBeDefined());
+    expect(rendered.result.current.downloadTasks).toHaveLength(1);
+    expect(rendered.result.current.downloadTasks[0].status).toBe('downloading');
+
+    act(() => {
+      mocks.progressCb?.({
+        task_id: 'eugeny/tabby',
+        downloaded_bytes: 512,
+        total_bytes: 1024,
+        speed_bytes_per_sec: 256,
+        state: 'downloading',
+        file_name: 'tabby-setup.exe',
+      });
+    });
+    expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(512);
+    expect(rendered.result.current.downloadTasks[0].speedBytesPerSec).toBe(256);
+
+    act(() => {
+      mocks.progressCb?.({
+        task_id: 'eugeny/tabby',
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        speed_bytes_per_sec: 0,
+        state: 'installing',
+      });
+    });
+    expect(rendered.result.current.downloadTasks[0].status).toBe('installing');
+
+    await act(async () => {
+      release(makeInstalled('eugeny/tabby'));
+      await pending;
+    });
+    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+  });
+
+  it('download_only 完成后保留 completed 状态与文件路径', async () => {
+    const { rendered } = renderInstall();
+    const res: DownloadAssetResult = {
+      file_path: 'C:\\Downloads\\app.apk',
+      file_name: 'app.apk',
+      dir: 'C:\\Downloads',
+      sha256: 'abc',
+      verified: true,
+    };
+    mocks.downloadAsset.mockResolvedValueOnce(res);
+
+    await act(async () => {
+      await rendered.result.current.handleDownloadAsset('acme/apk', 'app.apk');
+    });
+
+    expect(rendered.result.current.downloadTasks).toHaveLength(1);
+    expect(rendered.result.current.downloadTasks[0].status).toBe('completed');
+    expect(rendered.result.current.downloadTasks[0].filePath).toBe('C:\\Downloads\\app.apk');
+    expect(rendered.result.current.installingAppIds.size).toBe(0);
+  });
+
+  it('取消下载调用 cancelDownload、释放并发锁、弹 info toast 并支持清空', async () => {
+    const { rendered, deps } = renderInstall();
+    let rejectInstall!: (err: unknown) => void;
+    mocks.installApp.mockImplementationOnce(
+      () => new Promise<InstalledApp>((_resolve, reject) => { rejectInstall = reject; }),
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = rendered.result.current.handleInstallApp('acme/slow', 'slow.exe');
+    });
+
+    await act(async () => {
+      await rendered.result.current.handleCancelDownload('acme/slow');
+    });
+    expect(mocks.cancelDownload).toHaveBeenCalledWith('acme/slow');
+    expect(rendered.result.current.downloadTasks[0].isCancelling).toBe(true);
+
+    await act(async () => {
+      rejectInstall(`${DOWNLOAD_CANCELLED_MARKER} 下载已取消`);
+      await pending.catch(() => undefined);
+    });
+
+    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+    expect(rendered.result.current.installingAppIds.size).toBe(0);
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
+
+    act(() => {
+      rendered.result.current.handleClearFinishedDownloads();
+    });
+    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+  });
+
+  it('命中 unverified-asset-required 时清理占位下载任务', async () => {
+    const { rendered } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/unverified`);
+
+    await act(async () => {
+      await rendered.result.current.handleInstallApp('acme/unverified');
+    });
+
+    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+    expect(rendered.result.current.unverifiedInstallPrompt).toEqual({
+      id: 'acme/unverified',
+      assetName: undefined,
+      customInstallDir: undefined,
+    });
+  });
+
+  it('识别 Error(download-cancelled: ...) 为主动取消而非错误态', async () => {
+    const { rendered, deps } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(new Error(`${DOWNLOAD_CANCELLED_MARKER} aborted`));
+
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp('acme/err-cancel')).rejects.toBeInstanceOf(Error);
+    });
+
+    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
   });
 });
