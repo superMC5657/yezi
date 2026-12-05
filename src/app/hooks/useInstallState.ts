@@ -9,6 +9,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi, UNVERIFIED_ASSET_MARKER } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
+import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
 
 /** 无校验资产待确认状态：后端拒绝后挂起，待用户在警示弹窗确认后重试。 */
@@ -158,6 +159,7 @@ export function useInstallState({
           opts.allowUnverified,
         );
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
+        invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
         removeDownloadTask(key);
         opts.onSuccessToast?.(installed);

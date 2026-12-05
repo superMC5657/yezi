@@ -211,13 +211,18 @@ fn apply_304_repo_refresh(
     }
 }
 
-/// 304 零开销复用 seam：release 未变 + 本地有完整缓存（releases 非空 + readme 非空）直接复用；
-/// 经 `heal_cached_detail` 统一自愈（过滤无效资产、重算分类/平台并叠加收录库精校字段），时间戳收敛 now_secs。
+/// 304 零开销复用 seam：仅当 ETag 缓存载荷的版本与本地完整详情一致（且 releases/readme 非空）时直接复用；
+/// 版本漂移（如轻量检查已把 ETag 推进到新版本）时返回 `None`，落入 `decide_detail_release` 用新载荷重建。
 fn reuse_304_cached(
     cached_detail: Option<&AppDetail>,
     catalog_item: Option<&CatalogItem>,
+    release_payload: Option<&str>,
 ) -> Option<AppDetail> {
     let existing = cached_detail?;
+    let payload_tag = release_payload.and_then(super::release_fetch::extract_release_tag)?;
+    if existing.core.latest_version.trim() != payload_tag {
+        return None;
+    }
     if existing.releases.is_empty() || existing.readme_markdown.trim().is_empty() {
         return None;
     }
@@ -505,9 +510,11 @@ impl CatalogService {
         }
 
         if matches!(release_outcome, EtagGetOutcome::NotModified) {
-            if let Some(mut detail) =
-                reuse_304_cached(cached_detail.as_ref(), catalog_item.as_ref())
-            {
+            if let Some(mut detail) = reuse_304_cached(
+                cached_detail.as_ref(),
+                catalog_item.as_ref(),
+                prefetch.release_payload.as_deref(),
+            ) {
                 if let Some(ref ri) = repo_info {
                     apply_304_repo_refresh(&mut detail, ri, catalog_item.as_ref(), &owner, &repo);
                 }

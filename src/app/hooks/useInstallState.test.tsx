@@ -609,4 +609,23 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
   });
+
+  it('安装或更新成功后派发 yezi:detail-cache-invalidate 驱逐对应详情内存缓存', async () => {
+    const { rendered } = renderInstall();
+    const events: string[][] = [];
+    const listener = (e: Event) => {
+      const ids = (e as CustomEvent<{ ids?: string[] }>).detail?.ids ?? [];
+      events.push(ids);
+    };
+    window.addEventListener('yezi:detail-cache-invalidate', listener);
+    try {
+      mocks.installApp.mockResolvedValueOnce(makeInstalled('acme/atlas', { version: 'v0.2.3' }));
+      await act(async () => {
+        await rendered.result.current.handleUpdateApp('Acme/Atlas');
+      });
+      expect(events).toContainEqual(['Acme/Atlas', 'acme/atlas']);
+    } finally {
+      window.removeEventListener('yezi:detail-cache-invalidate', listener);
+    }
+  });
 });

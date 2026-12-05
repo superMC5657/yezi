@@ -174,6 +174,44 @@ impl Database {
         Ok(())
     }
 
+    /// 仅当 `app_details.latest_version` 与给定版本不一致时，将 `cached_at` 置 0 使 TTL 立即过期
+    /// （保留行记录以便离线降级与简介/图标兜底）。
+    pub fn expire_app_detail_if_version_differs(
+        &self,
+        app_id: &str,
+        latest_version: &str,
+    ) -> Result<bool> {
+        let clean_id = clean(app_id);
+        let ver = latest_version.trim();
+        if clean_id.is_empty() || ver.is_empty() {
+            return Ok(false);
+        }
+        let rows = self.exec_write(
+            "UPDATE app_details SET cached_at = 0 WHERE app_id = ?1 AND TRIM(latest_version) != ?2",
+            params![clean_id, ver],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// 仅当 `app_details.latest_version` 与给定版本一致时，刷新 `cached_at` 延长保鲜期。
+    pub fn touch_app_detail_if_version_matches(
+        &self,
+        app_id: &str,
+        latest_version: &str,
+        new_cached_at: i64,
+    ) -> Result<bool> {
+        let clean_id = clean(app_id);
+        let ver = latest_version.trim();
+        if clean_id.is_empty() || ver.is_empty() {
+            return Ok(false);
+        }
+        let rows = self.exec_write(
+            "UPDATE app_details SET cached_at = ?1 WHERE app_id = ?2 AND TRIM(latest_version) = ?3",
+            params![new_cached_at, clean_id, ver],
+        )?;
+        Ok(rows > 0)
+    }
+
     /// 写入或更新 `app_details` 行。
     pub fn save_app_detail(&self, app_id: &str, detail: &AppDetail) -> Result<()> {
         let clean_id = clean(app_id);
@@ -428,5 +466,85 @@ mod tests {
         assert_eq!(got.core.platforms, vec!["windows"]);
         assert!(got.readme_markdown.is_empty());
         assert!(got.changelog.is_empty());
+    }
+
+    #[test]
+    fn expire_and_touch_app_detail_respect_version_matching_and_trimming() {
+        let db = Database::open_in_memory().unwrap();
+        let detail = AppDetail {
+            core: AppCore {
+                id: "acme/tool".to_string(),
+                name: "Tool".to_string(),
+                description_en: None,
+                owner: "acme".to_string(),
+                repo: "tool".to_string(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: String::new(),
+                stars: 0,
+                forks: 0,
+                license: String::new(),
+                latest_version: " v0.2.1 ".to_string(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_verified: false,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: vec![],
+                is_cataloged: None,
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+            changelog: String::new(),
+            readme_markdown: String::new(),
+            readme_variants: None,
+            releases: Vec::new(),
+            cached_at: Some(1_000),
+            is_stale: None,
+            is_private: false,
+        };
+        db.save_app_detail("acme/tool", &detail).unwrap();
+
+        // 同版本不应过期，且支持首尾空白裁剪。
+        assert!(!db
+            .expire_app_detail_if_version_differs("acme/tool", "v0.2.1")
+            .unwrap());
+        assert!(db.get_app_detail("acme/tool", Some(3600)).unwrap().is_some());
+
+        // 不匹配版本不得被 touch 续命。
+        assert!(!db
+            .touch_app_detail_if_version_matches("acme/tool", "v0.2.3", 9_999)
+            .unwrap());
+        // 匹配版本可正常 touch 续命。
+        assert!(db
+            .touch_app_detail_if_version_matches("acme/tool", " v0.2.1 ", 9_999)
+            .unwrap());
+        assert_eq!(
+            db.get_app_detail("acme/tool", None)
+                .unwrap()
+                .unwrap()
+                .cached_at,
+            Some(9_999)
+        );
+
+        // 版本不一致时将 cached_at 置 0 使 TTL 失效，但行仍保留供离线降级读取。
+        assert!(db
+            .expire_app_detail_if_version_differs("acme/tool", " v0.2.3 ")
+            .unwrap());
+        assert!(db.get_app_detail("acme/tool", Some(3600)).unwrap().is_none());
+        let retained = db.get_app_detail("acme/tool", None).unwrap().unwrap();
+        assert_eq!(retained.cached_at, Some(0));
+        assert_eq!(retained.core.latest_version.trim(), "v0.2.1");
+
+        // 空参数为安全空操作。
+        assert!(!db
+            .expire_app_detail_if_version_differs("acme/tool", "   ")
+            .unwrap());
+        assert!(!db
+            .touch_app_detail_if_version_matches("   ", "v0.2.1", 123)
+            .unwrap());
     }
 }
