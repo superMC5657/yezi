@@ -1,4 +1,4 @@
-import type { AppSummary, TrendRepo } from '../../types';
+import type { AppSummary, TrendBoardResponse, TrendRepo, TrendRepoResponseItem } from '../../types';
 
 /** 趋势榜单测试夹具（榜单快照、trending HTML 片段、doforce 数据及富卡构造器）。 */
 export function makeTrendRepo(overrides: Partial<TrendRepo> & { id: string }): TrendRepo {
@@ -109,6 +109,63 @@ export function doforceEdgeFixture(): Record<string, unknown>[] {
 
 export function repoIds(repos: TrendRepo[]): string[] {
   return repos.map((r) => r.id);
+}
+
+/** 将 `TrendRepo` 转为后端 `get_trend_board` 的 snake_case 响应项。 */
+export function toTrendRepoResponseItem(r: TrendRepo): TrendRepoResponseItem {
+  return {
+    id: r.id,
+    name: r.name,
+    owner: r.owner,
+    repo: r.repo,
+    stars: r.stars,
+    ...(r.starsGained !== undefined ? { stars_gained: r.starsGained } : {}),
+    ...(r.forks !== undefined ? { forks: r.forks } : {}),
+    ...(r.description !== undefined ? { description: r.description } : {}),
+    ...(r.url !== undefined ? { url: r.url } : {}),
+  };
+}
+
+/** 构造与 `trendingHtmlFixture` 对齐的后端 `get_trend_board` 响应夹具。 */
+export function trendBoardResponseFixture(overrides?: Partial<TrendBoardResponse>): TrendBoardResponse {
+  const repos: TrendRepoResponseItem[] = [
+    {
+      id: 'acme/atlas',
+      name: 'acme/atlas',
+      owner: 'acme',
+      repo: 'atlas',
+      stars: 12000,
+      stars_gained: 1234,
+      forks: 400,
+      description: 'Atlas desc',
+      url: 'https://github.com/acme/atlas',
+    },
+    {
+      id: 'acme/beacon',
+      name: 'acme/beacon',
+      owner: 'acme',
+      repo: 'beacon',
+      stars: 1500,
+      stars_gained: 1,
+      description: 'Beacon desc',
+      url: 'https://github.com/acme/beacon',
+    },
+    {
+      id: 'acme/comet',
+      name: 'acme/comet',
+      owner: 'acme',
+      repo: 'comet',
+      stars: 1200,
+      forks: 60,
+      url: 'https://github.com/acme/comet',
+    },
+  ];
+  return {
+    repos,
+    status: 'ok',
+    stale: false,
+    ...overrides,
+  };
 }
 
 /**

@@ -15,6 +15,8 @@ import type {
   SearchListCacheEntry,
   SimilarAppsResponse,
   SyncCatalogResult,
+  TrendBoardId,
+  TrendBoardResponse,
 } from '../../types';
 import {
   CMD,
@@ -545,4 +547,15 @@ export async function getLicenseAllowlist(): Promise<LicenseAllowlistResult> {
     enabled: raw.enabled !== false,
     allowed: raw.allowed.filter((s): s is string => typeof s === 'string'),
   };
+}
+
+export async function getTrendBoard(
+  board: TrendBoardId,
+  opts?: { language?: string; category?: string; forceRefresh?: boolean },
+): Promise<TrendBoardResponse> {
+  const args: Record<string, unknown> = { board };
+  if (opts?.language !== undefined) args.language = opts.language;
+  if (opts?.category !== undefined) args.category = opts.category;
+  if (opts?.forceRefresh !== undefined) args.forceRefresh = opts.forceRefresh;
+  return tauriInvoke<TrendBoardResponse>(CMD.getTrendBoard, args);
 }

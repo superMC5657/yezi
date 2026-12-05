@@ -19,6 +19,7 @@ pub mod repositories;
 pub mod scanner;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod trends;
 pub mod userdata;
 pub mod window_size;
 pub mod z_log;
@@ -565,9 +566,7 @@ pub fn run() {
             commands::get_favorite_entries,
             commands::toggle_favorite,
             commands::test_proxy,
-            commands::fetch_trends_text,
-            commands::get_trend_board_cache,
-            commands::save_trend_board_cache,
+            commands::get_trend_board,
             commands::scan_and_match_local_apps,
             commands::import_matched_apps,
             commands::list_custom_scan_dirs,

@@ -1,6 +1,6 @@
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../api';
-import { utf8ByteLength } from '../trends';
+import { utf8ByteLength } from '../../lib/utf8';
 import { normalizeId } from '../normalizeId';
 import { recordSharedRepoCards } from '../repoEnrichCache';
 import { createSerializedKeyWriter } from '../../lib/serializedKeyWriter';

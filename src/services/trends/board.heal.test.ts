@@ -290,13 +290,11 @@ describe('createTrendBoardSession 生命周期与会话隔离', () => {
     }
   });
 
-  it('会话生命周期不重写榜单 L2：dispose、图标与平台变更均不触发 save_trend_board_cache', async () => {
+  it('会话生命周期不触碰无关后台写盘：dispose、图标与平台变更仅更新镜像', async () => {
     vi.spyOn(clientModule, 'isTauri', 'get').mockReturnValue(true);
-    const savedKeys: string[] = [];
-    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd, args) => {
-      if (cmd === CMD.saveTrendBoardCache) {
-        savedKeys.push(String((args as { cacheKey?: unknown })?.cacheKey ?? ''));
-      }
+    const invokeCalls: string[] = [];
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd) => {
+      invokeCalls.push(cmd);
       if (cmd === CMD.getRepoCardsBatch) return [];
       return undefined;
     });
@@ -321,6 +319,8 @@ describe('createTrendBoardSession 生命周期与会话隔离', () => {
     });
     session.dispose();
     await new Promise((r) => setTimeout(r, 20));
-    expect(savedKeys).toEqual([]);
+    expect(
+      invokeCalls.filter((c) => c !== CMD.getRepoCardsBatch && c !== CMD.getConfirmedIconsBatch),
+    ).toEqual([]);
   });
 });

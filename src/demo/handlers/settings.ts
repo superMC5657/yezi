@@ -4,9 +4,11 @@ import type {
   ImportUserDataCounts,
   ProxyTestResult,
   RuntimeConfigPayload,
+  TrendBoardId,
+  TrendBoardResponse,
 } from '../../types';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
-import { demoTrendsTextForUrl } from '../fixtures';
+import { demoTrendBoard } from '../fixtures';
 import { demoStore, persistDemo } from '../demoState';
 import { parseCollectionDeepLink } from '../../utils/collectionShare';
 import { argStr, warnUnknownArgs, type InvokeArgs } from './common';
@@ -137,8 +139,14 @@ export function handleTestProxy(): ProxyTestResult {
   return { success: true, latency_ms: 80, message: 'demo' };
 }
 
-export function handleFetchTrendsText(a: InvokeArgs): string {
-  return demoTrendsTextForUrl(argStr(a, 'url'));
+const DEMO_BOARDS: readonly TrendBoardId[] = ['daily', 'weekly', 'monthly', 'new', 'rising', 'healthy'];
+
+export function handleGetTrendBoard(a: InvokeArgs): TrendBoardResponse {
+  const raw = argStr(a, 'board');
+  const board: TrendBoardId = (DEMO_BOARDS as readonly string[]).includes(raw)
+    ? (raw as TrendBoardId)
+    : 'weekly';
+  return demoTrendBoard(board);
 }
 
 export function handleOpenUrl(a: InvokeArgs): null {

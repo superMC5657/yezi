@@ -94,7 +94,7 @@ import {
   handleUnmanageApp,
 } from './handlers/installer';
 import {
-  handleFetchTrendsText,
+  handleGetTrendBoard,
   handleGetCliDeepLink,
   handleGetRuntimeConfig,
   handleGetSettings,
@@ -275,10 +275,6 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetConfirmedIconsBatch(a);
     case 'fetch_or_cache_asset_url':
       return handleFetchOrCacheAssetUrl(a);
-    // 趋势榜 L2 快照：演示站每次从内置快照现算，读恒为未命中、写为空操作
-    case 'get_trend_board_cache':
-    case 'save_trend_board_cache':
-      return null;
     case 'get_affinity_profile_summary':
       return handleGetAffinityProfileSummary();
     case 'sync_affinity_signals':
@@ -386,8 +382,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleSwitchMirror(a);
     case 'test_proxy':
       return handleTestProxy();
-    case 'fetch_trends_text':
-      return handleFetchTrendsText(a);
+    case 'get_trend_board':
+      return handleGetTrendBoard(a);
     case 'get_runtime_config':
       return handleGetRuntimeConfig();
     case 'get_settings':
