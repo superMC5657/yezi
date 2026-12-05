@@ -9,6 +9,14 @@ fn parse_release_payload(text: &str) -> Result<GitHubReleaseResponse, serde_json
     serde_json::from_str::<GitHubReleaseResponse>(text)
 }
 
+/// 从 `releases/latest` JSON 载荷提取非空 `tag_name`（已去首尾空白）。
+pub(crate) fn extract_release_tag(payload: &str) -> Option<String> {
+    parse_release_payload(payload)
+        .ok()
+        .map(|r| r.tag_name.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
 /// shallow 决议投影来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShallowSource {
@@ -265,17 +273,22 @@ pub(crate) fn decide_detail_release(
     }
 }
 
-/// 执行 release 请求后的缓存副作用：`touch` 时刷新详情 `cached_at`，有 ETag 时落库条件请求缓存。
+/// 执行 release 请求后的缓存副作用：仅当传入已验证的非空 `resolved_tag` 时，
+/// 按版本一致续期或使旧详情 TTL 失效；无版本时不延长 `cached_at`；有 ETag 时落库条件请求缓存。
 pub(crate) fn apply_release_cache_effects(
     db: &crate::db::Database,
     release_endpoint: &str,
     app_id: &str,
+    resolved_tag: Option<&str>,
     touch: bool,
     cache_to_save: Option<(String, String)>,
     now_secs: i64,
 ) {
-    if touch {
-        let _ = db.touch_app_detail(app_id, now_secs);
+    if let Some(tag) = resolved_tag.map(str::trim).filter(|t| !t.is_empty()) {
+        let _ = db.expire_app_detail_if_version_differs(app_id, tag);
+        if touch {
+            let _ = db.touch_app_detail_if_version_matches(app_id, tag, now_secs);
+        }
     }
     if let Some((etag, payload)) = cache_to_save {
         let _ = db.save_etag(release_endpoint, &etag, &payload, now_secs);
@@ -501,6 +514,7 @@ mod tests {
             &db,
             ep,
             "o/r",
+            Some("v1"),
             true,
             Some(("W/\"e\"".to_string(), "{\"tag_name\":\"v1\"}".to_string())),
             1700000000,
@@ -511,8 +525,52 @@ mod tests {
             Some("{\"tag_name\":\"v1\"}")
         );
         // 全空调用同样不炸（stale 穿透 touch=false + 无落库形状）。
-        super::apply_release_cache_effects(&db, ep, "o/r", false, None, 1700000000);
+        super::apply_release_cache_effects(&db, ep, "o/r", None, false, None, 1700000000);
         assert_eq!(db.get_etag(ep).unwrap().as_deref(), Some("W/\"e\""));
+    }
+
+    #[test]
+    fn apply_release_cache_effects_expires_mismatch_and_touches_match() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let ep = "https://api.github.com/repos/o/r/releases/latest";
+        let mut row = sample_row();
+        row.core.latest_version = "v0.2.1".to_string();
+        db.save_app_detail("o/r", &row).unwrap();
+        db.touch_app_detail("o/r", 1_000).unwrap();
+
+        // 1. 不同版本：即使 touch=true 也必须使旧详情 TTL 失效（cached_at = 0），绝不续命。
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_000);
+        assert_eq!(
+            db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
+            Some(0)
+        );
+
+        // 2. 版本一致：touch=true 刷新 cached_at；touch=false 保持原值。
+        row.core.latest_version = "v0.2.3".to_string();
+        db.save_app_detail("o/r", &row).unwrap();
+        db.touch_app_detail("o/r", 1_000).unwrap();
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), false, None, 2_000);
+        assert_eq!(
+            db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
+            Some(1_000)
+        );
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_500);
+        assert_eq!(
+            db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
+            Some(2_500)
+        );
+
+        // 3. resolved_tag 为 None 或空白时，即使 touch=true 也不得延长 cached_at。
+        super::apply_release_cache_effects(&db, ep, "o/r", None, true, None, 3_000);
+        assert_eq!(
+            db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
+            Some(2_500)
+        );
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("   "), true, None, 3_500);
+        assert_eq!(
+            db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
+            Some(2_500)
+        );
     }
 
     #[test]

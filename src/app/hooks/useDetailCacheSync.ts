@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { AppDetail, AppDetailViewModel, AppSummary } from '../../types';
 import { tauriApi } from '../../services/api';
+import { normalizeId } from '../../services/normalizeId';
 import { admitIconCycleResult, admitIconHit, getBufferedIcon } from '../../services/iconStore';
 import type { CatalogListsStore } from './useCatalogLists';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatalogBase } from '../selectors';
@@ -78,6 +79,51 @@ function findCuratedEntry(
   return fullCatalogApps?.find(matches) ?? apps.find(matches) ?? localApps?.find(matches);
 }
 
+export const DETAIL_CACHE_INVALIDATE_EVENT = 'yezi:detail-cache-invalidate';
+
+/** 通知详情内存缓存按应用 ID 驱逐旧快照，防止检查更新或安装后弹窗仍展示过期版本。 */
+export function invalidateDetailMemoryCache(ids: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  const deduped = Array.from(new Set(ids.map((s) => s.trim()).filter(Boolean)));
+  if (deduped.length === 0) return;
+  window.dispatchEvent(new CustomEvent(DETAIL_CACHE_INVALIDATE_EVENT, { detail: { ids: deduped } }));
+}
+
+/** 按给定应用 ID（含别名与 owner/repo 键）驱逐详情内存缓存；`rawIds` 缺省清空全表，空数组空操作。 */
+function evictDetailMemoryCache(cache: Map<string, AppDetail>, rawIds?: readonly string[]): void {
+  if (rawIds === undefined) {
+    cache.clear();
+    return;
+  }
+  if (rawIds.length === 0) return;
+  const targets = new Set<string>();
+  for (const raw of rawIds) {
+    const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    const norm = normalizeId(raw);
+    if (trimmed) targets.add(trimmed);
+    if (norm) {
+      targets.add(norm);
+      if (!norm.includes(':')) {
+        targets.add(`github.com/${norm}`);
+      }
+    }
+  }
+  if (targets.size === 0) return;
+  for (const [k, val] of cache.entries()) {
+    const keyLower = k.toLowerCase();
+    const idNorm = normalizeId(val.id);
+    const repoLower = val.owner && val.repo ? `${val.owner}/${val.repo}`.toLowerCase() : '';
+    if (
+      targets.has(keyLower) ||
+      targets.has(val.id.toLowerCase()) ||
+      (idNorm && targets.has(idNorm)) ||
+      (repoLower && targets.has(repoLower))
+    ) {
+      cache.delete(k);
+    }
+  }
+}
+
 /** 管理详情内存快照、后台 ETag 条件探查及卡片列表/趋势富卡同步。 */
 export function useDetailCacheSync({
   catalogLists,
@@ -105,19 +151,27 @@ export function useDetailCacheSync({
   const localAppsRef = useRef<readonly AppSummary[] | undefined>(localApps);
   localAppsRef.current = localApps;
 
-  // 收录库或 OAuth 登录态变更时清空详情内存快照，避免展示过期收录字段或登出/401 后残留私有仓库详情
+  // 收录库或 OAuth 登录态变更时清空详情内存快照，避免展示过期收录字段或登出/401 后残留私有仓库详情；
+  // 发现新版本或安装/更新完成时按应用 ID 精准驱逐内存快照。
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const clearCache = () => {
-      appDetailMemoryCache.current.clear();
+      evictDetailMemoryCache(appDetailMemoryCache.current);
+    };
+    const handleInvalidate = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ ids?: unknown }>).detail;
+      if (!Array.isArray(detail?.ids)) return;
+      evictDetailMemoryCache(appDetailMemoryCache.current, detail.ids);
     };
     window.addEventListener('yezi:custom-apps-changed', clearCache);
     window.addEventListener('yezi:catalog-synced', clearCache);
     window.addEventListener('yezi:oauth-changed', clearCache);
+    window.addEventListener(DETAIL_CACHE_INVALIDATE_EVENT, handleInvalidate);
     return () => {
       window.removeEventListener('yezi:custom-apps-changed', clearCache);
       window.removeEventListener('yezi:catalog-synced', clearCache);
       window.removeEventListener('yezi:oauth-changed', clearCache);
+      window.removeEventListener(DETAIL_CACHE_INVALIDATE_EVENT, handleInvalidate);
     };
   }, []);
 

@@ -393,4 +393,34 @@ describe('useUpdatesState：大小写归一与隐藏目录同步', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('freeze fail'), 'error');
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('hide fail'), 'error');
   });
+
+  it('流式发现更新与手动检查完成后派发 yezi:detail-cache-invalidate 驱逐旧详情缓存', async () => {
+    const { rendered } = renderUpdates();
+    await flush();
+    const events: string[][] = [];
+    const listener = (e: Event) => {
+      const ids = (e as CustomEvent<{ ids?: string[] }>).detail?.ids ?? [];
+      events.push(ids);
+    };
+    window.addEventListener('yezi:detail-cache-invalidate', listener);
+    try {
+      act(() => {
+        subs.updateItemFound.emit(makeUpdate('acme/atlas', { latest_version: 'v0.2.3' }));
+      });
+      expect(events).toContainEqual(['acme/atlas']);
+
+      events.length = 0;
+      mocks.checkForUpdates.mockResolvedValue([makeUpdate('acme/atlas', { latest_version: 'v0.2.3' })]);
+      mocks.getCachedUpdates.mockResolvedValue([
+        makeUpdate('acme/atlas', { latest_version: 'v0.2.3' }),
+        makeUpdate('beta/bravo', { latest_version: 'v2.0.0' }),
+      ]);
+      await act(async () => {
+        await rendered.result.current.handleCheckUpdates();
+      });
+      expect(events).toContainEqual(['acme/atlas', 'beta/bravo']);
+    } finally {
+      window.removeEventListener('yezi:detail-cache-invalidate', listener);
+    }
+  });
 });

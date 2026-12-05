@@ -976,4 +976,42 @@ describe('useDetailCacheSync：官方主页同步', () => {
       }),
     );
   });
+
+  it('yezi:detail-cache-invalidate 按应用 ID（含 owner/repo 与 github.com 别名）精准驱逐内存缓存且保留其他应用', () => {
+    const { result } = renderSync();
+    const targetDetail = makeDetail({
+      id: 'acme/atlas',
+      owner: 'acme',
+      repo: 'atlas',
+      latest_version: 'v0.2.1',
+    });
+    const otherDetail = makeDetail({
+      id: 'beta/bravo',
+      owner: 'beta',
+      repo: 'bravo',
+      latest_version: 'v1.0.0',
+    });
+    result.current.appDetailMemoryCache.current.set('acme/atlas', targetDetail);
+    result.current.appDetailMemoryCache.current.set('github.com/acme/atlas', targetDetail);
+    result.current.appDetailMemoryCache.current.set('beta/bravo', otherDetail);
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('yezi:detail-cache-invalidate', {
+          detail: { ids: ['https://github.com/ACME/Atlas'] },
+        }),
+      );
+    });
+
+    expect(result.current.appDetailMemoryCache.current.has('acme/atlas')).toBe(false);
+    expect(result.current.appDetailMemoryCache.current.has('github.com/acme/atlas')).toBe(false);
+    expect(result.current.appDetailMemoryCache.current.has('beta/bravo')).toBe(true);
+
+    // 空数组或缺失 ids 必须空操作，不得误清空其余缓存。
+    act(() => {
+      window.dispatchEvent(new CustomEvent('yezi:detail-cache-invalidate', { detail: { ids: [] } }));
+      window.dispatchEvent(new CustomEvent('yezi:detail-cache-invalidate', { detail: {} }));
+    });
+    expect(result.current.appDetailMemoryCache.current.has('beta/bravo')).toBe(true);
+  });
 });

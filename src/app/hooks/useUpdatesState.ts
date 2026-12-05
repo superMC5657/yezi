@@ -12,6 +12,7 @@ import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
 import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
+import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 
 interface UpdateInstallExecutor {
   applyUpdate: (id: string) => Promise<void>;
@@ -72,6 +73,7 @@ export function useUpdatesState({
       ctx,
       tauriApi.onUpdateItemFound((item) => {
         if (!ctx.mounted) return;
+        invalidateDetailMemoryCache([item.app_id]);
         setUpdates((prev) => {
           const idx = prev.findIndex((u) => u.app_id.toLowerCase() === item.app_id.toLowerCase());
           if (idx >= 0) {
@@ -292,6 +294,10 @@ export function useUpdatesState({
         // 快照缺席时回退网络回包
       }
       setUpdates(displayed);
+      invalidateDetailMemoryCache([
+        ...freshUpdates.map((u) => u.app_id),
+        ...displayed.map((u) => u.app_id),
+      ]);
       let rules: UpdateRule[] = [];
       try {
         rules = await tauriApi.getUpdateRules();

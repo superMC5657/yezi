@@ -133,14 +133,26 @@ pub(crate) struct PreparedDownload {
 }
 
 /// 获取详情并择取待下载资产；与实际下载分离，便于安装流程先执行校验门禁。
-pub(crate) async fn select_download_asset(
-    state: &State<'_, AppState>,
+/// 未指定具体资产名时（点击更新/一键安装）绕过详情 TTL 做条件请求重验，并禁止在已知更高版本时回退下载过期旧版。
+pub(crate) async fn select_download_asset_with_sources(
+    state: &AppState,
+    sources: crate::repositories::DetailSources<'_>,
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
 ) -> Result<(crate::models::AppDetail, ReleaseAsset), String> {
-    let detail =
-        super::catalog_detail::get_app_details(state.clone(), app_id.to_string(), None).await?;
+    let clean_id = super::require_app_id(app_id)?;
+    let detail = if asset_name.is_none() {
+        crate::repositories::detail_service::resolve_app_detail_revalidated(
+            state, sources, &clean_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        crate::repositories::detail_service::resolve_app_detail(state, sources, &clean_id, false)
+            .await
+            .map_err(|e| e.to_string())?
+    };
 
     let selected_asset = if let Some(target_name) = asset_name {
         detail
@@ -160,6 +172,23 @@ pub(crate) async fn select_download_asset(
         .ok_or_else(|| missing_asset_err.to_string())?;
 
     Ok((detail, asset))
+}
+
+/// 获取详情并择取待下载资产；与实际下载分离，便于安装流程先执行校验门禁。
+pub(crate) async fn select_download_asset(
+    state: &State<'_, AppState>,
+    app_id: &str,
+    asset_name: Option<&str>,
+    missing_asset_err: &str,
+) -> Result<(crate::models::AppDetail, ReleaseAsset), String> {
+    select_download_asset_with_sources(
+        state,
+        crate::repositories::DetailSources::default(),
+        app_id,
+        asset_name,
+        missing_asset_err,
+    )
+    .await
 }
 
 pub(crate) async fn prepare_and_download_asset(
@@ -457,5 +486,141 @@ mod download_fallback_tests {
 
         assert!(err.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER));
         assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade() {
+        use super::select_download_asset_with_sources;
+        use crate::models::{AppCore, AppDetail};
+        use crate::repositories::DetailSources;
+        use crate::test_support::{serve, Reply};
+
+        fn cached_v021_detail() -> AppDetail {
+            AppDetail {
+                core: AppCore {
+                    id: "acme/tool".to_string(),
+                    name: "Tool".to_string(),
+                    description_en: None,
+                    owner: "acme".to_string(),
+                    repo: "tool".to_string(),
+                    icon: String::new(),
+                    icon_bg: String::new(),
+                    description: "Real tool".to_string(),
+                    stars: 1,
+                    forks: 0,
+                    license: "MIT".to_string(),
+                    latest_version: "v0.2.1".to_string(),
+                    category: "external".to_string(),
+                    category_name: "跨平台开源".to_string(),
+                    is_verified: false,
+                    forge: Some("github".to_string()),
+                    forge_host: Some("github.com".to_string()),
+                    homepage: None,
+                    platforms: vec!["windows".to_string()],
+                    is_cataloged: None,
+                    source: None,
+                    status: None,
+                    added_at: None,
+                    alternatives: Vec::new(),
+                },
+                changelog: "## v0.2.1".to_string(),
+                readme_markdown: "# Tool".to_string(),
+                readme_variants: None,
+                releases: vec![mk_asset(
+                    "https://github.com/acme/tool/releases/download/v0.2.1/app-setup.exe",
+                )],
+                cached_at: Some(crate::now_secs()),
+                is_stale: None,
+                is_private: false,
+            }
+        }
+
+        // 1. 即使 app_details 在 TTL 内仍为 v0.2.1，点击更新（asset_name = None）也跳过 TTL 重验并拿到 v0.2.3 资产。
+        let state = crate::AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        state
+            .db()
+            .unwrap()
+            .save_app_detail("acme/tool", &cached_v021_detail())
+            .unwrap();
+
+        let srv_ok = serve(|req| {
+            if req.contains("/releases/latest") {
+                Reply::ok(
+                    serde_json::json!({
+                        "tag_name": "v0.2.3",
+                        "body": "new",
+                        "assets": [{
+                            "name": "tool-0.2.3-setup.exe",
+                            "size": 20_000_000,
+                            "browser_download_url": "https://github.com/acme/tool/releases/download/v0.2.3/tool-0.2.3-setup.exe"
+                        }]
+                    })
+                    .to_string(),
+                )
+            } else if req.contains("/readme") {
+                Reply::ok("# Tool")
+            } else {
+                Reply::ok(r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#)
+            }
+        })
+        .await;
+        let sources_ok = DetailSources {
+            github_api_base: Some(&srv_ok.base),
+            forge: None,
+        };
+        let (detail, asset) = select_download_asset_with_sources(
+            &state,
+            sources_ok,
+            "acme/tool",
+            None,
+            "missing asset",
+        )
+        .await
+        .expect("revalidation should fetch v0.2.3 asset");
+        assert_eq!(detail.core.latest_version, "v0.2.3");
+        assert_eq!(asset.name, "tool-0.2.3-setup.exe");
+
+        // 2. 离线回退到 is_stale=true 的 v0.2.1，但 update_results 已知 v0.2.3：必须拒绝静默下载旧版。
+        let state_offline = crate::AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        {
+            let db = state_offline.db().unwrap();
+            let mut old = cached_v021_detail();
+            old.releases[0].size_bytes = 20_000_000;
+            db.save_app_detail("acme/tool", &old).unwrap();
+            db.save_update_check(&crate::db::UpdateCheckRow {
+                app_id: "acme/tool".to_string(),
+                app_name: "Tool".to_string(),
+                installed_version: "v0.2.0".to_string(),
+                latest_version: "v0.2.3".to_string(),
+                has_update: true,
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+                checked_at: crate::now_secs(),
+            })
+            .unwrap();
+        }
+        let srv_fail = serve(|_| Reply::status("500 Internal Server Error")).await;
+        let sources_fail = DetailSources {
+            github_api_base: Some(&srv_fail.base),
+            forge: None,
+        };
+        let err = select_download_asset_with_sources(
+            &state_offline,
+            sources_fail,
+            "acme/tool",
+            None,
+            "missing asset",
+        )
+        .await
+        .expect_err("stale fallback behind known update_results must be rejected");
+        assert!(err.contains("v0.2.3"), "{err}");
+        assert!(err.contains("v0.2.1"), "{err}");
     }
 }

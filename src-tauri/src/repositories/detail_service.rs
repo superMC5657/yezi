@@ -11,8 +11,8 @@ use crate::forge::{
 };
 use crate::github::http::EtagGetOutcome;
 use crate::github::release_fetch::{
-    apply_release_cache_effects, decide_shallow_release, ShallowError, ShallowMiss, ShallowRelease,
-    ShallowSource,
+    apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
+    ShallowMiss, ShallowRelease, ShallowSource,
 };
 use crate::log_support::HttpDiag;
 use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
@@ -73,8 +73,42 @@ pub async fn resolve_app_detail(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
+    resolve_app_detail_inner(state, sources, clean_id, force_refresh, force_refresh).await
+}
+
+/// 跳过 `app_details` TTL 快径、直接走条件请求重验的详情决议（安装/更新下载前使用）：
+/// 版本未变时 GitHub 仍返回 `304`（零配额消耗），版本已推进时立刻用最新载荷重建详情与资产；
+/// 若网络失败降级为过期缓存且 `update_results` 已知存在更新版本，则拒绝静默回退旧版。
+pub async fn resolve_app_detail_revalidated(
+    state: &AppState,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+) -> crate::AppResult<AppDetail> {
+    let detail = resolve_app_detail_inner(state, sources, clean_id, true, false).await?;
+    if detail.is_stale == Some(true) {
+        if let Ok(db) = state.db() {
+            if let Some(known_latest) =
+                known_newer_non_node_update(&db, clean_id, &detail.core.latest_version)
+            {
+                return Err(crate::AppError::new(format!(
+                    "无法获取最新版本 {} 的安装包信息（本地缓存仍为 {}），请检查网络后重试",
+                    known_latest, detail.core.latest_version
+                )));
+            }
+        }
+    }
+    Ok(detail)
+}
+
+async fn resolve_app_detail_inner(
+    state: &AppState,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    bypass_ttl: bool,
+    force_refresh: bool,
+) -> crate::AppResult<AppDetail> {
     let start = std::time::Instant::now();
-    if !force_refresh {
+    if !bypass_ttl {
         if let Some(hit) = project_from_cache(state, clean_id, true) {
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
             ev.field("id", clean_id)
@@ -92,12 +126,58 @@ pub async fn resolve_app_detail(
     Ok(resolve_github_detail(state, sources, clean_id, force_refresh, start).await?)
 }
 
+/// 若非 Node 包管理器应用在 `update_results` 已有严格高于 `current_version` 的新版本，返回该已知最新版本。
+fn known_newer_non_node_update(
+    db: &crate::db::Database,
+    clean_id: &str,
+    current_version: &str,
+) -> Option<String> {
+    let is_node_pm = db
+        .get_installed_app(clean_id)
+        .ok()
+        .flatten()
+        .is_some_and(|app| crate::scanner::NodePm::from_method(&app.install_method).is_some());
+    if is_node_pm {
+        return None;
+    }
+    let (known_latest, _) = db.get_cached_update_version(clean_id).ok().flatten()?;
+    crate::installer::managed::is_version_newer(current_version.trim(), &known_latest)
+        .then_some(known_latest)
+}
+
+/// 读侧版本漂移兜底：若 `api_etag_cache` 或 `update_results` 已记录更新的版本（存量脏库），
+/// 即使 `app_details` 仍在 TTL 内也不再命中，交由条件请求/重拉自愈。
+fn is_cached_detail_behind_local_truth(
+    state: &AppState,
+    db: &crate::db::Database,
+    clean_id: &str,
+    detail: &AppDetail,
+) -> bool {
+    let cached_ver = detail.core.latest_version.trim();
+    if non_github_coord(clean_id).is_none() {
+        if let Ok(coords) = state.catalog.get_repo_coordinates(clean_id) {
+            let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
+            if let Ok(Some(payload)) = db.get_cached_payload(&rel_ep) {
+                if let Some(etag_tag) = extract_release_tag(&payload) {
+                    if etag_tag != cached_ver {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    known_newer_non_node_update(db, clean_id, cached_ver).is_some()
+}
+
 /// 「读 app_details → 叠加目录精校 → 盖章」共享投影；`ttl_gated = false` 时读任意旧行并标 stale。
 fn project_from_cache(state: &AppState, clean_id: &str, ttl_gated: bool) -> Option<AppDetail> {
     let db = state.db().ok()?;
     let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
     let detail =
         DetailRepository::project_detail(&db, &state.catalog, clean_id, ttl_seconds, !ttl_gated)?;
+    if ttl_gated && is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
+        return None;
+    }
     if ttl_gated && detail.is_stale != Some(true) {
         state
             .catalog
@@ -543,7 +623,9 @@ fn persist_github_detail(
     };
     if detail.releases.is_empty() {
         if let Ok(Some(old)) = db.get_app_detail(clean_id, None) {
-            if !old.releases.is_empty() {
+            if !old.releases.is_empty()
+                && old.core.latest_version.trim() == detail.core.latest_version.trim()
+            {
                 detail.releases = old.releases;
             }
         }
@@ -838,6 +920,7 @@ async fn platforms_lite_from_forge(
     let platforms =
         crate::release_assets::platforms_from_assets_with_gate(&release_info.assets, size_gate);
     if let Ok(db) = state.db() {
+        let _ = db.expire_app_detail_if_version_differs(clean_id, &release_info.tag_name);
         write_back_lite_platforms(
             state,
             &db,
@@ -870,13 +953,6 @@ fn resolve_lite_platforms_from_shallow(
         Some(ref p) => p.clone(),
         None => catalog.deduce_lite_platforms(clean_id, &rel.assets),
     }
-}
-
-fn release_tag(text: &str) -> Option<String> {
-    serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(text)
-        .ok()
-        .map(|r| r.tag_name.trim().to_string())
-        .filter(|t| !t.is_empty())
 }
 
 /// 仓库存在性的本地证据：未收录且 `repo_card_cache` 有完整卡片或 `app_details` 有行。
@@ -948,16 +1024,20 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
+                let resolved_tag = matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
+                    .then_some(rel.tag.as_str())
+                    .filter(|_| stale != Some(true));
                 apply_release_cache_effects(
                     &db,
                     &probe.endpoint,
                     clean_id,
+                    resolved_tag,
                     rel.touch,
                     rel.cache_to_save,
                     crate::now_secs(),
                 );
                 if stale != Some(true) {
-                    let tag = probe.release_text().and_then(release_tag);
+                    let tag = probe.release_text().and_then(extract_release_tag);
                     write_back_lite_platforms(
                         state,
                         &db,
@@ -980,9 +1060,6 @@ async fn platforms_lite_from_github(
             Err(e.into())
         }
         Err(ShallowError::PayloadCorrupt(e)) => {
-            if let Ok(db) = state.db() {
-                let _ = db.touch_app_detail(clean_id, crate::now_secs());
-            }
             fail(&crate::log_support::short_reason(&e));
             Err(e.into())
         }
@@ -1033,6 +1110,9 @@ pub(crate) async fn resolve_latest_release_lightweight(
             .provider(coord.forge)
             .fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token.as_deref())
             .await?;
+        if let Ok(db) = state.db() {
+            let _ = db.expire_app_detail_if_version_differs(clean_id, &info.tag_name);
+        }
         return Ok(LightweightRelease {
             tag: info.tag_name,
             body: info.body.unwrap_or_default(),
@@ -1138,10 +1218,14 @@ async fn github_latest_release_lightweight(
     match resolution {
         Ok(rel) => {
             if let Ok(db) = state.db() {
+                let resolved_tag = matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
+                    .then_some(rel.tag.as_str())
+                    .filter(|_| rel.stale != Some(true));
                 apply_release_cache_effects(
                     &db,
                     &probe.endpoint,
                     clean_id,
+                    resolved_tag,
                     rel.touch,
                     rel.cache_to_save,
                     crate::now_secs(),
