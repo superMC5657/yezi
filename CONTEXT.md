@@ -113,9 +113,9 @@
 8. **D8 首包验图与跳过 (First-Bytes Verify & Skip)**:
    - 图标探测先 HEAD 判类型与长度（404/410 立即短路），再 Range 拉取头部字节校验图像魔数与最小体积以过滤 LFS 指针；下载命中本地 SHA-256 时零网络跳过，force 模式跳过 DB 缓存读取。
 9. **D9 趋势与首页 (Trending & Home)**:
-   - 趋势抓榜经共享 API 池抓取（doforce 走直连优先、失败经系统代理回退并截断响应体积），结合分档内存与 SQLite 瘦索引快照（`trend_board_cache` 只存排行 id 索引），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
+   - 趋势抓榜由 Rust 后端 `get_trend_board`（`src-tauri/src/trends/`）统一执行抓源、解析、429 单次重试、排序与 SQLite `trend_board_cache` 读写（doforce 走直连优先、失败经系统代理回退并截断响应体积；前端只保留轻量 L1 内存缓存），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
    - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
     - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `src-tauri/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `yezi://icon-ready` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
-    - 前端图标写入收口于 `src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `yezi://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标与正文插图/头像经后端单飞落盘后以 `data:` 渲染，避免前后端双发（ADR-0025）。
+    - 前端图标写入收口于 `src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `yezi://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以 `data:` 渲染，失败直接回退首字母徽章或透明占位，不回落 WebView 直连（ADR-0025）。
     - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测。

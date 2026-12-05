@@ -43,7 +43,7 @@
 
 ### 2.4 趋势源 `trend.doforce.dpdns.org`：直连优先、系统代理回退
 
-- 该 host 不在全局默认 `no_proxy` 中。`fetch_trends_text` 请求它时先用把它列入 per-client `no_proxy` 的直连 Client（整体超时 5s，含读 body）；超时、传输错误或 5xx 且当前快照 `has_proxy()` 时，经共享 API 池（走系统代理）重试一次（6s）。2xx 与 4xx（含 429）不重试。两跳都不携带任何认证头。经代理救活的抓取只记一行（成功 `fetch ok` 或失败告警，均带 `via=proxy`）。
+- 该 host 不在全局默认 `no_proxy` 中。`get_trend_board`（`src-tauri/src/trends/`）在后端统一完成榜单抓取、解析、排序与 SQLite `trend_board_cache` 缓存调度；请求 `doforce` 时先用把它列入 per-client `no_proxy` 的直连 Client（整体超时 5s，含读 body）；超时、传输错误或 5xx 且当前快照 `has_proxy()` 时，经共享 API 池（走系统代理）重试一次（6s）。2xx 与 4xx（含 429）不重试。两跳都不携带任何认证头。经代理救活的抓取只记一行（成功 `fetch ok` 或失败告警，均带 `via=proxy`）。
 - `github.com` / `api.github.com` 仍为单跳共享 API 池 10s。
 
 ### 2.5 官方默认清单镜像回退
@@ -60,9 +60,9 @@
 ### 2.7 前端远端图片收敛
 
 - `fetch_or_cache_asset_url` 命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的 `data:<mime>;base64,...`（落盘失败仍以内存字节返回）；非候选（动态徽章 shields/camo/badge/workflow、非白名单扩展名）、超过 5MB 或下载失败且无旧盘文件时返回原 URL。
-- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）。README（`useDetailReadme`）与已安装页 `ChangelogDrawer` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
-- `<AppIcon>`：真实 Tauri 运行时下，远端 http(s) 图标未命中 `data:` 且后端 `get_or_fetch_icon` 不在失败退避期时，只渲染空底板、不挂远端 `<img>`，由后端单飞读盘/下载后经 `subscribeIconDataReady` 切入 `data:`；后端失败（含返回非 `data:`）即设退避并唤醒等待组件，回退 WebView 直连 `<img>`，再失败定格首字母徽章且不重复请求后端。
-- `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `resolveCachedAssetUri`（即 `fetch_or_cache_asset_url`，30 天落盘）渲染；等待、无头像或加载失败显示首字母圆形徽章。
+- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）；后端失败或返回非 `data:` 时保持透明占位且不回填远端 URL。README（`useDetailReadme`）、已安装页 `ChangelogDrawer` 与广场讨论区 `DiscussionMarkdown` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
+- `<AppIcon>`：真实 Tauri 运行时下，远端 http(s) 图标未命中 `data:` 且后端 `get_or_fetch_icon` 不在失败退避期时，只渲染空底板、不挂远端 `<img>`，由后端单飞读盘/下载后经 `subscribeIconDataReady` 切入 `data:`；后端失败（含返回非 `data:`）即设退避并唤醒等待组件，直接定格首字母徽章且不重复请求后端、不回退 WebView 直连 `<img>`。
+- `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `resolveCachedAssetUri`（即 `fetch_or_cache_asset_url`，30 天落盘）渲染；等待、无头像、后端失败或加载失败均显示首字母圆形徽章。
 
 ## 3. 后果
 
