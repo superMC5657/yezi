@@ -210,13 +210,6 @@ export const OAuthAccountCard: React.FC = () => {
             <GitHubIcon size={16} />
             <span>{t('oauth.title')}</span>
           </span>
-          <span className="settings-row-desc">
-            {user
-              ? user.is_expired
-                ? t('oauth.desc_expired')
-                : t('oauth.desc_logged_in')
-              : t('oauth.desc_anonymous')}
-          </span>
         </div>
         {isLoadingUser ? (
           <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>{t('oauth.loading_user')}</span>

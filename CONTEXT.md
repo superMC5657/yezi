@@ -36,7 +36,7 @@
 | **自定义扫描路径** | `Custom Scan Paths` (`custom_scan_dirs`) | 用户添加的本地目录列表（至多 20 项，拒绝根目录、系统关键目录与网络路径），存量扫描按 Node 全局目录 / 单应用目录 / 多应用父目录 / 裸 CLI 目录四种摆放形态识别其中的应用；内置便携目录是独立扫描源，不计入其中（ADR-0033）。 | 自定义扫描目录、扫描范围、自定义路径 |
 | **Node 全局包** | `Node Global Package` | 由 npm / pnpm / yarn / bun 全局安装、经零子进程发现的包（`install_method` 为对应包管理器名）；纳管后由所属包管理器在其自身全局目录内升级与卸载，以终端启动其 CLI（ADR-0033）。 | npm 应用、全局 CLI、Node 包管理器应用 |
 | **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用 `lucide-react` 与单色矢量 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，整体遵循 D4 Linear 去彩单色规范。 | 功能Emoji、彩色贴图、图标库 |
-| **主机配额指示器** | `Host Quota Indicator` | 各托管平台 API 调用配额的监听机制：后端解析限流头并广播 `yezi://quota-updated`，账号卡片展示配额说明。 | 配额胶囊、限流状态 |
+| **主机配额指示器** | `Host Quota Indicator` | 各托管平台 API 调用配额的监听机制：后端解析限流头并广播 `yezi://quota-updated`。 | 配额胶囊、限流状态 |
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
 | **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
 | **设置中心分组** | `Settings Groups` | `SettingsView` 规范 6 组结构：外观 / 更新与规则 / 存储与安装 / 网络（含 `#settings-account`）/ 用户画像（含 `#settings-affinity`）/ 数据与备份。 | 设置页、选项卡 |

@@ -94,13 +94,24 @@ describe('InstalledView redesigned workbench', () => {
     expect(primaryButtons.length).toBe(1);
     expect(primaryButtons[0].textContent).toContain('检查更新');
 
-    // 顶栏最后一个按钮为「检查更新」；不单列「刷新」按钮
-    const headerButtons = container.querySelectorAll('.manage-actions-cluster button');
-    expect(headerButtons[headerButtons.length - 1].textContent).toContain('检查更新');
+    // 无更新时顶栏仅「检查更新」+「更多工具」2 个按钮，工具项收纳在「更多工具」菜单内
+    const headerButtons = container.querySelectorAll('.manage-actions-cluster > button, .manage-actions-cluster > div > button');
+    expect(headerButtons.length).toBe(2);
+    expect(headerButtons[0].textContent).toContain('检查更新');
+    expect(headerButtons[1].getAttribute('aria-label')).toBe('更多工具');
     expect(screen.queryByRole('button', { name: /^刷新$/ })).toBeNull();
     // 导出清单只在设置页，「我的应用」顶栏不提供；无更新时不出现「全部更新」
     expect(screen.queryByRole('button', { name: /导出清单/ })).toBeNull();
     expect(screen.queryByRole('button', { name: '全部更新' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '扫描本地' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^规则/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '分享清单' })).toBeNull();
+
+    // 展开「更多工具」后可见扫描本地、规则（带数量角标）与分享清单
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(screen.getByRole('button', { name: '扫描本地' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /规则\s*2$/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '分享清单' })).toBeTruthy();
 
     // 行内「启动」使用 secondary 按钮而非 btn-primary（已隐藏的 AlphaTool 不在「全部」里）
     expect(container.querySelectorAll('.installed-actions-group button.btn-secondary').length).toBe(2);
@@ -202,12 +213,18 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByRole('button', { name: '更新' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '启动' }).length).toBe(2);
 
-    // 「全部更新」在顶栏末尾并占主色，检查更新为次级，不渲染顶部更新横幅
+    // 「全部更新」占主色，检查更新缩为纯刷新图标钮，末尾为「更多工具」
     const primaryButtons = container.querySelectorAll('button.btn-primary');
     expect(primaryButtons.length).toBe(1);
     expect(primaryButtons[0].textContent).toBe('全部更新');
-    const headerButtons = container.querySelectorAll('.manage-actions-cluster button');
-    expect(headerButtons[headerButtons.length - 1].textContent).toBe('全部更新');
+    const headerButtons = container.querySelectorAll('.manage-actions-cluster > button, .manage-actions-cluster > div > button');
+    expect(headerButtons.length).toBe(3);
+    expect(headerButtons[0].className).toContain('btn-ghost');
+    expect(headerButtons[0].className).toContain('btn-icon-only');
+    expect(headerButtons[0].getAttribute('aria-label')).toBe('检查更新');
+    expect(headerButtons[0].textContent).toBe('');
+    expect(headerButtons[1].textContent).toBe('全部更新');
+    expect(headerButtons[2].getAttribute('aria-label')).toBe('更多工具');
     expect(screen.queryByText('有新版本可用')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '更新' }));
@@ -604,6 +621,7 @@ describe('InstalledView share collection entry', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     const shareBtn = screen.getByRole('button', { name: '分享清单' });
     fireEvent.click(shareBtn);
     expect(await screen.findByRole('heading', { name: '分享应用合集' })).toBeTruthy();
@@ -630,6 +648,7 @@ describe('InstalledView share collection entry', () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent.click(screen.getByRole('button', { name: '分享清单' }));
     expect(await screen.findByRole('heading', { name: '分享应用合集' })).toBeTruthy();
     fireEvent.click(screen.getByTestId('collection-copy-markdown'));

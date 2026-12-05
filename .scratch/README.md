@@ -95,7 +95,7 @@
 - **定位**：系统协议唤起与跨端能力探索（4 / 4 Resolved）。
 - **交付**：注册 `yezi://`（原 `zstore://`）协议深链直达应用详情、安装确认与视图路由。
 - **取舍备注**：
-  - 早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `yezi://quota-updated` 并在设置页账号卡片展示配额说明。
+  - 早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `yezi://quota-updated`。
   - Issue 04「Android Shizuku 静默安装」仅作跨平台技术预研归档，未合入桌面端生产链路。
 
 #### #07 · `code-review-2026-09-20`
@@ -282,7 +282,7 @@
 ### 2. 明确裁撤、退役或不做的功能取舍
 - **令牌加密存储（`#12` Issue 09 → [ADR-0020](../docs/adr/0020-token-plaintext-risk-acceptance.md)）**：放弃引入 OS 级 DPAPI / Keyring，接受本地 SQLite 明文存储并在导出备份时排除令牌。
 - **安装包数字签名校验（`#04` → [ADR-0004](../docs/adr/0004-streaming-installer-and-checksum-verification.md)）**：放弃 Windows WinTrust Authenticode 校验，统一由流式 SHA-256 与官方 `Checksum Manifest` 保证完整性。
-- **顶栏速率配额胶囊（`#06` → [`CONTEXT.md`](../CONTEXT.md)）**：顶栏 Rate Limit Pill 已退役，仅保留后台限流头解析广播与设置页账号卡说明文案。
+- **顶栏速率配额胶囊（`#06` → [`CONTEXT.md`](../CONTEXT.md)）**：顶栏 Rate Limit Pill 已退役，仅保留后台限流头解析广播。
 - **待收录「批量 PR 提交」（`#10`）**：已裁撤并删除，保留单应用预填 Issue 提交至 `yezi-catalog`（与 `#29` 开源广场平行共存）。
 - **「我的应用」已隐藏筛选签（`#18` 后续精简）**：移除独立「已隐藏」筛选签，隐藏规则统一在规则管理弹窗中管理。
 - **精选页顶部画像状态条与未读信号计数（`d137ace`、`a39be74`）**：已从精选页移除，避免干扰货架主体浏览。

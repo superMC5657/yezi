@@ -140,7 +140,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
               onClick={() => setShowAdvancedSource(!showAdvancedSource)}
             >
               {showAdvancedSource ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
-              <span>{showAdvancedSource ? t('settings.catalog_collapse_btn') : t('settings.catalog_custom_btn')}</span>
+              <span>{showAdvancedSource ? t('common.collapse') : t('common.expand')}</span>
             </button>
             <button
               type="button"

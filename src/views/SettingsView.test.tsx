@@ -1,6 +1,6 @@
 /** 测试 `SettingsView` 保存自定义应用收录源时的二次确认与持久化交互。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import i18n from '../i18n';
 
 vi.mock('../services/api', () => {
@@ -91,7 +91,8 @@ function renderSettings(
 }
 
 function expandCustomSource() {
-  fireEvent.click(screen.getByText('自定义源'));
+  const catalogRow = screen.getByText('收录清单').closest('.settings-row') as HTMLElement;
+  fireEvent.click(within(catalogRow).getByRole('button', { name: '展开' }));
   return screen.getByPlaceholderText('https://.../catalog.json');
 }
 
@@ -214,9 +215,10 @@ describe('SettingsView custom catalog source confirm', () => {
     expect(screen.getByText('导出日志')).toBeTruthy();
     expect(screen.getByText('打开目录')).toBeTruthy();
 
-    // 不展示图标缓存与通用图片缓存项
+    // 不展示图标缓存与通用图片缓存项，且设置项不渲染静态说明文字
     expect(screen.queryByText('图标缓存')).toBeNull();
     expect(screen.queryByText('通用图片缓存')).toBeNull();
+    expect(document.querySelector('.settings-row-desc')).toBeNull();
   });
 
   it('同步成功后同时通知 catalog-synced 与 custom-apps-changed（转正立即刷新）', async () => {
@@ -394,7 +396,7 @@ describe('SettingsView unified export feedback', () => {
     }
   });
 
-  it('在存储与安装区渲染自定义扫描路径管理并支持添加与移除', async () => {
+  it('在存储与安装区渲染自定义扫描路径管理，默认折叠并支持展开、添加与移除', async () => {
     const { tauriApi } = await import('../services/api');
     const listSpy = vi
       .spyOn(tauriApi, 'listCustomScanDirs')
@@ -407,7 +409,13 @@ describe('SettingsView unified export feedback', () => {
 
     try {
       renderSettings(baseSettings());
+      const toggleBtn = await screen.findByRole('button', { name: /展开\s*1$/ });
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('D:\\MissingTools')).toBeNull();
+
+      fireEvent.click(toggleBtn);
       await waitFor(() => expect(screen.getByText('D:\\MissingTools')).toBeTruthy());
+      expect(screen.getByRole('button', { name: /收起\s*1$/ }).getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByText('路径不存在')).toBeTruthy();
 
       fireEvent.click(screen.getByText('添加目录'));
@@ -419,6 +427,33 @@ describe('SettingsView unified export feedback', () => {
       saveSpy.mockResolvedValueOnce([{ path: 'D:\\PortableApps', exists: true }]);
       fireEvent.click(screen.getByLabelText('移除目录 D:\\MissingTools'));
       await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
+
+      fireEvent.click(screen.getByRole('button', { name: /收起\s*1$/ }));
+      expect(screen.queryByText('D:\\PortableApps')).toBeNull();
+    } finally {
+      listSpy.mockRestore();
+      selectSpy.mockRestore();
+      saveSpy.mockRestore();
+    }
+  });
+
+  it('在折叠状态下点击添加目录并选中路径后自动展开展示新增路径', async () => {
+    const { tauriApi } = await import('../services/api');
+    const listSpy = vi.spyOn(tauriApi, 'listCustomScanDirs').mockResolvedValue([]);
+    const selectSpy = vi.spyOn(tauriApi, 'selectFolder').mockResolvedValue('D:\\PortableApps');
+    const saveSpy = vi
+      .spyOn(tauriApi, 'saveCustomScanDirs')
+      .mockResolvedValue([{ path: 'D:\\PortableApps', exists: true }]);
+
+    try {
+      renderSettings(baseSettings());
+      await waitFor(() => expect(listSpy).toHaveBeenCalled());
+      expect(screen.queryByText('D:\\PortableApps')).toBeNull();
+
+      fireEvent.click(screen.getByText('添加目录'));
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
+      await waitFor(() => expect(screen.getByText('D:\\PortableApps')).toBeTruthy());
+      expect(screen.getByRole('button', { name: /收起\s*1$/ }).getAttribute('aria-expanded')).toBe('true');
     } finally {
       listSpy.mockRestore();
       selectSpy.mockRestore();

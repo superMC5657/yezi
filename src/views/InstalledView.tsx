@@ -13,6 +13,7 @@ import {
   DownloadCloud,
   FolderOpen,
   Lock,
+  MoreHorizontal,
   Package,
   Pencil,
   RotateCcw,
@@ -56,6 +57,8 @@ import { normalizeId, parseCanonicalCoord } from '../services/normalizeId';
 import { AppIconFrame } from '../components/AppIconFrame';
 import { ManageHeader } from './manage/ManageHeader';
 import { ManageFilterBar, type ManageFilterTab } from './manage/ManageFilterBar';
+import { ManageMenuItem } from './manage/ManageMenuItem';
+import { FlyoutMenu } from '../components/FlyoutMenu';
 import {
   buildCatalogLookup,
   buildRulesMap,
@@ -208,6 +211,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     resetTimersRef.current.add(timer);
   };
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<InstalledFilterTabId>(focusUpdates ? 'updatable' : 'all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<InstalledSortOrder>('recent');
@@ -408,6 +412,10 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     { id: 'frozen', label: t('installed.filter_frozen'), count: stats.frozenCount },
   ];
 
+  const hasBatchUpdatePrimary = Boolean(hasUpdates && onBatchUpdateAll);
+  const effectiveRulesCount = updateRulesCount ?? updateRules.length;
+  const hasHeaderMenuItems = Boolean(onScanSystemApps || onOpenRules || shareableApps.length > 0);
+
   return (
     <ViewShell viewClass="installed-view manage-view">
       <ManageHeader
@@ -415,58 +423,38 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
         title={t('installed.title_label')}
         actions={
           <>
-            {onOpenRules && (
-              <button
-                type="button"
-                className="btn-fluent btn-secondary btn-compact"
-                onClick={onOpenRules}
-                title={t('installed.rules_tooltip')}
-              >
-                <Shield size={13} strokeWidth={1.5} />
-                <span>{t('installed.rules')}</span>
-                <CountBadge value={updateRulesCount ?? updateRules.length} hideZero />
-              </button>
-            )}
-
-            {onScanSystemApps && (
-              <button
-                type="button"
-                className="btn-fluent btn-secondary btn-compact"
-                onClick={onScanSystemApps}
-                title={t('installed.scan_local_tooltip')}
-              >
-                <ScanLine size={13} strokeWidth={1.5} />
-                <span>{t('installed.scan_local_apps')}</span>
-              </button>
-            )}
-
-            {shareableApps.length > 0 && (
-              <button
-                type="button"
-                className="btn-fluent btn-secondary btn-compact"
-                onClick={() => setIsShareModalOpen(true)}
-                title={t('installed.share_collection_tooltip')}
-              >
-                <Share2 size={13} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t('installed.share_collection')}</span>
-              </button>
-            )}
-
             {onCheckUpdates && (
               <button
                 type="button"
-                // 有可用更新时主色让给「全部更新」，顶栏同时只有一个主按钮。
-                className={`btn-fluent btn-compact ${hasUpdates && onBatchUpdateAll ? 'btn-secondary' : 'btn-primary'}`}
+                className={
+                  hasBatchUpdatePrimary
+                    ? 'btn-fluent btn-compact btn-ghost btn-icon-only'
+                    : 'btn-fluent btn-primary btn-compact'
+                }
                 onClick={() => void onCheckUpdates()}
                 disabled={isChecking || isUpdatingAll}
-                title={t('installed.check_tooltip')}
+                aria-label={
+                  hasBatchUpdatePrimary
+                    ? isChecking
+                      ? t('installed.checking')
+                      : t('installed.check_updates')
+                    : undefined
+                }
+                title={isChecking ? t('installed.checking') : t('installed.check_tooltip')}
               >
-                <RotateCcw size={13} strokeWidth={1.5} className={isChecking ? 'icon-spin' : ''} />
-                <span>{isChecking ? t('installed.checking') : t('installed.check_updates')}</span>
+                <RotateCcw
+                  size={hasBatchUpdatePrimary ? 14 : 13}
+                  strokeWidth={1.5}
+                  className={isChecking ? 'icon-spin' : ''}
+                  aria-hidden="true"
+                />
+                {!hasBatchUpdatePrimary && (
+                  <span>{isChecking ? t('installed.checking') : t('installed.check_updates')}</span>
+                )}
               </button>
             )}
 
-            {hasUpdates && onBatchUpdateAll && (
+            {hasBatchUpdatePrimary && (
               <button
                 type="button"
                 className="btn-fluent btn-primary btn-compact"
@@ -477,6 +465,71 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 <DownloadCloud size={13} strokeWidth={1.5} />
                 <span>{isUpdatingAll ? t('installed.updating_all') : t('installed.update_all')}</span>
               </button>
+            )}
+
+            {hasHeaderMenuItems && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className="btn-fluent btn-compact btn-ghost btn-icon-only"
+                  aria-expanded={isHeaderMenuOpen}
+                  aria-label={t('installed.header_more_options')}
+                  title={t('installed.header_more_options')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveMenuId(null);
+                    setIsHeaderMenuOpen((open) => !open);
+                  }}
+                >
+                  <MoreHorizontal size={14} strokeWidth={1.5} />
+                </button>
+
+                <FlyoutMenu
+                  isOpen={isHeaderMenuOpen}
+                  onClose={() => setIsHeaderMenuOpen(false)}
+                  align="right"
+                  width={196}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', width: '100%' }}>
+                    {onScanSystemApps && (
+                      <ManageMenuItem
+                        icon={<ScanLine size={13} strokeWidth={1.5} />}
+                        label={t('installed.scan_local_apps')}
+                        title={t('installed.scan_local_tooltip')}
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          onScanSystemApps();
+                        }}
+                      />
+                    )}
+
+                    {onOpenRules && (
+                      <ManageMenuItem
+                        icon={<Shield size={13} strokeWidth={1.5} />}
+                        label={t('installed.rules')}
+                        title={t('installed.rules_tooltip')}
+                        trailing={<CountBadge value={effectiveRulesCount} hideZero />}
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          onOpenRules();
+                        }}
+                      />
+                    )}
+
+                    {shareableApps.length > 0 && (
+                      <ManageMenuItem
+                        icon={<Share2 size={13} strokeWidth={1.5} />}
+                        label={t('installed.share_collection')}
+                        title={t('installed.share_collection_tooltip')}
+                        onClick={() => {
+                          setIsHeaderMenuOpen(false);
+                          setIsShareModalOpen(true);
+                        }}
+                      />
+                    )}
+                  </div>
+                </FlyoutMenu>
+              </div>
             )}
           </>
         }
@@ -774,6 +827,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       onCopyPath={(id, path) => void handleCopyPath(id, path)}
                       onToggleMenu={(id, e) => {
                         e.stopPropagation();
+                        setIsHeaderMenuOpen(false);
                         setActiveMenuId(activeMenuId === id ? null : id);
                       }}
                       onCloseMenu={() => setActiveMenuId(null)}

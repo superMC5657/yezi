@@ -129,9 +129,11 @@ describe('watch release alerts live on the Watched tab', () => {
     );
 
     expect(screen.getByText('有新版本')).toBeTruthy();
-    expect(screen.getByText('你关注的 RustDesk 发布了 v1.5.0')).toBeTruthy();
 
     const panel = document.querySelector('.watch-releases-panel') as HTMLElement;
+    expect(within(panel).getByText('RustDesk')).toBeTruthy();
+    expect(within(panel).getByText('v1.5.0')).toBeTruthy();
+    expect(panel.querySelector('.manage-meta-line')).toBeNull();
     fireEvent.click(within(panel).getByRole('button', { name: '查看' }));
     expect(onOpenDetail).toHaveBeenCalledWith('rustdesk/rustdesk');
     fireEvent.click(within(panel).getByRole('button', { name: '知道了' }));
@@ -211,13 +213,16 @@ describe('watch release alerts arriving after the page opened', () => {
 
     const { rerender, unmount } = render(<FavoritesView {...props} watchNotifications={[]} />);
     rerender(<FavoritesView {...props} watchNotifications={alert} />);
-    expect(screen.getByText('你关注的 RustDesk 发布了 v1.5.0')).toBeTruthy();
+    const panel = document.querySelector('.watch-releases-panel') as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(within(panel).getByText('RustDesk')).toBeTruthy();
+    expect(within(panel).getByText('v1.5.0')).toBeTruthy();
     unmount();
 
     const second = render(<FavoritesView {...props} watchNotifications={[]} />);
     fireEvent.click(screen.getByRole('tab', { name: /^收藏/ }));
     second.rerender(<FavoritesView {...props} watchNotifications={alert} />);
-    expect(screen.queryByText('你关注的 RustDesk 发布了 v1.5.0')).toBeNull();
+    expect(document.querySelector('.watch-releases-panel')).toBeNull();
   });
 });
 
@@ -297,8 +302,10 @@ describe('favorites & watched counts, platform spread and empty states', () => {
     ];
     render(<FavoritesView {...base} apps={[linuxApp]} watchNotifications={alerts} />);
     const panel = () => document.querySelector('.watch-releases-panel') as HTMLElement;
-    expect(within(panel()).getByText('你关注的 LinuxTool 发布了 v2')).toBeTruthy();
-    expect(within(panel()).queryByText('你关注的 MacTool 发布了 v3')).toBeNull();
+    expect(within(panel()).getByText('LinuxTool')).toBeTruthy();
+    expect(within(panel()).getByText('v2')).toBeTruthy();
+    expect(within(panel()).queryByText('MacTool')).toBeNull();
+    expect(within(panel()).queryByText('v3')).toBeNull();
     expect(within(panel()).getByText('1')).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText('搜索应用或仓库...'), { target: { value: 'nothing' } });

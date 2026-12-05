@@ -15,7 +15,7 @@ interface WatchReleasesPanelProps {
   /** 图标查表用的未过平台全集，避免平台筛选后提醒行丢图。 */
   apps: readonly AppSummary[];
   onOpenDetail?: (id: string) => void;
-  /** 确认提醒：后端记下已确认版本，可在规则管理「关注已读」恢复。 */
+  /** 确认提醒：后端记下已确认版本，可在规则管理「已读」签恢复。 */
   onDismiss?: (appId: string) => void;
 }
 
@@ -80,9 +80,6 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
                         {displayName}
                       </span>
                       <span className="manage-version-chip is-target">{n.version}</span>
-                    </div>
-                    <div className="manage-meta-line">
-                      <span>{t('favorites.watch_released', { name: displayName, version: n.version })}</span>
                     </div>
                   </div>
                 </div>
