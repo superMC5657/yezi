@@ -1,17 +1,15 @@
 use super::super::affinity_text::CatalogIdf;
 use super::super::models::CatalogItem;
 use super::super::CatalogService;
-use super::profile::{
-    compute_effective_view_weight, time_decay_with, SHORT_DECAY_HALF_LIFE_DAYS,
-};
+use super::profile::{compute_effective_view_weight, time_decay_with, SHORT_DECAY_HALF_LIFE_DAYS};
 use super::similarity::{phrase_contains, shared_high_idf_keywords, SIM_CATEGORY_BONUS};
 use super::sync::{parse_repo_signals_page, parse_rfc3339_secs, SignalTimeSource};
-use crate::db::{Database, FeedbackScope, RawAffinitySignals, RepoRelation, UserRepoSignal};
-use std::collections::HashMap;
 use super::*;
+use crate::db::{Database, FeedbackScope, RawAffinitySignals, RepoRelation, UserRepoSignal};
 use crate::github::developer_starred::test_support::{
     spawn_mock, spawn_mock_routes, MockResp, MockRoute,
 };
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 fn sample_catalog() -> Vec<CatalogItem> {
@@ -565,8 +563,8 @@ async fn sync_github_affinity_signals_prunes_stale_trailing_page_etag_when_shrin
 }
 
 #[tokio::test]
-async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_and_touches_304_lru(
-) {
+async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_and_touches_304_lru()
+{
     let starred_p1: Vec<(String, bool, &str)> = (0..100)
         .map(|i| (format!("org/starred-{i}"), false, "Rust"))
         .collect();
@@ -1251,8 +1249,7 @@ fn cjk_stitching_survives_bigram_dedup_across_aliases() {
 /// 短语覆盖按词边界判断：短语 `google drive` 不覆盖共享词元 `go`。
 #[test]
 fn phrase_coverage_respects_word_boundaries() {
-    let seed =
-        cat_item("a/sync", "tools", "sync written in go", &["google drive"]).to_summary();
+    let seed = cat_item("a/sync", "tools", "sync written in go", &["google drive"]).to_summary();
     let cand = cat_item("b/sync", "tools", "go sync client", &["google drive"]).to_summary();
     let aliases: HashMap<String, Vec<String>> = [
         ("a/sync".to_string(), vec!["google drive".to_string()]),
@@ -1462,15 +1459,13 @@ fn dismissed_category_is_penalized_in_boost() {
         ..Default::default()
     };
     let jellyfin = catalog[1].to_summary();
-    let before =
-        UserAffinityProfile::from_signals(&raw, &catalog, now).affinity_boost(&jellyfin);
+    let before = UserAffinityProfile::from_signals(&raw, &catalog, now).affinity_boost(&jellyfin);
     raw.feedback = vec![crate::db::FeedFeedback {
         target: "media".to_string(),
         scope: FeedbackScope::Category,
         created_at: now,
     }];
-    let after =
-        UserAffinityProfile::from_signals(&raw, &catalog, now).affinity_boost(&jellyfin);
+    let after = UserAffinityProfile::from_signals(&raw, &catalog, now).affinity_boost(&jellyfin);
     assert!((before - after - 1.5).abs() < 1e-9, "{before} {after}");
 }
 

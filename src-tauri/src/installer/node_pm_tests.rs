@@ -180,14 +180,18 @@ async fn run_pm_command_drains_large_output_and_enforces_timeout() {
         target_os = "windows"
     ) {
         (
-                PathBuf::from("powershell.exe"),
-                vec![
-                    os("-NoProfile"),
-                    os("-Command"),
-                    os("1..20000 | % { [Console]::Error.WriteLine('npm warn deprecated line ' + $_) }"),
-                ],
-                vec![os("-NoProfile"), os("-Command"), os("Start-Sleep -Seconds 30")],
-            )
+            PathBuf::from("powershell.exe"),
+            vec![
+                os("-NoProfile"),
+                os("-Command"),
+                os("1..20000 | % { [Console]::Error.WriteLine('npm warn deprecated line ' + $_) }"),
+            ],
+            vec![
+                os("-NoProfile"),
+                os("-Command"),
+                os("Start-Sleep -Seconds 30"),
+            ],
+        )
     } else {
         (
                 PathBuf::from("sh"),
