@@ -1,0 +1,303 @@
+use super::*;
+use crate::db::Database;
+use std::collections::HashMap;
+
+fn item(id: &str) -> CatalogItem {
+    let (owner, repo) = id.split_once('/').unwrap();
+    CatalogItem {
+        id: id.to_string(),
+        name: repo.to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        icon: String::new(),
+        icon_bg: String::new(),
+        description: "desc".to_string(),
+        description_en: None,
+        category: "dev".to_string(),
+        category_name: "开发工具".to_string(),
+        aliases: vec![],
+        alternatives: Vec::new(),
+        default_version: "v1.0.0".to_string(),
+        added_at: None,
+        license: "MIT".to_string(),
+        stars: 10,
+        forks: 1,
+        is_verified: true,
+        homepage: Some("https://example.com".to_string()),
+        platforms: vec!["windows".to_string()],
+        identifiers: HashMap::new(),
+        install_dirs: vec![],
+        search_subdirs: vec![],
+        publishers: vec![],
+    }
+}
+
+fn seed_repo_card(db: &Database, id: &str) {
+    let (owner, repo) = id.split_once('/').unwrap();
+    db.exec_write(
+        "INSERT OR REPLACE INTO repo_card_cache (id, owner, repo, updated_at) VALUES (?1, ?2, ?3, 1)",
+        rusqlite::params![id, owner, repo],
+    )
+    .unwrap();
+}
+
+fn has_repo_card(db: &Database, id: &str) -> bool {
+    db.get_repo_card(id).unwrap().is_some()
+}
+
+fn fav_flag(db: &Database, id: &str) -> bool {
+    db.get_favorite_entries()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.app_id == id)
+        .map(|f| f.is_cataloged)
+        .unwrap()
+}
+
+#[test]
+fn apply_remote_manifest_overwrites_retires_backfills_purges_and_refreshes_memory() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    db.seed_catalog_apps_if_empty(&[item("o/old")]).unwrap();
+    svc.initialize_from_db(&db);
+    db.add_favorite("o/old", true).unwrap();
+    db.add_favorite("o/new", false).unwrap();
+    let mut draft = item("o/new");
+    draft.is_verified = false;
+    db.upsert_custom_app_payload(&draft).unwrap();
+    db.mark_custom_app_collected("o/new").unwrap();
+    seed_repo_card(&db, "o/fresh");
+
+    let url = "https://example.com/catalog.json";
+    let graduated = svc
+        .apply_remote_manifest(
+            &db,
+            &[item("o/new"), item("o/fresh")],
+            Some((url, "W/\"v2\"", 1_700_000_000)),
+        )
+        .unwrap();
+
+    assert_eq!(graduated, vec!["o/new".to_string()]);
+    assert!(db.get_catalog_app("o/old").unwrap().is_none());
+    assert!(db.get_custom_app("o/new").unwrap().unwrap().archived);
+    assert!(!fav_flag(&db, "o/old"));
+    assert!(fav_flag(&db, "o/new"));
+    assert!(!has_repo_card(&db, "o/fresh"));
+    assert_eq!(db.get_etag(url).unwrap().as_deref(), Some("W/\"v2\""));
+    assert!(!svc.is_cataloged("o/old"));
+    assert!(svc.get_remote_catalog_item("o/fresh").is_some());
+    assert!(svc.get_collected_item("o/new").is_none());
+}
+
+#[test]
+fn apply_remote_manifest_failure_rolls_back_and_keeps_memory() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    db.seed_catalog_apps_if_empty(&[item("o/keep")]).unwrap();
+    svc.initialize_from_db(&db);
+    db.exec_write("DROP TABLE api_etag_cache", []).unwrap();
+
+    let res = svc.apply_remote_manifest(
+        &db,
+        &[item("o/other")],
+        Some(("https://example.com/c.json", "e", 1)),
+    );
+    assert!(res.is_err());
+    assert!(db.get_catalog_app("o/keep").unwrap().is_some());
+    assert!(svc.is_cataloged("o/keep"));
+    assert!(!svc.is_cataloged("o/other"));
+}
+
+#[test]
+fn initialize_from_db_loads_overlay_backfills_flags_and_purges_cards() {
+    let db = Database::open_in_memory().unwrap();
+    db.seed_catalog_apps_if_empty(&[item("o/remote")]).unwrap();
+    db.upsert_custom_app_payload(&item("o/local")).unwrap();
+    db.mark_custom_app_collected("o/local").unwrap();
+    db.add_favorite("o/local", false).unwrap();
+    seed_repo_card(&db, "o/remote");
+    seed_repo_card(&db, "o/free");
+
+    let svc = CatalogService::new_empty();
+    svc.initialize_from_db(&db);
+
+    assert!(svc.is_cataloged("o/remote"));
+    assert!(svc.get_collected_item("o/local").is_some());
+    assert!(fav_flag(&db, "o/local"));
+    assert!(!has_repo_card(&db, "o/remote"));
+    assert!(has_repo_card(&db, "o/free"));
+}
+
+#[test]
+fn collect_local_app_syncs_memory_flags_icon_slot_and_purges_card() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut draft = item("o/app");
+    draft.icon = "https://cdn.example.com/app.png".to_string();
+    svc.save_custom_draft(&db, draft).unwrap();
+    db.add_favorite("o/app", false).unwrap();
+    seed_repo_card(&db, "o/app");
+    assert!(!svc.is_cataloged("o/app"));
+
+    let entry = svc.collect_local_app(&db, "O/App").unwrap();
+    assert!(!entry.item.is_verified);
+    assert!(svc.get_catalog_item("o/app").is_some());
+    assert!(fav_flag(&db, "o/app"));
+    assert!(!has_repo_card(&db, "o/app"));
+    let cycle = db.get_icon_cycle("o/app").unwrap().unwrap();
+    assert!(cycle.is_cataloged);
+    assert_eq!(cycle.l1_url, "https://cdn.example.com/app.png");
+    assert_eq!(cycle.level, 1);
+}
+
+#[test]
+fn save_custom_draft_on_active_library_entry_purges_repo_card() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    svc.save_custom_draft(&db, item("o/app")).unwrap();
+    svc.collect_local_app(&db, "o/app").unwrap();
+    seed_repo_card(&db, "o/app");
+
+    let mut edited = item("o/app");
+    edited.description = "edited".to_string();
+    edited.icon = "https://cdn.example.com/new.png".to_string();
+    let entry = svc.save_custom_draft(&db, edited).unwrap();
+
+    assert!(crate::db::custom_apps::is_local_library_status(
+        &entry.status
+    ));
+    assert!(!has_repo_card(&db, "o/app"));
+    assert_eq!(
+        svc.get_collected_item("o/app").unwrap().description,
+        "edited"
+    );
+    let cycle = db.get_icon_cycle("o/app").unwrap().unwrap();
+    assert_eq!(cycle.l1_url, "https://cdn.example.com/new.png");
+}
+
+#[test]
+fn save_custom_draft_rejects_invalid_and_forces_unverified() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut bad = item("o/app");
+    bad.id = "O/App".to_string();
+    assert!(svc.save_custom_draft(&db, bad).is_err());
+
+    let entry = svc.save_custom_draft(&db, item("o/app")).unwrap();
+    assert!(!entry.item.is_verified);
+    assert!(!svc.is_cataloged("o/app"));
+}
+
+#[test]
+fn revert_and_delete_leave_catalog_and_clear_icon_slot() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut draft = item("o/app");
+    draft.icon = "https://cdn.example.com/app.png".to_string();
+    svc.save_custom_draft(&db, draft).unwrap();
+    svc.collect_local_app(&db, "o/app").unwrap();
+    db.add_favorite("o/app", true).unwrap();
+
+    svc.revert_collected_to_draft(&db, "o/app").unwrap();
+    assert!(!svc.is_cataloged("o/app"));
+    assert!(!fav_flag(&db, "o/app"));
+    let cycle = db.get_icon_cycle("o/app").unwrap().unwrap();
+    assert!(!cycle.is_cataloged);
+    assert!(cycle.l1_url.is_empty());
+
+    svc.collect_local_app(&db, "o/app").unwrap();
+    assert!(svc.is_cataloged("o/app"));
+    assert!(svc.delete_custom_app(&db, "o/app").unwrap());
+    assert!(!svc.is_cataloged("o/app"));
+    assert!(db.get_custom_app("o/app").unwrap().is_none());
+    assert!(!fav_flag(&db, "o/app"));
+    assert!(!db.get_icon_cycle("o/app").unwrap().unwrap().is_cataloged);
+    assert!(!svc.delete_custom_app(&db, "o/app").unwrap());
+}
+
+#[test]
+fn mark_submitted_and_withdraw_keep_entry_in_library() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    svc.save_custom_draft(&db, item("o/app")).unwrap();
+    assert!(svc
+        .mark_submitted(&db, "o/app", "https://github.com/x/y/issues/1")
+        .is_err());
+
+    svc.collect_local_app(&db, "o/app").unwrap();
+    let entry = svc
+        .mark_submitted(&db, "o/app", "https://github.com/x/y/issues/1")
+        .unwrap();
+    assert_eq!(
+        entry.status,
+        crate::db::custom_apps::CUSTOM_APP_STATUS_SUBMITTED
+    );
+    assert!(svc.is_cataloged("o/app"));
+
+    let entry = svc.withdraw_submitted(&db, "o/app").unwrap();
+    assert!(entry.pr_url.is_none());
+    assert!(svc.is_cataloged("o/app"));
+}
+
+#[test]
+fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut remote = item("o/remote");
+    remote.platforms.clear();
+    let mut local = item("o/local");
+    local.platforms.clear();
+    let mut populated = item("o/populated");
+    populated.platforms = vec!["macos".to_string()];
+
+    db.seed_catalog_apps_if_empty(&[remote, populated]).unwrap();
+    db.upsert_custom_app_payload(&local).unwrap();
+    db.mark_custom_app_collected("o/local").unwrap();
+    svc.initialize_from_db(&db);
+
+    svc.backfill_platforms(&db, "o/remote", &[]);
+    assert!(svc
+        .get_remote_catalog_item("o/remote")
+        .unwrap()
+        .platforms
+        .is_empty());
+
+    svc.backfill_platforms(&db, "O/Remote", &["linux".to_string()]);
+    assert_eq!(
+        svc.get_remote_catalog_item("o/remote").unwrap().platforms,
+        vec!["linux".to_string()]
+    );
+    assert_eq!(
+        db.get_catalog_app("o/remote").unwrap().unwrap().platforms,
+        vec!["linux".to_string()]
+    );
+
+    svc.backfill_platforms(&db, "o/local", &["windows".to_string()]);
+    assert_eq!(
+        svc.get_collected_item("o/local").unwrap().platforms,
+        vec!["windows".to_string()]
+    );
+    assert_eq!(
+        db.get_custom_app("o/local")
+            .unwrap()
+            .unwrap()
+            .item
+            .platforms,
+        vec!["windows".to_string()]
+    );
+
+    svc.backfill_platforms(&db, "o/populated", &["linux".to_string()]);
+    assert_eq!(
+        svc.get_remote_catalog_item("o/populated")
+            .unwrap()
+            .platforms,
+        vec!["macos".to_string()]
+    );
+    assert_eq!(
+        db.get_catalog_app("o/populated")
+            .unwrap()
+            .unwrap()
+            .platforms,
+        vec!["macos".to_string()]
+    );
+}
