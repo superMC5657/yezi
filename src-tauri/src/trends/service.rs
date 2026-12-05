@@ -43,12 +43,13 @@ impl TrendCacheTarget {
 }
 
 pub(crate) type DoforceWatchVal = Option<Result<(Vec<TrendRepoItem>, bool), TrendFetchError>>;
+type DoforceSharedCache = HashMap<String, (i64, Vec<TrendRepoItem>)>;
+pub(crate) type DoforceInflightMap = HashMap<String, (u64, watch::Receiver<DoforceWatchVal>)>;
 
-static DOFORCE_SHARED: LazyLock<Mutex<HashMap<String, (i64, Vec<TrendRepoItem>)>>> =
+static DOFORCE_SHARED: LazyLock<Mutex<DoforceSharedCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-pub(crate) static DOFORCE_INFLIGHT: LazyLock<
-    Mutex<HashMap<String, (u64, watch::Receiver<DoforceWatchVal>)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(crate) static DOFORCE_INFLIGHT: LazyLock<Mutex<DoforceInflightMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_INFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn normalize_filter_part(raw: Option<&str>) -> String {
@@ -399,7 +400,7 @@ async fn fetch_doforce_shared(
                 let mut mem = DOFORCE_SHARED.lock().await;
                 if let Some((ts, cached)) = mem.get(&key) {
                     let elapsed = now - *ts;
-                    if elapsed >= 0 && elapsed < DOFORCE_CACHE_TTL_SECS {
+                    if (0..DOFORCE_CACHE_TTL_SECS).contains(&elapsed) {
                         return Ok((cached.clone(), false));
                     }
                     mem.remove(&key);
