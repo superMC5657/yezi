@@ -29,15 +29,9 @@ afterEach(() => {
 });
 
 describe('ClientUpdateRow fallback download link', () => {
-  it('renders error message and releases page fallback link when all fetch steps fail', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 500,
-        json: async () => ({}),
-      }),
-    );
+  it('renders error message and releases page link without issuing fetch when check fails', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
 
     render(<ClientUpdateRow />);
     const checkBtn = screen.getByRole('button', { name: /检查更新|Check for Updates/ });
@@ -47,46 +41,7 @@ describe('ClientUpdateRow fallback download link', () => {
     expect(link).toBeTruthy();
     expect(link.getAttribute('href')).toBe('https://github.com/superMC5657/yezi/releases/latest');
     expect(screen.getByText(/检查客户端更新失败/)).toBeTruthy();
-  });
-
-  it('renders manual download version link when manifest is successfully resolved', async () => {
-    const fakeManifest = {
-      version: '2.0.0',
-      platforms: {
-        'windows-x86_64': {
-          url: 'https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/v2.0.0/yezi_2.0.0_x64-setup.exe',
-          signature: 'sig-test',
-        },
-      },
-    };
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(async (url: string) => {
-        if (url.includes('latest-cn.json') || url.includes('latest.json')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => fakeManifest,
-          };
-        }
-        return {
-          ok: false,
-          status: 500,
-          json: async () => ({}),
-        };
-      }),
-    );
-
-    render(<ClientUpdateRow />);
-    const checkBtn = screen.getByRole('button', { name: /检查更新|Check for Updates/ });
-    fireEvent.click(checkBtn);
-
-    const link = await waitFor(() => screen.getByRole('link', { name: '手动下载 2.0.0' }));
-    expect(link).toBeTruthy();
-    expect(link.getAttribute('href')).toBe(
-      'https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/v2.0.0/yezi_2.0.0_x64-setup.exe',
-    );
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -99,7 +54,6 @@ describe('ClientUpdateRow toast only when the row is gone', () => {
   };
 
   it('check failure while still on Settings stays inline, no toast', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({}) }));
     const { toasts, stop } = collectToasts();
     try {
       render(<ClientUpdateRow />);
@@ -112,7 +66,6 @@ describe('ClientUpdateRow toast only when the row is gone', () => {
   });
 
   it('check failure after leaving Settings is reported by toast', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({}) }));
     const { check } = await import('@tauri-apps/plugin-updater');
     let rejectCheck!: (e: Error) => void;
     vi.mocked(check).mockImplementationOnce(

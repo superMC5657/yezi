@@ -3,10 +3,9 @@ import { Search, Download, RotateCcw, CheckCircle2, Sparkles, AlertTriangle } fr
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
-import { getAppRepo, getDefaultMirrorUrl } from '../config/projectConfig';
+import { getAppRepo } from '../config/projectConfig';
 import { isTauri } from '../services/api';
 import { restartApp } from '../services/desktop';
-import { resolveUpdateFeed } from '../utils/updateManifest';
 
 type UpdatePhase =
   | { kind: 'idle' }
@@ -23,7 +22,6 @@ export const ClientUpdateRow: React.FC = () => {
   const [phase, setPhase] = useState<UpdatePhase>({ kind: 'idle' });
   const [updateHandle, setUpdateHandle] = useState<Update | null>(null);
   const [manualRestartHint, setManualRestartHint] = useState(false);
-  const checkTokenRef = useRef(0);
   // 设置页仅在当前视图渲染：结果落地时若本行已卸载（用户已离开设置页），行内状态无人可见，改由 Toast 告知。
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -36,8 +34,8 @@ export const ClientUpdateRow: React.FC = () => {
     if (!mountedRef.current) notifyToast(message, type);
   };
 
-  const fail = (message: string) => {
-    setPhase({ kind: 'error', message });
+  const fail = (message: string, fallback?: { label: string; url: string }) => {
+    setPhase({ kind: 'error', message, ...(fallback ? { fallback } : {}) });
     notifyIfAway(message, 'error');
   };
 
@@ -46,7 +44,6 @@ export const ClientUpdateRow: React.FC = () => {
       fail(t('client_update.tauri_only'));
       return;
     }
-    const currentToken = ++checkTokenRef.current;
     setPhase({ kind: 'checking' });
     setManualRestartHint(false);
     try {
@@ -64,52 +61,11 @@ export const ClientUpdateRow: React.FC = () => {
         notes: update.body || '',
       });
     } catch (e) {
-      fail(t('client_update.check_failed', { error: String(e) }));
-      try {
-        const rawMirror = getDefaultMirrorUrl();
-        const mirrorPrefix = rawMirror.endsWith('/') ? rawMirror : `${rawMirror}/`;
-        const feed = await resolveUpdateFeed({
-          repo: getAppRepo(),
-          mirrorPrefix,
-          timeoutMs: 10000,
-        });
-        if (checkTokenRef.current !== currentToken) {
-          return;
-        }
-        let fallback: { label: string; url: string } | undefined;
-        if (feed.source === 'manifest') {
-          const platform = feed.manifest.platforms['windows-x86_64'] ?? Object.values(feed.manifest.platforms)[0];
-          if (platform?.url) {
-            fallback = {
-              label: t('client_update.manual_download', { version: feed.manifest.version }),
-              url: platform.url,
-            };
-          }
-        } else if (feed.source === 'releases-api') {
-          const entries = Object.values(feed.manifest.platforms);
-          const preferred =
-            entries.find((p) => {
-              const name = (p.name ?? p.url).toLowerCase();
-              return name.includes('x64') || name.includes('.exe');
-            }) ?? entries[0];
-          if (preferred?.url) {
-            fallback = {
-              label: t('client_update.manual_download', { version: feed.manifest.version }),
-              url: preferred.url,
-            };
-          }
-        } else if (feed.source === 'releases-page') {
-          fallback = {
-            label: t('client_update.open_releases_page'),
-            url: feed.url,
-          };
-        }
-        if (fallback) {
-          setPhase((prev) => (prev.kind === 'error' ? { ...prev, fallback } : prev));
-        }
-      } catch {
-        // resolveUpdateFeed 设计上不 reject，仍 try/catch 静默兜底
-      }
+      const cleanRepo = getAppRepo().replace(/^\/+|\/+$/g, '');
+      fail(t('client_update.check_failed', { error: String(e) }), {
+        label: t('client_update.open_releases_page'),
+        url: `https://github.com/${cleanRepo}/releases/latest`,
+      });
     }
   };
 

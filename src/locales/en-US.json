@@ -191,7 +191,6 @@
     "ready_toast": "Version {{version}} ready, restart to apply",
     "check_failed": "Failed to check for client updates: {{error}}",
     "download_failed": "Failed to download update: {{error}}",
-    "manual_download": "Manual download {{version}}",
     "open_releases_page": "Open releases page"
   },
   "app": {

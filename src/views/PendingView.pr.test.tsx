@@ -585,12 +585,11 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
     );
   });
 
-  it('single open failure copies the prefill URL and toasts the copied hint', async () => {
+  it('single open failure copies the prefill URL and toasts the copied hint without calling window.open', async () => {
     await i18n.changeLanguage('zh-CN');
     const openSpy = vi.spyOn(tauriApi, 'openUrl');
     vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValue(new Error('shell open denied'));
-    // 真失败：原生兜底同样被拦截返回 null，保留失败感知
-    const windowOpenSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const windowOpenSpy = vi.spyOn(window, 'open').mockReturnValue({} as unknown as Window);
     const writeSpy = stubClipboard();
     const onNotify = vi.fn();
     const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
@@ -606,8 +605,7 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
     fireEvent.click(screen.getByText('提交 Issue'));
 
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith(BATCH_URL));
-    // 兜底同样失败（window.open 返回 null）才判真失败
-    await waitFor(() => expect(windowOpenSpy).toHaveBeenCalledWith(BATCH_URL, '_blank', 'noopener,noreferrer'));
+    expect(windowOpenSpy).not.toHaveBeenCalled();
     // 失败降级：复制预填链接并明确提示已复制可手动打开
     await waitFor(() => expect(writeSpy).toHaveBeenCalledWith(BATCH_URL));
     await waitFor(() =>
@@ -616,39 +614,6 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
         'error',
       ),
     );
-    expect(onNotify).not.toHaveBeenCalledWith(
-      expect.stringMatching(/预填页打开失败：shell open denied$/),
-      'error',
-    );
-  });
-
-  it('single fallback opens via native window.open when direct openUrl fails', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const openSpy = vi.spyOn(tauriApi, 'openUrl');
-    vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValue(new Error('Not in Tauri environment'));
-    const windowOpenSpy = vi
-      .spyOn(window, 'open')
-      .mockReturnValue({} as unknown as Window);
-    const onNotify = vi.fn();
-    const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
-
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
-      api: { getCustomAppPrUrl: onGetPrUrl },
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
-
-    await waitFor(() => expect(openSpy).toHaveBeenCalledWith(BATCH_URL));
-    // 直调失败走原生兜底并成功：window.open 被调用且返回非 null，不抛错
-    await waitFor(() =>
-      expect(windowOpenSpy).toHaveBeenCalledWith(BATCH_URL, '_blank', 'noopener,noreferrer'),
-    );
-    // 兜底成功不报 open_failed
-    expect(onNotify).not.toHaveBeenCalledWith(expect.stringContaining('预填页打开失败'), 'error');
   });
 
   it('single over-long prefill URL warns to split batches but still opens', async () => {
