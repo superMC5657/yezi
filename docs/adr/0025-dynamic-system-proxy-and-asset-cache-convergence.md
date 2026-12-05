@@ -4,7 +4,7 @@
 - 日期：2026-11-14
 - 关联：ADR-0002（直连 API 与镜像管道；本 ADR 细化其 §1 的清单例外）、ADR-0004（流式安装与 SHA-256 校验）、ADR-0008（出站代理；本 ADR 修订其 §1、§2）、ADR-0011（doforce 趋势聚合源；本 ADR 修订其直连口径）、ADR-0012（出站网络 P0 连接池）、ADR-0015（统一图标获取）
 - 落地计划：`.scratch/outbound-proxy-and-asset-convergence/`
-- 实现：`src-tauri/src/proxy/`（`mod.rs`、`windows.rs`、`linux.rs`、`macos.rs`）、`src-tauri/src/forge/http.rs`、`src-tauri/src/mirror.rs`、`src-tauri/src/installer/downloader_http.rs`、`src-tauri/src/commands/network.rs`、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/github/asset_fetch.rs`、`src/services/assetCache.ts`、`src/components/AppIcon.tsx`、`src/components/CachedAvatar.tsx`
+- 实现：`src-tauri/src/proxy/`（`mod.rs`、`windows.rs`、`linux.rs`、`macos.rs`）、`src-tauri/src/forge/http.rs`、`src-tauri/src/mirror.rs`、`src-tauri/src/installer/downloader_http.rs`、`src-tauri/src/trends/`（`http.rs`、`service.rs`）、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/github/asset_fetch.rs`、`src/services/assetCache.ts`、`src/components/AppIcon.tsx`、`src/components/CachedAvatar.tsx`、`src/views/LaunchpadView/DiscussionMarkdown.tsx`
 
 ## 1. 背景
 

@@ -33,17 +33,18 @@ impl TrendBoardId {
             Self::Healthy => "healthy",
         }
     }
-
-    pub fn is_time_board(self) -> bool {
-        matches!(self, Self::Daily | Self::Weekly | Self::Monthly)
-    }
-
-    pub fn is_doforce_board(self) -> bool {
-        matches!(self, Self::Rising | Self::Healthy)
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrendBoardStatus {
+    Ok,
+    Empty,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum TrendErrorKind {
     Network,
     Timeout,
@@ -67,7 +68,26 @@ pub struct TrendFetchError {
     pub kind: TrendErrorKind,
     pub status: Option<u16>,
     pub retry_after_ms: Option<u64>,
+    pub host: Option<String>,
+    pub path: Option<String>,
+    pub via: Option<&'static str>,
+    pub retried_429: bool,
     pub message: String,
+}
+
+impl TrendFetchError {
+    pub fn new(kind: TrendErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            status: None,
+            retry_after_ms: None,
+            host: None,
+            path: None,
+            via: None,
+            retried_429: false,
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,9 +110,9 @@ pub struct TrendRepoItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TrendBoardResponse {
     pub repos: Vec<TrendRepoItem>,
-    pub status: String,
+    pub status: TrendBoardStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_kind: Option<String>,
+    pub error_kind: Option<TrendErrorKind>,
     pub stale: bool,
 }
 
@@ -100,7 +120,7 @@ impl TrendBoardResponse {
     pub fn ok(repos: Vec<TrendRepoItem>, stale: bool) -> Self {
         Self {
             repos,
-            status: "ok".to_string(),
+            status: TrendBoardStatus::Ok,
             error_kind: None,
             stale,
         }
@@ -109,7 +129,7 @@ impl TrendBoardResponse {
     pub fn empty() -> Self {
         Self {
             repos: Vec::new(),
-            status: "empty".to_string(),
+            status: TrendBoardStatus::Empty,
             error_kind: None,
             stale: false,
         }
@@ -118,8 +138,8 @@ impl TrendBoardResponse {
     pub fn error(kind: TrendErrorKind) -> Self {
         Self {
             repos: Vec::new(),
-            status: "error".to_string(),
-            error_kind: Some(kind.as_str().to_string()),
+            status: TrendBoardStatus::Error,
+            error_kind: Some(kind),
             stale: false,
         }
     }

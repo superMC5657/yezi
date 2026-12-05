@@ -148,6 +148,25 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     expect(imgEl?.getAttribute('data-yezi-srcset')).toBeNull();
     expect(partialFail.current).not.toContain('https://');
   });
+
+  it('混合缓存 srcset：已命中内存缓存的候选与新解析候选共同回填', async () => {
+    const B2X = 'https://example.com/b@2x.png';
+    api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) => dataFor(url));
+    await resolveCachedAssetUri(PNG, 'o/r');
+    api.fetchOrCacheAssetUrl.mockClear();
+
+    const html = `<img src="${PNG}" srcset="${PNG} 1x, ${B2X} 2x">`;
+    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    await flush();
+
+    expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(1);
+    expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledWith(B2X, 'o/r');
+    const doc = new DOMParser().parseFromString(result.current, 'text/html');
+    const imgEl = doc.querySelector('img');
+    const srcset = imgEl?.getAttribute('srcset') || '';
+    expect(srcset).toBe(`${dataFor(PNG)} 1x, ${dataFor(B2X)} 2x`);
+    expect(imgEl?.getAttribute('data-yezi-srcset')).toBeNull();
+  });
 });
 
 describe('非真实 Tauri 运行时', () => {
