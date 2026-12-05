@@ -178,15 +178,16 @@ function applyResolved(html: string, resolved: Map<string, string>): string {
       img.removeAttribute(PENDING_SRC_ATTR);
     }
   }
+  const lookup = (u: string): string | undefined => resolved.get(u) ?? getSyncCachedAssetUri(u);
   for (const img of Array.from(doc.querySelectorAll(`img[${PENDING_SRCSET_ATTR}]`))) {
     const cands = parseSrcset(img.getAttribute(PENDING_SRCSET_ATTR) || '');
-    const ready = cands.every((c) => !isCacheableAssetUrl(c.url) || resolved.has(c.url));
+    const ready = cands.every((c) => !isCacheableAssetUrl(c.url) || lookup(c.url) !== undefined);
     if (ready) {
       const allResolved = cands.every(
-        (c) => !isCacheableAssetUrl(c.url) || (resolved.get(c.url) ?? '').startsWith('data:'),
+        (c) => !isCacheableAssetUrl(c.url) || (lookup(c.url) ?? '').startsWith('data:'),
       );
       if (allResolved) {
-        img.setAttribute('srcset', buildSrcset(cands, (u) => resolved.get(u) ?? u));
+        img.setAttribute('srcset', buildSrcset(cands, (u) => lookup(u) ?? u));
       }
       img.removeAttribute(PENDING_SRCSET_ATTR);
     }

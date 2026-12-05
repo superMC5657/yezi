@@ -3,7 +3,7 @@ use super::http::{
     resolve_retry_after_delay_ms, send_direct_first, should_notify_trends_auth_expired,
     trends_auth_headers, TrendSend, TrendVia, DOFORCE_RETRY_DEFAULT_WAIT_MS,
 };
-use super::models::{TrendBoardId, TrendRepoItem};
+use super::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind, TrendRepoItem};
 use super::parse::{
     healthy_score, parse_compact_number, parse_doforce_json, parse_github_search_json,
     parse_trending_html, sort_healthy, sort_rising,
@@ -11,7 +11,8 @@ use super::parse::{
 use super::service::{
     build_doforce_cache_key, build_trending_url, build_trends_cache_key, check_l2_freshness,
     decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
-    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, TREND_DB_PAYLOAD_MAX_BYTES,
+    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, wait_inflight_receiver, DoforceWatchVal,
+    InflightCleanup, TrendCacheTarget, DOFORCE_INFLIGHT, TREND_DB_PAYLOAD_MAX_BYTES,
 };
 use crate::test_support::{dead_addr, serve, Reply};
 use std::time::Duration;
@@ -289,8 +290,15 @@ fn url_and_cache_key_helpers_and_l2_codec() {
         build_doforce_cache_key(Some(" Rust "), Some(" CLI ")),
         "doforce|rust|cli"
     );
-    assert_eq!(trend_db_ttl_secs("daily"), 3600);
-    assert_eq!(trend_db_ttl_secs("weekly"), 12 * 3600);
+    assert_eq!(
+        trend_db_ttl_secs(TrendCacheTarget::Board(TrendBoardId::Daily)),
+        3600
+    );
+    assert_eq!(
+        trend_db_ttl_secs(TrendCacheTarget::Board(TrendBoardId::Weekly)),
+        12 * 3600
+    );
+    assert_eq!(trend_db_ttl_secs(TrendCacheTarget::Doforce), 12 * 3600);
 
     let j = trend_l2_jitter_secs("weekly|python|");
     assert!(j < 30);
@@ -328,4 +336,101 @@ fn url_and_cache_key_helpers_and_l2_codec() {
         })
         .collect();
     assert!(encode_trend_l2_payload(&huge).is_none());
+}
+
+#[test]
+fn trend_board_response_serializes_kebab_case_enums() {
+    let ok_json = serde_json::to_value(TrendBoardResponse::ok(vec![], true)).unwrap();
+    assert_eq!(ok_json["status"], "ok");
+    assert_eq!(ok_json["stale"], true);
+    assert!(ok_json.get("error_kind").is_none());
+
+    let empty_json = serde_json::to_value(TrendBoardResponse::empty()).unwrap();
+    assert_eq!(empty_json["status"], "empty");
+
+    let err_json = serde_json::to_value(TrendBoardResponse::error(TrendErrorKind::RateLimited)).unwrap();
+    assert_eq!(err_json["status"], "error");
+    assert_eq!(err_json["error_kind"], "rate-limited");
+}
+
+#[test]
+fn parsers_normalize_ids_via_canonical_app_id() {
+    let html = r#"<article class="Box-row"><a href="/Acme/Atlas">a</a></article>"#;
+    let html_items = parse_trending_html(html);
+    assert_eq!(html_items.len(), 1);
+    assert_eq!(html_items[0].id, "acme/atlas");
+    assert_eq!(html_items[0].name, "Acme/Atlas");
+
+    let doforce = r#"{"items":[{"repo":"Foo/Bar","stars":10},{"repo":"codeberg:org/baz","stars":5}]}"#;
+    let doforce_items = parse_doforce_json(doforce).unwrap();
+    assert_eq!(doforce_items.len(), 1);
+    assert_eq!(doforce_items[0].id, "foo/bar");
+    assert_eq!(doforce_items[0].name, "Foo/Bar");
+
+    let search = r#"{"items":[{"full_name":"Org/Nova","stargazers_count":20}]}"#;
+    let search_items = parse_github_search_json(search).unwrap();
+    assert_eq!(search_items.len(), 1);
+    assert_eq!(search_items[0].id, "org/nova");
+    assert_eq!(search_items[0].name, "Org/Nova");
+}
+
+#[tokio::test]
+async fn inflight_waiter_preserves_stale_and_handles_early_drop() {
+    let (tx, rx) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
+    let waiter = tokio::spawn(wait_inflight_receiver(rx));
+    let item = TrendRepoItem {
+        id: "acme/atlas".to_string(),
+        name: "acme/atlas".to_string(),
+        owner: "acme".to_string(),
+        repo: "atlas".to_string(),
+        stars: 10,
+        stars_gained: None,
+        forks: None,
+        description: None,
+        url: None,
+    };
+    let _ = tx.send(Some(Ok((vec![item], true))));
+    let res = waiter.await.unwrap().unwrap().unwrap();
+    assert_eq!(res.0.len(), 1);
+    assert!(res.1, "waiter must observe stale=true from leader");
+
+    let (tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
+    let waiter2 = tokio::spawn(wait_inflight_receiver(rx2));
+    drop(tx2);
+    assert!(waiter2.await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn inflight_cleanup_does_not_evict_newer_generation() {
+    let key = "test|inflight|gen".to_string();
+    let (_tx1, rx1) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
+    let (_tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
+    {
+        let mut guard = DOFORCE_INFLIGHT.lock().await;
+        guard.insert(key.clone(), (101, rx1));
+    }
+    let old_cleanup = InflightCleanup {
+        key: key.clone(),
+        id: 101,
+    };
+    {
+        let mut guard = DOFORCE_INFLIGHT.lock().await;
+        guard.insert(key.clone(), (102, rx2));
+    }
+    let new_cleanup = InflightCleanup {
+        key: key.clone(),
+        id: 102,
+    };
+
+    drop(old_cleanup);
+    {
+        let guard = DOFORCE_INFLIGHT.lock().await;
+        assert_eq!(guard.get(&key).map(|(id, _)| *id), Some(102));
+    }
+
+    drop(new_cleanup);
+    {
+        let guard = DOFORCE_INFLIGHT.lock().await;
+        assert!(!guard.contains_key(&key));
+    }
 }

@@ -4,7 +4,6 @@ import {
   applyRuntimeConfigOverride,
   getAppRepo,
   getDefaultMirrorUrl,
-  getDoforceUrl,
   getLaunchpadDiscussionsRepo,
   getLaunchpadSubmitIssueUrl,
   getOnlineSearchPageSize,
@@ -41,8 +40,6 @@ describe('projectConfig (SSOT from src-tauri/config.toml)', () => {
       'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',
     );
     expect(PROJECT_CONFIG.launchpad.submitWebUrl).toBe('https://yezi-web.pages.dev/launchpad/submit');
-    expect(PROJECT_CONFIG.trends.doforceUrl).toBe('https://trend.doforce.dpdns.org/repo');
-    expect(PROJECT_CONFIG.trends.doforceHost).toBe('trend.doforce.dpdns.org');
     expect(PROJECT_CONFIG.site.webBaseUrl).toBe('https://yezi-web.pages.dev');
     expect(PROJECT_CONFIG.site.appRepo).toBe('superMC5657/yezi');
     expect(PROJECT_CONFIG.licenseGate.enabled).toBe(true);
@@ -60,7 +57,6 @@ describe('projectConfig (SSOT from src-tauri/config.toml)', () => {
       'catalog.submit_issue_url',
     ]);
     expect(parsed.network.defaultMirrorUrl).toBe('https://gh-proxy.com');
-    expect(parsed.trends.doforceUrl).toBe('https://trend.doforce.dpdns.org/repo');
     expect(parsed.site.appRepo).toBe('superMC5657/yezi');
   });
 
@@ -78,15 +74,12 @@ locked = [
 ]
 [network]
 default_mirror_url = "https://mirror.example.com/" # comment
-[trends]
-doforce_url = "https://custom-trend.example.com/feed"
 [site]
 web_base_url = "https://custom.example.com/"
 app_repo = "org/yezi"
 `);
     expect(parsed.compileLocks).toEqual(['license_gate', 'network.api_timeout_seconds']);
     expect(parsed.network.defaultMirrorUrl).toBe('https://mirror.example.com');
-    expect(parsed.trends.doforceHost).toBe('custom-trend.example.com');
     expect(parsed.site.webBaseUrl).toBe('https://custom.example.com');
     expect(parsed.site.appRepo).toBe('org/yezi');
   });
@@ -102,7 +95,6 @@ app_repo = "org/yezi"
   it('applies valid runtime overrides across all getters and ignores invalid values', () => {
     expect(getDefaultMirrorUrl()).toBe('https://gh-proxy.com');
     expect(getOnlineSearchPageSize()).toBe(20);
-    expect(getDoforceUrl()).toBe('https://trend.doforce.dpdns.org/repo');
     expect(getWebBaseUrl()).toBe('https://yezi-web.pages.dev');
     expect(getAppRepo()).toBe('superMC5657/yezi');
     expect(getLaunchpadDiscussionsRepo()).toBe('superMC5657/yezi-launchpad');
@@ -112,7 +104,6 @@ app_repo = "org/yezi"
       online_search_page_size: 0,
       web_base_url: 'http://bad.example.com',
       app_repo: 'invalid repo',
-      doforce_url: 'ftp://bad.example.com',
       launchpad_discussions_repo: 'onlyone',
       launchpad_submit_issue_url: 'not-url',
     });
@@ -120,7 +111,6 @@ app_repo = "org/yezi"
     expect(getOnlineSearchPageSize()).toBe(20);
     expect(getWebBaseUrl()).toBe('https://yezi-web.pages.dev');
     expect(getAppRepo()).toBe('superMC5657/yezi');
-    expect(getDoforceUrl()).toBe('https://trend.doforce.dpdns.org/repo');
     expect(getLaunchpadDiscussionsRepo()).toBe('superMC5657/yezi-launchpad');
 
     applyRuntimeConfigOverride({
@@ -128,7 +118,6 @@ app_repo = "org/yezi"
       online_search_page_size: 30,
       web_base_url: 'https://web.example.com/',
       app_repo: 'org/yezi',
-      doforce_url: 'https://trends.example.com/repo',
       launchpad_discussions_repo: 'org/lp',
       launchpad_submit_issue_url: 'https://github.com/org/lp/issues/new',
     });
@@ -136,7 +125,6 @@ app_repo = "org/yezi"
     expect(getOnlineSearchPageSize()).toBe(30);
     expect(getWebBaseUrl()).toBe('https://web.example.com');
     expect(getAppRepo()).toBe('org/yezi');
-    expect(getDoforceUrl()).toBe('https://trends.example.com/repo');
     expect(getLaunchpadDiscussionsRepo()).toBe('org/lp');
     expect(getLaunchpadSubmitIssueUrl()).toBe('https://github.com/org/lp/issues/new');
   });
