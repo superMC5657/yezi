@@ -687,8 +687,9 @@ async fn lightweight_release_force_saves_etag_then_304_touches_detail() {
 
     {
         let db = state.db().unwrap();
-        db.save_app_detail("acme/tool", &detail("acme/tool", "acme", "tool"))
-            .unwrap();
+        let mut d = detail("acme/tool", "acme", "tool");
+        d.core.latest_version = "v2.0.0".to_string();
+        db.save_app_detail("acme/tool", &d).unwrap();
         db.exec_write("UPDATE app_details SET cached_at = 1", [])
             .unwrap();
     }
@@ -790,4 +791,282 @@ fn rfc3339_publish_time_parses_utc_and_offset_timestamps() {
     );
     assert_eq!(parse_rfc3339_unix("   "), None);
     assert_eq!(parse_rfc3339_unix("not-a-date"), None);
+}
+
+#[tokio::test]
+async fn lightweight_update_check_expires_stale_detail_and_304_rebuilds_new_version() {
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        old.releases = vec![asset(
+            "app-0.2.1-setup.exe",
+            "https://github.com/acme/tool/releases/download/v0.2.1/app-0.2.1-setup.exe",
+        )];
+        db.save_app_detail("acme/tool", &old).unwrap();
+        let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+        db.save_etag(
+            &rel_ep,
+            "\"r1\"",
+            &release_json("v0.2.1", "app-0.2.1-setup.exe"),
+            1,
+        )
+        .unwrap();
+        let repo_ep = crate::github::github_repo_endpoint("acme", "tool");
+        db.save_etag(
+            &repo_ep,
+            "\"repo-1\"",
+            r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#,
+            1,
+        )
+        .unwrap();
+        let readme_ep = crate::github::github_readme_endpoint("acme", "tool");
+        db.save_etag(&readme_ep, "\"rd-1\"", "# Tool", 1).unwrap();
+    }
+
+    let step = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let step_srv = std::sync::Arc::clone(&step);
+    let srv = serve(move |_req| match step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Reply::ok(release_json("v0.2.3", "app-0.2.3-setup.exe")).header("etag", "\"r2\""),
+        _ => Reply::status("304 Not Modified"),
+    })
+    .await;
+
+    // 1. 轻量检查更新拉到 v0.2.3，必须使 app_details 中的 v0.2.1 立即过期（cached_at = 0）。
+    let rel = resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(rel.tag, "v0.2.3");
+    {
+        let db = state.db().unwrap();
+        let ttl = detail_ttl_secs(&db).max(60);
+        assert!(
+            db.get_app_detail("acme/tool", Some(ttl)).unwrap().is_none(),
+            "lightweight update check must expire stale v0.2.1 app_details"
+        );
+        assert!(
+            db.get_app_detail("acme/tool", None).unwrap().is_some(),
+            "stale row must remain for offline fallback"
+        );
+    }
+
+    // 2. 再次轻量检查返回 304 时，不得给旧 v0.2.1 详情续命。
+    let rel2 = resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(rel2.tag, "v0.2.3");
+    {
+        let db = state.db().unwrap();
+        let ttl = detail_ttl_secs(&db).max(60);
+        assert!(
+            db.get_app_detail("acme/tool", Some(ttl)).unwrap().is_none(),
+            "304 on v0.2.3 must NOT touch mismatched v0.2.1 app_details"
+        );
+    }
+
+    // 3. 打开详情或下载选包走 resolve_app_detail(..., false)：release 返回 304 时，
+    //    reuse_304_cached 发现版本不一致并拒绝复用 v0.2.1，自动用 ETag 缓存里的 v0.2.3 载荷重建。
+    let rebuilt = resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(rebuilt.core.latest_version, "v0.2.3");
+    assert_eq!(rebuilt.releases.len(), 1);
+    assert_eq!(rebuilt.releases[0].name, "app-0.2.3-setup.exe");
+
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.core.latest_version, "v0.2.3");
+    assert_eq!(stored.releases[0].name, "app-0.2.3-setup.exe");
+}
+
+#[tokio::test]
+async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
+    let srv = serve(|_| Reply::status("304 Not Modified")).await;
+
+    // 场景 A：存量脏库中 app_details 为新鲜 TTL 内的 v0.2.1，而 api_etag_cache 已是 v0.2.3。
+    let state_etag = test_state();
+    {
+        let db = state_etag.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        db.save_app_detail("acme/tool", &old).unwrap();
+        db.save_etag(
+            &crate::github::github_latest_release_endpoint("acme", "tool"),
+            "\"r2\"",
+            &release_json("v0.2.3", "app-0.2.3-setup.exe"),
+            crate::now_secs(),
+        )
+        .unwrap();
+        db.save_etag(
+            &crate::github::github_repo_endpoint("acme", "tool"),
+            "\"repo\"",
+            r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#,
+            crate::now_secs(),
+        )
+        .unwrap();
+        db.save_etag(
+            &crate::github::github_readme_endpoint("acme", "tool"),
+            "\"rd\"",
+            "# Tool",
+            crate::now_secs(),
+        )
+        .unwrap();
+    }
+    let healed_from_etag = resolve_app_detail(&state_etag, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(healed_from_etag.core.latest_version, "v0.2.3");
+    assert_eq!(healed_from_etag.releases[0].name, "app-0.2.3-setup.exe");
+
+    // 场景 B：app_details 为新鲜 TTL 内的 v0.2.1，而 update_results 已知 v0.2.3（绕过 TTL 触发联网拉取）。
+    let state_upd = test_state();
+    {
+        let db = state_upd.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        db.save_app_detail("acme/tool", &old).unwrap();
+        db.save_update_check(&crate::db::UpdateCheckRow {
+            app_id: "acme/tool".to_string(),
+            app_name: "tool".to_string(),
+            installed_version: "v0.2.0".to_string(),
+            latest_version: "v0.2.3".to_string(),
+            has_update: true,
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+            checked_at: crate::now_secs(),
+        })
+        .unwrap();
+    }
+    let srv_fresh = serve(|req| {
+        if req.contains("/releases/latest") {
+            Reply::ok(release_json("v0.2.3", "app-0.2.3-setup.exe"))
+        } else if req.contains("/readme") {
+            Reply::ok("# Tool")
+        } else {
+            Reply::ok(r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#)
+        }
+    })
+    .await;
+    let healed_from_upd =
+        resolve_app_detail(&state_upd, github(&srv_fresh.base), "acme/tool", false)
+            .await
+            .unwrap();
+    assert_eq!(healed_from_upd.core.latest_version, "v0.2.3");
+    assert_eq!(healed_from_upd.releases[0].name, "app-0.2.3-setup.exe");
+    assert!(srv_fresh.hits() >= 1);
+}
+
+#[test]
+fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        db.save_app_detail("acme/tool", &old).unwrap();
+    }
+
+    // 新版本 v0.2.3 的 releases 为空时，禁止从旧版本 v0.2.1 借用资产。
+    let mut new_empty = detail("acme/tool", "acme", "tool");
+    new_empty.core.latest_version = "v0.2.3".to_string();
+    new_empty.releases = Vec::new();
+    let (persisted, _) =
+        persist_github_detail(&state, "acme/tool", &mut new_empty, None, &[], 2_000);
+    assert!(persisted);
+    assert!(
+        new_empty.releases.is_empty(),
+        "must not borrow v0.2.1 assets into v0.2.3"
+    );
+
+    // 还原旧版本 v0.2.1 行后，同版本空 releases 仍可沿用缓存资产。
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        db.save_app_detail("acme/tool", &old).unwrap();
+    }
+    let mut same_empty = detail("acme/tool", "acme", "tool");
+    same_empty.core.latest_version = "v0.2.1".to_string();
+    same_empty.releases = Vec::new();
+    let (persisted_same, _) =
+        persist_github_detail(&state, "acme/tool", &mut same_empty, None, &[], 3_000);
+    assert!(persisted_same);
+    assert_eq!(same_empty.releases.len(), 1);
+    assert_eq!(same_empty.releases[0].name, "app-0.2.1-setup.exe");
+}
+
+#[tokio::test]
+async fn lightweight_release_force_forge_expires_mismatched_app_detail() {
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("codeberg:o/r", "o", "r");
+        old.core.forge = Some("codeberg".to_string());
+        old.core.forge_host = Some("codeberg.org".to_string());
+        old.core.latest_version = "v0.21.0".to_string();
+        db.save_app_detail("codeberg:o/r", &old).unwrap();
+    }
+    let mock = MockForge::ok(Vec::new());
+    let rel = resolve_latest_release_lightweight(&state, forge(&mock), "codeberg:o/r", true)
+        .await
+        .unwrap();
+    assert_eq!(rel.tag, "v0.22.0");
+
+    let db = state.db().unwrap();
+    let ttl = detail_ttl_secs(&db).max(60);
+    assert!(
+        db.get_app_detail("codeberg:o/r", Some(ttl))
+            .unwrap()
+            .is_none(),
+        "forge lightweight check must expire mismatched app_details row"
+    );
+}
+
+#[tokio::test]
+async fn corrupt_304_payload_never_renews_stale_app_detail_ttl() {
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/tool", "acme", "tool");
+        old.core.latest_version = "v0.2.1".to_string();
+        db.save_app_detail("acme/tool", &old).unwrap();
+        db.exec_write("UPDATE app_details SET cached_at = 1", [])
+            .unwrap();
+        let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+        db.save_etag(&rel_ep, "\"r-bad\"", "{corrupt-json", 1)
+            .unwrap();
+    }
+    let srv = serve(|_| Reply::status("304 Not Modified")).await;
+
+    assert!(
+        resolve_platforms_lite(&state, github(&srv.base), "acme/tool", true)
+            .await
+            .is_err(),
+        "corrupt 304 payload must error in platforms_lite"
+    );
+    let light = resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .expect("lightweight update check falls back to stale_row on corrupt 304");
+    assert_eq!(light.tag, "v0.2.1");
+
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.cached_at,
+        Some(1),
+        "unverified 304 with corrupt ETag payload must never renew app_details.cached_at"
+    );
 }
