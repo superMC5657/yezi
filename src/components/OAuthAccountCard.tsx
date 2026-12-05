@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, AlertCircle, Copy, Check, ExternalLink, LogIn, LogOut } from 'lucide-react';
+import { Copy, Check, ExternalLink, LogIn, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GitHubIcon } from './icons/PlatformIcons';
 import { OAuthUser } from '../types';
 import { tauriApi } from '../services/api';
 import { notifyToast } from '../useToasts';
 import { CachedAvatar } from './CachedAvatar';
+import { InlineNotice } from './InlineNotice';
+import { StatusBanner } from './StatusBanner';
 
 interface DeviceSession {
   deviceCode: string;
@@ -234,14 +236,14 @@ export const OAuthAccountCard: React.FC = () => {
                     width: '8px',
                     height: '8px',
                     borderRadius: '50%',
-                    backgroundColor: '#eab308',
+                    backgroundColor: 'var(--status-warning)',
                     border: '2px solid var(--bg-canvas)',
                   }}
                   title={t('oauth.expired_tag')}
                 />
               )}
             </div>
-            <span style={{ fontSize: 'var(--font-base)', fontWeight: 510, color: user.is_expired ? '#eab308' : undefined }}>
+            <span style={{ fontSize: 'var(--font-base)', fontWeight: 510, color: user.is_expired ? 'var(--status-warning)' : undefined }}>
               {user.login} {user.is_expired && t('oauth.expired_tag')}
             </span>
             {user.is_expired ? (
@@ -278,72 +280,45 @@ export const OAuthAccountCard: React.FC = () => {
       </div>
 
       {user && user.is_expired && !session && (
-        <div
-          style={{
-            padding: '10px 14px',
-            borderRadius: '6px',
-            background: 'rgba(234, 179, 8, 0.1)',
-            border: '1px solid rgba(234, 179, 8, 0.3)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '12px',
-            marginTop: '4px',
-          }}
+        <StatusBanner
+          tone="warning"
+          actions={
+            <button
+              type="button"
+              className="btn-fluent btn-fill btn-compact"
+              onClick={handleLogin}
+              disabled={isStarting}
+            >
+              {t('oauth.reauth_now')}
+            </button>
+          }
         >
-          <div style={{ fontSize: 'var(--font-sm)', color: '#eab308', lineHeight: '1.5', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-            <span>
-              <strong>{t('oauth.token_expired_title')}</strong>: {t('oauth.token_expired_desc')}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={handleLogin}
-            disabled={isStarting}
-          >
-            {t('oauth.reauth_now')}
-          </button>
-        </div>
+          <strong>{t('oauth.token_expired_title')}</strong>: {t('oauth.token_expired_desc')}
+        </StatusBanner>
       )}
 
       {user && !user.is_expired && missingScopes.length > 0 && !session && (
-        <div
-          style={{
-            padding: '10px 14px',
-            borderRadius: '6px',
-            background: 'rgba(234, 179, 8, 0.1)',
-            border: '1px solid rgba(234, 179, 8, 0.3)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '12px',
-            marginTop: '4px',
-          }}
+        <StatusBanner
+          tone="warning"
+          actions={
+            <button
+              type="button"
+              className="btn-fluent btn-fill btn-compact"
+              disabled={isStarting}
+              onClick={handleLogin}
+            >
+              {isStarting ? t('oauth.starting') : t('oauth.reauth')}
+            </button>
+          }
         >
-          <div style={{ fontSize: 'var(--font-sm)', color: 'var(--status-warning)', lineHeight: '1.5', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-            <span>
-              <strong>{t('oauth.scope_alert_title')}</strong>: {missingScopeDesc}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            disabled={isStarting}
-            onClick={handleLogin}
-          >
-            {isStarting ? t('oauth.starting') : t('oauth.reauth')}
-          </button>
-        </div>
+          <strong>{t('oauth.scope_alert_title')}</strong>: {missingScopeDesc}
+        </StatusBanner>
       )}
 
       {error && (
-        <span style={{ fontSize: 'var(--font-sm)', color: 'var(--status-danger)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-          <AlertCircle size={13} />
-          <span>{error}</span>
-        </span>
+        <InlineNotice tone="error" role="alert">
+          {error}
+        </InlineNotice>
       )}
 
       {session && (

@@ -186,25 +186,25 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                 )}
                 {downloadProgress.state === 'verified' && (
                   <>
-                    <CheckCircle2 size={12} style={{ color: '#10b981' }} />
+                    <CheckCircle2 size={12} style={{ color: 'var(--status-success)' }} />
                     <span>{t('detail.install.hash_verified')}</span>
                   </>
                 )}
                 {downloadProgress.state === 'completed_unverified' && (
                   <>
-                    <CheckCircle2 size={12} style={{ color: '#10b981' }} />
+                    <CheckCircle2 size={12} style={{ color: 'var(--status-success)' }} />
                     <span>{canInstallPrimary ? t('detail.install.download_ready_install') : t('detail.install.download_complete_saved')}</span>
                   </>
                 )}
                 {downloadProgress.state === 'tampered' && (
                   <>
-                    <AlertTriangle size={12} style={{ color: '#ef4444' }} />
+                    <AlertTriangle size={12} style={{ color: 'var(--status-danger)' }} />
                     <span>{t('detail.install.tamper_blocked')}</span>
                   </>
                 )}
                 {downloadProgress.state === 'error' && (
                   <>
-                    <AlertTriangle size={12} style={{ color: '#ef4444' }} />
+                    <AlertTriangle size={12} style={{ color: 'var(--status-danger)' }} />
                     <span>{downloadProgress.message || t('detail.install.download_aborted')}</span>
                   </>
                 )}
@@ -221,23 +221,23 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               <div
                 className={`install-progress-bar ${downloadProgress.state === 'error' ? 'install-progress-bar-error' : ''}`}
                 style={{
-                  width: downloadProgress.total_bytes
-                    ? `${Math.min(100, (downloadProgress.downloaded_bytes / downloadProgress.total_bytes) * 100)}%`
-                    : '75%',
-                  backgroundColor: downloadProgress.state === 'error' ? '#ef4444' : undefined,
-                }}
-              />
-            </div>
-            {downloadProgress.state === 'error' && downloadProgress.message && (
-              <div style={{ fontSize: 'var(--font-xs)', color: '#ef4444', marginTop: '4px' }}>
-                {downloadProgress.message}
+                    width: downloadProgress.total_bytes
+                      ? `${Math.min(100, (downloadProgress.downloaded_bytes / downloadProgress.total_bytes) * 100)}%`
+                      : '75%',
+                    backgroundColor: downloadProgress.state === 'error' ? 'var(--status-danger)' : undefined,
+                  }}
+                />
               </div>
-            )}
-          </div>
-        )}
+              {downloadProgress.state === 'error' && downloadProgress.message && (
+                <div style={{ fontSize: 'var(--font-xs)', color: 'var(--status-danger)', marginTop: '4px' }}>
+                  {downloadProgress.message}
+                </div>
+              )}
+            </div>
+          )}
 
         {installError && !downloadProgress && (
-          <div style={{ marginTop: '8px', fontSize: 'var(--font-sm)', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ marginTop: '8px', fontSize: 'var(--font-sm)', color: 'var(--status-danger)', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <AlertTriangle size={12} />
             <span>{canInstallPrimary ? t('detail.install.install_error_prefix') : t('detail.install.download_error_prefix')}{installError}</span>
           </div>

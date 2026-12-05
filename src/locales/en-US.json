@@ -97,6 +97,7 @@
     "save_proxy": "Save",
     "proxy_save_failed": "❌ Failed to save proxy: {{error}}",
     "test_latency_ok": "Connected",
+    "test_latency_slow": "High latency",
     "test_latency_timeout": "Timeout / Unreachable",
     "test_failed": "Speed test failed: {{error}}",
     "select_download_dir": "Select download directory",

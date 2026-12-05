@@ -1,0 +1,193 @@
+/** 通知与行内反馈系统测试：覆盖 `useFeedbackState`、`InlineNotice`、`StatusBanner`、`useToasts` 与硬编码状态色守卫。 */
+import { readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { InlineNotice } from './InlineNotice';
+import { StatusBanner } from './StatusBanner';
+import { useFeedbackState } from './useFeedbackState';
+import { notifyToast, useToasts } from '../useToasts';
+import { listSourceFiles } from '../test-utils/sourceFiles';
+
+const SRC = join(process.cwd(), 'src');
+
+(globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('useFeedbackState', () => {
+  it('success 与 info 在设定时间后自动清空，warning 与 error 默认持久保留', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() =>
+      useFeedbackState({ successDurationMs: 3000, infoDurationMs: 2500 }),
+    );
+
+    act(() => result.current.showSuccess('已保存'));
+    expect(result.current.feedback).toEqual({ text: '已保存', tone: 'success' });
+    act(() => vi.advanceTimersByTime(2999));
+    expect(result.current.text).toBe('已保存');
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.feedback).toBeNull();
+
+    act(() => result.current.showInfo('已同步'));
+    expect(result.current.feedback).toEqual({ text: '已同步', tone: 'info' });
+    act(() => vi.advanceTimersByTime(2500));
+    expect(result.current.feedback).toBeNull();
+
+    act(() => result.current.showWarning('延迟较高'));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.feedback).toEqual({ text: '延迟较高', tone: 'warning' });
+
+    act(() => result.current.showError('网络超时'));
+    expect(result.current.isError).toBe(true);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(result.current.feedback).toEqual({ text: '网络超时', tone: 'error' });
+
+    act(() => result.current.clear());
+    expect(result.current.feedback).toBeNull();
+    expect(result.current.isError).toBe(false);
+  });
+
+  it('卸载时清理未触发的定时器', () => {
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const { result, unmount } = renderHook(() => useFeedbackState({ successDurationMs: 4000 }));
+      act(() => result.current.showSuccess('完成'));
+      unmount();
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+});
+
+describe('InlineNotice & StatusBanner', () => {
+  it('按语义 tone 渲染对应样式类、图标与无障碍 role', () => {
+    render(
+      <>
+        <InlineNotice tone="success" variant="badge" size="xs" role="status" dataTestId="notice-badge">
+          已应用
+        </InlineNotice>
+        <StatusBanner tone="warning" dataTestId="banner-warn" actions={<button type="button">重试</button>}>
+          离线模式
+        </StatusBanner>
+        <StatusBanner tone="error" dataTestId="banner-err">
+          加载失败
+        </StatusBanner>
+      </>,
+    );
+
+    const notice = screen.getByTestId('notice-badge');
+    expect(notice.className).toContain('inline-notice is-badge is-success is-xs');
+    expect(notice.getAttribute('role')).toBe('status');
+    expect(notice.querySelector('svg')).not.toBeNull();
+
+    const warnBanner = screen.getByTestId('banner-warn');
+    expect(warnBanner.className).toContain('status-banner is-warning');
+    expect(warnBanner.getAttribute('role')).toBe('status');
+    expect(warnBanner.querySelector('.status-banner-text')?.textContent).toBe('离线模式');
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+
+    const errBanner = screen.getByTestId('banner-err');
+    expect(errBanner.className).toContain('status-banner is-error');
+    expect(errBanner.getAttribute('role')).toBe('alert');
+  });
+});
+
+describe('useToasts', () => {
+  it('按语义时长自动消失：info/success 3800ms，warning 4500ms，error 5000ms', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useToasts());
+
+    act(() => result.current.showToast('成功消息', 'success'));
+    act(() => vi.advanceTimersByTime(3799));
+    expect(result.current.toasts).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toasts).toHaveLength(0);
+
+    act(() => result.current.showToast('警告消息', 'warning'));
+    act(() => vi.advanceTimersByTime(4499));
+    expect(result.current.toasts).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toasts).toHaveLength(0);
+
+    act(() => result.current.showToast('错误消息', 'error'));
+    act(() => vi.advanceTimersByTime(4999));
+    expect(result.current.toasts).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current.toasts).toHaveLength(0);
+  });
+
+  it('dedupeKey 替换旧 Toast 并通过 notifyToast 传递自定义时长', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useToasts());
+
+    act(() => {
+      notifyToast('同步中 1', 'info', { dedupeKey: 'catalog-sync', durationMs: 2000 });
+      notifyToast('同步完成', 'success', { dedupeKey: 'catalog-sync', durationMs: 2000 });
+    });
+
+    expect(result.current.toasts).toHaveLength(1);
+    expect(result.current.toasts[0].text).toBe('同步完成');
+    expect(result.current.toasts[0].type).toBe('success');
+
+    act(() => vi.advanceTimersByTime(2000));
+    expect(result.current.toasts).toHaveLength(0);
+  });
+});
+
+describe('notification color token guard', () => {
+  /** 已纳入统一通知/反馈规范的源码目录与 CSS：禁止重新引入硬编码状态十六进制色值 */
+  const MIGRATED_NOTICE_FILES = new Set([
+    'useToasts.ts',
+    'components/Toast.tsx',
+    'components/NoticeIcon.tsx',
+    'components/InlineNotice.tsx',
+    'components/StatusBanner.tsx',
+    'components/useFeedbackState.ts',
+    'components/AffinityPrivacyRow.tsx',
+    'components/ClientUpdateRow.tsx',
+    'components/DataBackupRow.tsx',
+    'components/OAuthAccountCard.tsx',
+    'components/Sidebar.tsx',
+    'components/RulesManagerModal.tsx',
+    'components/ShareBadgeModal.tsx',
+    'components/CollectionShareModal.tsx',
+    'components/AppImportModal.tsx',
+    'components/AppDetailModal/index.tsx',
+    'components/AppDetailModal/InstallActions.tsx',
+    'components/DeveloperProfileModal/ProfileHeader.tsx',
+    'views/SettingsView.tsx',
+    'views/SettingsView/sections/NetworkDataSection.tsx',
+    'views/SettingsView/sections/StorageSection.tsx',
+    'views/FeaturedView.tsx',
+    'views/LaunchpadView.tsx',
+    'styles/components-feedback.css',
+    'styles/components-toast.css',
+    'styles/components-pending.css',
+  ]);
+  const BANNED_STATUS_HEX = /#(?:10b981|ef4444|f87171|ea580c|f59e0b|eab308)\b/i;
+
+  it('已统一的通知与反馈模块不得硬编码状态色十六进制值', () => {
+    const cssFiles = listSourceFiles(join(SRC, 'styles')).filter((f) => f.endsWith('.css'));
+    const allFiles = [...listSourceFiles(SRC), ...cssFiles];
+    const offenders: string[] = [];
+
+    for (const file of allFiles) {
+      const rel = relative(SRC, file).replace(/\\/g, '/');
+      if (!MIGRATED_NOTICE_FILES.has(rel)) continue;
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (BANNED_STATUS_HEX.test(line)) {
+          offenders.push(`${rel}:${idx + 1}: ${line.trim()}`);
+        }
+      });
+    }
+
+    expect(offenders).toEqual([]);
+  });
+});

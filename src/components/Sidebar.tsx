@@ -313,7 +313,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : t('sidebar.account_logged_label', { user: oauthUser.login })
               : t('sidebar.account_login_label')
           }
-          style={oauthUser?.is_expired ? { borderColor: 'rgba(234, 179, 8, 0.4)', background: 'rgba(234, 179, 8, 0.08)' } : undefined}
+          style={
+            oauthUser?.is_expired
+              ? {
+                  borderColor: 'color-mix(in srgb, var(--status-warning) 40%, transparent)',
+                  background: 'var(--status-warning-bg)',
+                }
+              : undefined
+          }
         >
           {oauthUser ? (
             <>
@@ -337,7 +344,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       width: '7px',
                       height: '7px',
                       borderRadius: '50%',
-                      backgroundColor: '#eab308',
+                      backgroundColor: 'var(--status-warning)',
                       border: '1.5px solid var(--bg-canvas)',
                     }}
                     title={t('sidebar.account_expired_tag')}
@@ -347,7 +354,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {!isCollapsed && (
                 <span
                   className="network-pill-text"
-                  style={{ color: oauthUser.is_expired ? '#eab308' : undefined }}
+                  style={{ color: oauthUser.is_expired ? 'var(--status-warning)' : undefined }}
                 >
                   {oauthUser.is_expired
                     ? t('sidebar.account_expired_tag')

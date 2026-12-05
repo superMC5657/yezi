@@ -97,6 +97,7 @@
     "save_proxy": "保存",
     "proxy_save_failed": "❌ 代理保存失败: {{error}}",
     "test_latency_ok": "连接正常",
+    "test_latency_slow": "延迟较高",
     "test_latency_timeout": "连接超时 / 不可达",
     "test_failed": "测速失败: {{error}}",
     "select_download_dir": "选择下载目录",

@@ -5,6 +5,8 @@ import type { DeveloperProfile } from '../../types';
 import { tauriApi } from '../../services/api';
 import { formatStars } from '../../services/trends';
 import { CachedAvatar } from '../CachedAvatar';
+import { InlineNotice } from '../InlineNotice';
+import { StatusBanner } from '../StatusBanner';
 import {
   computeLanguageBreakdown,
   computeTotalStars,
@@ -186,16 +188,19 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
         </div>
 
         {follow?.error && (
-          <p className="dev-follow-error" role="alert">
+          <InlineNotice tone="error" size="xs" role="alert" className="dev-follow-error">
             {follow.error}
-          </p>
+          </InlineNotice>
         )}
 
         {profile.is_offline_fallback && (
-          <div className="dev-offline-bar" role="status">
-            <WifiOff size={13} strokeWidth={1.5} />
-            <span>{t('developer_profile.offline_notice')}</span>
-          </div>
+          <StatusBanner
+            tone="warning"
+            icon={<WifiOff size={13} strokeWidth={1.5} aria-hidden="true" />}
+            className="dev-offline-bar"
+          >
+            {t('developer_profile.offline_notice')}
+          </StatusBanner>
         )}
 
         {langSegments.length > 0 && (

@@ -4,7 +4,8 @@ import { Check, Copy, X } from 'lucide-react';
 import '../i18n';
 import { ModalShell, type ModalLayer } from './ModalShell';
 import { SegmentedControl } from './SegmentedControl';
-import { useTransientFeedback } from './useTransientFeedback';
+import { InlineNotice } from './InlineNotice';
+import { useFeedbackState } from './useFeedbackState';
 import { copyTextToClipboard } from '../utils/appHelper';
 import {
   buildShareBadgeArtifacts,
@@ -36,7 +37,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   const [style, setStyle] = useState<ShareBadgeStyle>('dark');
   const [linkTarget, setLinkTarget] = useState<ShareBadgeLinkTarget>('landing');
   const [copiedKind, setCopiedKind] = useState<CopiedKind>(null);
-  const feedback = useTransientFeedback(3000);
+  const feedback = useFeedbackState({ successDurationMs: 3000 });
   // 预览只显示 shields.io 真图；该地址加载失败（如离线）时才换成本地仿制徽章。
   const [failedBadgeUrl, setFailedBadgeUrl] = useState<string | null>(null);
 
@@ -60,10 +61,10 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
     const ok = await copyTextToClipboard(value);
     if (ok) {
       setCopiedKind(snippetKey);
-      feedback.show(t('share_badge.copied'), false);
+      feedback.showSuccess(t('share_badge.copied'));
     } else {
       setCopiedKind(null);
-      feedback.show(t('share_badge.copy_failed'), true);
+      feedback.showError(t('share_badge.copy_failed'));
     }
   };
 
@@ -194,12 +195,15 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
 
       <div className="modal-footer">
         {feedback.text && (
-          <span
-            className={`share-badge-feedback ${feedback.isError ? 'is-error' : ''}`}
+          <InlineNotice
+            tone={feedback.tone}
+            size="xs"
+            icon={false}
+            className="share-badge-feedback"
             role="status"
           >
             {feedback.text}
-          </span>
+          </InlineNotice>
         )}
         <button type="button" className="btn-fluent btn-secondary" onClick={onClose}>
           {t('share_badge.close')}

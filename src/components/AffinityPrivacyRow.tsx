@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, RefreshCw, Sparkles, Check, AlertTriangle, EyeOff, Monitor } from 'lucide-react';
+import { ShieldCheck, RefreshCw, Sparkles, EyeOff, Monitor } from 'lucide-react';
 import { GitHubIcon } from './icons/PlatformIcons';
 import type { AffinityProfileSummary } from '../types';
 import { tauriApi } from '../services/api';
 import { subscribeAffinityUpdated } from '../services/feed';
 import { getCategoryLabel } from '../utils/appHelper';
-import { useTransientFeedback } from './useTransientFeedback';
+import { InlineNotice } from './InlineNotice';
+import { useFeedbackState } from './useFeedbackState';
 import { SegmentedControl } from './SegmentedControl';
 
 const EMPTY_SUMMARY: AffinityProfileSummary = {
@@ -37,7 +38,7 @@ export const AffinityPrivacyRow: React.FC = () => {
   const [summary, setSummary] = useState<AffinityProfileSummary>(EMPTY_SUMMARY);
   const [busyAction, setBusyAction] = useState<'toggle' | 'sync' | 'clear_feedback' | null>(null);
   const [confirmClearFeedback, setConfirmClearFeedback] = useState(false);
-  const { text: feedbackText, isError: feedbackError, show: showFeedback } = useTransientFeedback();
+  const { feedback, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
 
   const loadSummary = useCallback(async () => {
     try {
@@ -75,7 +76,7 @@ export const AffinityPrivacyRow: React.FC = () => {
       window.dispatchEvent(new CustomEvent('yezi:affinity-updated'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      showFeedback(t('affinity_privacy.action_failed', { error: msg }), true);
+      showError(t('affinity_privacy.action_failed', { error: msg }));
     } finally {
       setBusyAction(null);
     }
@@ -88,10 +89,10 @@ export const AffinityPrivacyRow: React.FC = () => {
       await tauriApi.syncAffinitySignals();
       await loadSummary();
       window.dispatchEvent(new CustomEvent('yezi:affinity-updated'));
-      showFeedback(t('affinity_privacy.sync_ok'), false);
+      showSuccess(t('affinity_privacy.sync_ok'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      showFeedback(t('affinity_privacy.action_failed', { error: msg }), true);
+      showError(t('affinity_privacy.action_failed', { error: msg }));
     } finally {
       setBusyAction(null);
     }
@@ -109,10 +110,10 @@ export const AffinityPrivacyRow: React.FC = () => {
     try {
       const count = await tauriApi.clearFeedFeedback();
       await loadSummary();
-      showFeedback(t('affinity_privacy.clear_feedback_ok', { count }), false);
+      showSuccess(t('affinity_privacy.clear_feedback_ok', { count }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      showFeedback(t('affinity_privacy.action_failed', { error: msg }), true);
+      showError(t('affinity_privacy.action_failed', { error: msg }));
     } finally {
       setBusyAction(null);
     }
@@ -165,22 +166,15 @@ export const AffinityPrivacyRow: React.FC = () => {
               <ShieldCheck size={14} strokeWidth={1.5} />
               <span>{t('affinity_privacy.local_badge')}</span>
             </span>
-            {feedbackText && (
-              <span
-                className="setting-applied-badge"
-                style={
-                  feedbackError
-                    ? { color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.35)' }
-                    : undefined
-                }
+            {feedback && (
+              <InlineNotice
+                variant="badge"
+                size="xs"
+                tone={feedback.tone}
+                role={feedback.tone === 'error' ? 'alert' : 'status'}
               >
-                {!feedbackError ? (
-                  <Check size={14} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                ) : (
-                  <AlertTriangle size={14} strokeWidth={1.5} style={{ color: 'currentColor' }} />
-                )}
-                <span>{feedbackText}</span>
-              </span>
+                {feedback.text}
+              </InlineNotice>
             )}
           </div>
         </div>

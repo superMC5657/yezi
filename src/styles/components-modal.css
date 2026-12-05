@@ -654,11 +654,11 @@
 }
 
 .rules-notice.is-success {
-  color: #10b981;
+  color: var(--status-success);
 }
 
 .rules-notice.is-error {
-  color: #ef4444;
+  color: var(--status-danger);
 }
 
 /* README 徽章与深链分享弹窗（ShareBadgeModal） */

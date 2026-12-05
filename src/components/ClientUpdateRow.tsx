@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, Download, RotateCcw, CheckCircle2, Sparkles, AlertTriangle } from 'lucide-react';
+import { Search, Download, RotateCcw, Sparkles } from 'lucide-react';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
 import { getAppRepo } from '../config/projectConfig';
 import { isTauri } from '../services/api';
 import { restartApp } from '../services/desktop';
+import { InlineNotice } from './InlineNotice';
 
 type UpdatePhase =
   | { kind: 'idle' }
@@ -157,12 +158,7 @@ export const ClientUpdateRow: React.FC = () => {
       case 'checking':
         return <span className="settings-row-desc">{t('client_update.checking')}</span>;
       case 'latest':
-        return (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--status-success)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <CheckCircle2 size={13} />
-            <span>{t('client_update.latest')}</span>
-          </span>
-        );
+        return <InlineNotice tone="success">{t('client_update.latest')}</InlineNotice>;
       case 'available':
         return (
           <span style={{ fontSize: 'var(--font-sm)', color: 'var(--brand-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -183,30 +179,31 @@ export const ClientUpdateRow: React.FC = () => {
         );
       case 'ready':
         return (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--status-success)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <CheckCircle2 size={13} />
-            <span>
-              {t('client_update.ready', { version: phase.version })}
-              {manualRestartHint ? t('client_update.manual_restart_hint') : t('client_update.click_restart_hint')}
-            </span>
-          </span>
+          <InlineNotice tone="success">
+            {t('client_update.ready', { version: phase.version })}
+            {manualRestartHint ? t('client_update.manual_restart_hint') : t('client_update.click_restart_hint')}
+          </InlineNotice>
         );
       case 'error':
         return (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--status-danger)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <AlertTriangle size={13} />
-            <span>{phase.message}</span>
-            {phase.fallback && (
-              <a
-                href={phase.fallback.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ fontSize: 'var(--font-sm)', color: 'var(--brand-primary)', textDecoration: 'underline' }}
-              >
-                {phase.fallback.label}
-              </a>
-            )}
-          </span>
+          <InlineNotice
+            tone="error"
+            role="alert"
+            action={
+              phase.fallback && (
+                <a
+                  href={phase.fallback.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontSize: 'var(--font-sm)', color: 'var(--brand-primary)', textDecoration: 'underline' }}
+                >
+                  {phase.fallback.label}
+                </a>
+              )
+            }
+          >
+            {phase.message}
+          </InlineNotice>
         );
     }
   };

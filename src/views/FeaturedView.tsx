@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { StatusBanner } from '../components/StatusBanner';
 import type { AppSummary, FeaturedPick, FeaturedShelf, FeedbackScope } from '../types';
 import type { AppActionHandlers, InstallStatus } from '../components/InstallActionButton';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
@@ -226,29 +227,33 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   return (
     <ViewShell viewClass="home-view featured-view">
       {page && state === 'off' && !offHintHidden && (
-        <div className="featured-status" data-testid="featured-off-hint">
-          <span className="featured-status-text">
-            <Lock size={13} aria-hidden="true" />
-            <span>{t('featured.status.off')}</span>
-          </span>
-          <span className="featured-status-side">
-            <button type="button" className="btn-fluent btn-secondary btn-sm" onClick={onOpenAffinitySettings}>
-              <span>{t('featured.status.turn_on')}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-fluent btn-ghost btn-sm"
-              aria-label={t('featured.status.close_hint')}
-              title={t('featured.status.close_hint')}
-              onClick={() => {
-                affinityOffHintClosed = true;
-                setOffHintHidden(true);
-              }}
-            >
-              <X size={12} aria-hidden="true" />
-            </button>
-          </span>
-        </div>
+        <StatusBanner
+          tone="info"
+          icon={<Lock size={13} aria-hidden="true" />}
+          className="featured-status"
+          dataTestId="featured-off-hint"
+          actions={
+            <>
+              <button type="button" className="btn-fluent btn-secondary btn-sm" onClick={onOpenAffinitySettings}>
+                <span>{t('featured.status.turn_on')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn-fluent btn-ghost btn-sm"
+                aria-label={t('featured.status.close_hint')}
+                title={t('featured.status.close_hint')}
+                onClick={() => {
+                  affinityOffHintClosed = true;
+                  setOffHintHidden(true);
+                }}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </>
+          }
+        >
+          {t('featured.status.off')}
+        </StatusBanner>
       )}
 
       {showPicker && (

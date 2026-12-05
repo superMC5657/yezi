@@ -24,7 +24,9 @@ import {
 } from '../types';
 import { tauriApi } from '../services/api';
 import { EmptyState } from './EmptyState';
+import { InlineNotice } from './InlineNotice';
 import { ModalShell } from './ModalShell';
+import { StatusBanner } from './StatusBanner';
 import { AppIconFrame } from './AppIconFrame';
 import { CountBadge } from './CountBadge';
 import { useCustomScanDirs } from '../app/hooks/useCustomScanDirs';
@@ -335,19 +337,9 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
               {t('import_modal.scan_scope_builtin')}
             </div>
             {pathError && (
-              <div
-                role="alert"
-                style={{
-                  fontSize: 'var(--font-xs)',
-                  color: 'var(--status-danger)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                }}
-              >
-                <AlertTriangle size={12} />
-                <span>{pathError}</span>
-              </div>
+              <InlineNotice tone="error" size="xs" role="alert">
+                {pathError}
+              </InlineNotice>
             )}
             {customDirs.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
@@ -469,22 +461,9 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             </div>
           </div>
         ) : error ? (
-          <div
-            style={{
-              padding: '16px',
-              background: 'rgba(239, 68, 68, 0.1)',
-              border: '1px solid rgba(239, 68, 68, 0.3)',
-              borderRadius: '8px',
-              color: '#ef4444',
-              fontSize: 'var(--font-base)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-            }}
-          >
-            <AlertTriangle size={16} />
-            <span>{error}</span>
-          </div>
+          <StatusBanner tone="error" role="alert">
+            {error}
+          </StatusBanner>
         ) : matches.length === 0 ? (
           <EmptyState
             icon={<CheckCircle2 size={40} strokeWidth={1.5} style={{ color: 'var(--status-success)' }} />}

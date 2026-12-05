@@ -460,4 +460,25 @@ describe('SettingsView unified export feedback', () => {
       saveSpy.mockRestore();
     }
   });
+
+  it('测速成功但延迟 >= 1000ms 时显示 warning 态与“延迟较高”文案', async () => {
+    const { tauriApi } = await import('../services/api');
+    const listSpy = vi.spyOn(tauriApi, 'listCustomScanDirs').mockResolvedValue([]);
+    const testProxySpy = vi.spyOn(tauriApi, 'testProxy').mockResolvedValue({
+      success: true,
+      latency_ms: 1907,
+      message: 'ok',
+    });
+
+    try {
+      renderSettings(baseSettings({ active_mirror: 'https://gh-proxy.com' }));
+      fireEvent.click(screen.getByRole('button', { name: '测速' }));
+      await waitFor(() => expect(screen.getByText('1907 ms (延迟较高)')).toBeTruthy());
+      expect(document.querySelector('.status-dot-warning')).not.toBeNull();
+      expect(document.querySelector('.status-dot-error')).toBeNull();
+    } finally {
+      listSpy.mockRestore();
+      testProxySpy.mockRestore();
+    }
+  });
 });

@@ -8,21 +8,27 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
+import { InlineNotice } from '../../../components/InlineNotice';
+import type { FeedbackEntry } from '../../../components/useFeedbackState';
 
-export interface CatalogSyncFeedback {
-  message: string;
-  isError: boolean;
+export type CatalogSyncFeedback = FeedbackEntry;
+
+export interface ProxyTestResult {
+  tone: 'success' | 'warning' | 'error';
+  text: string;
 }
+
+const PROXY_TONE_COLOR: Record<ProxyTestResult['tone'], string> = {
+  success: 'var(--status-success)',
+  warning: 'var(--status-warning)',
+  error: 'var(--status-danger)',
+};
 
 interface NetworkDataSectionProps {
   proxyInput: string;
   setProxyInput: (val: string) => void;
   isTestingProxy: boolean;
-  proxyTestResult: {
-    success: boolean;
-    latency_ms: number;
-    text: string;
-  } | null;
+  proxyTestResult: ProxyTestResult | null;
   /** 保存代理失败的文案；成功不提示。 */
   proxyError: string | null;
   handleTestProxy: () => void;
@@ -75,28 +81,21 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                 style={{
                   fontSize: 'var(--font-sm)',
                   fontWeight: 510,
-                  color: !proxyTestResult.success ? '#ef4444' : proxyTestResult.latency_ms < 400 ? '#10b981' : proxyTestResult.latency_ms < 1000 ? '#f59e0b' : '#ea580c',
+                  color: PROXY_TONE_COLOR[proxyTestResult.tone],
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
                   whiteSpace: 'nowrap',
                 }}
               >
-                <span className={`status-dot ${!proxyTestResult.success ? 'status-dot-error' : proxyTestResult.latency_ms < 400 ? 'status-dot-success' : proxyTestResult.latency_ms < 1000 ? 'status-dot-warning' : 'status-dot-error'}`} />
+                <span className={`status-dot status-dot-${proxyTestResult.tone}`} />
                 <span>{proxyTestResult.text}</span>
               </span>
             )}
             {proxyError && (
-              <span
-                data-testid="proxy-error"
-                style={{
-                  fontSize: 'var(--font-sm)',
-                  color: 'var(--status-danger)',
-                  fontWeight: 500,
-                }}
-              >
+              <InlineNotice tone="error" icon={false} role="alert" dataTestId="proxy-error">
                 {proxyError}
-              </span>
+              </InlineNotice>
             )}
           </div>
         </div>
@@ -201,15 +200,18 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           </div>
         )}
         {isCatalogSourceConfirming && (
-          <span style={{ fontSize: 'var(--font-sm)', color: '#ef4444', fontWeight: 510 }}>
+          <InlineNotice tone="warning" icon={false} role="status">
             {t('settings.catalog_warn_custom')}
-          </span>
+          </InlineNotice>
         )}
 
         {syncFeedback && (
-          <span style={{ fontSize: 'var(--font-sm)', color: syncFeedback.isError ? '#ef4444' : '#10b981' }}>
-            {syncFeedback.message}
-          </span>
+          <InlineNotice
+            tone={syncFeedback.tone}
+            role={syncFeedback.tone === 'error' ? 'alert' : 'status'}
+          >
+            {syncFeedback.text}
+          </InlineNotice>
         )}
       </div>
     </>

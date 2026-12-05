@@ -104,7 +104,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const currentAppIdRef = useRef(normalizeId(app.id));
   currentAppIdRef.current = normalizeId(app.id);
   const isMountedRef = useRef(true);
-  const installErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTaskDownloading = activeDownloadTask?.status === 'downloading';
   const isTaskInstalling = activeDownloadTask?.status === 'installing';
   const effectiveIsDownloadingOnly =
@@ -139,34 +138,23 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   }, [activeDownloadTask, downloadProgress]);
 
   const clearInstallErrorTimer = useCallback(() => {
-    if (installErrorTimerRef.current !== null) {
-      clearTimeout(installErrorTimerRef.current);
-      installErrorTimerRef.current = null;
-    }
+    // 保留空实现引用以最小化调用点改动：错误按规范持久保留至重试或切应用
   }, []);
 
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-      clearInstallErrorTimer();
       setInstallError(message);
-      installErrorTimerRef.current = setTimeout(() => {
-        installErrorTimerRef.current = null;
-        if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
-          setInstallError(null);
-        }
-      }, 5000);
     },
-    [clearInstallErrorTimer],
+    [],
   );
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      clearInstallErrorTimer();
     };
-  }, [clearInstallErrorTimer]);
+  }, []);
 
   useEffect(() => {
     clearInstallErrorTimer();
