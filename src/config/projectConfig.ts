@@ -5,7 +5,6 @@ export interface RuntimeConfigPayload {
   online_search_page_size: number;
   web_base_url: string;
   app_repo: string;
-  doforce_url: string;
   launchpad_discussions_repo: string;
   launchpad_submit_issue_url: string;
 }
@@ -30,10 +29,6 @@ export interface ProjectConfigSnapshot {
     discussionsRepo: string;
     submitIssueUrl: string;
     submitWebUrl: string;
-  };
-  trends: {
-    doforceUrl: string;
-    doforceHost: string;
   };
   site: {
     webBaseUrl: string;
@@ -65,10 +60,6 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
     discussionsRepo: 'superMC5657/yezi-launchpad',
     submitIssueUrl: 'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',
     submitWebUrl: 'https://yezi-web.pages.dev/launchpad/submit',
-  },
-  trends: {
-    doforceUrl: 'https://trend.doforce.dpdns.org/repo',
-    doforceHost: 'trend.doforce.dpdns.org',
   },
   site: {
     webBaseUrl: 'https://yezi-web.pages.dev',
@@ -191,15 +182,6 @@ function strArrayField(
   return out;
 }
 
-function hostFromUrl(rawUrl: string, fallback: string): string {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    return host || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function isValidHttpsOverride(raw: unknown): raw is string {
   return typeof raw === 'string' && raw.trim().startsWith('https://') && !/\s/.test(raw.trim());
 }
@@ -233,7 +215,6 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
     'default_mirror_url',
     FALLBACK_CONFIG.network.defaultMirrorUrl,
   ).replace(/\/+$/, '');
-  const doforceUrl = strField(sections['trends'], 'doforce_url', FALLBACK_CONFIG.trends.doforceUrl);
   const onlineSearchPageSize = Math.max(
     1,
     intField(sections['limits'], 'online_search_page_size', FALLBACK_CONFIG.limits.onlineSearchPageSize),
@@ -260,10 +241,6 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
       submitIssueUrl: strField(sections['launchpad'], 'submit_issue_url', FALLBACK_CONFIG.launchpad.submitIssueUrl),
       submitWebUrl: strField(sections['launchpad'], 'submit_web_url', FALLBACK_CONFIG.launchpad.submitWebUrl),
     },
-    trends: {
-      doforceUrl,
-      doforceHost: hostFromUrl(doforceUrl, FALLBACK_CONFIG.trends.doforceHost),
-    },
     site: {
       webBaseUrl: strField(sections['site'], 'web_base_url', FALLBACK_CONFIG.site.webBaseUrl).replace(/\/+$/, ''),
       appRepo: strField(sections['site'], 'app_repo', FALLBACK_CONFIG.site.appRepo),
@@ -279,7 +256,6 @@ interface RuntimeConfigOverride {
   onlineSearchPageSize?: number;
   webBaseUrl?: string;
   appRepo?: string;
-  doforceUrl?: string;
   launchpadDiscussionsRepo?: string;
   launchpadSubmitIssueUrl?: string;
 }
@@ -308,9 +284,6 @@ export function applyRuntimeConfigOverride(
   if (isValidRepoCoordOverride(payload.app_repo)) {
     runtimeOverride.appRepo = payload.app_repo.trim();
   }
-  if (isValidHttpsOverride(payload.doforce_url)) {
-    runtimeOverride.doforceUrl = payload.doforce_url.trim();
-  }
   if (isValidRepoCoordOverride(payload.launchpad_discussions_repo)) {
     runtimeOverride.launchpadDiscussionsRepo = payload.launchpad_discussions_repo.trim();
   }
@@ -329,10 +302,6 @@ export function getDefaultMirrorUrl(): string {
 
 export function getOnlineSearchPageSize(): number {
   return runtimeOverride.onlineSearchPageSize ?? PROJECT_CONFIG.limits.onlineSearchPageSize;
-}
-
-export function getDoforceUrl(): string {
-  return runtimeOverride.doforceUrl ?? PROJECT_CONFIG.trends.doforceUrl;
 }
 
 export function getWebBaseUrl(): string {

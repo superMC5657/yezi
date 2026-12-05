@@ -73,7 +73,6 @@ pub struct RuntimeConfigPayload {
     pub online_search_page_size: usize,
     pub web_base_url: String,
     pub app_repo: String,
-    pub doforce_url: String,
     pub launchpad_discussions_repo: String,
     pub launchpad_submit_issue_url: String,
 }
@@ -87,7 +86,6 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
         online_search_page_size: cfg.limits.online_search_page_size,
         web_base_url: cfg.site.web_base_url.clone(),
         app_repo: cfg.site.app_repo.clone(),
-        doforce_url: cfg.trends.doforce_url.clone(),
         launchpad_discussions_repo: cfg.launchpad.discussions_repo.clone(),
         launchpad_submit_issue_url: cfg.launchpad.submit_issue_url.clone(),
     }

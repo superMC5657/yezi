@@ -48,22 +48,6 @@ pub(crate) fn decode_truncated_utf8(buf: Vec<u8>) -> String {
     }
 }
 
-/// 构造 `[trends]` 告警宽事件的公共骨架；经系统代理回退的请求附 `via=proxy`。
-fn trends_warn_event(
-    action: &str,
-    host: &str,
-    path: &str,
-    via: TrendVia,
-    started: std::time::Instant,
-) -> crate::z_log::WideEvent {
-    let mut ev = crate::z_log::WideEvent::new("trends", action).with_started(started);
-    ev.field("host", host).dev("path", path);
-    if via == TrendVia::Proxy {
-        ev.field("via", via);
-    }
-    ev
-}
-
 /// doforce 直连 Client：将 `[trends].doforce_url` 对应 host 纳入 per-client `no_proxy`，无任何认证头。
 fn trend_direct_client() -> reqwest::Client {
     static SLOT: crate::proxy::ClientSlot = crate::proxy::ClientSlot::new();
@@ -217,17 +201,8 @@ pub(crate) async fn fetch_trends_text(
     raw_url: &str,
 ) -> Result<String, TrendFetchError> {
     let start = std::time::Instant::now();
-    let parsed = check_trends_text_url(raw_url).map_err(|reason| {
-        let mut ev = crate::z_log::WideEvent::new("trends", "fetch rejected").with_started(start);
-        ev.field("reason", &reason);
-        ev.warn();
-        TrendFetchError {
-            kind: TrendErrorKind::Unavailable,
-            status: None,
-            retry_after_ms: None,
-            message: reason,
-        }
-    })?;
+    let parsed = check_trends_text_url(raw_url)
+        .map_err(|reason| TrendFetchError::new(TrendErrorKind::Unavailable, reason))?;
 
     let host = parsed.host_str().unwrap_or("?").to_string();
     let path = parsed.path().to_string();
@@ -271,41 +246,47 @@ pub(crate) async fn fetch_trends_text(
         (outcome, TrendVia::Direct)
     };
 
+    let via_str = (via == TrendVia::Proxy).then_some("proxy");
+    let make_err = |kind: TrendErrorKind,
+                    status: Option<u16>,
+                    retry_after_ms: Option<u64>,
+                    message: String| TrendFetchError {
+        kind,
+        status,
+        retry_after_ms,
+        host: Some(host.clone()),
+        path: Some(path.clone()),
+        via: via_str,
+        retried_429: false,
+        message,
+    };
+
     let resp = match outcome {
         TrendSend::Timeout => {
-            trends_warn_event("fetch timeout", &host, &path, via, start).warn();
-            return Err(TrendFetchError {
-                kind: TrendErrorKind::Timeout,
-                status: None,
-                retry_after_ms: None,
-                message: "trends: request timeout: timeout".to_string(),
-            });
+            return Err(make_err(
+                TrendErrorKind::Timeout,
+                None,
+                None,
+                "trends: request timeout: timeout".to_string(),
+            ));
         }
         TrendSend::Failed(e) => {
             let reason = crate::log_support::http_err_reason(&e);
             let is_timeout = e.is_timeout();
-            let action = if is_timeout {
-                "fetch timeout"
-            } else {
-                "fetch failed"
-            };
-            let mut ev = trends_warn_event(action, &host, &path, via, start);
-            ev.field("reason", &reason);
-            ev.warn();
-            return Err(TrendFetchError {
-                kind: if is_timeout {
+            return Err(make_err(
+                if is_timeout {
                     TrendErrorKind::Timeout
                 } else {
                     TrendErrorKind::Network
                 },
-                status: None,
-                retry_after_ms: None,
-                message: if is_timeout {
+                None,
+                None,
+                if is_timeout {
                     format!("trends: request timeout: {}", reason)
                 } else {
                     format!("trends: network error: {}", reason)
                 },
-            });
+            ));
         }
         TrendSend::Resp(resp) => resp,
     };
@@ -326,34 +307,24 @@ pub(crate) async fn fetch_trends_text(
             } else {
                 Some(&raw_retry_after)
             });
-            let mut ev = trends_warn_event("fetch rate-limited", &host, &path, via, start);
-            ev.field("status", 429)
-                .field_opt("retry_after_ms", delay_ms);
-            if delay_ms.is_none() && !raw_retry_after.is_empty() {
-                ev.dev("retry_after", &raw_retry_after);
-            }
-            ev.warn();
-            return Err(TrendFetchError {
-                kind: TrendErrorKind::RateLimited,
-                status: Some(429),
-                retry_after_ms: delay_ms,
-                message: "trends: upstream status 429".to_string(),
-            });
+            return Err(make_err(
+                TrendErrorKind::RateLimited,
+                Some(429),
+                delay_ms,
+                "trends: upstream status 429".to_string(),
+            ));
         }
         let kind = if code == 403 {
             TrendErrorKind::RateLimited
         } else {
             TrendErrorKind::Unavailable
         };
-        let mut ev = trends_warn_event("fetch failed", &host, &path, via, start);
-        ev.field("status", code);
-        ev.warn();
-        return Err(TrendFetchError {
+        return Err(make_err(
             kind,
-            status: Some(code),
-            retry_after_ms: None,
-            message: format!("trends: upstream status {}", code),
-        });
+            Some(code),
+            None,
+            format!("trends: upstream status {}", code),
+        ));
     }
 
     use futures_util::StreamExt;
@@ -363,15 +334,12 @@ pub(crate) async fn fetch_trends_text(
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| {
             let reason = crate::log_support::short_reason(&e.to_string());
-            let mut ev = trends_warn_event("read failed", &host, &path, via, start);
-            ev.field("reason", &reason);
-            ev.warn();
-            TrendFetchError {
-                kind: TrendErrorKind::Network,
-                status: None,
-                retry_after_ms: None,
-                message: format!("trends: read body failed: {}", reason),
-            }
+            make_err(
+                TrendErrorKind::Network,
+                None,
+                None,
+                format!("trends: read body failed: {}", reason),
+            )
         })?;
         let remaining = MAX_TRENDS_BYTES - buf.len();
         if chunk.len() > remaining {
@@ -382,26 +350,26 @@ pub(crate) async fn fetch_trends_text(
         buf.extend_from_slice(&chunk);
     }
 
-    if truncated {
-        let mut ev = trends_warn_event("body truncated", &host, &path, via, start);
-        ev.field("bytes", buf.len());
-        ev.warn();
-    }
-
     let body = if truncated {
-        decode_truncated_utf8(buf)
+        let text = decode_truncated_utf8(buf);
+        let mut ev = crate::z_log::WideEvent::new("trends", "body truncated").with_started(start);
+        ev.field("host", &host)
+            .field("bytes", text.len())
+            .dev("path", &path);
+        if via == TrendVia::Proxy {
+            ev.field("via", via);
+        }
+        ev.warn();
+        text
     } else {
         String::from_utf8(buf).map_err(|e| {
             let reason = crate::log_support::short_reason(&e.to_string());
-            let mut ev = trends_warn_event("decode failed", &host, &path, via, start);
-            ev.field("reason", &reason);
-            ev.warn();
-            TrendFetchError {
-                kind: TrendErrorKind::Unavailable,
-                status: None,
-                retry_after_ms: None,
-                message: format!("trends: read body failed: {}", reason),
-            }
+            make_err(
+                TrendErrorKind::Unavailable,
+                None,
+                None,
+                format!("trends: read body failed: {}", reason),
+            )
         })?
     };
 

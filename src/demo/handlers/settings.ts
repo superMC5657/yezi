@@ -19,7 +19,6 @@ export function handleGetRuntimeConfig(): RuntimeConfigPayload {
     online_search_page_size: PROJECT_CONFIG.limits.onlineSearchPageSize,
     web_base_url: PROJECT_CONFIG.site.webBaseUrl,
     app_repo: PROJECT_CONFIG.site.appRepo,
-    doforce_url: PROJECT_CONFIG.trends.doforceUrl,
     launchpad_discussions_repo: PROJECT_CONFIG.launchpad.discussionsRepo,
     launchpad_submit_issue_url: PROJECT_CONFIG.launchpad.submitIssueUrl,
   };

@@ -74,6 +74,22 @@ pub fn parse_compact_number(raw: &str) -> Option<u64> {
     Some(val as u64)
 }
 
+/// 解析 GitHub `owner/repo` 坐标并经 `canonical_app_id` 归一化为小写 `owner/repo`，拒绝多 Forge 前缀与非法标识。
+pub(crate) fn canonical_github_trend_coord(raw: &str) -> Option<(String, String, String)> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    if trimmed.contains(':') {
+        return None;
+    }
+    let (raw_owner, raw_repo) = trimmed.split_once('/')?;
+    let candidate = format!("{}/{}", raw_owner.trim(), raw_repo.trim());
+    let id = crate::forge::canonical_app_id(&candidate)?;
+    if id.contains(':') {
+        return None;
+    }
+    let (owner, repo) = id.split_once('/')?;
+    Some((id.clone(), owner.to_string(), repo.to_string()))
+}
+
 fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
     let mut owner = String::new();
     let mut repo = String::new();
@@ -104,6 +120,7 @@ fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
         return None;
     }
     let full_name = format!("{}/{}", owner, repo);
+    let (id, _, _) = canonical_github_trend_coord(&full_name)?;
     let text = strip_html_tags(article_html);
     let stars_gained = GAIN_RE
         .captures(&text)
@@ -125,7 +142,7 @@ fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
         .filter(|s| !s.is_empty());
 
     Some(TrendRepoItem {
-        id: full_name.clone(),
+        id,
         name: full_name.clone(),
         owner,
         repo,
@@ -137,7 +154,7 @@ fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
     })
 }
 
-/// 解析 GitHub Trending 页面全部 `article.Box-row` 并按小写 `id` 去重。
+/// 解析 GitHub Trending 页面全部 `article.Box-row` 并按小写 canonical `id` 去重。
 pub fn parse_trending_html(html: &str) -> Vec<TrendRepoItem> {
     let mut repos = Vec::new();
     let mut seen = HashSet::new();
@@ -148,8 +165,7 @@ pub fn parse_trending_html(html: &str) -> Vec<TrendRepoItem> {
         let Some(item) = map_trending_article(inner.as_str()) else {
             continue;
         };
-        let key = item.id.to_ascii_lowercase();
-        if seen.insert(key) {
+        if seen.insert(item.id.clone()) {
             repos.push(item);
         }
     }
@@ -232,30 +248,30 @@ pub fn parse_doforce_json(text: &str) -> Result<Vec<TrendRepoItem>, String> {
             .unwrap_or("")
             .trim()
             .trim_start_matches('/');
+        let Some((id, _, _)) = canonical_github_trend_coord(raw_repo) else {
+            continue;
+        };
         let Some((raw_owner, raw_name)) = raw_repo.split_once('/') else {
             continue;
         };
         let owner = raw_owner.trim();
         let repo = raw_name.trim();
-        if owner.is_empty() || repo.is_empty() {
-            continue;
-        }
-        let id = format!("{}/{}", owner, repo);
+        let display_name = format!("{}/{}", owner, repo);
         let stars = value_as_u64(item.get("stars")).unwrap_or(0);
         let stars_gained = value_as_u64(item.get("change"));
         let forks = value_as_u64(item.get("forks"));
         let description =
             value_as_nonempty_string(item.get("desc").or_else(|| item.get("description")));
         out.push(TrendRepoItem {
-            id: id.clone(),
-            name: id.clone(),
+            id,
+            name: display_name.clone(),
             owner: owner.to_string(),
             repo: repo.to_string(),
             stars,
             stars_gained,
             forks,
             description,
-            url: Some(format!("https://github.com/{}", id)),
+            url: Some(format!("https://github.com/{}", display_name)),
         });
     }
     Ok(out)
@@ -275,19 +291,21 @@ pub fn parse_github_search_json(text: &str) -> Result<Vec<TrendRepoItem>, String
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        let Some((owner, repo)) = full_name.split_once('/') else {
+        let Some((id, _, _)) = canonical_github_trend_coord(full_name) else {
             continue;
         };
-        if owner.is_empty() || repo.is_empty() {
+        let Some((raw_owner, raw_repo)) = full_name.split_once('/') else {
             continue;
-        }
+        };
+        let owner = raw_owner.trim();
+        let repo = raw_repo.trim();
         let stars = value_as_u64(item.get("stargazers_count")).unwrap_or(0);
         let forks = value_as_u64(item.get("forks_count"));
         let description = value_as_nonempty_string(item.get("description"));
         let url = value_as_nonempty_string(item.get("html_url"))
             .unwrap_or_else(|| format!("https://github.com/{}", full_name));
         out.push(TrendRepoItem {
-            id: full_name.to_string(),
+            id,
             name: full_name.to_string(),
             owner: owner.to_string(),
             repo: repo.to_string(),

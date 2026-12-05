@@ -80,7 +80,6 @@ function stubFor(cmd: string): unknown {
         online_search_page_size: 20,
         web_base_url: 'https://yezi-web.pages.dev',
         app_repo: 'superMC5657/yezi',
-        doforce_url: 'https://trend.doforce.dpdns.org/repo',
         launchpad_discussions_repo: 'superMC5657/yezi-launchpad',
         launchpad_submit_issue_url:
           'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',

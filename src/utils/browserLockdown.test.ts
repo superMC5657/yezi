@@ -1,8 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   isBlockedShortcut,
   initBrowserLockdown,
-  resolveFallbackOpener,
 } from './browserLockdown';
 import { tauriApi } from '../services/api';
 
@@ -196,81 +195,15 @@ describe('browserLockdown', () => {
       expect(mocked).not.toHaveBeenCalled();
     });
 
-    it('fallback opener bypasses the hijack via the captured native open', () => {
+    it('hijacks window.open without populating __YEZI_NATIVE_OPEN__ and returns null', () => {
       initBrowserLockdown((url) => tauriApi.openUrl(url));
-      // 劫持版同步返回 null
+      const mocked = vi.mocked(tauriApi.openUrl);
+      mocked.mockClear();
+      mocked.mockResolvedValue(undefined);
+      const w = window as unknown as Record<string, unknown>;
+      expect(w['__YEZI_NATIVE_OPEN__']).toBeUndefined();
       expect(window.open('https://example.com/hijacked')).toBeNull();
-      const fallback = resolveFallbackOpener();
-      expect(typeof fallback).toBe('function');
-      // 兜底返回的是原生而非劫持版
-      expect(fallback).not.toBe(window.open);
-    });
-  });
-
-  describe('resolveFallbackOpener three routes', () => {
-    const w = window as unknown as Record<string, unknown>;
-    let savedNative: unknown;
-    let savedDemo: unknown;
-
-    beforeEach(() => {
-      initBrowserLockdown();
-      savedNative = w['__YEZI_NATIVE_OPEN__'];
-      savedDemo = w['__YEZI_DEMO_NATIVE_OPEN__'];
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-      if (savedNative === undefined) delete w['__YEZI_NATIVE_OPEN__'];
-      else w['__YEZI_NATIVE_OPEN__'] = savedNative;
-      if (savedDemo === undefined) delete w['__YEZI_DEMO_NATIVE_OPEN__'];
-      else w['__YEZI_DEMO_NATIVE_OPEN__'] = savedDemo;
-    });
-
-    it('hijacked: prefers the pre-hijack cached native open', () => {
-      const nativeSpy = vi.fn().mockReturnValue({} as unknown as Window);
-      w['__YEZI_NATIVE_OPEN__'] = nativeSpy;
-      const hijackedSpy = vi.spyOn(window, 'open').mockReturnValue(null);
-
-      const fallback = resolveFallbackOpener();
-      expect(typeof fallback).toBe('function');
-      expect(fallback).not.toBe(window.open);
-      const ret = fallback!('https://example.com/hijacked', '_blank', 'noopener,noreferrer');
-      expect(nativeSpy).toHaveBeenCalledWith(
-        'https://example.com/hijacked',
-        '_blank',
-        'noopener,noreferrer',
-      );
-      expect(ret).not.toBeNull();
-      expect(hijackedSpy).not.toHaveBeenCalled();
-    });
-
-    it('non-hijacked: without cache keys returns the current window.open', () => {
-      delete w['__YEZI_NATIVE_OPEN__'];
-      delete w['__YEZI_DEMO_NATIVE_OPEN__'];
-      const handle = {} as unknown as Window;
-      const currentSpy = vi.spyOn(window, 'open').mockReturnValue(handle);
-
-      const fallback = resolveFallbackOpener();
-      expect(typeof fallback).toBe('function');
-      const ret = fallback!('https://example.com/plain', '_blank', 'noopener,noreferrer');
-      expect(currentSpy).toHaveBeenCalledWith(
-        'https://example.com/plain',
-        '_blank',
-        'noopener,noreferrer',
-      );
-      expect(ret).toBe(handle);
-    });
-
-    it('null: without keys and without window.open returns null', () => {
-      delete w['__YEZI_NATIVE_OPEN__'];
-      delete w['__YEZI_DEMO_NATIVE_OPEN__'];
-      const original = window.open;
-      (window as unknown as Record<string, unknown>).open = undefined;
-      try {
-        expect(resolveFallbackOpener()).toBeNull();
-      } finally {
-        window.open = original;
-      }
+      expect(mocked).toHaveBeenCalledWith('https://example.com/hijacked');
     });
   });
 });

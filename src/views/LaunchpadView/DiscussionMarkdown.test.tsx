@@ -1,6 +1,6 @@
 /** 讨论正文 Markdown 图片收敛测试：真实 Tauri 下远端图片经后端缓存转 data: URI，失败保持占位。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 
 const api = vi.hoisted(() => ({
   fetchOrCacheAssetUrl: vi.fn(),
@@ -54,7 +54,11 @@ describe('DiscussionMarkdown 图片收敛', () => {
 
     await act(async () => resolveImg(DATA));
     await flush();
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(DATA);
+    const resolvedImg = container.querySelector('img');
+    expect(resolvedImg?.getAttribute('src')).toBe(DATA);
+
+    fireEvent.click(resolvedImg!);
+    expect(api.openUrl).toHaveBeenCalledWith(IMG);
   });
 
   it('真实 Tauri：后端失败时保持透明占位，不回落远端 URL', async () => {
