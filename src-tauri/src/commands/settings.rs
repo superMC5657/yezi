@@ -374,16 +374,10 @@ mod setting_gate_tests {
 
     #[test]
     fn save_setting_active_mirror_syncs_in_memory_mirror_manager() {
-        let state = crate::AppState {
-            db: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::db::Database::open_in_memory().unwrap(),
-            )),
-            catalog: crate::github::CatalogService::with_items(vec![]),
-            mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-            github_token: std::sync::Mutex::new(None),
-            sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-        };
+        let state = crate::AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+        );
         assert_eq!(state.mirror.lock().unwrap().active_mirror_prefix(), None);
         super::save_setting_inner(&state, "active_mirror", "ghproxy").unwrap();
         assert_eq!(

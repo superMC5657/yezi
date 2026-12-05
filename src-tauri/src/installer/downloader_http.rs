@@ -1,6 +1,6 @@
 use super::downloader_progress::{
-    persist_stream_to_file, sha256_of_file, should_skip_download, verify_terminal_state,
-    DownloadTraceMeta, PersistError, SkipDone,
+    persist_stream_to_file_cancellable, sha256_of_file, should_skip_download,
+    verify_terminal_state, wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
 };
 use crate::log_support::{file_base, http_err_reason, short_reason};
 use crate::models::DownloadProgressPayload;
@@ -8,6 +8,81 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// 主动取消下载的机器可读错误前缀（前后端统一识别，不触发镜像回退或错误弹窗）。
+pub const DOWNLOAD_CANCELLED_MARKER: &str = "download-cancelled:";
+
+#[derive(Default)]
+struct DownloadRegistryInner {
+    seq: u64,
+    tasks: HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>,
+}
+
+/// 进程级在途下载任务注册表：按规范小写 `app_id` 索引取消句柄，并经 `seq` 防 ABA 误删。
+#[derive(Default)]
+pub struct DownloadRegistry {
+    inner: Mutex<DownloadRegistryInner>,
+}
+
+pub struct DownloadGuard<'a> {
+    registry: &'a DownloadRegistry,
+    key: String,
+    seq: u64,
+}
+
+impl Drop for DownloadGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.registry.inner.lock() {
+            if let Some((cur_seq, _)) = guard.tasks.get(&self.key) {
+                if *cur_seq == self.seq {
+                    guard.tasks.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
+impl DownloadRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 登记一次下载任务并获取 RAII 守卫与取消接收端。
+    pub fn register(&self, app_id: &str) -> (DownloadGuard<'_>, tokio::sync::watch::Receiver<bool>) {
+        let key = crate::forge::coord::canonical_lookup_id(app_id);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let seq = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.seq = guard.seq.wrapping_add(1);
+            let seq = guard.seq;
+            guard.tasks.insert(key.clone(), (seq, tx));
+            seq
+        };
+        (
+            DownloadGuard {
+                registry: self,
+                key,
+                seq,
+            },
+            rx,
+        )
+    }
+
+    /// 向指定 `app_id` 的在途下载发送取消信号；不存在或已结束返回 `false`。
+    pub fn cancel(&self, app_id: &str) -> bool {
+        let key = crate::forge::coord::canonical_lookup_id(app_id);
+        let tx = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.tasks.get(&key).map(|(_, tx)| tx.clone())
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// 下载临时文件守卫：持有 `.tmp` 路径直至成功 rename；Future 被取消或任意错误提前返回时
 /// 由 `Drop` 尽力删除，杜绝半成品 `.tmp` 残留。
@@ -87,14 +162,15 @@ fn build_download_client(
     dl_extra: &[String],
 ) -> Result<reqwest::Client, String> {
     let net_conf = &crate::config::get_project_config().network;
+    // 仅保留建连超时与 tcp keepalive，不设整包总超时（防慢速大文件在持续出块时被误杀；
+    // 流卡死由 `chunk_timeout_seconds` 检测，用户主动中止由 `cancel_download` 触发）。
     let dl_builder = reqwest::Client::builder()
         .user_agent(concat!(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) YeZi/",
             env!("CARGO_PKG_VERSION")
         ))
         .connect_timeout(std::time::Duration::from_secs(net_conf.connect_timeout_seconds))
-        .tcp_keepalive(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(net_conf.download_timeout_seconds));
+        .tcp_keepalive(std::time::Duration::from_secs(15));
     crate::proxy::apply_proxy_snapshot(dl_builder, snap, dl_extra)
         .build()
         .map_err(|e| e.to_string())
@@ -130,42 +206,97 @@ fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
     ev.error();
 }
 
-/// `bypass_proxy_hosts`：仅实际生效的镜像 host（见 `mirror::ResolvedDownloadUrl`）；
-/// 官方直连传空，`github.com` / `codeberg.org` 等上游资产完整继承系统代理。
+/// 单次安装包下载请求参数包。
+pub struct DownloadRequest<'a> {
+    pub task_id: &'a str,
+    pub download_url: &'a str,
+    /// 仅实际生效的镜像 host（见 `mirror::ResolvedDownloadUrl`）；官方直连传空，继承系统代理。
+    pub bypass_proxy_hosts: &'a [String],
+    pub asset_name: &'a str,
+    pub expected_sha256: Option<&'a str>,
+    pub custom_download_dir: Option<&'a Path>,
+}
+
+async fn download_with_app_handle(
+    app_handle: &tauri::AppHandle,
+    req: DownloadRequest<'_>,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(PathBuf, String), String> {
+    let task_id = req.task_id;
+    let asset_name = req.asset_name;
+    download_with_progress_inner(
+        req,
+        cancel_rx.as_mut(),
+        |downloaded, total, speed, status, msg| {
+            DownloadProgressPayload {
+                task_id: task_id.to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                speed_bytes_per_sec: speed,
+                state: status.to_string(),
+                message: msg,
+                file_name: Some(asset_name.to_string()),
+            }
+            .emit(app_handle);
+        },
+    )
+    .await
+}
+
+/// 下载安装包并向前端发送流式进度事件。
 pub async fn download_with_progress(
     app_handle: &tauri::AppHandle,
-    task_id: &str,
-    download_url: &str,
-    bypass_proxy_hosts: &[String],
-    asset_name: &str,
-    expected_sha256: Option<&str>,
-    custom_download_dir: Option<&Path>,
+    req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_progress_core(
+    download_with_app_handle(app_handle, req, None).await
+}
+
+/// 支持协同取消的下载通道（供命令层登记句柄后调用）。
+pub async fn download_with_progress_cancellable(
+    app_handle: &tauri::AppHandle,
+    req: DownloadRequest<'_>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<(PathBuf, String), String> {
+    download_with_app_handle(app_handle, req, Some(cancel_rx)).await
+}
+
+#[cfg(test)]
+async fn download_with_progress_core(
+    req: DownloadRequest<'_>,
+    emit: impl FnMut(u64, u64, u64, &str, Option<String>),
+) -> Result<(PathBuf, String), String> {
+    download_with_progress_inner(req, None, emit).await
+}
+
+fn cancelled_download_err(
+    meta: DownloadTraceMeta<'_>,
+    downloaded: u64,
+    total_bytes: u64,
+    emit: &mut impl FnMut(u64, u64, u64, &str, Option<String>),
+) -> String {
+    let msg = "下载已取消".to_string();
+    let mut ev = meta.wide_event("cancelled", true);
+    ev.field("host", meta.dl_host)
+        .field("bytes", downloaded)
+        .dev_url("url", meta.download_url);
+    ev.info();
+    emit(downloaded, total_bytes, 0, "cancelled", Some(msg.clone()));
+    format!("{DOWNLOAD_CANCELLED_MARKER} {msg}")
+}
+
+async fn download_with_progress_inner(
+    req: DownloadRequest<'_>,
+    mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    mut emit: impl FnMut(u64, u64, u64, &str, Option<String>),
+) -> Result<(PathBuf, String), String> {
+    let DownloadRequest {
         task_id,
         download_url,
         bypass_proxy_hosts,
         asset_name,
         expected_sha256,
         custom_download_dir,
-        |downloaded, total, speed, status, msg| {
-            DownloadProgressPayload::emit_event(
-                app_handle, task_id, downloaded, total, speed, status, msg,
-            );
-        },
-    )
-    .await
-}
-
-async fn download_with_progress_core(
-    task_id: &str,
-    download_url: &str,
-    bypass_proxy_hosts: &[String],
-    asset_name: &str,
-    expected_sha256: Option<&str>,
-    custom_download_dir: Option<&Path>,
-    mut emit: impl FnMut(u64, u64, u64, &str, Option<String>),
-) -> Result<(PathBuf, String), String> {
+    } = req;
     let net_conf = &crate::config::get_project_config().network;
     let client = resolve_download_client(bypass_proxy_hosts)?;
     let chunk_timeout = std::time::Duration::from_secs(net_conf.chunk_timeout_seconds);
@@ -240,7 +371,17 @@ async fn download_with_progress_core(
         }
     }
 
-    let resp_result = client.get(download_url).send().await;
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
+    }
+
+    let resp_result = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
+            return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
+        }
+        res = client.get(download_url).send() => res,
+    };
     if let Err(ref e) = resp_result {
         // 失败即失效快照：紧随其后的镜像兜底/用户重试立即感知代理变化。
         crate::proxy::note_transport_error(e);
@@ -287,11 +428,12 @@ async fn download_with_progress_core(
     let mut last_emit = Instant::now();
     let mut last_bytes: u64 = 0;
 
-    let persist_result = persist_stream_to_file(
+    let persist_result = persist_stream_to_file_cancellable(
         &mut stream,
         &tmp_path,
         expected_sha256,
         chunk_timeout,
+        cancel_rx,
         |downloaded| {
             if last_emit.elapsed().as_millis() >= 200
                 || (total_bytes > 0 && downloaded == total_bytes)
@@ -310,6 +452,15 @@ async fn download_with_progress_core(
 
     let (downloaded, actual_hash) = match persist_result {
         Ok(ok) => ok,
+        Err(PersistError::Cancelled { downloaded }) => {
+            drop(tmp_guard);
+            return Err(cancelled_download_err(
+                trace_meta,
+                downloaded,
+                total_bytes,
+                &mut emit,
+            ));
+        }
         Err(PersistError::Create(e)) => {
             let err_msg = format!("创建临时文件失败: {}", e);
             log_download_fail(trace_meta, &short_reason(&err_msg));
@@ -550,12 +701,14 @@ mod tests {
         let bypass = vec!["127.0.0.1".to_string()];
         let mut statuses = Vec::new();
         let (path, hash) = super::download_with_progress_core(
-            "owner/app",
-            &url,
-            &bypass,
-            "app-1.0.0.zip",
-            Some(&expected),
-            Some(dir.path()),
+            super::DownloadRequest {
+                task_id: "owner/app",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "app-1.0.0.zip",
+                expected_sha256: Some(&expected),
+                custom_download_dir: Some(dir.path()),
+            },
             |_, _, _, status, _| statuses.push(status.to_string()),
         )
         .await
@@ -569,12 +722,14 @@ mod tests {
         // 二次下载同 SHA-256 资产：本地命中零网络跳过（hits 不递增）
         let mut skip_statuses = Vec::new();
         let (path2, hash2) = super::download_with_progress_core(
-            "owner/app",
-            &url,
-            &bypass,
-            "app-1.0.0.zip",
-            Some(&expected),
-            Some(dir.path()),
+            super::DownloadRequest {
+                task_id: "owner/app",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "app-1.0.0.zip",
+                expected_sha256: Some(&expected),
+                custom_download_dir: Some(dir.path()),
+            },
             |_, _, _, status, _| skip_statuses.push(status.to_string()),
         )
         .await
@@ -599,12 +754,14 @@ mod tests {
         let bypass = vec!["127.0.0.1".to_string()];
         let mut statuses = Vec::new();
         let err = super::download_with_progress_core(
-            "owner/app",
-            &url,
-            &bypass,
-            "app-bad.zip",
-            Some(&wrong_sha),
-            Some(dir.path()),
+            super::DownloadRequest {
+                task_id: "owner/app",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "app-bad.zip",
+                expected_sha256: Some(&wrong_sha),
+                custom_download_dir: Some(dir.path()),
+            },
             |_, _, _, status, _| statuses.push(status.to_string()),
         )
         .await
@@ -630,12 +787,14 @@ mod tests {
         let bypass = vec!["127.0.0.1".to_string()];
         let mut ok_statuses = Vec::new();
         let (_, hash) = super::download_with_progress_core(
-            "owner/unv",
-            &ok_url,
-            &bypass,
-            "unv.zip",
-            None,
-            Some(dir.path()),
+            super::DownloadRequest {
+                task_id: "owner/unv",
+                download_url: &ok_url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "unv.zip",
+                expected_sha256: None,
+                custom_download_dir: Some(dir.path()),
+            },
             |_, _, _, status, _| ok_statuses.push(status.to_string()),
         )
         .await
@@ -649,17 +808,128 @@ mod tests {
         let (err_url, _) = spawn_one_shot_http("404 Not Found", b"missing".to_vec()).await;
         let mut err_statuses = Vec::new();
         let err = super::download_with_progress_core(
-            "owner/miss",
-            &err_url,
-            &bypass,
-            "miss.zip",
-            None,
-            Some(dir.path()),
+            super::DownloadRequest {
+                task_id: "owner/miss",
+                download_url: &err_url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "miss.zip",
+                expected_sha256: None,
+                custom_download_dir: Some(dir.path()),
+            },
             |_, _, _, status, _| err_statuses.push(status.to_string()),
         )
         .await
         .expect_err("HTTP 404 must fail");
         assert!(err.contains("404"), "{err}");
         assert_eq!(err_statuses.last().map(String::as_str), Some("error"));
+    }
+
+    #[test]
+    fn download_registry_cancel_and_aba_guard() {
+        let reg = super::DownloadRegistry::new();
+        assert!(!reg.cancel("owner/app"));
+
+        let (g1, rx1) = reg.register("Owner/App");
+        let (g2, rx2) = reg.register("https://github.com/owner/app");
+        // 旧守卫 Drop 不得删除同名新任务的取消句柄
+        drop(g1);
+        assert!(reg.cancel("owner/app"));
+        assert!(*rx2.borrow(), "newer task receiver must observe cancel");
+        assert!(!*rx1.borrow(), "old task receiver must not receive newer cancel");
+
+        drop(g2);
+        assert!(!reg.cancel("owner/app"), "dropped guard removes entry");
+    }
+
+    #[tokio::test]
+    async fn download_with_progress_cancel_mid_stream_cleans_tmp_and_emits_cancelled() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let tx_bg = tx.clone();
+
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let headers =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(headers.as_bytes()).await;
+                let _ = sock.write_all(b"partial-chunk").await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                let _ = tx_bg.send(true);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://{}/slow.exe", addr);
+        let bypass = vec!["127.0.0.1".to_string()];
+        let mut statuses = Vec::new();
+        let err = super::download_with_progress_inner(
+            super::DownloadRequest {
+                task_id: "owner/slow",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "slow.exe",
+                expected_sha256: None,
+                custom_download_dir: Some(dir.path()),
+            },
+            Some(&mut rx),
+            |_, _, _, status, _| statuses.push(status.to_string()),
+        )
+        .await
+        .expect_err("cancelled download must return Err");
+
+        assert!(err.starts_with(super::DOWNLOAD_CANCELLED_MARKER), "{err}");
+        assert_eq!(statuses.last().map(String::as_str), Some("cancelled"));
+        let remaining: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(remaining.is_empty(), "cancelled download must delete .tmp");
+    }
+
+    #[tokio::test]
+    async fn download_client_does_not_apply_whole_request_timeout() {
+        // 确保 `build_download_client` 只设建连超时而不设整包总超时（流式分片持续到达时不中断）。
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = sock.write_all(b"12345").await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                let _ = sock.write_all(b"67890").await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://{}/chunked.bin", addr);
+        let bypass = vec!["127.0.0.1".to_string()];
+        let (path, _) = super::download_with_progress_core(
+            super::DownloadRequest {
+                task_id: "owner/chunked",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "chunked.bin",
+                expected_sha256: None,
+                custom_download_dir: Some(dir.path()),
+            },
+            |_, _, _, _, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"1234567890");
     }
 }

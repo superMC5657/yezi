@@ -41,6 +41,9 @@ interface InstallActionsProps {
   isDownloadingOnly: boolean;
   effectiveIsInstalling: boolean;
   effectiveIsBusy: boolean;
+  canCancelDownload?: boolean;
+  isCancellingDownload?: boolean;
+  onCancelDownload?: () => void;
   onLaunch: (id: string) => void;
   onUninstall?: (id: string) => Promise<void> | void;
   onUnmanage?: (id: string) => Promise<void> | void;
@@ -76,6 +79,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   isDownloadingOnly,
   effectiveIsInstalling,
   effectiveIsBusy,
+  canCancelDownload = false,
+  isCancellingDownload = false,
+  onCancelDownload,
   onLaunch,
   onUninstall,
   onUnmanage,
@@ -118,6 +124,19 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   const statusTitle = statusLabel;
   const statusText = statusLabel;
   const statusBadge = isUnknown ? 'unknown' : isInstalled && isManaged ? 'managed' : 'none';
+  const cancelDownloadBtn = canCancelDownload && onCancelDownload ? (
+    <button
+      type="button"
+      className="btn-fluent btn-secondary"
+      onClick={onCancelDownload}
+      disabled={isCancellingDownload}
+      title={t('detail.install.cancel_download_title')}
+    >
+      {isCancellingDownload
+        ? t('detail.install.cancelling_download')
+        : t('detail.install.cancel_download')}
+    </button>
+  ) : null;
 
   return (
     <div className="install-action-bar">
@@ -149,8 +168,21 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                 {downloadProgress.state === 'downloading' && (
                   <>
                     <RotateCcw size={12} className="icon-spin" style={{ color: 'var(--brand-primary)' }} />
-                    <span>{downloadProgress.message || t('detail.install.downloading')}</span>
+                    <span>
+                      {isCancellingDownload
+                        ? t('detail.install.cancelling_download')
+                        : downloadProgress.message || t('detail.install.downloading')}
+                    </span>
                   </>
+                )}
+                {downloadProgress.state === 'installing' && (
+                  <>
+                    <RotateCcw size={12} className="icon-spin" style={{ color: 'var(--brand-primary)' }} />
+                    <span>{downloadProgress.message || t('detail.install.installing')}</span>
+                  </>
+                )}
+                {downloadProgress.state === 'cancelled' && (
+                  <span>{t('detail.install.download_cancelled')}</span>
                 )}
                 {downloadProgress.state === 'verified' && (
                   <>
@@ -180,7 +212,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               <span>
                 {downloadProgress.state === 'error'
                   ? t('detail.install.aborted')
-                  : `${(downloadProgress.speed_bytes_per_sec / 1024 / 1024).toFixed(1)} MB/s`}
+                  : downloadProgress.state === 'installing' || downloadProgress.state === 'cancelled'
+                    ? ''
+                    : `${(downloadProgress.speed_bytes_per_sec / 1024 / 1024).toFixed(1)} MB/s`}
               </span>
             </div>
             <div className="install-progress-bar-container">
@@ -318,6 +352,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               <span className="install-action-divider" aria-hidden="true" />
             )}
 
+            {cancelDownloadBtn}
+
             <button
               type="button"
               className="btn-fluent btn-primary"
@@ -356,6 +392,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
           )
         ) : !canInstallPrimary && primaryAsset ? (
           <>
+            {cancelDownloadBtn}
             {downloadedFile && isTauri && (
               <button
                 type="button"
@@ -388,27 +425,30 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            className="btn-fluent btn-primary"
-            onClick={onAction}
-            disabled={effectiveIsBusy || Boolean(app.isLoading && hasNoReleases)}
-            style={{ minWidth: '120px', opacity: app.isLoading && hasNoReleases ? 0.75 : 1 }}
-          >
-            {app.isLoading && hasNoReleases ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="spinner-icon" />
-                <span>{t('detail.install.inspecting_version')}</span>
-              </span>
-            ) : effectiveIsInstalling ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span className="spinner-icon" style={{ width: '13px', height: '13px', borderWidth: '2px' }} />
-                <span>{t('detail.install.installing')}</span>
-              </span>
-            ) : (
-              t('detail.install.install')
-            )}
-          </button>
+          <>
+            {cancelDownloadBtn}
+            <button
+              type="button"
+              className="btn-fluent btn-primary"
+              onClick={onAction}
+              disabled={effectiveIsBusy || Boolean(app.isLoading && hasNoReleases)}
+              style={{ minWidth: '120px', opacity: app.isLoading && hasNoReleases ? 0.75 : 1 }}
+            >
+              {app.isLoading && hasNoReleases ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <span className="spinner-icon" />
+                  <span>{t('detail.install.inspecting_version')}</span>
+                </span>
+              ) : effectiveIsInstalling ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <span className="spinner-icon" style={{ width: '13px', height: '13px', borderWidth: '2px' }} />
+                  <span>{t('detail.install.installing')}</span>
+                </span>
+              ) : (
+                t('detail.install.install')
+              )}
+            </button>
+          </>
         )}
       </div>
     </div>

@@ -1,8 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
-import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, OAuthUser, ReleaseAsset } from '../../types';
-import { tauriApi } from '../../services/api';
+import {
+  AppDetailViewModel,
+  DownloadAssetResult,
+  DownloadProgressPayload,
+  DownloadTaskItem,
+  OAuthUser,
+  ReleaseAsset,
+} from '../../types';
+import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
@@ -24,6 +31,9 @@ interface AppDetailModalProps {
   isWatched?: boolean;
   isInstallingGlobal?: boolean;
   isUninstallingGlobal?: boolean;
+  activeDownloadTask?: DownloadTaskItem | null;
+  onDownloadAsset?: (id: string, assetName?: string) => Promise<DownloadAssetResult | undefined>;
+  onCancelDownload?: (id: string) => Promise<void> | void;
   /** 加载中态（summary 为空且详情尚未落定）：loading-empty 展示骨架占位，已确认-empty 展示 Other。 */
   platformLoading: boolean;
   oauthUser?: OAuthUser | null;
@@ -55,6 +65,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   isWatched = false,
   isInstallingGlobal = false,
   isUninstallingGlobal = false,
+  activeDownloadTask = null,
+  onDownloadAsset,
+  onCancelDownload,
   platformLoading,
   oauthUser = null,
   onClose,
@@ -92,8 +105,38 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   currentAppIdRef.current = normalizeId(app.id);
   const isMountedRef = useRef(true);
   const installErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const effectiveIsInstalling = isInstalling || isInstallingGlobal;
-  const effectiveIsBusy = effectiveIsInstalling || isDownloadingOnly;
+  const isTaskDownloading = activeDownloadTask?.status === 'downloading';
+  const isTaskInstalling = activeDownloadTask?.status === 'installing';
+  const effectiveIsDownloadingOnly =
+    isDownloadingOnly || Boolean(activeDownloadTask?.mode === 'download_only' && isTaskDownloading);
+  const effectiveIsInstalling =
+    isInstalling ||
+    isInstallingGlobal ||
+    Boolean(activeDownloadTask && activeDownloadTask.mode !== 'download_only' && (isTaskDownloading || isTaskInstalling));
+  const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly;
+  const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading);
+  const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
+  const effectiveDownloadedFile =
+    downloadedFile ??
+    (activeDownloadTask?.mode === 'download_only' &&
+    activeDownloadTask.status === 'completed' &&
+    (!selectedAssetName || selectedAssetName === activeDownloadTask.assetName)
+      ? activeDownloadTask.downloadResult ?? null
+      : null);
+  const effectiveDownloadProgress: DownloadProgressPayload | null = useMemo(() => {
+    if (activeDownloadTask && (activeDownloadTask.status === 'downloading' || activeDownloadTask.status === 'installing')) {
+      return {
+        task_id: activeDownloadTask.rawAppId,
+        downloaded_bytes: activeDownloadTask.downloadedBytes,
+        total_bytes: activeDownloadTask.totalBytes,
+        speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
+        state: activeDownloadTask.status,
+        message: activeDownloadTask.message,
+        file_name: activeDownloadTask.assetName,
+      };
+    }
+    return downloadProgress;
+  }, [activeDownloadTask, downloadProgress]);
 
   const clearInstallErrorTimer = useCallback(() => {
     if (installErrorTimerRef.current !== null) {
@@ -174,8 +217,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     }
   }, [app.isLoading]);
 
-  // 监听实时下载进度事件
+  // 监听实时下载进度事件（仅当未由全局任务驱动时，作为独立渲染兜底）
   useEffect(() => {
+    if (activeDownloadTask !== null || onDownloadAsset) return;
     let cleanup: (() => void) | undefined;
     let isMounted = true;
     let progressClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -217,7 +261,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       }
       if (cleanup) cleanup();
     };
-  }, [app.id]);
+  }, [app.id, activeDownloadTask, onDownloadAsset]);
 
   const currentOs = useMemo(() => detectHostOs(), []);
   const currentArch = useMemo(() => detectHostArch(), []);
@@ -274,9 +318,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   // tar 类便携包额外传入资产 os 做本平台门控：跨平台 tar 返回 false => 只显示下载按钮
   const canInstallPrimary = Boolean(primaryAsset && isInstallableAssetKind(primaryAsset.kind, currentOs, primaryAsset.os));
 
-  // 应用内仅下载：复用安装通道的下载进度事件，完成后保留文件路径供“打开所在文件夹”
+  // 应用内仅下载：复用全局下载状态与进度事件，完成后保留文件路径供“打开所在文件夹”
   const handleDownloadPrimary = async () => {
-    if (!primaryAsset || isDownloadingOnly) return;
+    if (!primaryAsset || effectiveIsDownloadingOnly) return;
     // 浏览器预览无 Tauri 下载通道，回退到系统浏览器直链
     if (!isTauri) {
       tauriApi.openUrl(primaryAsset.download_url);
@@ -290,11 +334,15 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setDownloadedFile(null);
     setIsDownloadingOnly(true);
     try {
-      const res = await tauriApi.downloadAsset(rawAppId, assetName);
+      const res = onDownloadAsset
+        ? await onDownloadAsset(rawAppId, assetName)
+        : await tauriApi.downloadAsset(rawAppId, assetName);
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-      setDownloadedFile(res);
+      if (res) setDownloadedFile(res);
     } catch (e) {
-      showInstallErrorForApp(reqAppId, String(e));
+      if (!isCancelledDownloadError(e)) {
+        showInstallErrorForApp(reqAppId, String(e));
+      }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsDownloadingOnly(false);
@@ -303,9 +351,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   };
 
   const handleRevealDownload = async () => {
-    if (!downloadedFile || isRevealingFolder || !isTauri) return;
+    if (!effectiveDownloadedFile || isRevealingFolder || !isTauri) return;
     const reqAppId = normalizeId(app.id);
-    const filePath = downloadedFile.file_path;
+    const filePath = effectiveDownloadedFile.file_path;
     setIsRevealingFolder(true);
     try {
       await tauriApi.showFileInFolder(filePath);
@@ -348,7 +396,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       }
       await onInstall(rawAppId, assetName, customInstallDir);
     } catch (e) {
-      showInstallErrorForApp(reqAppId, String(e));
+      if (!isCancelledDownloadError(e)) {
+        showInstallErrorForApp(reqAppId, String(e));
+      }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsInstalling(false);
@@ -399,7 +449,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           currentArch={currentArch}
           selectedAssetName={selectedAssetName}
           showSkeleton={showSkeleton}
-          downloadProgress={downloadProgress}
+          downloadProgress={effectiveDownloadProgress}
           installError={installError}
           showAllAssets={showAllAssets}
           onToggleShowAllAssets={() => setShowAllAssets((prev) => !prev)}
@@ -407,11 +457,14 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           isManaged={isManaged}
           isExploreMode={isExploreMode}
           isUninstallingGlobal={isUninstallingGlobal}
-          downloadedFile={downloadedFile}
+          downloadedFile={effectiveDownloadedFile}
           isRevealingFolder={isRevealingFolder}
-          isDownloadingOnly={isDownloadingOnly}
+          isDownloadingOnly={effectiveIsDownloadingOnly}
           effectiveIsInstalling={effectiveIsInstalling}
           effectiveIsBusy={effectiveIsBusy}
+          canCancelDownload={canCancelDownload}
+          isCancellingDownload={isCancellingDownload}
+          onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
           onUninstall={onUninstall}
           onUnmanage={onUnmanage}

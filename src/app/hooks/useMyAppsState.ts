@@ -64,6 +64,7 @@ export function useMyAppsState({
   const installDomain = useInstallState({
     currentView,
     apps: catalogLists.apps,
+    appsById,
     showToast,
     t,
     onAppRemoved: notifyUpdateRemoved,

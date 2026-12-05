@@ -934,14 +934,10 @@ mod repo_card_hydration_tests {
     use crate::db::{Database, RepoCardUpsert};
 
     fn test_state() -> AppState {
-        AppState {
-            db: std::sync::Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap())),
-            catalog: crate::github::CatalogService::new_empty(),
-            mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-            github_token: std::sync::Mutex::new(None),
-            sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-        }
+        AppState::test_with(
+            Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        )
     }
 
     fn card(id: &str, platforms: &[&str], confirmed_other: bool) -> RepoCardUpsert {

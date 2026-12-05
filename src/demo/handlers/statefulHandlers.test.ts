@@ -26,7 +26,9 @@ import {
   handleSwitchMirror,
 } from './settings';
 import {
+  handleCancelDownload,
   handleCheckForUpdates,
+  handleDownloadAsset,
   handleGetCachedUpdates,
   handleGetInstalledApps,
   handleGetUpdateRules,
@@ -343,5 +345,16 @@ describe('version probe & manual override mock', () => {
 
     expect(handleGetCachedUpdates().some((u) => u.app_id === target.app_id)).toBe(false);
     expect(handleCheckForUpdates().some((u) => u.app_id === target.app_id)).toBe(false);
+  });
+});
+
+describe('installer download & cancel mock', () => {
+  it('returns false when idle and cancels active download_asset mid-flight', async () => {
+    expect(handleCancelDownload({ appId: 'acme/idle-app' })).toBe(false);
+
+    const dlPromise = handleDownloadAsset({ appId: 'acme/demo-dl', assetName: 'demo.apk' });
+    expect(handleCancelDownload({ appId: 'acme/demo-dl' })).toBe(true);
+    await expect(dlPromise).rejects.toThrow('download-cancelled:');
+    expect(handleCancelDownload({ appId: 'acme/demo-dl' })).toBe(false);
   });
 });

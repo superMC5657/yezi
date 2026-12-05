@@ -32,6 +32,20 @@ export async function installApp(
 /** 后端拒绝无校验清单资产安装的机器可读错误前缀。 */
 export const UNVERIFIED_ASSET_MARKER = 'unverified-asset-required:';
 
+/** 后端主动取消下载的机器可读错误前缀。 */
+export const DOWNLOAD_CANCELLED_MARKER = 'download-cancelled:';
+
+/** 识别用户主动取消下载/安装造成的错误（兼容 Error 实例、字符串前缀及原生安装取消）。 */
+export function isCancelledDownloadError(err: unknown): boolean {
+  const errStr = err instanceof Error ? err.message : String(err);
+  return (
+    errStr.includes(DOWNLOAD_CANCELLED_MARKER) ||
+    errStr.includes('取消') ||
+    errStr.includes('中止') ||
+    errStr.includes('1602')
+  );
+}
+
 export async function downloadAsset(
   appId: string,
   assetName?: string,
@@ -40,6 +54,10 @@ export async function downloadAsset(
     appId,
     assetName: assetName || null,
   });
+}
+
+export async function cancelDownload(appId: string): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.cancelDownload, { appId });
 }
 
 export async function showFileInFolder(path: string): Promise<boolean> {

@@ -16,7 +16,8 @@ const hooks = vi.hoisted(() => ({
   getSimilarApps: vi.fn(async () => ({ items: [], target_alternatives: [] })),
 }));
 
-vi.mock('../../services/api', () => {
+vi.mock('../../services/api', async () => {
+  const actual = await vi.importActual<typeof import('../../services/api')>('../../services/api');
   const tauriApi = new Proxy(
     {},
     {
@@ -33,7 +34,11 @@ vi.mock('../../services/api', () => {
       },
     },
   );
-  return { tauriApi };
+  return {
+    tauriApi,
+    DOWNLOAD_CANCELLED_MARKER: actual.DOWNLOAD_CANCELLED_MARKER,
+    isCancelledDownloadError: actual.isCancelledDownloadError,
+  };
 });
 
 import { AppDetailModal } from './index';
@@ -229,5 +234,175 @@ describe('AppDetailModal in-place app switch', () => {
     // App B must NOT show App A's "Open folder" button or refresh success notice
     expect(screen.queryByRole('button', { name: /打开所在文件夹|Open folder/i })).toBeNull();
     expect(container.querySelector('.modal-tag-success')).toBeNull();
+  });
+
+  it('shows Cancel Download button during active download (install & download-only) and hides it during installing', () => {
+    const onCancelDownload = vi.fn();
+    const installAppModel = makeApp('eugeny/tabby', 'Tabby', [makeAsset({ name: 'tabby-setup.exe' })]);
+    const { rerender } = render(
+      <AppDetailModal
+        app={installAppModel}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+        onCancelDownload={onCancelDownload}
+        activeDownloadTask={{
+          appId: 'eugeny/tabby',
+          rawAppId: 'eugeny/tabby',
+          appName: 'Tabby',
+          assetName: 'tabby-setup.exe',
+          mode: 'install',
+          status: 'downloading',
+          downloadedBytes: 512 * 1024,
+          totalBytes: 1024 * 1024,
+          speedBytesPerSec: 2 * 1024 * 1024,
+          startedAt: 1000,
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/2\.0 MB\/s/)).toBeTruthy();
+    const cancelBtn = screen.getByRole('button', { name: '取消下载' }) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(false);
+    fireEvent.click(cancelBtn);
+    expect(onCancelDownload).toHaveBeenCalledWith('eugeny/tabby');
+
+    // 取消中置灰
+    rerender(
+      <AppDetailModal
+        app={installAppModel}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+        onCancelDownload={onCancelDownload}
+        activeDownloadTask={{
+          appId: 'eugeny/tabby',
+          rawAppId: 'eugeny/tabby',
+          appName: 'Tabby',
+          assetName: 'tabby-setup.exe',
+          mode: 'install',
+          status: 'downloading',
+          downloadedBytes: 512 * 1024,
+          totalBytes: 1024 * 1024,
+          speedBytesPerSec: 0,
+          isCancelling: true,
+          startedAt: 1000,
+        }}
+      />,
+    );
+    const cancellingBtn = screen.getByRole('button', { name: '正在取消...' }) as HTMLButtonElement;
+    expect(cancellingBtn.disabled).toBe(true);
+
+    // 进入安装阶段隐藏取消下载按钮
+    rerender(
+      <AppDetailModal
+        app={installAppModel}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+        onCancelDownload={onCancelDownload}
+        activeDownloadTask={{
+          appId: 'eugeny/tabby',
+          rawAppId: 'eugeny/tabby',
+          appName: 'Tabby',
+          assetName: 'tabby-setup.exe',
+          mode: 'install',
+          status: 'installing',
+          downloadedBytes: 1024 * 1024,
+          totalBytes: 1024 * 1024,
+          speedBytesPerSec: 0,
+          startedAt: 1000,
+        }}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /取消下载|正在取消/ })).toBeNull();
+
+    // 仅下载模式同样支持取消下载
+    const apkApp = makeApp('acme/apk', 'APK', [
+      makeAsset({ name: 'acme.apk', os: 'android', arch: 'universal', kind: 'apk' }),
+    ]);
+    rerender(
+      <AppDetailModal
+        app={apkApp}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+        onCancelDownload={onCancelDownload}
+        activeDownloadTask={{
+          appId: 'acme/apk',
+          rawAppId: 'acme/apk',
+          appName: 'APK',
+          assetName: 'acme.apk',
+          mode: 'download_only',
+          status: 'downloading',
+          downloadedBytes: 100,
+          totalBytes: 1000,
+          speedBytesPerSec: 100,
+          startedAt: 1000,
+        }}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '取消下载' })).toBeTruthy();
+
+    // 已安装应用的更新下载同样显示取消下载按钮
+    const installedApp = makeApp('eugeny/tabby', 'Tabby', [makeAsset({ name: 'tabby-setup.exe' })]);
+    rerender(
+      <AppDetailModal
+        app={installedApp}
+        isInstalled={true}
+        isManaged={true}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+        onCancelDownload={onCancelDownload}
+        activeDownloadTask={{
+          appId: 'eugeny/tabby',
+          rawAppId: 'eugeny/tabby',
+          appName: 'Tabby',
+          assetName: 'tabby-setup.exe',
+          mode: 'update',
+          status: 'downloading',
+          downloadedBytes: 200,
+          totalBytes: 1000,
+          speedBytesPerSec: 100,
+          startedAt: 1000,
+        }}
+      />,
+    );
+    const updateCancelBtn = screen.getByRole('button', { name: '取消下载' });
+    fireEvent.click(updateCancelBtn);
+    expect(onCancelDownload).toHaveBeenLastCalledWith('eugeny/tabby');
+  });
+
+  it('does not surface error banner when install/download rejects with Error(download-cancelled:...)', async () => {
+    const onInstall = vi.fn(async () => {
+      throw new Error('download-cancelled: aborted');
+    });
+    const app = makeApp('Org/Cancel', 'Cancel App', [makeAsset({ name: 'cancel.exe' })]);
+    render(
+      <AppDetailModal
+        app={app}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={onInstall}
+        onLaunch={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
+    await waitFor(() => {
+      expect(onInstall).toHaveBeenCalled();
+    });
+    expect(screen.queryByText(/download-cancelled:/)).toBeNull();
   });
 });

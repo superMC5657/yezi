@@ -239,6 +239,7 @@ describe('ipc args naming (camelCase)', () => {
     };
     await swallow(installer.installApp('o/r', 'a.zip', '/tmp'));
     await swallow(installer.downloadAsset('o/r', 'a.zip'));
+    await swallow(installer.cancelDownload('o/r'));
     await swallow(installer.showFileInFolder('/tmp'));
     await swallow(installer.openFolder('/tmp'));
     await swallow(installer.uninstallApp('o/r'));

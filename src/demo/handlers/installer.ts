@@ -21,46 +21,118 @@ function withoutApp(appId: string): InstalledApp[] {
   return demoStore().installed.filter((i) => i.app_id.toLowerCase() !== key);
 }
 
+interface ActiveDemoDownload {
+  cancelled: boolean;
+  phase: 'downloading' | 'installing';
+}
+
+const activeDemoDownloads = new Map<string, ActiveDemoDownload>();
+
+async function simulateDemoDownload(
+  taskId: string,
+  assetName: string,
+  enterInstallingPhase: boolean,
+): Promise<void> {
+  const key = taskId.trim().toLowerCase();
+  const entry: ActiveDemoDownload = { cancelled: false, phase: 'downloading' };
+  activeDemoDownloads.set(key, entry);
+  const total = 20 * 1024 * 1024;
+  try {
+    for (let step = 1; step <= 5; step += 1) {
+      if (entry.cancelled) {
+        emitDemoEvent('yezi://download-progress', {
+          task_id: taskId,
+          downloaded_bytes: Math.floor((total * (step - 1)) / 5),
+          total_bytes: total,
+          speed_bytes_per_sec: 0,
+          state: 'cancelled',
+          message: '下载已取消',
+          file_name: assetName,
+        });
+        throw new Error('download-cancelled: 下载已取消');
+      }
+      const payload: DownloadProgressPayload = {
+        task_id: taskId,
+        downloaded_bytes: Math.floor((total * step) / 5),
+        total_bytes: total,
+        speed_bytes_per_sec: 5 * 1024 * 1024,
+        state: 'downloading',
+        file_name: assetName,
+      };
+      emitDemoEvent('yezi://download-progress', payload);
+      await delay(220);
+      if (entry.cancelled) {
+        emitDemoEvent('yezi://download-progress', {
+          task_id: taskId,
+          downloaded_bytes: Math.floor((total * step) / 5),
+          total_bytes: total,
+          speed_bytes_per_sec: 0,
+          state: 'cancelled',
+          message: '下载已取消',
+          file_name: assetName,
+        });
+        throw new Error('download-cancelled: 下载已取消');
+      }
+    }
+    emitDemoEvent('yezi://download-progress', {
+      task_id: taskId,
+      downloaded_bytes: total,
+      total_bytes: total,
+      speed_bytes_per_sec: 5 * 1024 * 1024,
+      state: 'verified',
+      file_name: assetName,
+    });
+    if (enterInstallingPhase) {
+      entry.phase = 'installing';
+      emitDemoEvent('yezi://download-progress', {
+        task_id: taskId,
+        downloaded_bytes: total,
+        total_bytes: total,
+        speed_bytes_per_sec: 0,
+        state: 'installing',
+        file_name: assetName,
+      });
+    }
+  } finally {
+    if (activeDemoDownloads.get(key) === entry) {
+      activeDemoDownloads.delete(key);
+    }
+  }
+}
+
 /** 任意可解析卡片（精选、本地库、广场、趋势或合法坐标）都可安装。 */
 export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const appId = argStr(a, 'appId');
   const hit = resolveAnyAppSummary(appId);
   if (!hit) throw new Error(`demo: unknown app "${appId}"`);
-  const total = 20 * 1024 * 1024;
-  for (let step = 1; step <= 5; step += 1) {
-    const payload: DownloadProgressPayload = {
-      task_id: hit.id,
-      downloaded_bytes: Math.floor((total * step) / 5),
-      total_bytes: total,
-      speed_bytes_per_sec: 5 * 1024 * 1024,
-      state: 'downloading',
-    };
-    emitDemoEvent('yezi://download-progress', payload);
-    await delay(220);
-  }
-  const done: DownloadProgressPayload = {
-    task_id: hit.id,
-    downloaded_bytes: total,
-    total_bytes: total,
-    speed_bytes_per_sec: 5 * 1024 * 1024,
-    state: 'verified',
-  };
-  emitDemoEvent('yezi://download-progress', done);
+  const assetName =
+    typeof a['assetName'] === 'string' && a['assetName']
+      ? String(a['assetName'])
+      : `${hit.repo}-${hit.latest_version}-windows-x64.msi`;
+  await simulateDemoDownload(hit.id, assetName, true);
   const installed: InstalledApp = {
     ...summaryToInstalled(hit),
     installed_at: Math.floor(Date.now() / 1000),
-    asset_name:
-      typeof a['assetName'] === 'string' && a['assetName']
-        ? String(a['assetName'])
-        : `${hit.repo}-${hit.latest_version}-windows-x64.msi`,
+    asset_name: assetName,
   };
   setInstalled([...withoutApp(hit.id), installed]);
   return installed;
 }
 
-export function handleDownloadAsset(a: InvokeArgs): DownloadAssetResult {
+export function handleCancelDownload(a: InvokeArgs): boolean {
+  const key = argStr(a, 'appId').trim().toLowerCase();
+  if (!key) return false;
+  const entry = activeDemoDownloads.get(key);
+  if (!entry || entry.phase !== 'downloading') return false;
+  entry.cancelled = true;
+  return true;
+}
+
+export async function handleDownloadAsset(a: InvokeArgs): Promise<DownloadAssetResult> {
   const appId = argStr(a, 'appId');
-  const assetName = argStr(a, 'assetName') || `${appId || 'app'}-demo.msi`;
+  if (!appId.trim()) throw new Error('demo: appId is required');
+  const assetName = argStr(a, 'assetName') || `${appId}-demo.msi`;
+  await simulateDemoDownload(appId, assetName, false);
   return {
     file_path: `C:\\Users\\Demo\\Downloads\\${assetName}`,
     file_name: assetName,

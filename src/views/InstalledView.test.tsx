@@ -485,10 +485,10 @@ describe('InstalledView counts follow the in-page search and platform filter', (
     };
 
     expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
-    check({ 全部: 3, 有更新: 1, 已锁定: 2 });
+    check({ 全部: 3, 有更新: 1, 已锁定: 2, 下载: 0 });
 
     fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neo' } });
-    check({ 全部: 2, 有更新: 1, 已锁定: 1 });
+    check({ 全部: 2, 有更新: 1, 已锁定: 1, 下载: 0 });
   });
 
   it('shows a platform-filter empty state with a reset action when every installed app is filtered out', () => {
@@ -758,5 +758,115 @@ describe('InstalledView myApps domain prop contract', () => {
     expect(updateAllBtn.disabled).toBe(true);
     expect(checkBtn.disabled).toBe(true);
     expect(rowUpdateBtn.disabled).toBe(true);
+  });
+});
+
+describe('InstalledView 下载分页', () => {
+  it('即使暂未安装任何应用，有下载任务时也展示筛选栏并在下载分页显示进度与取消操作', () => {
+    const onCancelDownload = vi.fn();
+    const onRetryDownloadTask = vi.fn();
+    const onDismissDownloadTask = vi.fn();
+    const onClearFinishedDownloads = vi.fn();
+    const onRevealDownloadFile = vi.fn();
+
+    render(
+      <InstalledView
+        installedApps={[]}
+        downloadTasks={[
+          {
+            appId: 'eugeny/tabby',
+            rawAppId: 'Eugeny/Tabby',
+            appName: 'Tabby',
+            assetName: 'tabby-1.0.238-setup-x64.exe',
+            mode: 'install',
+            status: 'downloading',
+            downloadedBytes: 1024 * 1024,
+            totalBytes: 10 * 1024 * 1024,
+            speedBytesPerSec: 1024 * 1024,
+            startedAt: 1000,
+          },
+          {
+            appId: 'acme/apk',
+            rawAppId: 'acme/apk',
+            appName: 'AcmeApk',
+            assetName: 'acme.apk',
+            mode: 'download_only',
+            status: 'completed',
+            downloadedBytes: 2048,
+            totalBytes: 2048,
+            speedBytesPerSec: 0,
+            filePath: 'C:\\Downloads\\acme.apk',
+            startedAt: 900,
+            finishedAt: 950,
+          },
+          {
+            appId: 'acme/fail',
+            rawAppId: 'acme/fail',
+            appName: 'AcmeFail',
+            assetName: 'fail.zip',
+            mode: 'update',
+            status: 'cancelled',
+            downloadedBytes: 512,
+            totalBytes: 4096,
+            speedBytesPerSec: 0,
+            startedAt: 800,
+            finishedAt: 850,
+          },
+        ]}
+        onCancelDownload={onCancelDownload}
+        onRetryDownloadTask={onRetryDownloadTask}
+        onDismissDownloadTask={onDismissDownloadTask}
+        onClearFinishedDownloads={onClearFinishedDownloads}
+        onRevealDownloadFile={onRevealDownloadFile}
+      />,
+    );
+
+    const downloadsTab = screen.getByRole('tab', { name: '下载 3' });
+    fireEvent.click(downloadsTab);
+    expect(screen.getByText('Tabby')).toBeTruthy();
+    expect(screen.getByText('tabby-1.0.238-setup-x64.exe')).toBeTruthy();
+    expect(screen.getByText(/1\.0 MB\/s/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消下载' }));
+    expect(onCancelDownload).toHaveBeenCalledWith('Eugeny/Tabby');
+
+    fireEvent.click(screen.getByRole('button', { name: '打开文件夹' }));
+    expect(onRevealDownloadFile).toHaveBeenCalledWith('C:\\Downloads\\acme.apk');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(onRetryDownloadTask).toHaveBeenCalledWith(expect.objectContaining({ appId: 'acme/fail' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '清空已结束' }));
+    expect(onClearFinishedDownloads).toHaveBeenCalledTimes(1);
+  });
+
+  it('进入 installing 阶段不显示取消下载按钮，且页内搜索同步收窄下载分页角标', () => {
+    render(
+      <InstalledView
+        installedApps={INSTALLED_LIST}
+        downloadTasks={[
+          {
+            appId: 'eugeny/tabby',
+            rawAppId: 'Eugeny/Tabby',
+            appName: 'Tabby',
+            assetName: 'tabby-setup.exe',
+            mode: 'install',
+            status: 'installing',
+            downloadedBytes: 1024,
+            totalBytes: 1024,
+            speedBytesPerSec: 0,
+            startedAt: 1000,
+          },
+        ]}
+        onCancelDownload={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: '下载 1' }));
+    expect(screen.queryByRole('button', { name: '取消下载' })).toBeNull();
+    expect(screen.getAllByText('正在安装...').length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neovim' } });
+    expect(screen.getByRole('tab', { name: '下载 0' })).toBeTruthy();
   });
 });

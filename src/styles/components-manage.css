@@ -912,3 +912,19 @@
     transition: none;
   }
 }
+
+.download-task-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+
+.download-task-status.is-error {
+  color: var(--status-danger);
+}
+
+.download-task-status-icon-success {
+  color: var(--status-success);
+}

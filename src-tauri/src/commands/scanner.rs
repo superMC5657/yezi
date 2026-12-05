@@ -396,14 +396,10 @@ mod import_matched_apps_tests {
 
     #[test]
     fn custom_scan_dirs_round_trip_and_exists_flags() {
-        let state = crate::AppState {
-            db: std::sync::Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap())),
-            catalog: crate::github::CatalogService::with_items(vec![]),
-            mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-            github_token: std::sync::Mutex::new(None),
-            sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-        };
+        let state = crate::AppState::test_with(
+            Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+        );
         let temp = tempfile::tempdir().unwrap();
         let present = temp.path().join("PresentTools");
         let missing = temp.path().join("MissingTools");

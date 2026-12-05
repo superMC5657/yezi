@@ -134,9 +134,34 @@ export interface DownloadProgressPayload {
   downloaded_bytes: number;
   total_bytes: number;
   speed_bytes_per_sec: number;
-  // 后端实际 emit 的终态为 verified / completed_unverified；installing 预留给安装阶段进度
-  state: 'downloading' | 'verified' | 'completed_unverified' | 'installing' | 'error' | 'tampered';
+  // 后端实际 emit 的终态为 verified / completed_unverified / cancelled；installing 表示进入原生安装或解压阶段
+  state: 'downloading' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered';
   message?: string;
+  file_name?: string;
+}
+
+export type DownloadTaskMode = 'install' | 'update' | 'download_only';
+export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error';
+
+export interface DownloadTaskItem {
+  appId: string;
+  rawAppId: string;
+  appName: string;
+  icon?: string;
+  iconBg?: string;
+  assetName: string;
+  mode: DownloadTaskMode;
+  status: DownloadTaskStatus;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  message?: string;
+  isCancelling?: boolean;
+  customInstallDir?: string;
+  filePath?: string;
+  downloadResult?: DownloadAssetResult;
+  startedAt: number;
+  finishedAt?: number;
 }
 
 export interface DownloadAssetResult {

@@ -43,6 +43,9 @@ where
     match download_res {
         Ok(ok) => Ok(ok),
         Err(e) => {
+            if e.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER) {
+                return Err(e);
+            }
             let is_github = crate::mirror::is_github_domain(&asset.download_url);
             let is_direct = resolved.bypass_proxy_host.is_none();
             if is_github && is_direct {
@@ -58,7 +61,11 @@ where
                 fetch(fallback_url, fallback.bypass_hosts())
                     .await
                     .map_err(|fallback_err| {
-                        format!("下载失败（直连: {}；镜像重试: {}）", e, fallback_err)
+                        if fallback_err.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER) {
+                            fallback_err
+                        } else {
+                            format!("下载失败（直连: {}；镜像重试: {}）", e, fallback_err)
+                        }
                     })
             } else {
                 Err(e)
@@ -80,36 +87,43 @@ pub(crate) async fn download_asset_with_fallback(
         let mirror = state.mirror.lock().map_err(|e| e.to_string())?;
         mirror.rewrite_installer_asset_url_resolved(&asset.download_url)
     };
+    let (guard, cancel_rx) = state.downloads.register(app_id);
 
-    download_asset_with_fallback_using(
+    let res = download_asset_with_fallback_using(
         &resolved,
         app_id,
         asset,
         |msg| {
-            DownloadProgressPayload::emit_event(
+            DownloadProgressPayload::emit_state(
                 app_handle,
                 app_id,
-                0,
-                0,
-                0,
                 "downloading",
                 Some(msg.to_string()),
+                Some(asset.name.clone()),
             );
         },
-        |url, bypass_hosts| async move {
-            crate::installer::download_with_progress(
-                app_handle,
-                app_id,
-                &url,
-                &bypass_hosts,
-                &asset.name,
-                asset.sha256.as_deref(),
-                custom_download_dir,
-            )
-            .await
+        |url, bypass_hosts| {
+            let cancel_rx = cancel_rx.clone();
+            async move {
+                crate::installer::download_with_progress_cancellable(
+                    app_handle,
+                    crate::installer::DownloadRequest {
+                        task_id: app_id,
+                        download_url: &url,
+                        bypass_proxy_hosts: &bypass_hosts,
+                        asset_name: &asset.name,
+                        expected_sha256: asset.sha256.as_deref(),
+                        custom_download_dir,
+                    },
+                    cancel_rx,
+                )
+                .await
+            }
         },
     )
-    .await
+    .await;
+    drop(guard);
+    res
 }
 
 pub(crate) struct PreparedDownload {
@@ -218,6 +232,13 @@ pub async fn download_asset(
         sha256: prep.actual_sha256,
         verified,
     })
+}
+
+/// 协同取消指定应用的在途下载；若任务已进入安装阶段或已结束，返回 `false`。
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_download(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+    let app_id = super::require_app_id(&app_id)?;
+    Ok(state.downloads.cancel(&app_id))
 }
 
 /// 在系统文件管理器中选中已下载的文件（Windows 资源管理器 /select，macOS 访达 -R，Linux 打开父目录）。
@@ -404,5 +425,37 @@ mod download_fallback_tests {
         .unwrap_err();
         assert_eq!(err2, "mirror failed");
         assert_eq!(*gh_calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_direct_download_never_falls_back_to_mirror() {
+        let direct = MirrorManager::new();
+        let asset =
+            mk_asset("https://github.com/owner/repo/releases/download/v1.0.0/app-win64.zip");
+        let resolved = direct.rewrite_installer_asset_url_resolved(&asset.download_url);
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_inner = Arc::clone(&calls);
+
+        let err = download_asset_with_fallback_using(
+            &resolved,
+            "owner/repo",
+            &asset,
+            |_| panic!("cancelled download must not emit fallback notice"),
+            |_, _| {
+                let c = Arc::clone(&calls_inner);
+                async move {
+                    *c.lock().unwrap() += 1;
+                    Err(format!(
+                        "{} 下载已取消",
+                        crate::installer::DOWNLOAD_CANCELLED_MARKER
+                    ))
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER));
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 }

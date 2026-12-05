@@ -76,6 +76,7 @@ import {
 } from './handlers/featured';
 import {
   handleCheckForUpdates,
+  handleCancelDownload,
   handleDownloadAsset,
   handleGetCachedUpdates,
   handleGetInstalledApps,
@@ -326,6 +327,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleInstallApp(a);
     case 'download_asset':
       return handleDownloadAsset(a);
+    case 'cancel_download':
+      return handleCancelDownload(a);
     case 'show_file_in_folder':
       return handleShowFileInFolder();
     case 'open_folder':

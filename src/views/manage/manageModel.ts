@@ -1,8 +1,8 @@
-import type { AppSummary, InstalledApp, UpdateItem, UpdateRule } from '../../types';
+import type { AppSummary, DownloadTaskItem, InstalledApp, UpdateItem, UpdateRule } from '../../types';
 import { resolveInstalledAppName } from '../../utils/appHelper';
 import type { PlatformId } from '../../lib/platformFilter';
 
-export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen';
+export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen' | 'downloads';
 export type InstalledSortOrder = 'recent' | 'name';
 
 const INSTALL_METHOD_LABELS: Readonly<Record<string, string>> = {
@@ -158,4 +158,32 @@ export function filterAndSortInstalledApps(
   }
 
   return [...filtered].sort((a, b) => (b.installed_at || 0) - (a.installed_at || 0));
+}
+
+/** 下载分页搜索词命中判定：匹配应用名、文件名或规范 ID（大小写不敏感）。 */
+export function matchesDownloadTaskSearch(task: DownloadTaskItem, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    task.appName.toLowerCase().includes(q) ||
+    task.assetName.toLowerCase().includes(q) ||
+    task.rawAppId.toLowerCase().includes(q) ||
+    task.appId.toLowerCase().includes(q)
+  );
+}
+
+/** 下载分页过滤与排序：进行中任务置顶，其余按结束/开始时间倒序。 */
+export function filterAndSortDownloadTasks(
+  tasks: readonly DownloadTaskItem[],
+  searchQuery: string,
+): DownloadTaskItem[] {
+  const isActive = (s: DownloadTaskItem['status']) => s === 'downloading' || s === 'installing';
+  return tasks
+    .filter((task) => matchesDownloadTaskSearch(task, searchQuery))
+    .sort((a, b) => {
+      const aActive = isActive(a.status);
+      const bActive = isActive(b.status);
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt);
+    });
 }
