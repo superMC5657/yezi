@@ -6,7 +6,8 @@ use crate::models::AppSummary;
 
 const SEARCH_SCORE_EXACT_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_EXACT_MATCH;
 const SEARCH_SCORE_PREFIX_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_PREFIX_MATCH;
-const SEARCH_SCORE_NAME_CONTAINS: i32 = super::super::catalog_feed_score::SEARCH_SCORE_NAME_CONTAINS;
+const SEARCH_SCORE_NAME_CONTAINS: i32 =
+    super::super::catalog_feed_score::SEARCH_SCORE_NAME_CONTAINS;
 const SEARCH_SCORE_ALTERNATIVE_MATCH: i32 =
     super::super::catalog_feed_score::SEARCH_SCORE_ALTERNATIVE_MATCH;
 const SEARCH_SCORE_ALIAS_CONTAINS: i32 =

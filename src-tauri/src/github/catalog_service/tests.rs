@@ -472,9 +472,8 @@ fn test_search_branches_keep_order_and_stamps() {
     media.stars = 1;
     let svc = test_service(vec![low, high, media]);
 
-    let ids = |rows: Vec<AppSummary>| -> Vec<String> {
-        rows.into_iter().map(|s| s.core.id).collect()
-    };
+    let ids =
+        |rows: Vec<AppSummary>| -> Vec<String> { rows.into_iter().map(|s| s.core.id).collect() };
     assert_eq!(
         ids(svc.search_local_catalog("editor")),
         vec!["o/editor", "o/editor-lite"]
@@ -859,4 +858,3 @@ fn merge_remote_first(remote: Vec<CatalogItem>, local: Vec<CatalogItem>) -> Vec<
     }
     out
 }
-

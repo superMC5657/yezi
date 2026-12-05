@@ -43,7 +43,9 @@ pub use fetch::{
     emit_icon_ready, fetch_icons_stream, icon_key, icon_ready_payload, IconFetchCtx, IconFetchJob,
     IconReadyPayload, RepoCoord,
 };
-pub(crate) use fetch::{is_body_image_url, level_for_detail_icon, probe_l2_simple, probe_single_live};
+pub(crate) use fetch::{
+    is_body_image_url, level_for_detail_icon, probe_l2_simple, probe_single_live,
+};
 pub use image_sniff::{
     detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext, resolve_ext,
     sniff_image_mime, url_ext_allowed, url_path_ext,

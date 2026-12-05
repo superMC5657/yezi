@@ -1,7 +1,7 @@
-mod search;
-mod sync;
 #[cfg(test)]
 mod persistence_tests;
+mod search;
+mod sync;
 #[cfg(test)]
 mod tests;
 

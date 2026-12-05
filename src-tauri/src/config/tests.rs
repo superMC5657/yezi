@@ -127,9 +127,7 @@ fn embedded_seed_catalog_matches_runtime_schema() {
         }
         for v in item.get_identifiers("windows") {
             assert!(
-                !crate::scanner::types::is_installer_asset_identifier(
-                    &v, &item.repo, &item.name
-                ),
+                !crate::scanner::types::is_installer_asset_identifier(&v, &item.repo, &item.name),
                 "{id_lower} identifiers[windows] 是安装包资产名而非主程序：{v}"
             );
         }
@@ -146,8 +144,7 @@ fn embedded_seed_catalog_matches_runtime_schema() {
 #[test]
 fn api_timeout_or_returns_configured_secs() {
     // 返回统一配置中枢 `network.api_timeout_seconds` 对应的超时。
-    let expected =
-        std::time::Duration::from_secs(get_project_config().network.api_timeout_seconds);
+    let expected = std::time::Duration::from_secs(get_project_config().network.api_timeout_seconds);
     assert_eq!(
         super::api_timeout_or(std::time::Duration::from_secs(10)),
         expected

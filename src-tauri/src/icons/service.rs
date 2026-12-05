@@ -5,8 +5,7 @@ use super::cache::{
     bytes_to_data_uri, cache_icon_url_shared_hit, download_icon_bytes, ensure_icons_dir,
     hash_icon_candidate_filenames, is_icon_file_fresh, load_or_new_cycle, load_split_cached_bytes,
     new_configured_api_client, new_configured_icon_client, read_any_cached_icon_file,
-    read_level_cache_file, read_valid_image_file_async, write_icon_file, CachedIconFlight,
-    IconRef,
+    read_level_cache_file, read_valid_image_file_async, write_icon_file, CachedIconFlight, IconRef,
 };
 use super::cycle::{
     adopt_probe_cache_file, first_available_level, is_cycle_restore_fresh, is_fallback_for_level,

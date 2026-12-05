@@ -165,9 +165,8 @@ fn test_domain_tags_trace_and_wide_event() {
     let dev_line = dev_ev.build_line();
     assert!(dev_line.contains("fetch ok id=kong/insomnia via=network"));
     assert!(dev_line.contains("rate=56/60"));
-    assert!(dev_line.contains(
-        "url='https://api.github.com/repos/Kong/insomnia/releases/latest?token=***'"
-    ));
+    assert!(dev_line
+        .contains("url='https://api.github.com/repos/Kong/insomnia/releases/latest?token=***'"));
     assert!(dev_line.contains("steps=rel:200(10ms),repo:304(5ms)"));
 }
 
