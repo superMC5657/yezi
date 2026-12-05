@@ -1,6 +1,6 @@
-/** 测试真实 Tauri 运行时下 `<AppIcon>` 的后端单飞请求、失败直连回退与徽章定格。 */
+/** 测试真实 Tauri 运行时下 `<AppIcon>` 的后端单飞请求与失败直落徽章（不回退远端 <img>）。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 
 vi.mock('../services/api/catalog', () => ({
   getOrFetchIcon: vi.fn(),
@@ -58,35 +58,30 @@ describe('AppIcon 真实 Tauri 后端单飞', () => {
     expect(getOrFetchIcon).toHaveBeenCalledTimes(1);
   });
 
-  it('后端失败即唤醒回退直连 <img>，直连再失败定格徽章且不再重试', async () => {
+  it('后端失败直接定格首字母徽章，不回退 WebView 直连 <img> 且不重复请求', async () => {
     vi.mocked(getOrFetchIcon).mockRejectedValue(new Error('offline'));
     const { container } = render(<AppIcon icon={ICON} name="Demo App" appId="o/r" />);
     await flush();
-    const img = container.querySelector('img');
-    expect(img?.getAttribute('src')).toBe(ICON);
-
-    await act(async () => {
-      fireEvent.error(img!);
-    });
-    await flush();
     expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.app-icon-pending')).toBeNull();
     expect(container.querySelector('.app-icon-fallback-badge')?.textContent).toBe('DA');
     expect(getOrFetchIcon).toHaveBeenCalledTimes(1);
   });
 
-  it('退避过期后不退回空底板：已直连的 <img> 保持显示', async () => {
+  it('退避过期后重渲染仍保持首字母徽章，不退回等待底板也不挂远端 <img>', async () => {
     vi.mocked(getOrFetchIcon).mockRejectedValue(new Error('offline'));
-    const { container, rerender } = render(<AppIcon icon={ICON} name="Demo" appId="o/r" />);
+    const { container, rerender } = render(<AppIcon icon={ICON} name="Demo App" appId="o/r" />);
     await flush();
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(ICON);
+    expect(container.querySelector('.app-icon-fallback-badge')?.textContent).toBe('DA');
 
     const realNow = Date.now();
     const spy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 10 * 60 * 1000);
     try {
-      rerender(<AppIcon icon={ICON} name="Demo" appId="o/r" className="x" />);
+      rerender(<AppIcon icon={ICON} name="Demo App" appId="o/r" className="x" />);
       await flush();
       expect(container.querySelector('.app-icon-pending')).toBeNull();
-      expect(container.querySelector('img')?.getAttribute('src')).toBe(ICON);
+      expect(container.querySelector('img')).toBeNull();
+      expect(container.querySelector('.app-icon-fallback-badge')?.textContent).toBe('DA');
     } finally {
       spy.mockRestore();
     }
