@@ -433,7 +433,7 @@ describe('LaunchpadView', () => {
     api.getLaunchpadFeed.mockResolvedValue(feed([], []));
     renderView();
     await screen.findByText('广场还没有上架作品');
-    const buttons = screen.getAllByRole('button', { name: '提交我的开源作品' });
+    const buttons = screen.getAllByRole('button', { name: '提交作品' });
     expect(buttons).toHaveLength(2);
 
     fireEvent.click(buttons[1]);
@@ -609,7 +609,7 @@ describe('LaunchpadView', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // Open submission preflight wizard from header flyout menu
-    fireEvent.click(screen.getByRole('button', { name: '提交我的开源作品' }));
+    fireEvent.click(screen.getByRole('button', { name: '提交作品' }));
     fireEvent.click(screen.getByRole('menuitem', { name: /应用内预检投稿/ }));
     const wizardDialog = await screen.findByRole('dialog');
     expect(wizardDialog.className).toContain('launchpad-submit-modal');

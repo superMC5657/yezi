@@ -310,9 +310,18 @@
   gap: 6px;
 }
 
-/* 应用主操作（获取 / 已安装 / 查看）：secondary 紧凑档上补最小宽度 */
+/* 应用主操作（获取 / 已安装 / 查看）：40px 固定框距（22px 边距与边框 + 13px 图标 + 5px 间距）+ 2 个 12px 汉字基准，保证同列等宽 */
 .btn-fluent.btn-install {
-  min-width: 56px;
+  min-width: calc(40px + 24px * var(--font-scale));
+}
+
+/* 英文 Installed 无图标仍偏长：统一在 :lang(en) 下隐藏勾选图标并收紧水平内边距，使 Get / View / Installed 与中文等宽 */
+:root:lang(en) .btn-fluent.btn-install {
+  padding: 0 5px;
+}
+
+:root:lang(en) .btn-fluent.btn-install.btn-installed svg {
+  display: none;
 }
 
 /* 已安装态：低对比中性灰，弱于未安装应用「获取」按钮；深色主题选择器与 .btn-secondary 的同名规则同权重，靠源码顺序覆盖 */

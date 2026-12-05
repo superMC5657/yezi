@@ -171,6 +171,12 @@ describe('CSS button scale & inverted optical parity', () => {
     expect(modalCss).toMatch(/\.install-action-buttons\s+\.btn-fluent:not\(\.btn-icon-only\)\s*\{[^}]*min-width:\s*calc\(56px \* var\(--font-scale\)\);/s);
     expect(modalCss).toMatch(/\.modal-header-btn\.modal-close-btn\s*\{[^}]*position:\s*relative;/s);
   });
+
+  it('sets equal-width min-width on .btn-fluent.btn-install and hides English installed icon in CSS', () => {
+    expect(buttonsCss).toMatch(/\.btn-fluent\.btn-install\s*\{[^}]*min-width:\s*calc\(40px \+ 24px \* var\(--font-scale\)\);/s);
+    expect(buttonsCss).toMatch(/:root:lang\(en\)\s+\.btn-fluent\.btn-install\s*\{[^}]*padding:\s*0 5px;/s);
+    expect(buttonsCss).toMatch(/:root:lang\(en\)\s+\.btn-fluent\.btn-install\.btn-installed\s+svg\s*\{[^}]*display:\s*none;/s);
+  });
 });
 
 describe('Solid platform & forge icon optical scaling', () => {
