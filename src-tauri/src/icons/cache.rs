@@ -1,0 +1,673 @@
+use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
+use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
+use super::quota_throttle::QuotaThrottle;
+use super::singleflight::Flights;
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
+pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif", "apng", "bmp",
+];
+
+/// 图标 persist/read 坐标束：`url` 为备选 Logo 真地址，`ext` 为 URL 后缀暂定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IconRef<'a> {
+    pub url: &'a str,
+    pub ext: &'a str,
+}
+
+impl<'a> IconRef<'a> {
+    pub(crate) fn new(url: &'a str, ext: &'a str) -> Self {
+        Self { url, ext }
+    }
+}
+
+/// 标准 Base64（带 `=` 填充）：按 3 字节一组直接写入预分配字节缓冲。
+pub(crate) fn base64_encode(data: &[u8]) -> String {
+    let sextet = |n: u32, shift: u32| BASE64_ALPHABET[((n >> shift) & 0x3f) as usize];
+    let mut out: Vec<u8> = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    let (triples, remainder) = data.as_chunks::<3>();
+    for c in triples {
+        let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
+        out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), sextet(n, 6), sextet(n, 0)]);
+    }
+    match *remainder {
+        [a] => {
+            let n = u32::from(a) << 16;
+            out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), b'=', b'=']);
+        }
+        [a, b] => {
+            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
+            out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), sextet(n, 6), b'=']);
+        }
+        _ => {}
+    }
+    // 全部字节来自 ASCII 字母表与 `=`，校验必然通过。
+    String::from_utf8(out).unwrap_or_default()
+}
+
+pub(crate) fn bytes_to_data_uri(bytes: &[u8]) -> String {
+    let mime = detect_image_mime(bytes);
+    let b64 = base64_encode(bytes);
+    format!("data:{};base64,{}", mime, b64)
+}
+
+/// 图标文件 7 天新鲜度（mtime 口径；图标通道禁用 ETag 查表）。
+pub(crate) fn is_icon_file_fresh(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let Ok(mtime) = meta.modified() else {
+        return false;
+    };
+    let Ok(elapsed) = std::time::SystemTime::now().duration_since(mtime) else {
+        return false;
+    };
+    elapsed.as_secs() < (super::cycle::ICON_TTL_SECS as u64)
+}
+
+/// 有效图片文件读取唯一落点：存在 + 可读 + 非空 + 合法图片才返回字节。
+pub(crate) fn read_valid_image_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::read(path)
+        .ok()
+        .filter(|b| !b.is_empty() && is_valid_image(b))
+}
+
+pub(super) async fn read_valid_image_file_async(path: std::path::PathBuf) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || read_valid_image_file(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// hash 候选文件名唯一构造：`sha256(url)[0:16].{inferred_ext}` + `KNOWN_ICON_EXTS` 全后缀兜底。
+pub(crate) fn hash_icon_candidate_filenames(icon: &IconRef<'_>) -> Vec<String> {
+    let url = icon.url.trim();
+    if url.is_empty() {
+        return Vec::new();
+    }
+    let full = crate::sha256_digest_hex(url.as_bytes());
+    let hash_stem = &full[..16.min(full.len())];
+    let mut out: Vec<String> = Vec::with_capacity(KNOWN_ICON_EXTS.len() + 1);
+    out.push(format!("{}.{}", hash_stem, icon.ext));
+    for ext in KNOWN_ICON_EXTS {
+        if *ext == icon.ext {
+            continue;
+        }
+        out.push(format!("{}.{}", hash_stem, ext));
+    }
+    out
+}
+
+/// 按图标 URL 扫描 `icons/` 下的哈希候选文件，命中有效图片即返回 `(bytes, filename)`。
+pub(crate) fn find_cached_icon_by_url(
+    icons_dir: &std::path::Path,
+    url: &str,
+) -> Option<(Vec<u8>, String)> {
+    let url_trimmed = url.trim();
+    if url_trimmed.is_empty() {
+        return None;
+    }
+    let ext = infer_ext_from_url(url_trimmed).unwrap_or("png");
+    let icon_ref = IconRef::new(url_trimmed, ext);
+    for fname in hash_icon_candidate_filenames(&icon_ref) {
+        if let Some(bytes) = read_valid_image_file(&icons_dir.join(&fname)) {
+            return Some((bytes, fname));
+        }
+    }
+    None
+}
+
+/// 读取磁盘上已存在的有效图标字节（不限 7 天新鲜度，供网络波动/离线 SWR 兜底与自愈使用）。
+pub(super) fn read_any_cached_icon_file(
+    icons_dir: &std::path::Path,
+    icon: &IconRef<'_>,
+    noncatalog_cycle: Option<&crate::db::AppIconCycle>,
+) -> Option<(Vec<u8>, String, bool)> {
+    let url_trimmed = icon.url.trim();
+    if url_trimmed.is_empty() {
+        return None;
+    }
+    if let Some(cycle) = noncatalog_cycle {
+        let cf = cycle.cache_file.trim();
+        if !cf.is_empty() && cycle.selected_url.trim() == url_trimmed {
+            let p = icons_dir.join(cf);
+            if let Some(b) = read_valid_image_file(&p) {
+                let fresh = is_icon_file_fresh(&p);
+                return Some((b, cf.to_string(), fresh));
+            }
+        }
+    }
+    if let Some((b, fname)) = find_cached_icon_by_url(icons_dir, url_trimmed) {
+        let fresh = is_icon_file_fresh(&icons_dir.join(&fname));
+        return Some((b, fname, fresh));
+    }
+    None
+}
+
+pub(super) fn read_level_cache_file(
+    icons_dir: &std::path::Path,
+    icon: &IconRef<'_>,
+) -> Option<Vec<u8>> {
+    for fname in hash_icon_candidate_filenames(icon) {
+        let p = icons_dir.join(&fname);
+        if is_icon_file_fresh(&p) {
+            if let Some(b) = read_valid_image_file(&p) {
+                return Some(b);
+            }
+        }
+    }
+    None
+}
+
+/// 两表分流缓存读取唯一落点（hash 双探 + 7 天 TTL + ETag 禁用）。
+pub(crate) fn load_split_cached_bytes(
+    icons_dir: &std::path::Path,
+    db: &crate::db::Database,
+    icon: &IconRef<'_>,
+    is_cataloged: bool,
+    noncatalog_cycle: Option<&crate::db::AppIconCycle>,
+) -> Option<Vec<u8>> {
+    let url_trimmed = icon.url.trim();
+    let now = crate::now_secs();
+    if is_cataloged {
+        for filename in hash_icon_candidate_filenames(icon) {
+            let cache_file = icons_dir.join(&filename);
+            if !is_icon_file_fresh(&cache_file) {
+                continue;
+            }
+            match db.get_icon_cache_record(&filename) {
+                Ok(Some((recorded_url, at))) => {
+                    if recorded_url.trim() == url_trimmed && is_icon_fresh(at, now) {
+                        if let Some(b) = read_valid_image_file(&cache_file) {
+                            return Some(b);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    if let Some(b) = read_valid_image_file(&cache_file) {
+                        let _ = db.save_icon_cache_url(&filename, url_trimmed);
+                        return Some(b);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        None
+    } else {
+        if let Some(cycle) = noncatalog_cycle {
+            if !cycle.cache_file.is_empty()
+                && cycle.selected_url.trim() == url_trimmed
+                && is_icon_fresh(cycle.updated_at, now)
+            {
+                let p = icons_dir.join(&cycle.cache_file);
+                if is_icon_file_fresh(&p) {
+                    if let Some(b) = read_valid_image_file(&p) {
+                        return Some(b);
+                    }
+                }
+            }
+        }
+        for filename in hash_icon_candidate_filenames(icon) {
+            let cache_file = icons_dir.join(&filename);
+            if !is_icon_file_fresh(&cache_file) {
+                continue;
+            }
+            if let Some(b) = read_valid_image_file(&cache_file) {
+                if let Some(cycle) = noncatalog_cycle {
+                    if cycle.selected_url.trim() == url_trimmed
+                        && cycle.cache_file.trim() != filename
+                    {
+                        let _ = db.set_icon_cycle_selected(
+                            &cycle.app_id,
+                            cycle.level,
+                            url_trimmed,
+                            &filename,
+                        );
+                    }
+                }
+                return Some(b);
+            }
+        }
+        None
+    }
+}
+
+fn cleanup_stale_cycle_variants(icons_dir: &std::path::Path, keep_filename: &str) {
+    if let Some(dot) = keep_filename.rfind('.') {
+        let keep_stem = &keep_filename[..dot];
+        for ext in KNOWN_ICON_EXTS {
+            let alt = format!("{}.{}", keep_stem, ext);
+            if alt != keep_filename {
+                let p = icons_dir.join(&alt);
+                if p.is_file() {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
+/// 图标落盘后待同步到 `icon_cache_meta` 的变更（仅收录图标产生）。
+#[derive(Debug, Default)]
+pub(crate) struct IconMetaSync {
+    /// 同 hash 其它后缀的旧键：删除。
+    stale_keys: Vec<String>,
+    /// `(最终文件名, 远端地址)`：写入。
+    save: Option<(String, String)>,
+}
+
+/// 图标落盘阶段产物：最终文件名 + 待同步元数据。
+#[derive(Debug)]
+pub(crate) struct IconWrite {
+    pub(crate) filename: String,
+    meta: IconMetaSync,
+}
+
+/// 原子写盘：先写入同目录进程内唯一 `.part` 临时文件再 rename 替换目标文件，避免半写/并发碰撞。
+fn write_file_atomic(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    static ICON_PART_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = ICON_PART_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = dir.join(format!(
+        "{}.{}-{}.part",
+        filename,
+        std::process::id(),
+        nonce
+    ));
+    let final_path = dir.join(filename);
+    std::fs::write(&tmp_path, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 收录图标落盘：先原子写最终文件，写入成功后才清理同 hash 其它后缀的旧文件。
+fn persist_catalog_icon_file(
+    icons_dir: &std::path::Path,
+    icon: &IconRef<'_>,
+    real_ext: &str,
+    bytes: &[u8],
+) -> Option<IconWrite> {
+    let url_trimmed = icon.url.trim();
+    if url_trimmed.is_empty() {
+        return None;
+    }
+    let final_filename = hash_icon_filename(url_trimmed, real_ext);
+    if final_filename.is_empty() {
+        return None;
+    }
+    write_file_atomic(icons_dir, &final_filename, bytes).ok()?;
+
+    let full = crate::sha256_digest_hex(url_trimmed.as_bytes());
+    let hash_stem = &full[..16.min(full.len())];
+    let initial_filename = format!("{}.{}", hash_stem, icon.ext);
+    let mut stale_keys = Vec::new();
+    if initial_filename != final_filename {
+        let p = icons_dir.join(&initial_filename);
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+        stale_keys.push(initial_filename.clone());
+    }
+    for ext in KNOWN_ICON_EXTS {
+        let alt = format!("{}.{}", hash_stem, ext);
+        if alt != final_filename && alt != initial_filename {
+            let p = icons_dir.join(&alt);
+            if p.is_file() {
+                let _ = std::fs::remove_file(&p);
+            }
+            stale_keys.push(alt);
+        }
+    }
+    Some(IconWrite {
+        filename: final_filename.clone(),
+        meta: IconMetaSync {
+            stale_keys,
+            save: Some((final_filename, url_trimmed.to_string())),
+        },
+    })
+}
+
+/// 落盘阶段（不触 DB）：写图标文件并清理旧变体。
+/// 写入失败返回 `None`，旧文件保持不动。
+pub(crate) fn write_icon_files(
+    icons_dir: &std::path::Path,
+    icon: &IconRef<'_>,
+    is_cataloged: bool,
+    bytes: &[u8],
+) -> Option<IconWrite> {
+    let real_ext = mime_to_ext(detect_image_mime(bytes));
+    if is_cataloged {
+        return persist_catalog_icon_file(icons_dir, icon, real_ext, bytes);
+    }
+    let fname = hash_icon_filename(icon.url, real_ext);
+    if fname.is_empty() {
+        return None;
+    }
+    write_file_atomic(icons_dir, &fname, bytes).ok()?;
+    cleanup_stale_cycle_variants(icons_dir, &fname);
+    Some(IconWrite {
+        filename: fname,
+        meta: IconMetaSync::default(),
+    })
+}
+
+/// 元数据阶段（调用方短锁内）：把落盘结果同步到 `icon_cache_meta`。
+pub(crate) fn apply_icon_write_meta(db: &crate::db::Database, write: &IconWrite) {
+    for key in &write.meta.stale_keys {
+        let _ = db.delete_icon_cache_url(key);
+    }
+    if let Some((key, url)) = &write.meta.save {
+        let _ = db.save_icon_cache_url(key, url);
+    }
+}
+
+/// 写侧单一写入路径：`icons/` 落盘 + `icon_cache_meta` 同步 + 节流配额 LRU。
+/// 写入失败返回空串：不删除旧文件，也不写入指向不存在文件的元数据。
+pub(crate) fn write_icon_file(
+    icons_dir: &std::path::Path,
+    db_opt: Option<&crate::db::Database>,
+    icon: &IconRef<'_>,
+    is_cataloged: bool,
+    bytes: &[u8],
+) -> String {
+    let Some(write) = write_icon_files(icons_dir, icon, is_cataloged, bytes) else {
+        return String::new();
+    };
+    if let Some(db) = db_opt {
+        apply_icon_write_meta(db, &write);
+    }
+    note_icon_write(db_opt, icons_dir, bytes.len());
+    write.filename
+}
+
+/// 运行期图标配额节流：每 25 次写入或距上次淘汰超过 5 分钟放行一次全目录扫描
+/// （启动期另有一次全量淘汰，见 `lib.rs`）。
+static ICON_QUOTA_THROTTLE: QuotaThrottle =
+    QuotaThrottle::new(25, u64::MAX, Some(std::time::Duration::from_secs(300)));
+
+/// 记一次图标写入。节流放行时只在当前上下文读取配额上限，目录扫描与删除交由阻塞
+/// 线程池执行，不占用调用方可能持有的 DB 锁（无 Tokio 运行时则就地执行）。
+fn note_icon_write(
+    db_opt: Option<&crate::db::Database>,
+    icons_dir: &std::path::Path,
+    written: usize,
+) {
+    if !ICON_QUOTA_THROTTLE.record(written as u64) {
+        return;
+    }
+    let limits = icon_quota_limits(db_opt);
+    let dir = icons_dir.to_path_buf();
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn_blocking(move || prune_icon_dir(&dir, limits));
+        }
+        Err(_) => prune_icon_dir(&dir, limits),
+    }
+}
+
+/// 图标配额上限 `(max_files, max_bytes)`：DB 设置优先，无 DB 回退基线常量。
+fn icon_quota_limits(db_opt: Option<&crate::db::Database>) -> (u64, u64) {
+    match db_opt {
+        Some(db) => crate::db::cache::asset_quota_limits(db),
+        None => (
+            crate::db::cache::ASSET_CACHE_MAX_FILES as u64,
+            crate::db::cache::ASSET_CACHE_MAX_BYTES,
+        ),
+    }
+}
+
+/// 配额 LRU 全量淘汰（只清文件不删 DB URL，保持缺失后重下自愈能力）。
+pub(crate) fn enforce_icon_quota_lru(
+    db_opt: Option<&crate::db::Database>,
+    icons_dir: &std::path::Path,
+) {
+    prune_icon_dir(icons_dir, icon_quota_limits(db_opt));
+}
+
+/// 扫描 `icons/` 并按 mtime 最旧优先删除，直至文件数与总字节均落回上限内。
+fn prune_icon_dir(icons_dir: &std::path::Path, (max_files, max_bytes): (u64, u64)) {
+    let max_files = max_files as usize;
+    let Ok(rd) = std::fs::read_dir(icons_dir) else {
+        return;
+    };
+    let mut entries: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(len);
+        entries.push((p, len, mtime));
+    }
+    if entries.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+    entries.sort_by_key(|e| e.2);
+    let mut files = entries.len();
+    let mut bytes = total_bytes;
+    for (p, len, _) in entries {
+        if files <= max_files && bytes <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            files = files.saturating_sub(1);
+            bytes = bytes.saturating_sub(len);
+        }
+    }
+}
+
+/// 非收录 cycle 行加载或新建唯一落点（按 `canonical_lookup_id` 归一主键）。
+pub(crate) fn load_or_new_cycle(
+    db: &crate::db::Database,
+    lookup_id: &str,
+) -> crate::db::AppIconCycle {
+    let canon_id = crate::forge::canonical_lookup_id(lookup_id);
+    let eff_id = if canon_id.is_empty() {
+        lookup_id.trim()
+    } else {
+        canon_id.as_str()
+    };
+    db.get_icon_cycle(eff_id).ok().flatten().unwrap_or_else(|| {
+        let (owner, repo) = owner_repo_for_new_cycle(lookup_id);
+        crate::db::AppIconCycle::new(eff_id, owner, repo)
+    })
+}
+
+/// 远端图标响应体上限：5 MiB（有界流式读取，超限中断）。
+const MAX_ICON_BYTES: usize = 5 * 1024 * 1024;
+
+/// 图标字节拉取与魔数校验唯一落点（token-less 隔离客户端）。
+pub(crate) async fn download_icon_bytes(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Vec<u8>, String> {
+    let url_trimmed = url.trim();
+    if url_trimmed.is_empty() {
+        return Err("图标链接不能为空".into());
+    }
+
+    let last_err = match client
+        .get(url_trimmed)
+        .headers(crate::forge::http::icon_headers())
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                let ctype = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let ctype_log = if ctype.trim().is_empty() {
+                    "-".to_string()
+                } else {
+                    ctype.trim().to_string()
+                };
+                match crate::forge::http::read_body_capped(resp, MAX_ICON_BYTES).await {
+                    Ok(bytes) if !bytes.is_empty() && is_valid_image(&bytes) => {
+                        return Ok(bytes);
+                    }
+                    Ok(bytes) if bytes.is_empty() => {
+                        format!("响应内容为空(content-type={})", ctype_log)
+                    }
+                    Ok(_) => format!("响应内容不是有效图片格式(content-type={})", ctype_log),
+                    Err(crate::forge::http::BodyReadError::TooLarge) => {
+                        format!("响应内容超过 5 MiB 上限(content-type={})", ctype_log)
+                    }
+                    Err(crate::forge::http::BodyReadError::Transport(_)) => {
+                        "读取响应内容失败".to_string()
+                    }
+                }
+            } else {
+                format!("HTTP 状态码: {}", resp.status())
+            }
+        }
+        Err(e) => format!("请求失败: {}", e),
+    };
+
+    Err(format!("拉取远程图标失败 ({}): {}", url_trimmed, last_err))
+}
+
+pub(super) fn new_configured_icon_client() -> reqwest::Client {
+    crate::forge::http::new_icon_client(
+        crate::config::get_project_config()
+            .network
+            .api_timeout_seconds,
+    )
+    .unwrap_or_default()
+}
+
+pub(super) fn new_configured_api_client() -> reqwest::Client {
+    crate::forge::http::new_api_client(
+        crate::config::get_project_config()
+            .network
+            .api_timeout_seconds,
+    )
+    .unwrap_or_default()
+}
+
+pub(super) fn ensure_icons_dir() -> std::path::PathBuf {
+    let icons_dir = crate::get_app_data_dir().join("icons");
+    if !icons_dir.exists() {
+        let _ = std::fs::create_dir_all(&icons_dir);
+    }
+    icons_dir
+}
+
+/// 图标单飞落盘产物：最终文件名 + 共享原始字节（供 `get_or_fetch_icon` 免二次读盘）。
+#[derive(Clone)]
+pub(super) struct CachedIconFlight {
+    pub(super) filename: String,
+    pub(super) bytes: std::sync::Arc<Vec<u8>>,
+}
+
+/// 图标缓存单飞表：同一远端地址并发只下载、原子落盘一次。
+static ICON_CACHE_FLIGHTS: std::sync::LazyLock<Flights<Option<CachedIconFlight>>> =
+    std::sync::LazyLock::new(Flights::new);
+
+/// 单飞下载并原子落盘 `url`：同地址并发调用共享一次下载；文件写入在阻塞线程池执行，
+/// DB 锁只覆盖 `icon_cache_meta` 同步。返回 `(文件名, 共享字节)`（失败为 `None`）。
+pub(super) async fn cache_icon_url_shared_hit(
+    db_arc: &std::sync::Mutex<crate::db::Database>,
+    client: &reqwest::Client,
+    icons_dir: &std::path::Path,
+    url: &str,
+    is_cataloged: bool,
+) -> Option<CachedIconFlight> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let flight = ICON_CACHE_FLIGHTS.join(format!("{}|{}", icons_dir.display(), url));
+    let hit = flight
+        .cell()
+        .get_or_init(|| async {
+            let bytes = std::sync::Arc::new(download_icon_bytes(client, url).await.ok()?);
+            let written = bytes.len();
+            let dir = icons_dir.to_path_buf();
+            let owned_url = url.to_string();
+            let ext = infer_ext_from_url(url).unwrap_or("png");
+            let bytes_for_write = std::sync::Arc::clone(&bytes);
+            let write = tokio::task::spawn_blocking(move || {
+                write_icon_files(
+                    &dir,
+                    &IconRef::new(&owned_url, ext),
+                    is_cataloged,
+                    &bytes_for_write,
+                )
+            })
+            .await
+            .ok()
+            .flatten()?;
+            if let Ok(db) = db_arc.lock() {
+                apply_icon_write_meta(&db, &write);
+                note_icon_write(Some(&db), icons_dir, written);
+            } else {
+                note_icon_write(None, icons_dir, written);
+            }
+            Some(CachedIconFlight {
+                filename: write.filename,
+                bytes,
+            })
+        })
+        .await
+        .clone()?;
+    if is_cataloged {
+        if let Ok(db) = db_arc.lock() {
+            let _ = db.save_icon_cache_url(&hit.filename, url);
+        }
+    }
+    Some(hit)
+}
+
+/// 单飞下载并落盘 `url`：返回落盘文件名（失败为 `None`）。
+pub(crate) async fn cache_icon_url_shared(
+    db_arc: &std::sync::Mutex<crate::db::Database>,
+    client: &reqwest::Client,
+    icons_dir: &std::path::Path,
+    url: &str,
+    is_cataloged: bool,
+) -> Option<String> {
+    cache_icon_url_shared_hit(db_arc, client, icons_dir, url, is_cataloged)
+        .await
+        .map(|h| h.filename)
+}
+
+/// 后台异步拉取选中图标并补齐磁盘 `icons/` 与 `cache_file`（详情落盘后自愈用）。
+/// 同一 `selected_url` 的并发请求只下载一次，各自回写自身 cycle 的 `cache_file`。
+pub(crate) fn spawn_cache_selected_icon(
+    db_arc: std::sync::Arc<std::sync::Mutex<crate::db::Database>>,
+    app_id: String,
+    level: i32,
+    selected_url: String,
+    is_cataloged: bool,
+) {
+    tokio::spawn(async move {
+        let client = new_configured_icon_client();
+        let icons_dir = ensure_icons_dir();
+        let Some(fname) =
+            cache_icon_url_shared(&db_arc, &client, &icons_dir, &selected_url, is_cataloged).await
+        else {
+            return;
+        };
+        if let Ok(db) = db_arc.lock() {
+            let _ = db.set_icon_cycle_selected(&app_id, level, &selected_url, &fname);
+        }
+    });
+}

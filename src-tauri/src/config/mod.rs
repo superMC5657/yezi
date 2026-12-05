@@ -1,0 +1,123 @@
+//! 运行时统一配置中心：加载编译期嵌入的 `config.toml`，并在启动时按 `[compile_locks]`
+//! 与防呆校验策略合并外部 `config.toml` 覆写。
+
+mod license_gate;
+mod override_guard;
+mod schema;
+#[cfg(test)]
+mod tests;
+
+use std::sync::OnceLock;
+
+pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../config.toml");
+
+pub use license_gate::DEFAULT_LICENSE_ALLOWLIST;
+pub(crate) use license_gate::normalize_license_token;
+pub(crate) use schema::embedded_catalog_json;
+pub use schema::{
+    CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
+    LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
+    RuntimeConfig, SiteConfig, TrendsConfig, ONLINE_SEARCH_PER_PAGE_MAX,
+    ONLINE_SEARCH_PER_PAGE_MIN,
+};
+
+static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
+static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();
+static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn push_startup_warning(msg: String) {
+    if let Ok(mut w) = STARTUP_WARNINGS.lock() {
+        w.push(msg);
+    }
+}
+
+pub fn config_source_summary() -> &'static str {
+    let _ = get_project_config();
+    CONFIG_SOURCE
+        .get()
+        .map(String::as_str)
+        .unwrap_or("embedded")
+}
+
+pub fn take_startup_warnings() -> Vec<String> {
+    STARTUP_WARNINGS
+        .lock()
+        .map(|mut w| std::mem::take(&mut *w))
+        .unwrap_or_default()
+}
+
+/// 外部 config.toml 候选（全绝对路径，消除 CWD 依赖——同一机器不同工作目录
+/// 读到同一份配置）：安装目录随包覆盖优先，其次用户配置目录（与数据目录同域）。
+/// 开发期覆写走嵌入文件（`include_str!` 随构建生效）或放置于 target 调试目录。
+fn external_config_candidates() -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+    {
+        candidates.push(dir.join("config.toml"));
+    }
+    candidates.push(crate::resolve_default_app_data_dir().join("config.toml"));
+    candidates
+}
+
+pub fn get_project_config() -> &'static ProjectConfig {
+    GLOBAL_CONFIG.get_or_init(|| {
+        let compiled = ProjectConfig::default();
+        let candidates = external_config_candidates();
+        for path in &candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let parsed = std::fs::read_to_string(path)
+                .map_err(|e| e.to_string())
+                .and_then(|content| override_guard::parse_and_lock_external_config(&content, &compiled));
+            match parsed {
+                Ok((locked, mut warnings)) => {
+                    let _ = CONFIG_SOURCE.set(format!("external({})", path.display()));
+                    let mut effective = override_guard::sanitize_external_overrides(
+                        locked,
+                        &compiled,
+                        &mut warnings,
+                    );
+                    for w in warnings {
+                        push_startup_warning(w);
+                    }
+                    if !override_guard::is_path_locked(
+                        &compiled.compile_locks.locked,
+                        "catalog.local_path",
+                    ) {
+                        if let Some(config_dir) = path.parent() {
+                            effective.catalog.rebase_local_path(config_dir);
+                        }
+                    }
+                    return effective;
+                }
+                Err(reason) => {
+                    push_startup_warning(format!(
+                        "external config.toml parse failed path='{}' reason={}",
+                        path.display(),
+                        crate::log_support::short_reason(&reason)
+                    ));
+                }
+            }
+        }
+        let _ = CONFIG_SOURCE.set("embedded".to_string());
+        compiled
+    })
+}
+
+/// 运行错误策略当前值（config.toml 缺失时按构建类型回退）。
+pub fn is_strict_errors() -> bool {
+    get_project_config().runtime.strict_errors
+}
+
+/// 有效超时：取统一配置中枢 `network.api_timeout_seconds`，0 视为未设置用 `fallback`。
+pub(crate) fn api_timeout_or(fallback: std::time::Duration) -> std::time::Duration {
+    let secs = get_project_config().network.api_timeout_seconds;
+    if secs > 0 {
+        std::time::Duration::from_secs(secs)
+    } else {
+        fallback
+    }
+}
