@@ -709,6 +709,9 @@ export const App: React.FC = () => {
             isWatched={watchedIds.has(normalizeId(selectedApp.id))}
             isInstallingGlobal={installingAppIds.has(normalizeId(selectedApp.id))}
             isUninstallingGlobal={uninstallingAppIds.has(normalizeId(selectedApp.id))}
+            activeDownloadTask={myApps.downloadTasksById.get(normalizeId(selectedApp.id)) ?? null}
+            onDownloadAsset={myApps.handleDownloadAsset}
+            onCancelDownload={myApps.handleCancelDownload}
             platformLoading={isPlatformLoading(selectedApp, platformResolvedOtherIds)}
             oauthUser={oauthUser}
             onClose={() => {

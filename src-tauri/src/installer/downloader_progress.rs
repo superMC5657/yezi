@@ -24,6 +24,9 @@ pub enum PersistError<E> {
         expected: String,
         actual: String,
     },
+    Cancelled {
+        downloaded: u64,
+    },
 }
 
 /// 计算已存在文件的 `(大小, SHA-256 hex)`，供“已下载跳过”校验与回填返回哈希。
@@ -126,11 +129,50 @@ impl<'a> SkipDone<'a> {
     }
 }
 
+pub(crate) async fn wait_cancelled(rx: Option<&mut tokio::sync::watch::Receiver<bool>>) {
+    let Some(rx) = rx else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+            return;
+        }
+    }
+}
+
 pub async fn persist_stream_to_file<S, B, E>(
     stream: &mut S,
     tmp_path: &Path,
     expected_sha256: Option<&str>,
     chunk_timeout: std::time::Duration,
+    on_progress: impl FnMut(u64),
+) -> Result<(u64, String), PersistError<E>>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    persist_stream_to_file_cancellable(
+        stream,
+        tmp_path,
+        expected_sha256,
+        chunk_timeout,
+        None,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn persist_stream_to_file_cancellable<S, B, E>(
+    stream: &mut S,
+    tmp_path: &Path,
+    expected_sha256: Option<&str>,
+    chunk_timeout: std::time::Duration,
+    mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(u64, String), PersistError<E>>
 where
@@ -138,25 +180,38 @@ where
     B: AsRef<[u8]>,
 {
     use tokio::io::AsyncWriteExt;
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(PersistError::Cancelled { downloaded: 0 });
+    }
     let mut file = tokio::fs::File::create(tmp_path)
         .await
         .map_err(PersistError::Create)?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     loop {
-        let chunk_opt = match tokio::time::timeout(chunk_timeout, stream.next()).await {
-            Ok(Some(Ok(chunk))) => Some(chunk),
-            Ok(Some(Err(e))) => {
+        let chunk_opt = tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
+                drop(file);
                 let _ = tokio::fs::remove_file(tmp_path).await;
-                return Err(PersistError::Stream {
-                    downloaded,
-                    source: e,
-                });
+                return Err(PersistError::Cancelled { downloaded });
             }
-            Ok(None) => None,
-            Err(_) => {
-                let _ = tokio::fs::remove_file(tmp_path).await;
-                return Err(PersistError::Timeout { downloaded });
+            res = tokio::time::timeout(chunk_timeout, stream.next()) => match res {
+                Ok(Some(Ok(chunk))) => Some(chunk),
+                Ok(Some(Err(e))) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(tmp_path).await;
+                    return Err(PersistError::Stream {
+                        downloaded,
+                        source: e,
+                    });
+                }
+                Ok(None) => None,
+                Err(_) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(tmp_path).await;
+                    return Err(PersistError::Timeout { downloaded });
+                }
             }
         };
         let chunk = match chunk_opt {
@@ -321,5 +376,44 @@ mod tests {
         let (state, msg) = verify_terminal_state(Some("ABC123"), "abc123");
         assert_eq!(state, "verified");
         assert!(msg.contains("abc123"));
+    }
+
+    #[tokio::test]
+    async fn download_persist_cancelled_mid_stream_deletes_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancelled.bin");
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let mut s = Box::pin(async_stream_with_cancel(tx));
+        let err = persist_stream_to_file_cancellable(
+            &mut s,
+            &path,
+            None,
+            Duration::from_secs(5),
+            Some(&mut rx),
+            |_| {},
+        )
+        .await
+        .expect_err("cancelled stream must abort");
+        match err {
+            PersistError::Cancelled { downloaded } => assert_eq!(downloaded, 5),
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+        assert!(!path.exists(), "temp file must be deleted when cancelled");
+    }
+
+    fn async_stream_with_cancel(
+        tx: tokio::sync::watch::Sender<bool>,
+    ) -> impl futures_util::Stream<Item = Result<Vec<u8>, String>> {
+        let mut step = 0u8;
+        futures_util::stream::poll_fn(move |_cx| {
+            use std::task::Poll;
+            if step == 0 {
+                step = 1;
+                Poll::Ready(Some(Ok(b"hello".to_vec())))
+            } else {
+                let _ = tx.send(true);
+                Poll::Pending
+            }
+        })
     }
 }

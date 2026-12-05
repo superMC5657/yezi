@@ -494,14 +494,10 @@ async fn cache_icon_url_shared_downloads_once_for_concurrent_requests() {
 
 #[tokio::test]
 async fn get_or_fetch_icon_rejects_non_image_data_uri() {
-    let state = crate::AppState {
-        db: std::sync::Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap())),
-        catalog: crate::github::CatalogService::new_empty(),
-        mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-        github_token: std::sync::Mutex::new(None),
-        sync_lock: tokio::sync::Mutex::new(()),
-        startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-    };
+    let state = crate::AppState::test_with(
+        Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
     let img = "DATA:image/png;base64,AAAA";
     assert_eq!(
         get_or_fetch_icon(&state, None, img.to_string())
@@ -524,14 +520,10 @@ async fn get_or_fetch_icon_deduplicates_concurrent_downloads_via_singleflight() 
     let url = format!("{}/singleflight-icon.png", server.base);
     let root = tempfile::tempdir().unwrap();
     let client = reqwest::Client::new();
-    let state = crate::AppState {
-        db: std::sync::Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap())),
-        catalog: crate::github::CatalogService::new_empty(),
-        mirror: std::sync::Mutex::new(crate::mirror::MirrorManager::new()),
-        github_token: std::sync::Mutex::new(None),
-        sync_lock: tokio::sync::Mutex::new(()),
-        startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-    };
+    let state = crate::AppState::test_with(
+        Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
 
     let (a, b) = tokio::join!(
         get_or_fetch_icon_in(

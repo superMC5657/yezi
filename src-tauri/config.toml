@@ -27,7 +27,7 @@ asset_max_files = 2000
 [network]
 # HTTP 连接超时（秒）
 connect_timeout_seconds = 15
-# 下载大文件单请求最大超时（秒）
+# 保留配置字段以兼容外部 config.toml；流式下载不设整包总超时，仅依赖建连与分片空闲超时
 download_timeout_seconds = 300
 # 数据流分片空闲等待超时（秒）
 chunk_timeout_seconds = 30

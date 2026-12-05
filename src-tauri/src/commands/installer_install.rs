@@ -131,7 +131,14 @@ pub async fn install_app(
     )
     .await?;
 
-    // 4. 调用原生安装器或解压便携版（优先使用用户在前端主动选择的目录）
+    // 4. 通知前端进入不可取消的安装/解压阶段，并调用原生安装器或解压便携版
+    crate::models::DownloadProgressPayload::emit_state(
+        &app_handle,
+        &app_id,
+        "installing",
+        Some("正在安装...".to_string()),
+        Some(asset.name.clone()),
+    );
     let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
     let effective_portable_dir = custom_install_dir.or(custom_portable_dir);
     // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。

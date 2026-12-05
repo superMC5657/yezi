@@ -272,6 +272,8 @@ pub struct DownloadProgressPayload {
     pub speed_bytes_per_sec: u64,
     pub state: String,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
 }
 
 impl DownloadProgressPayload {
@@ -282,22 +284,21 @@ impl DownloadProgressPayload {
         let _ = app_handle.emit(Self::EVENT_NAME, self);
     }
 
-    pub fn emit_event(
+    pub fn emit_state(
         app_handle: &tauri::AppHandle,
         task_id: &str,
-        downloaded_bytes: u64,
-        total_bytes: u64,
-        speed_bytes_per_sec: u64,
         state: &str,
         message: Option<String>,
+        file_name: Option<String>,
     ) {
         Self {
             task_id: task_id.to_string(),
-            downloaded_bytes,
-            total_bytes,
-            speed_bytes_per_sec,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bytes_per_sec: 0,
             state: state.to_string(),
             message,
+            file_name,
         }
         .emit(app_handle);
     }

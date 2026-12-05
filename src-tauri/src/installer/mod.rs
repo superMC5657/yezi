@@ -9,7 +9,10 @@ pub mod version_probe;
 #[cfg(test)]
 mod tests;
 
-pub use downloader_http::download_with_progress;
+pub use downloader_http::{
+    download_with_progress, download_with_progress_cancellable, DownloadRegistry, DownloadRequest,
+    DOWNLOAD_CANCELLED_MARKER,
+};
 pub use executor::parse_uninstaller_command;
 pub use paths::{
     default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
