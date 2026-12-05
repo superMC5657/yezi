@@ -1,0 +1,277 @@
+use super::*;
+
+#[test]
+fn validate_npm_package_name_strictly_filters_unsafe_inputs() {
+    for ok in ["@openai/codex", "opencode-ai", "foo.bar", "my_tool-1"] {
+        assert_eq!(validate_npm_package_name(ok).unwrap(), ok);
+    }
+    for bad in [
+        "",
+        "   ",
+        "opencode-ai ",
+        "@openai/codex; rm -rf /",
+        "../evil",
+        "@scope/../evil",
+        "git+https://github.com/a/b",
+        "https://registry.npmjs.org/foo",
+        "foo bar",
+        ".hidden",
+        "_internal",
+        "pkg&&calc",
+    ] {
+        assert!(
+            validate_npm_package_name(bad).is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn parse_public_npm_registry_ignores_auth_tokens_and_credentials() {
+    let npmrc = r#"
+//registry.npmjs.org/:_authToken=npm_secret_token
+_authToken="top-secret"
+_password=secret
+username=alice
+registry = "https://registry.npmmirror.com/" # mirror
+"#;
+    assert_eq!(
+        parse_public_npm_registry_from_npmrc(npmrc).as_deref(),
+        Some("https://registry.npmmirror.com")
+    );
+
+    let cred_url = "registry=https://user:pass@registry.example.com/\n";
+    assert!(parse_public_npm_registry_from_npmrc(cred_url).is_none());
+
+    let token_only = "//registry.npmjs.org/:_authToken=npm_secret_token\n";
+    assert!(parse_public_npm_registry_from_npmrc(token_only).is_none());
+}
+
+#[tokio::test]
+async fn fetch_latest_npm_version_queries_registry_without_github_token() {
+    let srv = crate::test_support::serve(|req| {
+        assert!(
+            !req.to_ascii_lowercase().contains("authorization"),
+            "npm registry request must never carry Authorization header: {req}"
+        );
+        if req.starts_with("GET /@openai%2Fcodex/latest ") {
+            crate::test_support::Reply::ok(r#"{"name":"@openai/codex","version":"0.9.1"}"#)
+        } else {
+            crate::test_support::Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let ver = fetch_latest_npm_version_from_registry(&srv.base, "@openai/codex")
+        .await
+        .expect("should parse version");
+    assert_eq!(ver, "0.9.1");
+}
+
+#[tokio::test]
+async fn fetch_latest_npm_version_falls_back_to_packument_for_scoped_packages() {
+    let srv = crate::test_support::serve(|req| {
+        if req.starts_with("GET /@openai%2Fcodex/latest ") {
+            crate::test_support::Reply::status("405 Method Not Allowed")
+        } else if req.starts_with("GET /@openai%2Fcodex ") {
+            crate::test_support::Reply::ok(r#"{"dist-tags":{"latest":"0.9.2"}}"#)
+        } else {
+            crate::test_support::Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let ver = fetch_latest_npm_version_from_registry(&srv.base, "@openai/codex")
+        .await
+        .expect("packument fallback");
+    assert_eq!(ver, "0.9.2");
+}
+
+fn os(s: &str) -> OsString {
+    OsString::from(s)
+}
+
+#[test]
+fn global_target_binds_each_package_manager_to_the_packages_own_location() {
+    let base = Path::new(if cfg!(target_os = "windows") {
+        r"D:\node"
+    } else {
+        "/opt/node"
+    });
+
+    // npm：Windows 平铺 prefix / Unix lib 布局
+    let npm_pkg = if cfg!(target_os = "windows") {
+        base.join("node_modules").join("@openai").join("codex")
+    } else {
+        base.join("lib")
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+    };
+    let t = resolve_global_target(NodePm::Npm, "@openai/codex", &npm_pkg).unwrap();
+    assert_eq!(
+        t.extra_args,
+        vec![os("--prefix"), base.as_os_str().to_os_string()]
+    );
+
+    // pnpm：<PNPM_HOME>/global/5/node_modules/<pkg>
+    let pnpm_home = base.join("pnpm");
+    let pnpm_pkg = pnpm_home
+        .join("global")
+        .join("5")
+        .join("node_modules")
+        .join("opencode-ai");
+    let t = resolve_global_target(NodePm::Pnpm, "opencode-ai", &pnpm_pkg).unwrap();
+    assert_eq!(
+        t.extra_args,
+        vec![
+            os("--global-dir"),
+            pnpm_home.join("global").into_os_string(),
+            os("--global-bin-dir"),
+            pnpm_home.clone().into_os_string(),
+        ]
+    );
+
+    // yarn：<global-folder>/node_modules/<pkg>
+    let yarn_folder = base.join("yarn").join("global");
+    let t = resolve_global_target(
+        NodePm::Yarn,
+        "opencode-ai",
+        &yarn_folder.join("node_modules").join("opencode-ai"),
+    )
+    .unwrap();
+    assert_eq!(
+        t.extra_args,
+        vec![os("--global-folder"), yarn_folder.into_os_string()]
+    );
+
+    // bun：<BUN_INSTALL>/install/global/node_modules/<pkg>
+    let bun_base = base.join(".bun");
+    let t = resolve_global_target(
+        NodePm::Bun,
+        "opencode-ai",
+        &bun_base
+            .join("install")
+            .join("global")
+            .join("node_modules")
+            .join("opencode-ai"),
+    )
+    .unwrap();
+    assert!(t.extra_args.is_empty());
+    assert_eq!(t.envs, vec![("BUN_INSTALL", bun_base.into_os_string())]);
+
+    // 路径与包名不对应、Volta 托管：拒绝自动执行
+    assert!(resolve_global_target(NodePm::Npm, "@openai/codex", &base.join("codex")).is_err());
+    let volta_pkg = base
+        .join("tools")
+        .join("image")
+        .join("packages")
+        .join("opencode-ai")
+        .join("lib")
+        .join("node_modules")
+        .join("opencode-ai");
+    let err = resolve_global_target(NodePm::Npm, "opencode-ai", &volta_pkg).unwrap_err();
+    assert!(err.contains("volta install opencode-ai"));
+}
+
+#[tokio::test]
+async fn run_pm_command_drains_large_output_and_enforces_timeout() {
+    // 输出远超管道缓冲（~64KB+）也必须正常结束，而不是阻塞到超时
+    let (bin, noisy_args, slow_args): (PathBuf, Vec<OsString>, Vec<OsString>) = if cfg!(
+        target_os = "windows"
+    ) {
+        (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    os("-NoProfile"),
+                    os("-Command"),
+                    os("1..20000 | % { [Console]::Error.WriteLine('npm warn deprecated line ' + $_) }"),
+                ],
+                vec![os("-NoProfile"), os("-Command"), os("Start-Sleep -Seconds 30")],
+            )
+    } else {
+        (
+                PathBuf::from("sh"),
+                vec![
+                    os("-c"),
+                    os("i=0; while [ $i -lt 20000 ]; do echo \"npm warn deprecated line $i\" >&2; i=$((i+1)); done"),
+                ],
+                vec![os("-c"), os("sleep 30")],
+            )
+    };
+    let noisy = PmInvocation {
+        bin: bin.clone(),
+        args: noisy_args,
+        envs: Vec::new(),
+        manual: "npm install -g x@latest".into(),
+    };
+    run_pm_command(&noisy, Duration::from_secs(60))
+        .await
+        .expect("noisy command must complete");
+
+    let slow = PmInvocation {
+        bin,
+        args: slow_args,
+        envs: Vec::new(),
+        manual: "npm install -g x@latest".into(),
+    };
+    let started = std::time::Instant::now();
+    let err = run_pm_command(&slow, Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(err.contains("超时"));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn locate_cli_shim_finds_prefix_and_bin_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("prefix");
+    let pkg_dir = if cfg!(target_os = "windows") {
+        prefix.join("node_modules").join("opencode-ai")
+    } else {
+        prefix.join("lib").join("node_modules").join("opencode-ai")
+    };
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    let shim = if cfg!(target_os = "windows") {
+        prefix.join("opencode.cmd")
+    } else {
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        prefix.join("bin").join("opencode")
+    };
+    std::fs::write(&shim, b"").unwrap();
+    assert_eq!(
+        locate_cli_shim(&pkg_dir, "opencode-ai", "opencode"),
+        Some(shim)
+    );
+    assert_eq!(locate_cli_shim(&pkg_dir, "opencode-ai", "missing"), None);
+}
+
+#[test]
+fn cli_launch_rejects_unsafe_targets_and_quotes_for_each_shell() {
+    assert!(CliLaunch::Command("codex".into()).validate().is_ok());
+    assert!(CliLaunch::Command("codex & calc".into())
+        .validate()
+        .is_err());
+    assert!(CliLaunch::Script(PathBuf::from("relative.cmd"))
+        .validate()
+        .is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let evil = tmp.path().join("a&calc.cmd");
+    std::fs::write(&evil, b"").unwrap();
+    assert!(CliLaunch::Script(evil).validate().is_err());
+    let ok = tmp.path().join("with space").join("codex.cmd");
+    std::fs::create_dir_all(ok.parent().unwrap()).unwrap();
+    std::fs::write(&ok, b"").unwrap();
+    assert!(CliLaunch::Script(ok).validate().is_ok());
+
+    assert_eq!(posix_single_quote("/Users/o'neil"), r"'/Users/o'\''neil'");
+    assert_eq!(
+        applescript_string_escape(r#"cd '/a "b"' && 'c\d'"#),
+        r#"cd '/a \"b\"' && 'c\\d'"#
+    );
+    assert_eq!(
+        powershell_single_quote(r"C:\it's\x.cmd"),
+        r"'C:\it''s\x.cmd'"
+    );
+}
