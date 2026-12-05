@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import i18n from '../i18n';
-import type { AppSummary } from '../types';
+import type { AppSummary, TrendBoardId, TrendBoardResponse } from '../types';
 import { TrendsView } from './TrendsView';
 import { clearTrendEnrichCache, clearTrendsCache } from '../services/trends';
 import { tauriApi } from '../services/api';
-import { makeEnrichedApp, trendingHtmlFixture } from './test-utils/trendFixture';
+import { makeEnrichedApp, trendBoardResponseFixture } from './test-utils/trendFixture';
 import { makeApp } from './test-utils/filterFixture';
 
 describe('TrendsView 未收录行徽标：真实安装检查（非硬编码 false）', () => {
@@ -17,8 +17,9 @@ describe('TrendsView 未收录行徽标：真实安装检查（非硬编码 fals
   let enrichSpy: MockInstance<EnrichFn>;
   let settingsSpy: MockInstance<() => Promise<Record<string, string>>>;
   let openUrlSpy: MockInstance<(url: string) => Promise<void>>;
-  let trendSpy: MockInstance<(url: string) => Promise<string>>;
-  let trendingHtml: string | Error = '';
+  let trendSpy: MockInstance<
+    (board: TrendBoardId, opts?: { language?: string; category?: string; forceRefresh?: boolean }) => Promise<TrendBoardResponse>
+  >;
 
   function renderBoard(opts: { installedIds?: Set<string>; managedIds?: Set<string> | null }) {
     return render(
@@ -41,16 +42,9 @@ describe('TrendsView 未收录行徽标：真实安装检查（非硬编码 fals
     clearTrendsCache();
     clearTrendEnrichCache();
     window.localStorage.clear();
-    trendingHtml = trendingHtmlFixture();
     settingsSpy = vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     openUrlSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
-    trendSpy = vi.spyOn(tauriApi, 'fetchTrendsText').mockImplementation(async (url: string) => {
-      if (String(url).includes('github.com/trending')) {
-        if (trendingHtml instanceof Error) throw trendingHtml;
-        return trendingHtml;
-      }
-      throw new Error(`unexpected url: ${url}`);
-    });
+    trendSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (repos) =>
       repos.map((r) => {
         const id = `${r.owner}/${r.repo}`;

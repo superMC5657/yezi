@@ -1,0 +1,331 @@
+use super::http::{
+    check_trends_text_url, decode_truncated_utf8, parse_retry_after_ms,
+    resolve_retry_after_delay_ms, send_direct_first, should_notify_trends_auth_expired,
+    trends_auth_headers, TrendSend, TrendVia, DOFORCE_RETRY_DEFAULT_WAIT_MS,
+};
+use super::models::{TrendBoardId, TrendRepoItem};
+use super::parse::{
+    healthy_score, parse_compact_number, parse_doforce_json, parse_github_search_json,
+    parse_trending_html, sort_healthy, sort_rising,
+};
+use super::service::{
+    build_doforce_cache_key, build_trending_url, build_trends_cache_key, check_l2_freshness,
+    decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
+    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, TREND_DB_PAYLOAD_MAX_BYTES,
+};
+use crate::test_support::{dead_addr, serve, Reply};
+use std::time::Duration;
+
+fn direct_client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+fn proxy_client(proxy: &str) -> reqwest::Client {
+    reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(proxy).unwrap())
+        .build()
+        .unwrap()
+}
+
+async fn run_against(url: String, with_proxy: bool) -> (Option<u16>, String, TrendVia) {
+    let proxy = serve(|_| Reply::ok("via-proxy")).await;
+    let url = reqwest::Url::parse(&url).unwrap();
+    let proxied = with_proxy.then(|| proxy_client(&proxy.base));
+    let (outcome, via) = send_direct_first(
+        &direct_client(),
+        proxied.as_ref(),
+        &url,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .await;
+    match outcome {
+        TrendSend::Resp(r) => {
+            let s = r.status().as_u16();
+            (Some(s), r.text().await.unwrap_or_default(), via)
+        }
+        _ => (None, String::new(), via),
+    }
+}
+
+async fn run(target_status: &'static str, with_proxy: bool) -> (Option<u16>, String, TrendVia) {
+    let target = serve(move |_| Reply::status(target_status).body("direct")).await;
+    run_against(format!("{}/repo", target.base), with_proxy).await
+}
+
+#[tokio::test]
+async fn retries_via_proxy_on_5xx_when_proxy_active() {
+    let (status, body, via) = run("502 Bad Gateway", true).await;
+    assert_eq!(
+        (status, body.as_str(), via),
+        (Some(200), "via-proxy", TrendVia::Proxy)
+    );
+}
+
+#[tokio::test]
+async fn no_retry_on_success_or_429() {
+    let (status, body, via) = run("200 OK", true).await;
+    assert_eq!(
+        (status, body.as_str(), via),
+        (Some(200), "direct", TrendVia::Direct)
+    );
+    let (status, _, via) = run("429 Too Many Requests", true).await;
+    assert_eq!((status, via), (Some(429), TrendVia::Direct));
+}
+
+#[tokio::test]
+async fn no_retry_without_system_proxy() {
+    let (status, _, via) = run("503 Service Unavailable", false).await;
+    assert_eq!((status, via), (Some(503), TrendVia::Direct));
+}
+
+#[tokio::test]
+async fn retries_via_proxy_on_transport_error() {
+    let (status, body, via) = run_against(format!("http://{}/repo", dead_addr()), true).await;
+    assert_eq!(
+        (status, body.as_str(), via),
+        (Some(200), "via-proxy", TrendVia::Proxy)
+    );
+}
+
+#[test]
+fn truncation_cut_inside_multibyte_char_returns_valid_prefix() {
+    let full = "ab€cd".as_bytes();
+    let cut = &full[..4];
+    assert!(std::str::from_utf8(cut).is_err());
+    assert_eq!(decode_truncated_utf8(cut.to_vec()), "ab");
+}
+
+#[test]
+fn truncation_on_char_boundary_keeps_whole_text() {
+    let full = "ab€cd";
+    assert_eq!(decode_truncated_utf8(full.as_bytes()[..5].to_vec()), "ab€");
+}
+
+#[test]
+fn auth_headers_only_for_github_api_host() {
+    use reqwest::header::AUTHORIZATION;
+    let api = trends_auth_headers("api.github.com", Some("tok123"));
+    let v = api
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(v.contains("tok123"), "{}", v);
+    assert!(api.get(reqwest::header::USER_AGENT).is_none());
+    assert!(trends_auth_headers("API.GitHub.com", Some("t"))
+        .get(AUTHORIZATION)
+        .is_some());
+    assert!(trends_auth_headers("api.github.com", None)
+        .get(AUTHORIZATION)
+        .is_none());
+    for host in ["github.com", "trend.doforce.dpdns.org"] {
+        assert!(
+            trends_auth_headers(host, Some("tok123")).is_empty(),
+            "{} must stay credential-free",
+            host
+        );
+    }
+}
+
+#[test]
+fn allowlist_accepts_trends_origins() {
+    assert!(check_trends_text_url("https://github.com/trending?since=daily").is_ok());
+    assert!(check_trends_text_url("https://trend.doforce.dpdns.org/repo").is_ok());
+    assert!(check_trends_text_url("https://api.github.com/search/repositories?q=x").is_ok());
+}
+
+#[test]
+fn allowlist_rejects_non_https_unknown_and_spoofed_hosts() {
+    assert!(check_trends_text_url("http://github.com/trending").is_err());
+    assert!(check_trends_text_url("https://evil.example.com/x").is_err());
+    assert!(check_trends_text_url("https://github.com.evil.example.com/").is_err());
+    assert!(check_trends_text_url("https://apigithub.com/").is_err());
+    assert!(check_trends_text_url("https://gittrend.io/api/trending").is_err());
+    assert!(check_trends_text_url("not a url").is_err());
+}
+
+#[test]
+fn trends_401_notifies_auth_expired_only_for_authed_github_api() {
+    assert!(should_notify_trends_auth_expired(true, true, 401));
+    assert!(!should_notify_trends_auth_expired(true, false, 401));
+    assert!(!should_notify_trends_auth_expired(false, true, 401));
+    assert!(!should_notify_trends_auth_expired(true, true, 403));
+    assert!(!should_notify_trends_auth_expired(true, true, 429));
+    assert!(!should_notify_trends_auth_expired(true, true, 200));
+}
+
+#[test]
+fn parses_compact_numbers_and_trending_html() {
+    assert_eq!(parse_compact_number("1,234"), Some(1234));
+    assert_eq!(parse_compact_number("1.2k"), Some(1200));
+    assert_eq!(parse_compact_number("2M"), Some(2_000_000));
+    assert_eq!(parse_compact_number("56"), Some(56));
+    assert_eq!(parse_compact_number("n/a"), None);
+
+    assert!(parse_trending_html("").is_empty());
+    let html = r#"
+<div class="Box">
+  <article class="Box-row">
+    <a href="/sponsors/acme">Sponsor</a>
+    <h2 class="h3 lh-condensed"><a href="/acme/atlas">atlas</a></h2>
+    <p class="col-9 color-fg-muted my-1 pr-4">Atlas desc</p>
+    <div class="f6 color-fg-muted mt-2">
+      <a href="/acme/atlas/stargazers">12,000</a>
+      <a href="/acme/atlas/forks">400</a>
+      <span>1,234 stars today</span>
+    </div>
+  </article>
+  <article class="Box-row">
+    <h2 class="h3 lh-condensed"><a href="/acme/beacon">beacon</a></h2>
+    <div class="f6 color-fg-muted mt-2">
+      <a href="/acme/beacon/stargazers">1,500</a>
+      <span>1 star today</span>
+    </div>
+  </article>
+  <article class="Box-row">
+    <a href="/acme/comet/stargazers">1.2k</a>
+    <h2 class="h3 lh-condensed"><a href="/acme/comet">comet</a></h2>
+    <a href="/acme/comet/forks">60</a>
+  </article>
+  <article class="Box-row">
+    <h2 class="h3 lh-condensed"><a href="/ACME/ATLAS">atlas dup</a></h2>
+  </article>
+</div>
+"#;
+    let parsed = parse_trending_html(html);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].id, "acme/atlas");
+    assert_eq!(parsed[0].stars_gained, Some(1234));
+    assert_eq!(parsed[0].stars, 12000);
+    assert_eq!(parsed[0].forks, Some(400));
+    assert_eq!(parsed[0].description.as_deref(), Some("Atlas desc"));
+    assert_eq!(parsed[1].stars_gained, Some(1));
+    assert_eq!(parsed[1].forks, None);
+    assert_eq!(parsed[2].id, "acme/comet");
+    assert_eq!(parsed[2].stars_gained, None);
+    assert_eq!(parsed[2].stars, 1200);
+    assert_eq!(parsed[2].forks, Some(60));
+    assert_eq!(parsed[2].description, None);
+}
+
+#[test]
+fn parses_doforce_and_github_search_and_sorts_boards() {
+    let doforce = r#"{
+      "items": [
+        { "repo": "/acme/atlas", "desc": "Atlas", "stars": 12000, "forks": 5000, "change": 300 },
+        { "repo": "/acme/dune", "desc": "Dune", "stars": 9000, "forks": 100, "change": 2500 },
+        { "repo": "/acme/str", "stars": 800, "forks": 30, "change": "1,234" },
+        { "repo": "/acme/ghost", "stars": 50, "forks": 2 }
+      ]
+    }"#;
+    let mut items = parse_doforce_json(doforce).unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[2].stars_gained, Some(1234));
+    assert_eq!(items[3].stars_gained, None);
+
+    sort_rising(&mut items);
+    let rising_ids: Vec<&str> = items.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        rising_ids,
+        vec!["acme/dune", "acme/str", "acme/atlas", "acme/ghost"]
+    );
+
+    assert_eq!(healthy_score(&items[0]), 2600);
+    sort_healthy(&mut items);
+    let healthy_ids: Vec<&str> = items.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        healthy_ids,
+        vec!["acme/atlas", "acme/dune", "acme/str", "acme/ghost"]
+    );
+
+    let search_json = r#"{
+      "items": [
+        { "full_name": "acme/nova", "stargazers_count": 320, "forks_count": 12, "description": "fresh" }
+      ]
+    }"#;
+    let search_items = parse_github_search_json(search_json).unwrap();
+    assert_eq!(search_items.len(), 1);
+    assert_eq!(search_items[0].stars_gained, None);
+    assert_eq!(
+        search_items[0].url.as_deref(),
+        Some("https://github.com/acme/nova")
+    );
+}
+
+#[test]
+fn retry_after_parses_seconds_http_date_and_caps() {
+    assert_eq!(parse_retry_after_ms(Some("30")), Some(30_000));
+    assert_eq!(parse_retry_after_ms(Some("0")), Some(0));
+    assert_eq!(parse_retry_after_ms(Some("nope")), None);
+    assert_eq!(parse_retry_after_ms(None), None);
+    assert_eq!(
+        resolve_retry_after_delay_ms(None),
+        Some(DOFORCE_RETRY_DEFAULT_WAIT_MS)
+    );
+    assert_eq!(resolve_retry_after_delay_ms(Some("3600")), None);
+
+    let future = (time::OffsetDateTime::now_utc() + time::Duration::seconds(20))
+        .format(&time::format_description::well_known::Rfc2822)
+        .unwrap();
+    let ms = parse_retry_after_ms(Some(&future)).unwrap();
+    assert!(ms > 0 && ms <= 21_000);
+}
+
+#[test]
+fn url_and_cache_key_helpers_and_l2_codec() {
+    assert_eq!(
+        build_trending_url(TrendBoardId::Weekly, Some("Python")),
+        "https://github.com/trending/Python?since=weekly"
+    );
+    assert_eq!(
+        build_trending_url(TrendBoardId::Daily, Some("all")),
+        "https://github.com/trending?since=daily"
+    );
+    assert_eq!(
+        build_trends_cache_key(TrendBoardId::Weekly, Some(" Python "), Some(" Media ")),
+        "weekly|python|media"
+    );
+    assert_eq!(
+        build_doforce_cache_key(Some(" Rust "), Some(" CLI ")),
+        "doforce|rust|cli"
+    );
+    assert_eq!(trend_db_ttl_secs("daily"), 3600);
+    assert_eq!(trend_db_ttl_secs("weekly"), 12 * 3600);
+
+    let j = trend_l2_jitter_secs("weekly|python|");
+    assert!(j < 30);
+    assert_eq!(
+        trend_l2_effective_ttl_secs(12 * 3600, "weekly|python|"),
+        12 * 3600 - j as i64
+    );
+    assert!(!check_l2_freshness(1000, 900, 3600, "weekly||", false));
+    assert!(check_l2_freshness(1000, 90000, 3600, "weekly||", true));
+
+    // 兼容历史 camelCase starsGained 与当前 snake_case stars_gained
+    let legacy = r#"{"v":2,"items":[{"id":"Test/Repo","stars":100,"starsGained":12,"forks":10},{"id":"bad id"}]}"#;
+    let decoded = decode_trend_l2_payload(legacy).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].id, "test/repo");
+    assert_eq!(decoded[0].stars_gained, Some(12));
+
+    let encoded = encode_trend_l2_payload(&decoded).unwrap();
+    assert!(encoded.len() <= TREND_DB_PAYLOAD_MAX_BYTES);
+    let roundtrip = decode_trend_l2_payload(&encoded).unwrap();
+    assert_eq!(roundtrip, decoded);
+
+    // 超 32 KiB 跳过
+    let huge: Vec<TrendRepoItem> = (0..1500)
+        .map(|i| TrendRepoItem {
+            id: format!("owner-{}/repository-name-{}", i, i),
+            name: String::new(),
+            owner: format!("owner-{}", i),
+            repo: format!("repository-name-{}", i),
+            stars: i as u64,
+            stars_gained: None,
+            forks: None,
+            description: None,
+            url: None,
+        })
+        .collect();
+    assert!(encode_trend_l2_payload(&huge).is_none());
+}

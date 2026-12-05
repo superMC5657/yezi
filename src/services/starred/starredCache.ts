@@ -4,7 +4,7 @@
  */
 import { tauriApi } from '../api';
 import { normalizeId } from '../normalizeId';
-import { utf8ByteLength } from '../trends';
+import { utf8ByteLength } from '../../lib/utf8';
 import { createSerializedKeyWriter } from '../../lib/serializedKeyWriter';
 
 export const STARRED_OPTS_STORAGE_KEY = 'yezi.starred.opts';

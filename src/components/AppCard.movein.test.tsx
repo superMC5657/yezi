@@ -8,7 +8,7 @@ import { TrendsView } from '../views/TrendsView';
 import { tauriApi } from '../services/api';
 import { clearTrendEnrichCache, clearTrendsCache } from '../services/trends';
 import { makeApp } from '../views/test-utils/filterFixture';
-import { makeEnrichedApp, trendingHtmlFixture } from '../views/test-utils/trendFixture';
+import { makeEnrichedApp, trendBoardResponseFixture } from '../views/test-utils/trendFixture';
 import type { AppSummary } from '../types';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
@@ -280,10 +280,7 @@ describe('TrendsView 未收录行入口位置', () => {
     clearTrendEnrichCache();
     window.localStorage.clear();
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
-    vi.spyOn(tauriApi, 'fetchTrendsText').mockImplementation(async (url: string) => {
-      if (String(url).includes('github.com/trending')) return trendingHtmlFixture();
-      throw new Error(`unexpected url: ${url}`);
-    });
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({ id: 'acme/atlas' } as never);
   });
 

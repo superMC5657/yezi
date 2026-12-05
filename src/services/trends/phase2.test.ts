@@ -1,17 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as clientModule from '../api/client';
 import {
   TRENDS_CACHE_MAX_ENTRIES,
-  TREND_DB_PAYLOAD_MAX_BYTES,
-  TREND_DB_TTL_MS,
   clearTrendsCache,
-  getDbTrendCache,
   readTrendsCache,
-  saveDbTrendCache,
   sweepExpiredTrendsCache,
-  trendL2EffectiveTtlMs,
-  trendL2JitterMs,
-  utf8ByteLength,
   writeTrendsCache,
 } from './cache';
 import {
@@ -23,16 +15,9 @@ import {
   snapshotTrendEnrichCache,
   sweepExpiredTrendEnrichCache,
 } from './enrich';
-import { doforceRetryDelayMs } from './parse';
 import { tauriApi } from '../api';
 import type { TrendRepo } from '../../types';
 import { makeTrendRepo, makeEnrichedApp } from '../../views/test-utils/trendFixture';
-
-function bigRepo(id: string, padLen: number): TrendRepo {
-  const r = makeTrendRepo({ id, stars: 10 });
-  (r as unknown as Record<string, unknown>).description = 'x'.repeat(padLen);
-  return r;
-}
 
 describe('内存有界 FIFO', () => {
   beforeEach(() => {
@@ -51,7 +36,6 @@ describe('内存有界 FIFO', () => {
     for (let i = 0; i < 201; i += 1) {
       writeTrendsCache(`weekly|k${i}|`, [makeTrendRepo({ id: `acme/r${i}` })]);
     }
-    // 最旧 k0 被裁剪
     expect(readTrendsCache('weekly|k0|', 'weekly')).toBeUndefined();
     expect(readTrendsCache('weekly|k200|', 'weekly')).toBeDefined();
   });
@@ -65,13 +49,11 @@ describe('内存有界 FIFO', () => {
     putTrendEnrichMemory(bulk);
     const snap = snapshotTrendEnrichCache();
     expect(Object.keys(snap).length).toBeLessThanOrEqual(600);
-    // 最旧 acme/r0 被裁剪
     expect(snap['acme/r0']).toBeUndefined();
   });
 
   it('切榜 sweep 顺手清过期，不用 timer', () => {
     writeTrendsCache('weekly|sweep|', [makeTrendRepo({ id: 'acme/sweep' })]);
-    // 人为制造过期：mock Date.now 向后 13h
     const realNow = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(realNow + 13 * 3600 * 1000);
     sweepExpiredTrendsCache();
@@ -81,7 +63,7 @@ describe('内存有界 FIFO', () => {
   });
 });
 
-describe('时钟钳制 + L2 抖动', () => {
+describe('时钟钳制', () => {
   beforeEach(() => {
     clearTrendsCache();
     vi.restoreAllMocks();
@@ -95,83 +77,7 @@ describe('时钟钳制 + L2 抖动', () => {
     const future = Date.now() + 60_000;
     vi.spyOn(Date, 'now').mockReturnValueOnce(future);
     writeTrendsCache('weekly|clock|', [makeTrendRepo({ id: 'acme/clock' })]);
-    // 回到现在读：elapsed<0 → 过期
     expect(readTrendsCache('weekly|clock|', 'weekly')).toBeUndefined();
-  });
-
-  it('L2 抖动 key 稳定 0-30s，只扣减不延长；短 TTL 加帽 ttl/4', () => {
-    const a = trendL2JitterMs('weekly|python|');
-    const b = trendL2JitterMs('weekly|python|');
-    expect(a).toBe(b);
-    expect(a).toBeGreaterThanOrEqual(0);
-    expect(a).toBeLessThan(30_000);
-    // 长 TTL：有效 = 12h - jitter
-    expect(trendL2EffectiveTtlMs(TREND_DB_TTL_MS, 'weekly|python|')).toBe(TREND_DB_TTL_MS - a);
-    // 短 TTL 加帽：ttl=1000 时最多扣 250
-    const shortTtl = 1000;
-    const eff = trendL2EffectiveTtlMs(shortTtl, 'weekly|python|');
-    expect(eff).toBeGreaterThanOrEqual(shortTtl - Math.floor(shortTtl / 4));
-    expect(eff).toBeLessThanOrEqual(shortTtl);
-  });
-
-  it('getDbTrendCache 未来 cached_at 按过期', async () => {
-    vi.spyOn(clientModule, 'isTauri', 'get').mockReturnValue(true);
-    const futureSec = Math.floor(Date.now() / 1000) + 3600;
-    vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValueOnce({
-      payload_json: JSON.stringify([makeTrendRepo({ id: 'acme/future' })]),
-      cached_at: futureSec,
-    });
-    expect(await getDbTrendCache('weekly||', 'weekly')).toBeUndefined();
-  });
-});
-
-describe('字节上限 + dataURI 永不进 payload', () => {
-  beforeEach(() => {
-    clearTrendsCache();
-    vi.restoreAllMocks();
-  });
-  afterEach(() => {
-    clearTrendsCache();
-    vi.restoreAllMocks();
-  });
-
-  it('FE 预检 32 KiB 常量', () => {
-    expect(TREND_DB_PAYLOAD_MAX_BYTES).toBe(32 * 1024);
-    expect(utf8ByteLength('hello')).toBe(5);
-    expect(utf8ByteLength('中文')).toBeGreaterThan(2);
-  });
-
-  it('长描述不入盘：v2 排行索引只含 id 与计数，体积与卡片文本无关', async () => {
-    vi.spyOn(clientModule, 'isTauri', 'get').mockReturnValue(true);
-    const invokeSpy = vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValue(undefined);
-    await saveDbTrendCache('weekly||', 'weekly', [bigRepo('acme/big', 300 * 1024)]);
-    expect(invokeSpy).toHaveBeenCalledTimes(1);
-    const args = invokeSpy.mock.calls[0]?.[1] as { payloadJson: string };
-    expect(JSON.parse(args.payloadJson)).toEqual({ v: 2, items: [{ id: 'acme/big', stars: 10 }] });
-  });
-
-  it('仍超限放弃写盘：排行索引本身超 32 KiB 时不 invoke', async () => {
-    vi.spyOn(clientModule, 'isTauri', 'get').mockReturnValue(true);
-    const invokeSpy = vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValue(undefined);
-    const repos = Array.from({ length: 1500 }, (_, i) =>
-      makeTrendRepo({ id: `owner-number-${i}/repository-number-${i}`, stars: i }),
-    );
-    await saveDbTrendCache('weekly||', 'weekly', repos);
-    expect(invokeSpy).not.toHaveBeenCalled();
-  });
-
-  it('dataURI 与任何卡片字段永不进 payload_json（回归）', async () => {
-    vi.spyOn(clientModule, 'isTauri', 'get').mockReturnValue(true);
-    const invokeSpy = vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValue(undefined);
-    putTrendEnrichMemory({
-      'acme/atlas': makeEnrichedApp({ id: 'acme/atlas', platforms: ['windows'], icon: 'data:image/png;base64,xxx' }),
-    });
-    await saveDbTrendCache('weekly||', 'weekly', [makeTrendRepo({ id: 'acme/atlas' })]);
-    const args = invokeSpy.mock.calls[0]?.[1] as { payloadJson: string };
-    expect(args.payloadJson).not.toContain('data:');
-    expect(args.payloadJson).not.toContain('icon');
-    expect(args.payloadJson).not.toContain('platforms');
-    expect(snapshotTrendEnrichCache()['acme/atlas']?.platforms).toEqual(['windows']);
   });
 });
 
@@ -204,7 +110,6 @@ describe('单批量 40 上限', () => {
     const out = await enrichTrendRepos(repos);
     expect(calls).toEqual([40]);
     expect(out.size).toBe(40);
-    // 超量 5 个留占位（缺席但不抛错，榜单不置空）
     expect(out.has('acme/r40')).toBe(false);
     expect(out.has('acme/r44')).toBe(false);
   });
@@ -216,22 +121,6 @@ describe('单批量 40 上限', () => {
       repos.push(makeTrendRepo({ id: `acme/s${i}` }));
     }
     const out = await enrichTrendRepos(repos);
-    // 单次批量失败整批缺席（catch 返回已落定 out，本例缓存无命中即为空）
     expect(out.size).toBe(0);
-  });
-});
-
-describe('429 retry_after_ms 透传', () => {
-  it('retry_after_ms 毫秒直值优先兑现', () => {
-    expect(doforceRetryDelayMs(new Error('trends: upstream status 429 retry_after_ms=3000'))).toBe(3000);
-    expect(doforceRetryDelayMs(new Error('trends: upstream status 429 retry-after-ms: 2500'))).toBe(2500);
-  });
-
-  it('retry_after_ms 超 60s 返回 undefined（直接 error）', () => {
-    expect(doforceRetryDelayMs(new Error('trends: upstream status 429 retry_after_ms=61000'))).toBeUndefined();
-  });
-
-  it('既有 retry-after 秒形仍可用', () => {
-    expect(doforceRetryDelayMs(new Error('trends: upstream status 429 retry-after: 5'))).toBe(5000);
   });
 });

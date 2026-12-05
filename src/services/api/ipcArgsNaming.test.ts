@@ -273,7 +273,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(social.unfollowGithubUser('dev', true));
     await swallow(settings.switchMirror('m'));
     await swallow(settings.testProxy('http://proxy'));
-    await swallow(settings.fetchTrendsText('https://example.com/t'));
+    await swallow(catalog.getTrendBoard('weekly', { language: 'rust', category: 'dev', forceRefresh: true }));
     await swallow(settings.getRuntimeConfig());
     await swallow(settings.saveSetting('k', 'v'));
     await swallow(settings.listCustomScanDirs());

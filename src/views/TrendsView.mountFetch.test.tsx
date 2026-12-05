@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import i18n from '../i18n';
 import { TrendsView } from './TrendsView';
-import { trendingHtmlFixture } from './test-utils/trendFixture';
+import { trendBoardResponseFixture } from './test-utils/trendFixture';
 import { makeApp } from './test-utils/filterFixture';
 import { tauriApi } from '../services/api';
 import { clearTrendEnrichCache, clearTrendsCache } from '../services/trends';
@@ -27,10 +27,7 @@ describe('TrendsView 挂载抓榜', () => {
 
   it('getSettings 永不返回时仍立即请求并展示榜单', async () => {
     const settingsSpy = vi.spyOn(tauriApi, 'getSettings').mockImplementation(() => new Promise<never>(() => {}));
-    const fetchSpy = vi.spyOn(tauriApi, 'fetchTrendsText').mockImplementation(async (url: string) => {
-      if (String(url).includes('github.com/trending')) return trendingHtmlFixture();
-      throw new Error(`unexpected url: ${url}`);
-    });
+    const fetchSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(() => new Promise<never>(() => {}));
 
     render(

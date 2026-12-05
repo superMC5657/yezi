@@ -691,6 +691,27 @@ export interface TrendsResult {
   stale?: boolean;
 }
 
+/** 后端 `get_trend_board` 命令返回的单条仓库项（snake_case）。 */
+export interface TrendRepoResponseItem {
+  id: string;
+  name: string;
+  owner: string;
+  repo: string;
+  stars: number;
+  stars_gained?: number;
+  forks?: number;
+  description?: string;
+  url?: string;
+}
+
+/** 后端 `get_trend_board` 命令返回载荷（snake_case）。 */
+export interface TrendBoardResponse {
+  repos: TrendRepoResponseItem[];
+  status: TrendsStatus;
+  error_kind?: TrendsErrorKind;
+  stale: boolean;
+}
+
 // ── 广场（Launchpad）IPC 契约（响应字段 snake_case，与 Rust `launchpad::models` 一致）──
 
 interface LaunchpadMaker {

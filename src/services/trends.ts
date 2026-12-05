@@ -13,8 +13,6 @@ export {
   type TrendMirrorState,
 } from './trends/board';
 
-export { normalizeProxyPrefix } from './trends/parse';
-
 export {
   clearTrendConfirmedOtherCache,
   clearTrendEnrichCache,
@@ -25,8 +23,4 @@ export {
   snapshotTrendEnrichCache,
 } from './trends/enrich';
 
-export {
-  TREND_DB_PAYLOAD_MAX_BYTES,
-  clearTrendsCache,
-  utf8ByteLength,
-} from './trends/cache';
+export { clearTrendsCache } from './trends/cache';
