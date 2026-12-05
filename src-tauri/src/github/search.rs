@@ -390,31 +390,6 @@ impl CatalogService {
         Ok(item)
     }
 
-    /// 带预读 ETag 与缓存载荷的单仓拉取（零 DB 查询）；`probe_icons=false` 时不内联探图。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn fetch_online_repo_with_etag(
-        &self,
-        owner: &str,
-        repo: &str,
-        token: Option<&str>,
-        pre_confirmed: Option<String>,
-        cached_etag: Option<String>,
-        cached_payload: Option<String>,
-        probe_icons: bool,
-    ) -> Result<(AppSummary, Option<(String, String, String)>), String> {
-        self.fetch_online_repo_with_etag_at(
-            owner,
-            repo,
-            token,
-            pre_confirmed,
-            cached_etag,
-            cached_payload,
-            probe_icons,
-            None,
-        )
-        .await
-    }
-
     /// 带 `304 NotModified` / `is_stale` 状态区分的单仓条件拉取，供 `enrich_trend_repos` 等续期软 TTL 使用。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch_online_repo_with_etag_outcome(
@@ -438,34 +413,6 @@ impl CatalogService {
             None,
         )
         .await
-    }
-
-    /// `fetch_online_repo_with_etag` 的可换 API 基址实现（`api_base` 仅测试指向本地 mock）。
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn fetch_online_repo_with_etag_at(
-        &self,
-        owner: &str,
-        repo: &str,
-        token: Option<&str>,
-        pre_confirmed: Option<String>,
-        cached_etag: Option<String>,
-        cached_payload: Option<String>,
-        probe_icons: bool,
-        api_base: Option<&str>,
-    ) -> Result<(AppSummary, Option<(String, String, String)>), String> {
-        let out = self
-            .fetch_online_repo_with_etag_outcome_at(
-                owner,
-                repo,
-                token,
-                pre_confirmed,
-                cached_etag,
-                cached_payload,
-                probe_icons,
-                api_base,
-            )
-            .await?;
-        Ok((out.item, out.etag_write))
     }
 
     /// `fetch_online_repo_with_etag_outcome` 的可换 API 基址实现（`api_base` 仅测试指向本地 mock）。
@@ -554,20 +501,6 @@ impl CatalogService {
             }
         }
     }
-
-    /// Top1+`Send` 安全：`pre_confirmed` 为调用方短锁预解析的 owned 确认图标，
-    /// 传不进（`None`）时回退兜底不 panic，单条非 N+1；落库收敛至调用方批量 enrich，此处零写。
-    pub async fn fetch_online_repo(
-        &self,
-        owner: &str,
-        repo: &str,
-        token: Option<&str>,
-        pre_confirmed: Option<String>,
-    ) -> Result<AppSummary, String> {
-        self.fetch_online_repo_with_etag(owner, repo, token, pre_confirmed, None, None, true)
-            .await
-            .map(|(item, _)| item)
-    }
 }
 
 #[cfg(test)]
@@ -603,8 +536,8 @@ mod tests {
         let srv = spawn_mock(routes).await;
         let svc = test_service();
         let started = std::time::Instant::now();
-        let (item, etag) = svc
-            .fetch_online_repo_with_etag_at(
+        let out = svc
+            .fetch_online_repo_with_etag_outcome_at(
                 "acme",
                 "tool",
                 None,
@@ -616,6 +549,7 @@ mod tests {
             )
             .await
             .unwrap();
+        let item = out.item;
         assert_eq!(item.core.id, "acme/tool");
         assert_eq!(item.core.stars, 12);
         assert!(
@@ -623,13 +557,13 @@ mod tests {
             "no inline probe: {}",
             item.core.icon
         );
-        let (url, tag, text) = etag.expect("fresh etag to persist");
+        let (url, tag, text) = out.etag_write.expect("fresh etag to persist");
         assert_eq!(url, "https://api.github.com/repos/acme/tool");
         assert_eq!(tag, "\"r1\"");
 
         // 304 复用缓存载荷，同样不探图。
-        let (again, none) = svc
-            .fetch_online_repo_with_etag_at(
+        let again = svc
+            .fetch_online_repo_with_etag_outcome_at(
                 "acme",
                 "tool",
                 None,
@@ -641,8 +575,8 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(none.is_none());
-        assert!(again.core.icon.is_empty());
+        assert!(again.etag_write.is_none());
+        assert!(again.item.core.icon.is_empty());
         assert_eq!(
             srv.seen_inm
                 .lock()
@@ -670,8 +604,8 @@ mod tests {
             },
         );
         let srv = spawn_mock(routes).await;
-        let (item, _) = test_service()
-            .fetch_online_repo_with_etag_at(
+        let out = test_service()
+            .fetch_online_repo_with_etag_outcome_at(
                 "acme",
                 "tool",
                 None,
@@ -683,7 +617,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(item.core.icon, "https://cdn.simpleicons.org/tool");
+        assert_eq!(out.item.core.icon, "https://cdn.simpleicons.org/tool");
     }
 
     #[tokio::test]

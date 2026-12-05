@@ -331,7 +331,7 @@ describe('PendingView 表单窄宽布局回归（只锁布局，不碰字段/校
   });
 });
 
-describe('PendingView 草稿字段可改性与锁定规则（Oracle 定稿落实）', () => {
+describe('PendingView 草稿字段可改性与锁定规则', () => {
   it('编辑已有草稿不展示只读仓库坐标区，标题保留 id，直入基本信息编辑', async () => {
     await i18n.changeLanguage('zh-CN');
     const { container } = await renderPending({
@@ -1170,7 +1170,7 @@ describe('PendingView 富卡 stars/forks 取真值（pendingDraftToAppSummary）
   });
 });
 
-describe('PendingView 保存类回调失败路径（Issue 05）', () => {
+describe('PendingView 保存类回调失败路径', () => {
   it('onSave reject 时 toast 报错且停留编辑态可重试', async () => {
     await i18n.changeLanguage('zh-CN');
     const onNotify = vi.fn();

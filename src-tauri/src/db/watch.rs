@@ -4,8 +4,6 @@ use super::{
 use rusqlite::{params, Result};
 
 impl Database {
-    // ---------- 关注订阅 ----------
-
     /// 读取关注通知频率（`startup`|`daily`），非法/缺失回退 `daily`。
     pub fn get_watch_notify_frequency(&self) -> String {
         self.get_setting("watch_notify_frequency")

@@ -913,7 +913,7 @@ mod shortcut_name_tests {
         assert!(m("Git", "Git", "git-for-windows/git"), "短名精确全等允许");
         assert!(!m("   ", "PicGo", "x/y"), "空 DisplayName 不匹配");
         assert!(!m("Firefox", "PicGo", "molunerfinn/picgo"));
-        // 回归 F-06：禁止短名或反向子串误匹配无关软件卸载器
+        // 禁止短名或反向子串误匹配无关软件卸载器
         assert!(
             !m("Google Chrome", "Go", "golang/go"),
             "Go 不得子串命中 Google Chrome"

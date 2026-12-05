@@ -50,24 +50,6 @@ impl Database {
         )
     }
 
-    /// 单次读取端点的 `(etag, payload_json, last_checked_at)`。
-    pub fn get_etag_entry(&self, endpoint_url: &str) -> Result<Option<EtagCacheEntry>> {
-        Ok(self
-            .query_vec(
-                "SELECT etag, payload_json, last_checked_at FROM api_etag_cache WHERE endpoint_url = ?1",
-                params![endpoint_url],
-                |row| {
-                    Ok(EtagCacheEntry {
-                        etag: row.get(0)?,
-                        payload_json: row.get(1)?,
-                        last_checked_at: row.get(2)?,
-                    })
-                },
-            )?
-            .into_iter()
-            .next())
-    }
-
     /// 批量读取完整 `EtagCacheEntry`，按端点索引（`IN (...)` 分片，未命中端点缺席）。
     pub fn get_etag_entries_batch(
         &self,
@@ -96,18 +78,6 @@ impl Database {
         Ok(rows.into_iter().collect())
     }
 
-    /// 批量读取 `(etag, payload_json)`，按端点索引（`IN (...)` 分片，未命中端点缺席）。
-    pub fn get_etags_and_payloads_batch(
-        &self,
-        urls: &[String],
-    ) -> Result<HashMap<String, (String, String)>> {
-        Ok(self
-            .get_etag_entries_batch(urls)?
-            .into_iter()
-            .map(|(k, v)| (k, (v.etag, v.payload_json)))
-            .collect())
-    }
-
     pub fn save_etag(
         &self,
         endpoint_url: &str,
@@ -125,27 +95,6 @@ impl Database {
                 last_checked_at = excluded.last_checked_at;
             "#,
             params![endpoint_url, etag, payload_json, timestamp],
-        )?;
-        Ok(())
-    }
-
-    /// 跨链路播种单仓 JSON：仅当端点缺席或现有 `etag == ''` 时写入，绝不覆盖非空 HTTP ETag。
-    pub fn seed_repo_payload_if_absent_or_untagged(
-        &self,
-        endpoint_url: &str,
-        payload_json: &str,
-        timestamp: i64,
-    ) -> Result<()> {
-        self.conn.execute(
-            r#"
-            INSERT INTO api_etag_cache (endpoint_url, etag, payload_json, last_checked_at)
-            VALUES (?1, '', ?2, ?3)
-            ON CONFLICT(endpoint_url) DO UPDATE SET
-                payload_json = excluded.payload_json,
-                last_checked_at = excluded.last_checked_at
-            WHERE api_etag_cache.etag = '';
-            "#,
-            params![endpoint_url, payload_json, timestamp],
         )?;
         Ok(())
     }
@@ -295,23 +244,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn get_etags_and_payloads_batch_returns_stored_entries() {
+    fn get_etag_entries_batch_returns_stored_entries() {
         let db = Database::open_in_memory().unwrap();
         db.save_etag("https://api/x", "W/1", "{\"a\":1}", 1)
             .unwrap();
         let hits = db
-            .get_etags_and_payloads_batch(&[
+            .get_etag_entries_batch(&[
                 "https://api/x".to_string(),
                 "https://api/x".to_string(),
                 "https://api/y".to_string(),
             ])
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(
-            hits["https://api/x"],
-            ("W/1".to_string(), "{\"a\":1}".to_string())
-        );
-        let entry = db.get_etag_entry("https://api/x").unwrap().unwrap();
+        let entry = &hits["https://api/x"];
         assert_eq!(entry.etag, "W/1");
         assert_eq!(entry.payload_json, "{\"a\":1}");
         assert_eq!(entry.last_checked_at, 1);
@@ -326,7 +271,7 @@ mod tests {
 
         db.save_etag(tagged, "W/\"e1\"", "{\"stars\":10}", 100)
             .unwrap();
-        db.seed_repo_payload_if_absent_or_untagged(untagged, "{\"stars\":1}", 50)
+        db.seed_repo_payloads_batch(&[(untagged.to_string(), "{\"stars\":1}".to_string())], 50)
             .unwrap();
 
         db.seed_repo_payloads_batch(
@@ -339,17 +284,20 @@ mod tests {
         )
         .unwrap();
 
-        let tagged_entry = db.get_etag_entry(tagged).unwrap().unwrap();
+        let entries = db
+            .get_etag_entries_batch(&[tagged.to_string(), untagged.to_string(), absent.to_string()])
+            .unwrap();
+        let tagged_entry = &entries[tagged];
         assert_eq!(tagged_entry.etag, "W/\"e1\"");
         assert_eq!(tagged_entry.payload_json, "{\"stars\":10}");
         assert_eq!(tagged_entry.last_checked_at, 100);
 
-        let untagged_entry = db.get_etag_entry(untagged).unwrap().unwrap();
+        let untagged_entry = &entries[untagged];
         assert_eq!(untagged_entry.etag, "");
         assert_eq!(untagged_entry.payload_json, "{\"stars\":2}");
         assert_eq!(untagged_entry.last_checked_at, 200);
 
-        let absent_entry = db.get_etag_entry(absent).unwrap().unwrap();
+        let absent_entry = &entries[absent];
         assert_eq!(absent_entry.etag, "");
         assert_eq!(absent_entry.payload_json, "{\"stars\":3}");
         assert_eq!(absent_entry.last_checked_at, 200);

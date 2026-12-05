@@ -255,9 +255,7 @@ export function persistDemo(key: DemoPersistedKey): void {
   }
 }
 
-// ---------------------------------------------------------------------------
 // 目录查询底座（与后端 `CatalogService` 同构：远端精选 + 本地库 overlay，远端优先）
-// ---------------------------------------------------------------------------
 
 /** 与 `db::custom_apps::is_local_library_entry` 同口径：未归档且已收录或已提交。 */
 function isLocalLibraryEntry(e: DraftEntryWire): boolean {
@@ -385,9 +383,7 @@ export function resolveAnyAppSummary(
   return opts.placeholder === false ? undefined : placeholderSummary(id);
 }
 
-// ---------------------------------------------------------------------------
 // 最小化 __TAURI_INTERNALS__ 事件系统（invoke/listen/emit）
-// ---------------------------------------------------------------------------
 
 export const demoCallbacks = new Map<number, (data: unknown) => void>();
 export const demoListeners = new Map<string, number[]>();

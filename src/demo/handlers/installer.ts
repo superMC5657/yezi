@@ -154,7 +154,7 @@ export function handleGetCachedUpdates(): UpdateItem[] {
   return store.cachedUpdates.map((u) => ({ ...u }));
 }
 
-// -- 更新规则（对齐 `db/rules.rs`）：读写 `DemoStore.updateRules`（种子见 seed.ts）------
+// 更新规则（对齐 `db/rules.rs`）：读写 `DemoStore.updateRules`（种子见 seed.ts）
 
 function loadRules(): UpdateRule[] {
   return demoStore().updateRules;

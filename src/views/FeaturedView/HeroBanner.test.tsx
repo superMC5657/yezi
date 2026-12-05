@@ -71,7 +71,7 @@ describe('HeroBanner primary action', () => {
     expect(onQuickInstall).not.toHaveBeenCalled();
   });
 
-  it('Enter on the card opens detail and prevents default; keys on the action button do not (F-36)', () => {
+  it('Enter on the card opens detail and prevents default; keys on the action button do not', () => {
     const { button, onOpenDetail } = renderHero({ isInstalled: false, isManaged: null });
     fireEvent.keyDown(button, { key: 'Enter' });
     expect(onOpenDetail).not.toHaveBeenCalled();

@@ -617,7 +617,7 @@ describe('LaunchpadView', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('深链 focusAppId 消费清空后不取消 60ms 滚动与 4000ms 高亮清除定时器（F-28）', async () => {
+  it('深链 focusAppId 消费清空后不取消 60ms 滚动与 4000ms 高亮清除定时器', async () => {
     vi.useFakeTimers();
     try {
       api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper')]));

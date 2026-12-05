@@ -19,9 +19,16 @@ async fn test_fetch_developer_profile_fallback() {
     let cat = CatalogService::new();
     // 测试针对 catalog 中已知组织 localsend 的 profile 获取（网络不通时自动从 catalog 兜底）
     let profile = cat
-        .fetch_developer_profile("localsend", None)
+        .fetch_developer_profile_with_cache(
+            "localsend",
+            None,
+            Default::default(),
+            Default::default(),
+            None,
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .profile;
     assert_eq!(profile.login, "localsend");
     assert!(!profile.repos.is_empty());
     assert!(profile.repos.iter().any(|r| r.in_catalog));

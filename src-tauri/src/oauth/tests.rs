@@ -460,7 +460,7 @@ fn apply_star_mutation_adjusts_launchpad_only_on_flip() {
 
 #[tokio::test]
 async fn star_endpoints_reject_traversal_and_control_segments() {
-    // F-07：split_github_repo_id 与 Star 接口拒绝 `.`/`..`/控制字符/路径注入
+    // split_github_repo_id 与 Star 接口拒绝 `.`/`..`/控制字符/路径注入
     for bad in ["../..", "./r", "o/..", "o/.", "o\x00/r", "o/r\n"] {
         assert!(
             split_github_repo_id(bad).is_err(),

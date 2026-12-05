@@ -415,7 +415,7 @@ impl CatalogService {
         self.read_store().remote.items.len()
     }
 
-    /// 远端精选目录本体（不含本地收录 overlay）：转正判定与目录计数口径。
+    #[cfg(test)]
     pub fn get_remote_catalog_items(&self) -> Vec<CatalogItem> {
         self.read_store().remote.items.clone()
     }
@@ -451,13 +451,13 @@ impl CatalogService {
         }
     }
 
-    /// 按 canonical id 检索远端收录项（入口统一归一化，库内精确匹配；未知标识直接拒绝）。
+    #[cfg(test)]
     pub fn get_remote_catalog_item(&self, id: &str) -> Option<CatalogItem> {
         let key = crate::forge::canonical_app_id(id)?;
         self.read_store().remote.get(&key).cloned()
     }
 
-    /// 按 canonical id 检索本地库项（collected 系/`submitted` 且未归档）。
+    #[cfg(test)]
     pub fn get_collected_item(&self, id: &str) -> Option<CatalogItem> {
         let key = crate::forge::canonical_app_id(id)?;
         self.read_store().collected.get(&key).cloned()
@@ -604,7 +604,7 @@ impl CatalogService {
         crate::github::affinity::UserAffinityProfile::from_catalog(raw, &view, now_secs, sources)
     }
 
-    /// 整体替换远端精选目录（文本派生缓存随之失效）。
+    #[cfg(test)]
     pub fn update_items(&self, new_items: Vec<CatalogItem>) {
         self.write_store().set_remote(new_items);
     }
@@ -2247,7 +2247,7 @@ mod persistence_tests {
             .unwrap();
 
         assert_eq!(graduated, vec!["o/new".to_string()]);
-        assert!(!db.exists_catalog_app("o/old").unwrap());
+        assert!(db.get_catalog_app("o/old").unwrap().is_none());
         assert!(db.get_custom_app("o/new").unwrap().unwrap().archived);
         assert!(!fav_flag(&db, "o/old"));
         assert!(fav_flag(&db, "o/new"));
@@ -2272,7 +2272,7 @@ mod persistence_tests {
             Some(("https://example.com/c.json", "e", 1)),
         );
         assert!(res.is_err());
-        assert!(db.exists_catalog_app("o/keep").unwrap());
+        assert!(db.get_catalog_app("o/keep").unwrap().is_some());
         assert!(svc.is_cataloged("o/keep"));
         assert!(!svc.is_cataloged("o/other"));
     }

@@ -65,10 +65,6 @@ fn host_token(state: &AppState, coord: &UniversalRepoCoord) -> Option<String> {
     crate::oauth::resolve_host_token(&db, coord.forge, &coord.host, &state.github_token)
 }
 
-// ---------------------------------------------------------------------------
-// 完整详情
-// ---------------------------------------------------------------------------
-
 /// 应用详情决议（`clean_id` 须已归一）：非强制时 TTL 命中直返缓存；否则按 forge 拉取远端并落库，
 /// 瞬时失败仅返回带 `is_stale = true` 的旧缓存，无旧缓存时返回错误，不污染 SQLite。
 pub async fn resolve_app_detail(
@@ -600,10 +596,6 @@ fn persist_github_detail(
     (persisted, start_db.elapsed().as_millis())
 }
 
-// ---------------------------------------------------------------------------
-// GitHub `releases/latest` 轻量探查（platforms-lite 与轻量 Release 共用）
-// ---------------------------------------------------------------------------
-
 /// 一次 `releases/latest` ETag 条件请求的完整上下文。
 struct GithubReleaseProbe {
     endpoint: String,
@@ -684,10 +676,6 @@ async fn probe_github_release(
         stale_row,
     })
 }
-
-// ---------------------------------------------------------------------------
-// platforms-lite
-// ---------------------------------------------------------------------------
 
 /// 平台轻量回填：收录库非空平台为真值（强制刷新也不绕过）；非强制时命中 TTL 内详情或
 /// `repo_card_cache` 12h 三态快径；否则仅探查 latest release 推导平台（不写 `app_details`）。
@@ -1026,10 +1014,6 @@ async fn platforms_lite_from_github(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// 轻量 Release（更新检查与关注提醒）
-// ---------------------------------------------------------------------------
 
 /// 轻量获取最新 Release（不拉 README、仓库详情或校验清单）。`force_refresh == false` 纯本地三级回退
 ///（`update_results` → `app_details` → 目录默认版本）；`true` 时跨 forge 探查并落缓存副作用。

@@ -138,9 +138,7 @@ import {
   handleWatchApp,
 } from './handlers/social';
 
-// ---------------------------------------------------------------------------
 // Demo 默认显示配置（仅限嵌入页）：UI 缩放 100% + 14px 字号（与桌面端默认一致）。
-// ---------------------------------------------------------------------------
 
 const DEMO_UI_SCALE: AppSettings['ui_scale'] = '100';
 const DEMO_FONT_SIZE: AppSettings['font_size'] = '14';
@@ -242,9 +240,7 @@ export function resolveDemoDisplayDefaults(): {
   return { ui_scale, font_size, theme, language };
 }
 
-// ---------------------------------------------------------------------------
 // Invoke 路由分发器（视图层涉及的命令，逐字对齐 CMD）
-// ---------------------------------------------------------------------------
 
 async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   const a = asRecord(args);
@@ -252,7 +248,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   if (plugin.handled) return plugin.result;
 
   switch (cmd) {
-    // -- 搜索 / 发现 / 目录 ---------------------------------------------
+    // 搜索 / 发现 / 目录
     case 'search_apps':
       return handleSearchApps(a);
     case 'search_apps_online':
@@ -327,7 +323,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'get_readme_variants':
       return handleGetReadmeVariants(a);
 
-    // -- 安装生命周期 / 本地应用 / 更新 --------------------------------
+    // 安装生命周期 / 本地应用 / 更新
     case 'get_installed_apps':
       return handleGetInstalledApps();
     case 'install_app':
@@ -363,7 +359,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'select_folder':
       return handleSelectFolder();
 
-    // -- 收录草稿域 ---------------------------------------------------
+    // 收录草稿域
     case 'list_custom_apps':
       return handleListCustomApps(a);
     case 'save_custom_app':
@@ -385,7 +381,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'get_license_allowlist':
       return handleGetLicenseAllowlist();
 
-    // -- 设置 / 代理 / 系统 ---------------------------------------------
+    // 设置 / 代理 / 系统
     case 'switch_mirror':
       return handleSwitchMirror(a);
     case 'test_proxy':
@@ -417,7 +413,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'open_url':
       return handleOpenUrl(a);
 
-    // -- 社交 / 认证 / 关注 ---------------------------------------------
+    // 社交 / 认证 / 关注
     case 'get_favorites':
       return handleGetFavorites();
     case 'get_favorite_entries':
@@ -494,9 +490,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   }
 }
 
-// ---------------------------------------------------------------------------
 // 安装器（幂等，必须在 services/api 计算 isTauri 之前运行）
-// ---------------------------------------------------------------------------
 
 export function installDemoMock(): void {
   if (typeof window === 'undefined') return;

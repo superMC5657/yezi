@@ -53,7 +53,7 @@ fn test_classify_asset() {
 
 #[test]
 fn test_classify_asset_requires_exe_for_setup_exe_even_with_install_keyword() {
-    // 回归 F-04：含 "install"/"installer" 的非 .exe 资产绝不得误分类为 Windows SetupExe
+    // 含 "install"/"installer" 的非 .exe 资产不得分类为 Windows SetupExe
     let cases = [
         ("App-macos-installer.dmg", AssetKind::Dmg, "macos"),
         ("App-installer.pkg", AssetKind::Pkg, "macos"),

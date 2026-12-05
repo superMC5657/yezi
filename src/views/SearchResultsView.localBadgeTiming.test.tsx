@@ -67,7 +67,7 @@ describe('SearchResultsView 本地段首刷补黄', () => {
     cleanup();
   });
 
-  it('在线搜索命中已收录应用（未出现在本地搜索命中中）绝不降级 is_cataloged 回 false（F-30a + F-31）', () => {
+  it('在线搜索命中已收录应用（未出现在本地搜索命中中）绝不降级 is_cataloged 回 false', () => {
     const catalogedOnline = {
       ...remoteRow('RustDesk/RustDesk', 'RustDesk', 'RustDesk'),
       is_cataloged: true,
@@ -93,7 +93,7 @@ describe('SearchResultsView 本地段首刷补黄', () => {
       />,
     );
     expect(withCatalog.queryByTestId('move-in-RustDesk/RustDesk')).toBeNull();
-    // F-31: 混合大小写 app.id 正确命中全小写 favoriteIds/watchedIds/installingIds
+    // 混合大小写 app.id 正确命中全小写 favoriteIds/watchedIds/installingIds
     expect(withCatalog.container.querySelector('.btn-fav-card.active')).toBeTruthy();
     withCatalog.unmount();
     cleanup();

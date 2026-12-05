@@ -176,7 +176,7 @@ mod tests {
             normalize_windows_proxy_server("socks4a://127.0.0.1:7890"),
             Some("socks4a://127.0.0.1:7890".to_string())
         );
-        // F-11: socks=/socks5= 映射为 socks5h://，ftp= 忽略
+        // socks=/socks5= 映射为 socks5h://，ftp= 忽略
         assert_eq!(
             normalize_windows_proxy_server("socks=127.0.0.1:1080"),
             Some("socks5h://127.0.0.1:1080".to_string())

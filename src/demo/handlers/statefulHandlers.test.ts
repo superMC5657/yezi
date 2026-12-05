@@ -187,7 +187,7 @@ describe('local app scan mock', () => {
   });
 });
 
-describe('settings & icon cycle demo parity (F-23)', () => {
+describe('settings & icon cycle demo parity', () => {
   it('handleImportUserData returns numeric settings_applied matching Rust usize', () => {
     const res = handleImportUserData();
     expect(typeof res.settings_applied).toBe('number');

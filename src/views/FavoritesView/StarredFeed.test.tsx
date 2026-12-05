@@ -119,7 +119,7 @@ describe('StarredFeed', () => {
     });
   });
 
-  it('batch favorite guards against double-click with busy flag, passes silent=true, and emits one summary toast (F-39b)', async () => {
+  it('batch favorite guards against double-click with busy flag, passes silent=true, and emits one summary toast', async () => {
     const rows = pageOf('cat', 2, true);
     vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({ rows, has_more: false });
     let releaseFirst!: (ok: boolean) => void;

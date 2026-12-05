@@ -183,9 +183,7 @@ async function resolveLoadingPlatformsLite(
   return { patched, confirmedEmpty };
 }
 
-/* ------------------------------------------------------------------ */
-/* loading 生命周期：inflight/seq 守卫、lite 批量、settle 定时归本模块。 */
-/* ------------------------------------------------------------------ */
+/* loading 生命周期：inflight/seq 守卫、lite 批量、settle 定时 */
 
 /** 判定趋势行是否仍处于平台 loading 状态。 */
 export function isEnrichedRowLoading(
@@ -215,9 +213,7 @@ export function unionConfirmedSets(
   return out;
 }
 
-/* ------------------------------------------------------------------ */
-/* inflight 守卫：在途集合（同键不重复发起，落定即释放）                */
-/* ------------------------------------------------------------------ */
+/* inflight 守卫：在途集合（同键不重复发起，落定即释放） */
 
 export interface InflightGuard {
   has(key: string): boolean;
@@ -258,9 +254,7 @@ export function createInflightGuard(): InflightGuard {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* seq 守卫：切榜/重搜时旧在途落定直接丢弃，不阻塞首绘                 */
-/* ------------------------------------------------------------------ */
+/* seq 守卫：切榜/重搜时旧在途落定直接丢弃，不阻塞首绘 */
 
 export interface SeqGuard {
   /** 快照当前 seq（发起时调用）。 */
@@ -277,9 +271,7 @@ export function createSeqGuard(readCurrent: () => number): SeqGuard {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* lite 批量：分批 5、上限 20（cap 由目标选择处切片，本处再守一次）     */
-/* ------------------------------------------------------------------ */
+/* lite 批量：分批 5、上限 20（cap 由目标选择处切片，本处再守一次） */
 
 /** lite 通道取数形态（与 `getPlatformsLite` 回包对齐）。 */
 export type LiteFetch = (liteId: string) => Promise<LoadingLiteResult | null | undefined>;
@@ -329,9 +321,7 @@ export function collectListLoadingKeys(
   return out;
 }
 
-/* ------------------------------------------------------------------ */
 /* settle 定时：15s 后仍 loading 即降级为已确认 Other（杜绝永久 loading） */
-/* ------------------------------------------------------------------ */
 
 interface SettleSchedule {
   /** 发起时快照的 loading 键（去重保序后）。 */
