@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// 镜像默认 host 基线常量（直连豁免，见 `mirror::DEFAULT_GH_PROXY`）。
 pub const GH_PROXY_HOST: &str = "gh-proxy.com";
-/// 趋势 doforce host 基线常量：直连优先、失败经系统代理回退（见 `commands::network::fetch_trends_text`）。
+/// 趋势 doforce host 基线常量：直连优先、失败经系统代理回退（见 `trends::http::fetch_trends_text`）。
 pub const TREND_HOST: &str = "trend.doforce.dpdns.org";
 /// 系统代理快照采样冷却：冷却内高频请求直接命中内存快照，零注册表/子进程开销。
 pub const PROXY_CACHE_TTL_MS: u64 = 5_000;

@@ -2,11 +2,13 @@ import type {
   AppDetail,
   AppSummary,
   InstalledApp,
+  TrendBoardId,
+  TrendBoardResponse,
+  TrendRepoResponseItem,
   UpdateItem,
   UpdateRule,
 } from '../types';
 import catalogRaw from '../../catalog.json';
-import { PROJECT_CONFIG } from '../config/projectConfig';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { resolveAlternatives } from './alternatives';
 import { DEMO_TREND_SNAPSHOT, type DemoTrendRow } from './trendSnapshot';
@@ -204,27 +206,6 @@ const DEMO_EXTERNAL_TRENDS: ReadonlyMap<string, DemoTrendRow> = (() => {
   return byId;
 })();
 
-function escapeTrendHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function demoTrendPathSegment(seg: string): string {
-  return seg.replace(/[^A-Za-z0-9_.-]+/g, '-') || 'repo';
-}
-
-const DEMO_TREND_SINCE_SUFFIX = { daily: 'today', weekly: 'this week', monthly: 'this month' } as const;
-
-type DemoTrendSince = keyof typeof DEMO_TREND_SINCE_SUFFIX;
-
-function demoTrendingSince(url: string): DemoTrendSince {
-  const token = /[?&]since=(daily|weekly|monthly)/i.exec(url)?.[1]?.toLowerCase();
-  return token === 'weekly' || token === 'monthly' ? token : 'daily';
-}
-
 /** 非目录趋势仓库的卡片：分类统一记为「开发编程」（与 catalog.json 的 `dev` 同名）。 */
 export function demoExternalFallback(t: DemoTrendRow): AppSummary {
   return {
@@ -254,56 +235,59 @@ export function findExternalTrend(owner: string, repo: string): DemoTrendRow | u
   return DEMO_EXTERNAL_TRENDS.get(`${owner}/${repo}`.toLowerCase());
 }
 
-function buildDemoTrendingHtml(url: string): string {
-  const since = demoTrendingSince(url);
-  const gainSuffix = DEMO_TREND_SINCE_SUFFIX[since];
-  const top = DEMO_TREND_SNAPSHOT[since];
-  const articles = top.map((t) => {
-    const path = `${demoTrendPathSegment(t.owner)}/${demoTrendPathSegment(t.repo)}`;
-    const desc = escapeTrendHtml(t.desc);
-    const name = escapeTrendHtml(t.repo);
-    return [
-      '<article class="Box-row">',
-      `<h2 class="h3 lh-condensed"><a href="/${path}">${name}</a></h2>`,
-      `<p class="col-9 color-fg-muted my-1 pr-4">${desc}</p>`,
-      '<div class="f6 color-fg-muted mt-2">',
-      `<a class="muted-link d-inline-block mr-3" href="/${path}/stargazers">${t.stars}</a>`,
-      `<a class="muted-link d-inline-block mr-3" href="/${path}/forks">${t.forks}</a>`,
-      `<span class="d-inline-block float-sm-right">${t.gain} stars ${gainSuffix}</span>`,
-      '</div>',
-      '</article>',
-    ].join('\n');
-  });
-  return `<div class="Box">\n${articles.join('\n')}\n</div>`;
-}
-
-function buildDemoDoforceJson(): string {
-  const items = DEMO_TREND_SNAPSHOT.daily.map((t) => ({
-    repo: `/${t.owner}/${t.repo}`,
-    desc: t.desc,
-    lang: t.lang,
+function mapDemoTrendRow(t: DemoTrendRow, includeGain: boolean): TrendRepoResponseItem {
+  const id = `${t.owner}/${t.repo}`;
+  return {
+    id,
+    name: id,
+    owner: t.owner,
+    repo: t.repo,
     stars: t.stars,
+    ...(includeGain ? { stars_gained: t.gain } : {}),
     forks: t.forks,
-    change: t.gain,
-  }));
-  return JSON.stringify(items);
-}
-
-/** 搜索兜底源取周榜，与 doforce（日榜）区分开。 */
-function buildDemoGitHubSearchJson(): string {
-  const items = DEMO_TREND_SNAPSHOT.weekly.map((t) => ({
-    full_name: `${t.owner}/${t.repo}`,
-    stargazers_count: t.stars,
-    forks_count: t.forks,
     description: t.desc,
-    html_url: `https://github.com/${t.owner}/${t.repo}`,
-  }));
-  return JSON.stringify({ items });
+    url: `https://github.com/${id}`,
+  };
 }
 
-export function demoTrendsTextForUrl(url: string): string {
-  if (url.includes('github.com/trending')) return buildDemoTrendingHtml(url);
-  if (url.includes(PROJECT_CONFIG.trends.doforceHost)) return buildDemoDoforceJson();
-  if (url.includes('api.github.com/search')) return buildDemoGitHubSearchJson();
-  return '';
+export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
+  if (board === 'daily') {
+    return {
+      repos: DEMO_TREND_SNAPSHOT.daily.map((t) => mapDemoTrendRow(t, true)),
+      status: 'ok',
+      stale: false,
+    };
+  }
+  if (board === 'weekly') {
+    return {
+      repos: DEMO_TREND_SNAPSHOT.weekly.map((t) => mapDemoTrendRow(t, true)),
+      status: 'ok',
+      stale: false,
+    };
+  }
+  if (board === 'monthly') {
+    return {
+      repos: DEMO_TREND_SNAPSHOT.monthly.map((t) => mapDemoTrendRow(t, true)),
+      status: 'ok',
+      stale: false,
+    };
+  }
+  if (board === 'new') {
+    return {
+      repos: DEMO_TREND_SNAPSHOT.weekly.map((t) => mapDemoTrendRow(t, false)),
+      status: 'ok',
+      stale: false,
+    };
+  }
+  const items = DEMO_TREND_SNAPSHOT.daily.map((t) => mapDemoTrendRow(t, true));
+  if (board === 'rising') {
+    items.sort((a, b) => (b.stars_gained ?? 0) - (a.stars_gained ?? 0) || a.id.localeCompare(b.id));
+  } else {
+    items.sort(
+      (a, b) =>
+        (b.forks ?? 0) + (b.stars_gained ?? 0) - ((a.forks ?? 0) + (a.stars_gained ?? 0)) ||
+        a.id.localeCompare(b.id),
+    );
+  }
+  return { repos: items, status: 'ok', stale: false };
 }
