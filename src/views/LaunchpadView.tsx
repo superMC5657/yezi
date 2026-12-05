@@ -8,6 +8,7 @@ import { CountBadge } from '../components/CountBadge';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { FlyoutMenu } from '../components/FlyoutMenu';
 import { ShareBadgeModal } from '../components/ShareBadgeModal';
+import { StatusBanner } from '../components/StatusBanner';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
 import { useAppContextProps, type AppContextProps } from '../app/AppContext';
 import { LaunchpadCard } from './LaunchpadView/LaunchpadCard';
@@ -296,13 +297,18 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       </div>
 
       {feed?.is_stale && !loading && (
-        <div className="launchpad-stale-bar" role="status">
-          <WifiOff size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t('launchpad.stale_notice')}</span>
-          <button type="button" className="btn-fluent btn-ghost btn-compact" onClick={() => load(true)}>
-            {t('launchpad.refresh')}
-          </button>
-        </div>
+        <StatusBanner
+          tone="warning"
+          icon={<WifiOff size={13} strokeWidth={1.5} aria-hidden="true" />}
+          className="launchpad-stale-bar"
+          actions={
+            <button type="button" className="btn-fluent btn-ghost btn-compact" onClick={() => load(true)}>
+              {t('launchpad.refresh')}
+            </button>
+          }
+        >
+          {t('launchpad.stale_notice')}
+        </StatusBanner>
       )}
 
       {error && allEntries.length === 0 ? (

@@ -212,14 +212,7 @@
 
 /* 离线降级横条 */
 .dev-offline-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
   padding: 6px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-input);
-  color: var(--text-secondary);
   font-size: var(--font-xs);
 }
 

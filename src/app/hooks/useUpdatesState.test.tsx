@@ -394,6 +394,33 @@ describe('useUpdatesState：大小写归一与隐藏目录同步', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('hide fail'), 'error');
   });
 
+  it('传 silentToast 与 rethrowOnError 时静默抑制 Toast 并向上抛出异常给弹窗处理', async () => {
+    const { rendered, deps } = renderUpdates([makeUpdate('acme/atlas')]);
+    await flush();
+    deps.showToast.mockClear();
+
+    await act(async () => {
+      await expect(
+        rendered.result.current.handleSkipVersion('acme/atlas', '2.0.0', {
+          silentToast: true,
+          rethrowOnError: true,
+        }),
+      ).resolves.toBe(true);
+    });
+    expect(deps.showToast).not.toHaveBeenCalled();
+
+    mocks.setAppFrozen.mockRejectedValueOnce(new Error('freeze modal fail'));
+    await act(async () => {
+      await expect(
+        rendered.result.current.handleToggleRuleFrozen('acme/atlas', true, {
+          silentToast: true,
+          rethrowOnError: true,
+        }),
+      ).rejects.toThrow('freeze modal fail');
+    });
+    expect(deps.showToast).not.toHaveBeenCalled();
+  });
+
   it('流式发现更新与手动检查完成后派发 yezi:detail-cache-invalidate 驱逐旧详情缓存', async () => {
     const { rendered } = renderUpdates();
     await flush();

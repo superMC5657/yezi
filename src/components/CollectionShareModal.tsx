@@ -17,8 +17,9 @@ import {
 } from '../utils/collectionShare';
 import { AppIconFrame } from './AppIconFrame';
 import { CountBadge } from './CountBadge';
+import { InlineNotice } from './InlineNotice';
 import { ModalShell } from './ModalShell';
-import { useTransientFeedback } from './useTransientFeedback';
+import { useFeedbackState } from './useFeedbackState';
 
 interface CollectionShareModalProps {
   apps: readonly AppSummary[];
@@ -70,7 +71,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     return initial;
   });
   const [copiedKind, setCopiedKind] = useState<CopiedArtifact>(null);
-  const feedback = useTransientFeedback(3000);
+  const feedback = useFeedbackState({ successDurationMs: 3000 });
 
   const filteredCandidates = useMemo(() => {
     if (!searchQuery.trim()) return candidates;
@@ -138,15 +139,14 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     const ok = await copyTextToClipboard(value);
     if (ok) {
       setCopiedKind(kind);
-      feedback.show(
+      feedback.showSuccess(
         kind === 'deeplink'
           ? t('collection.share.copied_deeplink')
           : t('collection.share.copied_markdown'),
-        false,
       );
     } else {
       setCopiedKind(null);
-      feedback.show(t('collection.share.copy_failed'), true);
+      feedback.showError(t('collection.share.copy_failed'));
     }
   };
 
@@ -330,12 +330,15 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
       <div className="modal-footer collection-footer">
         <div className="collection-footer-left">
           {feedback.text && (
-            <span
-              className={`share-badge-feedback ${feedback.isError ? 'is-error' : ''}`.trim()}
+            <InlineNotice
+              tone={feedback.tone}
+              size="xs"
+              icon={false}
+              className="share-badge-feedback"
               role="status"
             >
               {feedback.text}
-            </span>
+            </InlineNotice>
           )}
         </div>
         <div className="collection-footer-right">

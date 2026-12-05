@@ -773,10 +773,18 @@ export const App: React.FC = () => {
             installedApps={installedApps}
             apps={mergedAppsForJoins}
             updatesById={myApps.allUpdatesById}
-            onClearRuleSkip={handleClearRuleSkip}
-            onToggleRuleFrozen={handleToggleRuleFrozen}
-            onToggleRuleHidden={handleToggleRuleHidden}
-            onSkipVersion={handleSkipVersion}
+            onClearRuleSkip={(appId) =>
+              handleClearRuleSkip(appId, { silentToast: true, rethrowOnError: true })
+            }
+            onToggleRuleFrozen={(appId, isFrozen) =>
+              handleToggleRuleFrozen(appId, isFrozen, { silentToast: true, rethrowOnError: true })
+            }
+            onToggleRuleHidden={(appId, isHidden) =>
+              handleToggleRuleHidden(appId, isHidden, { silentToast: true, rethrowOnError: true })
+            }
+            onSkipVersion={(appId, version) =>
+              handleSkipVersion(appId, version, { silentToast: true, rethrowOnError: true })
+            }
             dismissedWatches={activeDismissedWatches}
             onRestoreWatch={handleRestoreWatchNotification}
           />

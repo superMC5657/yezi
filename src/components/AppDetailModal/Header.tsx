@@ -133,16 +133,11 @@ export const Header: React.FC<HeaderProps> = ({
   currentAppIdRef.current = normalizeId(app.id);
   const isMountedRef = useRef(true);
   const refreshSuccessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refreshErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearRefreshTimers = () => {
     if (refreshSuccessTimerRef.current !== null) {
       clearTimeout(refreshSuccessTimerRef.current);
       refreshSuccessTimerRef.current = null;
-    }
-    if (refreshErrorTimerRef.current !== null) {
-      clearTimeout(refreshErrorTimerRef.current);
-      refreshErrorTimerRef.current = null;
     }
   };
 
@@ -314,12 +309,6 @@ export const Header: React.FC<HeaderProps> = ({
     } catch (err) {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
       setRefreshErrorNotice(String(err));
-      refreshErrorTimerRef.current = setTimeout(() => {
-        refreshErrorTimerRef.current = null;
-        if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
-          setRefreshErrorNotice(null);
-        }
-      }, 3500);
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsRefreshing(false);
@@ -681,9 +670,9 @@ export const Header: React.FC<HeaderProps> = ({
             <span
               className="modal-tag"
               style={{
-                background: 'rgba(245, 158, 11, 0.15)',
-                color: '#f59e0b',
-                border: '1px solid rgba(245, 158, 11, 0.3)',
+                background: 'var(--status-warning-bg)',
+                color: 'var(--status-warning)',
+                border: '1px solid color-mix(in srgb, var(--status-warning) 30%, transparent)',
                 fontWeight: 510,
                 display: 'inline-flex',
                 alignItems: 'center',

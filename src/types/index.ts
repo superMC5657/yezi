@@ -227,13 +227,22 @@ export function createNavigate(setCurrentView: (view: ViewType) => void): Naviga
   };
 }
 
+export type NoticeTone = 'info' | 'success' | 'warning' | 'error';
+
+export interface ToastOptions {
+  dedupeKey?: string;
+  durationMs?: number;
+}
+
 export interface ToastMessage {
   id: string;
   text: string;
-  type?: 'info' | 'success' | 'warning' | 'error';
+  type?: NoticeTone;
+  dedupeKey?: string;
+  durationMs?: number;
 }
 
-export type ShowToast = (message: string, type?: ToastMessage['type']) => void;
+export type ShowToast = (message: string, type?: NoticeTone, options?: ToastOptions) => void;
 
 export type { RuntimeConfigPayload } from '../config/projectConfig';
 

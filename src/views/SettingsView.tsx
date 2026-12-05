@@ -9,9 +9,10 @@ import { ViewShell } from './ViewShell';
 import { AppearanceSection } from './SettingsView/sections/AppearanceSection';
 import { UpdatesRulesSection } from './SettingsView/sections/UpdatesRulesSection';
 import { StorageSection } from './SettingsView/sections/StorageSection';
-import { CatalogSyncFeedback, NetworkDataSection } from './SettingsView/sections/NetworkDataSection';
+import { NetworkDataSection, type ProxyTestResult } from './SettingsView/sections/NetworkDataSection';
 import { DataManagementSection } from './SettingsView/sections/DataManagementSection';
 import { AffinityPrivacyRow } from '../components/AffinityPrivacyRow';
+import { useFeedbackState } from '../components/useFeedbackState';
 
 interface SettingsSectionProps {
   title: string;
@@ -57,11 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return act;
   });
   const [isTestingProxy, setIsTestingProxy] = useState(false);
-  const [proxyTestResult, setProxyTestResult] = useState<{
-    success: boolean;
-    latency_ms: number;
-    text: string;
-  } | null>(null);
+  const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | null>(null);
   // 代理保存：成功不提示，失败文案留在行内直至下次保存。
   const [proxyError, setProxyError] = useState<string | null>(null);
 
@@ -78,20 +75,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isCatalogSourceConfirming, setIsCatalogSourceConfirming] = useState(false);
 
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<CatalogSyncFeedback | null>(null);
+  const {
+    feedback: syncFeedback,
+    showSuccess: showSyncSuccess,
+    showError: showSyncError,
+    clear: clearSyncFeedback,
+  } = useFeedbackState({ successDurationMs: 5000 });
 
   const handleSyncCatalog = async () => {
     setIsSyncingCatalog(true);
-    setSyncFeedback(null);
+    clearSyncFeedback();
     try {
       const res = await tauriApi.syncCatalog(true);
-      setSyncFeedback({ message: res.message, isError: false });
-      setTimeout(() => setSyncFeedback(null), 5000);
+      showSyncSuccess(res.message);
       window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
       // 同步可能触发转正归档：通知 customApps 重载，收录页/计数立即跟随（无需重启）。
       window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     } catch (e) {
-      setSyncFeedback({ message: t('settings.catalog_sync_failed', { error: String(e) }), isError: true });
+      showSyncError(t('settings.catalog_sync_failed', { error: String(e) }));
     } finally {
       setIsSyncingCatalog(false);
     }
@@ -115,22 +116,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const url = proxyInput.trim();
       const res = await tauriApi.testProxy(url || undefined);
       if (res.success) {
+        const tone = res.latency_ms < 400 ? 'success' : 'warning';
+        const statusText =
+          res.latency_ms >= 1000 ? t('settings.test_latency_slow') : t('settings.test_latency_ok');
         setProxyTestResult({
-          success: true,
-          latency_ms: res.latency_ms,
-          text: `${res.latency_ms} ms (${t('settings.test_latency_ok')})`,
+          tone,
+          text: `${res.latency_ms} ms (${statusText})`,
         });
       } else {
         setProxyTestResult({
-          success: false,
-          latency_ms: res.latency_ms,
+          tone: 'error',
           text: res.message || t('settings.test_latency_timeout'),
         });
       }
     } catch (e) {
       setProxyTestResult({
-        success: false,
-        latency_ms: 9999,
+        tone: 'error',
         text: t('settings.test_failed', { error: String(e) }),
       });
     } finally {
