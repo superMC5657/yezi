@@ -189,12 +189,8 @@ fn validate_category_whitelist() {
     // 10 个官方分类在 submit 档与 collect 档均放行
     for cat in OFFICIAL_CATEGORIES {
         item.category = cat.to_string();
-        assert!(
-            validate_custom_item(&item, ValidateMode::SubmitStrict, &strict_gate()).is_ok()
-        );
-        assert!(
-            validate_custom_item(&item, ValidateMode::CollectStrict, &strict_gate()).is_ok()
-        );
+        assert!(validate_custom_item(&item, ValidateMode::SubmitStrict, &strict_gate()).is_ok());
+        assert!(validate_custom_item(&item, ValidateMode::CollectStrict, &strict_gate()).is_ok());
     }
 }
 
@@ -267,9 +263,7 @@ fn submit_strict_rejects_opensource_accepts_mit() {
     // 验收三元组：draft 存 OpenSource 通过、submit 同值拒绝、Submit MIT 通过。
     let mut opensource = draft_item("o/r", "o", "r");
     opensource.license = "OpenSource".to_string();
-    assert!(
-        validate_custom_item(&opensource, ValidateMode::DraftLenient, &strict_gate()).is_ok()
-    );
+    assert!(validate_custom_item(&opensource, ValidateMode::DraftLenient, &strict_gate()).is_ok());
     let err = validate_custom_item(&opensource, ValidateMode::SubmitStrict, &strict_gate())
         .expect_err("OpenSource must fail submit-strict");
     assert!(err.contains("OSI"), "unexpected reason: {err}");
@@ -283,9 +277,7 @@ fn mark_submitted_enforces_submit_strict() {
     let db = Database::open_in_memory().unwrap();
     let mut placeholder = draft_item("o/r", "o", "r");
     placeholder.license = "OpenSource".to_string();
-    assert!(
-        validate_custom_item(&placeholder, ValidateMode::DraftLenient, &strict_gate()).is_ok()
-    );
+    assert!(validate_custom_item(&placeholder, ValidateMode::DraftLenient, &strict_gate()).is_ok());
     db.upsert_custom_app_payload(&placeholder).unwrap();
     // 草稿直交提交被门禁拦（先收录）。
     let gate_err = db
@@ -483,9 +475,7 @@ fn collect_strict_matches_submit_strict() {
             validate_custom_item(&item, ValidateMode::CollectStrict, &strict_gate()).is_err(),
             "license={bad} must fail collect-strict"
         );
-        assert!(
-            validate_custom_item(&item, ValidateMode::SubmitStrict, &strict_gate()).is_err()
-        );
+        assert!(validate_custom_item(&item, ValidateMode::SubmitStrict, &strict_gate()).is_err());
     }
     let mit = draft_item("o/r", "o", "r");
     assert!(validate_custom_item(&mit, ValidateMode::CollectStrict, &strict_gate()).is_ok());

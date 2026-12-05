@@ -5,7 +5,9 @@ use super::similarity::{
     SimilarityTokens,
 };
 use super::AffinitySources;
-use crate::db::{FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal};
+use crate::db::{
+    FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal,
+};
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

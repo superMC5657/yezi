@@ -122,11 +122,8 @@ fn zip_install_extracts_entries_and_tracks_quota() {
     );
 
     let base = tempfile::tempdir().unwrap();
-    let res = super::install_portable_zip(
-        &zip_path,
-        "owner/repo",
-        Some(base.path().to_str().unwrap()),
-    );
+    let res =
+        super::install_portable_zip(&zip_path, "owner/repo", Some(base.path().to_str().unwrap()));
     assert!(res.is_ok(), "normal zip must extract: {:?}", res.err());
     let app_dir = crate::installer::paths::dirs_or_fallback_with_base(
         "owner/repo",
@@ -155,9 +152,8 @@ fn zip_with_forged_small_declared_size_is_capped_and_rolled_back() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    let err =
-        install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
-            .expect_err("实际体积超配额必须中止");
+    let err = install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
+        .expect_err("实际体积超配额必须中止");
     assert!(
         err.contains("声明大小不可信"),
         "必须由实际拷贝硬限拦下: {err}"
@@ -183,9 +179,8 @@ fn zip_entry_count_includes_directories() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    let err =
-        install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 3))
-            .expect_err("纯目录条目同样受条目上限约束");
+    let err = install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 3))
+        .expect_err("纯目录条目同样受条目上限约束");
     assert!(err.contains("条目数"), "{err}");
     assert!(!app_dir.exists());
 }
@@ -209,8 +204,7 @@ fn zip_symlink_entries_are_skipped() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS)
-        .unwrap();
+    install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
     assert!(app_dir.join("myapp").join("a.txt").is_file());
     assert!(
         std::fs::symlink_metadata(app_dir.join("myapp").join("escape")).is_err(),
@@ -242,8 +236,7 @@ fn zip_corrupt_entry_rolls_back_partial_output() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    let res =
-        install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS);
+    let res = install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS);
     assert!(res.is_err(), "损坏条目必须报错");
     assert!(!app_dir.exists(), "错误路径必须回滚已解出的文件与目录");
 }
@@ -298,13 +291,9 @@ fn tar_over_byte_quota_aborts_and_rolls_back() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    let err = install_portable_tarball_into(
-        &tar_path,
-        "owner/repo",
-        &app_dir,
-        tiny_limits(1024, 100),
-    )
-    .expect_err("超配额必须中止");
+    let err =
+        install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
+            .expect_err("超配额必须中止");
     assert!(err.contains("已回滚"), "{err}");
     assert!(!app_dir.exists(), "已写文件与新建目录必须整体回滚");
 }
@@ -340,13 +329,9 @@ fn tar_with_forged_small_header_is_capped_and_rolled_back() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
-    let err = install_portable_tarball_into(
-        &tar_path,
-        "owner/repo",
-        &app_dir,
-        tiny_limits(1024, 100),
-    )
-    .expect_err("谎报小头部声明的实际超配额 tar 必须中止");
+    let err =
+        install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
+            .expect_err("谎报小头部声明的实际超配额 tar 必须中止");
     assert!(
         err.contains("声明大小不可信"),
         "必须由实际拷贝硬限拦下: {err}"
@@ -431,8 +416,7 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
     let base = tempfile::tempdir().unwrap();
     let nested_parent = base.path().join("apps");
     let app_dir = nested_parent.join("target");
-    install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS)
-        .unwrap();
+    install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
 
     assert_eq!(
         std::fs::read(app_dir.join("myapp").join("safe.txt")).unwrap(),
@@ -674,8 +658,7 @@ fn portable_tar_mid_upgrade_failure_preserves_existing_v1_and_valid_upgrade_repl
         append_tar_file(&mut tb, "myapp/data.txt", b"v2-data", 0o644);
         tb.finish().unwrap();
     }
-    install_portable_tarball_into(&v2_good_tar, "MyApp", &app_dir, DEFAULT_EXTRACT_LIMITS)
-        .unwrap();
+    install_portable_tarball_into(&v2_good_tar, "MyApp", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
     assert_eq!(std::fs::read(app_dir.join("data.txt")).unwrap(), b"v2-data");
     assert!(!app_dir.join("old.txt").exists());
     let siblings: Vec<_> = std::fs::read_dir(base.path())

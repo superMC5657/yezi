@@ -560,8 +560,7 @@ fn test_pick_detail_icon_with_level_preserves_l4_and_dual_l3_l4() {
 }
 
 #[test]
-fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_and_zero_stars()
-{
+fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_and_zero_stars() {
     // 1. Stale 兜底自愈：旧库里被错标为 windows 的 Maccy.app.zip 应纠正为 macos 且保留 is_stale
     let mut stale_maccy = crate::models::AppDetail {
         core: crate::models::AppCore {

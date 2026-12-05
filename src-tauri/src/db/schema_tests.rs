@@ -328,9 +328,7 @@ fn v6_db_heals_poisoned_catalog_and_custom_apps_maccy_platforms() {
     assert_eq!(custom_win.item.platforms, vec!["windows"]);
 
     assert!(db
-        .get_etag(
-            "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
-        )
+        .get_etag("https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json")
         .unwrap()
         .is_none());
     assert!(db

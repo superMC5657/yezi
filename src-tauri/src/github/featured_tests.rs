@@ -4,13 +4,7 @@ use crate::github::models::CatalogItem;
 
 const NOW: i64 = 1_800_000_000; // 2027-01-15
 
-fn item(
-    id: &str,
-    category: &str,
-    stars: u64,
-    desc: &str,
-    added_at: Option<&str>,
-) -> CatalogItem {
+fn item(id: &str, category: &str, stars: u64, desc: &str, added_at: Option<&str>) -> CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap();
     CatalogItem {
         id: id.to_string(),
@@ -385,11 +379,10 @@ fn dismissed_category_leaves_explore_and_category_pick_in_every_state() {
                 !shelf_categories(&after).contains(&target),
                 "day {day}: {target} still picked"
             );
-            assert!(after.hero.iter().all(|h| !h
-                .app
-                .core
-                .category
-                .eq_ignore_ascii_case(&target)));
+            assert!(after
+                .hero
+                .iter()
+                .all(|h| !h.app.core.category.eq_ignore_ascii_case(&target)));
         }
     }
 }
@@ -526,8 +519,7 @@ fn pre_tokenized_seed_similarity_matches_direct() {
     let c = catalog();
     let profile = UserAffinityProfile::from_signals(&rich_raw(), &c, NOW);
     let apps = summaries(&c);
-    let tokens: Vec<SimilarityTokens> =
-        apps.iter().map(|a| profile.similarity_tokens(a)).collect();
+    let tokens: Vec<SimilarityTokens> = apps.iter().map(|a| profile.similarity_tokens(a)).collect();
     for (si, seed) in apps.iter().enumerate().step_by(5) {
         for (ci, cand) in apps.iter().enumerate() {
             let direct = profile.seed_similarity(seed, cand);
