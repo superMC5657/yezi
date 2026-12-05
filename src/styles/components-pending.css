@@ -710,8 +710,8 @@
 
 .pending-field-error {
   font-size: var(--font-xs);
-  color: var(--text-primary);
+  color: var(--status-danger);
   font-style: normal;
-  border-left: 2px solid var(--text-primary);
+  border-left: 2px solid var(--status-danger);
   padding-left: 6px;
 }

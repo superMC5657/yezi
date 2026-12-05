@@ -19,6 +19,8 @@ import { AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchDismissedEntry }
 import { SegmentedControl } from './SegmentedControl';
 import { EmptyState } from './EmptyState';
 import { AppIconFrame } from './AppIconFrame';
+import { InlineNotice } from './InlineNotice';
+import { useFeedbackState } from './useFeedbackState';
 import { normalizeId } from '../services/normalizeId';
 import { resolveAppIconInfo, resolveInstalledAppName, stripVersionPrefix } from '../utils/appHelper';
 
@@ -40,11 +42,6 @@ interface RulesManagerModalProps {
 }
 
 type RulesTab = 'all' | 'skipped' | 'frozen' | 'hidden' | 'watch';
-
-interface NoticeState {
-  text: string;
-  isError: boolean;
-}
 
 export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
   isOpen,
@@ -71,17 +68,14 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
   const [ruleType, setRuleType] = useState<'frozen' | 'hidden' | 'skip'>('frozen');
   const [skipVersion, setSkipVersion] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const { feedback: notice, showSuccess, showError } = useFeedbackState({ successDurationMs: 3000 });
   const titleId = useId();
 
   if (!isOpen) return null;
 
   const showNotice = (msg: string, isError = false) => {
-    const next = { text: msg, isError };
-    setNotice(next);
-    setTimeout(() => {
-      setNotice((prev) => (prev === next ? null : prev));
-    }, 3000);
+    if (isError) showError(msg);
+    else showSuccess(msg);
   };
 
   const handleCreateRule = async () => {
@@ -673,13 +667,15 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
           justifyContent: 'space-between',
         }}
       >
-        <span
-          className={`rules-notice${notice ? (notice.isError ? ' is-error' : ' is-success') : ''}`}
+        <InlineNotice
+          tone={notice?.tone ?? 'info'}
+          icon={notice ? undefined : false}
           role="status"
-          aria-live="polite"
+          ariaLive="polite"
+          className="rules-notice"
         >
-          {notice?.text}
-        </span>
+          {notice?.text ?? ''}
+        </InlineNotice>
         <button
           type="button"
           className="btn-fluent btn-primary"

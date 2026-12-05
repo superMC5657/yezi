@@ -39,31 +39,7 @@
 
 /* 个性化关闭提示条 */
 .featured-status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
   margin-bottom: 12px;
-  background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.featured-status-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-sm);
-  color: var(--text-secondary);
-}
-
-.featured-status-side {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 
 /* hero 补充：左侧文字列等距排布，描述最多两行 */
@@ -366,7 +342,7 @@
 
 .interest-picker-error {
   font-size: var(--font-sm);
-  color: #ef4444;
+  color: var(--status-danger);
 }
 
 /* 继续查看：单行横向图标条，隐藏滚动条，容器与各项均可键盘聚焦 */

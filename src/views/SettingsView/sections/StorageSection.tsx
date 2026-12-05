@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, ChevronDown, ChevronUp, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { CountBadge } from '../../../components/CountBadge';
+import { InlineNotice } from '../../../components/InlineNotice';
 import { tauriApi } from '../../../services/api';
 import type { AppSettings } from '../../../types';
 import { useCustomScanDirs } from '../../../app/hooks/useCustomScanDirs';
@@ -141,19 +142,9 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
         </div>
 
         {customDirError && (
-          <div
-            role="alert"
-            style={{
-              fontSize: 'var(--font-sm)',
-              color: 'var(--status-danger)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <AlertTriangle size={13} strokeWidth={1.5} />
-            <span>{customDirError}</span>
-          </div>
+          <InlineNotice tone="error" role="alert">
+            {customDirError}
+          </InlineNotice>
         )}
 
         {showCustomDirs && (

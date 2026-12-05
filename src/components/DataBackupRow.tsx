@@ -6,14 +6,13 @@ import {
   FileArchive,
   FolderOpen,
   RotateCcw,
-  CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { tauriApi } from '../services/api';
 import { InstalledApp, UserDataBackup, UserDataBackupSettings } from '../types';
-import { useTransientFeedback } from './useTransientFeedback';
+import { InlineNotice } from './InlineNotice';
+import { useFeedbackState } from './useFeedbackState';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -227,7 +226,7 @@ interface DataBackupRowProps {
 export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0 }) => {
   const { t } = useTranslation();
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const { text: feedback, isError, show: showFeedback } = useTransientFeedback();
+  const { feedback, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const runAction = async (
@@ -241,10 +240,10 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     try {
       const msg = await task();
       if (msg) {
-        showFeedback(msg, false);
+        showSuccess(msg);
       }
     } catch (e) {
-      showFeedback(t(failKey, { error: String(e) }), true);
+      showError(t(failKey, { error: String(e) }));
     } finally {
       setBusyAction(null);
       cleanup?.();
@@ -255,7 +254,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     try {
       await openDiagnosticLogFolder();
     } catch (e) {
-      showFeedback(t('zlog.open_failed', { error: String(e) }), true);
+      showError(t('zlog.open_failed', { error: String(e) }));
     }
   };
 
@@ -372,22 +371,12 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
       </div>
 
       {feedback && (
-        <span
-          style={{
-            fontSize: 'var(--font-sm)',
-            color: isError ? 'var(--status-danger)' : 'var(--status-success)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-          }}
+        <InlineNotice
+          tone={feedback.tone}
+          role={feedback.tone === 'error' ? 'alert' : 'status'}
         >
-          {isError ? (
-            <AlertTriangle size={13} strokeWidth={1.5} />
-          ) : (
-            <CheckCircle2 size={13} strokeWidth={1.5} />
-          )}
-          <span>{feedback}</span>
-        </span>
+          {feedback.text}
+        </InlineNotice>
       )}
     </div>
   );

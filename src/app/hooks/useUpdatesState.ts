@@ -19,6 +19,13 @@ interface UpdateInstallExecutor {
   batchApplyUpdate: (id: string) => Promise<BatchInstallOutcome>;
 }
 
+export interface RuleMutationOptions {
+  /** 为 true 时不弹全局 Toast（如在规则管理弹窗内由页脚 InlineNotice 承接反馈）。 */
+  silentToast?: boolean;
+  /** 为 true 时失败继续向上抛错，供弹窗捕获并在行内展示。 */
+  rethrowOnError?: boolean;
+}
+
 interface UseUpdatesStateParams {
   catalogLists: Pick<CatalogListsStore, 'setApps' | 'setFullCatalogApps'>;
   setInstalledApps: React.Dispatch<React.SetStateAction<InstalledApp[]>>;
@@ -158,6 +165,8 @@ export function useUpdatesState({
       refreshCatalog?: boolean;
       toastMsg: string;
       toastType?: 'info' | 'success';
+      silentToast?: boolean;
+      rethrowOnError?: boolean;
     },
   ): Promise<boolean> => {
     try {
@@ -178,10 +187,15 @@ export function useUpdatesState({
         const currentQuery = searchQueryRef.current;
         catalogLists.setApps(currentQuery.trim() ? await tauriApi.searchApps(currentQuery) : fullCatalog);
       }
-      showToastRef.current(opts.toastMsg, opts.toastType ?? 'info');
+      if (!opts.silentToast) {
+        showToastRef.current(opts.toastMsg, opts.toastType ?? 'info');
+      }
       return true;
     } catch (err) {
-      showToastRef.current(tRef.current('rules.notice_save_failed', { error: String(err) }), 'error');
+      if (!opts.silentToast) {
+        showToastRef.current(tRef.current('rules.notice_save_failed', { error: String(err) }), 'error');
+      }
+      if (opts.rethrowOnError) throw err;
       return false;
     }
   };
@@ -202,33 +216,52 @@ export function useUpdatesState({
     }
   };
 
-  const handleSkipVersion = async (id: string, version: string): Promise<boolean> => {
+  const handleSkipVersion = async (
+    id: string,
+    version: string,
+    opts?: RuleMutationOptions,
+  ): Promise<boolean> => {
     return runRuleMutation(() => tauriApi.setAppSkipVersion(id, version), {
       removeUpdateId: id,
       toastMsg: tRef.current('toast.skip_version', { id, version }),
+      ...opts,
     });
   };
 
-  const handleClearRuleSkip = async (appId: string): Promise<boolean> => {
+  const handleClearRuleSkip = async (
+    appId: string,
+    opts?: RuleMutationOptions,
+  ): Promise<boolean> => {
     return runRuleMutation(() => tauriApi.setAppSkipVersion(appId, null), {
       refreshUpdates: true,
       toastMsg: tRef.current('toast.restore_rules', { id: appId }),
       toastType: 'success',
+      ...opts,
     });
   };
 
-  const handleToggleRuleFrozen = async (appId: string, isFrozen: boolean): Promise<boolean> => {
+  const handleToggleRuleFrozen = async (
+    appId: string,
+    isFrozen: boolean,
+    opts?: RuleMutationOptions,
+  ): Promise<boolean> => {
     return runRuleMutation(() => tauriApi.setAppFrozen(appId, isFrozen), {
       refreshUpdates: true,
       toastMsg: isFrozen ? tRef.current('toast.rule_locked', { id: appId }) : tRef.current('toast.rule_unlocked', { id: appId }),
+      ...opts,
     });
   };
 
-  const handleToggleRuleHidden = async (appId: string, isHidden: boolean): Promise<boolean> => {
+  const handleToggleRuleHidden = async (
+    appId: string,
+    isHidden: boolean,
+    opts?: RuleMutationOptions,
+  ): Promise<boolean> => {
     return runRuleMutation(() => tauriApi.setAppHidden(appId, isHidden), {
       refreshUpdates: true,
       refreshCatalog: true,
       toastMsg: isHidden ? tRef.current('toast.rule_hidden', { id: appId }) : tRef.current('toast.rule_unhidden', { id: appId }),
+      ...opts,
     });
   };
 
