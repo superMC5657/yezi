@@ -23,7 +23,11 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
   dataTestId,
 }) => {
   const iconNode =
-    icon === false ? null : icon ?? <NoticeIcon tone={tone} size={14} className="status-banner-icon" />;
+    icon === false ? null : (
+      <span className="status-banner-icon" aria-hidden="true">
+        {icon ?? <NoticeIcon tone={tone} size={14} />}
+      </span>
+    );
 
   return (
     <div
