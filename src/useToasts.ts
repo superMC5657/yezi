@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { NoticeTone, ToastMessage, ToastOptions } from './types';
+import type { NoticeTone, ToastMessage } from './types';
 
 const TOAST_DURATION_MS: Record<NoticeTone, number> = {
   info: 3800,
@@ -9,20 +9,11 @@ const TOAST_DURATION_MS: Record<NoticeTone, number> = {
 };
 
 /** 通过 `yezi:toast` 事件向根组件投递一条 Toast，失败时静默忽略。 */
-export function notifyToast(
-  text: string,
-  type: NoticeTone = 'info',
-  options?: ToastOptions,
-): void {
+export function notifyToast(text: string, type: NoticeTone = 'info'): void {
   try {
     window.dispatchEvent(
       new CustomEvent('yezi:toast', {
-        detail: {
-          text,
-          type,
-          dedupeKey: options?.dedupeKey,
-          durationMs: options?.durationMs,
-        },
+        detail: { text, type },
       }),
     );
   } catch {
@@ -59,44 +50,26 @@ export function useToasts() {
     [clearTimer],
   );
 
-  const showToast = useCallback(
-    (text: string, type: NoticeTone = 'info', options?: ToastOptions) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const dedupeKey = options?.dedupeKey;
-      const durationMs = options?.durationMs ?? TOAST_DURATION_MS[type] ?? 3800;
+  const showToast = useCallback((text: string, type: NoticeTone = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const durationMs = TOAST_DURATION_MS[type] ?? 3800;
 
-      setToasts((prev) => {
-        const filtered = dedupeKey
-          ? prev.filter((item) => {
-              if (item.dedupeKey === dedupeKey) {
-                clearTimer(item.id);
-                return false;
-              }
-              return true;
-            })
-          : prev;
-        return [...filtered.slice(-2), { id, text, type, dedupeKey, durationMs }];
-      });
+    setToasts((prev) => [...prev.slice(-2), { id, text, type }]);
 
-      const timer = setTimeout(() => {
-        timersRef.current.delete(id);
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, durationMs);
-      timersRef.current.set(id, timer);
-    },
-    [clearTimer],
-  );
+    const timer = setTimeout(() => {
+      timersRef.current.delete(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, durationMs);
+    timersRef.current.set(id, timer);
+  }, []);
 
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as
-        | { text?: string; type?: NoticeTone; dedupeKey?: string; durationMs?: number }
+        | { text?: string; type?: NoticeTone }
         | undefined;
       if (detail?.text) {
-        showToast(detail.text, detail.type || 'info', {
-          dedupeKey: detail.dedupeKey,
-          durationMs: detail.durationMs,
-        });
+        showToast(detail.text, detail.type || 'info');
       }
     };
     window.addEventListener('yezi:toast', handler);

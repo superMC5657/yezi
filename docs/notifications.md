@@ -36,4 +36,4 @@
 
 ## 检查
 
-`src/components/notifications.test.ts` 验证共享反馈原语行为并扫描通知相关模块与样式，防止硬编码状态色值回流。
+`src/components/notifications.test.tsx` 验证共享反馈原语行为并扫描通知相关模块与样式，防止硬编码状态色值回流。

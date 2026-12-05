@@ -116,9 +116,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const url = proxyInput.trim();
       const res = await tauriApi.testProxy(url || undefined);
       if (res.success) {
-        const tone = res.latency_ms < 400 ? 'success' : 'warning';
+        const isHighLatency = res.latency_ms >= 400;
+        const tone = isHighLatency ? 'warning' : 'success';
         const statusText =
-          res.latency_ms >= 1000 ? t('settings.test_latency_slow') : t('settings.test_latency_ok');
+          isHighLatency ? t('settings.test_latency_slow') : t('settings.test_latency_ok');
         setProxyTestResult({
           tone,
           text: `${res.latency_ms} ms (${statusText})`,

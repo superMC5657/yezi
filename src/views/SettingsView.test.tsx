@@ -461,20 +461,35 @@ describe('SettingsView unified export feedback', () => {
     }
   });
 
-  it('测速成功但延迟 >= 1000ms 时显示 warning 态与“延迟较高”文案', async () => {
+  it('测速成功但延迟 >= 400ms 时显示 warning 态与“延迟较高”文案，< 400ms 时显示 success 态与“连接正常”文案', async () => {
     const { tauriApi } = await import('../services/api');
     const listSpy = vi.spyOn(tauriApi, 'listCustomScanDirs').mockResolvedValue([]);
-    const testProxySpy = vi.spyOn(tauriApi, 'testProxy').mockResolvedValue({
-      success: true,
-      latency_ms: 1907,
-      message: 'ok',
-    });
+    const testProxySpy = vi
+      .spyOn(tauriApi, 'testProxy')
+      .mockResolvedValueOnce({
+        success: true,
+        latency_ms: 500,
+        message: 'ok',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        latency_ms: 120,
+        message: 'ok',
+      });
 
     try {
       renderSettings(baseSettings({ active_mirror: 'https://gh-proxy.com' }));
-      fireEvent.click(screen.getByRole('button', { name: '测速' }));
-      await waitFor(() => expect(screen.getByText('1907 ms (延迟较高)')).toBeTruthy());
+      const testBtn = screen.getByRole('button', { name: '测速' });
+
+      fireEvent.click(testBtn);
+      await waitFor(() => expect(screen.getByText('500 ms (延迟较高)')).toBeTruthy());
       expect(document.querySelector('.status-dot-warning')).not.toBeNull();
+      expect(document.querySelector('.status-dot-error')).toBeNull();
+
+      fireEvent.click(testBtn);
+      await waitFor(() => expect(screen.getByText('120 ms (连接正常)')).toBeTruthy());
+      expect(document.querySelector('.status-dot-success')).not.toBeNull();
+      expect(document.querySelector('.status-dot-warning')).toBeNull();
       expect(document.querySelector('.status-dot-error')).toBeNull();
     } finally {
       listSpy.mockRestore();
