@@ -145,7 +145,7 @@ describe('ignore-update persistence (real App path)', () => {
       expect(screen.getByRole('button', { name: '检查更新' }).hasAttribute('disabled')).toBe(false);
     });
     expect(screen.queryByText(LATEST)).toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: '有更新 0' }));
+    fireEvent.click(screen.getByRole('tab', { name: '更新 0' }));
     expect(await screen.findByText('已是最新版本')).toBeTruthy();
 
     // 规则管理界面反映该持久化跳过规则：更新头部菜单统计...

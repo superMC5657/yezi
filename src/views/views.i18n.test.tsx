@@ -341,7 +341,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       );
 
       expect(screen.getByText('检查更新')).toBeTruthy();
-      fireEvent.click(screen.getByRole('tab', { name: '有更新 0' }));
+      fireEvent.click(screen.getByRole('tab', { name: '更新 0' }));
       expect(screen.getByText('已是最新版本')).toBeTruthy();
       unmount();
 

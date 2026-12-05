@@ -302,6 +302,7 @@
     "empty_desc": "Stash drafts and submit when ready.",
     "pick_hint_title": "Select or New Draft",
     "archived_badge": "Graduated",
+    "submitted_badge": "Submitted",
     "submit_title": "Inclusion submission",
     "mark_submitted": "Mark submitted",
     "pr": {
@@ -321,7 +322,7 @@
     "identifiers_hint": "One per line: platform=id1, id2 (e.g. windows=app.exe)",
     "groups": {
       "draft": "Drafts",
-      "to_submit": "Ready to Submit",
+      "to_submit": "Local Library",
       "submitted": "Submitted",
       "archived": "Archived",
       "library": "Local Library"
@@ -331,7 +332,7 @@
         "title": "No drafts"
       },
       "to_submit": {
-        "title": "No apps to submit"
+        "title": "No apps in local library"
       },
       "submitted": {
         "title": "No submitted apps"

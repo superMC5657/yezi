@@ -286,7 +286,7 @@ describe('PendingView revert collected to draft (secondary + double-confirm)', (
       entries: [draftEntry({ id: 'arch/one', archived: true })],
       gate: gateProvider,
     });
-    fireEvent.click(screen.getByText('已归档'));
+    fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('arch/one'));
     expect(screen.queryByTestId('pending-collect-local')).toBeNull();
     expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
