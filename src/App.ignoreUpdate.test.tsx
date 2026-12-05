@@ -148,7 +148,8 @@ describe('ignore-update persistence (real App path)', () => {
     fireEvent.click(screen.getByRole('tab', { name: '有更新 0' }));
     expect(await screen.findByText('已是最新版本')).toBeTruthy();
 
-    // 规则管理界面反映该持久化跳过规则：更新头部统计...
+    // 规则管理界面反映该持久化跳过规则：更新头部菜单统计...
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     const rulesBtn = screen.getByRole('button', { name: /规则\s*1$/ });
     expect(rulesBtn).toBeTruthy();
 

@@ -47,11 +47,12 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
       });
     const saveSettingSpy = vi.spyOn(tauriApi, 'saveSetting').mockResolvedValue(true);
 
-    render(<AffinityPrivacyRow />);
+    const { container } = render(<AffinityPrivacyRow />);
 
     await waitFor(() => {
       expect(screen.getByTestId('affinity-privacy-stats').textContent).toContain('12');
     });
+    expect(container.querySelector('.settings-row-desc')).toBeNull();
     expect(screen.getByTestId('affinity-privacy-stats').textContent).toContain('4');
     expect(screen.getByTestId('affinity-privacy-top-signals').textContent).toContain('Rust / TypeScript');
 

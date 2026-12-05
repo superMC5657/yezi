@@ -132,9 +132,23 @@ async function openWatchedTab() {
   fireEvent.click(await screen.findByRole('tab', { name: /^关注/ }));
 }
 
-/** 进入「我的应用」，规则按钮在其顶栏。 */
+/** 进入「我的应用」，规则入口在顶栏「更多工具」菜单里。 */
 function openMyApps() {
   fireEvent.click(screen.getByRole('button', { name: /^我的应用/ }));
+}
+
+async function openHeaderMoreMenu() {
+  fireEvent.click(await screen.findByRole('button', { name: '更多工具' }));
+}
+
+async function findWatchReleasesPanel(appId: string, version: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const el = document.querySelector('.watch-releases-panel') as HTMLElement | null;
+    expect(el).toBeTruthy();
+    expect(within(el!).getByText(appId)).toBeTruthy();
+    expect(within(el!).getByText(version)).toBeTruthy();
+    return el!;
+  });
 }
 
 describe('watch notifications persistence (real App path)', () => {
@@ -143,7 +157,7 @@ describe('watch notifications persistence (real App path)', () => {
     render(<App />);
 
     await openWatchedTab();
-    expect(await screen.findByText(RELEASE_V2)).toBeTruthy();
+    await findWatchReleasesPanel('owner/watched-app', 'v2.0.0');
     expect(screen.getByText('有新版本')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '知道了' }));
@@ -151,7 +165,7 @@ describe('watch notifications persistence (real App path)', () => {
       expect(hooks.dismissWatchNotification).toHaveBeenCalledWith('owner/watched-app');
     });
     await waitFor(() => {
-      expect(screen.queryByText(RELEASE_V2)).toBeNull();
+      expect(document.querySelector('.watch-releases-panel')).toBeNull();
     });
     // 清空后仍停留在关注签，提醒分节不再渲染
     expect(screen.getByRole('tab', { name: /^关注/ }).getAttribute('aria-selected')).toBe('true');
@@ -165,14 +179,15 @@ describe('watch notifications persistence (real App path)', () => {
     await openWatchedTab();
     fireEvent.click(await screen.findByRole('button', { name: '知道了' }));
     await waitFor(() => {
-      expect(screen.queryByText(RELEASE_V2)).toBeNull();
+      expect(document.querySelector('.watch-releases-panel')).toBeNull();
     });
 
-    // 已读计入规则数，规则管理「关注已读」签列出
+    // 已读计入规则数，规则管理「已读」签列出
     openMyApps();
+    await openHeaderMoreMenu();
     fireEvent.click(await screen.findByRole('button', { name: /规则\s*1$/ }));
     expect(await screen.findByRole('heading', { name: '规则管理' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: '关注已读 1' }));
+    fireEvent.click(screen.getByRole('tab', { name: '已读 1' }));
     expect(await screen.findByText('已读 v2.0.0')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '恢复提醒' }));
@@ -186,7 +201,7 @@ describe('watch notifications persistence (real App path)', () => {
     // 回到收藏页关注签，提醒重新出现
     fireEvent.click(screen.getByRole('button', { name: '完成' }));
     await openWatchedTab();
-    expect(await screen.findByText(RELEASE_V2)).toBeTruthy();
+    await findWatchReleasesPanel('owner/watched-app', 'v2.0.0');
   });
 
   it('reports a failed restore in the rules manager instead of claiming success', async () => {
@@ -195,8 +210,9 @@ describe('watch notifications persistence (real App path)', () => {
     render(<App />);
 
     openMyApps();
+    await openHeaderMoreMenu();
     fireEvent.click(await screen.findByRole('button', { name: /规则\s*1$/ }));
-    fireEvent.click(await screen.findByRole('tab', { name: '关注已读 1' }));
+    fireEvent.click(await screen.findByRole('tab', { name: '已读 1' }));
     fireEvent.click(await screen.findByRole('button', { name: '恢复提醒' }));
 
     expect(await screen.findByText(/保存失败: Error: db locked/)).toBeTruthy();
@@ -209,6 +225,7 @@ describe('watch notifications persistence (real App path)', () => {
     render(<App />);
 
     openMyApps();
+    await openHeaderMoreMenu();
     expect(await screen.findByRole('button', { name: /规则\s*1$/ })).toBeTruthy();
 
     await waitFor(() => expect(hooks.live.emit).not.toBeNull());
@@ -221,12 +238,7 @@ describe('watch notifications persistence (real App path)', () => {
     });
     await openWatchedTab();
     // 实时事件同时弹出同文案 Toast，这里只看关注签里的提醒分节
-    const panel = (await waitFor(() => {
-      const el = document.querySelector('.watch-releases-panel');
-      expect(el).toBeTruthy();
-      return el;
-    })) as HTMLElement;
-    expect(within(panel).getByText('你关注的 owner/watched-app 发布了 v2.1.0')).toBeTruthy();
+    await findWatchReleasesPanel('owner/watched-app', 'v2.1.0');
   });
 
   it('keeps the alert when the backend dismiss fails', async () => {
@@ -235,11 +247,12 @@ describe('watch notifications persistence (real App path)', () => {
     render(<App />);
 
     await openWatchedTab();
-    expect(await screen.findByText(RELEASE_V2)).toBeTruthy();
+    const panel = await findWatchReleasesPanel('owner/watched-app', 'v2.0.0');
 
     fireEvent.click(screen.getByRole('button', { name: '知道了' }));
     expect(await screen.findByText(/关注操作失败: Error: db locked/)).toBeTruthy();
-    expect(screen.getByText(RELEASE_V2)).toBeTruthy();
+    expect(within(panel).getByText('owner/watched-app')).toBeTruthy();
+    expect(within(panel).getByText('v2.0.0')).toBeTruthy();
   });
 });
 
@@ -256,10 +269,7 @@ describe('watched release check (real App path)', () => {
     expect(hooks.checkWatchedUpdates).toHaveBeenCalledWith(true);
     // 新提醒同时出现在 Toast 与「有新版本」分节
     expect((await screen.findAllByText(RELEASE_V2)).length).toBeGreaterThan(0);
-    await waitFor(() => {
-      const panel = document.querySelector('.watch-releases-panel') as HTMLElement | null;
-      expect(panel && within(panel).getByText(RELEASE_V2)).toBeTruthy();
-    });
+    await findWatchReleasesPanel('owner/watched-app', 'v2.0.0');
 
     // 离开再回来：本会话已自动检查过，不再联网
     fireEvent.click(screen.getByRole('tab', { name: /^收藏/ }));

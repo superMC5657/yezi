@@ -2,7 +2,9 @@
   "common": {
     "cancel": "Cancel",
     "save": "Save",
-    "close_notice": "Dismiss notification"
+    "close_notice": "Dismiss notification",
+    "expand": "Expand",
+    "collapse": "Collapse"
   },
   "titlebar": {
     "search_placeholder": "Search apps or repos (⌘K / Ctrl+K)...",
@@ -100,15 +102,11 @@
     "select_download_dir": "Select download directory",
     "select_portable_dir": "Select portable directory",
     "custom_scan_dirs": "Custom Scan Paths",
-    "custom_scan_dirs_desc": "Add portable app folders, bare CLI bin folders, or custom Node global directories. System apps, built-in portable dir, and Node globals are scanned automatically.",
     "export_apps": "Export Apps",
     "export_and_backup_title": "Export & Backup",
-    "export_and_backup_desc": "Export installed apps, back up or restore user data, and export sanitized diagnostic logs. Save dialogs default to the log folder.",
     "export_user_data": "Export User Data",
     "import_user_data": "Import User Data",
     "catalog_sync_title": "Catalog",
-    "catalog_custom_btn": "Custom Source",
-    "catalog_collapse_btn": "Collapse",
     "catalog_sync_now": "Sync Now",
     "catalog_syncing": "Syncing...",
     "catalog_sync_failed": "Sync failed: {{error}}",
@@ -118,9 +116,6 @@
   },
   "oauth": {
     "title": "GitHub Account",
-    "desc_logged_in": "Signed in (5,000 req/h)",
-    "desc_expired": "Credentials expired. Please sign in again",
-    "desc_anonymous": "Sign in for 5,000 req/h quota and starring",
     "loading_user": "Loading account status...",
     "expired_tag": "(Expired)",
     "relogin": "Re-login",
@@ -433,6 +428,7 @@
     "launch_tooltip": "Launch app",
     "more_options": "More",
     "more_options_tooltip": "More options",
+    "header_more_options": "More Tools",
     "uninstall": "Uninstall",
     "uninstall_tooltip": "Uninstall app",
     "uninstalling": "⏳ Uninstalling...",
@@ -766,7 +762,6 @@
     "starred_zero_desc": "This account hasn't starred any public repositories.",
     "not_synced_title": "Browse GitHub Stars",
     "not_synced_desc": "Enter a username and click Browse to page through stars, newest first.",
-    "watch_released": "Watched {{name}} released {{version}}",
     "dismiss_watch": "Got it",
     "watch_updates_title": "New releases",
     "watch_view": "View",
@@ -783,7 +778,7 @@
   },
   "rules": {
     "dismissed_at": "Seen on: {{date}}",
-    "tab_watch_short": "Seen alerts",
+    "tab_watch_short": "Seen",
     "badge_watch_read": "Seen {{version}}",
     "restore_watch_notice_success": "Restored the watch alert for {{id}}; see Starred · Watched",
     "title": "Rules",
@@ -1024,11 +1019,8 @@
   "affinity_privacy": {
     "title": "Local Recommendations",
     "local_badge": "Local Only",
-    "desc": "Offline recommendations from local app activity and your GitHub profile. Zero cloud upload; with both off you get editor's picks.",
     "local_source": "Local App Activity",
-    "local_source_hint": "Favorites, watched releases, installed apps, views, and searches",
     "github_source": "GitHub Profile",
-    "github_source_hint": "GitHub stars, forks, and your own repositories",
     "source_off": "Off",
     "source_on": "On",
     "sync_btn": "Sync",

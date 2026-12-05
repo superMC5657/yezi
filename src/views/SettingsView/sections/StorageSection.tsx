@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
+import { CountBadge } from '../../../components/CountBadge';
 import { tauriApi } from '../../../services/api';
 import type { AppSettings } from '../../../types';
 import { useCustomScanDirs } from '../../../app/hooks/useCustomScanDirs';
@@ -17,6 +18,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
   onUpdateSetting,
 }) => {
   const { t } = useTranslation();
+  const [showCustomDirs, setShowCustomDirs] = useState(false);
   const {
     entries: customDirs,
     error: customDirError,
@@ -24,6 +26,13 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
     addViaPicker,
     remove: removeCustomDir,
   } = useCustomScanDirs();
+
+  const handleAddCustomDir = async () => {
+    const result = await addViaPicker(t('custom_scan_dirs.select'));
+    if (result !== null) {
+      setShowCustomDirs(true);
+    }
+  };
 
   return (
     <>
@@ -98,27 +107,37 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
         <div
           style={{
             display: 'flex',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '12px',
+            flexWrap: 'wrap',
+            gap: '10px',
           }}
         >
           <div className="settings-row-info">
             <span style={{ fontWeight: 510 }}>{t('settings.custom_scan_dirs')}</span>
-            <div className="settings-row-desc" style={{ marginTop: '2px' }}>
-              {t('settings.custom_scan_dirs_desc')}
-            </div>
           </div>
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => void addViaPicker(t('custom_scan_dirs.select'))}
-            disabled={isSavingCustomDirs}
-            style={{ flexShrink: 0 }}
-          >
-            <FolderPlus size={13} strokeWidth={1.5} />
-            <span>{t('custom_scan_dirs.add')}</span>
-          </button>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn-fluent btn-fill btn-compact"
+              aria-expanded={showCustomDirs}
+              onClick={() => setShowCustomDirs((prev) => !prev)}
+            >
+              {showCustomDirs ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
+              <span>{showCustomDirs ? t('common.collapse') : t('common.expand')}</span>
+              <CountBadge value={customDirs.length} hideZero />
+            </button>
+            <button
+              type="button"
+              className="btn-fluent btn-fill btn-compact"
+              onClick={() => void handleAddCustomDir()}
+              disabled={isSavingCustomDirs}
+              style={{ flexShrink: 0 }}
+            >
+              <FolderPlus size={13} strokeWidth={1.5} />
+              <span>{t('custom_scan_dirs.add')}</span>
+            </button>
+          </div>
         </div>
 
         {customDirError && (
@@ -137,69 +156,71 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
           </div>
         )}
 
-        {customDirs.length === 0 ? (
-          <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
-            {t('custom_scan_dirs.empty')}
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {customDirs.map((entry) => (
-              <div
-                key={entry.path}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px',
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-acrylic)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                  <span
-                    className="text-mono"
-                    style={{
-                      fontSize: 'var(--font-sm)',
-                      color: 'var(--text-primary)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {entry.path}
-                  </span>
-                  {!entry.exists && (
+        {showCustomDirs && (
+          customDirs.length === 0 ? (
+            <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
+              {t('custom_scan_dirs.empty')}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {customDirs.map((entry) => (
+                <div
+                  key={entry.path}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-acrylic)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                     <span
-                      className="status-tag"
+                      className="text-mono"
                       style={{
-                        fontSize: 'var(--font-xs)',
-                        color: 'var(--text-tertiary)',
-                        border: '1px solid var(--border-subtle)',
-                        padding: '1px 6px',
-                        borderRadius: 'var(--radius-xs)',
-                        flexShrink: 0,
+                        fontSize: 'var(--font-sm)',
+                        color: 'var(--text-primary)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
                       }}
                     >
-                      {t('custom_scan_dirs.missing')}
+                      {entry.path}
                     </span>
-                  )}
+                    {!entry.exists && (
+                      <span
+                        className="status-tag"
+                        style={{
+                          fontSize: 'var(--font-xs)',
+                          color: 'var(--text-tertiary)',
+                          border: '1px solid var(--border-subtle)',
+                          padding: '1px 6px',
+                          borderRadius: 'var(--radius-xs)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t('custom_scan_dirs.missing')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-fluent btn-compact"
+                    onClick={() => void removeCustomDir(entry.path)}
+                    disabled={isSavingCustomDirs}
+                    aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
+                    title={t('custom_scan_dirs.remove')}
+                    style={{ flexShrink: 0 }}
+                  >
+                    <Trash2 size={12} strokeWidth={1.5} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn-fluent btn-compact"
-                  onClick={() => void removeCustomDir(entry.path)}
-                  disabled={isSavingCustomDirs}
-                  aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
-                  title={t('custom_scan_dirs.remove')}
-                  style={{ flexShrink: 0 }}
-                >
-                  <Trash2 size={12} strokeWidth={1.5} />
-                </button>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )
         )}
       </div>
     </>
