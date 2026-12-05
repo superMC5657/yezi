@@ -191,7 +191,6 @@
     "ready_toast": "新版本 {{version}} 已就绪，重启生效",
     "check_failed": "检查客户端更新失败: {{error}}",
     "download_failed": "下载更新失败: {{error}}",
-    "manual_download": "手动下载 {{version}}",
     "open_releases_page": "前往发布页下载"
   },
   "app": {

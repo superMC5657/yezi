@@ -7,7 +7,6 @@ import type {
 } from '../../types';
 import { CMD } from '../api';
 import { isTauri, tauriInvoke } from './client';
-import { resolveFallbackOpener } from '../../utils/browserLockdown';
 
 export async function switchMirror(mirrorId: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.switchMirror, { mirrorId });
@@ -81,29 +80,5 @@ export async function openUrl(url: string): Promise<void> {
   const trimmed = (url ?? '').trim();
   if (!trimmed) throw new Error('empty url');
   if (!/^https?:\/\//i.test(trimmed)) throw new Error(`unsupported url scheme: ${trimmed}`);
-  try {
-    await tauriInvoke(CMD.openUrl, { url: trimmed });
-    return;
-  } catch (directErr) {
-    // 非 Tauri 或后端打开失败时，经原生 opener 绕过 `window.open` 劫持兜底。
-    const opener = resolveFallbackOpener();
-    if (!opener) throw directErr;
-    let ret: WindowProxy | Window | null = null;
-    try {
-      ret = opener(trimmed, '_blank', 'noopener,noreferrer');
-    } catch {
-      // 原生调用抛错与返回 null 同语义（拦截/不可用），统一抛 popup_blocked。
-      throw popupBlockedError(trimmed);
-    }
-    if (ret) return;
-    throw popupBlockedError(trimmed);
-  }
-}
-
-function popupBlockedError(url: string): Error & { code?: string } {
-  const err = new Error(`popup_blocked: native window.open returned null for ${url}`) as Error & {
-    code?: string;
-  };
-  err.code = 'popup_blocked';
-  return err;
+  await tauriInvoke(CMD.openUrl, { url: trimmed });
 }
