@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   getBufferedIcon,
   getCachedIconDataUri,
   isIconInPreloadBackoff,
   isRemoteHttpIconUrl,
   requestIconLocalCache,
-  retryIconFromLocalOrBackend,
   subscribeIconDataReady,
   subscribeIconWrites,
 } from '../services/iconStore';
@@ -153,56 +152,42 @@ export const AppIcon: React.FC<AppIconProps> = ({
   const [hasError, setHasError] = useState(false);
   // 已完成解码的展示源：与当前 displaySrc 不一致即仍在加载，底下垫首字母占位。
   const [loadedSrc, setLoadedSrc] = useState('');
-  const retriedUrlRef = useRef<string>('');
-  useEffect(() => {
-    retriedUrlRef.current = '';
-  }, [activeIcon]);
   useEffect(() => {
     setHasError(false);
   }, [activeIcon, displaySrc]);
 
-  // 真实 Tauri 下远端图标后端单飞：未命中 data: 且后端未处于失败退避时不挂远端 <img>
-  // （避免 WebView 与后端双发）；后端失败进入退避后才回退 WebView 直连。
+  // 真实 Tauri 下远端图标统一由后端落盘后以 data: 渲染：未命中 data: 且未失败时显示占位等待后端；
+  // 后端失败进入退避期后直接定格首字母徽章，不再回退 WebView 直连远端 <img>。
   const realTauri = isRealTauriRuntime();
   const inBackoff = realTauri && isIconInPreloadBackoff(activeIcon);
-  // 粘滞记录当前 activeIcon 的后端失败态，避免退避过期后已直连成功的 <img> 被隐藏
+  // 粘滞记录当前 activeIcon 的后端失败态，避免退避过期后在已挂载状态下退回等待底板
   const [backendFailedIcon, setBackendFailedIcon] = useState('');
   useEffect(() => {
     if (inBackoff && backendFailedIcon !== activeIcon) setBackendFailedIcon(activeIcon);
   }, [inBackoff, activeIcon, backendFailedIcon]);
   const backendFailed = inBackoff || (activeIcon !== '' && backendFailedIcon === activeIcon);
-  const awaitingBackend =
+  const blockedRemoteInTauri =
     realTauri &&
     iconOverride === undefined &&
     isRemoteHttpIconUrl(activeIcon) &&
-    !displaySrc.startsWith('data:') &&
-    !backendFailed;
+    !displaySrc.startsWith('data:');
+  const awaitingBackend = blockedRemoteInTauri && !backendFailed;
 
   const handleError = () => {
-    // 若图片加载失败（网络波动或链接失效），暂降级为首字母徽章，并触发本地磁盘缓存/后端自愈读取
     setHasError(true);
-    // 处于后端退避期的直连回退失败时直接定格徽章，避免重复触发后端重试
-    if (
-      !(realTauri && backendFailed) &&
-      !displaySrc.startsWith('data:') &&
-      isRemoteIcon(activeIcon) &&
-      retriedUrlRef.current !== activeIcon
-    ) {
-      retriedUrlRef.current = activeIcon;
-      retryIconFromLocalOrBackend(appIdNorm || undefined, activeIcon);
-    }
   };
 
-  const isImageActive = isUrl && !hasError;
+  const isImageActive = isUrl && !hasError && !(blockedRemoteInTauri && backendFailed);
   // 可渲染判定看 displaySrc 本体：activeIcon 为旧 URL 而 displaySrc 被清空/
   // 解析失败置 '' 时，若仍按 activeIcon 渲染 <img src=""> 即永久裂图（hasError 永不置位）。
   const isDisplaySrcRenderable = displaySrc.trim() !== '' && isRemoteIcon(displaySrc);
-  const showImg = isImageActive && isDisplaySrcRenderable && !awaitingBackend;
-  // 非图即徽章：加载失败、图标为空、地址不可渲染，或轮转覆盖为非图（L5 切空意图）。
+  const showImg = isImageActive && isDisplaySrcRenderable && !blockedRemoteInTauri;
+  // 非图即徽章：加载失败、真实 Tauri 后端失败、图标为空、地址不可渲染，或轮转覆盖为非图（L5 切空意图）。
   const isFallbackBadge =
     !showImg &&
     !awaitingBackend &&
-    ((isUrl && hasError) ||
+    ((blockedRemoteInTauri && backendFailed) ||
+      (isUrl && hasError) ||
       !activeIcon ||
       (isUrl && !isDisplaySrcRenderable) ||
       (iconOverride !== undefined && !isUrl));
