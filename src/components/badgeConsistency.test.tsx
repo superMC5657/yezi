@@ -131,12 +131,12 @@ describe('选择器归一：大小写变体一致', () => {
 });
 
 describe('卡片 vs 弹窗一致（同 id）', () => {
-  it('已纳管：双方一致绿（大小写变体查询 id）', () => {
+  it('已纳管：卡片与弹窗一致为 managed 态（大小写变体查询 id）', () => {
     const installed = new Set(['acme/atlas']);
     const managed = new Set(['acme/atlas']);
     const card = renderCard(installed, managed);
     expect(card.container.querySelector('[data-badge="managed"]')).toBeTruthy();
-    expect(card.container.querySelector('[data-badge="managed"]')?.textContent).toBe('安装');
+    expect(card.container.querySelector('[data-badge="managed"]')?.textContent).toBe('已装');
     card.unmount();
     cleanup();
 

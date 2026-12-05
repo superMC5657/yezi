@@ -191,7 +191,7 @@
   "app": {
     "get": "Get",
     "icon_action_label": "{{name}}: {{action}}",
-    "installed": "Install",
+    "installed": "Installed",
     "launch": "Launch",
     "installing": "Installing...",
     "install": "Install",
@@ -582,7 +582,7 @@
   },
   "launchpad": {
     "title": "Launchpad",
-    "subtitle": "Discover fresh open-source work from indie developers — star, discuss, and help great tools get seen",
+    "subtitle": "Discover indie open-source tools — star, discuss, and help them get seen",
     "refresh": "Refresh",
     "submit": "Submit your project",
     "submit_wizard": "In-app preflight & submit (recommended)",
@@ -651,8 +651,8 @@
     "filter_empty_title": "No launches match your device filter",
     "filter_empty_desc": "Adjust the device platforms in the sidebar to see more launches",
     "reset_device_filter": "Reset device filter",
-    "launched_today": "Launched today",
-    "launched_days_ago": "Launched {{count}} days ago",
+    "launched_today": "Today",
+    "launched_days_ago": "{{count}} days ago",
     "stars_week": "+{{count}} this week",
     "upvote": "Upvote",
     "upvoted": "Upvoted",

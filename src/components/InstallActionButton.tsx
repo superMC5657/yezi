@@ -39,7 +39,7 @@ export interface AppActionHandlers {
   onQuickInstall: (id: string) => void;
 }
 
-/** 应用主操作按钮的 class：secondary 紧凑档 + 最小宽度，已纳管时为成功态。 */
+/** 应用主操作按钮的 class：secondary 紧凑档 + 最小宽度，已纳管时附加 `btn-installed` 弱化态。 */
 export function installButtonClassName(managed: boolean): string {
   return `btn-fluent btn-secondary btn-compact btn-install${managed ? ' btn-installed' : ''}`;
 }

@@ -77,9 +77,9 @@ describe('TrendsView 未收录行徽标：真实安装检查（非硬编码 fals
     const descEl = await screen.findByText('acme/atlas enriched desc');
     const card = descEl.closest('.app-card');
     expect(card).toBeTruthy();
-    // 真实检查：managed 绿徽标，而非硬编码 false 的“获取”按钮。
+    // 真实检查：managed 已装徽标，而非硬编码 false 的“获取”按钮。
     expect(card?.querySelector('[data-badge="managed"]')).toBeTruthy();
-    expect(card?.querySelector('[data-badge="managed"]')?.textContent).toBe('安装');
+    expect(card?.querySelector('[data-badge="managed"]')?.textContent).toBe('已装');
   });
 
   it('managed 未加载时已安装命中行占位', async () => {
