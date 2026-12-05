@@ -1,0 +1,358 @@
+use super::{Database, CURRENT_USER_VERSION};
+
+#[test]
+fn fresh_db_stamps_user_version_and_reinit_is_idempotent() {
+    let db = Database::open_in_memory().expect("内存数据库应当可用");
+    assert_eq!(
+        db.user_version().unwrap(),
+        CURRENT_USER_VERSION,
+        "新库经 init_schema 应当盖章至当前版本"
+    );
+    // 重复 init：版本号保持不变，不重跑已完成迁移
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+}
+
+#[test]
+fn legacy_v0_db_upgrades_column_and_stamps_version() {
+    // 构造缺收录标记列且 user_version = 0 的数据库形态
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE user_favorites (
+            app_id TEXT PRIMARY KEY,
+            favorited_at INTEGER NOT NULL
+        );
+        INSERT INTO user_favorites (app_id, favorited_at) VALUES ('rustdesk/rustdesk', 1700000000);
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+
+    assert_eq!(
+        db.user_version().unwrap(),
+        CURRENT_USER_VERSION,
+        "v0 数据库应当执行 v0→v1 迁移并写入当前版本号"
+    );
+    let has_col: bool = db
+        .query_scalar_opt(
+            "SELECT 1 FROM pragma_table_info('user_favorites') WHERE name = 'is_cataloged'",
+            [],
+        )
+        .unwrap()
+        .unwrap_or(false);
+    assert!(has_col, "缺列应当被幂等补齐");
+    // 未标注行默认收录标记为 0（fail-closed）
+    let entries = db.get_favorite_entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].app_id, "rustdesk/rustdesk");
+    assert!(!entries[0].is_cataloged, "未标注行收录标记应当默认 0");
+}
+
+#[test]
+fn higher_version_db_stays_readonly_without_downgrade_stamp() {
+    // 高版本数据库不降级 user_version、不跑迁移链，幂等基底 DDL 仍执行（缺表/缺列自愈）。
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), 99, "高版本库不得被降级盖章");
+    // 幂等基底照常执行：新表可建、查询可用。
+    let tables: i64 = db
+        .query_scalar_opt(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('update_results', 'catalog_apps', 'app_details')",
+            [],
+        )
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(tables, 3, "幂等基底在高版本库上仍应补齐表结构");
+}
+
+#[test]
+fn v5_db_purges_fat_list_snapshots_and_creates_card_tables() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE trend_board_cache (
+            cache_key TEXT PRIMARY KEY,
+            board TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_bytes INTEGER DEFAULT 0,
+            cached_at INTEGER
+        );
+        CREATE TABLE starred_feed_cache (
+            cache_key TEXT PRIMARY KEY,
+            owner_scope TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_bytes INTEGER NOT NULL DEFAULT 0,
+            cached_at INTEGER NOT NULL
+        );
+        INSERT INTO trend_board_cache VALUES ('daily||', 'daily', '{"v":1,"repos":[]}', 10, 1);
+        INSERT INTO starred_feed_cache VALUES ('@me:x', '@me:x', '{"v":1,"rows":[]}', 10, 1);
+        PRAGMA user_version = 5;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    let count = |sql: &str| -> i64 { db.query_scalar_opt(sql, []).unwrap().unwrap_or(-1) };
+    assert_eq!(count("SELECT COUNT(*) FROM trend_board_cache"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM starred_feed_cache"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('repo_card_cache', 'search_list_cache')"),
+        2
+    );
+}
+
+#[test]
+fn v4_db_github_affinity_switch_inherits_disabled_personalization() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO user_settings VALUES ('enable_local_affinity', 'false');
+        PRAGMA user_version = 4;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    assert_eq!(
+        db.get_setting("enable_github_affinity").unwrap().as_deref(),
+        Some("false")
+    );
+}
+
+#[test]
+fn v3_db_migrates_update_rules_so_lock_supersedes_skip() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE update_rules (
+            app_id TEXT PRIMARY KEY,
+            skipped_version TEXT,
+            is_frozen INTEGER NOT NULL DEFAULT 0,
+            is_hidden INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );
+        INSERT INTO update_rules VALUES ('yetone/magpie', 'v1', 1, 1, 1);
+        INSERT INTO update_rules VALUES ('wezterm/wezterm', 'v2', 0, 0, 1);
+        INSERT INTO update_rules VALUES ('obsproject/obs-studio', NULL, 0, 0, 1);
+        PRAGMA user_version = 3;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+
+    let magpie = db.get_rule("yetone/magpie").unwrap().unwrap();
+    assert!(magpie.is_frozen && magpie.is_hidden);
+    assert_eq!(magpie.skipped_version, None);
+    let wezterm = db.get_rule("wezterm/wezterm").unwrap().unwrap();
+    assert_eq!(wezterm.skipped_version.as_deref(), Some("v2"));
+    assert!(db.get_rule("obsproject/obs-studio").unwrap().is_none());
+}
+
+#[test]
+fn v2_db_migrates_view_history_without_unique_constraint_and_preserves_rows() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE view_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id TEXT UNIQUE NOT NULL,
+            viewed_at INTEGER NOT NULL
+        );
+        INSERT INTO view_history (id, app_id, viewed_at) VALUES (221, 'acme/alpha', 1700000100);
+        INSERT INTO view_history (id, app_id, viewed_at) VALUES (239, 'acme/beta', 1700000200);
+        PRAGMA user_version = 2;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+
+    // 迁移后可写入同 app_id 的多条浏览事件且旧数据完整保留
+    assert!(db.record_app_view_at("acme/alpha", 1700000300).unwrap());
+    let rows: i64 = db
+        .query_scalar_opt("SELECT COUNT(*) FROM view_history", [])
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(rows, 3);
+    let ids = db.get_recently_viewed_app_ids().unwrap();
+    assert_eq!(ids, vec!["acme/alpha", "acme/beta"]);
+}
+
+#[test]
+fn v6_db_heals_poisoned_catalog_and_custom_apps_maccy_platforms() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE catalog_apps (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT '',
+            icon_bg TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            description_en TEXT,
+            category TEXT NOT NULL,
+            category_name TEXT NOT NULL,
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            alternatives_json TEXT NOT NULL DEFAULT '[]',
+            default_version TEXT NOT NULL DEFAULT '',
+            added_at TEXT,
+            license TEXT NOT NULL DEFAULT '',
+            stars INTEGER NOT NULL DEFAULT 0,
+            forks INTEGER NOT NULL DEFAULT 0,
+            is_verified INTEGER NOT NULL DEFAULT 0,
+            homepage TEXT,
+            platforms_json TEXT NOT NULL DEFAULT '[]',
+            identifiers_json TEXT NOT NULL DEFAULT '{}',
+            install_dirs_json TEXT NOT NULL DEFAULT '[]',
+            search_subdirs_json TEXT NOT NULL DEFAULT '[]',
+            publishers_json TEXT NOT NULL DEFAULT '[]',
+            forge TEXT NOT NULL DEFAULT 'github',
+            forge_host TEXT NOT NULL DEFAULT 'github.com',
+            manifest_synced_at INTEGER NOT NULL DEFAULT 0,
+            detail_synced_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE custom_apps (
+            id TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'draft',
+            pr_url TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE app_details (
+            app_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            description_en TEXT,
+            icon TEXT NOT NULL DEFAULT '',
+            icon_bg TEXT NOT NULL DEFAULT '',
+            stars INTEGER NOT NULL DEFAULT 0,
+            forks INTEGER NOT NULL DEFAULT 0,
+            license TEXT NOT NULL DEFAULT '',
+            latest_version TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'external',
+            category_name TEXT NOT NULL DEFAULT '跨平台开源',
+            forge TEXT NOT NULL DEFAULT 'github',
+            forge_host TEXT NOT NULL DEFAULT 'github.com',
+            homepage TEXT,
+            platforms_json TEXT NOT NULL DEFAULT '[]',
+            changelog TEXT NOT NULL DEFAULT '',
+            readme_markdown TEXT NOT NULL DEFAULT '',
+            readme_variants_json TEXT,
+            releases_json TEXT NOT NULL DEFAULT '[]',
+            cached_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE api_etag_cache (
+            endpoint_url TEXT PRIMARY KEY,
+            etag TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            last_checked_at INTEGER NOT NULL
+        );
+        CREATE TABLE user_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        -- 1. catalog_apps 内置 Maccy 被老版误写入 ["windows"]
+        INSERT INTO catalog_apps (id, name, owner, repo, category, category_name, platforms_json, identifiers_json)
+        VALUES ('p0deje/maccy', 'Maccy', 'p0deje', 'Maccy', 'system', '系统实用', '["windows"]', '{"macos":["Maccy.app"],"windows":[]}');
+
+        -- 2. catalog_apps 非内置条目但有 app_details .app.zip 证据
+        INSERT INTO catalog_apps (id, name, owner, repo, category, category_name, platforms_json, identifiers_json)
+        VALUES ('acme/mac-only', 'MacOnly', 'acme', 'mac-only', 'tools', '效率工具', '["windows"]', '{}');
+        INSERT INTO app_details (app_id, name, owner, repo, releases_json)
+        VALUES ('acme/mac-only', 'MacOnly', 'acme', 'mac-only', '[{"name":"MacOnly.app.zip","download_url":"https://example.com/MacOnly.app.zip","size_bytes":5000000,"sha256":null,"os":"windows","arch":"universal","kind":"portable_zip"}]');
+
+        -- 3. custom_apps：一个与截图同构（platforms=["windows"] 且 identifiers.macos=["Maccy.app"]），另一个是真 Windows 应用
+        INSERT INTO custom_apps (id, payload_json, status, created_at, updated_at, archived)
+        VALUES (
+            'custom/maccy-like',
+            '{"id":"custom/maccy-like","name":"Maccy","owner":"custom","repo":"maccy-like","icon":"","icon_bg":"","description":"desc","category":"system","category_name":"系统实用","aliases":[],"default_version":"1.0","license":"MIT","stars":1,"forks":0,"is_verified":false,"platforms":["windows"],"identifiers":{"macos":["Maccy.app"],"windows":[]}}',
+            'collected',
+            100,
+            200,
+            0
+        );
+        INSERT INTO custom_apps (id, payload_json, status, created_at, updated_at, archived)
+        VALUES (
+            'custom/win-app',
+            '{"id":"custom/win-app","name":"WinApp","owner":"custom","repo":"win-app","icon":"","icon_bg":"","description":"desc","category":"system","category_name":"系统实用","aliases":[],"default_version":"1.0","license":"MIT","stars":1,"forks":0,"is_verified":false,"platforms":["windows"],"identifiers":{"windows":["winapp.exe"],"macos":[]}}',
+            'collected',
+            100,
+            200,
+            0
+        );
+
+        -- 4. 清单 ETag 与同步周期记录应被清掉，其它 ETag 保留
+        INSERT INTO api_etag_cache VALUES ('https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json', 'W/"cat"', '[]', 100);
+        INSERT INTO api_etag_cache VALUES ('https://api.github.com/repos/o/r', 'W/"repo"', '{}', 100);
+        INSERT INTO user_settings VALUES ('catalog_last_synced_day', '2026-11-15');
+        INSERT INTO user_settings VALUES ('catalog_last_synced_url', 'https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json');
+
+        PRAGMA user_version = 6;
+        "#,
+    )
+    .unwrap();
+
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+
+    let maccy = db.get_catalog_app("p0deje/maccy").unwrap().unwrap();
+    assert_eq!(maccy.platforms, vec!["macos"]);
+
+    let mac_only = db.get_catalog_app("acme/mac-only").unwrap().unwrap();
+    assert_eq!(mac_only.platforms, vec!["macos"]);
+
+    let custom_mac = db.get_custom_app("custom/maccy-like").unwrap().unwrap();
+    assert_eq!(custom_mac.item.platforms, vec!["macos"]);
+    assert_eq!(custom_mac.updated_at, 200);
+
+    let custom_win = db.get_custom_app("custom/win-app").unwrap().unwrap();
+    assert_eq!(custom_win.item.platforms, vec!["windows"]);
+
+    assert!(db
+        .get_etag(
+            "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
+        )
+        .unwrap()
+        .is_none());
+    assert!(db
+        .get_etag("https://api.github.com/repos/o/r")
+        .unwrap()
+        .is_some());
+    assert!(db.get_setting("catalog_last_synced_day").unwrap().is_none());
+}
+
+#[test]
+fn migrate_v8_to_v9_creates_launchpad_discussion_cache() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA user_version = 8;").unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    db.record_launchpad_upvote("superMC5657/yezi-launchpad", 3, "D_3", 5, true, 100)
+        .unwrap();
+    let st = db
+        .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(st.upvote_count, 5);
+    assert_eq!(st.viewer_has_upvoted, Some(true));
+}
