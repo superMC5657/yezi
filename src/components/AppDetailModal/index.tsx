@@ -137,10 +137,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     return downloadProgress;
   }, [activeDownloadTask, downloadProgress]);
 
-  const clearInstallErrorTimer = useCallback(() => {
-    // 保留空实现引用以最小化调用点改动：错误按规范持久保留至重试或切应用
-  }, []);
-
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
@@ -157,7 +153,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   }, []);
 
   useEffect(() => {
-    clearInstallErrorTimer();
     setShowAllAssets(false);
     setSelectedAssetName(null);
     setInstallError(null);
@@ -170,7 +165,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     if (modalBodyRef.current) {
       modalBodyRef.current.scrollTop = 0;
     }
-  }, [app.id, clearInstallErrorTimer]);
+  }, [app.id]);
 
   const handleSelectSimilarApp = useCallback(
     (id: string) => {
@@ -317,7 +312,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     const reqAppId = normalizeId(app.id);
     const rawAppId = app.id;
     const assetName = primaryAsset.name;
-    clearInstallErrorTimer();
     setInstallError(null);
     setDownloadedFile(null);
     setIsDownloadingOnly(true);
@@ -364,7 +358,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     const reqAppId = normalizeId(app.id);
     const rawAppId = app.id;
     const assetName = primaryAsset?.name;
-    clearInstallErrorTimer();
     setInstallError(null);
     try {
       setIsInstalling(true);

@@ -96,6 +96,27 @@ describe('InlineNotice & StatusBanner', () => {
     expect(errBanner.className).toContain('status-banner is-error');
     expect(errBanner.getAttribute('role')).toBe('alert');
   });
+
+  it('自定义 icon 仍被包裹在语义图标容器中以继承主题着色', () => {
+    render(
+      <>
+        <InlineNotice tone="info" icon={<svg data-testid="custom-inline-icon" />} dataTestId="custom-inline">
+          提示
+        </InlineNotice>
+        <StatusBanner tone="info" icon={<svg data-testid="custom-banner-icon" />} dataTestId="custom-banner">
+          说明
+        </StatusBanner>
+      </>,
+    );
+
+    const inlineWrap = screen.getByTestId('custom-inline').querySelector('.inline-notice-icon');
+    expect(inlineWrap).not.toBeNull();
+    expect(inlineWrap?.contains(screen.getByTestId('custom-inline-icon'))).toBe(true);
+
+    const bannerWrap = screen.getByTestId('custom-banner').querySelector('.status-banner-icon');
+    expect(bannerWrap).not.toBeNull();
+    expect(bannerWrap?.contains(screen.getByTestId('custom-banner-icon'))).toBe(true);
+  });
 });
 
 describe('useToasts', () => {
@@ -122,21 +143,31 @@ describe('useToasts', () => {
     expect(result.current.toasts).toHaveLength(0);
   });
 
-  it('dedupeKey 替换旧 Toast 并通过 notifyToast 传递自定义时长', () => {
+  it('notifyToast 按默认语义时长自动消失并支持 handleDismissToast 提前关闭', () => {
     vi.useFakeTimers();
-    const { result } = renderHook(() => useToasts());
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const { result } = renderHook(() => useToasts());
 
-    act(() => {
-      notifyToast('同步中 1', 'info', { dedupeKey: 'catalog-sync', durationMs: 2000 });
-      notifyToast('同步完成', 'success', { dedupeKey: 'catalog-sync', durationMs: 2000 });
-    });
+      act(() => notifyToast('同步完成', 'success'));
+      expect(result.current.toasts).toHaveLength(1);
+      expect(result.current.toasts[0].text).toBe('同步完成');
+      expect(result.current.toasts[0].type).toBe('success');
 
-    expect(result.current.toasts).toHaveLength(1);
-    expect(result.current.toasts[0].text).toBe('同步完成');
-    expect(result.current.toasts[0].type).toBe('success');
+      act(() => vi.advanceTimersByTime(3799));
+      expect(result.current.toasts).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current.toasts).toHaveLength(0);
 
-    act(() => vi.advanceTimersByTime(2000));
-    expect(result.current.toasts).toHaveLength(0);
+      act(() => notifyToast('操作提示', 'info'));
+      expect(result.current.toasts).toHaveLength(1);
+      const id = result.current.toasts[0].id;
+      act(() => result.current.handleDismissToast(id));
+      expect(result.current.toasts).toHaveLength(0);
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      clearSpy.mockRestore();
+    }
   });
 });
 
@@ -166,11 +197,14 @@ describe('notification color token guard', () => {
     'views/SettingsView/sections/StorageSection.tsx',
     'views/FeaturedView.tsx',
     'views/LaunchpadView.tsx',
+    'styles/components-featured.css',
     'styles/components-feedback.css',
+    'styles/components-manage.css',
+    'styles/components-modal.css',
     'styles/components-toast.css',
     'styles/components-pending.css',
   ]);
-  const BANNED_STATUS_HEX = /#(?:10b981|ef4444|f87171|ea580c|f59e0b|eab308)\b/i;
+  const BANNED_STATUS_HEX = /#(?:10b981|ef4444|f87171|dc2626|ea580c|f59e0b|eab308)\b/i;
 
   it('已统一的通知与反馈模块不得硬编码状态色十六进制值', () => {
     const cssFiles = listSourceFiles(join(SRC, 'styles')).filter((f) => f.endsWith('.css'));

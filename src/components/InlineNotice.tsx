@@ -16,7 +16,7 @@ interface InlineNoticeProps {
   title?: string;
 }
 
-/** 行内状态/结果反馈原语：统一图标、语义色与间距，替代各视图手写内联样式。 */
+/** 行内状态与结果反馈原语，统一图标、语义色与间距。 */
 export const InlineNotice: React.FC<InlineNoticeProps> = ({
   tone,
   children,
@@ -31,7 +31,11 @@ export const InlineNotice: React.FC<InlineNoticeProps> = ({
   title,
 }) => {
   const iconNode =
-    icon === false ? null : icon ?? <NoticeIcon tone={tone} size={size === 'xs' ? 12 : 13} className="inline-notice-icon" />;
+    icon === false ? null : (
+      <span className="inline-notice-icon" aria-hidden="true">
+        {icon ?? <NoticeIcon tone={tone} size={size === 'xs' ? 12 : 13} />}
+      </span>
+    );
 
   return (
     <span

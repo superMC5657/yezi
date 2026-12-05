@@ -11,8 +11,6 @@ interface UseFeedbackStateOptions {
   successDurationMs?: number;
   /** info 提示自动清空毫秒数（默认 4000ms）。 */
   infoDurationMs?: number;
-  /** warning / error 是否持久保留至下次操作或手动清除（默认 true）。 */
-  persistErrors?: boolean;
 }
 
 interface FeedbackState {
@@ -36,7 +34,6 @@ export function useFeedbackState(options: UseFeedbackStateOptions = {}): Feedbac
   const {
     successDurationMs = 4000,
     infoDurationMs = 4000,
-    persistErrors = true,
   } = options;
   const [feedback, setFeedback] = useState<FeedbackEntry | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -59,11 +56,7 @@ export function useFeedbackState(options: UseFeedbackStateOptions = {}): Feedbac
     (text: string, tone: NoticeTone = 'info') => {
       clearTimer();
       setFeedback({ text, tone });
-      const shouldAutoClear =
-        tone === 'success' ||
-        tone === 'info' ||
-        !persistErrors;
-      if (!shouldAutoClear) return;
+      if (tone !== 'success' && tone !== 'info') return;
       const delay = tone === 'success' ? successDurationMs : infoDurationMs;
       if (delay <= 0) return;
       timerRef.current = setTimeout(() => {
@@ -71,7 +64,7 @@ export function useFeedbackState(options: UseFeedbackStateOptions = {}): Feedbac
         setFeedback(null);
       }, delay);
     },
-    [clearTimer, infoDurationMs, persistErrors, successDurationMs],
+    [clearTimer, infoDurationMs, successDurationMs],
   );
 
   const showSuccess = useCallback((text: string) => show(text, 'success'), [show]);

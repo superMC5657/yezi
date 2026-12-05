@@ -3,6 +3,7 @@ import { Search, Download, RotateCcw, Sparkles } from 'lucide-react';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
+import type { NoticeTone } from '../types';
 import { getAppRepo } from '../config/projectConfig';
 import { isTauri } from '../services/api';
 import { restartApp } from '../services/desktop';
@@ -31,7 +32,7 @@ export const ClientUpdateRow: React.FC = () => {
       mountedRef.current = false;
     };
   }, []);
-  const notifyIfAway = (message: string, type: 'success' | 'error') => {
+  const notifyIfAway = (message: string, type: NoticeTone) => {
     if (!mountedRef.current) notifyToast(message, type);
   };
 
@@ -52,6 +53,7 @@ export const ClientUpdateRow: React.FC = () => {
       const update = await check();
       if (!update) {
         setPhase({ kind: 'latest', currentVersion: '' });
+        notifyIfAway(t('client_update.latest'), 'success');
         return;
       }
       setUpdateHandle(update);
@@ -61,6 +63,7 @@ export const ClientUpdateRow: React.FC = () => {
         currentVersion: update.currentVersion,
         notes: update.body || '',
       });
+      notifyIfAway(t('client_update.available', { version: update.version }), 'info');
     } catch (e) {
       const cleanRepo = getAppRepo().replace(/^\/+|\/+$/g, '');
       fail(t('client_update.check_failed', { error: String(e) }), {
@@ -161,21 +164,17 @@ export const ClientUpdateRow: React.FC = () => {
         return <InlineNotice tone="success">{t('client_update.latest')}</InlineNotice>;
       case 'available':
         return (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--brand-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <Sparkles size={13} />
-            <span>
-              {t('client_update.available', { version: phase.version })}
-              {phase.currentVersion ? ` (${t('client_update.current_version', { version: phase.currentVersion })})` : ''}
-              {phase.notes ? ` — ${phase.notes.slice(0, 120)}` : ''}
-            </span>
-          </span>
+          <InlineNotice tone="info" icon={<Sparkles size={13} />}>
+            {t('client_update.available', { version: phase.version })}
+            {phase.currentVersion ? ` (${t('client_update.current_version', { version: phase.currentVersion })})` : ''}
+            {phase.notes ? ` — ${phase.notes.slice(0, 120)}` : ''}
+          </InlineNotice>
         );
       case 'downloading':
         return (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <RotateCcw size={13} className="icon-spin" />
-            <span>{t('client_update.downloading_package', { percent: phase.percent !== null ? ` (${phase.percent}%)` : '' })}</span>
-          </span>
+          <InlineNotice tone="info" icon={<RotateCcw size={13} className="icon-spin" />}>
+            {t('client_update.downloading_package', { percent: phase.percent !== null ? ` (${phase.percent}%)` : '' })}
+          </InlineNotice>
         );
       case 'ready':
         return (

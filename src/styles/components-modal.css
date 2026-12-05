@@ -653,14 +653,6 @@
   font-weight: 500;
 }
 
-.rules-notice.is-success {
-  color: var(--status-success);
-}
-
-.rules-notice.is-error {
-  color: var(--status-danger);
-}
-
 /* README 徽章与深链分享弹窗（ShareBadgeModal） */
 .detail-modal.share-badge-modal {
   max-width: 560px;

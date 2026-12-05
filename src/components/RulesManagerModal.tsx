@@ -73,15 +73,10 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const showNotice = (msg: string, isError = false) => {
-    if (isError) showError(msg);
-    else showSuccess(msg);
-  };
-
   const handleCreateRule = async () => {
     const finalAppId = (selectedAppId === '__custom__' || !selectedAppId ? customAppId : selectedAppId).trim();
     if (!finalAppId) {
-      showNotice(t('rules.notice_select_app'), true);
+      showError(t('rules.notice_select_app'));
       return;
     }
 
@@ -89,24 +84,24 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
     try {
       if (ruleType === 'frozen') {
         if ((await onToggleRuleFrozen(finalAppId, true)) === false) return;
-        showNotice(t('rules.notice_frozen_success', { id: finalAppId }));
+        showSuccess(t('rules.notice_frozen_success', { id: finalAppId }));
       } else if (ruleType === 'hidden') {
         if ((await onToggleRuleHidden(finalAppId, true)) === false) return;
-        showNotice(t('rules.notice_hidden_success', { id: finalAppId }));
+        showSuccess(t('rules.notice_hidden_success', { id: finalAppId }));
       } else if (ruleType === 'skip') {
         if (updateRules.some((r) => r.is_frozen && normalizeId(r.app_id) === normalizeId(finalAppId))) {
-          showNotice(t('rules.notice_skip_frozen', { id: finalAppId }), true);
+          showError(t('rules.notice_skip_frozen', { id: finalAppId }));
           setIsSubmitting(false);
           return;
         }
         if (!skipVersion.trim()) {
-          showNotice(t('rules.notice_input_skip_version'), true);
+          showError(t('rules.notice_input_skip_version'));
           setIsSubmitting(false);
           return;
         }
         if (onSkipVersion) {
           if ((await onSkipVersion(finalAppId, skipVersion.trim())) === false) return;
-          showNotice(t('rules.notice_skip_success', { id: finalAppId, version: skipVersion.trim() }));
+          showSuccess(t('rules.notice_skip_success', { id: finalAppId, version: skipVersion.trim() }));
         }
       }
       setIsAddOpen(false);
@@ -114,7 +109,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       setCustomAppId('');
       setSkipVersion('');
     } catch (err) {
-      showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+      showError(t('rules.notice_save_failed', { error: String(err) }));
     } finally {
       setIsSubmitting(false);
     }
@@ -547,9 +542,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                         onClick={async () => {
                           try {
                             if ((await onSkipVersion(rule.app_id, pendingUpdate.latest_version)) === false) return;
-                            showNotice(t('rules.notice_skip_success', { id: rule.app_id, version: pendingUpdate.latest_version }));
+                            showSuccess(t('rules.notice_skip_success', { id: rule.app_id, version: pendingUpdate.latest_version }));
                           } catch (err) {
-                            showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+                            showError(t('rules.notice_save_failed', { error: String(err) }));
                           }
                         }}
                       >
@@ -563,9 +558,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                         onClick={async () => {
                           try {
                             if ((await onClearRuleSkip(rule.app_id)) === false) return;
-                            showNotice(t('rules.restore_notice_success', { id: rule.app_id }));
+                            showSuccess(t('rules.restore_notice_success', { id: rule.app_id }));
                           } catch (err) {
-                            showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+                            showError(t('rules.notice_save_failed', { error: String(err) }));
                           }
                         }}
                       >
@@ -578,9 +573,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                       onClick={async () => {
                         try {
                           if ((await onToggleRuleFrozen(rule.app_id, !rule.is_frozen)) === false) return;
-                          showNotice(rule.is_frozen ? t('rules.unlock_notice_success', { id: rule.app_id }) : t('rules.frozen_notice_success', { id: rule.app_id }));
+                          showSuccess(rule.is_frozen ? t('rules.unlock_notice_success', { id: rule.app_id }) : t('rules.frozen_notice_success', { id: rule.app_id }));
                         } catch (err) {
-                          showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+                          showError(t('rules.notice_save_failed', { error: String(err) }));
                         }
                       }}
                     >
@@ -592,9 +587,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                       onClick={async () => {
                         try {
                           if ((await onToggleRuleHidden(rule.app_id, !rule.is_hidden)) === false) return;
-                          showNotice(rule.is_hidden ? t('rules.unhide_notice_success', { id: rule.app_id }) : t('rules.hide_notice_success', { id: rule.app_id }));
+                          showSuccess(rule.is_hidden ? t('rules.unhide_notice_success', { id: rule.app_id }) : t('rules.hide_notice_success', { id: rule.app_id }));
                         } catch (err) {
-                          showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+                          showError(t('rules.notice_save_failed', { error: String(err) }));
                         }
                       }}
                     >
@@ -641,9 +636,9 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                         onClick={async () => {
                           try {
                             await onRestoreWatch(entry.app_id);
-                            showNotice(t('rules.restore_watch_notice_success', { id: entry.app_id }));
+                            showSuccess(t('rules.restore_watch_notice_success', { id: entry.app_id }));
                           } catch (err) {
-                            showNotice(t('rules.notice_save_failed', { error: String(err) }), true);
+                            showError(t('rules.notice_save_failed', { error: String(err) }));
                           }
                         }}
                       >

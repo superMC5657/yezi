@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, ReleaseAsset } from '../../types';
 import { InlineConfirmButton } from '../InlineConfirmButton';
+import { InlineNotice } from '../InlineNotice';
 import { PLATFORM_META, PlatformId } from '../../lib/platformFilter';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -237,9 +238,11 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
           )}
 
         {installError && !downloadProgress && (
-          <div style={{ marginTop: '8px', fontSize: 'var(--font-sm)', color: 'var(--status-danger)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <AlertTriangle size={12} />
-            <span>{canInstallPrimary ? t('detail.install.install_error_prefix') : t('detail.install.download_error_prefix')}{installError}</span>
+          <div style={{ marginTop: '8px' }}>
+            <InlineNotice tone="error" role="alert">
+              {canInstallPrimary ? t('detail.install.install_error_prefix') : t('detail.install.download_error_prefix')}
+              {installError}
+            </InlineNotice>
           </div>
         )}
       </div>

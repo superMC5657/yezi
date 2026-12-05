@@ -96,11 +96,7 @@
 
 /* 错误面板：复用 FilterEmptyState 结构，仅图标染警示色以区分真正的空状态 */
 .trends-error .empty-state-icon {
-  color: #dc2626;
-}
-
-[data-theme="dark"] .trends-error .empty-state-icon {
-  color: #f87171;
+  color: var(--status-danger);
 }
 
 /* 涨星徽标：灰底 + 金色涨星数，与星标一致 */
