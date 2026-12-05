@@ -109,7 +109,7 @@ describe('star characterization (real AppDetailModal path)', () => {
     expect(toasts).toEqual([]);
   });
 
-  it('re-fetches starred status when oauthUser login changes (F-32)', async () => {
+  it('re-fetches starred status when oauthUser login changes', async () => {
     hooks.fetchStarredStatus
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
@@ -147,7 +147,7 @@ describe('star characterization (real AppDetailModal path)', () => {
     expect(screen.getByRole('button', { name: '取消 GitHub 标星' })).toBeTruthy();
   });
 
-  it('discards stale starApp resolution after switching app in-place (F-32)', async () => {
+  it('discards stale starApp resolution after switching app in-place', async () => {
     let resolveStar!: (v: { starred: boolean; in_list: boolean }) => void;
     hooks.starApp.mockImplementationOnce(
       () =>

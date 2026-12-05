@@ -215,7 +215,7 @@ describe('LaunchpadSubmitModal', () => {
     expect(openedUrl.searchParams.has('homepage')).toBe(false);
   });
 
-  it('预检在途期间用户输入的应用名不会被异步回包 repo_name 覆盖（F-39a）', async () => {
+  it('预检在途期间用户输入的应用名不会被异步回包 repo_name 覆盖', async () => {
     let resolvePreflight!: (v: LaunchpadPreflightResult) => void;
     api.preflightLaunchpadSubmission.mockImplementationOnce(
       () => new Promise((resolve) => { resolvePreflight = resolve; }),

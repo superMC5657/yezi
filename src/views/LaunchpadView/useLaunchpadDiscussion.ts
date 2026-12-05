@@ -17,9 +17,7 @@ import type {
 } from '../../types';
 import type { DiscussionStatePatch, LaunchpadFeedActions } from './useLaunchpadFeed';
 
-/* ------------------------------------------------------------------ */
-/* 纯函数 reducer                                                      */
-/* ------------------------------------------------------------------ */
+/* 纯函数 reducer */
 
 /** 续页评论按 id 去重追加。 */
 export function mergeComments(
@@ -92,9 +90,7 @@ export function resolveDiscussionVotes(
   return { upvotes: Math.max(known.upvotes, d.upvote_count), upvoted: loggedIn ? known.upvoted : false };
 }
 
-/* ------------------------------------------------------------------ */
-/* Hook                                                                */
-/* ------------------------------------------------------------------ */
+/* Hook */
 
 interface UseLaunchpadDiscussionParams {
   entry: LaunchpadEntry;

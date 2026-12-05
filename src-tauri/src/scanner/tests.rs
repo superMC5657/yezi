@@ -601,9 +601,7 @@ fn test_resolve_installed_app_path_deterministic() {
     assert_eq!(std::path::PathBuf::from(resolved.unwrap()), fake_exe);
 }
 
-// ============================================================================
 // 本地开发环境专用测试（依赖本机存量软件与全盘扫描，仅按需执行: cargo test -- --ignored）
-// ============================================================================
 
 #[ignore = "requires Clash Verge shortcut installed at C:\\ProgramData\\..."]
 #[test]

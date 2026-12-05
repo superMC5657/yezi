@@ -178,6 +178,7 @@ impl Database {
         )
     }
 
+    #[cfg(test)]
     pub fn get_recently_viewed_app_ids(&self) -> Result<Vec<String>> {
         let limit = crate::config::get_project_config()
             .limits

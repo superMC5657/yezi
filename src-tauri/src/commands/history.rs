@@ -82,7 +82,7 @@ pub async fn get_recently_viewed_apps(
     )
 }
 
-// ---------- 关注订阅 ----------
+// 关注订阅
 
 #[tauri::command(rename_all = "camelCase")]
 pub fn watch_app(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
@@ -208,7 +208,7 @@ pub async fn export_backup_file(
     Ok(saved)
 }
 
-// ---------- 手动跨设备同步（导入侧；导出由前端经 getters 组装） ----------
+// 手动跨设备同步（导入侧；导出由前端经 getters 组装）
 
 /// 合并式导入用户数据：只增不删；
 /// 设置项仅接受白名单（主题/语言/缓存保鲜期/关注频率）。

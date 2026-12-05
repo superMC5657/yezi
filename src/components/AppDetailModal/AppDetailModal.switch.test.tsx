@@ -1,4 +1,4 @@
-/** 回归测试 AppDetailModal 原地切换应用时的状态重置与过期异步结果丢弃（F-32 / F-31）。 */
+/** 测试 AppDetailModal 原地切换应用时的状态重置与过期异步结果丢弃。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppDetailViewModel, ReleaseAsset } from '../../types';
@@ -95,7 +95,7 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
   };
 }
 
-describe('AppDetailModal in-place app switch (F-32)', () => {
+describe('AppDetailModal in-place app switch', () => {
   it('resets showAllAssets and isInstalling on app.id change and discards stale install error', async () => {
     let rejectInstallA!: (err: Error) => void;
     const onInstall = vi.fn(

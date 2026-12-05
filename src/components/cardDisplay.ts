@@ -21,7 +21,7 @@ export function cardDescription(
 
 /**
  * 整卡 `role="button"` 的键盘激活：只响应卡片自身的 Enter / Space，
- * 内部按钮的按键冒泡上来时不触发（F-36）；Space 不滚动页面。
+ * 内部按钮的按键冒泡上来时不触发；Space 不滚动页面。
  */
 export function cardActivationKeyDown(onActivate: () => void): React.KeyboardEventHandler<HTMLElement> {
   return (e) => {

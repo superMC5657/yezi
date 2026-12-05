@@ -1246,7 +1246,7 @@ describe('图标唯一通道：icon-ready → admitIconHit（无窗口总线）'
     expect(next['acme/atlas'].icon).toBe('');
   });
 
-  it('精选 apps 为空时仍正常渲染有效未收录趋势行而非隐藏为空态（F-30b）', async () => {
+  it('精选 apps 为空时仍正常渲染有效未收录趋势行而非隐藏为空态', async () => {
     trendingHtml = trendingHtmlFixture();
     enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (repos) =>
       repos.map((r) =>

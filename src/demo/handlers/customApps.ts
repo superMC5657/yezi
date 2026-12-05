@@ -136,7 +136,7 @@ export function handleMarkCustomSubmitted(a: InvokeArgs): DraftEntryWire {
   return setStatus(e, 'submitted', prUrl);
 }
 
-// -- Issue 预填（对齐 `normalize_pr_item` + `pr_single_payload_json`）-----------
+// Issue 预填（对齐 `normalize_pr_item` + `pr_single_payload_json`）
 
 const IDENTIFIER_KEY_RANK: Record<string, number> = { windows: 0, linux: 1, macos: 2, android: 3, ios: 4 };
 

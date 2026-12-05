@@ -3,17 +3,6 @@ use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
 
 impl Database {
-    pub fn get_icon_cache_url(&self, cache_key: &str) -> Result<Option<String>> {
-        let cleaned = clean(cache_key);
-        if cleaned.is_empty() {
-            return Ok(None);
-        }
-        self.query_scalar_opt(
-            "SELECT remote_url FROM icon_cache_meta WHERE cache_key = ?1",
-            params![cleaned],
-        )
-    }
-
     pub fn save_icon_cache_url(&self, cache_key: &str, remote_url: &str) -> Result<()> {
         let clean_key = clean(cache_key);
         let clean_url = clean(remote_url);

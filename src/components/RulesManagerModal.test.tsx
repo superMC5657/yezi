@@ -1,4 +1,4 @@
-/** 回归测试 RulesManagerModal 筛选标签计数与搜索同源（F-39）、大小写归一化（F-31）与错误处理。 */
+/** 测试 RulesManagerModal 筛选标签计数与搜索同源、大小写归一化与错误处理。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '../i18n';
@@ -48,7 +48,7 @@ describe('RulesManagerModal', () => {
     ],
   ]);
 
-  it('derives all tab CountBadge values from filterQuery-filtered items (F-39)', () => {
+  it('derives all tab CountBadge values from filterQuery-filtered items', () => {
     const { container } = render(
       <RulesManagerModal
         isOpen
@@ -82,7 +82,7 @@ describe('RulesManagerModal', () => {
     expect(getTabBadgeCounts(container)).toEqual([5, 1, 1, 1, 2]);
   });
 
-  it('matches mixed-case rule app_id against normalized updatesById and catches row mutation failures (F-31)', async () => {
+  it('matches mixed-case rule app_id against normalized updatesById and catches row mutation failures', async () => {
     const onSkipVersion = vi.fn(async () => {});
     const onToggleRuleFrozen = vi.fn(async () => {
       throw new Error('ipc failure');
@@ -114,7 +114,7 @@ describe('RulesManagerModal', () => {
     });
   });
 
-  it('suppresses success notice and keeps add-rule form open when handlers return false (F-38A)', async () => {
+  it('suppresses success notice and keeps add-rule form open when handlers return false', async () => {
     const onSkipVersion = vi.fn(async () => false);
     const onClearRuleSkip = vi.fn(async () => false);
     const onToggleRuleFrozen = vi.fn(async () => false);

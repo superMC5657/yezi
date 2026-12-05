@@ -248,8 +248,8 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         }
     };
 
-    // ---- hero：分类互斥，分类先后由该分类最高分决定；分类内从前 HERO_POOL 名里按访问种子挑一款。
-    //      「少推这类」分类只在其余分类凑不满时补位 ----
+    // hero：分类互斥，分类先后由该分类最高分决定；分类内从前 HERO_POOL 名里按访问种子挑一款。
+    //      「少推这类」分类只在其余分类凑不满时补位
     let mut hero: Vec<FeaturedPick> = Vec::new();
     let mut hero_cats: HashSet<String> = HashSet::new();
     for allow_dismissed in [false, true] {
@@ -304,7 +304,7 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         .fold(f64::MIN, f64::max)
         .max(1e-9);
 
-    // ---- because_you ----
+    // because_you
     let mut seed_cats: HashSet<String> = HashSet::new();
     let mut because_count = 0usize;
     if let Some(p) = personal {
@@ -365,7 +365,7 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         }
     }
 
-    // ---- fresh（非 rich，或 rich 但 because_you 不足 2 排时补位）----
+    // fresh（非 rich，或 rich 但 because_you 不足 2 排时补位）
     if state != ProfileState::Rich || because_count < 2 {
         let cutoff = date_string_days_ago(input.now_secs, FRESH_WINDOW_DAYS);
         let mut fresh: Vec<&Scored> = ranked
@@ -412,7 +412,7 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         }
     }
 
-    // ---- category_pick ----
+    // category_pick
     let want_cats = match state {
         ProfileState::Warm => 1,
         _ => 2,
@@ -478,8 +478,8 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         });
     }
 
-    // ---- explore（仅 rich）：SHELF_SIZE 个不同分类各出 1 款代表作（分类质量前 N 的精品池里按访问种子挑）。
-    // 分类先取少接触分类（按访问种子轮换先后）；不足 SHELF_SIZE 个时，按画像权重从低到高补其余分类 ----
+    // explore（仅 rich）：SHELF_SIZE 个不同分类各出 1 款代表作（分类质量前 N 的精品池里按访问种子挑）。
+    // 分类先取少接触分类（按访问种子轮换先后）；不足 SHELF_SIZE 个时，按画像权重从低到高补其余分类
     if state == ProfileState::Rich {
         let p = profile.expect("rich implies profile");
         let weight = |cat: &str| p.category_weights.get(cat).copied().unwrap_or(0.0);
@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     fn dismissed_category_leaves_explore_and_category_pick_in_every_state() {
-        // rich：media 权重为 0，原本会进探索
+        // rich：media 权重为 0，被抑制后不进入探索或分类精选
         let rich = page(&with_category_feedback(rich_raw(), "media"), true, 3, None);
         assert_eq!(rich.profile_state, ProfileState::Rich);
         assert!(!shelf_categories(&rich).contains(&"media".to_string()));

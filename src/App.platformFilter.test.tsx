@@ -647,7 +647,7 @@ describe('App cross-view counts match visible content', () => {
     expect(seenCounts).not.toContain(null);
   });
 
-  it('search view renders FilterEmptyState with reset when platforms are empty or filter out raw search hits (F-29)', async () => {
+  it('search view renders FilterEmptyState with reset when platforms are empty or filter out raw search hits', async () => {
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
     render(<App />);
 

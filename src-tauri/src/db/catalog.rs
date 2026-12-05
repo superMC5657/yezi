@@ -196,6 +196,7 @@ impl Database {
     }
 
     /// 清单同步权威覆盖：单事务内清空旧远端条目并写入最新收录清单全部条目。
+    #[cfg(test)]
     pub fn replace_catalog_apps(&self, items: &[CatalogItem]) -> Result<()> {
         self.with_immediate_transaction(|| self.replace_catalog_apps_in_tx(items))
     }
@@ -245,19 +246,6 @@ impl Database {
         } else {
             Ok(None)
         }
-    }
-
-    /// 查询 canonical id 是否存在于 `catalog_apps`。
-    pub fn exists_catalog_app(&self, id: &str) -> Result<bool> {
-        let cleaned =
-            crate::forge::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
-        if cleaned.is_empty() {
-            return Ok(false);
-        }
-        self.record_exists(
-            "SELECT 1 FROM catalog_apps WHERE id = ?1 LIMIT 1",
-            params![cleaned],
-        )
     }
 
     /// 从应用详情回写更新 `catalog_apps` 对应行（stale 跳过；仅更新表内已存在行，不插入未收录应用）。

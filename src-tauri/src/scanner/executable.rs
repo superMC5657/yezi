@@ -1693,7 +1693,7 @@ mod path_resolution_tests {
 
     #[test]
     fn build_tokens_excludes_owner_prefix_and_generic_server_segment() {
-        // 回归 F-16：mozilla/pdf.js 不得产出 mozilla；org/code-server 不得产出 org/code/server。
+        // mozilla/pdf.js 不得产出 mozilla；org/code-server 不得产出 org/code/server。
         let mut cfg1 = ScanConfig::from("pdf.js");
         let pdf_tokens = AppScanner::build_tokens("PDF.js", "mozilla/pdf.js", "pdf.js", &mut cfg1);
         assert!(

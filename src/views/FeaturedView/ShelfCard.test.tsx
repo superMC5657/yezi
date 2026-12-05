@@ -1,4 +1,4 @@
-/** 测试精选页货架卡片 `ShelfCard`：内容、整卡打开详情、主操作与反馈菜单不冒泡（F-36）。 */
+/** 测试精选页货架卡片 `ShelfCard`：内容、整卡打开详情、主操作与反馈菜单不冒泡。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
@@ -64,7 +64,7 @@ describe('ShelfCard', () => {
     expect(card.querySelector('.btn-install')?.getAttribute('data-badge')).toBe('managed');
   });
 
-  it('nested button keys do not open detail; Space on the card does and prevents scrolling (F-36)', () => {
+  it('nested button keys do not open detail; Space on the card does and prevents scrolling', () => {
     const { card, onOpenDetail } = renderCard();
     const install = card.querySelector('.btn-install') as HTMLButtonElement;
     fireEvent.keyDown(install, { key: 'Enter' });

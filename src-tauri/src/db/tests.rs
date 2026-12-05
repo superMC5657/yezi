@@ -738,13 +738,17 @@ fn test_cataloged_flags_fail_closed_default_and_backfill() {
 #[test]
 fn test_icon_cache_meta_crud() {
     let db = fixtures::test_db();
-    assert_eq!(db.get_icon_cache_url("agalwood_Motrix.png").unwrap(), None);
+    assert_eq!(
+        db.get_icon_cache_record("agalwood_Motrix.png").unwrap(),
+        None
+    );
 
     db.save_icon_cache_url("agalwood_Motrix.png", "https://github.com/agalwood.png")
         .unwrap();
     assert_eq!(
-        db.get_icon_cache_url("agalwood_Motrix.png")
+        db.get_icon_cache_record("agalwood_Motrix.png")
             .unwrap()
+            .map(|(u, _)| u)
             .as_deref(),
         Some("https://github.com/agalwood.png")
     );
@@ -756,15 +760,19 @@ fn test_icon_cache_meta_crud() {
     )
     .unwrap();
     assert_eq!(
-        db.get_icon_cache_url("agalwood_Motrix.png")
+        db.get_icon_cache_record("agalwood_Motrix.png")
             .unwrap()
+            .map(|(u, _)| u)
             .as_deref(),
         Some("https://raw.githubusercontent.com/agalwood/Motrix/HEAD/public/app-icon.png")
     );
 
     // 删除单条缓存记录
     db.delete_icon_cache_url("agalwood_Motrix.png").unwrap();
-    assert_eq!(db.get_icon_cache_url("agalwood_Motrix.png").unwrap(), None);
+    assert_eq!(
+        db.get_icon_cache_record("agalwood_Motrix.png").unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -818,11 +826,6 @@ fn test_icon_cycle_crud() {
         .unwrap()
         .expect("cycle exists by repo");
     assert_eq!(fetched_by_repo.app_id, app_id);
-
-    // 5. 删除记录
-    assert!(db.delete_icon_cycle(app_id).unwrap());
-    assert!(!db.delete_icon_cycle(app_id).unwrap());
-    assert!(db.get_icon_cycle(app_id).unwrap().is_none());
 }
 
 #[test]
@@ -913,28 +916,14 @@ fn test_icon_cycle_set_level() {
     };
     db.upsert_icon_cycle(&item).unwrap();
 
-    // 1. 使用 set_icon_cycle_level 切换到 level 2
-    db.set_icon_cycle_level(app_id, 2).unwrap();
-    let after_l2 = db.get_icon_cycle(app_id).unwrap().unwrap();
-    assert_eq!(after_l2.level, 2);
-    assert_eq!(after_l2.selected_url, "https://example.com/ls_l2.png");
-    assert!(after_l2.updated_at >= 1000);
-
-    // 2. set_icon_cycle_level 切换到 level 3
-    db.set_icon_cycle_level(app_id, 3).unwrap();
-    let after_l3 = db.get_icon_cycle(app_id).unwrap().unwrap();
-    assert_eq!(after_l3.level, 3);
-    assert_eq!(after_l3.selected_url, "https://example.com/ls_l3.png");
-
-    // 3. set_icon_cycle_selected 显式覆盖 selected_url 和 cache_file
     db.set_icon_cycle_selected(app_id, 2, "https://custom.com/icon.png", "custom.png")
         .unwrap();
     let custom = db.get_icon_cycle(app_id).unwrap().unwrap();
     assert_eq!(custom.level, 2);
     assert_eq!(custom.selected_url, "https://custom.com/icon.png");
     assert_eq!(custom.cache_file, "custom.png");
+    assert!(custom.updated_at >= 1000);
 
-    // 5. 辅助方法 url_for_level 验证
     assert_eq!(item.url_for_level(1), Some("https://example.com/ls_l1.png"));
     assert_eq!(item.url_for_level(2), Some("https://example.com/ls_l2.png"));
     assert_eq!(item.url_for_level(3), Some("https://example.com/ls_l3.png"));
@@ -1519,8 +1508,7 @@ fn test_detail_refresh_keeps_pinned_l5_badge() {
 
 #[test]
 fn test_cycle_recovery_paths_preserve_pinned() {
-    // 恢复路径（set_icon_cycle_level / set_icon_cycle_selected）不改变 pinned：
-    // 文件缺失重下等自动恢复永不丢失用户手动选择状态。
+    // 自动恢复路径（set_icon_cycle_selected）不改变用户手动选择状态 pinned
     let db = fixtures::test_db();
     let app_id = "pinned/recovery";
     let cycle = AppIconCycle {
@@ -1543,13 +1531,11 @@ fn test_cycle_recovery_paths_preserve_pinned() {
     db.set_icon_cycle_selected(app_id, 2, "https://cdn.simpleicons.org/recovery", "re.png")
         .unwrap();
     assert!(db.get_icon_cycle(app_id).unwrap().unwrap().pinned);
-    db.set_icon_cycle_level(app_id, 2).unwrap();
-    assert!(db.get_icon_cycle(app_id).unwrap().unwrap().pinned);
 }
 
 #[test]
 fn test_cycle_restore_fresh_requires_row_and_file() {
-    // 03 过期刷新：恢复路径与请求路径同口径判鲜（行 7 天有效 + 文件 7 天新鲜双检），
+    // 过期刷新：恢复路径与请求路径同口径判鲜（行 7 天有效 + 文件 7 天新鲜双检），
     // 任一过期即走下载分支；pinned 选择不受判鲜影响（落库经 set_icon_cycle_selected 保持）。
     let now = crate::now_secs();
     let fresh_row = AppIconCycle {

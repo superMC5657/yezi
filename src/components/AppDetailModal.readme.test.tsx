@@ -112,7 +112,7 @@ describe('readme characterization (real AppDetailModal path)', () => {
     expect(screen.getAllByText('fixture for readme characterization').length).toBeGreaterThan(0);
   });
 
-  it('handles malformed percent-encoded and metacharacter #anchors safely (F-25)', async () => {
+  it('handles malformed percent-encoded and metacharacter #anchors safely', async () => {
     const scrollSpy = vi.fn();
     const container = renderModal(
       [

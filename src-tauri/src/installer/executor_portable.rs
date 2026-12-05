@@ -1340,7 +1340,7 @@ mod extract_guard_tests {
 
     #[test]
     fn tar_multi_root_preserves_top_level_dirs_without_collision() {
-        // 回归 F-13：多顶层目录（bin/、lib/、etc/）绝不能无条件剥离首段导致拍扁覆盖。
+        // 多顶层目录（bin/、lib/、etc/）不剥离首段，避免拍扁覆盖。
         let dir = tempfile::tempdir().unwrap();
         let tar_path = dir.path().join("multi.tar");
         {
@@ -1402,7 +1402,7 @@ mod extract_guard_tests {
 
     #[test]
     fn portable_zip_mid_upgrade_failure_preserves_existing_v1_files() {
-        // 回归 F-09：升级 ZIP 中途失败（即使先写同名文件再超限）绝不得破坏或删除原有 v1 文件。
+        // 升级 ZIP 中途失败（即使先写同名文件再超限）不破坏或删除原有 v1 文件。
         let dir = tempfile::tempdir().unwrap();
         let v1_zip = dir.path().join("v1.zip");
         write_zip(

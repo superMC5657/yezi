@@ -13,9 +13,7 @@ import { tauriApi } from './api';
 import { admitIconHit, resolveIconWithBuffer } from './iconStore';
 import { normalizeId } from './normalizeId';
 
-/* ------------------------------------------------------------------ */
-/* A. 容量、口径与字段判定                                             */
-/* ------------------------------------------------------------------ */
+/* A. 容量、口径与字段判定 */
 
 /** 富卡池 TTL：12h（坐标元数据日内几乎不变，与 DOFORCE 快照同口径）。 */
 export const REPO_ENRICH_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -114,9 +112,7 @@ function stripCatalogAnnotations(summary: AppSummary): AppSummary {
   return rest as AppSummary;
 }
 
-/* ------------------------------------------------------------------ */
-/* B. M1 卡片表与已确认 Other 表                                       */
-/* ------------------------------------------------------------------ */
+/* B. M1 卡片表与已确认 Other 表 */
 
 const cardPool = new Map<string, { timestamp: number; data: AppSummary }>();
 const confirmedOtherPool = new Map<string, number>();
@@ -185,7 +181,7 @@ export function markConfirmedOthersFreshNow(keys?: readonly string[] | null): vo
 }
 
 /** 移除单键已确认标记。 */
-export function unmarkRepoConfirmedOther(key: string): void {
+function unmarkRepoConfirmedOther(key: string): void {
   const k = normalizeId(key);
   if (k) confirmedOtherPool.delete(k);
 }
@@ -261,7 +257,7 @@ export function sweepExpiredRepoEnrichCache(): void {
 }
 
 /** 按键驱逐卡片与已确认 Other 标记。 */
-export function evictRepoEnrichKeys(keys: Iterable<string>): void {
+function evictRepoEnrichKeys(keys: Iterable<string>): void {
   for (const raw of keys) {
     const k = normalizeId(raw);
     if (!k) continue;
@@ -308,7 +304,7 @@ export function peekFreshRepoCard(key: string, now = Date.now()): AppSummary | u
 }
 
 /** 读新鲜且平台已落定的富卡：具平台，或空平台且已确认 Other。 */
-export function peekFreshSettledRepoCard(key: string, now = Date.now()): AppSummary | undefined {
+function peekFreshSettledRepoCard(key: string, now = Date.now()): AppSummary | undefined {
   const hit = peekFreshRepoCard(key, now);
   if (!hit) return undefined;
   if (hasConcretePlatforms(hit.platforms)) return hit;
@@ -386,9 +382,7 @@ export function snapshotRepoCardsForRepos(repos: readonly TrendRepo[]): Record<s
   return out;
 }
 
-/* ------------------------------------------------------------------ */
-/* C. 字段合并与 diff                                                  */
-/* ------------------------------------------------------------------ */
+/* C. 字段合并与 diff */
 
 /** 图标粘性合并：`data:` 原样透出，其余经 `resolveIconWithBuffer` 合并。 */
 export function mergeIconSticky(prev: AppSummary | undefined, next: AppSummary): AppSummary {
@@ -513,9 +507,7 @@ function emptyRichBaseline(): AppSummary {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* D. 行水合与占位治愈                                                 */
-/* ------------------------------------------------------------------ */
+/* D. 行水合与占位治愈 */
 
 function lookupPooledCard(keys: readonly string[]): AppSummary | undefined {
   for (const k of keys) {
@@ -609,9 +601,7 @@ export function hydrateRowFromSharedEnrich(row: AppSummary): AppSummary {
   return { ...healed, ...patch };
 }
 
-/* ------------------------------------------------------------------ */
-/* E. 视图写回                                                         */
-/* ------------------------------------------------------------------ */
+/* E. 视图写回 */
 
 /** 写入卡片（任意平台态）；收录卡由池入口跳过。 */
 export function recordSharedRepoCards(rows: readonly AppSummary[]): void {
@@ -674,9 +664,7 @@ export function clearPrivateSharedRepoCards(): void {
   privateRepoIds.clear();
 }
 
-/* ------------------------------------------------------------------ */
-/* F. 详情落定合入与治愈扇出                                           */
-/* ------------------------------------------------------------------ */
+/* F. 详情落定合入与治愈扇出 */
 
 /** 详情匹配键全集（id / owner-repo 归一）。 */
 export function detailHealKeysFor(id: string, owner: string, repo: string): string[] {
@@ -801,9 +789,7 @@ export function upsertRepoCardFromDetail(
   return heal;
 }
 
-/* ------------------------------------------------------------------ */
-/* G. 批量水合                                                         */
-/* ------------------------------------------------------------------ */
+/* G. 批量水合 */
 
 interface HydrateCardsOptions {
   catalogApps?: readonly AppSummary[];

@@ -306,7 +306,7 @@ pub async fn get_similar_apps(
 #[cfg(test)]
 mod catalog_platform_tests {
     use crate::models::ReleaseAsset;
-    use crate::release_assets::platforms_from_assets;
+    use crate::release_assets::{platforms_from_assets_with_gate, SizeGate};
 
     fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
@@ -325,7 +325,7 @@ mod catalog_platform_tests {
     #[test]
     fn linux_only_release_must_not_be_labeled_windows() {
         let assets = vec![asset("app-1.0_amd64.deb"), asset("app-1.0.AppImage")];
-        let plats = platforms_from_assets(&assets);
+        let plats = platforms_from_assets_with_gate(&assets, SizeGate::Strict);
         assert_eq!(plats, vec!["linux".to_string()]);
     }
 
@@ -335,20 +335,20 @@ mod catalog_platform_tests {
             asset("app-arm64-v8a-release.apk"),
             asset("app-armeabi-v7a-release.apk"),
         ];
-        let plats = platforms_from_assets(&assets);
+        let plats = platforms_from_assets_with_gate(&assets, SizeGate::Strict);
         assert_eq!(plats, vec!["android".to_string()]);
     }
 
     #[test]
     fn unknown_only_assets_yield_explicit_empty_vec() {
         let assets = vec![asset("checksums.txt"), asset("README.md")];
-        let plats = platforms_from_assets(&assets);
+        let plats = platforms_from_assets_with_gate(&assets, SizeGate::Strict);
         assert!(plats.is_empty());
     }
 
     #[test]
     fn empty_assets_yield_explicit_empty_vec() {
-        let plats = platforms_from_assets(&[]);
+        let plats = platforms_from_assets_with_gate(&[], SizeGate::Strict);
         assert!(plats.is_empty());
     }
 }

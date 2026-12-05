@@ -280,7 +280,10 @@ fn test_load_split_cached_bytes_self_heals_empty_cache_file_and_meta() {
         load_split_cached_bytes(icons_dir, &db, &IconRef::new(cat_url, "png"), true, None);
     assert_eq!(cat_hit.as_deref(), Some(&png_bytes[..]));
     assert_eq!(
-        db.get_icon_cache_url(&cat_fname).unwrap().as_deref(),
+        db.get_icon_cache_record(&cat_fname)
+            .unwrap()
+            .map(|(u, _)| u)
+            .as_deref(),
         Some(cat_url)
     );
 }
@@ -452,14 +455,20 @@ fn write_icon_file_failure_keeps_old_files_and_meta() {
     );
     assert!(fname.is_empty(), "write into a missing dir must fail");
     let expected = hash_icon_filename(url, "png");
-    assert_eq!(db.get_icon_cache_url(&expected).unwrap(), None);
+    assert_eq!(db.get_icon_cache_record(&expected).unwrap(), None);
 
     let icons_dir = root.path().join("icons");
     std::fs::create_dir_all(&icons_dir).unwrap();
     let ok = write_icon_file(&icons_dir, Some(&db), &IconRef::new(url, "png"), true, png);
     assert_eq!(ok, expected);
     assert!(icons_dir.join(&ok).is_file());
-    assert_eq!(db.get_icon_cache_url(&ok).unwrap().as_deref(), Some(url));
+    assert_eq!(
+        db.get_icon_cache_record(&ok)
+            .unwrap()
+            .map(|(u, _)| u)
+            .as_deref(),
+        Some(url)
+    );
 }
 
 #[tokio::test]
@@ -560,9 +569,7 @@ async fn get_or_fetch_icon_deduplicates_concurrent_downloads_via_singleflight() 
     assert!(root.path().join(&cycle.cache_file).is_file());
 }
 
-// ---------------------------------------------------------------------------
 // IconFetch 世代通道
-// ---------------------------------------------------------------------------
 
 #[test]
 fn icon_lane_maps_ctx_to_lane_and_expected_gen() {

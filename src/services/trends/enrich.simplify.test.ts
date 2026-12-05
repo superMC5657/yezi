@@ -158,7 +158,7 @@ describe('enrichTrendRepos forceRefresh', () => {
     expect(out.get('acme/atlas')?.description).toBe('old');
   });
 
-  it('透传 board 参数至 tauriApi.enrichTrendRepos 以支持跨榜 stale-board 门控 (F-20)', async () => {
+  it('透传 board 参数至 tauriApi.enrichTrendRepos 以支持跨榜 stale-board 门控', async () => {
     const backend = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockImplementation(async (rs) => rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })));

@@ -138,13 +138,14 @@ fn eval_motrix_v2_5_2_multi_host_and_cache_heal() {
     let mut cached = win_x64.assets.clone();
     for a in &mut cached {
         if a.name == "Motrix-2.5.2-x64.zip" || a.name == "Motrix-2.5.2-arm64.zip" {
-            a.os = "windows".to_string(); // 模拟旧逻辑污染缓存
+            a.os = "windows".to_string(); // 模拟缓存中的错误 OS 标注
         }
     }
-    heal_release_assets(
+    heal_release_assets_with_gate(
         &mut cached,
         "Motrix",
         TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
     );
     assert_eq!(
         cached

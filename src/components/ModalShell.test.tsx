@@ -204,7 +204,7 @@ describe('ModalShell', () => {
     });
   });
 
-  describe('sibling layer visual stacking (F-35)', () => {
+  describe('sibling layer visual stacking', () => {
     it('gives a newly opened base modal higher z-index even when mounted earlier in DOM', () => {
       const Harness = () => {
         const [firstOpen, setFirstOpen] = useState(true);

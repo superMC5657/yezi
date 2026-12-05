@@ -154,10 +154,6 @@ pub(crate) fn decide_shallow_release(
     }
 }
 
-// ---------------------------------------------------------------------------
-// deep adapter：`fetch_app_detail` 详情路径（repo + README + Checksum Manifest + 平台推导的上游）
-// ---------------------------------------------------------------------------
-
 /// deep adapter 输入（均为借用；`cached_detail` 仅 ReuseStale 时 clone）。
 pub(crate) struct DetailReleaseInput<'a> {
     pub outcome: &'a EtagGetOutcome,
@@ -269,10 +265,6 @@ pub(crate) fn decide_detail_release(
     }
 }
 
-// ---------------------------------------------------------------------------
-// release touch/save/stale 效应收敛（shallow + deep 调用点同一 interface）
-// ---------------------------------------------------------------------------
-
 /// 执行 release 请求后的缓存副作用：`touch` 时刷新详情 `cached_at`，有 ETag 时落库条件请求缓存。
 pub(crate) fn apply_release_cache_effects(
     db: &crate::db::Database,
@@ -348,7 +340,7 @@ mod tests {
         }
     }
 
-    // ---- shallow：Fresh ----
+    // shallow：Fresh
 
     #[test]
     fn shallow_fresh_resolves_tag_body_and_save_intent() {
@@ -393,7 +385,7 @@ mod tests {
         }
     }
 
-    // ---- shallow：304（ETag Cache 条件请求缓存 touch/save/回退同一 interface） ----
+    // shallow：304（ETag Cache 条件请求缓存 touch/save/回退同一 interface）
 
     #[test]
     fn shallow_not_modified_restores_payload_and_touches() {
@@ -457,7 +449,7 @@ mod tests {
         );
     }
 
-    // ---- shallow：失败穿透 ----
+    // shallow：失败穿透
 
     #[test]
     fn shallow_failed_prefers_payload_then_row_then_catalog() {
@@ -498,7 +490,7 @@ mod tests {
         assert_eq!(err, ShallowError::Miss(ShallowMiss::OfflineWithoutCache));
     }
 
-    // ---- deep ----
+    // deep
 
     #[test]
     fn apply_release_cache_effects_saves_etag_and_touches_without_error() {

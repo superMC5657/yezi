@@ -332,7 +332,7 @@ export function selectFavoritesViewApps(
   return [...platformFilteredApps, ...deduped];
 }
 
-// ---------- 全局合并显示与本地收录标记 ----------
+// 全局合并显示与本地收录标记
 
 /** 自维护 overlay 开关默认值：开（关闭即隐藏全部 custom 行）。 */
 const SHOW_CUSTOM_DEFAULT = true;
@@ -504,7 +504,7 @@ export function selectMergedCatalogApps(
   return out;
 }
 
-// ---------- 在线/趋势行 `is_cataloged` 显式标注 ----------
+// 在线/趋势行 `is_cataloged` 显式标注
 
 /** catalog id 集（含行别名归一，去空去重）。 */
 export function buildCatalogIdSet(catalogApps: readonly AppSummary[]): Set<string> {

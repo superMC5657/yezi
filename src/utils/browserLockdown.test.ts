@@ -118,7 +118,7 @@ describe('browserLockdown', () => {
       document.body.removeChild(link);
     });
 
-    it('does not swallow in-page #anchor links in capture phase (F-25b)', () => {
+    it('does not swallow in-page #anchor links in capture phase', () => {
       initBrowserLockdown((url) => tauriApi.openUrl(url));
       const mocked = vi.mocked(tauriApi.openUrl);
       mocked.mockClear();

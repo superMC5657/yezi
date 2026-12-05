@@ -133,11 +133,6 @@ pub fn platforms_from_assets_with_gate(
     platforms_from_raw_assets(&raw, size_gate)
 }
 
-/// 从已有 `ReleaseAsset` 切片推导支持的平台列表（走集合上下文消歧与严格体积门禁）。
-pub fn platforms_from_assets(assets: &[ReleaseAsset]) -> Vec<String> {
-    platforms_from_assets_with_gate(assets, SizeGate::Strict)
-}
-
 /// 对一组原始/未过滤 `ReleaseAsset` 执行原地分类刷新（不过滤条目，用于多源 provider 解析与缓存刷新）。
 pub fn refresh_assets_classification(assets: &mut [ReleaseAsset]) {
     let raw = RawAsset::from_release_assets(assets);
@@ -177,13 +172,4 @@ pub fn heal_release_assets_with_gate(
 
     rank::sort_assets_for_host(releases, repo, host);
     collect_platforms(releases.iter().map(|a| (a.os.as_str(), a.name.as_str())))
-}
-
-/// 缓存详情/严格资产集合自愈入口（`SizeGate::Strict`），返回推导出的平台列表。
-pub fn heal_release_assets(
-    releases: &mut Vec<ReleaseAsset>,
-    repo: &str,
-    host: TargetHost,
-) -> Vec<String> {
-    heal_release_assets_with_gate(releases, repo, host, SizeGate::Strict)
 }

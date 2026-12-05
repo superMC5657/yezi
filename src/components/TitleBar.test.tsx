@@ -120,7 +120,7 @@ describe('TitleBar 搜索输入与触发时机', () => {
     expect(onSearchChange).toHaveBeenCalledWith('codex');
   });
 
-  it('模态弹窗打开时忽略 Ctrl+K / Cmd+K，不抢夺焦点 (F-36)', () => {
+  it('模态弹窗打开时忽略 Ctrl+K / Cmd+K，不抢夺焦点', () => {
     const { input } = renderTitleBar();
     const modal = document.createElement('div');
     modal.setAttribute('role', 'dialog');
@@ -151,7 +151,7 @@ describe('TitleBar 搜索输入与触发时机', () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it('按 Escape 时关闭搜索历史下拉框并失焦 (F-36)', async () => {
+  it('按 Escape 时关闭搜索历史下拉框并失焦', async () => {
     mocks.getSearchHistory.mockResolvedValue(['rustdesk', 'vscode']);
     const { container, input } = renderTitleBar();
 

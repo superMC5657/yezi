@@ -68,9 +68,7 @@ import {
   sortByHealthyScore,
 } from './parse';
 
-/* ------------------------------------------------------------------ */
-/* A. 榜单定义、数据源抓取与 L1/L2 缓存读取                           */
-/* ------------------------------------------------------------------ */
+/* A. 榜单定义、数据源抓取与 L1/L2 缓存读取 */
 
 type TimeBoardId = 'daily' | 'weekly' | 'monthly';
 type TrendGainKey = 'today' | 'week' | 'month';
@@ -374,9 +372,7 @@ export async function fetchTrendsResult(
   throw new Error(`[trends] unknown board: ${String(board)}`);
 }
 
-/* ------------------------------------------------------------------ */
-/* B. 模块内部持久化、镜像合并、lite 补验、settle 与治愈总线         */
-/* ------------------------------------------------------------------ */
+/* B. 模块内部持久化、镜像合并、lite 补验、settle 与治愈总线 */
 
 function boardRepoKeys(repos: readonly TrendRepo[] | undefined): Set<string> {
   const out = new Set<string>();
@@ -897,9 +893,7 @@ function applyRepoCardHealToMirror(
   return next ?? prev;
 }
 
-/* ------------------------------------------------------------------ */
-/* C. TrendBoardSession 控制器                                        */
-/* ------------------------------------------------------------------ */
+/* C. TrendBoardSession 控制器 */
 
 export interface TrendMirrorState {
   enrichedApps: Record<string, AppSummary>;
