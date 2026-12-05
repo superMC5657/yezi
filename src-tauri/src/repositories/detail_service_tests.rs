@@ -206,9 +206,7 @@ fn release_json(tag: &str, asset_name: &str) -> String {
     .to_string()
 }
 
-// ---------------------------------------------------------------------------
 // 完整详情
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn ttl_hit_serves_cached_detail_without_network() {
@@ -410,9 +408,7 @@ fn prefetch_reads_all_three_detail_etags() {
     assert_eq!(got.readme_payload.as_deref(), Some("p3"));
 }
 
-// ---------------------------------------------------------------------------
 // platforms-lite
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn platforms_lite_github_fresh_404_and_offline_states() {
@@ -642,9 +638,7 @@ fn platforms_lite_stale_row_heals_misclassified_maccy_assets_and_respects_catalo
     assert_eq!(with_catalog, vec!["macos".to_string(), "ios".to_string()]);
 }
 
-// ---------------------------------------------------------------------------
 // 轻量 Release
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn lightweight_release_without_force_reads_local_tiers_only() {

@@ -630,16 +630,11 @@ fn is_path_locked(locked: &[String], path: &str) -> bool {
     locked.iter().any(|raw| {
         let entry = raw.trim();
         !entry.is_empty()
-            && (entry == "*"
-                || entry == target
-                || target.starts_with(&format!("{entry}.")))
+            && (entry == "*" || entry == target || target.starts_with(&format!("{entry}.")))
     })
 }
 
-fn get_json_path<'a>(
-    root: &'a serde_json::Value,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
+fn get_json_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     let mut cur = root;
     for seg in path.split('.') {
         cur = cur.as_object()?.get(seg)?;
@@ -647,11 +642,7 @@ fn get_json_path<'a>(
     Some(cur)
 }
 
-fn set_json_path(
-    root: &mut serde_json::Value,
-    path: &str,
-    val: serde_json::Value,
-) -> bool {
+fn set_json_path(root: &mut serde_json::Value, path: &str, val: serde_json::Value) -> bool {
     let mut parts = path.split('.').peekable();
     let mut cur = root;
     while let Some(seg) = parts.next() {
@@ -746,10 +737,7 @@ fn parse_and_lock_external_config(
 
 fn is_valid_https_url(raw: &str, require_domain_host: bool) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\\')
-        || trimmed.chars().any(char::is_whitespace)
-    {
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
         return false;
     }
     let Ok(url) = reqwest::Url::parse(trimmed) else {
@@ -805,12 +793,7 @@ fn sanitize_https_field(
     }
 }
 
-fn sanitize_repo_field(
-    field: &mut String,
-    compiled: &str,
-    name: &str,
-    warnings: &mut Vec<String>,
-) {
+fn sanitize_repo_field(field: &mut String, compiled: &str, name: &str, warnings: &mut Vec<String>) {
     if is_valid_repo_coord(field) {
         *field = field.trim().to_string();
     } else {
@@ -1101,7 +1084,8 @@ pub fn get_project_config() -> &'static ProjectConfig {
             match parsed {
                 Ok((locked, mut warnings)) => {
                     let _ = CONFIG_SOURCE.set(format!("external({})", path.display()));
-                    let mut effective = sanitize_external_overrides(locked, &compiled, &mut warnings);
+                    let mut effective =
+                        sanitize_external_overrides(locked, &compiled, &mut warnings);
                     for w in warnings {
                         push_startup_warning(w);
                     }
@@ -1509,12 +1493,14 @@ mod tests {
     #[test]
     fn external_zero_logging_fields_fall_back_to_compiled() {
         let compiled = ProjectConfig::default();
-        let mut external = ProjectConfig::default();
-        external.logging = LoggingConfig {
-            keep_days: 0,
-            max_total_mb: 0,
-            max_single_file_mb: 0,
-            rotation_keep_count: 0,
+        let external = ProjectConfig {
+            logging: LoggingConfig {
+                keep_days: 0,
+                max_total_mb: 0,
+                max_single_file_mb: 0,
+                rotation_keep_count: 0,
+            },
+            ..Default::default()
         };
         let mut warnings = Vec::new();
         let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
@@ -1639,11 +1625,9 @@ mod tests {
         let mut compiled = ProjectConfig::default();
         compiled.compile_locks.locked = vec!["network.api_timeout_seconds".to_string()];
         compiled.runtime.strict_errors = !cfg!(debug_assertions);
-        let (merged, warnings) = parse_and_lock_external_config(
-            "[cache]\ndetail_ttl_minutes = 30\n",
-            &compiled,
-        )
-        .expect("payload must parse");
+        let (merged, warnings) =
+            parse_and_lock_external_config("[cache]\ndetail_ttl_minutes = 30\n", &compiled)
+                .expect("payload must parse");
         assert_eq!(merged.cache.detail_ttl_minutes, 30);
         assert_eq!(merged.compile_locks, compiled.compile_locks);
         assert_eq!(merged.runtime.strict_errors, compiled.runtime.strict_errors);
@@ -1652,16 +1636,17 @@ mod tests {
         let mut wildcard_compiled = ProjectConfig::default();
         wildcard_compiled.compile_locks.locked = vec!["*".to_string()];
         wildcard_compiled.runtime.strict_errors = !cfg!(debug_assertions);
-        let (wc_merged, wc_warnings) = parse_and_lock_external_config(
-            "# empty overrides\n",
-            &wildcard_compiled,
-        )
-        .expect("payload must parse");
+        let (wc_merged, wc_warnings) =
+            parse_and_lock_external_config("# empty overrides\n", &wildcard_compiled)
+                .expect("payload must parse");
         assert_eq!(
             wc_merged.runtime.strict_errors,
             wildcard_compiled.runtime.strict_errors
         );
-        assert!(wc_warnings.is_empty(), "unexpected warnings: {wc_warnings:?}");
+        assert!(
+            wc_warnings.is_empty(),
+            "unexpected warnings: {wc_warnings:?}"
+        );
     }
 
     #[test]
@@ -1715,11 +1700,20 @@ mod tests {
         let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
         assert_eq!(sanitized.trends.doforce_url, compiled.trends.doforce_url);
         let warning = warnings.join("\n");
-        assert!(!warning.contains("secret123"), "raw token leaked: {warning}");
+        assert!(
+            !warning.contains("secret123"),
+            "raw token leaked: {warning}"
+        );
         assert!(!warning.contains("sig=abc"), "raw sig leaked: {warning}");
-        assert!(warning.contains("token=***"), "missing masked token: {warning}");
+        assert!(
+            warning.contains("token=***"),
+            "missing masked token: {warning}"
+        );
         assert!(warning.contains("sig=***"), "missing masked sig: {warning}");
-        assert!(warning.contains("tag=v1"), "non-sensitive param dropped: {warning}");
+        assert!(
+            warning.contains("tag=v1"),
+            "non-sensitive param dropped: {warning}"
+        );
     }
 
     #[test]

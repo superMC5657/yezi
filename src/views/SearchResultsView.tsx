@@ -102,7 +102,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
   }, [activeOnlineApps, catalogApps, apps, localApps]);
   const annotate = useRowAnnotator(apps, localApps);
 
-  // ---- 本地段分页：首屏 20，按钮或哨兵 +20；换词或结果集真变化时回到首屏 ----
+  // 本地段分页：首屏 20，按钮或哨兵 +20；换词或结果集变化时回到首屏
   const [visibleCount, setVisibleCount] = useState(SEARCH_LOCAL_PAGE);
   const prevQueryRef = useRef(searchQuery);
   const prevAppsRef = useRef<AppSummary[]>(apps);

@@ -171,7 +171,7 @@ describe('useMyAppsState：平台过滤视图', () => {
   });
 });
 
-describe('useMyAppsState：更新走无校验确认与全局锁（F-27）', () => {
+describe('useMyAppsState：更新走无校验确认与全局锁', () => {
   it('单项更新命中 UNVERIFIED_ASSET_MARKER 时挂起确认，确认后 allowUnverified=true 完成并清更新项', async () => {
     mocks.getCachedUpdates.mockResolvedValue([
       { app_id: 'acme/win', app_name: 'win', current_version: '1.0.0', latest_version: '2.0.0', changelog: '' },

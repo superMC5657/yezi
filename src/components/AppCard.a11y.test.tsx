@@ -1,4 +1,4 @@
-/** 回归测试 AppCard 嵌套按钮键盘冒泡拦截与 Space 防滚动（F-36）。 */
+/** 测试 AppCard 嵌套按钮键盘冒泡拦截与 Space 防滚动。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '../i18n';
@@ -31,7 +31,7 @@ function makeSummary(): AppSummary {
   };
 }
 
-describe('AppCard keyboard accessibility (F-36)', () => {
+describe('AppCard keyboard accessibility', () => {
   it('ignores Enter/Space keydowns bubbling from nested action buttons', () => {
     const onOpenDetail = vi.fn();
     const onQuickInstall = vi.fn();

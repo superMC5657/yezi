@@ -1,4 +1,4 @@
-/** 静态契约测试：禁止 src/components 引用未在 src/styles 中定义的 CSS 变量（F-37）。 */
+/** 静态契约测试：禁止 src/components 引用未在 src/styles 中定义的 CSS 变量。 */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +16,7 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-describe('CSS custom property references in src/components (F-37)', () => {
+describe('CSS custom property references in src/components', () => {
   it('only references CSS variables defined in src/styles', () => {
     const defined = new Set<string>();
     for (const file of walk(stylesDir)) {

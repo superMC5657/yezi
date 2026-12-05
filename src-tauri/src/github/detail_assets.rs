@@ -35,18 +35,6 @@ pub fn platforms_with_catalog_priority_and_gate(
         })
 }
 
-/// 一步完成：先查收录库平台（非空即用），为空或未收录时从 Release 资产推导。
-pub fn platforms_with_catalog_priority(
-    releases: &[ReleaseAsset],
-    catalog_platforms: Option<&[String]>,
-) -> Vec<String> {
-    platforms_with_catalog_priority_and_gate(
-        releases,
-        catalog_platforms,
-        crate::release_assets::SizeGate::Strict,
-    )
-}
-
 /// 清理并重排缓存详情中的安装包、平台与收录精校元数据。
 pub fn heal_cached_detail(
     detail: &mut crate::models::AppDetail,
@@ -90,8 +78,12 @@ mod tests {
     use super::*;
     use crate::release_assets::{
         checksum_asset_platform_eligible_for, is_checksum_manifest_asset, is_valid_installer_asset,
-        platforms_from_assets, ONE_MB_BYTES,
+        platforms_from_assets_with_gate, SizeGate, ONE_MB_BYTES,
     };
+
+    fn strict_platforms(assets: &[ReleaseAsset]) -> Vec<String> {
+        platforms_from_assets_with_gate(assets, SizeGate::Strict)
+    }
 
     #[test]
     fn test_is_valid_installer_asset_filters() {
@@ -173,21 +165,21 @@ mod tests {
             make_asset("app-1.0.tar.gz", 20_000_000),
             make_asset("app-source.zip", 15_000_000),
         ];
-        assert!(platforms_from_assets(&source_only).is_empty());
+        assert!(strict_platforms(&source_only).is_empty());
 
         // 纯校验和与文档：platforms 必须置空
         let docs_only = vec![
             make_asset("checksums.txt", 5_000_000),
             make_asset("app.sig", 2_000_000),
         ];
-        assert!(platforms_from_assets(&docs_only).is_empty());
+        assert!(strict_platforms(&docs_only).is_empty());
 
         // 占位包 (<= 1MB)：platforms 必须置空
         let stub_only = vec![make_asset("app-setup.exe", 500_000)];
-        assert!(platforms_from_assets(&stub_only).is_empty());
+        assert!(strict_platforms(&stub_only).is_empty());
 
         // 空资产列表：platforms 必须置空
-        assert!(platforms_from_assets(&[]).is_empty());
+        assert!(strict_platforms(&[]).is_empty());
     }
 
     #[test]
@@ -214,7 +206,7 @@ mod tests {
             make_asset("stub.exe", 500_000),      // <= 1MB，被过滤
         ];
 
-        let plats = platforms_from_assets(&mixed);
+        let plats = strict_platforms(&mixed);
         assert_eq!(
             plats,
             vec![
@@ -226,10 +218,7 @@ mod tests {
 
         // macOS .app.zip (bad case: Maccy.app.zip) must derive ["macos"], never ["windows"]
         let maccy_assets = vec![make_asset("Maccy.app.zip", 5_288_775)];
-        assert_eq!(
-            platforms_from_assets(&maccy_assets),
-            vec!["macos".to_string()]
-        );
+        assert_eq!(strict_platforms(&maccy_assets), vec!["macos".to_string()]);
 
         // .app.tar.gz is a binary bundle archive, not a source tarball
         assert!(is_valid_installer_asset("Maccy.app.tar.gz", 5_288_775));
@@ -245,7 +234,7 @@ mod tests {
             make_asset("tiny-linux-x86_64", 500_000),
         ];
         assert_eq!(
-            platforms_from_assets(&bare_unix),
+            strict_platforms(&bare_unix),
             vec!["macos".to_string(), "linux".to_string()]
         );
         assert!(!is_valid_installer_asset("README-linux", 2_000_000));
@@ -393,26 +382,26 @@ mod tests {
             "ios".to_string(),
         ];
         assert_eq!(
-            platforms_with_catalog_priority(&releases, Some(&curated)),
+            platforms_with_catalog_priority_and_gate(&releases, Some(&curated), SizeGate::Strict),
             curated
         );
 
         // 收录库仅含 ios 且无 release 二进制时，仍保留收录库的 ios
         let ios_only = vec!["ios".to_string()];
         assert_eq!(
-            platforms_with_catalog_priority(&[], Some(&ios_only)),
+            platforms_with_catalog_priority_and_gate(&[], Some(&ios_only), SizeGate::Strict),
             ios_only
         );
 
         // 收录库为空 [] 时回退 Release 推导
         assert_eq!(
-            platforms_with_catalog_priority(&releases, Some(&[])),
+            platforms_with_catalog_priority_and_gate(&releases, Some(&[]), SizeGate::Strict),
             vec!["windows".to_string()]
         );
 
         // 未收录（None）走 Release 推导
         assert_eq!(
-            platforms_with_catalog_priority(&releases, None),
+            platforms_with_catalog_priority_and_gate(&releases, None, SizeGate::Strict),
             vec!["windows".to_string()]
         );
     }

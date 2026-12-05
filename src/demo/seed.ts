@@ -9,9 +9,7 @@ import { DAY_SECS } from './handlers/common';
  * 版本号由目录数据动态派生以保持自洽。
  */
 
-// ---------------------------------------------------------------------------
 // 已安装
-// ---------------------------------------------------------------------------
 
 /** 后端实际写入的 `install_method`：资产类型（`asset.kind`）或本机扫描导入。 */
 type SeedInstallMethod = 'msi' | 'setup_exe' | 'portable_zip' | 'system_import';
@@ -98,9 +96,7 @@ export function buildSeedInstalled(now: number): InstalledApp[] {
   return out;
 }
 
-// ---------------------------------------------------------------------------
 // 星标 / 关注 / 最近浏览 / 搜索历史
-// ---------------------------------------------------------------------------
 
 export const SEED_FAVORITES: readonly string[] = [
   'rustdesk/rustdesk', 'localsend/localsend', 'obsproject/obs-studio', 'keepassxreboot/keepassxc',
@@ -145,9 +141,7 @@ export function buildSeedUpdateRules(now: number): UpdateRule[] {
   ];
 }
 
-// ---------------------------------------------------------------------------
 // 关注提醒：关注的应用发布了新版本（待处理 + 已「知道了」）
-// ---------------------------------------------------------------------------
 
 export interface SeedWatchNotifications {
   pending: WatchUpdatedPayload[];

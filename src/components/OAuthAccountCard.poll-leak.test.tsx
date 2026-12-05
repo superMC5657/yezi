@@ -120,7 +120,7 @@ describe('OAuthAccountCard poll lifecycle', () => {
     expect(oauthDevicePollMock).toHaveBeenCalledTimes(2);
   });
 
-  it('oauthDeviceStart 在途时卸载不再调用 openUrl 也不调度轮询 (F-38)', async () => {
+  it('oauthDeviceStart 在途时卸载不再调用 openUrl 也不调度轮询', async () => {
     let resolveStart!: (value: {
       device_code: string;
       user_code: string;

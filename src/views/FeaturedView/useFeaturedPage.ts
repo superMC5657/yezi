@@ -58,7 +58,7 @@ export function useFeaturedPage(allowedIds: readonly string[], visitSeed: number
 
   const reload = useCallback(() => setReloadSeq((n) => n + 1), []);
 
-  // ---- 负反馈：卡片就地淡出，不补位、不重排；失败恢复 ----
+  // 负反馈：卡片就地淡出，不补位、不重排；失败恢复
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const dismiss = useCallback(
     async (appId: string, scope: FeedbackScope, category: string): Promise<boolean> => {

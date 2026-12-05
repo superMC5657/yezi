@@ -163,26 +163,6 @@ impl CatalogService {
         super::http::get_with_etag(client, canonical_url, api_base, base_headers, cached_etag).await
     }
 
-    pub async fn fetch_developer_profile(
-        &self,
-        developer: &str,
-        token: Option<&str>,
-    ) -> Result<DeveloperProfile, String> {
-        // 无缓存上下文的入口：etag 为 None 即普通 GET。
-        // 持有 DB 的调用方使用 fetch_developer_profile_with_cache，并经
-        // db.get_etag/save_etag 持久化（见 `commands::forge::get_developer_profile`）。
-        Ok(self
-            .fetch_developer_profile_with_cache(
-                developer,
-                token,
-                CachedEtagPayload::default(),
-                CachedEtagPayload::default(),
-                None,
-            )
-            .await?
-            .profile)
-    }
-
     /// ETag 感知的开发者画像拉取：并发请求 `/users/{dev}` 与 `/users/{dev}/repos`，
     /// 304 从缓存载荷恢复，401 上报登录过期，失败或限流时降级本地目录兜底。
     pub async fn fetch_developer_profile_with_cache(

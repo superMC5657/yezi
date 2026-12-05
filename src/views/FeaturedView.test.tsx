@@ -367,7 +367,7 @@ describe('FeaturedView: platform filter empty state', () => {
     expect(onOpenDetail).toHaveBeenCalledWith(APPS[8].id);
   });
 
-  it('HeroBanner 嵌套按钮键盘事件不冒泡触发 onOpenDetail，直接按 Space 阻止滚动并打开详情（F-36）', async () => {
+  it('HeroBanner 嵌套按钮键盘事件不冒泡触发 onOpenDetail，直接按 Space 阻止滚动并打开详情', async () => {
     const onOpenDetail = vi.fn();
     renderView({ onOpenDetail });
     const hero = await screen.findByTestId('featured-hero');
@@ -387,7 +387,7 @@ describe('FeaturedView: platform filter empty state', () => {
     expect(onOpenDetail).toHaveBeenCalledTimes(1);
   });
 
-  it('精选页加载失败时展示错误空态与重试按钮，点击重试恢复展示（F-38）', async () => {
+  it('精选页加载失败时展示错误空态与重试按钮，点击重试恢复展示', async () => {
     vi.mocked(tauriApi.getFeaturedPage)
       .mockRejectedValueOnce(new Error('network fail'))
       .mockResolvedValueOnce({

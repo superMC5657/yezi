@@ -39,7 +39,7 @@ describe('sanitizeHtml attacker cases', () => {
     expect(blocked).not.toContain('data:text/html');
   });
 
-  it('blocks control-char and whitespace obfuscated javascript/vbscript schemes (F-24a)', () => {
+  it('blocks control-char and whitespace obfuscated javascript/vbscript schemes', () => {
     const cases = [
       '<a href="java&#x09;script:alert(1)">tab-entity</a>',
       '<a href="java\tscript:alert(1)">raw-tab</a>',
@@ -56,7 +56,7 @@ describe('sanitizeHtml attacker cases', () => {
     }
   });
 
-  it('enforces strict URL scheme allowlist and forbids asset:/tauri:/data: on a[href] (F-24b/c)', () => {
+  it('enforces strict URL scheme allowlist and forbids asset:/tauri:/data: on a[href]', () => {
     // Disallowed schemes on a[href] and img[src]
     const blocked = [
       '<a href="asset://localhost/secret">asset</a>',
@@ -93,7 +93,7 @@ describe('sanitizeHtml attacker cases', () => {
     expect(resolved).toContain('src="https://raw.githubusercontent.com/o/r/HEAD/assets/logo.png"');
   });
 
-  it('strips inline style attributes to prevent clickjacking and external CSS IP leaks (F-24d)', () => {
+  it('strips inline style attributes to prevent clickjacking and external CSS IP leaks', () => {
     const out = sanitizeHtml(
       '<div style="position:fixed;inset:0;z-index:999999;background:url(https://attacker.test/px)">hi</div>',
     );
@@ -103,7 +103,7 @@ describe('sanitizeHtml attacker cases', () => {
     expect(out).not.toContain('attacker.test');
   });
 
-  it('sanitizes img srcset per candidate while preserving data:image base64 commas (F-24e)', () => {
+  it('sanitizes img srcset per candidate while preserving data:image base64 commas', () => {
     const mixed = sanitizeHtml(
       '<img srcset="data:image/png;base64,iVBORw0KGgo= 2x, https://example.com/a.png 1x, asset://localhost/x.png 3x, data:image/svg+xml;base64,PHN2Zz4= 4x, java&#x09;script:alert(1) 1x">',
     );
@@ -119,7 +119,7 @@ describe('sanitizeHtml attacker cases', () => {
     expect(allBad).not.toContain('srcset');
   });
 
-  it('does not add target="_blank" or rel to in-page #anchor links (F-25a)', () => {
+  it('does not add target="_blank" or rel to in-page #anchor links', () => {
     const anchor = sanitizeHtml('<a href="#getting-started" target="_blank" rel="noopener">Jump</a>');
     expect(anchor).toContain('href="#getting-started"');
     expect(anchor).not.toContain('target=');

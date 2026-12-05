@@ -238,32 +238,6 @@ impl Database {
         })
     }
 
-    /// 更新当前图标轮换级别，并在对应级别 URL 非空时同步切换 `selected_url`（保留 `pinned`）。
-    pub fn set_icon_cycle_level(&self, app_id: &str, level: i32) -> Result<()> {
-        let cleaned = clean(app_id);
-        if cleaned.is_empty() {
-            return Ok(());
-        }
-        let now = now_secs();
-        self.exec_write(
-            r#"
-            UPDATE app_icon_cycles
-            SET level = ?1,
-                selected_url = CASE ?1
-                    WHEN 1 THEN CASE WHEN l1_url != '' THEN l1_url ELSE selected_url END
-                    WHEN 2 THEN CASE WHEN l2_url != '' THEN l2_url ELSE selected_url END
-                    WHEN 3 THEN CASE WHEN l3_url != '' THEN l3_url ELSE selected_url END
-                    WHEN 4 THEN CASE WHEN l4_url != '' THEN l4_url ELSE selected_url END
-                    ELSE selected_url
-                END,
-                updated_at = ?2
-            WHERE app_id = ?3
-            "#,
-            params![level, now, cleaned],
-        )?;
-        Ok(())
-    }
-
     /// 更新当前图标轮换级别及选中的 URL 和本地缓存文件路径（保留 `pinned`）。
     pub fn set_icon_cycle_selected(
         &self,
@@ -289,19 +263,6 @@ impl Database {
             params![level, clean(selected_url), clean(cache_file), now, cleaned],
         )?;
         Ok(())
-    }
-
-    /// 删除指定 `app_id` 的图标轮换记录。
-    pub fn delete_icon_cycle(&self, app_id: &str) -> Result<bool> {
-        let cleaned = clean(app_id);
-        if cleaned.is_empty() {
-            return Ok(false);
-        }
-        let rows = self.exec_write(
-            "DELETE FROM app_icon_cycles WHERE app_id = ?1",
-            params![cleaned],
-        )?;
-        Ok(rows > 0)
     }
 
     /// 查询 `icon_cache_meta` TTL 记录 `(remote_url, cached_at)`。
