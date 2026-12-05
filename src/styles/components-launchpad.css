@@ -148,10 +148,24 @@
   font: inherit;
   cursor: pointer;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
-.launchpad-maker-link:hover span {
+.launchpad-maker-link > span:last-child {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.launchpad-maker-link:hover > span:last-child {
   text-decoration: underline;
+}
+
+.launchpad-launched,
+.launchpad-category {
+  flex-shrink: 0;
 }
 
 .launchpad-maker-note {
