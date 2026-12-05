@@ -136,8 +136,8 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
     expect(screen.queryByText('AlphaTool')).toBeNull();
 
-    // 切换到「已锁定」标签
-    fireEvent.click(screen.getByRole('tab', { name: /已锁定/ }));
+    // 切换到「锁定」标签
+    fireEvent.click(screen.getByRole('tab', { name: /锁定/ }));
     expect(screen.getByText('scrcpy')).toBeTruthy();
     expect(screen.queryByText('Neovim')).toBeNull();
 
@@ -233,8 +233,8 @@ describe('InstalledView redesigned workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '全部更新' }));
     await waitFor(() => expect(onBatchUpdateAll).toHaveBeenCalled());
 
-    // 「有更新」筛选签仅留可更新行
-    fireEvent.click(screen.getByRole('tab', { name: '有更新 1' }));
+    // 「更新」筛选签仅留可更新行
+    fireEvent.click(screen.getByRole('tab', { name: '更新 1' }));
     expect(screen.queryByText('scrcpy')).toBeNull();
     expect(screen.getByText('Neovim')).toBeTruthy();
   });
@@ -271,7 +271,7 @@ describe('InstalledView redesigned workbench', () => {
     const { container, rerender } = render(
       <InstalledView installedApps={INSTALLED_LIST} updates={[]} onLaunch={() => {}} onUninstall={() => {}} />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: '有更新 0' }));
+    fireEvent.click(screen.getByRole('tab', { name: '更新 0' }));
     expect(screen.getByText('已是最新版本')).toBeTruthy();
 
     rerender(
@@ -442,7 +442,7 @@ describe('InstalledView redesigned workbench', () => {
         onUninstall={() => {}}
       />,
     );
-    expect(screen.getByRole('tab', { name: '有更新 1' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: '更新 1' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByText('scrcpy')).toBeNull();
     expect(onFocusConsumed).toHaveBeenCalledTimes(1);
   });
@@ -485,10 +485,10 @@ describe('InstalledView counts follow the in-page search and platform filter', (
     };
 
     expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
-    check({ 全部: 3, 有更新: 1, 已锁定: 2, 下载: 0 });
+    check({ 全部: 3, 更新: 1, 锁定: 2, 下载: 0 });
 
     fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neo' } });
-    check({ 全部: 2, 有更新: 1, 已锁定: 1, 下载: 0 });
+    check({ 全部: 2, 更新: 1, 锁定: 1, 下载: 0 });
   });
 
   it('shows a platform-filter empty state with a reset action when every installed app is filtered out', () => {

@@ -155,10 +155,10 @@ describe('PendingView grouping and empty states', () => {
     const { container } = await renderPending({
       entries: entries,
     });
-    // 四个互斥顶层 Tab：草稿 / 待提交 / 已提交 / 已归档；页头无计数
+    // 四个互斥顶层 Tab：草稿 / 本地收录 / 提交 / 归档；页头无计数
     expect(container.querySelector('.pending-header .count-badge')).toBeNull();
     const tabs = Array.from(container.querySelectorAll('.segmented-item')).map((el) => el.textContent ?? '');
-    expect(tabs).toEqual(['草稿 1', '待提交 2', '已提交 1', '已归档 1']);
+    expect(tabs).toEqual(['草稿 1', '本地收录 2', '提交 1', '归档 1']);
     // 默认草稿分组仅见 o/a
     const listText = () => container.querySelector('.pending-list')?.textContent ?? '';
     expect(listText()).toContain('o/a');
@@ -174,12 +174,14 @@ describe('PendingView grouping and empty states', () => {
     expect(screen.getAllByText('本地收录').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByTestId('pending-collect-local')).toBeNull();
     expect(screen.getByTestId('pending-submit-pr')).toBeTruthy();
-    // 已提交仅见 submitted，Issue 链接可见
+    // 提交分组仅见 submitted，富卡显「已提交」状态徽标且 Issue 链接可见
     fireEvent.click(screen.getByTestId('pending-tab-submitted'));
     expect(listText()).toContain('o/b');
     expect(listText()).not.toContain('o/col');
     expect(listText()).not.toContain('o/lc');
     expect(screen.getByText('https://github.com/x/y/pull/1')).toBeTruthy();
+    fireEvent.click(screen.getByText('o/b'));
+    expect(screen.getByText('已提交')).toBeTruthy();
     // 已归档
     fireEvent.click(screen.getByTestId('pending-tab-archived'));
     expect(listText()).toContain('o/c');
@@ -396,7 +398,7 @@ describe('PendingView 草稿字段可改性与锁定规则', () => {
         ],
       onNotify: onNotify,
     });
-    fireEvent.click(screen.getByText('已归档'));
+    fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('owner1/repo1'));
 
     const dupBtn = screen.getByTestId('pending-duplicate');
@@ -424,7 +426,7 @@ describe('PendingView 草稿字段可改性与锁定规则', () => {
     await renderPending({
       entries: [draftEntry({ id: 'arch/one', archived: true })],
     });
-    fireEvent.click(screen.getByText('已归档'));
+    fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('arch/one'));
 
     // 后链路一律富卡：无新建式表单页，不展保存/输入
@@ -736,7 +738,7 @@ describe('PendingView 顶层三态切 Tab 联动（右侧详情/批量栏/操作
       entries: fourStateEntries(),
       gate: gateProvider,
     });
-    fireEvent.click(screen.getByText('已归档'));
+    fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('o/arch'));
     // 富卡只读：无表单保存/输入，展黄标 + 已归档徽标 + 复制按钮
     expect(screen.queryByText('保存草稿')).toBeNull();
@@ -932,7 +934,7 @@ describe('PendingView 标记为未提交（submitted → collected，二次确�
       gate: gateProvider,
       api: { withdrawSubmitted: vi.fn().mockResolvedValue(undefined) },
     });
-    fireEvent.click(screen.getByText('已归档'));
+    fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('arch/one'));
     expect(screen.getByText('已转正归档')).toBeTruthy();
     expect(screen.queryByTestId('pending-withdraw-submitted')).toBeNull();
@@ -1245,9 +1247,9 @@ describe("PendingView 国际化（中英语言切换）", () => {
     });
     expect(screen.getByText("收录")).toBeTruthy();
     expect(screen.getByText("草稿")).toBeTruthy();
-    expect(screen.getByText("待提交")).toBeTruthy();
-    expect(screen.getByText("已提交")).toBeTruthy();
-    expect(screen.getByText("已归档")).toBeTruthy();
+    expect(screen.getByText("本地收录")).toBeTruthy();
+    expect(screen.getByText("提交")).toBeTruthy();
+    expect(screen.getByText("归档")).toBeTruthy();
 
     // 空态点击“新建草稿”：展示“仓库与标识”分节
     fireEvent.click(screen.getByText("新建草稿"));
@@ -1269,7 +1271,7 @@ describe("PendingView 国际化（中英语言切换）", () => {
     });
     expect(screen.getByText("Pending")).toBeTruthy();
     expect(screen.getByText("Drafts")).toBeTruthy();
-    expect(screen.getByText("Ready to Submit")).toBeTruthy();
+    expect(screen.getByText("Local Library")).toBeTruthy();
     expect(screen.getByText("Submitted")).toBeTruthy();
     expect(screen.getByText("Archived")).toBeTruthy();
 
@@ -1403,7 +1405,7 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
     const { container } = await renderPending({
       entries: entries,
     });
-    expect(tabTexts(container)).toEqual(['草稿 1', '待提交 2', '已提交 1', '已归档 1']);
+    expect(tabTexts(container)).toEqual(['草稿 1', '本地收录 2', '提交 1', '归档 1']);
     expect(container.querySelector('.pending-segment-row')).toBeNull();
     const expected: Record<string, string[]> = {
       draft: ['o/a'],
@@ -1417,7 +1419,7 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
     }
   });
 
-  it('lands on the first non-empty tab on mount (draft empty → 待提交)', async () => {
+  it('lands on the first non-empty tab on mount (draft empty → 本地收录)', async () => {
     await i18n.changeLanguage('zh-CN');
     const entries = [
       draftEntry({ id: 'o/col', status: 'collected' }),
@@ -1428,7 +1430,7 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
       entries: entries,
     });
     expect(screen.getByTestId('pending-tab-to_submit').getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByTestId('pending-tab-to_submit').textContent).toBe('待提交 2');
+    expect(screen.getByTestId('pending-tab-to_submit').textContent).toBe('本地收录 2');
     expect(listItemIds(container)).toEqual(['o/col', 'o/lc']);
   });
 
@@ -1461,7 +1463,7 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
       selectedPlatforms: new Set(['macos']),
       onResetPlatformFilter: onResetPlatformFilter,
     });
-    expect(tabTexts(container)).toEqual(['草稿 1', '待提交 0', '已提交 1', '已归档 0']);
+    expect(tabTexts(container)).toEqual(['草稿 1', '本地收录 0', '提交 1', '归档 0']);
     expect(listItemIds(container)).toEqual(['o/mac']);
     fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
     expect(listItemIds(container)).toEqual([]);
