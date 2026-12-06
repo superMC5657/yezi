@@ -292,7 +292,7 @@ mod tests {
             version_source: VersionSource::Manual,
             installed_at: 0,
             install_method: "system_import".into(),
-            install_scope: String::new(),
+            install_scope: None,
             install_path: String::new(),
             asset_name: String::new(),
             asset_sha256: String::new(),

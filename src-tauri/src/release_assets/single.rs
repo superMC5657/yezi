@@ -231,7 +231,6 @@ pub fn has_explicit_installer_keyword(stem_lower: &str) -> bool {
         "install",
         "bootstrapper",
         "websetup",
-        "sfx",
     ];
     if KEYWORDS.iter().any(|kw| contains_word(stem_lower, kw)) {
         return true;
@@ -281,7 +280,7 @@ pub fn classify_single(filename: &str) -> SingleClassification {
             arch_match.arch,
             arch_match.explicit,
         )
-    } else if n.ends_with(".msix") {
+    } else if n.ends_with(".msix") || n.ends_with(".msixbundle") {
         (
             AssetKind::Other,
             true,

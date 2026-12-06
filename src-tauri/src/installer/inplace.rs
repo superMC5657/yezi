@@ -1,8 +1,8 @@
 use super::paths;
 use super::plan;
 use super::portable::{
-    clean_portable_binary_name, create_dir_all_tracked, rename_dir_with_retry, sibling_temp_dir,
-    unpack_archive_to_staging, StagingDirGuard,
+    clean_portable_binary_name, create_dir_all_tracked, is_windows_lock_error,
+    rename_with_retry_using, sibling_temp_dir, unpack_archive_to_staging, StagingDirGuard,
 };
 use super::AssetKind;
 use crate::release_assets::DetectedOs;
@@ -58,40 +58,24 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn is_lock_error(err: &io::Error) -> bool {
-    err.kind() == io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
-}
-
-fn rename_file_with_retry<F>(from: &Path, to: &Path, mut rename_fn: F) -> io::Result<()>
-where
-    F: FnMut(&Path, &Path) -> io::Result<()>,
-{
-    let mut last_err: Option<io::Error> = None;
-    for attempt in 0..5 {
-        match rename_fn(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                let transient = cfg!(target_os = "windows") && is_lock_error(&e);
-                last_err = Some(e);
-                if !transient || attempt == 4 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
+/// 校验本地目标路径合法性：拒绝空路径、控制字符及 Windows UNC 网络路径。
+fn validate_safe_local_path(path: &Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("目标路径不能为空".to_string());
     }
-    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(format!("目标路径包含非法控制字符: {}", path.display()));
+    }
+    if paths::is_windows_network_path(&raw) {
+        return Err(format!("拒绝写入网络共享路径 (UNC): {}", path.display()));
+    }
+    Ok(())
 }
 
 /// 预检目标父目录是否位于安全本地路径且当前进程拥有写权限。
 pub fn preflight_parent_writable(parent_dir: &Path) -> Result<(), String> {
-    let raw = parent_dir.to_string_lossy();
-    if paths::is_windows_network_path(&raw) {
-        return Err(format!(
-            "拒绝写入网络共享路径 (UNC): {}",
-            parent_dir.display()
-        ));
-    }
+    validate_safe_local_path(parent_dir)?;
     if !parent_dir.is_dir() {
         return Err(format!("目标父目录不存在: {}", parent_dir.display()));
     }
@@ -118,10 +102,7 @@ pub fn preflight_parent_writable(parent_dir: &Path) -> Result<(), String> {
 
 /// 校验并解析单文件原地替换的安全目标（保护外部包管理器与系统目录；普通用户软链更新其真实目标并保持软链完整）。
 pub fn resolve_safe_file_target(target_file: &Path) -> Result<PathBuf, String> {
-    let raw = target_file.to_string_lossy();
-    if raw.trim().is_empty() || paths::is_windows_network_path(&raw) {
-        return Err(format!("目标文件路径非法: {}", target_file.display()));
-    }
+    validate_safe_local_path(target_file)?;
 
     if let Some((pm, pkg)) = plan::detect_external_pm(target_file, None) {
         let cmd = pm.suggested_upgrade_command(pkg.as_deref(), "app");
@@ -237,8 +218,8 @@ where
         let existed = resolved_target.exists();
         let bak_path = if existed {
             let bak = sibling_temp_file(&resolved_target, "bak")?;
-            rename_file_with_retry(&resolved_target, &bak, &mut rename_fn).map_err(|e| {
-                if is_lock_error(&e) {
+            rename_with_retry_using(&resolved_target, &bak, &mut rename_fn).map_err(|e| {
+                if is_windows_lock_error(&e) {
                     format!(
                         "无法替换目标文件（可能应用正在运行或文件被占用）({})，请关闭应用后重试: {}",
                         resolved_target.display(),
@@ -258,10 +239,10 @@ where
         };
 
         if let Err(swap_err) =
-            rename_file_with_retry(stage_guard.path(), &resolved_target, &mut rename_fn)
+            rename_with_retry_using(stage_guard.path(), &resolved_target, &mut rename_fn)
         {
             if let Some(ref bak) = bak_path {
-                return match rename_file_with_retry(bak, &resolved_target, &mut rename_fn) {
+                return match rename_with_retry_using(bak, &resolved_target, &mut rename_fn) {
                     Ok(()) => Err(format!(
                         "切换新版本文件失败，已回滚恢复旧版本 ({}): {}",
                         resolved_target.display(),
@@ -287,7 +268,7 @@ where
             let _ = std::fs::remove_file(bak);
         }
     } else {
-        rename_file_with_retry(stage_guard.path(), &resolved_target, &mut rename_fn).map_err(
+        rename_with_retry_using(stage_guard.path(), &resolved_target, &mut rename_fn).map_err(
             |e| {
                 format!(
                     "原子替换目标文件失败 ({}): {}",
@@ -510,22 +491,17 @@ fn collect_relative_paths(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Re
     Ok(())
 }
 
-pub(crate) fn overlay_external_dedicated_dir_with<F>(
+pub(crate) fn overlay_external_dedicated_dir_with_tokens<F>(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_dir: &Path,
+    extra_tokens: &[&str],
     mut move_fn: F,
 ) -> Result<PathBuf, String>
 where
     F: FnMut(&Path, &Path) -> io::Result<()>,
 {
-    let raw = target_dir.to_string_lossy();
-    if paths::is_windows_network_path(&raw) {
-        return Err(format!(
-            "拒绝写入网络共享路径 (UNC): {}",
-            target_dir.display()
-        ));
-    }
+    validate_safe_local_path(target_dir)?;
     let meta = std::fs::symlink_metadata(target_dir)
         .map_err(|e| format!("目标目录不存在或无法访问 ({}): {}", target_dir.display(), e))?;
     if !meta.file_type().is_dir() {
@@ -535,16 +511,19 @@ where
         ));
     }
 
-    let dir_token = target_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let app_tokens = if dir_token.is_empty() {
-        Vec::new()
-    } else {
-        vec![dir_token]
-    };
+    let mut app_tokens: Vec<String> = Vec::new();
+    if let Some(dir_name) = target_dir.file_name().and_then(|s| s.to_str()) {
+        let tok = plan::normalize_token(dir_name);
+        if !tok.is_empty() {
+            app_tokens.push(tok);
+        }
+    }
+    for raw in extra_tokens {
+        let tok = plan::normalize_token(raw);
+        if !tok.is_empty() && !app_tokens.contains(&tok) {
+            app_tokens.push(tok);
+        }
+    }
     if plan::is_shared_or_protected_dir(
         target_dir,
         if cfg!(target_os = "windows") {
@@ -597,7 +576,7 @@ where
                     return Err(format!("创建备份子目录失败: {}", e));
                 }
             }
-            if let Err(e) = rename_dir_with_retry_using(&dest_file, &bak_file, &mut move_fn) {
+            if let Err(e) = rename_with_retry_using(&dest_file, &bak_file, &mut move_fn) {
                 ledger.rollback(&mut move_fn);
                 return Err(format!(
                     "覆盖旧文件失败（可能应用正在运行或文件被占用）({}): {}",
@@ -608,7 +587,7 @@ where
             ledger.backed_up.push((dest_file.clone(), bak_file));
         }
 
-        if let Err(e) = rename_dir_with_retry_using(&src_file, &dest_file, &mut move_fn) {
+        if let Err(e) = rename_with_retry_using(&src_file, &dest_file, &mut move_fn) {
             ledger.rollback(&mut move_fn);
             return Err(format!(
                 "提交新版本文件失败 ({})，已回滚还原所有文件: {}",
@@ -619,41 +598,45 @@ where
         ledger.created_files.push(dest_file);
     }
 
-    // 成功：StagingDirGuard 与 backup_guard 析构自动清理临时/备份目录；未在新归档中的用户文件原封不动保留。
-    let _ = rename_dir_with_retry;
     Ok(target_dir.to_path_buf())
 }
 
-fn rename_dir_with_retry_using<F>(from: &Path, to: &Path, rename_fn: &mut F) -> io::Result<()>
+#[cfg(test)]
+pub(crate) fn overlay_external_dedicated_dir_with<F>(
+    archive_path: &Path,
+    archive_kind: &AssetKind,
+    target_dir: &Path,
+    move_fn: F,
+) -> Result<PathBuf, String>
 where
     F: FnMut(&Path, &Path) -> io::Result<()>,
 {
-    let mut last_err: Option<io::Error> = None;
-    for attempt in 0..5 {
-        match rename_fn(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                let transient = cfg!(target_os = "windows") && is_lock_error(&e);
-                last_err = Some(e);
-                if !transient || attempt == 4 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
+    overlay_external_dedicated_dir_with_tokens(archive_path, archive_kind, target_dir, &[], move_fn)
 }
 
 /// 外部专属目录安全覆盖更新（暂存解压 -> 账本式替换 + 备份 -> 失败完整回滚 -> 绝不删除未知用户文件）。
+pub fn overlay_external_dedicated_dir_for_app(
+    archive_path: &Path,
+    archive_kind: &AssetKind,
+    target_dir: &Path,
+    extra_tokens: &[&str],
+) -> Result<PathBuf, String> {
+    overlay_external_dedicated_dir_with_tokens(
+        archive_path,
+        archive_kind,
+        target_dir,
+        extra_tokens,
+        |from, to| std::fs::rename(from, to),
+    )
+}
+
+/// 外部专属目录安全覆盖更新（无额外应用 token 提示的直接入口）。
 pub fn overlay_external_dedicated_dir(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_dir: &Path,
 ) -> Result<PathBuf, String> {
-    overlay_external_dedicated_dir_with(archive_path, archive_kind, target_dir, |from, to| {
-        std::fs::rename(from, to)
-    })
+    overlay_external_dedicated_dir_for_app(archive_path, archive_kind, target_dir, &[])
 }
 
 #[cfg(test)]

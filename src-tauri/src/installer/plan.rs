@@ -81,6 +81,8 @@ pub struct LayoutProbeContext {
     pub owned_portable_dirs: Vec<PathBuf>,
     pub custom_scan_dirs: Vec<PathBuf>,
     pub app_tokens: Vec<String>,
+    /// `system_import` 无卸载命令时的只读系统归属探测结果（Windows 注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
+    pub system_import_owner: Option<Option<AssetKind>>,
 }
 
 impl LayoutProbeContext {
@@ -106,6 +108,7 @@ impl LayoutProbeContext {
             ),
             custom_scan_dirs,
             app_tokens,
+            system_import_owner: None,
         }
     }
 }
@@ -181,10 +184,6 @@ pub enum ExeDisposition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallStrategy {
     NodePmUpgrade,
-    BlockedByExternalPm {
-        manager: ExternalPmKind,
-        suggested_command: String,
-    },
     ExternalInstaller {
         kind: AssetKind,
         existing_install_path: Option<PathBuf>,
@@ -192,12 +191,10 @@ pub enum InstallStrategy {
     },
     InPlaceSingleBinary {
         target_file: PathBuf,
-        scope: InstallScope,
     },
     InPlaceSingleBinaryFromArchive {
         target_file: PathBuf,
         archive_kind: AssetKind,
-        scope: InstallScope,
     },
     OverlayExternalDedicatedDir {
         target_dir: PathBuf,
@@ -214,11 +211,9 @@ pub enum InstallStrategy {
         target_parent_dir: PathBuf,
         existing_bundle: Option<PathBuf>,
         source_kind: AssetKind,
-        scope: InstallScope,
     },
     LinuxAppImagePlace {
         target_file: PathBuf,
-        scope: InstallScope,
         is_upgrade: bool,
     },
 }
@@ -232,7 +227,7 @@ pub struct InstallPlan {
     pub target_method: String,
 }
 
-fn normalize_token(s: &str) -> String {
+pub(crate) fn normalize_token(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -354,7 +349,7 @@ fn detect_external_pm_single(path: &Path) -> Option<(ExternalPmKind, Option<Stri
         return Some((ExternalPmKind::Snap, pkg));
     }
 
-    // Flatpak: */flatpak/app/<id>/*
+    // Flatpak: */flatpak/app/<id>/*, */flatpak/exports/bin/<id>, /var/lib/flatpak/*, ~/.local/share/flatpak/*
     if let Some(pos) = lower.find("/flatpak/app/") {
         let rest = &norm[pos + "/flatpak/app/".len()..];
         let id = rest
@@ -363,6 +358,22 @@ fn detect_external_pm_single(path: &Path) -> Option<(ExternalPmKind, Option<Stri
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         return Some((ExternalPmKind::Flatpak, id));
+    }
+    if let Some(pos) = lower.find("/flatpak/exports/bin/") {
+        let rest = &norm[pos + "/flatpak/exports/bin/".len()..];
+        let id = rest
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Some((ExternalPmKind::Flatpak, id));
+    }
+    if lower == "/var/lib/flatpak"
+        || lower.starts_with("/var/lib/flatpak/")
+        || lower.ends_with("/.local/share/flatpak")
+        || lower.contains("/.local/share/flatpak/")
+    {
+        return Some((ExternalPmKind::Flatpak, None));
     }
 
     None
@@ -608,7 +619,7 @@ fn looks_like_file_path(path: &Path) -> bool {
         || !lower.contains('.')
 }
 
-/// 按 Spec §6.1 确定性优先级判定现有安装实例的磁盘布局。
+/// 按确定性优先级判定现有安装实例的磁盘布局（参见 ADR-0035）。
 pub fn inspect_existing_layout(
     existing: &InstalledApp,
     ctx: &LayoutProbeContext,
@@ -667,7 +678,7 @@ pub fn inspect_existing_layout(
         && (ctx.host.os == DetectedOs::MacOS || raw_path.to_ascii_lowercase().contains(".app"))
     {
         if let Some((bundle_path, parent_dir)) = extract_mac_app_bundle(&path) {
-            let is_yezi_managed = existing.install_scope == InstallScope::MacosApp.as_str()
+            let is_yezi_managed = existing.install_scope == Some(InstallScope::MacosApp)
                 || find_yezi_owned_app_dir(&bundle_path, ctx).is_some();
             return InstalledLayout::MacAppBundle {
                 bundle_path,
@@ -678,7 +689,7 @@ pub fn inspect_existing_layout(
     }
 
     if !raw_path.is_empty() && raw_path.to_ascii_lowercase().ends_with(".appimage") {
-        let is_yezi_managed = existing.install_scope == InstallScope::YeziPortable.as_str()
+        let is_yezi_managed = existing.install_scope == Some(InstallScope::YeziPortable)
             || find_yezi_owned_app_dir(&path, ctx).is_some();
         return InstalledLayout::LinuxAppImage {
             file_path: path,
@@ -686,19 +697,28 @@ pub fn inspect_existing_layout(
         };
     }
 
-    if method_lower == "system_import" && has_uninstaller {
-        return InstalledLayout::SystemInstaller {
-            kind_hint: None,
-            install_path: path,
-            has_uninstaller: true,
-        };
+    if method_lower == "system_import" {
+        if has_uninstaller {
+            return InstalledLayout::SystemInstaller {
+                kind_hint: None,
+                install_path: path,
+                has_uninstaller: true,
+            };
+        }
+        if let Some(ref kind_hint) = ctx.system_import_owner {
+            return InstalledLayout::SystemInstaller {
+                kind_hint: kind_hint.clone(),
+                install_path: path,
+                has_uninstaller: false,
+            };
+        }
     }
 
     if raw_path.is_empty() {
         return InstalledLayout::None;
     }
 
-    if existing.install_scope == InstallScope::YeziPortable.as_str()
+    if existing.install_scope == Some(InstallScope::YeziPortable)
         || find_yezi_owned_app_dir(&path, ctx).is_some()
     {
         let app_dir = find_yezi_owned_app_dir(&path, ctx).unwrap_or_else(|| {
@@ -750,9 +770,9 @@ pub fn inspect_existing_layout(
     InstalledLayout::None
 }
 
-/// 存量记录 `install_scope` 为空时的无损兼容推导。
+/// 存量记录 `install_scope` 缺失时的无损兼容推导。
 pub fn infer_legacy_scope(app: &InstalledApp, owned_portable_dirs: &[PathBuf]) -> InstallScope {
-    if let Some(scope) = InstallScope::from_db(&app.install_scope) {
+    if let Some(scope) = app.install_scope {
         return scope;
     }
     if NodePm::from_method(&app.install_method).is_some() {
@@ -800,12 +820,15 @@ fn asset_matches_host_os(asset: &ReleaseAsset, host: TargetHost) -> bool {
     )
 }
 
-fn is_mac_app_archive(asset: &ReleaseAsset) -> bool {
+fn is_explicit_mac_app_archive(asset: &ReleaseAsset) -> bool {
     let lower = asset.name.to_ascii_lowercase();
-    (asset.kind == "portable_zip" && asset.os == "macos")
-        || (asset.kind == "portable_tarball"
-            && asset.os == "macos"
-            && is_app_bundle_tarball(&lower))
+    asset.os == "macos"
+        && ((asset.kind == "portable_zip" && lower.ends_with(".app.zip"))
+            || (asset.kind == "portable_tarball" && is_app_bundle_tarball(&lower)))
+}
+
+fn is_mac_app_archive(asset: &ReleaseAsset) -> bool {
+    (asset.kind == "portable_zip" && asset.os == "macos") || is_explicit_mac_app_archive(asset)
 }
 
 fn affinity_bonus_for_layout(
@@ -992,7 +1015,7 @@ pub fn select_asset_for_plan<'a>(
     Ok(compatible[0].0)
 }
 
-/// Spec §6.2 Windows `.exe` 下载后最终裁决（PE 签名 + 子系统 + 当前布局联合判定）。
+/// Windows `.exe` 下载后最终裁决（PE 安装器签名 + CUI 子系统 + 当前布局联合判定，参见 ADR-0035）。
 pub fn resolve_exe_disposition(
     filename: &str,
     asset_kind: &AssetKind,
@@ -1027,58 +1050,104 @@ pub fn resolve_exe_disposition(
     ExeDisposition::ExternalInstaller
 }
 
-/// 综合模式、现有布局、所选资产与 `.exe` PE 嗅探结果生成可执行计划。
-#[allow(clippy::too_many_arguments)]
-pub fn build_install_plan(
-    app_id: &str,
+/// 构建安装/更新计划所需输入参数。
+#[derive(Debug, Clone, Copy)]
+pub struct PlanInput<'a> {
+    pub app_id: &'a str,
+    pub mode: InstallMode,
+    pub layout: &'a InstalledLayout,
+    pub asset: &'a ReleaseAsset,
+    pub exe_disposition: Option<ExeDisposition>,
+    pub host: TargetHost,
+    pub custom_install_dir: Option<&'a str>,
+    pub portable_dir: Option<&'a str>,
+    pub default_macos_apps_dir: Option<&'a Path>,
+    pub explicit_asset_selected: bool,
+}
+
+/// 将 `InstallMode::Auto` 归一化为具体的 `Install` 或 `Update`。
+pub fn resolve_effective_mode(
     mode: InstallMode,
-    layout: &InstalledLayout,
-    asset: &ReleaseAsset,
-    exe_disposition: Option<ExeDisposition>,
-    host: TargetHost,
-    custom_install_dir: Option<&str>,
-    portable_dir: Option<&str>,
-    default_macos_apps_dir: Option<&Path>,
+    has_existing: bool,
+    has_custom_install_dir: bool,
     explicit_asset_selected: bool,
-) -> Result<InstallPlan, PlanError> {
-    let effective_mode = match mode {
+) -> InstallMode {
+    match mode {
         InstallMode::Auto => {
-            if custom_install_dir.is_some()
-                || explicit_asset_selected
-                || matches!(layout, InstalledLayout::None)
-            {
-                InstallMode::Install
-            } else {
+            if has_existing && !has_custom_install_dir && !explicit_asset_selected {
                 InstallMode::Update
+            } else {
+                InstallMode::Install
             }
         }
         other => other,
-    };
+    }
+}
 
-    if effective_mode == InstallMode::Update {
-        match layout {
-            InstalledLayout::NodeGlobal { .. } => {
-                return Ok(InstallPlan {
-                    mode: effective_mode,
-                    strategy: InstallStrategy::NodePmUpgrade,
-                    target_scope: InstallScope::NodePm,
-                    target_method: "node_pm".to_string(),
-                });
-            }
-            InstalledLayout::ExternalPkgManager {
-                manager,
-                package_hint,
-                ..
-            } => {
-                let fallback = app_id.rsplit('/').next().unwrap_or(app_id);
-                return Err(PlanError::BlockedByExternalPm {
-                    manager: *manager,
-                    suggested_command: manager
-                        .suggested_upgrade_command(package_hint.as_deref(), fallback),
-                });
-            }
-            _ => {}
+/// 下载前零网络门禁与分流：处理 `NodeGlobal` 原地升级与 `ExternalPkgManager` 受管拦截。
+pub fn pre_download_plan(
+    app_id: &str,
+    effective_mode: InstallMode,
+    layout: &InstalledLayout,
+    has_custom_install_dir: bool,
+    explicit_asset_selected: bool,
+) -> Result<Option<InstallPlan>, PlanError> {
+    if effective_mode != InstallMode::Update {
+        return Ok(None);
+    }
+    match layout {
+        InstalledLayout::NodeGlobal { .. } if !explicit_asset_selected => Ok(Some(InstallPlan {
+            mode: effective_mode,
+            strategy: InstallStrategy::NodePmUpgrade,
+            target_scope: InstallScope::NodePm,
+            target_method: "node_pm".to_string(),
+        })),
+        InstalledLayout::ExternalPkgManager {
+            manager,
+            package_hint,
+            ..
+        } if !explicit_asset_selected && !has_custom_install_dir => {
+            let fallback = app_id.rsplit('/').next().unwrap_or(app_id);
+            Err(PlanError::BlockedByExternalPm {
+                manager: *manager,
+                suggested_command: manager
+                    .suggested_upgrade_command(package_hint.as_deref(), fallback),
+            })
         }
+        _ => Ok(None),
+    }
+}
+
+/// 综合模式、现有布局、所选资产与 `.exe` PE 嗅探结果生成可执行计划。
+pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError> {
+    let PlanInput {
+        app_id,
+        mode,
+        layout,
+        asset,
+        exe_disposition,
+        host,
+        custom_install_dir,
+        portable_dir,
+        default_macos_apps_dir,
+        explicit_asset_selected,
+    } = input;
+
+    let effective_mode = resolve_effective_mode(
+        mode,
+        !matches!(layout, InstalledLayout::None),
+        custom_install_dir.is_some(),
+        explicit_asset_selected,
+    );
+
+    if let Some(early_plan) = pre_download_plan(
+        app_id,
+        effective_mode,
+        layout,
+        custom_install_dir.is_some(),
+        explicit_asset_selected,
+    )? {
+        return Ok(early_plan);
     }
 
     let raw_kind = AssetKind::from_str_opt(&asset.kind).unwrap_or(AssetKind::Other);
@@ -1123,7 +1192,6 @@ pub fn build_install_plan(
                         mode: effective_mode,
                         strategy: InstallStrategy::InPlaceSingleBinary {
                             target_file: binary_path.clone(),
-                            scope: InstallScope::ExternalInplace,
                         },
                         target_scope: InstallScope::ExternalInplace,
                         target_method: AssetKind::PortableBinary.as_str().to_string(),
@@ -1133,7 +1201,6 @@ pub fn build_install_plan(
                         strategy: InstallStrategy::InPlaceSingleBinaryFromArchive {
                             target_file: binary_path.clone(),
                             archive_kind: effective_kind.clone(),
-                            scope: InstallScope::ExternalInplace,
                         },
                         target_scope: InstallScope::ExternalInplace,
                         target_method: effective_kind.as_str().to_string(),
@@ -1153,7 +1220,6 @@ pub fn build_install_plan(
                         mode: effective_mode,
                         strategy: InstallStrategy::InPlaceSingleBinary {
                             target_file: entry_path.clone(),
-                            scope: InstallScope::ExternalInplace,
                         },
                         target_scope: InstallScope::ExternalInplace,
                         target_method: AssetKind::PortableBinary.as_str().to_string(),
@@ -1190,7 +1256,6 @@ pub fn build_install_plan(
                         mode: effective_mode,
                         strategy: InstallStrategy::LinuxAppImagePlace {
                             target_file: existing_file,
-                            scope: InstallScope::YeziPortable,
                             is_upgrade: true,
                         },
                         target_scope: InstallScope::YeziPortable,
@@ -1225,7 +1290,6 @@ pub fn build_install_plan(
                         target_parent_dir: parent_dir.clone(),
                         existing_bundle: Some(bundle_path.clone()),
                         source_kind: effective_kind.clone(),
-                        scope,
                     },
                     target_scope: scope,
                     target_method: effective_kind.as_str().to_string(),
@@ -1244,7 +1308,6 @@ pub fn build_install_plan(
                     mode: effective_mode,
                     strategy: InstallStrategy::LinuxAppImagePlace {
                         target_file: file_path.clone(),
-                        scope,
                         is_upgrade: true,
                     },
                     target_scope: scope,
@@ -1252,6 +1315,28 @@ pub fn build_install_plan(
                 });
             }
             InstalledLayout::SystemInstaller { install_path, .. } => {
+                if host.os == DetectedOs::MacOS && effective_kind == AssetKind::Dmg {
+                    let (target_parent_dir, existing_bundle) =
+                        if let Some((bundle_path, parent_dir)) = extract_mac_app_bundle(install_path)
+                        {
+                            (parent_dir, Some(bundle_path))
+                        } else {
+                            let parent = default_macos_apps_dir
+                                .map(Path::to_path_buf)
+                                .unwrap_or_else(|| PathBuf::from("/Applications"));
+                            (parent, None)
+                        };
+                    return Ok(InstallPlan {
+                        mode: effective_mode,
+                        strategy: InstallStrategy::MacAppBundleSwap {
+                            target_parent_dir,
+                            existing_bundle,
+                            source_kind: AssetKind::Dmg,
+                        },
+                        target_scope: InstallScope::MacosApp,
+                        target_method: AssetKind::Dmg.as_str().to_string(),
+                    });
+                }
                 return Ok(InstallPlan {
                     mode: effective_mode,
                     strategy: InstallStrategy::ExternalInstaller {
@@ -1275,7 +1360,7 @@ pub fn build_install_plan(
     let fresh_app_dir = super::paths::dirs_or_fallback_with_base(app_id, effective_base);
 
     if host.os == DetectedOs::MacOS
-        && (effective_kind == AssetKind::Dmg || is_mac_app_archive(asset))
+        && (effective_kind == AssetKind::Dmg || is_explicit_mac_app_archive(asset))
     {
         let parent_dir = custom_install_dir
             .map(super::paths::expand_env_path)
@@ -1287,7 +1372,6 @@ pub fn build_install_plan(
                 target_parent_dir: parent_dir,
                 existing_bundle: None,
                 source_kind: effective_kind.clone(),
-                scope: InstallScope::MacosApp,
             },
             target_scope: InstallScope::MacosApp,
             target_method: effective_kind.as_str().to_string(),
@@ -1300,7 +1384,6 @@ pub fn build_install_plan(
             mode: effective_mode,
             strategy: InstallStrategy::LinuxAppImagePlace {
                 target_file: cross_join(&fresh_app_dir, &clean_name),
-                scope: InstallScope::YeziPortable,
                 is_upgrade: false,
             },
             target_scope: InstallScope::YeziPortable,

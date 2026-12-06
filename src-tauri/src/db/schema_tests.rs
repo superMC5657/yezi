@@ -385,15 +385,18 @@ fn migrate_v9_to_v10_adds_install_scope_without_losing_rows() {
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
 
     let existing = db.get_installed_app("owner/jbgit").unwrap().unwrap();
-    assert_eq!(existing.install_scope, "");
+    assert_eq!(existing.install_scope, None);
     assert_eq!(existing.install_path, r"D:\bin\jbgit.exe");
 
     let mut updated = existing;
-    updated.install_scope = "external_inplace".to_string();
+    updated.install_scope = Some(crate::models::InstallScope::ExternalInplace);
     updated.version = "2.0.0".to_string();
     db.save_installed_app(&updated).unwrap();
 
     let reloaded = db.get_installed_app("owner/jbgit").unwrap().unwrap();
-    assert_eq!(reloaded.install_scope, "external_inplace");
+    assert_eq!(
+        reloaded.install_scope,
+        Some(crate::models::InstallScope::ExternalInplace)
+    );
     assert_eq!(reloaded.version, "2.0.0");
 }

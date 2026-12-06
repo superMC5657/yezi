@@ -200,6 +200,8 @@ fn overlay_external_dedicated_dir_preserves_user_data_and_rolls_back_on_error() 
 #[test]
 fn resolve_safe_file_target_blocks_external_pm_and_unc_and_protected_dirs() {
     assert!(resolve_safe_file_target(Path::new(r"\\server\share\jbgit.exe")).is_err());
+    assert!(resolve_safe_file_target(Path::new("C:\\bin\\bad\nfile.exe")).is_err());
+    assert!(preflight_parent_writable(Path::new("C:\\bin\\bad\0dir")).is_err());
     assert!(
         resolve_safe_file_target(Path::new(r"C:\Users\u\scoop\apps\jbgit\current\jbgit.exe"))
             .is_err()
@@ -208,6 +210,30 @@ fn resolve_safe_file_target_blocks_external_pm_and_unc_and_protected_dirs() {
         resolve_safe_file_target(Path::new("/opt/homebrew/Cellar/jbgit/1.0/bin/jbgit")).is_err()
     );
     assert!(resolve_safe_file_target(Path::new(r"C:\Windows\System32\tool.exe")).is_err());
+}
+
+#[test]
+fn overlay_external_dedicated_dir_accepts_hyphenated_dir_and_extra_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_dir = dir.path().join("PortableApps").join("my-app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(app_dir.join("myapp.exe"), b"v1").unwrap();
+    std::fs::write(app_dir.join("myapp-helper.exe"), b"helper-v1").unwrap();
+
+    let zip_path = dir.path().join("update.zip");
+    write_zip(
+        &zip_path,
+        &[("myapp.exe", b"v2"), ("myapp-helper.exe", b"helper-v2")],
+    );
+
+    overlay_external_dedicated_dir_for_app(&zip_path, &AssetKind::PortableZip, &app_dir, &["my-app"])
+        .unwrap();
+    assert_eq!(std::fs::read(app_dir.join("myapp.exe")).unwrap(), b"v2");
+    assert_eq!(
+        std::fs::read(app_dir.join("myapp-helper.exe")).unwrap(),
+        b"helper-v2"
+    );
+    assert!(overlay_external_dedicated_dir(&zip_path, &AssetKind::PortableZip, &app_dir).is_ok());
 }
 
 #[cfg(unix)]

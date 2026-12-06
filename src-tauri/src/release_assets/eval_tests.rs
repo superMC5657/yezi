@@ -624,6 +624,11 @@ fn eval_classify_asset_fields_msix_and_unknown() {
     assert_eq!(os, "windows");
     assert_eq!(arch, "x86_64");
 
+    let (kind, os, arch) = classify_asset_fields("App.Bundle_1.2.3.msixbundle");
+    assert_eq!(kind, "setup_exe");
+    assert_eq!(os, "windows");
+    assert_eq!(arch, "universal");
+
     let (kind, os, _) = classify_asset_fields("setup-x64.exe");
     assert_eq!(kind, "setup_exe");
     assert_eq!(os, "windows");

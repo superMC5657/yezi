@@ -1,5 +1,5 @@
 use super::{clean, Database};
-use crate::models::{InstalledApp, VersionSource};
+use crate::models::{InstallScope, InstalledApp, VersionSource};
 use rusqlite::{params, Result};
 
 const INSTALLED_COLS: &str =
@@ -8,6 +8,7 @@ const INSTALLED_COLS: &str =
 
 fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
     let version_source_raw: String = row.get(3)?;
+    let install_scope_raw: String = row.get(6)?;
     Ok(InstalledApp {
         app_id: row.get(0)?,
         app_name: row.get(1)?,
@@ -15,7 +16,7 @@ fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
         version_source: VersionSource::from_db(&version_source_raw),
         installed_at: row.get(4)?,
         install_method: row.get(5)?,
-        install_scope: row.get(6)?,
+        install_scope: InstallScope::from_db(&install_scope_raw),
         install_path: row.get(7)?,
         asset_name: row.get(8)?,
         asset_sha256: row.get(9)?,
@@ -75,7 +76,7 @@ impl Database {
                 version_source,
                 app.installed_at,
                 app.install_method,
-                app.install_scope,
+                app.install_scope.map(InstallScope::as_str).unwrap_or(""),
                 app.install_path,
                 app.asset_name,
                 app.asset_sha256,

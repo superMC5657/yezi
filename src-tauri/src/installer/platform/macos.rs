@@ -3,7 +3,9 @@
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
 use crate::installer::inplace::preflight_parent_writable;
-use crate::installer::portable::{unpack_archive_to_staging, StagingDirGuard};
+use crate::installer::portable::{
+    atomic_swap_dir_with, sibling_temp_dir, unpack_archive_to_staging, StagingDirGuard,
+};
 use crate::installer::AssetKind;
 use std::path::{Path, PathBuf};
 
@@ -181,65 +183,6 @@ impl Drop for DmgMountGuard {
     }
 }
 
-static MACOS_STAGE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn sibling_bundle_path(apps_dir: &Path, app_name: &std::ffi::OsStr, tag: &str) -> PathBuf {
-    let nonce = MACOS_STAGE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    apps_dir.join(format!(
-        ".{}.yezi-{}-{}-{}",
-        app_name.to_string_lossy(),
-        tag,
-        std::process::id(),
-        nonce
-    ))
-}
-
-fn swap_staged_bundle_with<F>(
-    staging_app: &Path,
-    dest_app: &Path,
-    apps_dir: &Path,
-    app_name: &std::ffi::OsStr,
-    mut rename_fn: F,
-) -> Result<(), String>
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
-    if !dest_app.exists() {
-        rename_fn(staging_app, dest_app)
-            .map_err(|e| format!("提交应用至 {} 失败: {}", dest_app.display(), e))?;
-        return Ok(());
-    }
-
-    let backup_app = sibling_bundle_path(apps_dir, app_name, "bak");
-    rename_fn(dest_app, &backup_app).map_err(|e| {
-        format!(
-            "无法备份已存在的旧版本 {}（权限不足或应用正在运行）: {}。已中止安装，避免损坏旧版本",
-            dest_app.display(),
-            e
-        )
-    })?;
-
-    if let Err(swap_err) = rename_fn(staging_app, dest_app) {
-        return match rename_fn(&backup_app, dest_app) {
-            Ok(()) => Err(format!(
-                "替换新版本 {} 失败，已恢复旧版本: {}",
-                dest_app.display(),
-                swap_err
-            )),
-            Err(restore_err) => Err(format!(
-                "替换新版本 {} 失败 ({})，且恢复旧版本失败 ({})；旧版本备份保留在 {}",
-                dest_app.display(),
-                swap_err,
-                restore_err,
-                backup_app.display()
-            )),
-        };
-    }
-
-    let _ = std::fs::remove_dir_all(&backup_app);
-    Ok(())
-}
-
 async fn stage_and_swap_app_bundle<F, Fut>(
     src_app: &Path,
     apps_dir: &Path,
@@ -250,8 +193,8 @@ where
     F: FnOnce(PathBuf, PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    let staging_app = sibling_bundle_path(apps_dir, app_name, "stage");
     let dest_app = apps_dir.join(app_name);
+    let staging_app = sibling_temp_dir(&dest_app, "stage")?;
 
     if let Err(copy_err) = copy_fn(src_app.to_path_buf(), staging_app.clone()).await {
         let cleanup_path = staging_app.clone();
@@ -264,17 +207,11 @@ where
         return Err(copy_err);
     }
 
-    let apps_dir_owned = apps_dir.to_path_buf();
-    let app_name_owned = app_name.to_os_string();
     let staging_for_swap = staging_app.clone();
     tokio::task::spawn_blocking(move || {
-        let res = swap_staged_bundle_with(
-            &staging_for_swap,
-            &dest_app,
-            &apps_dir_owned,
-            &app_name_owned,
-            |from, to| std::fs::rename(from, to),
-        );
+        let res = atomic_swap_dir_with(&staging_for_swap, &dest_app, |from, to| {
+            std::fs::rename(from, to)
+        });
         if res.is_err() && staging_for_swap.exists() {
             let _ = std::fs::remove_dir_all(&staging_for_swap);
         }
@@ -334,16 +271,14 @@ fn cleanup_renamed_old_bundle(dest_bundle: &Path, existing_bundle: Option<&Path>
     }
 }
 
-/// 从 `.app.zip` / `.app.tar.*` 解包并原子安装/替换 `.app` 包到指定父目录（跨平台可单测）。
-pub async fn install_app_archive_into(
+/// 若归档顶层包含 `.app` 包，则解包并原子安装/替换到指定父目录；未包含 `.app` 时返回 `Ok(None)` 以便调用方回退便携目录安装。
+pub async fn try_install_app_archive_into(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_parent_dir: &Path,
     existing_bundle: Option<&Path>,
-) -> Result<InstalledBundleResult, String> {
-    let nonce = MACOS_STAGE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let unpack_dir =
-        std::env::temp_dir().join(format!("yezi-mac-archive-{}-{}", std::process::id(), nonce));
+) -> Result<Option<InstalledBundleResult>, String> {
+    let unpack_dir = sibling_temp_dir(&std::env::temp_dir().join("yezi-mac-archive"), "stage")?;
     let unpack_guard = StagingDirGuard::new(unpack_dir);
     let archive_owned = archive_path.to_path_buf();
     let kind_owned = archive_kind.clone();
@@ -356,7 +291,7 @@ pub async fn install_app_archive_into(
     .map_err(|e| e.to_string())??;
 
     let Some(src_app) = find_app_bundle(&promote_dir) else {
-        return Err("归档内未发现有效的 .app 应用程序包".to_string());
+        return Ok(None);
     };
     let app_name = src_app
         .file_name()
@@ -388,10 +323,22 @@ pub async fn install_app_archive_into(
     cleanup_renamed_old_bundle(&dest_bundle, existing_bundle);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
-    Ok(InstalledBundleResult {
+    Ok(Some(InstalledBundleResult {
         bundle_path: dest_bundle,
         detected_version,
-    })
+    }))
+}
+
+/// 从 `.app.zip` / `.app.tar.*` 解包并原子安装/替换 `.app` 包到指定父目录（跨平台可单测）。
+pub async fn install_app_archive_into(
+    archive_path: &Path,
+    archive_kind: &AssetKind,
+    target_parent_dir: &Path,
+    existing_bundle: Option<&Path>,
+) -> Result<InstalledBundleResult, String> {
+    try_install_app_archive_into(archive_path, archive_kind, target_parent_dir, existing_bundle)
+        .await?
+        .ok_or_else(|| "归档内未发现有效的 .app 应用程序包".to_string())
 }
 
 /// macOS DMG 安装体（新装优先 `/Applications`，无权自动降级 `~/Applications`）。
@@ -720,11 +667,9 @@ mod app_bundle_tests {
         std::fs::write(staging_app.join("version"), b"v2").unwrap();
 
         let mut step = 0usize;
-        let err = super::swap_staged_bundle_with(
+        let err = crate::installer::portable::atomic_swap_dir_with(
             &staging_app,
             &dest_app,
-            apps.path(),
-            std::ffi::OsStr::new("MyApp.app"),
             |from, to| {
                 step += 1;
                 if step == 2 {

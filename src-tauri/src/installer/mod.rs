@@ -125,38 +125,7 @@ impl InstallMode {
     }
 }
 
-/// 已安装应用归属域（持久化于 `installed_apps.install_scope`），界定更新落盘与卸载清理边界。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallScope {
-    YeziPortable,
-    ExternalInplace,
-    SystemInstaller,
-    MacosApp,
-    NodePm,
-}
-
-impl InstallScope {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::YeziPortable => "yezi_portable",
-            Self::ExternalInplace => "external_inplace",
-            Self::SystemInstaller => "system_installer",
-            Self::MacosApp => "macos_app",
-            Self::NodePm => "node_pm",
-        }
-    }
-
-    pub fn from_db(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "yezi_portable" => Some(Self::YeziPortable),
-            "external_inplace" => Some(Self::ExternalInplace),
-            "system_installer" => Some(Self::SystemInstaller),
-            "macos_app" => Some(Self::MacosApp),
-            "node_pm" => Some(Self::NodePm),
-            _ => None,
-        }
-    }
-}
+pub use crate::models::InstallScope;
 
 /// 外部包管理器类型（识别后禁止 YeZi 盲目覆写其受管目录或软链）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

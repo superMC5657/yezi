@@ -201,7 +201,7 @@ fn prepare_import_records(
                     .unwrap_or_else(|| pm.manual_uninstall_command(&pkg));
                 (
                     pm.as_method().to_string(),
-                    crate::installer::InstallScope::NodePm.as_str().to_string(),
+                    Some(crate::installer::InstallScope::NodePm),
                     normalize_node_pm_install_path(&raw_install_path),
                     pkg,
                     "package_manager_managed".to_string(),
@@ -210,9 +210,7 @@ fn prepare_import_records(
             }
             ImportKind::Portable => (
                 "portable_zip".to_string(),
-                crate::installer::InstallScope::YeziPortable
-                    .as_str()
-                    .to_string(),
+                Some(crate::installer::InstallScope::YeziPortable),
                 raw_install_path,
                 "portable_detected".to_string(),
                 "system_verified".to_string(),
@@ -230,7 +228,7 @@ fn prepare_import_records(
                 };
                 (
                     "system_import".to_string(),
-                    scope.as_str().to_string(),
+                    Some(scope),
                     raw_install_path,
                     "system_detected".to_string(),
                     "system_verified".to_string(),

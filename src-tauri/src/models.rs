@@ -232,6 +232,55 @@ impl<'de> Deserialize<'de> for VersionSource {
     }
 }
 
+/// 已安装应用归属域（持久化于 `installed_apps.install_scope`），界定更新落盘与卸载清理边界。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallScope {
+    YeziPortable,
+    ExternalInplace,
+    SystemInstaller,
+    MacosApp,
+    NodePm,
+}
+
+impl InstallScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::YeziPortable => "yezi_portable",
+            Self::ExternalInplace => "external_inplace",
+            Self::SystemInstaller => "system_installer",
+            Self::MacosApp => "macos_app",
+            Self::NodePm => "node_pm",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "yezi_portable" => Some(Self::YeziPortable),
+            "external_inplace" => Some(Self::ExternalInplace),
+            "system_installer" => Some(Self::SystemInstaller),
+            "macos_app" => Some(Self::MacosApp),
+            "node_pm" => Some(Self::NodePm),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for InstallScope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Self::from_db(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown install_scope: {s}")))
+    }
+}
+
+fn deserialize_install_scope_opt<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<InstallScope>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    Ok(opt.as_deref().and_then(InstallScope::from_db))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledApp {
     pub app_id: String,
@@ -241,8 +290,12 @@ pub struct InstalledApp {
     pub version_source: VersionSource,
     pub installed_at: i64,
     pub install_method: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub install_scope: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_install_scope_opt"
+    )]
+    pub install_scope: Option<InstallScope>,
     pub install_path: String,
     pub asset_name: String,
     pub asset_sha256: String,

@@ -143,6 +143,52 @@ pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String>
     query_pkg_version(package_names, rpm_query_version_argv)
 }
 
+/// 按落盘路径反查所属系统包类型（`deb` / `rpm`）与清理后的静态版本。
+pub fn resolve_package_owner_by_path(install_path: &str) -> Option<(crate::installer::AssetKind, Option<String>)> {
+    #[cfg(target_os = "linux")]
+    {
+        let clean = install_path.trim().trim_matches('"');
+        if clean.is_empty() {
+            return None;
+        }
+        if let Ok(search) = std::process::Command::new("dpkg-query")
+            .args(["-S", clean])
+            .output()
+        {
+            if search.status.success() {
+                let owners = crate::scanner::linux::parse_dpkg_search_output(
+                    &String::from_utf8_lossy(&search.stdout),
+                );
+                if let Some(pkg) = owners.get(clean).or_else(|| owners.values().next()) {
+                    let ver = resolve_deb_installed_version(&[pkg.clone()])
+                        .map(|v| crate::scanner::linux::clean_distro_package_version(&v));
+                    return Some((crate::installer::AssetKind::Deb, ver));
+                }
+            }
+        }
+        if let Ok(rpm_out) = std::process::Command::new("rpm")
+            .args(["-qf", "--qf", "%{VERSION}\n", clean])
+            .output()
+        {
+            if rpm_out.status.success() {
+                let ver = String::from_utf8_lossy(&rpm_out.stdout)
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.contains(' '))
+                    .map(crate::scanner::linux::clean_distro_package_version);
+                return Some((crate::installer::AssetKind::Rpm, ver));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = install_path;
+        None
+    }
+}
+
 /// AppImage 赋权 argv 纯函数。
 pub fn appimage_chmod_argv(path: &Path) -> Vec<String> {
     vec![
@@ -180,13 +226,6 @@ pub fn install_appimage_into(
         "AppImage 已落盘至: {}",
         final_path.display()
     )))
-}
-
-#[cfg(target_os = "linux")]
-pub async fn install_appimage(installer_path: &Path) -> Result<InstallOutcome, String> {
-    let target = installer_path.to_path_buf();
-    let src = installer_path.to_path_buf();
-    crate::installer::run_blocking(move || install_appimage_into(&src, &target, false)).await?
 }
 
 #[cfg(target_os = "linux")]

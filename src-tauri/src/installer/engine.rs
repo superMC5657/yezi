@@ -133,7 +133,13 @@ impl InstallEngine {
                     crate::z_log::WideEvent::new("installer", "install done").with_started(started);
                 ev.field("id", &installed.app_id)
                     .field("kind", &installed.install_method)
-                    .field("scope", &installed.install_scope)
+                    .field(
+                        "scope",
+                        installed
+                            .install_scope
+                            .map(InstallScope::as_str)
+                            .unwrap_or(""),
+                    )
                     .field("t", &trace);
                 ev.info();
             }
@@ -185,19 +191,12 @@ impl InstallEngine {
             (existing, portable_dir, scan_dirs)
         };
 
-        let effective_mode = match req.mode {
-            InstallMode::Auto => {
-                if existing.is_some()
-                    && req.custom_install_dir.is_none()
-                    && req.asset_name.is_none()
-                {
-                    InstallMode::Update
-                } else {
-                    InstallMode::Install
-                }
-            }
-            other => other,
-        };
+        let effective_mode = plan::resolve_effective_mode(
+            req.mode,
+            existing.is_some(),
+            req.custom_install_dir.is_some(),
+            req.asset_name.is_some(),
+        );
 
         let existing_layout = if let Some(ref ex) = existing {
             let mut ctx = LayoutProbeContext::from_settings(
@@ -209,40 +208,46 @@ impl InstallEngine {
             );
             ctx.host = host;
             let ex_cloned = ex.clone();
-            super::run_blocking(move || plan::inspect_existing_layout(&ex_cloned, &ctx))
-                .await
-                .map_err(|e| e.to_string())?
+            super::run_blocking(move || {
+                if ex_cloned
+                    .install_method
+                    .trim()
+                    .eq_ignore_ascii_case("system_import")
+                    && ex_cloned
+                        .uninstall_command
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    ctx.system_import_owner =
+                        paths::probe_system_package_ownership(&ex_cloned.install_path);
+                }
+                plan::inspect_existing_layout(&ex_cloned, &ctx)
+            })
+            .await
+            .map_err(|e| e.to_string())?
         } else {
             InstalledLayout::None
         };
 
         // 早期分流（零网络）：Node 全局包原地升级 & 外部包管理器安全拦截
-        if effective_mode == InstallMode::Update {
-            match &existing_layout {
-                InstalledLayout::NodeGlobal { .. } if req.asset_name.is_none() => {
-                    let Some(ref ex) = existing else {
-                        return Err("缺少既有 Node 全局包记录".to_string());
-                    };
-                    let mut updated = super::node_pm::upgrade_managed(ex).await?;
-                    updated.install_scope = InstallScope::NodePm.as_str().to_string();
-                    let db = state.db()?;
-                    managed::record_installed(&db, &updated).map_err(|e| e.to_string())?;
-                    return Ok(updated);
-                }
-                InstalledLayout::ExternalPkgManager {
-                    manager,
-                    package_hint,
-                    ..
-                } if req.asset_name.is_none() && req.custom_install_dir.is_none() => {
-                    let fallback = req.app_id.rsplit('/').next().unwrap_or(&req.app_id);
-                    return Err(plan::PlanError::BlockedByExternalPm {
-                        manager: *manager,
-                        suggested_command: manager
-                            .suggested_upgrade_command(package_hint.as_deref(), fallback),
-                    }
-                    .to_user_message());
-                }
-                _ => {}
+        if let Some(early_plan) = plan::pre_download_plan(
+            &req.app_id,
+            effective_mode,
+            &existing_layout,
+            req.custom_install_dir.is_some(),
+            req.asset_name.is_some(),
+        )
+        .map_err(|e| e.to_user_message())?
+        {
+            if matches!(early_plan.strategy, InstallStrategy::NodePmUpgrade) {
+                let Some(ref ex) = existing else {
+                    return Err("缺少既有 Node 全局包记录".to_string());
+                };
+                let mut updated = super::node_pm::upgrade_managed(ex).await?;
+                updated.install_scope = Some(early_plan.target_scope);
+                let db = state.db()?;
+                managed::record_installed(&db, &updated).map_err(|e| e.to_string())?;
+                return Ok(updated);
             }
         }
 
@@ -307,18 +312,18 @@ impl InstallEngine {
             None
         };
 
-        let install_plan = plan::build_install_plan(
-            &detail.core.id,
-            effective_mode,
-            &existing_layout,
-            &asset,
+        let install_plan = plan::build_install_plan(plan::PlanInput {
+            app_id: &detail.core.id,
+            mode: effective_mode,
+            layout: &existing_layout,
+            asset: &asset,
             exe_disposition,
             host,
-            req.custom_install_dir.as_deref(),
-            custom_portable_dir.as_deref(),
-            mac_default_dir.as_deref(),
-            req.asset_name.is_some(),
-        )
+            custom_install_dir: req.custom_install_dir.as_deref(),
+            portable_dir: custom_portable_dir.as_deref(),
+            default_macos_apps_dir: mac_default_dir.as_deref(),
+            explicit_asset_selected: req.asset_name.is_some(),
+        })
         .map_err(|e| e.to_user_message())?;
 
         if let Some(handle) = app_handle {
@@ -335,17 +340,20 @@ impl InstallEngine {
             (
                 Some(ex),
                 InstallStrategy::ExternalInstaller {
+                    kind,
                     verify_static_version: true,
                     ..
                 },
             ) if ex.version_source == VersionSource::Auto && !ex.version.trim().is_empty() => {
                 let path = ex.install_path.clone();
-                let name = ex.app_name.clone();
-                let id = ex.app_id.clone();
-                super::run_blocking(move || read_static_version_for_app(&name, &id, &path))
-                    .await
-                    .ok()
-                    .flatten()
+                let pkg_names = linux_package_candidates(state, &detail.core.id, &detail.core.repo, &detail.core.name);
+                let kind_c = kind.clone();
+                super::run_blocking(move || {
+                    read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
+                })
+                .await
+                .ok()
+                .flatten()
             }
             _ => None,
         };
@@ -358,15 +366,16 @@ impl InstallEngine {
             &install_plan,
             existing.as_ref(),
             before_static_ver.as_deref(),
+            req.custom_install_dir.as_deref(),
         )
         .await?;
 
-        let uninstall_command = if install_plan.target_scope == InstallScope::ExternalInplace {
+        let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
+        let uninstall_command = if final_scope == InstallScope::ExternalInplace {
             existing
                 .as_ref()
                 .and_then(|ex| ex.uninstall_command.clone())
-        } else if install_plan.target_scope == InstallScope::YeziPortable
-            || install_plan.target_scope == InstallScope::MacosApp
+        } else if final_scope == InstallScope::YeziPortable || final_scope == InstallScope::MacosApp
         {
             None
         } else {
@@ -392,7 +401,7 @@ impl InstallEngine {
             version_source: VersionSource::Auto,
             installed_at: crate::now_secs(),
             install_method: install_plan.target_method,
-            install_scope: install_plan.target_scope.as_str().to_string(),
+            install_scope: Some(final_scope),
             install_path: exec_res.install_path,
             asset_name: asset.name.clone(),
             asset_sha256: actual_sha256,
@@ -409,6 +418,7 @@ impl InstallEngine {
         Ok(installed_app)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_plan(
         state: &AppState,
         detail: &crate::models::AppDetail,
@@ -417,16 +427,17 @@ impl InstallEngine {
         install_plan: &InstallPlan,
         existing: Option<&InstalledApp>,
         before_static_ver: Option<&str>,
+        custom_install_dir: Option<&str>,
     ) -> Result<StrategyExecutionResult, String> {
         let app_id = detail.core.id.clone();
         let app_name = detail.core.name.clone();
         let repo = detail.core.repo.clone();
 
         match &install_plan.strategy {
-            InstallStrategy::NodePmUpgrade | InstallStrategy::BlockedByExternalPm { .. } => {
-                Err("内部规划状态异常：策略应在下载前分流".to_string())
+            InstallStrategy::NodePmUpgrade => {
+                Err("内部规划状态异常：Node 全局包升级应在下载前分流".to_string())
             }
-            InstallStrategy::InPlaceSingleBinary { target_file, .. } => {
+            InstallStrategy::InPlaceSingleBinary { target_file } => {
                 let src = dest_path.to_path_buf();
                 let dst = target_file.clone();
                 let final_path = super::run_blocking(move || inplace::atomic_swap_file(&src, &dst))
@@ -435,12 +446,12 @@ impl InstallEngine {
                 Ok(StrategyExecutionResult {
                     install_path: final_path.to_string_lossy().into_owned(),
                     override_version: None,
+                    override_scope: None,
                 })
             }
             InstallStrategy::InPlaceSingleBinaryFromArchive {
                 target_file,
                 archive_kind,
-                ..
             } => {
                 let archive = dest_path.to_path_buf();
                 let kind = archive_kind.clone();
@@ -460,6 +471,7 @@ impl InstallEngine {
                 Ok(StrategyExecutionResult {
                     install_path: final_path.to_string_lossy().into_owned(),
                     override_version: None,
+                    override_scope: None,
                 })
             }
             InstallStrategy::OverlayExternalDedicatedDir {
@@ -472,17 +484,23 @@ impl InstallEngine {
                 let dir = target_dir.clone();
                 let entry = existing_entry.clone();
                 let repo_clone = repo.clone();
+                let name_clone = app_name.clone();
+                let entry_stem = entry
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
                 let final_path = super::run_blocking(move || -> Result<String, String> {
-                    inplace::overlay_external_dedicated_dir(&archive, &kind, &dir)?;
+                    inplace::overlay_external_dedicated_dir_for_app(
+                        &archive,
+                        &kind,
+                        &dir,
+                        &[&repo_clone, &name_clone, &entry_stem],
+                    )?;
                     if entry.is_file() {
                         Ok(entry.to_string_lossy().into_owned())
                     } else {
-                        Ok(crate::scanner::AppScanner::resolve_executable_path(
-                            Some(&dir.to_string_lossy()),
-                            None,
-                            &repo_clone,
-                        )
-                        .unwrap_or_else(|| dir.to_string_lossy().into_owned()))
+                        Ok(resolve_dir_entry_path(&dir, &repo_clone))
                     }
                 })
                 .await
@@ -490,6 +508,7 @@ impl InstallEngine {
                 Ok(StrategyExecutionResult {
                     install_path: final_path,
                     override_version: None,
+                    override_scope: None,
                 })
             }
             InstallStrategy::YeziPortableDir {
@@ -498,6 +517,34 @@ impl InstallEngine {
                 create_shortcut,
                 is_upgrade,
             } => {
+                #[cfg(target_os = "macos")]
+                if !*is_upgrade
+                    && matches!(
+                        asset_kind,
+                        AssetKind::PortableZip | AssetKind::PortableTarball
+                    )
+                {
+                    let mac_parent = custom_install_dir
+                        .map(paths::expand_env_path)
+                        .unwrap_or_else(platform::macos::default_fresh_macos_apps_dir);
+                    if let Some(bundle_res) = platform::macos::try_install_app_archive_into(
+                        dest_path,
+                        asset_kind,
+                        &mac_parent,
+                        None,
+                    )
+                    .await?
+                    {
+                        return Ok(StrategyExecutionResult {
+                            install_path: bundle_res.bundle_path.to_string_lossy().into_owned(),
+                            override_version: bundle_res.detected_version,
+                            override_scope: Some(InstallScope::MacosApp),
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = custom_install_dir;
+
                 let src = dest_path.to_path_buf();
                 let dir = app_dir.clone();
                 let kind = asset_kind.clone();
@@ -529,12 +576,7 @@ impl InstallEngine {
                                 policy,
                             )?
                             .into_result()?;
-                            Ok(crate::scanner::AppScanner::resolve_executable_path(
-                                Some(&dir.to_string_lossy()),
-                                None,
-                                &repo_clone,
-                            )
-                            .unwrap_or_else(|| dir.to_string_lossy().into_owned()))
+                            Ok(resolve_dir_entry_path(&dir, &repo_clone))
                         }
                         AssetKind::PortableTarball => {
                             portable::install_portable_tarball_into_with_policy(
@@ -546,12 +588,7 @@ impl InstallEngine {
                                 policy,
                             )?
                             .into_result()?;
-                            Ok(crate::scanner::AppScanner::resolve_executable_path(
-                                Some(&dir.to_string_lossy()),
-                                None,
-                                &repo_clone,
-                            )
-                            .unwrap_or_else(|| dir.to_string_lossy().into_owned()))
+                            Ok(resolve_dir_entry_path(&dir, &repo_clone))
                         }
                         AssetKind::PortableBinary => {
                             portable::install_portable_binary_into_with_policy(
@@ -563,12 +600,7 @@ impl InstallEngine {
                             if target.is_file() {
                                 Ok(target.to_string_lossy().into_owned())
                             } else {
-                                Ok(crate::scanner::AppScanner::resolve_executable_path(
-                                    Some(&dir.to_string_lossy()),
-                                    None,
-                                    &repo_clone,
-                                )
-                                .unwrap_or_else(|| dir.to_string_lossy().into_owned()))
+                                Ok(resolve_dir_entry_path(&dir, &repo_clone))
                             }
                         }
                         other => Err(format!("便携目录策略不支持资产类型: {}", other.as_str())),
@@ -580,13 +612,13 @@ impl InstallEngine {
                 Ok(StrategyExecutionResult {
                     install_path: final_path,
                     override_version: None,
+                    override_scope: None,
                 })
             }
             InstallStrategy::MacAppBundleSwap {
                 target_parent_dir,
                 existing_bundle,
                 source_kind,
-                ..
             } => {
                 #[cfg(target_os = "macos")]
                 {
@@ -609,6 +641,7 @@ impl InstallEngine {
                     Ok(StrategyExecutionResult {
                         install_path: res.bundle_path.to_string_lossy().into_owned(),
                         override_version: res.detected_version,
+                        override_scope: None,
                     })
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -625,7 +658,6 @@ impl InstallEngine {
             InstallStrategy::LinuxAppImagePlace {
                 target_file,
                 is_upgrade,
-                ..
             } => {
                 #[cfg(target_os = "linux")]
                 {
@@ -640,6 +672,7 @@ impl InstallEngine {
                     Ok(StrategyExecutionResult {
                         install_path: target_file.to_string_lossy().into_owned(),
                         override_version: None,
+                        override_scope: None,
                     })
                 }
                 #[cfg(not(target_os = "linux"))]
@@ -722,8 +755,6 @@ impl InstallEngine {
                     .await
                     .map_err(|e| e.to_string())?;
                 }
-                #[cfg(not(target_os = "linux"))]
-                let _ = state;
 
                 let resolved_path =
                     platform::resolve_post_installer_path(probed, existing_install_path.as_deref());
@@ -731,12 +762,15 @@ impl InstallEngine {
                 if *verify_static_version {
                     let after_static = if !resolved_path.is_empty() {
                         let p = resolved_path.clone();
-                        let n = app_name.clone();
-                        let i = app_id.clone();
-                        super::run_blocking(move || read_static_version_for_app(&n, &i, &p))
-                            .await
-                            .ok()
-                            .flatten()
+                        let pkg_names =
+                            linux_package_candidates(state, &app_id, &repo, &app_name);
+                        let kind_c = kind.clone();
+                        super::run_blocking(move || {
+                            read_static_version_for_app(&p, Some(&kind_c), &pkg_names)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
                     } else {
                         None
                     };
@@ -756,6 +790,7 @@ impl InstallEngine {
                 Ok(StrategyExecutionResult {
                     install_path: final_path,
                     override_version: None,
+                    override_scope: None,
                 })
             }
         }
@@ -765,6 +800,38 @@ impl InstallEngine {
 struct StrategyExecutionResult {
     install_path: String,
     override_version: Option<String>,
+    override_scope: Option<InstallScope>,
+}
+
+fn resolve_dir_entry_path(dir: &Path, repo: &str) -> String {
+    crate::scanner::AppScanner::resolve_executable_path(Some(&dir.to_string_lossy()), None, repo)
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned())
+}
+
+fn linux_package_candidates(
+    state: &AppState,
+    app_id: &str,
+    repo: &str,
+    app_name: &str,
+) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let catalog_ids = state
+            .catalog
+            .get_catalog_item(app_id)
+            .map(|cat| cat.get_native_identifiers())
+            .unwrap_or_default();
+        let (pkg_names, _) = crate::scanner::AppScanner::linux_candidate_names(
+            &catalog_ids,
+            &[repo.to_string(), app_id.to_string(), app_name.to_string()],
+        );
+        pkg_names
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, app_id, repo, app_name);
+        Vec::new()
+    }
 }
 
 fn installing_status_message(plan: &InstallPlan) -> &'static str {
@@ -786,34 +853,71 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
         InstallStrategy::YeziPortableDir { .. }
         | InstallStrategy::MacAppBundleSwap { .. }
         | InstallStrategy::LinuxAppImagePlace { .. } => "正在解压至便携目录...",
-        InstallStrategy::NodePmUpgrade | InstallStrategy::BlockedByExternalPm { .. } => {
-            "正在处理..."
-        }
+        InstallStrategy::NodePmUpgrade => "正在处理...",
     }
 }
 
-fn read_static_version_for_app(app_name: &str, app_id: &str, install_path: &str) -> Option<String> {
+fn read_static_version_for_app(
+    install_path: &str,
+    kind: Option<&AssetKind>,
+    linux_pkg_names: &[String],
+) -> Option<String> {
     let clean = install_path.trim().trim_matches('"');
-    if clean.is_empty() {
-        return None;
-    }
-    if let Some(v) =
-        crate::scanner::AppScanner::read_exe_version(clean).filter(|s| !s.trim().is_empty())
-    {
-        return Some(v);
-    }
-    let entries = crate::scanner::AppScanner::scan_system_apps();
-    if let Some(v) = crate::scanner::AppScanner::detect_installed_version(
-        &entries,
-        clean,
-        crate::scanner::AppScanner::read_exe_version,
-    ) {
-        if !v.trim().is_empty() {
+    if !clean.is_empty() {
+        if let Some(v) =
+            crate::scanner::AppScanner::read_exe_version(clean).filter(|s| !s.trim().is_empty())
+        {
             return Some(v);
         }
+        let entries = crate::scanner::AppScanner::scan_system_apps();
+        if let Some(v) = crate::scanner::AppScanner::detect_installed_version(
+            &entries,
+            clean,
+            crate::scanner::AppScanner::read_exe_version,
+        ) {
+            if !v.trim().is_empty() {
+                return Some(v);
+            }
+        }
     }
-    let _ = (app_name, app_id);
+
+    #[cfg(target_os = "linux")]
+    {
+        if !clean.is_empty() {
+            if let Some((_, Some(ver))) = platform::linux::resolve_package_owner_by_path(clean) {
+                if !ver.trim().is_empty() {
+                    return Some(ver);
+                }
+            }
+        }
+        if !linux_pkg_names.is_empty() {
+            let raw = match kind {
+                Some(AssetKind::Rpm) => {
+                    platform::linux::resolve_rpm_installed_version(linux_pkg_names)
+                }
+                Some(AssetKind::Deb) => {
+                    platform::linux::resolve_deb_installed_version(linux_pkg_names)
+                }
+                _ => platform::linux::resolve_deb_installed_version(linux_pkg_names)
+                    .or_else(|| platform::linux::resolve_rpm_installed_version(linux_pkg_names)),
+            };
+            if let Some(v) = raw.map(|s| crate::scanner::linux::clean_distro_package_version(&s)) {
+                if !v.trim().is_empty() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (kind, linux_pkg_names);
+
     None
+}
+
+fn is_msix_package_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("msix") || e.eq_ignore_ascii_case("msixbundle"))
 }
 
 async fn run_external_installer(
@@ -839,12 +943,30 @@ async fn run_external_installer(
         AssetKind::SetupExe => {
             #[cfg(target_os = "windows")]
             {
-                platform::windows::install_setup_exe(installer_path).await?
+                if is_msix_package_path(installer_path) {
+                    platform::windows::install_msix(installer_path).await?
+                } else {
+                    platform::windows::install_setup_exe(installer_path).await?
+                }
             }
             #[cfg(not(target_os = "windows"))]
             {
+                let _ = is_msix_package_path(installer_path);
                 platform::InstallOutcome::Skipped(format!(
                     "非 Windows 平台跳过 SetupExe 安装: {:?}",
+                    installer_path
+                ))
+            }
+        }
+        AssetKind::Dmg => {
+            #[cfg(target_os = "macos")]
+            {
+                platform::macos::install_dmg(installer_path).await?
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                platform::InstallOutcome::Skipped(format!(
+                    "非 macOS 平台跳过 DMG 安装: {:?}",
                     installer_path
                 ))
             }
@@ -908,6 +1030,19 @@ async fn run_external_installer(
 #[cfg(test)]
 mod tests {
     use super::InstallLockRegistry;
+
+    #[test]
+    fn msix_package_paths_are_detected_case_insensitively() {
+        assert!(super::is_msix_package_path(std::path::Path::new(
+            "App.msix"
+        )));
+        assert!(super::is_msix_package_path(std::path::Path::new(
+            "App.MSIXBUNDLE"
+        )));
+        assert!(!super::is_msix_package_path(std::path::Path::new(
+            "App-Setup.exe"
+        )));
+    }
 
     #[test]
     fn install_lock_registry_blocks_same_id_allows_different_and_releases_on_drop() {
