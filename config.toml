@@ -9,6 +9,7 @@ locked = [
   "launchpad",
   "trends",
   "site",
+  "updater",
   "catalog.submit_issue_url",
 ]
 
@@ -105,3 +106,17 @@ doforce_url = "https://trend.doforce.dpdns.org/repo"
 web_base_url = "https://yezi-web.pages.dev"
 # YeZi 主仓库坐标（默认由 [compile_locks] 锁定，用于客户端自更新降级页）
 app_repo = "superMC5657/yezi"
+
+[updater]
+# 客户端自更新 minisign 公钥（base64 编码的 minisign 公钥文本，与基线 Tauri 签名密钥一致，默认由 [compile_locks] 锁定）
+pubkey = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUyRUJERDNDQTE5RTU0RkMKUldUOFZKNmhQTjNyVWt3WjJxRnJleU9HbjlURHR6bDJ5WlpVY0RLamxveGYvRDF0NHBjQmRna1gK"
+# 稳定通道更新清单端点（按顺序尝试，首端点国内加速、次端点官方直连）
+endpoints_stable = [
+  "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json",
+  "https://github.com/superMC5657/yezi/releases/latest/download/latest.json",
+]
+# 预览通道更新清单端点（按顺序尝试，首端点国内加速、次端点官方直连）
+endpoints_preview = [
+  "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-preview-cn.json",
+  "https://github.com/superMC5657/yezi/releases/latest/download/latest-preview.json",
+]

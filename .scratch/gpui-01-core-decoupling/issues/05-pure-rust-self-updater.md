@@ -1,6 +1,6 @@
 # Issue 05: 纯 Rust 客户端自更新（`yezi_core::self_update`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## Summary
@@ -38,7 +38,19 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] 外部 `config.toml` 覆写 `updater.pubkey` / `updater.endpoints_*` 被 `override_guard` 拒绝并记录告警。
-- [ ] 本地 `TcpListener` 桩 + 测试 minisign 密钥对（测试内用 `minisign` crate 生成，作为 dev-dependency）覆盖：首端点失败回退次端点；`<= current` 无更新、`> current` 有更新；合法签名通过并回报进度；篡改 1 字节或错签阻断且临时目录零残留；平台键映射（Windows / macOS arm64 & x64 / Linux AppImage & deb）；`preview` 与 `stable` 通道选择不同端点。
-- [ ] 用 `gpui-baseline` 时期真实发布的一个 `latest.json` + `.sig` 作为夹具，验证基线公钥可验签（证明 Tauri 签名格式兼容）。
-- [ ] `cargo test -p yezi-core self_update` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- [x] 外部 `config.toml` 覆写 `updater.pubkey` / `updater.endpoints_*` 被 `override_guard` 拒绝并记录告警。
+- [x] 本地 `TcpListener` 桩 + 测试 minisign 密钥对（测试内用 `minisign` crate 生成，作为 dev-dependency）覆盖：首端点失败回退次端点；`<= current` 无更新、`> current` 有更新；合法签名通过并回报进度；篡改 1 字节或错签阻断且临时目录零残留；平台键映射（Windows / macOS arm64 & x64 / Linux AppImage & deb）；`preview` 与 `stable` 通道选择不同端点。
+- [x] 用 `gpui-baseline` 时期真实发布的一个 `latest.json` + `.sig` 作为夹具，验证基线公钥可验签（证明 Tauri 签名格式兼容）。
+- [x] `cargo test -p yezi-core self_update` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## Comments
+
+- **实现摘要**：
+  - `config.toml` 新增 `[updater]` 段（`pubkey` 取自 `parity-ledger.md` 基线 Tauri 配置快照，`endpoints_stable` / `endpoints_preview` 双端点清单），并将 `"updater"` 加入 `[compile_locks].locked`。
+  - `crates/yezi-core/src/config/` 新增 `UpdaterConfig`（`schema.rs`、`mod.rs`），`override_guard.rs` 对外部解锁后的 `pubkey`（`decode_public_key`）与 `endpoints_*`（HTTPS URL 校验）执行 fail-closed 兜底，`config/tests.rs` 补齐锁定与校验单测。
+  - `crates/yezi-core/src/self_update/` 实现：
+    - `manifest.rs`：`UpdateManifest` / `PlatformAsset` / `PendingClientUpdate` / `TargetPlatform`、`v` 前缀 SemVer 比较、经 `forge::http::manifest_client()` 按通道端点顺序拉取与回退；
+    - `verify.rs`：流式下载至 `<data_dir>/cache/self-update/` 并回报 `ClientUpdateProgress`，支持取消；基于 `base64` + `minisign-verify` 流式/整包验签，任何篡改、错签、取消或传输错误均通过 RAII 守卫清理临时文件并返回 `SelfUpdateError::SignatureInvalid` / `Cancelled`；
+    - `install.rs`：Windows 分离启动 NSIS 安装器（`/P /UPDATE /R`，`InstallOutcome::InstallerLaunched`）；macOS 同卷解压 `.app.tar.gz` 并备份原子替换 `.app`（失败自动回滚，`ReadyToRestart`）；Linux AppImage 同目录写临时文件 `0o755` 原子 `rename` 覆盖 `$APPIMAGE`（`ReadyToRestart`），`.deb` 落盘至下载目录（`ManualInstallRequired(path)`）；提供 `relaunch_current_app()`。
+- **基线夹具说明**：通过 `gh release download v0.2.4 --repo superMC5657/yezi` 拉取真实 `latest.json`（存为 `fixtures/latest-v0.2.4.json`）与 `YeZi_0.2.4_x64-setup.exe.sig`（未向仓库提交 7.1 MB 安装包二进制）。单测验证了 `latest-v0.2.4.json` 全部 6 平台签名与基线公钥均可经 `decode_public_key` / `decode_signature` 解码且 Key ID（`52EBDD3CA19E54FC`）一致；同时在工作区外临时拉取真实 `YeZi_0.2.4_x64-setup.exe`（7,148,195 字节）实测 `minisign_verify` 验签通过。
+- **验证结果**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（`yezi-core` 1020 passed / 0 failed / 3 ignored，`yezi-gpui` 1 passed / 0 failed；`self_update::tests` 10 passed、`config::tests` 32 passed）全绿。
