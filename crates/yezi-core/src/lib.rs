@@ -27,7 +27,7 @@ pub mod userdata;
 pub mod window_size;
 pub mod z_log;
 
-pub use error::{AppError, AppResult};
+pub use error::{AppError, AppErrorKind, AppResult};
 
 use db::Database;
 use events::EventHub;

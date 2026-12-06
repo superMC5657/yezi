@@ -1,11 +1,12 @@
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 use super::cache::{
-    bytes_to_data_uri, cache_icon_url_shared_hit, download_icon_bytes, ensure_icons_dir,
-    hash_icon_candidate_filenames, is_icon_file_fresh, load_or_new_cycle, load_split_cached_bytes,
+    cache_icon_url_shared_hit, decode_image_data_uri, download_icon_bytes, ensure_icons_dir,
+    hash_icon_candidate_filenames, is_icon_file_fresh, load_or_new_cycle, load_split_cached_path,
     new_configured_api_client, new_configured_icon_client, read_any_cached_icon_file,
-    read_level_cache_file, read_valid_image_file_async, write_icon_file, CachedIconFlight, IconRef,
+    read_level_cache_path, read_valid_image_file_async, write_icon_file, CachedIconFlight, IconRef,
 };
 use super::cycle::{
     adopt_probe_cache_file, first_available_level, is_cycle_restore_fresh, is_fallback_for_level,
@@ -15,10 +16,20 @@ use super::cycle::{
 use super::fetch::{level_for_detail_icon, probe_anon_simple, probe_l2_simple, probe_l3_trees};
 use super::image_sniff::infer_ext_from_url;
 
-/// 图标轮换返回结构。
+/// 图标缓存命中结果（本地磁盘绝对路径 + 可选级别 + 来源链接）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IconHit {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<i32>,
+    pub source_url: String,
+}
+
+/// 图标轮换返回结构（路径优先：`path` 为本地缓存文件绝对路径，L5 首字母徽章时为 `None`）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IconCycleResult {
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
     pub remote_url: String,
     pub level: i32,
     pub source: String,
@@ -29,12 +40,12 @@ pub struct IconCycleResult {
 
 fn cycle_result(
     level: i32,
-    url: String,
+    path: Option<PathBuf>,
     remote_url: String,
     is_cataloged: bool,
 ) -> IconCycleResult {
     IconCycleResult {
-        url,
+        path,
         remote_url,
         level,
         source: source_for_level(level).to_string(),
@@ -45,7 +56,7 @@ fn cycle_result(
 }
 
 fn empty_cycle_result(is_cataloged: bool) -> IconCycleResult {
-    cycle_result(5, String::new(), String::new(), is_cataloged)
+    cycle_result(5, None, String::new(), is_cataloged)
 }
 
 async fn probe_readme(
@@ -184,13 +195,13 @@ async fn ensure_cycle_levels(
     }
 }
 
-/// 获取并缓存远程图标为 M2 `data:` URI（7 天 TTL + SWR 兜底 + 匿名 SimpleIcons 兜底探测）。
+/// 获取并缓存远程图标到本地磁盘绝对路径（7 天 TTL + SWR 兜底 + 匿名 SimpleIcons 兜底探测）。
 /// 远端拉取与原子写盘统一经 `ICON_CACHE_FLIGHTS` 单飞并在阻塞线程池完成，DB 锁仅覆盖元数据短写。
 pub async fn get_or_fetch_icon(
     state: &AppState,
     app_id: Option<String>,
     remote_url: String,
-) -> crate::AppResult<String> {
+) -> crate::AppResult<IconHit> {
     let icons_dir = ensure_icons_dir(&state.icons_dir());
     let client = new_configured_icon_client();
     get_or_fetch_icon_in(state, &icons_dir, &client, app_id, remote_url).await
@@ -198,11 +209,11 @@ pub async fn get_or_fetch_icon(
 
 pub(crate) async fn get_or_fetch_icon_in(
     state: &AppState,
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     client: &reqwest::Client,
     app_id: Option<String>,
     remote_url: String,
-) -> crate::AppResult<String> {
+) -> crate::AppResult<IconHit> {
     let url_trimmed = remote_url.trim();
     if url_trimmed.is_empty() {
         return Err("图标链接不能为空".into());
@@ -211,14 +222,23 @@ pub(crate) async fn get_or_fetch_icon_in(
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
     {
-        // 仅图片 data URI 直通，其余 `data:` 一律拒绝。
-        if url_trimmed
-            .get(..11)
-            .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
-        {
-            return Ok(url_trimmed.to_string());
+        // 解码并验图 `data:image/...;base64,...` 载荷后原子落盘，统一返回本地路径。
+        let bytes = decode_image_data_uri(url_trimmed)?;
+        let dir = ensure_icons_dir(icons_dir);
+        let key_url = url_trimmed.to_string();
+        let fname = tokio::task::spawn_blocking(move || {
+            write_icon_file(&dir, None, &IconRef::new(&key_url, "png"), false, &bytes)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if fname.is_empty() {
+            return Err("缓存图标文件写入失败".into());
         }
-        return Err("图标 data URI 不是图片".into());
+        return Ok(IconHit {
+            path: icons_dir.join(fname),
+            level: None,
+            source_url: url_trimmed.to_string(),
+        });
     }
 
     let requested_ext = infer_ext_from_url(url_trimmed).unwrap_or("png");
@@ -233,14 +253,23 @@ pub(crate) async fn get_or_fetch_icon_in(
         } else {
             db.get_icon_cycle(&canonical_id).ok().flatten()
         };
-        if let Some(bytes) = load_split_cached_bytes(
+        if let Some(cached_path) = load_split_cached_path(
             icons_dir,
             &db,
             &IconRef::new(url_trimmed, requested_ext),
             is_cataloged,
             noncatalog_cycle.as_ref(),
         ) {
-            return Ok(bytes_to_data_uri(&bytes));
+            let level = if is_cataloged {
+                Some(1)
+            } else {
+                noncatalog_cycle.as_ref().map(|c| c.level)
+            };
+            return Ok(IconHit {
+                path: cached_path,
+                level,
+                source_url: url_trimmed.to_string(),
+            });
         }
         noncatalog_cycle_cached = noncatalog_cycle;
     }
@@ -257,7 +286,7 @@ pub(crate) async fn get_or_fetch_icon_in(
             let url_for_swr = url_trimmed.to_string();
             let ext_for_swr = requested_ext.to_string();
             let cycle_for_swr = noncatalog_cycle_cached.clone();
-            if let Ok(Some((stale_bytes, _, _))) = tokio::task::spawn_blocking(move || {
+            if let Ok(Some((stale_path, _, _))) = tokio::task::spawn_blocking(move || {
                 read_any_cached_icon_file(
                     &dir_for_swr,
                     &IconRef::new(&url_for_swr, &ext_for_swr),
@@ -266,7 +295,16 @@ pub(crate) async fn get_or_fetch_icon_in(
             })
             .await
             {
-                return Ok(bytes_to_data_uri(&stale_bytes));
+                let level = if is_cataloged {
+                    Some(1)
+                } else {
+                    noncatalog_cycle_cached.as_ref().map(|c| c.level)
+                };
+                return Ok(IconHit {
+                    path: stale_path,
+                    level,
+                    source_url: url_trimmed.to_string(),
+                });
             }
             let raw_id = app_id.as_deref().unwrap_or("");
             let mut probed: Option<(String, CachedIconFlight)> = None;
@@ -296,6 +334,12 @@ pub(crate) async fn get_or_fetch_icon_in(
         }
     };
 
+    let mut resolved_level = if is_cataloged {
+        Some(1)
+    } else {
+        Some(level_for_detail_icon(&key_url_owned))
+    };
+
     // 仅未收录且带合法 app_id 时短锁回写 app_icon_cycles（零磁盘 I/O）。
     if !is_cataloged && !canonical_id.is_empty() {
         let key_url = key_url_owned.trim();
@@ -306,12 +350,17 @@ pub(crate) async fn get_or_fetch_icon_in(
                 .level_for_known_url(key_url)
                 .unwrap_or_else(|| level_for_detail_icon(key_url));
             merge_detail_icon(&mut cycle, source_level, key_url, false, crate::now_secs());
-            adopt_probe_cache_file(&mut cycle, key_url, hit.filename);
+            adopt_probe_cache_file(&mut cycle, key_url, hit.filename.clone());
+            resolved_level = Some(cycle.level);
             let _ = db.upsert_icon_cycle(&cycle);
         }
     }
 
-    Ok(bytes_to_data_uri(&hit.bytes))
+    Ok(IconHit {
+        path: icons_dir.join(&hit.filename),
+        level: resolved_level,
+        source_url: key_url_owned,
+    })
 }
 
 async fn load_or_seed_cycle(
@@ -383,44 +432,57 @@ fn seal_empty_level_selection(
     }
 }
 
-async fn load_cycle_target_bytes(
+enum CycleTargetAsset {
+    Cached { path: PathBuf, filename: String },
+    Downloaded(Vec<u8>),
+}
+
+async fn load_cycle_target_asset(
     state: &AppState,
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     target_url: &str,
     is_cataloged: bool,
     client: &reqwest::Client,
-) -> Result<Vec<u8>, String> {
+) -> Result<CycleTargetAsset, String> {
     let inferred_ext = infer_ext_from_url(target_url).unwrap_or("png");
     let icon = IconRef::new(target_url, inferred_ext);
-    let mut cached_bytes = if !is_cataloged {
-        read_level_cache_file(icons_dir, &icon)
-    } else {
-        None
-    };
-    if cached_bytes.is_none() && is_cataloged {
-        if let Ok(db) = state.db() {
-            cached_bytes = load_split_cached_bytes(icons_dir, &db, &icon, true, None);
+    if !is_cataloged {
+        if let Some((path, filename)) = read_level_cache_path(icons_dir, &icon) {
+            return Ok(CycleTargetAsset::Cached { path, filename });
+        }
+    } else if let Ok(db) = state.db() {
+        if let Some(path) = load_split_cached_path(icons_dir, &db, &icon, true, None) {
+            let filename = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Ok(CycleTargetAsset::Cached { path, filename });
         }
     }
-    match cached_bytes {
-        Some(b) => Ok(b),
-        None => download_icon_bytes(client, target_url).await,
-    }
+    let bytes = download_icon_bytes(client, target_url).await?;
+    Ok(CycleTargetAsset::Downloaded(bytes))
 }
 
 fn persist_manual_selection(
     state: &AppState,
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     canonical_id: &str,
     cycle: &mut crate::db::AppIconCycle,
     next_level: i32,
     target_url: String,
-    bytes: &[u8],
+    asset: CycleTargetAsset,
 ) -> IconCycleResult {
     let db_opt = state.db().ok();
-    let inferred_ext = infer_ext_from_url(&target_url).unwrap_or("png");
-    let icon = IconRef::new(&target_url, inferred_ext);
-    let final_filename = write_icon_file(icons_dir, db_opt.as_deref(), &icon, false, bytes);
+    let (local_path, final_filename) = match asset {
+        CycleTargetAsset::Cached { path, filename } => (Some(path), filename),
+        CycleTargetAsset::Downloaded(bytes) => {
+            let inferred_ext = infer_ext_from_url(&target_url).unwrap_or("png");
+            let icon = IconRef::new(&target_url, inferred_ext);
+            let fname = write_icon_file(icons_dir, db_opt.as_deref(), &icon, false, &bytes);
+            let path = (!fname.is_empty()).then(|| icons_dir.join(&fname));
+            (path, fname)
+        }
+    };
 
     seal_cycle_selection(cycle, next_level, &target_url, final_filename);
     cycle.pinned = true;
@@ -433,7 +495,7 @@ fn persist_manual_selection(
         }
     }
 
-    cycle_result(next_level, bytes_to_data_uri(bytes), target_url, false)
+    cycle_result(next_level, local_path, target_url, false)
 }
 
 /// 循环切换应用图标 (L1..=L5；收录应用恒 L1)。
@@ -477,7 +539,7 @@ pub async fn cycle_app_icon(state: &AppState, app_id: String) -> crate::AppResul
     }
 
     let client = new_configured_icon_client();
-    let bytes = load_cycle_target_bytes(state, &icons_dir, &target_url, false, &client).await?;
+    let asset = load_cycle_target_asset(state, &icons_dir, &target_url, false, &client).await?;
 
     Ok(persist_manual_selection(
         state,
@@ -486,7 +548,7 @@ pub async fn cycle_app_icon(state: &AppState, app_id: String) -> crate::AppResul
         &mut cycle,
         next_level,
         target_url,
-        &bytes,
+        asset,
     ))
 }
 
@@ -496,7 +558,7 @@ async fn restore_existing_cycle(
     cycle: crate::db::AppIconCycle,
     is_cataloged: bool,
 ) -> crate::AppResult<IconCycleResult> {
-    let icons_dir = state.icons_dir();
+    let icons_dir = ensure_icons_dir(&state.icons_dir());
 
     if cycle.level == 5 {
         return Ok(empty_cycle_result(is_cataloged));
@@ -520,10 +582,10 @@ async fn restore_existing_cycle(
         let cache_path = icons_dir.join(&cycle.cache_file);
         let file_fresh = is_icon_file_fresh(&cache_path);
         if is_cycle_restore_fresh(&cycle, file_fresh, now) {
-            if let Some(bytes) = read_valid_image_file_async(cache_path).await {
+            if let Some(valid_path) = read_valid_image_file_async(cache_path).await {
                 return Ok(cycle_result(
                     lvl,
-                    bytes_to_data_uri(&bytes),
+                    Some(valid_path),
                     remote_url,
                     is_cataloged,
                 ));
@@ -535,13 +597,13 @@ async fn restore_existing_cycle(
             if !is_icon_file_fresh(&p) {
                 continue;
             }
-            if let Some(bytes) = read_valid_image_file_async(p).await {
+            if let Some(valid_path) = read_valid_image_file_async(p).await {
                 if let Ok(db) = state.db() {
                     let _ = db.set_icon_cycle_selected(canonical_id, lvl, &remote_url, &fname);
                 }
                 return Ok(cycle_result(
                     lvl,
-                    bytes_to_data_uri(&bytes),
+                    Some(valid_path),
                     remote_url,
                     is_cataloged,
                 ));
@@ -563,15 +625,11 @@ async fn restore_existing_cycle(
             if let Ok(db) = state.db() {
                 let _ = db.set_icon_cycle_selected(canonical_id, lvl, &remote_url, &filename);
             }
-            return Ok(cycle_result(
-                lvl,
-                bytes_to_data_uri(&bytes),
-                remote_url,
-                is_cataloged,
-            ));
+            let path = (!filename.is_empty()).then(|| icons_dir.join(&filename));
+            return Ok(cycle_result(lvl, path, remote_url, is_cataloged));
         }
 
-        if let Some((stale_bytes, fname, _)) = read_any_cached_icon_file(
+        if let Some((stale_path, fname, _)) = read_any_cached_icon_file(
             &icons_dir,
             &IconRef::new(&remote_url, inferred_ext),
             Some(&cycle),
@@ -583,18 +641,18 @@ async fn restore_existing_cycle(
             }
             return Ok(cycle_result(
                 lvl,
-                bytes_to_data_uri(&stale_bytes),
+                Some(stale_path),
                 remote_url,
                 is_cataloged,
             ));
         }
     }
 
-    Ok(cycle_result(lvl, String::new(), remote_url, is_cataloged))
+    Ok(cycle_result(lvl, None, remote_url, is_cataloged))
 }
 
 async fn restore_cataloged_default(
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     catalog_item: Option<&crate::github::CatalogItem>,
 ) -> crate::AppResult<IconCycleResult> {
     let default_url = catalog_item
@@ -602,47 +660,45 @@ async fn restore_cataloged_default(
         .unwrap_or_default();
 
     if !default_url.is_empty() {
+        let icons_dir = ensure_icons_dir(icons_dir);
         let inferred_ext = infer_ext_from_url(&default_url).unwrap_or("png");
         let candidates = hash_icon_candidate_filenames(&IconRef::new(&default_url, inferred_ext));
-        let mut hit_bytes: Option<Vec<u8>> = None;
+        let mut hit_path: Option<PathBuf> = None;
         for fname in &candidates {
             let p = icons_dir.join(fname);
             if !is_icon_file_fresh(&p) {
                 continue;
             }
-            if let Some(b) = read_valid_image_file_async(p).await {
-                hit_bytes = Some(b);
+            if let Some(valid_path) = read_valid_image_file_async(p).await {
+                hit_path = Some(valid_path);
                 break;
             }
         }
-        if hit_bytes.is_none() {
+        if hit_path.is_none() {
             let client = new_configured_icon_client();
             if let Ok(b) = download_icon_bytes(&client, &default_url).await {
                 let icon = IconRef::new(&default_url, inferred_ext);
-                let _ = write_icon_file(icons_dir, None, &icon, true, &b);
-                hit_bytes = Some(b);
+                let fname = write_icon_file(&icons_dir, None, &icon, true, &b);
+                if !fname.is_empty() {
+                    hit_path = Some(icons_dir.join(fname));
+                }
             } else {
                 for fname in &candidates {
                     let p = icons_dir.join(fname);
-                    if let Some(b) = read_valid_image_file_async(p).await {
-                        hit_bytes = Some(b);
+                    if let Some(valid_path) = read_valid_image_file_async(p).await {
+                        hit_path = Some(valid_path);
                         break;
                     }
                 }
             }
         }
-        if let Some(bytes) = hit_bytes {
-            return Ok(cycle_result(
-                1,
-                bytes_to_data_uri(&bytes),
-                default_url,
-                true,
-            ));
+        if let Some(path) = hit_path {
+            return Ok(cycle_result(1, Some(path), default_url, true));
         }
     }
 
     let lvl = if default_url.is_empty() { 5 } else { 1 };
-    Ok(cycle_result(lvl, String::new(), default_url, true))
+    Ok(cycle_result(lvl, None, default_url, true))
 }
 
 async fn probe_uncataloged_first_cycle(
@@ -651,7 +707,7 @@ async fn probe_uncataloged_first_cycle(
     owner: &str,
     repo: &str,
 ) -> crate::AppResult<IconCycleResult> {
-    let icons_dir = state.icons_dir();
+    let icons_dir = ensure_icons_dir(&state.icons_dir());
     let token = state.active_github_token();
     let mut temp_cycle = crate::db::AppIconCycle::new(canonical_id, owner, repo);
     temp_cycle.is_cataloged = false;
@@ -677,27 +733,12 @@ async fn probe_uncataloged_first_cycle(
         .to_string();
     let inferred_ext = infer_ext_from_url(&remote_url).unwrap_or("png");
     let icon = IconRef::new(&remote_url, inferred_ext);
-    if let Some(bytes) = read_level_cache_file(&icons_dir, &icon) {
-        let mut hit_fname = String::new();
-        if !remote_url.trim().is_empty() {
-            for c in hash_icon_candidate_filenames(&icon) {
-                let p = icons_dir.join(&c);
-                if is_icon_file_fresh(&p) && p.is_file() {
-                    hit_fname = c;
-                    break;
-                }
-            }
-        }
+    if let Some((hit_path, hit_fname)) = read_level_cache_path(&icons_dir, &icon) {
         seal_cycle_selection(&mut temp_cycle, lvl, &remote_url, hit_fname);
         if let Ok(db) = state.db() {
             let _ = db.upsert_icon_cycle(&temp_cycle);
         }
-        return Ok(cycle_result(
-            lvl,
-            bytes_to_data_uri(&bytes),
-            remote_url,
-            false,
-        ));
+        return Ok(cycle_result(lvl, Some(hit_path), remote_url, false));
     }
 
     if !remote_url.is_empty() {
@@ -705,16 +746,12 @@ async fn probe_uncataloged_first_cycle(
         if let Ok(bytes) = download_icon_bytes(&client, &remote_url).await {
             let fn_non =
                 write_icon_file(&icons_dir, state.db().ok().as_deref(), &icon, false, &bytes);
+            let path = (!fn_non.is_empty()).then(|| icons_dir.join(&fn_non));
             seal_cycle_selection(&mut temp_cycle, lvl, &remote_url, fn_non);
             if let Ok(db) = state.db() {
                 let _ = db.upsert_icon_cycle(&temp_cycle);
             }
-            return Ok(cycle_result(
-                lvl,
-                bytes_to_data_uri(&bytes),
-                remote_url,
-                false,
-            ));
+            return Ok(cycle_result(lvl, path, remote_url, false));
         }
     }
 
@@ -722,7 +759,7 @@ async fn probe_uncataloged_first_cycle(
     if let Ok(db) = state.db() {
         let _ = db.upsert_icon_cycle(&temp_cycle);
     }
-    Ok(cycle_result(lvl, String::new(), remote_url, false))
+    Ok(cycle_result(lvl, None, remote_url, false))
 }
 
 /// 恢复或探测应用当前图标轮换态（收录应用恒 L1 官方图）。

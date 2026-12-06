@@ -17,6 +17,35 @@ fn discussions(state: &AppState) -> LaunchpadDiscussions<'_> {
     }
 }
 
+/// 广场讨论 Emoji Reaction 类型枚举（对应 GitHub GraphQL `ReactionContent`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReactionContent {
+    ThumbsUp,
+    ThumbsDown,
+    Laugh,
+    Hooray,
+    Confused,
+    Heart,
+    Rocket,
+    Eyes,
+}
+
+impl ReactionContent {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ThumbsUp => "THUMBS_UP",
+            Self::ThumbsDown => "THUMBS_DOWN",
+            Self::Laugh => "LAUGH",
+            Self::Hooray => "HOORAY",
+            Self::Confused => "CONFUSED",
+            Self::Heart => "HEART",
+            Self::Rocket => "ROCKET",
+            Self::Eyes => "EYES",
+        }
+    }
+}
+
 /// 广场清单：按需拉取（启动阶段不预取），失败降级本地快照；缺图标条目交后台补图。
 pub async fn get_launchpad_feed(
     hub: &EventHub,
@@ -35,6 +64,7 @@ pub async fn get_launchpad_feed(
             crate::icons::spawn_launchpad_icon_stream(
                 std::sync::Arc::clone(&state.db),
                 hub,
+                state.icons_dir(),
                 feed.missing_icons,
                 token,
             );
@@ -156,7 +186,7 @@ pub async fn toggle_launchpad_reaction(
     discussion_repo: String,
     discussion_number: u64,
     subject_id: String,
-    content: String,
+    content: ReactionContent,
     currently_reacted: bool,
 ) -> crate::AppResult<Vec<LaunchpadReactionGroup>> {
     let (subject, reacted) = (subject_id.as_str(), currently_reacted);
@@ -165,7 +195,7 @@ pub async fn toggle_launchpad_reaction(
             &discussion_repo,
             discussion_number,
             subject,
-            &content,
+            content.as_str(),
             reacted,
         ))
         .await

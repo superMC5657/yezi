@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::{AppIconCycle, Database};
+use std::path::PathBuf;
 
 /// 单坐标确认图标解析，经生产批量路径（`plan_pending_icons` → 磁盘阶段 → 自愈回写）。
 fn resolve_confirmed_icon_from_db(
@@ -16,19 +17,18 @@ fn resolve_confirmed_icon_from_db(
 }
 
 #[test]
-fn test_bytes_to_data_uri_and_base64() {
-    assert_eq!(base64_encode(b""), "");
-    assert_eq!(base64_encode(b"f"), "Zg==");
-    assert_eq!(base64_encode(b"fo"), "Zm8=");
-    assert_eq!(base64_encode(b"foo"), "Zm9v");
-
-    let png_bytes = b"\x89PNG\r\n\x1a\n";
-    let uri = bytes_to_data_uri(png_bytes);
-    assert!(uri.starts_with("data:image/png;base64,"));
-
-    let svg_bytes = b"<svg></svg>";
-    let svg_uri = bytes_to_data_uri(svg_bytes);
-    assert!(svg_uri.starts_with("data:image/svg+xml;base64,"));
+fn test_base64_decode_roundtrip_and_validation() {
+    assert_eq!(base64_decode("").unwrap(), b"");
+    assert_eq!(base64_decode("Zg==").unwrap(), b"f");
+    assert_eq!(base64_decode("Zm8=").unwrap(), b"fo");
+    assert_eq!(base64_decode("Zm9v").unwrap(), b"foo");
+    assert_eq!(base64_decode("+/+/").unwrap(), b"\xfb\xff\xbf");
+    assert_eq!(base64_decode("Zm9vYg==").unwrap(), b"foob");
+    assert_eq!(base64_decode("Zm9vYmE=").unwrap(), b"fooba");
+    assert_eq!(base64_decode("Zm9vYmFy").unwrap(), b"foobar");
+    assert!(base64_decode("abc").is_err());
+    assert!(base64_decode("a==a").is_err());
+    assert!(base64_decode("!!!!").is_err());
 }
 
 #[test]
@@ -262,23 +262,25 @@ fn test_load_split_cached_bytes_self_heals_empty_cache_file_and_meta() {
     };
     db.upsert_icon_cycle(&uncat_cycle).unwrap();
 
-    let hit = load_split_cached_bytes(
+    let hit = load_split_cached_path(
         icons_dir,
         &db,
         &IconRef::new(uncat_url, "png"),
         false,
         Some(&uncat_cycle),
     );
-    assert_eq!(hit.as_deref(), Some(&png_bytes[..]));
+    assert_eq!(hit.as_deref(), Some(icons_dir.join(&uncat_fname).as_path()));
     let healed_cycle = db.get_icon_cycle("heal/uncat").unwrap().unwrap();
     assert_eq!(healed_cycle.cache_file, uncat_fname);
 
     let cat_url = "https://example.com/cat_selfheal.png";
     let cat_fname = hash_icon_filename(cat_url, "png");
     std::fs::write(icons_dir.join(&cat_fname), png_bytes).unwrap();
-    let cat_hit =
-        load_split_cached_bytes(icons_dir, &db, &IconRef::new(cat_url, "png"), true, None);
-    assert_eq!(cat_hit.as_deref(), Some(&png_bytes[..]));
+    let cat_hit = load_split_cached_path(icons_dir, &db, &IconRef::new(cat_url, "png"), true, None);
+    assert_eq!(
+        cat_hit.as_deref(),
+        Some(icons_dir.join(&cat_fname).as_path())
+    );
     assert_eq!(
         db.get_icon_cache_record(&cat_fname)
             .unwrap()
@@ -350,9 +352,9 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
     db.upsert_icon_cycle(&cycle_valid).unwrap();
 
     let resolved = resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, owner, repo);
-    assert!(resolved.is_some());
-    let uri = resolved.unwrap();
-    assert!(uri.starts_with("data:image/png;base64,"));
+    let local_path = resolved.expect("local cached path");
+    assert_eq!(local_path, test_file_path.to_string_lossy());
+    assert!(std::path::Path::new(&local_path).is_file());
 
     let resolved_case = resolve_confirmed_icon_from_db(
         &db,
@@ -361,7 +363,7 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
         "TestOwner",
         "TestRepo",
     );
-    assert_eq!(resolved_case, Some(uri));
+    assert_eq!(resolved_case, Some(local_path));
 
     let _ = std::fs::remove_file(&test_file_path);
 }
@@ -424,27 +426,13 @@ fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
     };
     db.upsert_icon_cycle(&l4_on_disk).unwrap();
     let resolved_l4 = resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, "m2owner", "m2repo");
-    assert!(resolved_l4
-        .as_deref()
-        .is_some_and(|s| s.starts_with("data:image/png;base64,")));
+    assert_eq!(
+        resolved_l4.as_deref(),
+        Some(disk_path.to_string_lossy().as_ref())
+    );
     let healed = db.get_icon_cycle(app_id).unwrap().unwrap();
     assert_eq!(healed.cache_file, fname);
     let _ = std::fs::remove_file(&disk_path);
-}
-
-#[test]
-fn base64_encode_matches_reference_for_all_remainders() {
-    // 覆盖 0/1/2 余数与全部字节值（含 `+` `/` 字母表尾部）。
-    let data: Vec<u8> = (0u8..=255).collect();
-    for len in 0..data.len() {
-        let got = base64_encode(&data[..len]);
-        assert_eq!(got.len(), len.div_ceil(3) * 4);
-        assert!(got.is_ascii());
-    }
-    assert_eq!(base64_encode(b"\xfb\xff\xbf"), "+/+/");
-    assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
-    assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
-    assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
 }
 
 #[test]
@@ -501,17 +489,25 @@ async fn cache_icon_url_shared_downloads_once_for_concurrent_requests() {
 }
 
 #[tokio::test]
-async fn get_or_fetch_icon_rejects_non_image_data_uri() {
-    let state = crate::AppState::test_with(
+async fn get_or_fetch_icon_decodes_valid_image_data_uri_and_rejects_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::AppState::test_with_dir(
         Database::open_in_memory().unwrap(),
         crate::github::CatalogService::new_empty(),
+        dir.path().to_path_buf(),
     );
-    let img = "DATA:image/png;base64,AAAA";
-    assert_eq!(
-        get_or_fetch_icon(&state, None, img.to_string())
+    // 有效 PNG 魔数（\x89PNG\r\n\x1a\n + IHDR）的 base64 编码
+    let img = "DATA:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    let hit = get_or_fetch_icon(&state, None, img.to_string())
+        .await
+        .expect("valid image data URI caches to local path");
+    assert!(hit.path.is_file());
+    assert!(hit.path.starts_with(state.icons_dir()));
+    assert!(
+        get_or_fetch_icon(&state, None, "data:image/png;base64,AAAA".to_string())
             .await
-            .unwrap(),
-        img
+            .is_err(),
+        "invalid image magic bytes in data URI must be rejected"
     );
     assert!(
         get_or_fetch_icon(&state, None, "data:text/html,<b>x</b>".to_string())
@@ -551,8 +547,8 @@ async fn get_or_fetch_icon_deduplicates_concurrent_downloads_via_singleflight() 
     );
     let a = a.expect("first caller ok");
     let b = b.expect("second caller ok");
-    assert_eq!(a, b);
-    assert!(a.starts_with("data:image/png;base64,"));
+    assert_eq!(a.path, b.path);
+    assert!(a.path.is_file());
     assert_eq!(
         server.hits(),
         1,
@@ -566,7 +562,56 @@ async fn get_or_fetch_icon_deduplicates_concurrent_downloads_via_singleflight() 
         .expect("cycle row recorded");
     assert_eq!(cycle.selected_url, url);
     assert!(!cycle.cache_file.is_empty());
+    assert_eq!(a.path, root.path().join(&cycle.cache_file));
     assert!(root.path().join(&cycle.cache_file).is_file());
+}
+
+#[tokio::test]
+async fn get_or_fetch_icon_disk_cache_hit_returns_existing_path_with_zero_network() {
+    use crate::test_support::{serve, Reply};
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    let server = serve(move |_| Reply::ok(&png[..]).header("Content-Type", "image/png")).await;
+    let url = format!("{}/cached-icon.png", server.base);
+    let root = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::new();
+    let state = crate::AppState::test_with_dir(
+        Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+        root.path().to_path_buf(),
+    );
+    let icons_dir = state.icons_dir();
+    std::fs::create_dir_all(&icons_dir).unwrap();
+
+    // 首次下载落盘
+    let first = get_or_fetch_icon_in(
+        &state,
+        &icons_dir,
+        &client,
+        Some("acme/cached".to_string()),
+        url.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(first.path.is_file());
+    assert_eq!(server.hits(), 1);
+
+    // 二次命中磁盘缓存：零网络直接返回存在的绝对路径
+    let second = get_or_fetch_icon_in(
+        &state,
+        &icons_dir,
+        &client,
+        Some("acme/cached".to_string()),
+        url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.path, first.path);
+    assert!(second.path.is_file());
+    assert_eq!(
+        server.hits(),
+        1,
+        "disk cache hit must make zero network requests"
+    );
 }
 
 // IconFetch 世代通道
@@ -612,8 +657,9 @@ fn emit_payload_carries_ctx_through_single_interface() {
             gen: 3,
         },
     };
-    let p = icon_ready_payload(&job, "https://cdn.simpleicons.org/r", 2, "live");
+    let p = icon_ready_payload(&job, PathBuf::from("/tmp/icons/r.png"), 2, "live");
     assert_eq!(p.id, "o/r");
+    assert_eq!(p.path, PathBuf::from("/tmp/icons/r.png"));
     assert_eq!(p.level, 2);
     assert_eq!(p.via, "live");
     let v = serde_json::to_value(&p).unwrap();

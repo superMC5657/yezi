@@ -199,7 +199,7 @@ mod tests {
             CoreEvent::CatalogSynced,
             CoreEvent::IconReady(IconReadyPayload {
                 id: "acme/tool".to_string(),
-                icon: "https://cdn.simpleicons.org/tool".to_string(),
+                path: std::path::PathBuf::from("/tmp/icons/tool.png"),
                 level: 2,
                 via: "live".to_string(),
                 context: IconFetchCtx::Search {

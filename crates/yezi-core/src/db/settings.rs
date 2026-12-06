@@ -129,7 +129,76 @@ pub(crate) fn get_or_config<T>(
         .unwrap_or_else(fallback)
 }
 
+/// GPUI 界面偏好键名常量（替代原 WebView `localStorage` 键）。
+pub const UI_PREF_PLATFORM_FILTER: &str = "ui.filter.platforms";
+pub const UI_PREF_TRENDS_OPTS: &str = "ui.trends.opts";
+pub const UI_PREF_STARRED_OPTS: &str = "ui.starred.opts";
+pub const UI_PREF_RECENT_VIEWS_MASK: &str = "ui.recent.views_mask";
+pub const UI_PREF_PENDING_SECTIONS: &str = "ui.pending.section_prefs";
+
+/// 校验 `ui_prefs` 键名：必须采用 `ui.<domain>.<name>` 形态，仅允许 ASCII 字母数字与 `.`/`_`/`-`。
+pub fn validate_ui_pref_key(key: &str) -> std::result::Result<&str, String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("UI 偏好键名不能为空且长度不得超过 128".to_string());
+    }
+    let Some(rest) = trimmed.strip_prefix("ui.") else {
+        return Err(format!("UI 偏好键名必须以 `ui.` 开头: {}", trimmed));
+    };
+    if rest.is_empty()
+        || !rest.contains('.')
+        || rest.starts_with('.')
+        || rest.ends_with('.')
+        || rest.contains("..")
+    {
+        return Err(format!(
+            "UI 偏好键名必须符合 `ui.<domain>.<name>`: {}",
+            trimmed
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!("UI 偏好键名包含非法字符: {}", trimmed));
+    }
+    Ok(trimmed)
+}
+
 impl Database {
+    pub fn get_ui_pref(&self, key: &str) -> Result<Option<String>> {
+        self.query_scalar_opt(
+            "SELECT value FROM ui_prefs WHERE key = ?1",
+            params![clean(key)],
+        )
+    }
+
+    pub fn set_ui_pref(&self, key: &str, value: &str) -> Result<()> {
+        let now = now_secs();
+        self.exec_write(
+            r#"
+            INSERT INTO ui_prefs (key, value, updated_at)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+            "#,
+            params![clean(key), value, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_ui_pref(&self, key: &str) -> Result<()> {
+        self.exec_write("DELETE FROM ui_prefs WHERE key = ?1", params![clean(key)])?;
+        Ok(())
+    }
+
+    pub fn get_all_ui_prefs(&self) -> Result<HashMap<String, String>> {
+        let pairs: Vec<(String, String)> =
+            self.query_vec("SELECT key, value FROM ui_prefs", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        Ok(pairs.into_iter().collect())
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         self.query_scalar_opt(
             "SELECT value FROM user_settings WHERE key = ?1",

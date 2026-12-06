@@ -44,6 +44,17 @@ pub fn save_custom_scan_dirs(
     save_custom_scan_dirs_inner(state, dirs)
 }
 
+pub fn save_custom_scan_dirs_paths(
+    state: &AppState,
+    dirs: &[std::path::PathBuf],
+) -> crate::AppResult<Vec<CustomScanDirEntry>> {
+    let raw: Vec<String> = dirs
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    save_custom_scan_dirs_inner(state, raw)
+}
+
 /// 用户设置的便携根目录（未设置时为空）。
 fn configured_portable_dir(state: &AppState) -> Option<String> {
     let db = state.db().ok()?;

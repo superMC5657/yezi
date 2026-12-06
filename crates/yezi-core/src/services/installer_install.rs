@@ -3,21 +3,20 @@ use crate::events::EventHub;
 use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
 
-/// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝，仅在用户显式确认（`allow_unverified == Some(true)`）后放行。
+/// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝并返回 [`crate::AppError::UnverifiedChecksum`]，
+/// 仅在用户显式确认（`allow_unverified == Some(true)`）后放行。
 pub(crate) fn check_unverified_asset_gate(
+    app_id: &str,
     asset: &crate::models::ReleaseAsset,
     allow_unverified: Option<bool>,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let has_checksum = asset
         .sha256
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     if !has_checksum && allow_unverified != Some(true) {
-        return Err(
-            "unverified-asset-required: 该资产未提供官方 SHA-256 校验清单，无法验证文件完整性，已默认拒绝安装。可在确认弹窗了解风险后显式继续，或改用带 checksums 清单的版本"
-                .to_string(),
-        );
+        return Err(crate::AppError::unverified_checksum(app_id, &asset.name));
     }
     Ok(())
 }
@@ -72,7 +71,7 @@ pub async fn install_app(
     state: &AppState,
     app_id: String,
     asset_name: Option<String>,
-    custom_install_dir: Option<String>,
+    custom_install_dir: Option<std::path::PathBuf>,
     allow_unverified: Option<bool>,
 ) -> AppResult<InstalledApp> {
     // 归一化入站 app_id（支持 URL/前缀形态），未知标识直接拒绝。
@@ -117,7 +116,7 @@ pub async fn install_app(
     .await?;
 
     // 默认拒绝无 SHA-256 校验清单的资产，仅在用户显式确认（allow_unverified）后放行。
-    check_unverified_asset_gate(&asset, allow_unverified)?;
+    check_unverified_asset_gate(&app_id, &asset, allow_unverified)?;
 
     // 3. 经用户配置镜像加速下载 + SHA-256 完整性强校验（与仅下载共用通道）
     let custom_download_dir = super::installer_download::resolve_download_dir(state);
@@ -143,7 +142,10 @@ pub async fn install_app(
     state.downloads.record_progress(&installing_payload);
     installing_payload.emit(hub);
     let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
-    let effective_portable_dir = custom_install_dir.or(custom_portable_dir);
+    let custom_install_dir_str = custom_install_dir
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty());
+    let effective_portable_dir = custom_install_dir_str.or(custom_portable_dir);
     // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。
     let _install_note = crate::installer::executor::execute_installation_with_name(
         &dest_path,
@@ -320,20 +322,25 @@ mod unverified_gate_tests {
     #[test]
     fn unverified_asset_is_blocked_unless_explicitly_allowed() {
         let no_sha = mk_asset(None);
-        let err_none = check_unverified_asset_gate(&no_sha, None)
+        let err_none = check_unverified_asset_gate("owner/repo", &no_sha, None)
             .expect_err("missing sha256 with allow_unverified=None must be rejected");
-        assert!(err_none.starts_with("unverified-asset-required:"));
+        assert_eq!(err_none.kind(), crate::AppErrorKind::UnverifiedChecksum);
+        assert!(err_none.is_unverified_checksum());
+        assert!(err_none
+            .to_string()
+            .starts_with("unverified-asset-required:"));
 
-        let err_false = check_unverified_asset_gate(&no_sha, Some(false))
+        let err_false = check_unverified_asset_gate("owner/repo", &no_sha, Some(false))
             .expect_err("missing sha256 with allow_unverified=Some(false) must be rejected");
-        assert!(err_false.starts_with("unverified-asset-required:"));
+        assert_eq!(err_false.kind(), crate::AppErrorKind::UnverifiedChecksum);
 
         let blank_sha = mk_asset(Some("   "));
-        assert!(check_unverified_asset_gate(&blank_sha, None).is_err());
+        let err_blank = check_unverified_asset_gate("owner/repo", &blank_sha, None).unwrap_err();
+        assert_eq!(err_blank.kind(), crate::AppErrorKind::UnverifiedChecksum);
 
         // 用户显式确认 allow_unverified=Some(true) 时放行
-        assert!(check_unverified_asset_gate(&no_sha, Some(true)).is_ok());
-        assert!(check_unverified_asset_gate(&blank_sha, Some(true)).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &no_sha, Some(true)).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &blank_sha, Some(true)).is_ok());
     }
 
     #[test]
@@ -341,8 +348,81 @@ mod unverified_gate_tests {
         let with_sha = mk_asset(Some(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         ));
-        assert!(check_unverified_asset_gate(&with_sha, None).is_ok());
-        assert!(check_unverified_asset_gate(&with_sha, Some(false)).is_ok());
-        assert!(check_unverified_asset_gate(&with_sha, Some(true)).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &with_sha, None).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &with_sha, Some(false)).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &with_sha, Some(true)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn install_app_returns_unverified_checksum_when_manifest_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+
+        let detail = crate::models::AppDetail {
+            core: crate::models::AppCore {
+                id: "acme/unverified".to_string(),
+                name: "Unverified".to_string(),
+                description_en: None,
+                owner: "acme".to_string(),
+                repo: "unverified".to_string(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: "Tool".to_string(),
+                stars: 1,
+                forks: 0,
+                license: "MIT".to_string(),
+                latest_version: "v1.0.0".to_string(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_verified: false,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: vec!["windows".to_string()],
+                is_cataloged: Some(false),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+            changelog: String::new(),
+            readme_markdown: String::new(),
+            readme_variants: None,
+            releases: vec![{
+                let mut a = mk_asset(None);
+                a.size_bytes = 20_000_000;
+                a
+            }],
+            cached_at: Some(crate::now_secs()),
+            is_stale: None,
+            is_private: false,
+        };
+        rt.state
+            .db()
+            .unwrap()
+            .save_app_detail("acme/unverified", &detail)
+            .unwrap();
+
+        let err = rt
+            .installer()
+            .install_app("acme/unverified", Some("app-setup.exe"), None, false)
+            .await
+            .expect_err(
+                "install_app must reject asset missing checksum when allow_unverified=false",
+            );
+        assert_eq!(
+            err.kind(),
+            crate::AppErrorKind::UnverifiedChecksum,
+            "unexpected err: {err:?}"
+        );
+        assert!(err.is_unverified_checksum());
+        assert!(matches!(
+            err,
+            crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
+                if app_id == "acme/unverified" && asset_name == "app-setup.exe"
+        ));
     }
 }

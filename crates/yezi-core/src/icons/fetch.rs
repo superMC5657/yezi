@@ -1,6 +1,7 @@
 //! 统一图标补探与流式调度（只做探测与调度，不触 DB/fs）。
 
 use futures_util::StreamExt;
+use std::path::PathBuf;
 
 /// 单个图标补探任务（`id` 为小写 `owner/repo`）。
 #[derive(Debug, Clone)]
@@ -41,13 +42,13 @@ pub enum IconFetchCtx {
     Launchpad { gen: u64 },
 }
 
-/// 图标就绪事件载荷（`yezi://icon-ready`）。
-/// `level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
+/// 图标就绪事件载荷（`CoreEvent::IconReady`）。
+/// `path` 为本地缓存绝对路径；`level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IconReadyPayload {
     /// 小写 `owner/repo`（与 DB 主键同源）。
     pub id: String,
-    pub icon: String,
+    pub path: PathBuf,
     pub level: i32,
     /// `"live"` 或 `"m2"`。
     pub via: String,
@@ -85,13 +86,13 @@ pub fn icon_key(owner: &str, repo: &str) -> String {
 /// 由任务与探测结果构建 `IconReadyPayload`。
 pub fn icon_ready_payload(
     job: &IconFetchJob,
-    url: &str,
+    path: PathBuf,
     level: i32,
     via: &str,
 ) -> IconReadyPayload {
     IconReadyPayload {
         id: icon_key(&job.owner, &job.repo),
-        icon: url.to_owned(),
+        path,
         level,
         via: via.to_owned(),
         context: job.ctx.clone(),
@@ -263,12 +264,13 @@ mod tests {
                 gen: 7,
             },
         };
-        let p = icon_ready_payload(&job, "https://cdn.simpleicons.org/r", 2, "live");
+        let p = icon_ready_payload(&job, PathBuf::from("/tmp/icons/r.png"), 2, "live");
         assert_eq!(p.id, "o/r");
+        assert_eq!(p.path, PathBuf::from("/tmp/icons/r.png"));
         assert_eq!(p.level, 2);
         assert_eq!(p.via, "live");
         let v = serde_json::to_value(&p).unwrap();
-        for f in ["id", "icon", "level", "via", "context"] {
+        for f in ["id", "path", "level", "via", "context"] {
             assert!(v.get(f).is_some(), "missing field {f}");
         }
         assert!(v.get("key").is_none(), "unexpected key field must be gone");

@@ -1,4 +1,4 @@
-//! 确认图标两阶段解析：DB 阶段读 `app_icon_cycles` 生成计划，磁盘阶段读文件并编码为 `data:` URI（不持 DB 锁）。
+//! 确认图标两阶段解析：DB 阶段读 `app_icon_cycles` 生成计划，磁盘阶段校验文件并产出本地绝对路径（不持 DB 锁）。
 
 use crate::db::{AppIconCycle, Database};
 use crate::forge::coord::{app_id_lookup_keys, repo_lookup_keys, RepoRef};
@@ -75,7 +75,7 @@ impl ConfirmedIconPlan {
 }
 
 /// 单个图标的延迟解析任务：确认图标计划优先，计划落空时回退收录官方图标地址
-/// （本地缓存命中出 `data:`，否则原样返回地址）。
+/// （本地缓存命中出磁盘路径，否则原样返回远端地址）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DeferredIcon {
     pub plan: Option<ConfirmedIconPlan>,
@@ -96,19 +96,22 @@ impl DeferredIcon {
     }
 }
 
-/// 磁盘阶段（零 DB）：M2 本地文件命中出 `data:` URI；L1..L3 缺盘回退远端地址；L4 缺盘为 `None`。
+/// 磁盘阶段（零 DB）：M2 本地文件命中出本地路径；L1..L3 缺盘回退远端地址；L4 缺盘为 `None`。
 pub(crate) fn materialize_confirmed_icon(
     icons_dir: &Path,
     plan: &ConfirmedIconPlan,
 ) -> (Option<String>, Option<IconCacheHeal>) {
     if !plan.cache_file.is_empty() {
-        if let Some(bytes) = super::read_valid_image_file(&icons_dir.join(&plan.cache_file)) {
-            return (Some(super::bytes_to_data_uri(&bytes)), None);
+        let cached_path = icons_dir.join(&plan.cache_file);
+        if super::read_valid_image_file(&cached_path).is_some() {
+            return (Some(cached_path.to_string_lossy().into_owned()), None);
         }
     }
-    if let Some((bytes, fname)) = super::find_cached_icon_by_url(icons_dir, &plan.selected_url) {
+    if let Some((cached_path, fname)) =
+        super::find_cached_icon_by_url(icons_dir, &plan.selected_url)
+    {
         return (
-            Some(super::bytes_to_data_uri(&bytes)),
+            Some(cached_path.to_string_lossy().into_owned()),
             Some(plan.with_cache_file(fname)),
         );
     }
@@ -134,8 +137,8 @@ fn materialize_deferred(
     if url.is_empty() {
         return (None, None);
     }
-    if let Some((bytes, _)) = super::find_cached_icon_by_url(icons_dir, url) {
-        return (Some(super::bytes_to_data_uri(&bytes)), None);
+    if let Some((cached_path, _)) = super::find_cached_icon_by_url(icons_dir, url) {
+        return (Some(cached_path.to_string_lossy().into_owned()), None);
     }
     (Some(url.to_string()), None)
 }

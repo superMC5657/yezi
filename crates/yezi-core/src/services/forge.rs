@@ -180,6 +180,7 @@ async fn list_github_starred_inner(
     crate::icons::spawn_starred_icon_stream(
         std::sync::Arc::clone(&state.db),
         hub,
+        state.icons_dir(),
         cards.need_icon,
         token,
         page == 1,

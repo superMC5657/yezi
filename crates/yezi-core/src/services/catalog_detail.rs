@@ -85,20 +85,15 @@ pub async fn resolve_collection_apps(
     card_hydrator::collection_apps(state, &app_ids).await
 }
 
-/// 通用图片磁盘缓存查询：命中或下载后返回 `data:` URI，失败回退原地址。
-pub async fn fetch_or_cache_asset_url(
+/// 通用图片磁盘缓存查询：命中或下载后返回本地磁盘绝对路径。
+pub async fn fetch_or_cache_asset(
     state: &AppState,
     url: String,
     app_id: Option<String>,
-) -> crate::AppResult<String> {
+) -> crate::AppResult<std::path::PathBuf> {
     let app = app_id.unwrap_or_default();
-    Ok(crate::github::asset_fetch::fetch_or_cache_asset_url_inner(
-        &state.data_dir,
-        &state.db,
-        &url,
-        &app,
-    )
-    .await)
+    crate::github::asset_fetch::fetch_or_cache_asset_inner(&state.data_dir, &state.db, &url, &app)
+        .await
 }
 
 pub async fn get_readme_variants(
@@ -230,7 +225,7 @@ fn finish_similar_apps(
     }
 }
 
-/// `get_similar_apps` 核心同步执行逻辑（拆出供单测直测；磁盘图标读与 base64 编码均在 `state.db()` 锁外完成）。
+/// `get_similar_apps` 核心同步执行逻辑（拆出供单测直测；磁盘图标校验与路径解析均在 `state.db()` 锁外完成）。
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn get_similar_apps_sync(
@@ -592,7 +587,7 @@ mod repo_card_hydration_tests {
         assert_eq!(plan.items.len(), 1);
         assert_eq!(jobs.len(), 1);
 
-        // 证明规划完成后 state.db 锁已释放，磁盘读与 base64 编码在锁外执行。
+        // 证明规划完成后 state.db 锁已释放，磁盘读与路径解析在锁外执行。
         let _held_elsewhere = state
             .db
             .try_lock()
@@ -600,10 +595,8 @@ mod repo_card_hydration_tests {
         let (icons, _heals) = crate::icons::materialize_icons(dir.path(), &jobs);
         crate::icons::patch_core_icons(plan.items.iter_mut().map(|e| Some(&mut e.app.core)), icons);
         let res = finish_similar_apps(plan);
-        assert!(res.items[0]
-            .app
-            .core
-            .icon
-            .starts_with("data:image/png;base64,"));
+        let icon_path = std::path::Path::new(&res.items[0].app.core.icon);
+        assert!(icon_path.is_file());
+        assert_eq!(icon_path, dir.path().join("peer.png"));
     }
 }

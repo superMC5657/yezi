@@ -3,7 +3,7 @@ use crate::AppState;
 /// 获取趋势榜单：统一完成抓源、429 重试、HTML/JSON 解析、排序与 L2 SQLite 缓存。
 pub async fn get_trend_board(
     state: &AppState,
-    board: String,
+    board: crate::trends::models::TrendBoardId,
     language: Option<String>,
     category: Option<String>,
     force_refresh: Option<bool>,
@@ -11,7 +11,7 @@ pub async fn get_trend_board(
     state
         .scope(crate::trends::get_trend_board(
             state,
-            &board,
+            board.as_str(),
             language.as_deref(),
             category.as_deref(),
             force_refresh.unwrap_or(false),

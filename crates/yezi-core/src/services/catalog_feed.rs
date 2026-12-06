@@ -129,17 +129,41 @@ pub fn save_interest_seeds(state: &AppState, categories: Vec<String>) -> crate::
     Ok(())
 }
 
-/// 精选页「不感兴趣」（`scope = "app"`，`target` 为应用标识）或「少推这类」（`scope = "category"`，`target` 为分类 key）。
-/// 「少推这类」从某张卡片发起时附带 `appId`，该卡片同时记一条应用级反馈。
+/// 最新入库列表时间窗枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LatestWindow {
+    #[default]
+    All,
+    Days7,
+    Days30,
+    Range {
+        min_days: Option<u32>,
+        max_days: Option<u32>,
+    },
+}
+
+impl LatestWindow {
+    pub const fn into_bounds(self) -> (Option<u32>, Option<u32>) {
+        match self {
+            Self::All => (None, None),
+            Self::Days7 => (Some(0), Some(7)),
+            Self::Days30 => (Some(7), Some(30)),
+            Self::Range { min_days, max_days } => (min_days, max_days),
+        }
+    }
+}
+
+/// 精选页「不感兴趣」（`FeedbackScope::App`）或「少推这类」（`FeedbackScope::Category`）。
+/// 「少推这类」从某张卡片发起时附带 `app_id`，该卡片同时记一条应用级反馈。
 pub fn dismiss_featured(
     state: &AppState,
     target: String,
-    scope: String,
+    scope: crate::db::FeedbackScope,
     app_id: Option<String>,
 ) -> crate::AppResult<()> {
     {
         let db = state.db()?;
-        record_featured_dismissal(&db, &target, &scope, app_id.as_deref(), crate::now_secs())?;
+        record_featured_dismissal(&db, &target, scope, app_id.as_deref(), crate::now_secs())?;
     }
     state.notify_affinity_updated();
     Ok(())
@@ -148,12 +172,10 @@ pub fn dismiss_featured(
 fn record_featured_dismissal(
     db: &crate::db::Database,
     target: &str,
-    scope: &str,
+    parsed: crate::db::FeedbackScope,
     app_id: Option<&str>,
     now: i64,
 ) -> crate::AppResult<()> {
-    let parsed =
-        crate::db::FeedbackScope::parse(scope).ok_or_else(|| format!("未知的反馈范围：{scope}"))?;
     match parsed {
         crate::db::FeedbackScope::App => {
             let key = crate::forge::canonical_app_id(target)
@@ -259,18 +281,16 @@ pub fn get_category_apps(
     ))
 }
 
-/// 最新入库应用分页（按 `added_at DESC → stars DESC → id ASC` 排序，支持天数窗口与 `allowed_ids` 预过滤）。
+/// 最新入库应用分页（按 `added_at DESC → stars DESC → id ASC` 排序，支持时间窗枚举与 `allowed_ids` 预过滤）。
 pub fn get_latest_catalog_apps(
     state: &AppState,
-    since_days: Option<u32>,
-    min_days: Option<u32>,
-    max_days: Option<u32>,
+    window: LatestWindow,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeedPage> {
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
-    let effective_max = max_days.or(since_days);
+    let (min_days, effective_max) = window.into_bounds();
     let in_window: Vec<AppSummary> = state.catalog.merged_summaries_filtered(|item| {
         !hidden_ids.contains(&item.id)
             && in_latest_window(item.added_at.as_deref(), min_days, effective_max)
@@ -393,7 +413,14 @@ mod tests {
     fn category_dismissal_with_app_id_records_category_and_card() {
         let db = crate::db::Database::open_in_memory().unwrap();
         let now = 1_800_000_000i64;
-        record_featured_dismissal(&db, "media", "category", Some("Acme/Player"), now).unwrap();
+        record_featured_dismissal(
+            &db,
+            "media",
+            crate::db::FeedbackScope::Category,
+            Some("Acme/Player"),
+            now,
+        )
+        .unwrap();
         let fb = db.get_active_feed_feedback(now).unwrap();
         assert!(fb
             .iter()
@@ -403,10 +430,24 @@ mod tests {
             .any(|f| f.target == "acme/player" && f.scope == crate::db::FeedbackScope::App));
 
         db.clear_feed_feedback().unwrap();
-        record_featured_dismissal(&db, "games", "category", Some("  "), now).unwrap();
+        record_featured_dismissal(
+            &db,
+            "games",
+            crate::db::FeedbackScope::Category,
+            Some("  "),
+            now,
+        )
+        .unwrap();
         let fb = db.get_active_feed_feedback(now).unwrap();
         assert_eq!(fb.len(), 1);
-        assert!(record_featured_dismissal(&db, "games", "category", Some("bad"), now).is_err());
+        assert!(record_featured_dismissal(
+            &db,
+            "games",
+            crate::db::FeedbackScope::Category,
+            Some("bad"),
+            now,
+        )
+        .is_err());
     }
 
     fn windowed(

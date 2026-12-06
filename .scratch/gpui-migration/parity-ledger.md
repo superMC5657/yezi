@@ -184,12 +184,12 @@
 | 108 | `src/lib/utf8.ts` | 不迁移 | Rust 原生 UTF-8 字符串切片 | `3ce119d` | retired |
 | 109 | `src/lib/z-log.ts` | Group 1 Issue 04 | `crates/yezi-core/src/z_log.rs`（不再经过 WebView 转发） | `3ce119d` | todo |
 | 110 | `src/services/api.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-core/src/services/`（进程内直接调用） | `3ce119d` | todo |
-| 111 | `src/services/api/catalog.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/catalog_*.rs` | `3ce119d` | todo |
+| 111 | `src/services/api/catalog.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`CatalogFacade` / `DetailFacade` / `CustomAppsFacade` / `TrendsFacade`） | `3ce119d` | done |
 | 112 | `src/services/api/client.ts` | 不迁移 | Tauri JSON-IPC 客户端已消除 | `3ce119d` | retired |
-| 113 | `src/services/api/installer.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/installer_*.rs` | `3ce119d` | todo |
-| 114 | `src/services/api/launchpad.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/launchpad.rs` | `3ce119d` | todo |
-| 115 | `src/services/api/settings.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/settings.rs` | `3ce119d` | todo |
-| 116 | `src/services/api/social.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/oauth.rs` 等 | `3ce119d` | todo |
+| 113 | `src/services/api/installer.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`InstallerFacade` / `UpdatesFacade` / `ScannerFacade`） | `3ce119d` | done |
+| 114 | `src/services/api/launchpad.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`LaunchpadFacade`） | `3ce119d` | done |
+| 115 | `src/services/api/settings.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`SettingsFacade` / `NetworkFacade` / `SystemFacade`） | `3ce119d` | done |
+| 116 | `src/services/api/social.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`SocialFacade` / `OAuthFacade` / `ForgeFacade` / `IconsFacade`） | `3ce119d` | done |
 | 117 | `src/services/assetCache.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/asset_cache.rs` | `3ce119d` | todo |
 | 118 | `src/services/custom.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/` | `3ce119d` | todo |
 | 119 | `src/services/desktop.ts` | 不迁移 | Tauri 桌面桥接，改由 GPUI 与 `yezi-core` 直接调用 | `3ce119d` | retired |
@@ -402,7 +402,7 @@
 | 81 | `src/services/api/ipcArgsNaming.test.ts` | 失效原因：JSON-IPC（`camelCase` IPC 入参命名检查）；纯 Rust 进程内调用已无 JSON IPC | todo |
 | 82 | `src/services/api/noFrontendFetch.test.ts` | 失效原因：WebView（禁止 React 调 `fetch`）；Group 2 守卫检查 `yezi-gpui` 不直接引入 `reqwest` | todo |
 | 83 | `src/services/api/revertCollectedApp.test.ts` | Group 4 Issue 03（撤回已收录应用接口与状态联动测试） | todo |
-| 84 | `src/services/api/settings.openUrl.test.ts` | Group 1 Issue 03（`yezi_core::services::system::open_external_url` URL 校验测试） | todo |
+| 84 | `src/services/api/settings.openUrl.test.ts` | Group 1 Issue 03（`yezi_core::services::system::open_external_url` URL 校验测试） | done |
 | 85 | `src/services/assetCache.test.ts` | Group 2 Issue 04（资产本地缓存与并发去重测试） | todo |
 | 86 | `src/services/custom.test.ts` | Group 4 Issue 03（自定义草稿提交与校验服务测试） | todo |
 | 87 | `src/services/feed.test.ts` | Group 2 Issue 05（Catalog feed 拉取与缓存测试） | todo |
@@ -477,3 +477,123 @@
 | 156 | `src/views/TrendsView.paintSync.test.tsx` | Group 3 Issue 04（趋势榜首屏绘制与水合同步测试） | todo |
 | 157 | `src/views/TrendsView.test.tsx` | Group 3 Issue 04（趋势榜窗口切换与筛选测试） | todo |
 | 158 | `src/views/views.i18n.test.tsx` | Group 2 Issue 03（视图双语覆盖测试） | todo |
+
+---
+
+## 6. 后端 Tauri 命令 → `CoreRuntime` 领域门面映射账本（111 项全覆盖）
+
+> 对标基线 `gpui-baseline`（`src-tauri/src/lib.rs` `invoke_handler`，109 个 `commands::*` + 2 个 `z_log::*` = 111 项），另补充 GPUI 运行时需要的 `InstallerFacade::downloads_snapshot` 与 `SettingsFacade::ui_prefs_*`。
+
+| # | `gpui-baseline` 命令 | 目标领域门面方法 / 删除原因 | 状态 |
+|---|---|---|---|
+| 1 | `commands::search_apps` | `rt.catalog().search_apps(query, limit, offset)` | done |
+| 2 | `commands::search_apps_online` | `rt.catalog().search_apps_online(query, search_id, page, per_page, force_refresh)` | done |
+| 3 | `commands::enrich_trend_repos` | `rt.catalog().enrich_trend_repos(repos, board, force_refresh)` | done |
+| 4 | `commands::get_category_apps` | `rt.catalog().get_category_apps(category, page, per_page, allowed_ids)` | done |
+| 5 | `commands::get_latest_catalog_apps` | `rt.catalog().get_latest_catalog_apps(window, page, per_page, allowed_ids)` | done |
+| 6 | `commands::get_featured_page` | `rt.catalog().get_featured_page(visit_seed, allowed_ids)` | done |
+| 7 | `commands::sync_catalog` | `rt.catalog().sync_catalog(force)` | done |
+| 8 | `commands::consume_startup_catalog_synced` | `rt.catalog().consume_startup_catalog_synced()` | done |
+| 9 | `commands::get_search_list_cache` | `rt.catalog().get_search_list_cache(cache_key)` | done |
+| 10 | `commands::save_search_list_cache` | `rt.catalog().save_search_list_cache(cache_key, norm_query, payload_json, has_private)` | done |
+| 11 | `commands::get_app_details` | `rt.detail().get_app_details(id, force_refresh)` | done |
+| 12 | `commands::get_similar_apps` | `rt.detail().get_similar_apps(query)` | done |
+| 13 | `commands::resolve_collection_apps` | `rt.detail().resolve_collection_apps(app_ids)` | done |
+| 14 | `commands::get_platforms_lite` | `rt.detail().get_platforms_lite(id, force_refresh)` | done |
+| 15 | `commands::get_cached_app_details_batch` | `rt.detail().get_cached_app_details_batch(ids)` | done |
+| 16 | `commands::get_confirmed_icons_batch` | `rt.detail().get_confirmed_icons_batch(ids)` | done |
+| 17 | `commands::get_repo_cards_batch` | `rt.detail().get_repo_cards_batch(ids)` | done |
+| 18 | `commands::get_readme_variants` | `rt.detail().get_readme_variants(app_id)` | done |
+| 19 | `commands::fetch_or_cache_asset_url` | `rt.detail().fetch_or_cache_asset(url, app_id)`（返回本地绝对路径 `PathBuf`） | done |
+| 20 | `commands::list_custom_apps` | `rt.custom().list_custom_apps(include_archived)` | done |
+| 21 | `commands::save_custom_app` | `rt.custom().save_custom_app(item)` | done |
+| 22 | `commands::delete_custom_app` | `rt.custom().delete_custom_app(id)` | done |
+| 23 | `commands::collect_local_app` | `rt.custom().collect_local_app(id)` | done |
+| 24 | `commands::revert_collected_to_draft` | `rt.custom().revert_collected_to_draft(id)` | done |
+| 25 | `commands::withdraw_submitted` | `rt.custom().withdraw_submitted(id)` | done |
+| 26 | `commands::mark_submitted` | `rt.custom().mark_submitted(id, pr_url)` | done |
+| 27 | `commands::get_custom_app_pr_url` | `rt.custom().get_custom_app_pr_url(id)` | done |
+| 28 | `commands::get_custom_app_pr_payload` | `rt.custom().get_custom_app_pr_payload(id)` | done |
+| 29 | `commands::get_license_allowlist` | `rt.custom().get_license_allowlist()` | done |
+| 30 | `commands::get_installed_apps` | `rt.installer().get_installed_apps()` | done |
+| 31 | `commands::install_app` | `rt.installer().install_app(app_id, asset_name, custom_install_dir, allow_unverified)` | done |
+| 32 | `commands::download_asset` | `rt.installer().download_asset(app_id, asset_name)` | done |
+| 33 | `commands::cancel_download` | `rt.installer().cancel_download(app_id)` | done |
+| 34 | `commands::show_file_in_folder` | `rt.installer().show_file_in_folder(path)` | done |
+| 35 | `commands::open_folder` | `rt.installer().open_folder(path)` | done |
+| 36 | `commands::uninstall_app` | `rt.installer().uninstall_app(app_id)` | done |
+| 37 | `commands::unmanage_app` | `rt.installer().unmanage_app(app_id)` | done |
+| 38 | `commands::launch_app` | `rt.installer().launch_app(app_id)` | done |
+| 39 | `commands::probe_app_version` | `rt.installer().probe_app_version(app_id)` | done |
+| 40 | `commands::set_app_version` | `rt.installer().set_app_version(app_id, version)` | done |
+| 41 | `commands::check_for_updates` | `rt.updates().check_for_updates(force_refresh)` | done |
+| 42 | `commands::get_cached_updates` | `rt.updates().get_cached_updates()` | done |
+| 43 | `commands::get_update_rules` | `rt.updates().get_update_rules()` | done |
+| 44 | `commands::set_app_skip_version` | `rt.updates().set_app_skip_version(app_id, version)` | done |
+| 45 | `commands::set_app_frozen` | `rt.updates().set_app_frozen(app_id, is_frozen)` | done |
+| 46 | `commands::set_app_hidden` | `rt.updates().set_app_hidden(app_id, is_hidden)` | done |
+| 47 | `commands::scan_and_match_local_apps` | `rt.scanner().scan_and_match_local_apps()` | done |
+| 48 | `commands::import_matched_apps` | `rt.scanner().import_matched_apps(apps)` | done |
+| 49 | `commands::list_custom_scan_dirs` | `rt.scanner().list_custom_scan_dirs()` | done |
+| 50 | `commands::save_custom_scan_dirs` | `rt.scanner().save_custom_scan_dirs(dirs)` | done |
+| 51 | `commands::get_favorites` | `rt.social().get_favorites()` | done |
+| 52 | `commands::get_favorite_entries` | `rt.social().get_favorite_entries()` | done |
+| 53 | `commands::toggle_favorite` | `rt.social().toggle_favorite(app_id)` | done |
+| 54 | `commands::record_search_query` | `rt.social().record_search_query(query)` | done |
+| 55 | `commands::get_search_history` | `rt.social().get_search_history()` | done |
+| 56 | `commands::clear_search_history` | `rt.social().clear_search_history()` | done |
+| 57 | `commands::remove_search_query` | `rt.social().remove_search_query(query)` | done |
+| 58 | `commands::record_app_view` | `rt.social().record_app_view(app_id)` | done |
+| 59 | `commands::get_recently_viewed_apps` | `rt.social().get_recently_viewed_apps()` | done |
+| 60 | `commands::watch_app` | `rt.social().watch_app(app_id)` | done |
+| 61 | `commands::unwatch_app` | `rt.social().unwatch_app(app_id)` | done |
+| 62 | `commands::get_watched_apps` | `rt.social().get_watched_apps()` | done |
+| 63 | `commands::get_watch_notifications` | `rt.social().get_watch_notifications()` | done |
+| 64 | `commands::check_watched_updates` | `rt.social().check_watched_updates(force_refresh)` | done |
+| 65 | `commands::dismiss_watch_notification` | `rt.social().dismiss_watch_notification(app_id)` | done |
+| 66 | `commands::get_dismissed_watch_notifications` | `rt.social().get_dismissed_watch_notifications()` | done |
+| 67 | `commands::restore_watch_notification` | `rt.social().restore_watch_notification(app_id)` | done |
+| 68 | `commands::get_affinity_profile_summary` | `rt.social().get_affinity_profile_summary()` | done |
+| 69 | `commands::save_interest_seeds` | `rt.social().save_interest_seeds(categories)` | done |
+| 70 | `commands::dismiss_featured` | `rt.social().dismiss_featured(target, scope, app_id)` | done |
+| 71 | `commands::clear_feed_feedback` | `rt.social().clear_feed_feedback()` | done |
+| 72 | `commands::sync_affinity_signals` | `rt.social().sync_affinity_signals()` | done |
+| 73 | `commands::import_user_data` | `rt.social().import_user_data(json)` | done |
+| 74 | `commands::export_backup_file` | `rt.social().export_backup_to(path)`（另保留 `export_raw_backup_to(path, content)` 供纯 JSON 写出） | done |
+| 75 | `commands::get_developer_profile` | `rt.forge().get_developer_profile(developer)` | done |
+| 76 | `commands::list_github_starred` | `rt.forge().list_github_starred(username, page, per_page, force_refresh)` | done |
+| 77 | `commands::get_starred_feed_cache` | `rt.forge().get_starred_feed_cache(cache_key)` | done |
+| 78 | `commands::save_starred_feed_cache` | `rt.forge().save_starred_feed_cache(cache_key, owner_scope, payload_json)` | done |
+| 79 | `commands::get_launchpad_feed` | `rt.launchpad().get_launchpad_feed(force_refresh)` | done |
+| 80 | `commands::sync_launchpad_discussions` | `rt.launchpad().sync_launchpad_discussions(force_refresh)` | done |
+| 81 | `commands::get_launchpad_discussion` | `rt.launchpad().get_launchpad_discussion(discussion_repo, discussion_number, cursor, force_refresh)` | done |
+| 82 | `commands::add_launchpad_comment` | `rt.launchpad().add_launchpad_comment(discussion_repo, discussion_number, discussion_id, body, reply_to_id)` | done |
+| 83 | `commands::toggle_launchpad_upvote` | `rt.launchpad().toggle_launchpad_upvote(discussion_repo, discussion_number, subject_id, currently_upvoted)` | done |
+| 84 | `commands::toggle_launchpad_comment_upvote` | `rt.launchpad().toggle_launchpad_comment_upvote(discussion_repo, discussion_number, comment_id, currently_upvoted)` | done |
+| 85 | `commands::toggle_launchpad_reaction` | `rt.launchpad().toggle_launchpad_reaction(discussion_repo, discussion_number, subject_id, content, currently_reacted)` | done |
+| 86 | `commands::preflight_launchpad_submission` | `rt.launchpad().preflight_launchpad_submission(repo_url, custom_icon_url)` | done |
+| 87 | `commands::oauth_device_start` | `rt.oauth().oauth_device_start()` | done |
+| 88 | `commands::oauth_device_poll` | `rt.oauth().oauth_device_poll(device_code)` | done |
+| 89 | `commands::get_oauth_user` | `rt.oauth().get_oauth_user()` | done |
+| 90 | `commands::oauth_logout` | `rt.oauth().oauth_logout()` | done |
+| 91 | `commands::star_app` | `rt.oauth().star_app(app_id)` | done |
+| 92 | `commands::unstar_app` | `rt.oauth().unstar_app(app_id)` | done |
+| 93 | `commands::fetch_starred_status` | `rt.oauth().fetch_starred_status(app_id)` | done |
+| 94 | `commands::check_github_following` | `rt.oauth().check_github_following(username, is_org)` | done |
+| 95 | `commands::follow_github_user` | `rt.oauth().follow_github_user(username, is_org)` | done |
+| 96 | `commands::unfollow_github_user` | `rt.oauth().unfollow_github_user(username, is_org)` | done |
+| 97 | `commands::get_or_fetch_icon` | `rt.icons().get_or_fetch_icon(app_id, remote_url)`（返回 `IconHit { path: PathBuf, .. }`） | done |
+| 98 | `commands::cycle_app_icon` | `rt.icons().cycle_app_icon(app_id)` | done |
+| 99 | `commands::restore_or_fetch_icon_cycle` | `rt.icons().restore_or_fetch_icon_cycle(app_id)` | done |
+| 100 | `commands::get_trend_board` | `rt.trends().get_trend_board(board, language, category, force_refresh)` | done |
+| 101 | `commands::get_runtime_config` | `rt.settings().get_runtime_config()` | done |
+| 102 | `commands::get_settings` | `rt.settings().get_settings()` | done |
+| 103 | `commands::save_setting` | `rt.settings().save_setting(key, value)` | done |
+| 104 | `commands::switch_mirror` | `rt.network().switch_mirror(mirror_id)` | done |
+| 105 | `commands::test_proxy` | `rt.network().test_proxy(proxy_url)` | done |
+| 106 | `commands::handle_deep_link` | `rt.system().handle_deep_link(url)` | done |
+| 107 | `commands::get_cli_deep_link` | `rt.system().get_cli_deep_link()` | done |
+| 108 | `commands::open_url` | `rt.system().open_url(url)` | done |
+| 109 | `commands::select_folder` | 已删除：GPUI 原生文件/目录选择（`prompt_for_paths` / `prompt_for_new_path`）取代 | retired |
+| 110 | `z_log::zlog_get_dir` | 已删除 IPC 形态：由 `CoreRuntime.paths.log_dir`（Group 1 Issue 02 / 04）取代 | retired |
+| 111 | `z_log::zlog_export_bundle` | 已删除 IPC 形态：由 `z_log::export_log_bundle(log_dir, out_path)`（Group 1 Issue 04）取代 | retired |
