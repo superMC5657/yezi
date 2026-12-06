@@ -70,16 +70,25 @@ impl Drop for StagingDirGuard {
     }
 }
 
+pub(crate) fn is_windows_lock_error(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
+}
+
 /// 同卷目录/文件重命名（Windows 下短暂文件索引占用时有界重试）。
-pub(crate) fn rename_dir_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_with_retry_using<F>(
+    from: &Path,
+    to: &Path,
+    mut rename_fn: F,
+) -> io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+{
     let mut last_err: Option<io::Error> = None;
     for attempt in 0..5 {
-        match std::fs::rename(from, to) {
+        match rename_fn(from, to) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                let transient = cfg!(target_os = "windows")
-                    && (e.kind() == io::ErrorKind::PermissionDenied
-                        || matches!(e.raw_os_error(), Some(5 | 32)));
+                let transient = cfg!(target_os = "windows") && is_windows_lock_error(&e);
                 last_err = Some(e);
                 if !transient || attempt == 4 {
                     break;
@@ -89,6 +98,11 @@ pub(crate) fn rename_dir_with_retry(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
+}
+
+/// 同卷目录/文件重命名（Windows 下短暂文件索引占用时有界重试）。
+pub(crate) fn rename_dir_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with_retry_using(from, to, |f, t| std::fs::rename(f, t))
 }
 
 /// 原子替换目录：

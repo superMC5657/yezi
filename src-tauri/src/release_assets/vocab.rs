@@ -315,6 +315,7 @@ const SINGLE_EXTENSIONS: &[&str] = &[
     ".appimage",
     ".flatpak",
     ".pacman",
+    ".msixbundle",
     ".msix",
     ".dmg",
     ".pkg",

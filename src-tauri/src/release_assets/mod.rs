@@ -51,8 +51,11 @@ fn collect_platforms<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> V
     for (os, name) in entries {
         if os != "all" && os != "other" && !os.is_empty() {
             set.insert(os.to_string());
-        } else if name.to_lowercase().ends_with(".msix") {
-            set.insert("windows".to_string());
+        } else {
+            let lower = name.to_lowercase();
+            if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
+                set.insert("windows".to_string());
+            }
         }
     }
     let mut plats: Vec<String> = set.into_iter().collect();

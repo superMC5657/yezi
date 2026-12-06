@@ -12,7 +12,7 @@ fn mk_installed(app_id: &str, method: &str, path: &str) -> InstalledApp {
         version_source: VersionSource::Auto,
         installed_at: 1_700_000_000,
         install_method: method.to_string(),
-        install_scope: String::new(),
+        install_scope: None,
         install_path: path.to_string(),
         asset_name: "asset".to_string(),
         asset_sha256: "sha".to_string(),
@@ -46,6 +46,7 @@ fn win_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
             repo.to_ascii_lowercase(),
             app_id.replace('/', "").to_ascii_lowercase(),
         ],
+        system_import_owner: None,
     }
 }
 
@@ -58,6 +59,7 @@ fn mac_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
             repo.to_ascii_lowercase(),
             app_id.replace('/', "").to_ascii_lowercase(),
         ],
+        system_import_owner: None,
     }
 }
 
@@ -70,6 +72,7 @@ fn linux_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
             repo.to_ascii_lowercase(),
             app_id.replace('/', "").to_ascii_lowercase(),
         ],
+        system_import_owner: None,
     }
 }
 
@@ -106,24 +109,23 @@ fn windows_shared_bin_jbgit_bare_exe_updates_inplace_without_shortcut() {
     );
     assert_eq!(disp, ExeDisposition::StandaloneBinary);
 
-    let plan = build_install_plan(
-        "owner/jbgit",
-        InstallMode::Update,
-        &layout,
-        &asset,
-        Some(disp),
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/jbgit",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &asset,
+        exe_disposition: Some(disp),
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         plan.strategy,
         InstallStrategy::InPlaceSingleBinary {
             target_file: PathBuf::from(r"D:\bin\jbgit.exe"),
-            scope: InstallScope::ExternalInplace,
         }
     );
     assert_eq!(plan.target_scope, InstallScope::ExternalInplace);
@@ -136,27 +138,27 @@ fn windows_shared_bin_jbgit_zip_uses_single_binary_from_archive() {
     let layout = inspect_existing_layout(&existing, &ctx);
     let asset = mk_asset("jbgit-win64.zip", "windows", "x86_64", "portable_zip");
 
-    let plan = build_install_plan(
-        "owner/jbgit",
-        InstallMode::Update,
-        &layout,
-        &asset,
-        None,
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/jbgit",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &asset,
+        exe_disposition: None,
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         plan.strategy,
         InstallStrategy::InPlaceSingleBinaryFromArchive {
             target_file: PathBuf::from(r"D:\bin\jbgit.exe"),
             archive_kind: AssetKind::PortableZip,
-            scope: InstallScope::ExternalInplace,
         }
     );
+    assert_eq!(plan.target_scope, InstallScope::ExternalInplace);
 }
 
 #[test]
@@ -177,18 +179,18 @@ fn windows_dedicated_dir_updates_via_overlay_for_zip_and_inplace_for_bare_exe() 
     );
 
     let zip_asset = mk_asset("MyApp-win64.zip", "windows", "x86_64", "portable_zip");
-    let zip_plan = build_install_plan(
-        "owner/myapp",
-        InstallMode::Update,
-        &layout,
-        &zip_asset,
-        None,
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let zip_plan = build_install_plan(PlanInput {
+        app_id: "owner/myapp",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &zip_asset,
+        exe_disposition: None,
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         zip_plan.strategy,
@@ -205,26 +207,26 @@ fn windows_dedicated_dir_updates_via_overlay_for_zip_and_inplace_for_bare_exe() 
         "x86_64",
         "portable_binary",
     );
-    let exe_plan = build_install_plan(
-        "owner/myapp",
-        InstallMode::Update,
-        &layout,
-        &exe_asset,
-        Some(ExeDisposition::StandaloneBinary),
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let exe_plan = build_install_plan(PlanInput {
+        app_id: "owner/myapp",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &exe_asset,
+        exe_disposition: Some(ExeDisposition::StandaloneBinary),
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         exe_plan.strategy,
         InstallStrategy::InPlaceSingleBinary {
             target_file: PathBuf::from(r"D:\PortableApps\MyApp\MyApp.exe"),
-            scope: InstallScope::ExternalInplace,
         }
     );
+    assert_eq!(exe_plan.target_scope, InstallScope::ExternalInplace);
 }
 
 #[test]
@@ -237,7 +239,7 @@ fn yezi_portable_dir_keeps_original_dir_even_if_setting_changed() {
         "portable_zip",
         r"D:\OldPortable\yezi-apps\owner-repo\app.exe",
     );
-    existing.install_scope = "yezi_portable".to_string();
+    existing.install_scope = Some(InstallScope::YeziPortable);
 
     let layout = inspect_existing_layout(&existing, &ctx);
     assert_eq!(
@@ -250,18 +252,18 @@ fn yezi_portable_dir_keeps_original_dir_even_if_setting_changed() {
     );
 
     let zip_asset = mk_asset("repo-win64.zip", "windows", "x86_64", "portable_zip");
-    let plan = build_install_plan(
-        "owner/repo",
-        InstallMode::Update,
-        &layout,
-        &zip_asset,
-        None,
-        ctx.host,
-        None,
-        Some(r"E:\NewPortable"),
-        None,
-        false,
-    )
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/repo",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &zip_asset,
+        exe_disposition: None,
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: Some(r"E:\NewPortable"),
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         plan.strategy,
@@ -301,18 +303,18 @@ fn windows_setup_exe_with_signature_stays_external_installer_and_preserves_path(
     );
     assert_eq!(disp, ExeDisposition::ExternalInstaller);
 
-    let plan = build_install_plan(
-        "owner/motrix",
-        InstallMode::Update,
-        &layout,
-        &asset,
-        Some(disp),
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/motrix",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: &asset,
+        exe_disposition: Some(disp),
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         plan.strategy,
@@ -334,18 +336,18 @@ fn external_package_managers_are_blocked_with_native_commands() {
     );
     let scoop_layout = inspect_existing_layout(&scoop_app, &wctx);
     let asset = mk_asset("jbgit.exe", "windows", "x86_64", "portable_binary");
-    let err = build_install_plan(
-        "owner/jbgit",
-        InstallMode::Update,
-        &scoop_layout,
-        &asset,
-        None,
-        wctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let err = build_install_plan(PlanInput {
+        app_id: "owner/jbgit",
+        mode: InstallMode::Update,
+        layout: &scoop_layout,
+        asset: &asset,
+        exe_disposition: None,
+        host: wctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap_err();
     assert_eq!(
         err,
@@ -363,18 +365,18 @@ fn external_package_managers_are_blocked_with_native_commands() {
     );
     let brew_layout = inspect_existing_layout(&brew_app, &mctx);
     let mac_asset = mk_asset("jbgit-darwin-arm64", "macos", "aarch64", "portable_binary");
-    let err = build_install_plan(
-        "owner/jbgit",
-        InstallMode::Update,
-        &brew_layout,
-        &mac_asset,
-        None,
-        mctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let err = build_install_plan(PlanInput {
+        app_id: "owner/jbgit",
+        mode: InstallMode::Update,
+        layout: &brew_layout,
+        asset: &mac_asset,
+        exe_disposition: None,
+        host: mctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap_err();
     assert_eq!(
         err,
@@ -412,18 +414,18 @@ fn macos_app_bundle_updates_inplace_in_user_applications() {
             .unwrap();
     assert_eq!(picked.name, "Foo.app.zip");
 
-    let plan = build_install_plan(
-        "owner/foo",
-        InstallMode::Update,
-        &layout,
-        picked,
-        None,
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/foo",
+        mode: InstallMode::Update,
+        layout: &layout,
+        asset: picked,
+        exe_disposition: None,
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         plan.strategy,
@@ -431,9 +433,9 @@ fn macos_app_bundle_updates_inplace_in_user_applications() {
             target_parent_dir: PathBuf::from("/Users/u/Applications"),
             existing_bundle: Some(PathBuf::from("/Users/u/Applications/Foo.app")),
             source_kind: AssetKind::PortableZip,
-            scope: InstallScope::ExternalInplace,
         }
     );
+    assert_eq!(plan.target_scope, InstallScope::ExternalInplace);
 }
 
 #[test]
@@ -466,27 +468,27 @@ fn linux_appimage_and_local_bin_and_deb_rpm_affinity() {
     )
     .unwrap();
     assert_eq!(picked.name, "Obsidian-1.7.0.AppImage");
-    let ai_plan = build_install_plan(
-        "obsidian/obsidian",
-        InstallMode::Update,
-        &ai_layout,
-        picked,
-        None,
-        ctx.host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let ai_plan = build_install_plan(PlanInput {
+        app_id: "obsidian/obsidian",
+        mode: InstallMode::Update,
+        layout: &ai_layout,
+        asset: picked,
+        exe_disposition: None,
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .unwrap();
     assert_eq!(
         ai_plan.strategy,
         InstallStrategy::LinuxAppImagePlace {
             target_file: PathBuf::from("/home/u/Applications/Obsidian.AppImage"),
-            scope: InstallScope::ExternalInplace,
             is_upgrade: true,
         }
     );
+    assert_eq!(ai_plan.target_scope, InstallScope::ExternalInplace);
 
     // ~/.local/bin/jbgit -> bare binary or tar.gz
     let bin_ctx = linux_ctx("owner/jbgit", "jbgit");
@@ -576,4 +578,112 @@ fn symlink_to_cellar_detected_and_shared_dir_disk_scan_detects_sibling_exes() {
         pm,
         Some((ExternalPmKind::Homebrew, Some("jbgit".to_string())))
     );
+}
+
+#[test]
+fn flatpak_exports_and_system_import_owner_and_macos_fallbacks() {
+    assert_eq!(
+        detect_external_pm(
+            Path::new("/var/lib/flatpak/exports/bin/org.example.App"),
+            None
+        ),
+        Some((
+            ExternalPmKind::Flatpak,
+            Some("org.example.App".to_string())
+        ))
+    );
+    assert_eq!(
+        detect_external_pm(
+            Path::new("/home/u/.local/share/flatpak/exports/bin/com.tool.Cli"),
+            None
+        ),
+        Some((ExternalPmKind::Flatpak, Some("com.tool.Cli".to_string())))
+    );
+
+    let mut lin = linux_ctx("owner/debtool", "debtool");
+    lin.system_import_owner = Some(Some(AssetKind::Deb));
+    let imported = mk_installed("owner/debtool", "system_import", "/usr/bin/debtool");
+    assert_eq!(
+        inspect_existing_layout(&imported, &lin),
+        InstalledLayout::SystemInstaller {
+            kind_hint: Some(AssetKind::Deb),
+            install_path: PathBuf::from("/usr/bin/debtool"),
+            has_uninstaller: false,
+        }
+    );
+
+    // macOS SystemInstaller(Pkg) falling back to DMG swaps the bundle instead of ExternalInstaller(Dmg)
+    let mac = mac_ctx("owner/foo", "foo");
+    let pkg_existing = mk_installed("owner/foo", "pkg", "/Applications/Foo.app");
+    let pkg_layout = inspect_existing_layout(&pkg_existing, &mac);
+    let dmg_asset = mk_asset("Foo-2.0.dmg", "macos", "aarch64", "dmg");
+    let picked = select_asset_for_plan(
+        std::slice::from_ref(&dmg_asset),
+        "foo",
+        mac.host,
+        InstallMode::Update,
+        &pkg_layout,
+        None,
+    )
+    .unwrap();
+    let dmg_plan = build_install_plan(PlanInput {
+        app_id: "owner/foo",
+        mode: InstallMode::Update,
+        layout: &pkg_layout,
+        asset: picked,
+        exe_disposition: None,
+        host: mac.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: Some(Path::new("/Applications")),
+        explicit_asset_selected: false,
+    })
+    .unwrap();
+    assert_eq!(
+        dmg_plan.strategy,
+        InstallStrategy::MacAppBundleSwap {
+            target_parent_dir: PathBuf::from("/Applications"),
+            existing_bundle: Some(PathBuf::from("/Applications/Foo.app")),
+            source_kind: AssetKind::Dmg,
+        }
+    );
+
+    // macOS fresh plain CLI .zip goes to YeziPortableDir, whereas .app.zip goes to MacAppBundleSwap
+    let cli_zip = mk_asset("jbgit-darwin-arm64.zip", "macos", "aarch64", "portable_zip");
+    let cli_plan = build_install_plan(PlanInput {
+        app_id: "owner/jbgit",
+        mode: InstallMode::Install,
+        layout: &InstalledLayout::None,
+        asset: &cli_zip,
+        exe_disposition: None,
+        host: mac.host,
+        custom_install_dir: None,
+        portable_dir: Some("/Users/u/Applications/yezi-apps"),
+        default_macos_apps_dir: Some(Path::new("/Applications")),
+        explicit_asset_selected: false,
+    })
+    .unwrap();
+    assert!(matches!(
+        cli_plan.strategy,
+        InstallStrategy::YeziPortableDir { .. }
+    ));
+
+    let app_zip = mk_asset("Foo.app.zip", "macos", "aarch64", "portable_zip");
+    let app_plan = build_install_plan(PlanInput {
+        app_id: "owner/foo",
+        mode: InstallMode::Install,
+        layout: &InstalledLayout::None,
+        asset: &app_zip,
+        exe_disposition: None,
+        host: mac.host,
+        custom_install_dir: None,
+        portable_dir: Some("/Users/u/Applications/yezi-apps"),
+        default_macos_apps_dir: Some(Path::new("/Applications")),
+        explicit_asset_selected: false,
+    })
+    .unwrap();
+    assert!(matches!(
+        app_plan.strategy,
+        InstallStrategy::MacAppBundleSwap { .. }
+    ));
 }

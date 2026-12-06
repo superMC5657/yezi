@@ -126,7 +126,7 @@ fn test_import_backup_merges_favorites_watch_and_settings_against_in_memory_db()
         version_source: crate::models::VersionSource::Auto,
         installed_at: 1700000000,
         install_method: "test".to_string(),
-        install_scope: String::new(),
+        install_scope: None,
         install_path: "C:\\test".to_string(),
         asset_name: "test.exe".to_string(),
         asset_sha256: "abc".to_string(),
