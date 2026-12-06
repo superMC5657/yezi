@@ -512,7 +512,10 @@ mod tests {
         assert!(!db
             .expire_app_detail_if_version_differs("acme/tool", "v0.2.1")
             .unwrap());
-        assert!(db.get_app_detail("acme/tool", Some(3600)).unwrap().is_some());
+        assert!(db
+            .get_app_detail("acme/tool", Some(3600))
+            .unwrap()
+            .is_some());
 
         // 不匹配版本不得被 touch 续命。
         assert!(!db
@@ -534,7 +537,10 @@ mod tests {
         assert!(db
             .expire_app_detail_if_version_differs("acme/tool", " v0.2.3 ")
             .unwrap());
-        assert!(db.get_app_detail("acme/tool", Some(3600)).unwrap().is_none());
+        assert!(db
+            .get_app_detail("acme/tool", Some(3600))
+            .unwrap()
+            .is_none());
         let retained = db.get_app_detail("acme/tool", None).unwrap().unwrap();
         assert_eq!(retained.cached_at, Some(0));
         assert_eq!(retained.core.latest_version.trim(), "v0.2.1");
