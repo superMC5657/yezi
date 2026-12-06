@@ -35,7 +35,7 @@ jobs:
           Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
           Add-MpPreference -ExclusionPath "$HOME\.cargo" -ErrorAction SilentlyContinue
 
-      # 基础 Linux 构建依赖（GPUI 图形依赖在 Group 2 Issue 01 补齐）
+      # Linux GPUI + Core 系统构建依赖（X11/Wayland/Vulkan/Fontconfig/OpenSSL）
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
@@ -44,7 +44,19 @@ jobs:
             sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           fi
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
