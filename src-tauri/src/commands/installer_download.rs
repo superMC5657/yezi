@@ -552,11 +552,23 @@ mod download_fallback_tests {
                     serde_json::json!({
                         "tag_name": "v0.2.3",
                         "body": "new",
-                        "assets": [{
-                            "name": "tool-0.2.3-setup.exe",
-                            "size": 20_000_000,
-                            "browser_download_url": "https://github.com/acme/tool/releases/download/v0.2.3/tool-0.2.3-setup.exe"
-                        }]
+                        "assets": [
+                            {
+                                "name": "tool-0.2.3-setup.exe",
+                                "size": 20_000_000,
+                                "browser_download_url": "https://github.com/acme/tool/releases/download/v0.2.3/tool-0.2.3-setup.exe"
+                            },
+                            {
+                                "name": "tool-0.2.3.dmg",
+                                "size": 20_000_000,
+                                "browser_download_url": "https://github.com/acme/tool/releases/download/v0.2.3/tool-0.2.3.dmg"
+                            },
+                            {
+                                "name": "tool-0.2.3.AppImage",
+                                "size": 20_000_000,
+                                "browser_download_url": "https://github.com/acme/tool/releases/download/v0.2.3/tool-0.2.3.AppImage"
+                            }
+                        ]
                     })
                     .to_string(),
                 )
@@ -580,8 +592,14 @@ mod download_fallback_tests {
         )
         .await
         .expect("revalidation should fetch v0.2.3 asset");
+        let expected_asset = match std::env::consts::OS {
+            "windows" => "tool-0.2.3-setup.exe",
+            "macos" => "tool-0.2.3.dmg",
+            "linux" => "tool-0.2.3.AppImage",
+            other => panic!("unsupported test target OS: {other}"),
+        };
         assert_eq!(detail.core.latest_version, "v0.2.3");
-        assert_eq!(asset.name, "tool-0.2.3-setup.exe");
+        assert_eq!(asset.name, expected_asset);
 
         // 2. 离线回退到 is_stale=true 的 v0.2.1，但 update_results 已知 v0.2.3：必须拒绝静默下载旧版。
         let state_offline = crate::AppState::test_with(
