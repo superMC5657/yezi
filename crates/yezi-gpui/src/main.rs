@@ -1,12 +1,63 @@
-fn main() {
-    let _ = yezi_core::window_size::DEFAULT_WIDTH;
-    println!("YeZi v{}", env!("CARGO_PKG_VERSION"));
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+pub mod app_runtime;
+pub mod window;
+
+use std::process::ExitCode;
+use yezi_core::runtime::BootstrapOptions;
+
+fn main() -> ExitCode {
+    let tokio = match app_runtime::build_tokio_runtime() {
+        Ok(rt) => rt,
+        Err(err) => {
+            app_runtime::show_fatal_startup_error(
+                "YeZi Startup Error",
+                &format!("Failed to create Tokio runtime: {err}"),
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let opts = BootstrapOptions::new(tokio.handle().clone());
+    let core = match app_runtime::bootstrap_core(&tokio, opts) {
+        Ok(core) => core,
+        Err(err) => {
+            app_runtime::show_fatal_startup_error(
+                "YeZi Startup Error",
+                &format!("Failed to initialize application runtime: {err}"),
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    gpui_platform::application().run(move |cx| {
+        window::init_components(cx);
+        app_runtime::YeziGlobal::init(cx, core, tokio);
+        app_runtime::spawn_core_event_pump(cx).detach();
+
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        if let Err(err) = window::open_main_window(cx) {
+            app_runtime::show_fatal_startup_error(
+                "YeZi Window Error",
+                &format!("Failed to open main window: {err}"),
+            );
+            cx.quit();
+        }
+    });
+
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn placeholder_version_is_non_empty() {
+    fn crate_version_is_non_empty() {
         assert!(!env!("CARGO_PKG_VERSION").is_empty());
     }
 }

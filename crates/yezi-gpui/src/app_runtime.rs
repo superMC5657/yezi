@@ -1,0 +1,557 @@
+//! Tokio 运行时与 GPUI 主线程执行器桥接、`CoreRuntime` 引导及 `CoreEvent` 事件泵。
+
+use gpui::{App, AsyncApp, Context, Global, Task, WeakEntity};
+use std::cell::RefCell;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
+use tokio::sync::broadcast::error::RecvError;
+use yezi_core::events::CoreEvent;
+use yezi_core::runtime::{BootstrapError, BootstrapOptions, CoreRuntime, RuntimeSnapshot};
+
+/// 挂在 GPUI 全局上下文上的核心运行时与 Tokio 线程池句柄。
+#[derive(Clone)]
+pub struct YeziGlobal {
+    pub core: Arc<CoreRuntime>,
+    pub tokio: Arc<tokio::runtime::Runtime>,
+}
+
+impl Global for YeziGlobal {}
+
+impl YeziGlobal {
+    /// 将 `CoreRuntime` 与多线程 Tokio `Runtime` 注册为 GPUI `Global`。
+    pub fn init(cx: &mut App, core: Arc<CoreRuntime>, tokio: Arc<tokio::runtime::Runtime>) {
+        cx.set_global(Self { core, tokio });
+    }
+
+    /// 读取已注册的全局运行时句柄。
+    pub fn global(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+
+    /// 尝试读取全局运行时句柄（未引导前返回 `None`）。
+    pub fn try_global(cx: &App) -> Option<&Self> {
+        cx.try_global::<Self>()
+    }
+}
+
+/// 创建多线程 Tokio 运行时，供 `yezi-core` 的全部异步 IO 与后台协程使用。
+pub fn build_tokio_runtime() -> std::io::Result<Arc<tokio::runtime::Runtime>> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("yezi-tokio")
+        .build()
+        .map(Arc::new)
+}
+
+/// 在 Tokio 运行时上下文中同步引导 `CoreRuntime`。
+pub fn bootstrap_core(
+    tokio: &Arc<tokio::runtime::Runtime>,
+    opts: BootstrapOptions,
+) -> Result<Arc<CoreRuntime>, BootstrapError> {
+    tokio.block_on(async move { CoreRuntime::bootstrap(opts) })
+}
+
+/// 启动期致命错误原生提示（Release Windows 下无控制台，避免静默退出或 panic）。
+pub fn show_fatal_startup_error(title: &str, message: &str) {
+    log::error!(target: "app", "{title}: {message}");
+    eprintln!("{title}: {message}");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+        }
+
+        const MB_OK: u32 = 0x0000_0000;
+        const MB_ICONERROR: u32 = 0x0000_0010;
+
+        let wide_msg: Vec<u16> = OsStr::new(message)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let wide_title: Vec<u16> = OsStr::new(title)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            MessageBoxW(
+                0,
+                wide_msg.as_ptr(),
+                wide_title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "display alert {:?} message {:?} as critical",
+            title, message
+        );
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .status();
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let launched = std::process::Command::new("zenity")
+            .args(["--error", "--title", title, "--text", message])
+            .status()
+            .is_ok();
+        if !launched {
+            let _ = std::process::Command::new("kdialog")
+                .args(["--error", message, "--title", title])
+                .status();
+        }
+    }
+}
+
+struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+
+impl AbortOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// 在 Tokio 线程池执行异步核心任务，并通过 `oneshot` 回到 GPUI 主线程更新 `Entity<T>`。
+///
+/// 若 `Entity<T>` 在异步任务完成前已被释放，弱引用升级失败时会安全丢弃结果且不 panic；
+/// 若返回的 GPUI `Task` 被主动取消（drop），对应的 Tokio 任务也会被中止。
+pub fn spawn_core<T, Fut, R, F>(cx: &mut Context<T>, fut: Fut, on_done: F) -> Task<()>
+where
+    T: 'static,
+    Fut: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+    F: FnOnce(&mut T, R, &mut Context<T>) + 'static,
+{
+    let weak = cx.weak_entity();
+    spawn_core_with(cx, weak, fut, on_done)
+}
+
+/// 与 [`spawn_core`] 相同，但接受任意 `&App` 与显式 [`WeakEntity<T>`]。
+pub fn spawn_core_with<T, Fut, R, F>(
+    cx: &App,
+    entity: WeakEntity<T>,
+    fut: Fut,
+    on_done: F,
+) -> Task<()>
+where
+    T: 'static,
+    Fut: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+    F: FnOnce(&mut T, R, &mut Context<T>) + 'static,
+{
+    let global = YeziGlobal::global(cx);
+    let core = Arc::clone(&global.core);
+    let (tx, rx) = tokio::sync::oneshot::channel::<R>();
+    let join_handle = global.tokio.spawn(async move {
+        let result = core.scope(fut).await;
+        let _ = tx.send(result);
+    });
+    let mut abort_guard = AbortOnDrop(Some(join_handle.abort_handle()));
+
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let recv = rx.await;
+        abort_guard.disarm();
+        let Ok(result) = recv else {
+            return;
+        };
+        let _ = entity.update(cx, |state, cx| {
+            on_done(state, result, cx);
+        });
+    })
+}
+
+type CoreEventCallback = Rc<dyn Fn(&CoreEvent, &mut App)>;
+type ResyncCallback = Rc<dyn Fn(&RuntimeSnapshot, &mut App)>;
+
+#[derive(Default)]
+struct CoreEventRegistryInner {
+    next_id: u64,
+    event_listeners: Vec<(u64, CoreEventCallback)>,
+    resync_listeners: Vec<(u64, ResyncCallback)>,
+}
+
+#[derive(Clone, Default)]
+struct CoreEventRegistry(Rc<RefCell<CoreEventRegistryInner>>);
+
+impl Global for CoreEventRegistry {}
+
+fn ensure_registry(cx: &mut App) -> CoreEventRegistry {
+    if !cx.has_global::<CoreEventRegistry>() {
+        cx.set_global(CoreEventRegistry::default());
+    }
+    cx.global::<CoreEventRegistry>().clone()
+}
+
+/// [`on_core_event`] 与 [`on_resync_snapshot`] 返回的订阅句柄；Drop 时自动退订，可 `.detach()` 常驻。
+#[must_use = "subscription is removed when dropped unless detached"]
+pub struct CoreEventSubscription {
+    registry: Option<CoreEventRegistry>,
+    id: u64,
+    is_resync: bool,
+}
+
+impl CoreEventSubscription {
+    /// 脱离句柄生命周期控制，使监听器持续生效直至应用退出。
+    pub fn detach(mut self) {
+        self.registry = None;
+    }
+}
+
+impl Drop for CoreEventSubscription {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.take() {
+            let mut inner = registry.0.borrow_mut();
+            if self.is_resync {
+                inner.resync_listeners.retain(|(id, _)| *id != self.id);
+            } else {
+                inner.event_listeners.retain(|(id, _)| *id != self.id);
+            }
+        }
+    }
+}
+
+/// 注册 `CoreEvent` 主线程监听器（供 Issue 05 `AppStore` 等挂载）。
+pub fn on_core_event<F>(cx: &mut App, handler: F) -> CoreEventSubscription
+where
+    F: Fn(&CoreEvent, &mut App) + 'static,
+{
+    let registry = ensure_registry(cx);
+    let id = {
+        let mut inner = registry.0.borrow_mut();
+        inner.next_id = inner.next_id.wrapping_add(1);
+        let id = inner.next_id;
+        inner.event_listeners.push((id, Rc::new(handler)));
+        id
+    };
+    CoreEventSubscription {
+        registry: Some(registry),
+        id,
+        is_resync: false,
+    }
+}
+
+/// 注册事件总线滞后（`Lagged`）触发 `CoreRuntime::resync_snapshot()` 后的主线程回调。
+pub fn on_resync_snapshot<F>(cx: &mut App, handler: F) -> CoreEventSubscription
+where
+    F: Fn(&RuntimeSnapshot, &mut App) + 'static,
+{
+    let registry = ensure_registry(cx);
+    let id = {
+        let mut inner = registry.0.borrow_mut();
+        inner.next_id = inner.next_id.wrapping_add(1);
+        let id = inner.next_id;
+        inner.resync_listeners.push((id, Rc::new(handler)));
+        id
+    };
+    CoreEventSubscription {
+        registry: Some(registry),
+        id,
+        is_resync: true,
+    }
+}
+
+fn dispatch_core_event(event: &CoreEvent, cx: &mut App) {
+    let listeners: Vec<CoreEventCallback> = {
+        let registry = ensure_registry(cx);
+        let inner = registry.0.borrow();
+        inner
+            .event_listeners
+            .iter()
+            .map(|(_, cb)| Rc::clone(cb))
+            .collect()
+    };
+    for cb in listeners {
+        cb(event, cx);
+    }
+}
+
+fn dispatch_resync_snapshot(snapshot: &RuntimeSnapshot, cx: &mut App) {
+    let listeners: Vec<ResyncCallback> = {
+        let registry = ensure_registry(cx);
+        let inner = registry.0.borrow();
+        inner
+            .resync_listeners
+            .iter()
+            .map(|(_, cb)| Rc::clone(cb))
+            .collect()
+    };
+    for cb in listeners {
+        cb(snapshot, cx);
+    }
+}
+
+/// 启动全局 `CoreEvent` 主线程事件泵：订阅 `core.events.subscribe()` 并在滞后时重拉快照。
+pub fn spawn_core_event_pump(cx: &mut App) -> Task<()> {
+    let core = Arc::clone(&YeziGlobal::global(cx).core);
+    let rx = core.events.subscribe();
+    spawn_core_event_pump_with_rx(rx, core, cx)
+}
+
+/// 使用指定广播接收端启动 `CoreEvent` 事件泵（便于测试注入小容量通道触发 `Lagged`）。
+pub fn spawn_core_event_pump_with_rx(
+    mut rx: tokio::sync::broadcast::Receiver<CoreEvent>,
+    core: Arc<CoreRuntime>,
+    cx: &mut App,
+) -> Task<()> {
+    let _ = ensure_registry(cx);
+    cx.spawn(async move |cx: &mut AsyncApp| loop {
+        match rx.recv().await {
+            Ok(event) => {
+                cx.update(|cx| {
+                    dispatch_core_event(&event, cx);
+                });
+            }
+            Err(RecvError::Lagged(skipped)) => {
+                log::warn!(
+                    target: "app",
+                    "core event pump lagged by {skipped} events; resyncing snapshot"
+                );
+                let snapshot = core.resync_snapshot();
+                cx.update(|cx| {
+                    dispatch_resync_snapshot(&snapshot, cx);
+                });
+            }
+            Err(RecvError::Closed) => {
+                log::debug!(target: "app", "core event hub closed; stopping event pump");
+                break;
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use yezi_core::events::EventHub;
+    use yezi_core::models::DownloadProgressPayload;
+
+    fn test_runtime(tokio: &Arc<tokio::runtime::Runtime>) -> (tempfile::TempDir, Arc<CoreRuntime>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(tokio, opts).unwrap();
+        (dir, core)
+    }
+
+    struct CounterEntity {
+        value: usize,
+        last_thread_id: Option<std::thread::ThreadId>,
+    }
+
+    #[test]
+    fn bootstrap_core_returns_error_on_strict_db_failure_without_panicking() {
+        let tokio = build_tokio_runtime().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file_as_dir = dir.path().join("not-a-directory");
+        std::fs::write(&file_as_dir, b"blocker").unwrap();
+
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(file_as_dir);
+        opts.background_tasks = false;
+        opts.init_logger = false;
+
+        let err = bootstrap_core(&tokio, opts)
+            .err()
+            .expect("strict_errors must return Err when yezi.db cannot be opened");
+        assert!(matches!(err, BootstrapError::DatabaseOpen { .. }));
+    }
+
+    #[gpui::test]
+    async fn spawn_core_updates_entity_on_main_thread(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let main_thread = std::thread::current().id();
+
+        let entity = cx.update(|cx| {
+            YeziGlobal::init(cx, core, tokio);
+            cx.new(|_| CounterEntity {
+                value: 0,
+                last_thread_id: None,
+            })
+        });
+
+        cx.update(|cx| {
+            entity.update(cx, |_, cx| {
+                spawn_core(
+                    cx,
+                    async move {
+                        let bg_thread = std::thread::current().id();
+                        assert_ne!(bg_thread, main_thread);
+                        42usize
+                    },
+                    |state, result, cx| {
+                        state.value = result;
+                        state.last_thread_id = Some(std::thread::current().id());
+                        cx.notify();
+                    },
+                )
+                .detach();
+            });
+        });
+
+        cx.condition(&entity, |state, _| state.value == 42).await;
+
+        cx.read(|cx| {
+            let state = entity.read(cx);
+            assert_eq!(state.value, 42);
+            assert_eq!(state.last_thread_id, Some(main_thread));
+        });
+    }
+
+    #[gpui::test]
+    async fn spawn_core_drops_result_safely_when_entity_is_released(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+
+        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let callback_called = Arc::new(AtomicBool::new(false));
+        let cb_flag = Arc::clone(&callback_called);
+
+        let (weak_entity, task) = cx.update(|cx| {
+            YeziGlobal::init(cx, core, Arc::clone(&tokio));
+            let entity = cx.new(|_| CounterEntity {
+                value: 1,
+                last_thread_id: None,
+            });
+            let weak = entity.downgrade();
+            let task = entity.update(cx, |_, cx| {
+                spawn_core(
+                    cx,
+                    async move {
+                        let _ = gate_rx.await;
+                        let _ = done_tx.send(());
+                        99usize
+                    },
+                    move |state, result, _cx| {
+                        cb_flag.store(true, Ordering::SeqCst);
+                        state.value = result;
+                    },
+                )
+            });
+            // Dropping the sole strong Entity handle releases the entity before Tokio finishes.
+            drop(entity);
+            (weak, task)
+        });
+
+        cx.run_until_parked();
+        assert!(weak_entity.upgrade().is_none());
+
+        gate_tx.send(()).unwrap();
+        done_rx.await.unwrap();
+        task.await;
+        cx.run_until_parked();
+        assert!(
+            !callback_called.load(Ordering::SeqCst),
+            "on_done must not run after entity is released"
+        );
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_triggers_resync_snapshot_on_lagged(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+
+        // Register an in-flight download so `resync_snapshot()` returns verifiable state.
+        let (_guard, _dl_rx) = core.state.downloads.register("acme/yezi-test");
+        core.state
+            .downloads
+            .record_progress(&DownloadProgressPayload {
+                task_id: "acme/yezi-test".to_string(),
+                downloaded_bytes: 512,
+                total_bytes: 1024,
+                speed_bytes_per_sec: 256,
+                state: "downloading".to_string(),
+                message: None,
+                file_name: Some("yezi.zip".to_string()),
+            });
+
+        let small_hub = EventHub::new(2);
+        let rx = small_hub.subscribe();
+
+        let resync_count = Arc::new(AtomicUsize::new(0));
+        let resync_download_count = Arc::new(AtomicUsize::new(0));
+        let received_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let rc = Arc::clone(&resync_count);
+        let rdc = Arc::clone(&resync_download_count);
+        let re = Arc::clone(&received_events);
+
+        let _pump_task = cx.update(|cx| {
+            YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+            on_resync_snapshot(cx, move |snapshot, _cx| {
+                rc.fetch_add(1, Ordering::SeqCst);
+                rdc.store(snapshot.downloads.len(), Ordering::SeqCst);
+            })
+            .detach();
+            on_core_event(cx, move |ev, _cx| {
+                let name = match ev {
+                    CoreEvent::CatalogSynced => "CatalogSynced",
+                    CoreEvent::AffinityUpdated => "AffinityUpdated",
+                    _ => "Other",
+                };
+                re.lock().unwrap().push(name.to_string());
+            })
+            .detach();
+
+            spawn_core_event_pump_with_rx(rx, Arc::clone(&core), cx)
+        });
+
+        // Overflow capacity=2 before the pump polls to force RecvError::Lagged.
+        small_hub.emit(CoreEvent::OAuthExpired);
+        small_hub.emit(CoreEvent::OAuthExpired);
+        small_hub.emit(CoreEvent::CatalogSynced);
+        small_hub.emit(CoreEvent::AffinityUpdated);
+
+        for _ in 0..10 {
+            cx.run_until_parked();
+            if resync_count.load(Ordering::SeqCst) >= 1
+                && received_events.lock().unwrap().len() >= 2
+            {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(5)).await;
+        }
+
+        assert_eq!(
+            resync_count.load(Ordering::SeqCst),
+            1,
+            "Lagged must trigger resync_snapshot exactly once"
+        );
+        assert_eq!(
+            resync_download_count.load(Ordering::SeqCst),
+            1,
+            "resync_snapshot must include the active download"
+        );
+        assert_eq!(
+            *received_events.lock().unwrap(),
+            vec!["CatalogSynced".to_string(), "AffinityUpdated".to_string()]
+        );
+    }
+}
