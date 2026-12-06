@@ -922,6 +922,7 @@ mod facade_tests {
         let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
+        opts.init_logger = false;
         let rt = CoreRuntime::bootstrap(opts).unwrap();
         (dir, rt)
     }
