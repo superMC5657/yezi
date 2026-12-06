@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod app_runtime;
+pub mod theme;
 pub mod window;
 
 use std::process::ExitCode;
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     gpui_platform::application().run(move |cx| {
         window::init_components(cx);
         app_runtime::YeziGlobal::init(cx, core, tokio);
+        theme::init(cx);
         app_runtime::spawn_core_event_pump(cx).detach();
 
         cx.on_window_closed(|cx, _window_id| {
@@ -42,12 +44,15 @@ fn main() -> ExitCode {
         })
         .detach();
 
-        if let Err(err) = window::open_main_window(cx) {
-            app_runtime::show_fatal_startup_error(
-                "YeZi Window Error",
-                &format!("Failed to open main window: {err}"),
-            );
-            cx.quit();
+        match window::open_main_window(cx) {
+            Ok(handle) => theme::attach_window(&handle, cx),
+            Err(err) => {
+                app_runtime::show_fatal_startup_error(
+                    "YeZi Window Error",
+                    &format!("Failed to open main window: {err}"),
+                );
+                cx.quit();
+            }
         }
     });
 

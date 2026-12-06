@@ -1,6 +1,6 @@
 # Issue 02: Linear D4 去彩单色主题系统与排版缩放
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -36,7 +36,16 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试校验 Light/Dark 色值、圆角、字阶缩放系数与 `yezi_core::window_size::ui_zoom_factor` 完全一致。
-- [ ] `ThemePreference` 在 `Light` / `Dark` / `System` 间切换及 `ui_scale` / `font_size` 变更时，GPUI 主题全局状态与 `gpui-component::Theme` 同步更新。
-- [ ] 新增源码静态守卫测试（对标基线 `notifications.test.tsx` 的硬编码色检查）：扫描 `crates/yezi-gpui/src/`，除 `theme/palette.rs` 与 `modals/developer_profile/model.rs` 语言色表外，禁止出现 `rgb(0x…)` / `hsla(` / `#RRGGBB` 字面色值。
-- [ ] 单元测试逐项断言 `YeziPalette` Light/Dark 值与本 Issue 列出的基线色值一致（取代 `tokens.parity.test.ts`），并在 `parity-ledger.md` 测试账本中标记对应行。
+- [x] 单元测试校验 Light/Dark 色值、圆角、字阶缩放系数与 `yezi_core::window_size::ui_zoom_factor` 完全一致。
+- [x] `ThemePreference` 在 `Light` / `Dark` / `System` 间切换及 `ui_scale` / `font_size` 变更时，GPUI 主题全局状态与 `gpui-component::Theme` 同步更新。
+- [x] 新增源码静态守卫测试（对标基线 `notifications.test.tsx` 的硬编码色检查）：扫描 `crates/yezi-gpui/src/`，除 `theme/palette.rs` 与 `modals/developer_profile/model.rs` 语言色表外，禁止出现 `rgb(0x…)` / `hsla(` / `#RRGGBB` 字面色值。
+- [x] 单元测试逐项断言 `YeziPalette` Light/Dark 值与本 Issue 列出的基线色值一致（取代 `tokens.parity.test.ts`），并在 `parity-ledger.md` 测试账本中标记对应行。
+
+## Comments
+
+### 实现摘要
+
+- `crates/yezi-gpui/src/theme/palette.rs`：实现 `YeziPalette`（1:1 映射 `gpui-baseline:src/styles/tokens.css` Light/Dark 全部表面、边框、排版、单色按钮、品牌/语义点缀、阴影与 `verified_local_amber` / `DEFAULT_ICON_BG`），提供 `NoticeTone::colors(&YeziPalette)` 四档通知语义配色、`YeziRadii`（`xs=4`、`sm=6`、`md=6`、`lg=8`、`xl=8`、`pill=9999`）及 `YeziPalette::to_theme_color()` 全量映射（覆写 `link`、`selection`、`chart_*`、`info`、`list_active`、`drag_border`、`ring` 与基础彩色槽位为 D4 值）。
+- `crates/yezi-gpui/src/theme/scale.rs`：定义跨平台无衬线/等宽字体候选及已安装字体回退解析（`resolve_ui_font_family` / `resolve_mono_font_family` / `ui_font_fallbacks`）、Linear 字重常量（`400`/`500`/`600`，无 `700+`）、`FontScale`（`12|small => 0.86`、`14|standard => 1.0`、`16|18|20|medium|large => 1.14`）、`UiScale`（`100 => 1.0`、`110 => 1.1`、`125 => 1.25`、`150 => 1.5`，与 `yezi_core::window_size::ui_zoom_factor` 同口径）、`YeziTypography`（`xs=11`、`sm=12`、`base=13`、`md=14`、`lg=16`、`xl=18`）与 `window.set_rem_size(...)` 更新辅助函数。
+- `crates/yezi-gpui/src/theme/mod.rs` & `crates/yezi-gpui/src/main.rs`：注册全局 `YeziTheme` 与 `ThemePreference`（`Light`/`Dark`/`System`），启动时读取 SQLite `theme`/`ui_scale`/`font_size` 设置并同步 `gpui_component::Theme`；通过 `theme::attach_window` / `observe_window` 注册 `window.observe_window_appearance` 监听，在 `System` 模式下实时响应系统深浅色切换并保持窗口 `rem_size` 同步。
+- `crates/yezi-gpui/src/theme/tests.rs`：覆盖 Light/Dark 全量 token 一致性校验、`NoticeTone` 校验、圆角/字重/字阶/`UiScale` 与 `ui_zoom_factor` 对齐校验、`#[gpui::test]` 主题切换与缩放热同步、DB 设置读取测试，以及 `crates/yezi-gpui/src/` 硬编码颜色静态守卫测试；同步更新 `.scratch/gpui-migration/parity-ledger.md`。
