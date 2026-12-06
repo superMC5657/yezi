@@ -191,7 +191,7 @@ pub async fn get_or_fetch_icon(
     app_id: Option<String>,
     remote_url: String,
 ) -> crate::AppResult<String> {
-    let icons_dir = ensure_icons_dir();
+    let icons_dir = ensure_icons_dir(&state.icons_dir());
     let client = new_configured_icon_client();
     get_or_fetch_icon_in(state, &icons_dir, &client, app_id, remote_url).await
 }
@@ -444,7 +444,7 @@ pub async fn cycle_app_icon(state: &AppState, app_id: String) -> crate::AppResul
         return restore_or_fetch_icon_cycle(state, app_id).await;
     }
     let token = state.active_github_token();
-    let icons_dir = ensure_icons_dir();
+    let icons_dir = ensure_icons_dir(&state.icons_dir());
 
     let mut cycle = load_or_seed_cycle(
         state,
@@ -496,7 +496,7 @@ async fn restore_existing_cycle(
     cycle: crate::db::AppIconCycle,
     is_cataloged: bool,
 ) -> crate::AppResult<IconCycleResult> {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = state.icons_dir();
 
     if cycle.level == 5 {
         return Ok(empty_cycle_result(is_cataloged));
@@ -594,9 +594,9 @@ async fn restore_existing_cycle(
 }
 
 async fn restore_cataloged_default(
+    icons_dir: &std::path::Path,
     catalog_item: Option<&crate::github::CatalogItem>,
 ) -> crate::AppResult<IconCycleResult> {
-    let icons_dir = crate::get_app_data_dir().join("icons");
     let default_url = catalog_item
         .map(|i| i.icon.trim().to_string())
         .unwrap_or_default();
@@ -619,7 +619,7 @@ async fn restore_cataloged_default(
             let client = new_configured_icon_client();
             if let Ok(b) = download_icon_bytes(&client, &default_url).await {
                 let icon = IconRef::new(&default_url, inferred_ext);
-                let _ = write_icon_file(&icons_dir, None, &icon, true, &b);
+                let _ = write_icon_file(icons_dir, None, &icon, true, &b);
                 hit_bytes = Some(b);
             } else {
                 for fname in &candidates {
@@ -651,7 +651,7 @@ async fn probe_uncataloged_first_cycle(
     owner: &str,
     repo: &str,
 ) -> crate::AppResult<IconCycleResult> {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = state.icons_dir();
     let token = state.active_github_token();
     let mut temp_cycle = crate::db::AppIconCycle::new(canonical_id, owner, repo);
     temp_cycle.is_cataloged = false;
@@ -763,7 +763,7 @@ pub async fn restore_or_fetch_icon_cycle(
             }
             return restore_existing_cycle(state, &canonical_id, cycle, true).await;
         }
-        return restore_cataloged_default(catalog_item.as_ref()).await;
+        return restore_cataloged_default(&state.icons_dir(), catalog_item.as_ref()).await;
     }
 
     if let Some(cycle) = existing {

@@ -1,6 +1,6 @@
 # Issue 02: `CoreRuntime` 启动编排与事件总线语义
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -42,6 +42,13 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] `rg -n "GLOBAL_[A-Z_]+_TX|APP_DATA_DIR" crates/yezi-core/src` 无结果。
-- [ ] 单元测试：同一进程并行 bootstrap 两个临时目录运行时互不串扰；`EventHub` 10 类事件多订阅者接收；`Lagged` 后 `resync_snapshot()` 返回进行中与已终结下载任务；401 → 吊销 token → `OAuthExpired` 顺序；`preview` 通道数据目录带 `.preview` 后缀且不调用协议注册；`YEZI_DATA_DIR` 覆盖生效；外部 `config.toml` 覆写 `[app].channel` 被 `[compile_locks]` 拒绝。
-- [ ] `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- [x] `rg -n "GLOBAL_[A-Z_]+_TX|APP_DATA_DIR" crates/yezi-core/src` 无结果。
+- [x] 单元测试：同一进程并行 bootstrap 两个临时目录运行时互不串扰；`EventHub` 10 类事件多订阅者接收；`Lagged` 后 `resync_snapshot()` 返回进行中与已终结下载任务；401 → 吊销 token → `OAuthExpired` 顺序；`preview` 通道数据目录带 `.preview` 后缀且不调用协议注册；`YEZI_DATA_DIR` 覆盖生效；外部 `config.toml` 覆写 `[app].channel` 被 `[compile_locks]` 拒绝。
+- [x] `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## Comments
+
+- Formalized `CoreRuntime::bootstrap(BootstrapOptions) -> Result<Arc<CoreRuntime>, BootstrapError>`, `RuntimePaths`, `RuntimeSnapshot`, and `CoreRuntime::resync_snapshot()` in `crates/yezi-core/src/runtime.rs`.
+- Removed `GLOBAL_QUOTA_TX`, `GLOBAL_WATCH_TX`, `GLOBAL_AUTH_EXPIRED_TX`, `GLOBAL_AFFINITY_TX`, and `APP_DATA_DIR` `OnceLock` statics; routed all domain events through `EventHub` and per-runtime `RuntimeSignals` (with `tokio::task_local!` scoping for deep HTTP helpers and direct `AppState`/`CoreRuntime` methods), preserving 401 revoke-then-emit `OAuthExpired` and quota DB-persist-then-emit `QuotaUpdated` ordering.
+- Added `[app]` (`identifier = "com.yezi.app"`, `channel = "preview"`) to `config.toml` and `[compile_locks].locked`, updated `config::schema` / `override_guard`, and implemented `resolve_app_data_dir` (`BootstrapOptions.data_dir` > `YEZI_DATA_DIR` > platform dir with `.preview` suffix for preview).
+- Added `DownloadTask` and `DownloadRegistry::snapshot()` preserving both in-flight and terminal download tasks, plus `EventRecorder` and `EventHub::collect_for` test helpers in `crates/yezi-core/src/events.rs`.

@@ -237,9 +237,9 @@ pub(crate) async fn fetch_trends_text(
         .await;
         if is_api {
             if let TrendSend::Resp(ref resp) = outcome {
-                crate::notify_rate_limit("github.com", resp.headers());
+                state.notify_rate_limit("github.com", resp.headers());
                 if should_notify_trends_auth_expired(is_api, has_auth, resp.status().as_u16()) {
-                    crate::check_auth_expired(401, "github.com");
+                    state.check_auth_expired(401, "github.com");
                 }
             }
         }

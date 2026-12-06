@@ -201,6 +201,28 @@ pub async fn search_apps_online(
     per_page: Option<u32>,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<OnlineSearchResult> {
+    state
+        .scope(search_apps_online_inner(
+            hub,
+            state,
+            query,
+            search_id,
+            page,
+            per_page,
+            force_refresh,
+        ))
+        .await
+}
+
+async fn search_apps_online_inner(
+    hub: &EventHub,
+    state: &AppState,
+    query: String,
+    search_id: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    force_refresh: Option<bool>,
+) -> crate::AppResult<OnlineSearchResult> {
     let is_force = force_refresh.unwrap_or(false);
     let search_start = std::time::Instant::now();
     let current_gen = IconLane::Search.advance();
@@ -614,6 +636,24 @@ async fn fetch_enrich_batch(
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
 /// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
 pub async fn enrich_trend_repos(
+    hub: &EventHub,
+    state: &AppState,
+    repos: Vec<TrendEnrichRequest>,
+    board: Option<String>,
+    force_refresh: Option<bool>,
+) -> crate::AppResult<Vec<Option<AppSummary>>> {
+    state
+        .scope(enrich_trend_repos_inner(
+            hub,
+            state,
+            repos,
+            board,
+            force_refresh,
+        ))
+        .await
+}
+
+async fn enrich_trend_repos_inner(
     hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,

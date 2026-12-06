@@ -218,7 +218,6 @@ impl Database {
             )?;
             Ok(())
         })?;
-        crate::notify_affinity_updated();
         Ok(())
     }
 
@@ -239,7 +238,6 @@ impl Database {
             }
             Ok(())
         })?;
-        crate::notify_affinity_updated();
         Ok(())
     }
 
@@ -265,7 +263,6 @@ impl Database {
             "#,
             params![key, scope.as_str(), now],
         )?;
-        crate::notify_affinity_updated();
         Ok(())
     }
 
@@ -294,7 +291,6 @@ impl Database {
             }
             Ok(())
         })?;
-        crate::notify_affinity_updated();
         Ok(())
     }
 
@@ -323,7 +319,6 @@ impl Database {
             .query_scalar_opt("SELECT COUNT(1) FROM user_feed_feedback", [])?
             .unwrap_or(0);
         self.exec_write("DELETE FROM user_feed_feedback", [])?;
-        crate::notify_affinity_updated();
         Ok(count.max(0) as usize)
     }
 

@@ -562,12 +562,11 @@ pub(super) fn new_configured_api_client() -> reqwest::Client {
     .unwrap_or_default()
 }
 
-pub(super) fn ensure_icons_dir() -> std::path::PathBuf {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+pub(super) fn ensure_icons_dir(icons_dir: &std::path::Path) -> std::path::PathBuf {
     if !icons_dir.exists() {
-        let _ = std::fs::create_dir_all(&icons_dir);
+        let _ = std::fs::create_dir_all(icons_dir);
     }
-    icons_dir
+    icons_dir.to_path_buf()
 }
 
 /// 图标单飞落盘产物：最终文件名 + 共享原始字节（供 `get_or_fetch_icon` 免二次读盘）。
@@ -653,6 +652,7 @@ pub(crate) async fn cache_icon_url_shared(
 /// 同一 `selected_url` 的并发请求只下载一次，各自回写自身 cycle 的 `cache_file`。
 pub(crate) fn spawn_cache_selected_icon(
     db_arc: std::sync::Arc<std::sync::Mutex<crate::db::Database>>,
+    icons_dir: std::path::PathBuf,
     app_id: String,
     level: i32,
     selected_url: String,
@@ -660,7 +660,7 @@ pub(crate) fn spawn_cache_selected_icon(
 ) {
     tokio::spawn(async move {
         let client = new_configured_icon_client();
-        let icons_dir = ensure_icons_dir();
+        let icons_dir = ensure_icons_dir(&icons_dir);
         let Some(fname) =
             cache_icon_url_shared(&db_arc, &client, &icons_dir, &selected_url, is_cataloged).await
         else {

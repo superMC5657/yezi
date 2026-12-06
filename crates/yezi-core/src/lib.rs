@@ -29,10 +29,12 @@ pub mod z_log;
 pub use error::{AppError, AppResult};
 
 use db::Database;
+use events::EventHub;
 use github::CatalogService;
 use mirror::MirrorManager;
+use runtime::RuntimeSignals;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::mpsc::UnboundedSender;
 
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
@@ -45,11 +47,24 @@ pub struct AppState {
     pub startup_catalog_synced: std::sync::atomic::AtomicBool,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
     pub downloads: crate::installer::DownloadRegistry,
+    /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析，不再使用全局静态 `OnceLock`）。
+    pub data_dir: PathBuf,
+    /// 实例级强类型领域事件总线。
+    pub events: Arc<EventHub>,
+    /// 实例级信号路由（配额落库、401 吊销与事件广播）。
+    pub(crate) signals: RuntimeSignals,
 }
 
 #[cfg(test)]
 impl AppState {
     pub(crate) fn test_with(db: Database, catalog: CatalogService) -> Self {
+        let data_dir = std::env::temp_dir().join(format!("yezi-test-{}", std::process::id()));
+        Self::test_with_dir(db, catalog, data_dir)
+    }
+
+    pub(crate) fn test_with_dir(db: Database, catalog: CatalogService, data_dir: PathBuf) -> Self {
+        let events = Arc::new(EventHub::default());
+        let signals = RuntimeSignals::with_hub(Arc::clone(&events));
         Self {
             db: Arc::new(Mutex::new(db)),
             catalog,
@@ -58,6 +73,9 @@ impl AppState {
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
+            data_dir,
+            events,
+            signals,
         }
     }
 }
@@ -114,6 +132,41 @@ impl AppState {
         self.db.lock().map_err(|e| e.to_string())
     }
 
+    /// 图标缓存目录（`<data_dir>/icons`）。
+    pub fn icons_dir(&self) -> PathBuf {
+        self.data_dir.join("icons")
+    }
+
+    /// 通用缓存目录（`<data_dir>/cache`）。
+    pub fn cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache")
+    }
+
+    /// 在本实例 [`RuntimeSignals`] 任务局部作用域内执行异步逻辑，确保深层 HTTP 辅助函数把 401/配额路由到此实例。
+    pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
+        self.signals.scope(fut).await
+    }
+
+    /// 发射亲和度画像变更事件。
+    pub fn notify_affinity_updated(&self) {
+        self.signals.notify_affinity_updated();
+    }
+
+    /// 触发 401 吊销 + `OAuthExpired` 通知。
+    pub fn notify_auth_expired(&self) {
+        self.signals.notify_auth_expired();
+    }
+
+    /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
+    pub(crate) fn check_auth_expired(&self, status: u16, ctx: &str) -> bool {
+        check_auth_expired_with(Some(&self.signals), status, ctx)
+    }
+
+    /// 上报响应头中的速率限制配额到本实例工作协程。
+    pub fn notify_rate_limit(&self, host: &str, headers: &reqwest::header::HeaderMap) {
+        notify_rate_limit_with(Some(&self.signals), host, headers);
+    }
+
     /// 获取当前生效的 GitHub API 访问令牌（OAuth 登录令牌优先，其次主机令牌）。
     pub(crate) fn active_github_token(&self) -> Option<String> {
         // 内存命中不取库锁：调用方可能已持有 `db` 锁。
@@ -133,11 +186,19 @@ impl AppState {
 
 /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
 /// 30 秒内并发请求命中 401 仅记录一条日志，避免详情并发子请求重复刷屏。
-pub(crate) fn check_auth_expired(status: u16, ctx: &str) -> bool {
+pub(crate) fn check_auth_expired_with(
+    signals: Option<&RuntimeSignals>,
+    status: u16,
+    ctx: &str,
+) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_401_LOG_MS: AtomicU64 = AtomicU64::new(0);
     if status == 401 {
-        notify_auth_expired();
+        if let Some(sig) = signals {
+            sig.notify_auth_expired();
+        } else {
+            notify_auth_expired();
+        }
         let now = now_ms();
         let prev = LAST_401_LOG_MS.load(Ordering::Relaxed);
         if now.saturating_sub(prev) >= 30_000
@@ -153,30 +214,21 @@ pub(crate) fn check_auth_expired(status: u16, ctx: &str) -> bool {
     }
 }
 
+/// 401 统一收敛（经当前 Tokio 任务局部 [`RuntimeSignals`] 路由），返回是否命中过期。
+pub(crate) fn check_auth_expired(status: u16, ctx: &str) -> bool {
+    check_auth_expired_with(None, status, ctx)
+}
+
 /// 共享 API 连接池（与 `forge::http::new_api_client` 同一池，跟随当前系统代理快照热重建）。
 /// 命令层每次调用即取当前池，不持有启动期 Client。
 pub fn shared_http_client() -> reqwest::Client {
     crate::forge::http::api_client(config::get_project_config().network.api_timeout_seconds)
 }
 
-pub static GLOBAL_QUOTA_TX: OnceLock<UnboundedSender<models::HostQuotaEvent>> = OnceLock::new();
-/// 关注更新通知事件通道（`yezi://watch-updated`）。
-pub static GLOBAL_WATCH_TX: OnceLock<UnboundedSender<models::WatchUpdatedPayload>> =
-    OnceLock::new();
-/// GitHub OAuth 登录凭证失效通知通道（`yezi://oauth-expired`）。
-pub static GLOBAL_AUTH_EXPIRED_TX: OnceLock<UnboundedSender<()>> = OnceLock::new();
-/// 本地用户亲和度画像变更通知通道（`yezi://affinity-updated`）。
-pub static GLOBAL_AFFINITY_TX: OnceLock<UnboundedSender<()>> = OnceLock::new();
-
-pub fn notify_auth_expired() {
-    if let Some(tx) = GLOBAL_AUTH_EXPIRED_TX.get() {
-        let _ = tx.send(());
-    }
-}
-
-pub fn notify_affinity_updated() {
-    if let Some(tx) = GLOBAL_AFFINITY_TX.get() {
-        let _ = tx.send(());
+/// 经当前 Tokio 任务局部 [`RuntimeSignals`] 触发 401 吊销与 `CoreEvent::OAuthExpired` 广播。
+pub(crate) fn notify_auth_expired() {
+    if let Some(sig) = RuntimeSignals::current() {
+        sig.notify_auth_expired();
     }
 }
 
@@ -198,18 +250,30 @@ pub fn extract_rate_limit_headers(
     Some((remaining, limit, reset))
 }
 
-pub fn notify_rate_limit(host: &str, headers: &reqwest::header::HeaderMap) {
+pub(crate) fn notify_rate_limit_with(
+    signals: Option<&RuntimeSignals>,
+    host: &str,
+    headers: &reqwest::header::HeaderMap,
+) {
     if let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) {
-        if let Some(tx) = GLOBAL_QUOTA_TX.get() {
-            let _ = tx.send(models::HostQuotaEvent {
-                host: host.to_lowercase(),
-                rate_limit_remaining: Some(remaining),
-                rate_limit_limit: Some(limit),
-                rate_limit_reset: reset,
-            });
+        let ev = models::HostQuotaEvent {
+            host: host.to_lowercase(),
+            rate_limit_remaining: Some(remaining),
+            rate_limit_limit: Some(limit),
+            rate_limit_reset: reset,
+        };
+        if let Some(sig) = signals {
+            sig.notify_rate_limit_event(ev);
+        } else if let Some(sig) = RuntimeSignals::current() {
+            sig.notify_rate_limit_event(ev);
         }
         log_rate_limit_water_mark(host, remaining, limit);
     }
+}
+
+/// 提取响应头中的限额信息并路由到当前 Tokio 任务局部 [`RuntimeSignals`]。
+pub fn notify_rate_limit(host: &str, headers: &reqwest::header::HeaderMap) {
+    notify_rate_limit_with(None, host, headers);
 }
 
 /// 限额低水位日志：remaining<=10% warn，用尽 error；每进程每 host 每种只记一次。
@@ -264,10 +328,11 @@ fn probe_headers(token: Option<&str>) -> reqwest::header::HeaderMap {
     )
 }
 
-/// 主动探测 GitHub 配额并经 `notify_rate_limit` 走统一事件通道（DB 落库 + 前端 emit）。
-/// 返回响应头提取的 `(remaining, limit, reset)`：调用方需要即时值时不必等事件落库
-///（消除「sleep 等写入」竞态），网络失败/无头返回 `None`。
-pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, u32, Option<i64>)> {
+/// 主动探测 GitHub 配额并经指定 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
+pub(crate) async fn probe_and_announce_rate_limit_with(
+    signals: Option<&RuntimeSignals>,
+    token: Option<&str>,
+) -> Option<(u32, u32, Option<i64>)> {
     let client = shared_http_client();
     let headers = probe_headers(token);
     if let Ok(resp) = client
@@ -277,9 +342,13 @@ pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, 
         .await
     {
         let quotas = extract_rate_limit_headers(resp.headers());
-        notify_rate_limit("github.com", resp.headers());
+        notify_rate_limit_with(signals, "github.com", resp.headers());
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            notify_auth_expired();
+            if let Some(sig) = signals {
+                sig.notify_auth_expired();
+            } else {
+                notify_auth_expired();
+            }
         }
         quotas
     } else {
@@ -287,50 +356,14 @@ pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, 
     }
 }
 
-static APP_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
-
-pub fn get_app_data_dir() -> std::path::PathBuf {
-    if let Some(dir) = APP_DATA_DIR.get() {
-        return dir.clone();
-    }
-    resolve_default_app_data_dir()
+/// 主动探测 GitHub 配额并经当前 Tokio 任务局部 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
+pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, u32, Option<i64>)> {
+    probe_and_announce_rate_limit_with(None, token).await
 }
 
+/// 按当前编译配置解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）。
 pub fn resolve_default_app_data_dir() -> std::path::PathBuf {
-    const IDENTIFIER: &str = "com.yezi.app";
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            return std::path::PathBuf::from(app_data).join(IDENTIFIER);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            return std::path::PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join(IDENTIFIER);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            return std::path::PathBuf::from(xdg).join(IDENTIFIER);
-        } else if let Ok(home) = std::env::var("HOME") {
-            return std::path::PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join(IDENTIFIER);
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        std::path::PathBuf::from(home).join(format!(".{}", IDENTIFIER))
-    } else {
-        std::env::temp_dir().join(IDENTIFIER)
-    }
+    runtime::resolve_platform_app_data_dir(&config::get_project_config().app)
 }
 
 #[cfg(test)]
@@ -341,6 +374,12 @@ mod tests {
     fn test_resolve_default_app_data_dir() {
         let dir = resolve_default_app_data_dir();
         let s = dir.to_string_lossy();
-        assert!(s.ends_with("com.yezi.app") || s.ends_with(".com.yezi.app"));
+        assert!(
+            s.ends_with("com.yezi.app.preview")
+                || s.ends_with(".com.yezi.app.preview")
+                || s.ends_with("com.yezi.app")
+                || s.ends_with(".com.yezi.app"),
+            "unexpected default data dir: {s}"
+        );
     }
 }

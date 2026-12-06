@@ -496,7 +496,7 @@ pub fn apply_star_mutation(
     repo: &str,
     starred: bool,
     adjust_launchpad_delta: bool,
-) {
+) -> bool {
     let prev = db.is_starred(owner, repo).unwrap_or(false);
     let _ = db.set_starred(owner, repo, starred);
     if !starred {
@@ -508,6 +508,8 @@ pub fn apply_star_mutation(
             let delta = if starred { 1 } else { -1 };
             let _ = db.adjust_launchpad_repo_stars(owner, repo, delta);
         }
-        crate::notify_affinity_updated();
+        true
+    } else {
+        false
     }
 }
