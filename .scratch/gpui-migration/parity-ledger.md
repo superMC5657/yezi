@@ -212,7 +212,7 @@
 | 136 | `src/services/trends/cache.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
 | 137 | `src/services/trends/enrich.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/enrich.rs` | `3ce119d` | todo |
 | 138 | `src/services/visitSeed.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/visit_seed.rs` | `3ce119d` | todo |
-| 139 | `src/styles/base.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/` | `3ce119d` | todo |
+| 139 | `src/styles/base.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/`（字体家族/字重/selection 映射） | `3ce119d` | done |
 | 140 | `src/styles/components-app-card.css` | Group 2 Issue 02 / 06 | `crates/yezi-gpui/src/primitives/app_card.rs` | `3ce119d` | todo |
 | 141 | `src/styles/components-buttons.css` | Group 2 Issue 02 / 04 | `crates/yezi-gpui/src/theme/` | `3ce119d` | todo |
 | 142 | `src/styles/components-categories.css` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | todo |
@@ -235,12 +235,12 @@
 | 159 | `src/styles/components-status-tag.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/status_tag.rs` | `3ce119d` | todo |
 | 160 | `src/styles/components-toast.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/toast.rs` | `3ce119d` | todo |
 | 161 | `src/styles/components-trends.css` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 162 | `src/styles/fluent.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/`（覆写 `gpui-component` 主题） | `3ce119d` | todo |
+| 162 | `src/styles/fluent.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/`（覆写 `gpui-component` 主题） | `3ce119d` | done |
 | 163 | `src/styles/layout-content.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/` | `3ce119d` | todo |
 | 164 | `src/styles/layout-sidebar.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/sidebar.rs` | `3ce119d` | todo |
 | 165 | `src/styles/layout-titlebar.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/titlebar.rs` | `3ce119d` | todo |
-| 166 | `src/styles/tokens.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/tokens.rs` | `3ce119d` | todo |
-| 167 | `src/styles/tokens.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/tokens.rs` | `3ce119d` | todo |
+| 166 | `src/styles/tokens.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/palette.rs` & `scale.rs` | `3ce119d` | done |
+| 167 | `src/styles/tokens.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/palette.rs`（`DEFAULT_ICON_BG`） | `3ce119d` | done |
 | 168 | `src/styles/utilities-a11y.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/` | `3ce119d` | todo |
 | 169 | `src/test-utils/cardGrid.ts` | 不迁移 | Vitest 测试工具 | `3ce119d` | retired |
 | 170 | `src/test-utils/rustSource.ts` | 不迁移 | Vitest 读 Rust 源码工具，Rust 内直接测试替代 | `3ce119d` | retired |
@@ -248,7 +248,7 @@
 | 172 | `src/utils/appHelper.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/utils/app_helper.rs` | `3ce119d` | todo |
 | 173 | `src/utils/browserLockdown.ts` | 不迁移 | WebView 右键/快捷键禁用，原生 GPUI 无 WebView | `3ce119d` | retired |
 | 174 | `src/utils/collectionShare.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/collection_share.rs` | `3ce119d` | todo |
-| 175 | `src/utils/density.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/typography.rs` | `3ce119d` | todo |
+| 175 | `src/utils/density.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/scale.rs` | `3ce119d` | done |
 | 176 | `src/utils/launchpadSubmit.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/launchpad_submit.rs` | `3ce119d` | todo |
 | 177 | `src/utils/sanitize.ts` | Group 5 Issue 02 | `crates/yezi-gpui/src/markdown/` | `3ce119d` | todo |
 | 178 | `src/utils/shareBadge.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/share_badge.rs` | `3ce119d` | todo |
@@ -368,7 +368,7 @@
 | 47 | `src/components/CollectionShareModal.test.tsx` | Group 5 Issue 05（合集构建与链接导出测试） | todo |
 | 48 | `src/components/components.i18n.scan.test.ts` | Group 2 Issue 03（源码扫描：`yezi-gpui` 无硬编码英文/中文漏翻） | todo |
 | 49 | `src/components/countDisplay.test.ts` | Group 2 Issue 04（源码扫描：`CountBadge` 唯一真源，禁止 `Label (count)`） | todo |
-| 50 | `src/components/cssTokens.test.ts` | Group 2 Issue 02（源码扫描：`yezi-gpui` 禁止绕过 D4 Token 硬编码颜色） | todo |
+| 50 | `src/components/cssTokens.test.ts` | Group 2 Issue 02（`theme::tests::static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_table`） | done |
 | 51 | `src/components/DataBackupRow.backup.test.ts` | Group 4 Issue 04（数据导入导出路径与提示测试） | todo |
 | 52 | `src/components/DeveloperProfileModal/DeveloperProfileModal.test.tsx` | Group 5 Issue 03（开发者主页弹窗渲染与关注交互测试） | todo |
 | 53 | `src/components/DeveloperProfileModal/developerProfileModel.test.ts` | Group 5 Issue 03（开发者档案与已收录项目合并模型测试） | todo |
@@ -432,7 +432,7 @@
 | 111 | `src/styles/buttons.parity.test.tsx` | Group 2 Issue 02 / 04（按钮尺寸与视觉层级 token 一致性测试） | todo |
 | 112 | `src/styles/gridBreakpoints.test.ts` | Group 2 Issue 06（响应式网格断点测试） | todo |
 | 113 | `src/styles/modalLayers.test.ts` | Group 5 Issue 01（弹窗 z-index/层级栈测试） | todo |
-| 114 | `src/styles/tokens.parity.test.ts` | Group 2 Issue 02（D4 单色主题 token 一致性测试） | todo |
+| 114 | `src/styles/tokens.parity.test.ts` | Group 2 Issue 02（`theme::tests::light_palette_matches_baseline_tokens_css` & `dark_palette_matches_baseline_tokens_css`） | done |
 | 115 | `src/useAppSettings.test.tsx` | Group 2 Issue 05（全局设置加载与持久化测试） | todo |
 | 116 | `src/utils/appHelper.assets.test.ts` | Group 2 Issue 05（资产匹配与格式辅助测试） | todo |
 | 117 | `src/utils/appHelper.homepage.test.ts` | Group 2 Issue 05（主页 URL 提取与规范化测试） | todo |
