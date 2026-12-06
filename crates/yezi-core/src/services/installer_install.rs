@@ -359,6 +359,7 @@ mod unverified_gate_tests {
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
+        opts.init_logger = false;
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
 
         let detail = crate::models::AppDetail {
