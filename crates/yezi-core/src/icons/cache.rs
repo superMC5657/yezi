@@ -2,9 +2,7 @@ use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
 use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
 use super::quota_throttle::QuotaThrottle;
 use super::singleflight::Flights;
-
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+use std::path::{Path, PathBuf};
 
 /// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
 pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
@@ -24,34 +22,84 @@ impl<'a> IconRef<'a> {
     }
 }
 
-/// 标准 Base64（带 `=` 填充）：按 3 字节一组直接写入预分配字节缓冲。
-pub(crate) fn base64_encode(data: &[u8]) -> String {
-    let sextet = |n: u32, shift: u32| BASE64_ALPHABET[((n >> shift) & 0x3f) as usize];
-    let mut out: Vec<u8> = Vec::with_capacity(data.len().div_ceil(3) * 4);
-    let (triples, remainder) = data.as_chunks::<3>();
-    for c in triples {
-        let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
-        out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), sextet(n, 6), sextet(n, 0)]);
-    }
-    match *remainder {
-        [a] => {
-            let n = u32::from(a) << 16;
-            out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), b'=', b'=']);
+/// 解码标准 Base64 字符串（忽略 ASCII 空白，仅用于验证/落盘入站 `data:image/` URI）。
+pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
         }
-        [a, b] => {
-            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
-            out.extend_from_slice(&[sextet(n, 18), sextet(n, 12), sextet(n, 6), b'=']);
-        }
-        _ => {}
     }
-    // 全部字节来自 ASCII 字母表与 `=`，校验必然通过。
-    String::from_utf8(out).unwrap_or_default()
+
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cleaned.len().is_multiple_of(4) {
+        return Err("无效的 base64 长度".to_string());
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let (chunks, _) = cleaned.as_chunks::<4>();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = (idx + 1) * 4 == cleaned.len();
+        let a = val(chunk[0]).ok_or_else(|| "无效的 base64 字符".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "无效的 base64 字符".to_string())?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+        if (pad_c || pad_d) && !is_last {
+            return Err("无效的 base64 填充位置".to_string());
+        }
+        if pad_c && !pad_d {
+            return Err("无效的 base64 填充".to_string());
+        }
+        let c = if pad_c {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "无效的 base64 字符".to_string())?
+        };
+        let d = if pad_d {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "无效的 base64 字符".to_string())?
+        };
+        let triple =
+            (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
+        out.push(((triple >> 16) & 0xff) as u8);
+        if !pad_c {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if !pad_d {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Ok(out)
 }
 
-pub(crate) fn bytes_to_data_uri(bytes: &[u8]) -> String {
-    let mime = detect_image_mime(bytes);
-    let b64 = base64_encode(bytes);
-    format!("data:{};base64,{}", mime, b64)
+/// 解码并验图 `data:image/<mime>;base64,<payload>` URI。
+pub(crate) fn decode_image_data_uri(uri: &str) -> Result<Vec<u8>, String> {
+    let trimmed = uri.trim();
+    if !trimmed
+        .get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+    {
+        return Err("图标 data URI 不是图片".to_string());
+    }
+    let Some(comma) = trimmed.find(',') else {
+        return Err("图标 data URI 缺少载荷分隔符".to_string());
+    };
+    let meta = &trimmed[..comma];
+    if !meta.to_ascii_lowercase().ends_with(";base64") {
+        return Err("图标 data URI 仅支持 base64 编码".to_string());
+    }
+    let bytes = base64_decode(&trimmed[comma + 1..])?;
+    if bytes.is_empty() || !is_valid_image(&bytes) {
+        return Err("图标 data URI 不是有效图片格式".to_string());
+    }
+    Ok(bytes)
 }
 
 /// 图标文件 7 天新鲜度（mtime 口径；图标通道禁用 ETag 查表）。
@@ -78,8 +126,8 @@ pub(crate) fn read_valid_image_file(path: &std::path::Path) -> Option<Vec<u8>> {
         .filter(|b| !b.is_empty() && is_valid_image(b))
 }
 
-pub(super) async fn read_valid_image_file_async(path: std::path::PathBuf) -> Option<Vec<u8>> {
-    tokio::task::spawn_blocking(move || read_valid_image_file(&path))
+pub(super) async fn read_valid_image_file_async(path: PathBuf) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || read_valid_image_file(&path).map(|_| path))
         .await
         .ok()
         .flatten()
@@ -104,11 +152,8 @@ pub(crate) fn hash_icon_candidate_filenames(icon: &IconRef<'_>) -> Vec<String> {
     out
 }
 
-/// 按图标 URL 扫描 `icons/` 下的哈希候选文件，命中有效图片即返回 `(bytes, filename)`。
-pub(crate) fn find_cached_icon_by_url(
-    icons_dir: &std::path::Path,
-    url: &str,
-) -> Option<(Vec<u8>, String)> {
+/// 按图标 URL 扫描 `icons/` 下的哈希候选文件，命中有效图片即返回 `(path, filename)`。
+pub(crate) fn find_cached_icon_by_url(icons_dir: &Path, url: &str) -> Option<(PathBuf, String)> {
     let url_trimmed = url.trim();
     if url_trimmed.is_empty() {
         return None;
@@ -116,19 +161,20 @@ pub(crate) fn find_cached_icon_by_url(
     let ext = infer_ext_from_url(url_trimmed).unwrap_or("png");
     let icon_ref = IconRef::new(url_trimmed, ext);
     for fname in hash_icon_candidate_filenames(&icon_ref) {
-        if let Some(bytes) = read_valid_image_file(&icons_dir.join(&fname)) {
-            return Some((bytes, fname));
+        let p = icons_dir.join(&fname);
+        if read_valid_image_file(&p).is_some() {
+            return Some((p, fname));
         }
     }
     None
 }
 
-/// 读取磁盘上已存在的有效图标字节（不限 7 天新鲜度，供网络波动/离线 SWR 兜底与自愈使用）。
+/// 读取磁盘上已存在的有效图标路径（不限 7 天新鲜度，供网络波动/离线 SWR 兜底与自愈使用）。
 pub(super) fn read_any_cached_icon_file(
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     icon: &IconRef<'_>,
     noncatalog_cycle: Option<&crate::db::AppIconCycle>,
-) -> Option<(Vec<u8>, String, bool)> {
+) -> Option<(PathBuf, String, bool)> {
     let url_trimmed = icon.url.trim();
     if url_trimmed.is_empty() {
         return None;
@@ -137,42 +183,40 @@ pub(super) fn read_any_cached_icon_file(
         let cf = cycle.cache_file.trim();
         if !cf.is_empty() && cycle.selected_url.trim() == url_trimmed {
             let p = icons_dir.join(cf);
-            if let Some(b) = read_valid_image_file(&p) {
+            if read_valid_image_file(&p).is_some() {
                 let fresh = is_icon_file_fresh(&p);
-                return Some((b, cf.to_string(), fresh));
+                return Some((p, cf.to_string(), fresh));
             }
         }
     }
-    if let Some((b, fname)) = find_cached_icon_by_url(icons_dir, url_trimmed) {
-        let fresh = is_icon_file_fresh(&icons_dir.join(&fname));
-        return Some((b, fname, fresh));
+    if let Some((p, fname)) = find_cached_icon_by_url(icons_dir, url_trimmed) {
+        let fresh = is_icon_file_fresh(&p);
+        return Some((p, fname, fresh));
     }
     None
 }
 
-pub(super) fn read_level_cache_file(
-    icons_dir: &std::path::Path,
+pub(super) fn read_level_cache_path(
+    icons_dir: &Path,
     icon: &IconRef<'_>,
-) -> Option<Vec<u8>> {
+) -> Option<(PathBuf, String)> {
     for fname in hash_icon_candidate_filenames(icon) {
         let p = icons_dir.join(&fname);
-        if is_icon_file_fresh(&p) {
-            if let Some(b) = read_valid_image_file(&p) {
-                return Some(b);
-            }
+        if is_icon_file_fresh(&p) && read_valid_image_file(&p).is_some() {
+            return Some((p, fname));
         }
     }
     None
 }
 
-/// 两表分流缓存读取唯一落点（hash 双探 + 7 天 TTL + ETag 禁用）。
-pub(crate) fn load_split_cached_bytes(
-    icons_dir: &std::path::Path,
+/// 两表分流缓存读取唯一落点（hash 双探 + 7 天 TTL + ETag 禁用），返回有效本地路径。
+pub(crate) fn load_split_cached_path(
+    icons_dir: &Path,
     db: &crate::db::Database,
     icon: &IconRef<'_>,
     is_cataloged: bool,
     noncatalog_cycle: Option<&crate::db::AppIconCycle>,
-) -> Option<Vec<u8>> {
+) -> Option<PathBuf> {
     let url_trimmed = icon.url.trim();
     let now = crate::now_secs();
     if is_cataloged {
@@ -183,16 +227,17 @@ pub(crate) fn load_split_cached_bytes(
             }
             match db.get_icon_cache_record(&filename) {
                 Ok(Some((recorded_url, at))) => {
-                    if recorded_url.trim() == url_trimmed && is_icon_fresh(at, now) {
-                        if let Some(b) = read_valid_image_file(&cache_file) {
-                            return Some(b);
-                        }
+                    if recorded_url.trim() == url_trimmed
+                        && is_icon_fresh(at, now)
+                        && read_valid_image_file(&cache_file).is_some()
+                    {
+                        return Some(cache_file);
                     }
                 }
                 Ok(None) => {
-                    if let Some(b) = read_valid_image_file(&cache_file) {
+                    if read_valid_image_file(&cache_file).is_some() {
                         let _ = db.save_icon_cache_url(&filename, url_trimmed);
-                        return Some(b);
+                        return Some(cache_file);
                     }
                 }
                 Err(_) => {}
@@ -206,10 +251,8 @@ pub(crate) fn load_split_cached_bytes(
                 && is_icon_fresh(cycle.updated_at, now)
             {
                 let p = icons_dir.join(&cycle.cache_file);
-                if is_icon_file_fresh(&p) {
-                    if let Some(b) = read_valid_image_file(&p) {
-                        return Some(b);
-                    }
+                if is_icon_file_fresh(&p) && read_valid_image_file(&p).is_some() {
+                    return Some(p);
                 }
             }
         }
@@ -218,7 +261,7 @@ pub(crate) fn load_split_cached_bytes(
             if !is_icon_file_fresh(&cache_file) {
                 continue;
             }
-            if let Some(b) = read_valid_image_file(&cache_file) {
+            if read_valid_image_file(&cache_file).is_some() {
                 if let Some(cycle) = noncatalog_cycle {
                     if cycle.selected_url.trim() == url_trimmed
                         && cycle.cache_file.trim() != filename
@@ -231,7 +274,7 @@ pub(crate) fn load_split_cached_bytes(
                         );
                     }
                 }
-                return Some(b);
+                return Some(cache_file);
             }
         }
         None
@@ -569,11 +612,10 @@ pub(super) fn ensure_icons_dir(icons_dir: &std::path::Path) -> std::path::PathBu
     icons_dir.to_path_buf()
 }
 
-/// 图标单飞落盘产物：最终文件名 + 共享原始字节（供 `get_or_fetch_icon` 免二次读盘）。
+/// 图标单飞落盘产物：最终文件名。
 #[derive(Clone)]
 pub(super) struct CachedIconFlight {
     pub(super) filename: String,
-    pub(super) bytes: std::sync::Arc<Vec<u8>>,
 }
 
 /// 图标缓存单飞表：同一远端地址并发只下载、原子落盘一次。
@@ -581,11 +623,11 @@ static ICON_CACHE_FLIGHTS: std::sync::LazyLock<Flights<Option<CachedIconFlight>>
     std::sync::LazyLock::new(Flights::new);
 
 /// 单飞下载并原子落盘 `url`：同地址并发调用共享一次下载；文件写入在阻塞线程池执行，
-/// DB 锁只覆盖 `icon_cache_meta` 同步。返回 `(文件名, 共享字节)`（失败为 `None`）。
+/// DB 锁只覆盖 `icon_cache_meta` 同步。返回缓存产物（失败为 `None`）。
 pub(super) async fn cache_icon_url_shared_hit(
     db_arc: &std::sync::Mutex<crate::db::Database>,
     client: &reqwest::Client,
-    icons_dir: &std::path::Path,
+    icons_dir: &Path,
     url: &str,
     is_cataloged: bool,
 ) -> Option<CachedIconFlight> {
@@ -597,19 +639,13 @@ pub(super) async fn cache_icon_url_shared_hit(
     let hit = flight
         .cell()
         .get_or_init(|| async {
-            let bytes = std::sync::Arc::new(download_icon_bytes(client, url).await.ok()?);
+            let bytes = download_icon_bytes(client, url).await.ok()?;
             let written = bytes.len();
             let dir = icons_dir.to_path_buf();
             let owned_url = url.to_string();
             let ext = infer_ext_from_url(url).unwrap_or("png");
-            let bytes_for_write = std::sync::Arc::clone(&bytes);
             let write = tokio::task::spawn_blocking(move || {
-                write_icon_files(
-                    &dir,
-                    &IconRef::new(&owned_url, ext),
-                    is_cataloged,
-                    &bytes_for_write,
-                )
+                write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
             })
             .await
             .ok()
@@ -622,7 +658,6 @@ pub(super) async fn cache_icon_url_shared_hit(
             }
             Some(CachedIconFlight {
                 filename: write.filename,
-                bytes,
             })
         })
         .await

@@ -225,6 +225,35 @@ pub fn save_setting(state: &AppState, key: String, value: String) -> crate::AppR
     save_setting_inner(state, &key, &value)
 }
 
+/// 读取独立 `ui_prefs` 键值存储中的 JSON 字符串。
+pub fn ui_prefs_get(state: &AppState, key: &str) -> crate::AppResult<Option<String>> {
+    let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;
+    let db = state.db()?;
+    Ok(db.get_ui_pref(valid_key)?)
+}
+
+/// 写入独立 `ui_prefs` 键值存储（键须符合 `ui.<domain>.<name>`，值须为合法 JSON 字符串；不进入备份导出白名单）。
+pub fn ui_prefs_set(state: &AppState, key: &str, value: &str) -> crate::AppResult<()> {
+    let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || serde_json::from_str::<serde_json::Value>(trimmed).is_err() {
+        return Err(crate::AppError::invalid_input(
+            "UI 偏好值必须是合法的 JSON 字符串",
+        ));
+    }
+    let db = state.db()?;
+    db.set_ui_pref(valid_key, trimmed)?;
+    Ok(())
+}
+
+/// 移除指定的 `ui_prefs` 键。
+pub fn ui_prefs_remove(state: &AppState, key: &str) -> crate::AppResult<()> {
+    let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;
+    let db = state.db()?;
+    db.remove_ui_pref(valid_key)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod setting_gate_tests {
     use super::{

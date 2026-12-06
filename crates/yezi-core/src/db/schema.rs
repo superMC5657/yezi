@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 9;
+const CURRENT_USER_VERSION: i64 = 10;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -424,6 +424,13 @@ impl Database {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (target, scope)
             );
+
+            -- GPUI 界面状态偏好存储（独立于 user_settings，不进入数据备份导入导出白名单）。
+            CREATE TABLE IF NOT EXISTS ui_prefs (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
             "#,
         )?;
         // 幂等补列：缺列时执行 `ADD COLUMN` 补齐 `is_cataloged`（默认 0 fail-closed，启动回填按目录校准），
@@ -494,6 +501,7 @@ impl Database {
                 6 => self.migrate_v6_to_v7()?,
                 7 => self.migrate_v7_to_v8()?,
                 8 => self.migrate_v8_to_v9()?,
+                9 => self.migrate_v9_to_v10()?,
                 other => {
                     return Err(rusqlite::Error::SqliteFailure(
                         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -616,6 +624,17 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    /// v9 → v10：新增独立 `ui_prefs` 键空间表（幂等建表，基底 DDL 已同步声明）。
+    fn migrate_v9_to_v10(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ui_prefs (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );",
+        )
     }
 
     /// v6 → v7：校正老版本误回写的 `catalog_apps` 与 `custom_apps` 平台历史错账（如 `Maccy` 被写成 `["windows"]`），

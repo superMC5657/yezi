@@ -1,6 +1,6 @@
 # Issue 03: 服务门面收敛（`yezi_core::services`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## Summary
@@ -45,8 +45,16 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] `parity-ledger.md` 的命令清单 110 项全部映射到门面方法或标注删除原因（`select_folder`、`zlog_*` IPC 形态）。
-- [ ] 基线 `commands/tests.rs` 与各命令文件内测试全部通过（位于 `services/`）。
-- [ ] 新增单测：`get_or_fetch_icon` / `fetch_or_cache_asset` 磁盘缓存命中零网络返回存在的路径；`ui_prefs` 读写与「不出现在备份导出」；`install_app` 缺失校验清单返回可判别的 `UnverifiedChecksum` 错误。
-- [ ] `rg -n "data:image|base64" crates/yezi-core/src/services crates/yezi-core/src/icons` 仅剩解码/验图用途。
-- [ ] `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- [x] `parity-ledger.md` 的命令清单 110 项全部映射到门面方法或标注删除原因（`select_folder`、`zlog_*` IPC 形态）。
+- [x] 基线 `commands/tests.rs` 与各命令文件内测试全部通过（位于 `services/`）。
+- [x] 新增单测：`get_or_fetch_icon` / `fetch_or_cache_asset` 磁盘缓存命中零网络返回存在的路径；`ui_prefs` 读写与「不出现在备份导出」；`install_app` 缺失校验清单返回可判别的 `UnverifiedChecksum` 错误。
+- [x] `rg -n "data:image|base64" crates/yezi-core/src/services crates/yezi-core/src/icons` 仅剩解码/验图用途。
+- [x] `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## Comments
+
+- Converged `crates/yezi-core/src/services/**` into 15 typed domain facades (`CatalogFacade`, `DetailFacade`, `CustomFacade`, `InstallerFacade`, `UpdatesFacade`, `ScannerFacade`, `SocialFacade`, `ForgeFacade`, `LaunchpadFacade`, `OAuthFacade`, `IconsFacade`, `TrendsFacade`, `SettingsFacade`, `NetworkFacade`, `SystemFacade`) exposed directly as accessors on `CoreRuntime` (`rt.catalog()`, `rt.detail()`, ..., `rt.system()`).
+- Converted icons and asset caching to local cache `PathBuf`s (`IconHit { path, level, source_url }`, `IconCycleResult { path, ... }`, `IconReadyPayload { app_id, path, source_url }`, `fetch_or_cache_asset(...) -> AppResult<PathBuf>`), removing all `data:image` base64 encoding paths while keeping inbound `data:image/...;base64,...` decoding & magic-byte validation (`decode_image_data_uri`).
+- Introduced structured `AppErrorKind` with `AppError::UnverifiedChecksum { app_id, asset_name }`, typed domain enums (`Platform`, `TrendBoardId`, `LatestWindow`, `FeedbackScope`, `ReactionContent`) and `PathBuf` path arguments.
+- Added `ui_prefs` SQLite table (`CURRENT_USER_VERSION = 10` + `migrate_v9_to_v10`), `Database` CRUD helpers (`get_ui_pref`, `set_ui_pref`, `remove_ui_pref`, `get_all_ui_prefs`), and `SettingsFacade::ui_prefs_get` / `ui_prefs_set` / `ui_prefs_remove`, isolated from `user_settings` and excluded from `export_backup_to`.
+- Mapped all 111 baseline Tauri commands (`109` in `commands/*` + `2` in `z_log::*`) in `.scratch/gpui-migration/parity-ledger.md` Section 6 (plus `downloads_snapshot` and `ui_prefs_*`).

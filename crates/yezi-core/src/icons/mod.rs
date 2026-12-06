@@ -17,11 +17,11 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use cache::{
-    base64_encode, cache_icon_url_shared, hash_icon_candidate_filenames, load_or_new_cycle,
-    load_split_cached_bytes, write_icon_file, IconRef, KNOWN_ICON_EXTS,
+    base64_decode, cache_icon_url_shared, hash_icon_candidate_filenames, load_or_new_cycle,
+    load_split_cached_path, write_icon_file, IconRef, KNOWN_ICON_EXTS,
 };
 pub(crate) use cache::{
-    bytes_to_data_uri, enforce_icon_quota_lru, find_cached_icon_by_url, read_valid_image_file,
+    enforce_icon_quota_lru, find_cached_icon_by_url, read_valid_image_file,
     spawn_cache_selected_icon,
 };
 #[cfg(test)]
@@ -63,6 +63,6 @@ pub(crate) use quota_throttle::QuotaThrottle;
 #[cfg(test)]
 pub(crate) use service::get_or_fetch_icon_in;
 pub use service::{
-    cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, IconCycleResult,
+    cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, IconCycleResult, IconHit,
 };
 pub(crate) use singleflight::Flights;

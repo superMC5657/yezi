@@ -518,6 +518,114 @@ impl CoreRuntime {
     pub fn protocol_registered(&self) -> bool {
         self.protocol_registered
     }
+
+    /// 目录搜索、精选、分类与清单同步门面。
+    pub fn catalog(&self) -> crate::services::CatalogFacade {
+        crate::services::CatalogFacade {
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+        }
+    }
+
+    /// 应用详情、相似推荐、合集水合与资产本地缓存门面。
+    pub fn detail(&self) -> crate::services::DetailFacade {
+        crate::services::DetailFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 本地自维护草稿、收录与 Issue 预填门面。
+    pub fn custom(&self) -> crate::services::CustomAppsFacade {
+        crate::services::CustomAppsFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 安装、下载、卸载、启动与版本管理门面。
+    pub fn installer(&self) -> crate::services::InstallerFacade {
+        crate::services::InstallerFacade {
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+        }
+    }
+
+    /// 更新检查与更新规则（跳过/冻结/隐藏）门面。
+    pub fn updates(&self) -> crate::services::UpdatesFacade {
+        crate::services::UpdatesFacade {
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+        }
+    }
+
+    /// 本地应用扫描与导入门面。
+    pub fn scanner(&self) -> crate::services::ScannerFacade {
+        crate::services::ScannerFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 收藏、历史、关注通知、推荐画像与备份导入导出门面。
+    pub fn social(&self) -> crate::services::SocialFacade {
+        crate::services::SocialFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 开发者主页与 GitHub Star 列表门面。
+    pub fn forge(&self) -> crate::services::ForgeFacade {
+        crate::services::ForgeFacade {
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+        }
+    }
+
+    /// 广场（Launchpad）清单、讨论脉冲与交互门面。
+    pub fn launchpad(&self) -> crate::services::LaunchpadFacade {
+        crate::services::LaunchpadFacade {
+            state: Arc::clone(&self.state),
+            events: Arc::clone(&self.events),
+        }
+    }
+
+    /// GitHub OAuth 登录、Star 与 Follow 门面。
+    pub fn oauth(&self) -> crate::services::OAuthFacade {
+        crate::services::OAuthFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 图标获取与 L1-L5 轮换门面。
+    pub fn icons(&self) -> crate::services::IconsFacade {
+        crate::services::IconsFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 趋势榜聚合与 L2 缓存门面。
+    pub fn trends(&self) -> crate::services::TrendsFacade {
+        crate::services::TrendsFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 应用设置、运行期配置与独立 `ui_prefs` 存储门面。
+    pub fn settings(&self) -> crate::services::SettingsFacade {
+        crate::services::SettingsFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 镜像切换与代理测速门面。
+    pub fn network(&self) -> crate::services::NetworkFacade {
+        crate::services::NetworkFacade {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 深链解析、CLI 参数消费与外链打开门面。
+    pub fn system(&self) -> crate::services::SystemFacade {
+        crate::services::SystemFacade
+    }
 }
 
 #[cfg(test)]

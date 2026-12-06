@@ -3,10 +3,10 @@
 #[cfg(test)]
 mod tests;
 
-use serde::Deserialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 
-/// 允许导出的设置项白名单（刻意排除 `github_token` 等凭据以防跨设备泄露）。
+/// 允许导出与导入的设置项白名单（刻意排除 `github_token` 等凭据及 `ui_prefs` 界面状态以防跨设备泄露或污染）。
 pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "theme",
     "language",
@@ -24,6 +24,59 @@ pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "show_custom",
     "showCustom",
 ];
+
+#[derive(Debug, Serialize)]
+struct ExportCustomAppItem {
+    id: String,
+    item: crate::github::models::CatalogItem,
+}
+
+#[derive(Debug, Serialize)]
+struct ExportBackupPayload {
+    version: i32,
+    favorites: Vec<String>,
+    watched: Vec<String>,
+    settings: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    custom_apps: Vec<ExportCustomAppItem>,
+}
+
+/// 组装用户数据备份 JSON（`version: 1`）：仅包含收藏、关注、白名单设置项与未归档自维护条目；
+/// `github_token` / OAuth 凭据与独立 `ui_prefs` 键空间绝不写入备份。
+pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String> {
+    let favorites = db.get_favorites().map_err(|e| e.to_string())?;
+    let watched: Vec<String> = db
+        .get_watched_apps()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|w| w.app_id)
+        .collect();
+    let all_settings = db.get_all_settings().map_err(|e| e.to_string())?;
+    let mut settings = BTreeMap::new();
+    for (k, v) in all_settings {
+        if IMPORT_SETTINGS_ALLOWLIST.contains(&k.as_str()) && !v.trim().is_empty() {
+            settings.insert(k, v);
+        }
+    }
+    let custom_apps: Vec<ExportCustomAppItem> = db
+        .list_custom_apps(false)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|entry| ExportCustomAppItem {
+            id: entry.id,
+            item: entry.item,
+        })
+        .collect();
+
+    let payload = ExportBackupPayload {
+        version: 1,
+        favorites,
+        watched,
+        settings,
+        custom_apps,
+    };
+    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+}
 
 /// 校验应用 ID 形态（纯函数）：非空、仅含常规仓库坐标字符。
 /// 接受 `owner/repo`、`gh:owner/repo`、`cb:owner/repo` 等收录库 ID 形态。
