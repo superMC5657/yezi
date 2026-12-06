@@ -1,19 +1,19 @@
 //! 主窗口启动尺寸：优先恢复上次关闭时的窗口大小；没有记录时按界面缩放与屏幕可用宽度确定宽度，
 //! 屏幕放得下时让精选 / 分类一打开就是一行 4 张。
 
-use tauri::{LogicalSize, Manager, Runtime, Window, WindowEvent};
-
-/// 主窗口标签（`tauri.conf.json` 的 `app.windows[].label`）。
+/// 主窗口标签。
 pub const MAIN_WINDOW_LABEL: &str = "main";
-/// 界面缩放的受管设置键（默认值与白名单见 `commands/settings.rs`）。
+/// 界面缩放的受管设置键（默认值与白名单见 `services/settings.rs`）。
+#[allow(dead_code)]
 const UI_SCALE_KEY: &str = "ui_scale";
 
-/// 上次关闭时主窗口逻辑尺寸的设置键，值形如 `1400x900`；不在受管设置白名单内，前端不可见。
+/// 上次关闭时主窗口逻辑尺寸的设置键，值形如 `1400x900`；不在受管设置白名单内，UI 不可见。
+#[allow(dead_code)]
 const SAVED_SIZE_KEY: &str = "window_size";
 
-/// `tauri.conf.json` 中主窗口的默认逻辑宽度（`src/utils/windowSize.parity.test.ts` 校验一致）。
+/// 主窗口默认逻辑宽度。
 pub const DEFAULT_WIDTH: f64 = 1280.0;
-/// `tauri.conf.json` 中主窗口的最小逻辑宽高（`src/utils/windowSize.parity.test.ts` 校验一致）。
+/// 主窗口最小逻辑宽高。
 pub const MIN_WIDTH: f64 = 1120.0;
 pub const MIN_HEIGHT: f64 = 720.0;
 /// 卡片网格切到一行 4 张所需的内容区宽度（CSS px），与前端 `@container content (max-width: 799px)` 一致（`src/utils/windowSize.parity.test.ts` 校验）。
@@ -65,83 +65,6 @@ pub fn restored_size(saved: (f64, f64), work_area: (f64, f64)) -> (f64, f64) {
         clamp(saved.0, MIN_WIDTH, work_area.0),
         clamp(saved.1, MIN_HEIGHT, work_area.1),
     )
-}
-
-/// 启动时设置主窗口尺寸并居中：有上次关闭时的记录就恢复，否则按 `ui_scale` 放宽默认宽度。
-/// 任何一步失败都保持默认窗口。
-pub fn apply_startup_size<R: Runtime>(app: &tauri::App<R>, db: &crate::db::Database) {
-    let setting = |key: &str| db.get_setting(key).ok().flatten();
-    let saved_size = setting(SAVED_SIZE_KEY);
-    let ui_scale = setting(UI_SCALE_KEY);
-    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
-        return;
-    };
-    let Ok(Some(monitor)) = window.current_monitor() else {
-        return;
-    };
-    let scale = monitor.scale_factor();
-    if scale <= 0.0 {
-        return;
-    }
-    let work_area = monitor.work_area().size;
-    let work_area = (
-        f64::from(work_area.width) / scale,
-        f64::from(work_area.height) / scale,
-    );
-
-    let target = match saved_size.as_deref().and_then(parse_saved_size) {
-        Some(saved) => restored_size(saved, work_area),
-        None => {
-            let Some(width) = startup_width(ui_zoom_factor(ui_scale.as_deref()), work_area.0)
-            else {
-                return;
-            };
-            let Ok(size) = window.inner_size() else {
-                return;
-            };
-            (width, f64::from(size.height) / scale)
-        }
-    };
-    if window
-        .set_size(LogicalSize::new(target.0, target.1))
-        .is_ok()
-    {
-        let _ = window.center();
-    }
-}
-
-/// 窗口事件入口：主窗口请求关闭时记录尺寸，其余窗口与事件忽略。
-pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    if window.label() != MAIN_WINDOW_LABEL || !matches!(event, WindowEvent::CloseRequested { .. }) {
-        return;
-    }
-    let Some(state) = window.try_state::<crate::AppState>() else {
-        return;
-    };
-    let Ok(db) = state.db() else {
-        return;
-    };
-    save_size_on_close(window, &db);
-}
-
-/// 关闭前记录主窗口的逻辑尺寸；最大化 / 最小化时不记录，保留上一次的常规尺寸。
-fn save_size_on_close<R: Runtime>(window: &Window<R>, db: &crate::db::Database) {
-    if window.is_maximized().unwrap_or(true) || window.is_minimized().unwrap_or(true) {
-        return;
-    }
-    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
-        return;
-    };
-    if scale <= 0.0 || size.width == 0 || size.height == 0 {
-        return;
-    }
-    let value = format_saved_size(
-        f64::from(size.width) / scale,
-        f64::from(size.height) / scale,
-    );
-    if let Err(e) = db.set_setting(SAVED_SIZE_KEY, &value) {
-        log::warn!(target: "app", "save window size failed: {e}");
-    }
 }
 
 #[cfg(test)]

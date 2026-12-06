@@ -1,7 +1,6 @@
 use super::resolve_uninstaller_command;
 use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
-use tauri::State;
 
 /// 归一化并校验入站 `app_id`。
 pub(crate) fn resolve_managed_app_id(raw: &str) -> Result<String, String> {
@@ -220,8 +219,7 @@ async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
     }
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppResult<bool> {
+pub async fn uninstall_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let started = std::time::Instant::now();
     let trace = crate::z_log::new_trace_id();
@@ -229,7 +227,7 @@ pub async fn uninstall_app(state: State<'_, AppState>, app_id: String) -> AppRes
     start_ev.field("id", &app_id).field("t", &trace);
     start_ev.info();
 
-    let res = uninstall_app_inner(&state, &app_id).await;
+    let res = uninstall_app_inner(state, &app_id).await;
     match &res {
         Ok((_, method)) => {
             let mut ev =
@@ -348,8 +346,7 @@ async fn uninstall_app_inner(state: &AppState, app_id: &str) -> AppResult<(bool,
     Ok((hit, app.install_method))
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn unmanage_app(state: State<'_, AppState>, app_id: String) -> AppResult<bool> {
+pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     // 归一化入站 app_id
     let app_id = resolve_managed_app_id(&app_id)?;
     let db = state.db()?;

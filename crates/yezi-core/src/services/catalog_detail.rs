@@ -3,19 +3,17 @@ use crate::models::{
 };
 use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
-use tauri::State;
 
 /// 应用详情：网络默认允许；TTL 命中直返缓存，否则走 ETag 条件请求拉取并落库。
 /// `force_refresh` 为手动刷新按钮透传位，`Some(true)` 时跳过 TTL 与 ETag 复用、直探远端。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn get_app_details(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<AppDetail> {
-    let clean_id = crate::commands::require_app_id(&id)?;
+    let clean_id = crate::services::require_app_id(&id)?;
     detail_service::resolve_app_detail(
-        &state,
+        state,
         DetailSources::default(),
         &clean_id,
         force_refresh.unwrap_or(false),
@@ -25,15 +23,14 @@ pub async fn get_app_details(
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。
 /// `force_refresh = Some(true)` 时跳过缓存快径直探远端。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn get_platforms_lite(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<PlatformsLiteResult> {
-    let clean_id = crate::commands::require_app_id(&id)?;
+    let clean_id = crate::services::require_app_id(&id)?;
     detail_service::resolve_platforms_lite(
-        &state,
+        state,
         DetailSources::default(),
         &clean_id,
         force_refresh.unwrap_or(false),
@@ -42,18 +39,16 @@ pub async fn get_platforms_lite(
 }
 
 /// 批量读取本地缓存的应用详情摘要（无网络、只读）：优先读详情与富卡缓存，缺失时回退收录目录。
-#[tauri::command]
 pub async fn get_cached_app_details_batch(
-    state: State<'_, AppState>,
+    state: &AppState,
     ids: Vec<String>,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
-    card_hydrator::cached_summaries(&state, &ids).await
+    card_hydrator::cached_summaries(state, &ids).await
 }
 
 /// 批量读取已确认的本地图标（无网络、不触发后台补图）：优先 `app_icon_cycles`，其次收录项官方图标。
-#[tauri::command]
 pub async fn get_confirmed_icons_batch(
-    state: State<'_, AppState>,
+    state: &AppState,
     ids: Vec<String>,
 ) -> crate::AppResult<Vec<Option<String>>> {
     let jobs = {
@@ -67,33 +62,30 @@ pub async fn get_confirmed_icons_batch(
             .collect();
         crate::icons::plan_pending_icons(&db, &pendings)
     };
-    let icons = crate::icons::resolve_icons_offloaded(&state, jobs).await;
+    let icons = crate::icons::resolve_icons_offloaded(state, jobs).await;
     Ok(icons)
 }
 
 /// 批量水合单仓富卡（无网络）：收录项投影目录元数据，未收录项读 `repo_card_cache`（缺失回退 `app_details`），
 /// 并叠加确认图标与收录标记。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn get_repo_cards_batch(
-    state: State<'_, AppState>,
+    state: &AppState,
     ids: Vec<String>,
 ) -> crate::AppResult<Vec<Option<HydratedRepoCard>>> {
-    card_hydrator::repo_cards(&state, &ids).await
+    card_hydrator::repo_cards(state, &ids).await
 }
 
 /// 批量本地水合合集应用概要（零网络）：用于 `yezi://collection` 预览弹窗。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn resolve_collection_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     app_ids: Vec<String>,
 ) -> crate::AppResult<Vec<AppSummary>> {
-    card_hydrator::collection_apps(&state, &app_ids).await
+    card_hydrator::collection_apps(state, &app_ids).await
 }
 
 /// 通用图片磁盘缓存查询：命中或下载后返回 `data:` URI，失败回退原地址。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn fetch_or_cache_asset_url(
-    state: State<'_, AppState>,
+    state: &AppState,
     url: String,
     app_id: Option<String>,
 ) -> crate::AppResult<String> {
@@ -101,13 +93,12 @@ pub async fn fetch_or_cache_asset_url(
     Ok(crate::github::asset_fetch::fetch_or_cache_asset_url_inner(&state.db, &url, &app).await)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn get_readme_variants(
-    state: State<'_, AppState>,
+    state: &AppState,
     app_id: String,
 ) -> crate::AppResult<ReadmeVariantsResponse> {
     // 归一化入站 id；未知标识直接拒绝，避免触碰网络。
-    let clean_id = crate::commands::require_app_id(&app_id)?;
+    let clean_id = crate::services::require_app_id(&app_id)?;
     if let Ok(db) = state.db() {
         let ttl_secs = detail_service::detail_ttl_secs(&db);
         if ttl_secs > 0 {
@@ -120,7 +111,7 @@ pub async fn get_readme_variants(
             }
         }
     }
-    let token = crate::commands::resolve_active_github_token(&state);
+    let token = crate::services::resolve_active_github_token(state);
     let variants = state
         .catalog
         .fetch_readme_variants(&clean_id, token.as_deref(), None)
@@ -165,7 +156,7 @@ fn plan_similar_apps(
     crate::github::catalog_service::SimilarAppsPlan,
     Vec<crate::icons::DeferredIcon>,
 )> {
-    let clean_id = crate::commands::require_app_id(app_id)?;
+    let clean_id = crate::services::require_app_id(app_id)?;
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?
         .into_iter()
         .map(|id| id.to_lowercase())
@@ -269,9 +260,8 @@ pub(crate) fn get_similar_apps_sync(
 /// 详情页「相似开源项目」推荐（零网络复用 `CatalogDerived` 词袋 IDF 与 `seed_similarity_with_idf`）。
 /// DB 规划与磁盘确认图标读取完全解耦，图标读取卸载至阻塞线程池。
 #[allow(clippy::too_many_arguments)]
-#[tauri::command(rename_all = "camelCase")]
 pub async fn get_similar_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     app_id: String,
     name: Option<String>,
     owner: Option<String>,
@@ -281,7 +271,7 @@ pub async fn get_similar_apps(
     limit: Option<usize>,
 ) -> crate::AppResult<SimilarAppsResponse> {
     let (mut plan, jobs) = plan_similar_apps(
-        &state,
+        state,
         &app_id,
         name.as_deref(),
         owner.as_deref(),
@@ -293,7 +283,7 @@ pub async fn get_similar_apps(
 
     if !jobs.is_empty() {
         crate::icons::resolve_and_patch_icons(
-            &state,
+            state,
             jobs,
             plan.items.iter_mut().map(|e| Some(&mut e.app.core)),
         )

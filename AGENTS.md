@@ -18,22 +18,16 @@ Single-context layout: one `CONTEXT.md` + `docs/adr/` at the repo root. See `doc
 
 ## Ecosystem Repositories
 
-- **Catalog (`superMC5657/yezi-catalog`)**: Manifest source in `src-tauri/config.toml` (`[catalog].default_source_url`), offline fallback `catalog.json` (ADR-0009).
-- **Launchpad (`superMC5657/yezi-launchpad`)**: Local repo at `z:\web_workplace\yezi-launchpad`. Manifest source in `src-tauri/config.toml` (`[launchpad].default_source_url`), snapshot in `launchpad_feed_cache`, never written into catalog tables (ADR-0029).
-- **Website (`superMC5657/yezi-web`)**: Local repo at `z:\web_workplace\yezi-web`. Live demo build in `vite.demo.config.ts`.
+- **Catalog (`superMC5657/yezi-catalog`)**: Manifest source in `config.toml` (`[catalog].default_source_url`), offline fallback `catalog.json` (ADR-0009).
+- **Launchpad (`superMC5657/yezi-launchpad`)**: Local repo at `z:\web_workplace\yezi-launchpad`. Manifest source in `config.toml` (`[launchpad].default_source_url`), snapshot in `launchpad_feed_cache`, never written into catalog tables (ADR-0029).
+- **Website (`superMC5657/yezi-web`)**: Local repo at `z:\web_workplace\yezi-web`.
 
 ## Rules
 
 - Don't use `find` on Windows; where you would use `find`, use `fd` instead.
-- Always pass an explicit path to `rg` (e.g., `rg -n "pattern" .`).
+- Always pass an explicit path to `rg` (e.g., `rg -n "pattern" crates/`).
 - Docs and comments: describe what it does now, not change history; explain why only when non-obvious.
-- Counts in the UI follow `docs/count-display.md`: a number attached to a label is `<CountBadge>`; never `Label ({{count}})` copy or a per-view count class. `countDisplay.test.ts` enforces this.
-
-### IPC Naming Convention
-
-- Frontend request keys MUST be camelCase (`appId`, `forceRefresh`, `perPage`, `cacheKey`, `payloadJson`); backend Rust params stay snake_case bridged by `#[tauri::command(rename_all = "camelCase")]`; single-word params are exempt.
-- Response/event struct fields use snake_case on both sides; keep this distinct from the request-key rule.
-- Demo mock MUST be camel-only (no snake fallback in `argStr`/`argNum`); `ipcArgsNaming.test.ts` enforces `/^[a-z][a-zA-Z0-9]*$/` on all `tauriInvoke` args, `noDirectInvoke.test.ts` is recursive and bans views importing `api/client`.
+- Counts in the UI follow `docs/count-display.md`: a number attached to a label is `<CountBadge>`; never `Label ({{count}})` copy or a per-view count class. Enforced by `yezi-gpui` guard tests (Group 2 Issue 03/04).
 
 ## Workflow Overrides
 - When executing `/implement` or `/implement-spec`, stop immediately after all tests pass and changes are committed.

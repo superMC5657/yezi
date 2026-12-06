@@ -1,6 +1,5 @@
 use crate::AppState;
 use std::collections::HashMap;
-use tauri::State;
 
 enum SettingDefault {
     Static(&'static str),
@@ -78,7 +77,6 @@ pub struct RuntimeConfigPayload {
 }
 
 /// 返回运行期生效的统一项目配置快照（合并外部 `config.toml` 与编译期锁定结果）。
-#[tauri::command]
 pub fn get_runtime_config() -> RuntimeConfigPayload {
     let cfg = crate::config::get_project_config();
     RuntimeConfigPayload {
@@ -91,8 +89,7 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
     }
 }
 
-#[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> crate::AppResult<HashMap<String, String>> {
+pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String>> {
     let db = state.db()?;
     let db_settings = db.get_all_settings()?;
 
@@ -224,35 +221,8 @@ pub(crate) fn save_setting_inner(
     Ok(true)
 }
 
-#[tauri::command]
-pub fn save_setting(
-    state: State<'_, AppState>,
-    key: String,
-    value: String,
-) -> crate::AppResult<bool> {
-    save_setting_inner(&state, &key, &value)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn select_folder(
-    default_path: Option<String>,
-    title: Option<String>,
-) -> crate::AppResult<Option<String>> {
-    let res = tokio::task::spawn_blocking(move || {
-        let dialog_title = title.unwrap_or_else(|| "选择目录".to_string());
-        let mut dialog = rfd::FileDialog::new().set_title(&dialog_title);
-        if let Some(ref path_str) = default_path {
-            let expanded = crate::installer::expand_env_path(path_str);
-            if expanded.exists() {
-                dialog = dialog.set_directory(&expanded);
-            }
-        }
-        let folder = dialog.pick_folder();
-        folder.map(|p| p.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?;
-    Ok(res)
+pub fn save_setting(state: &AppState, key: String, value: String) -> crate::AppResult<bool> {
+    save_setting_inner(state, &key, &value)
 }
 
 #[cfg(test)]

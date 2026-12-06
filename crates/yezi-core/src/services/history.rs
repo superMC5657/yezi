@@ -3,55 +3,46 @@ use crate::models::{
     WatchedApp,
 };
 use crate::AppState;
-use tauri::State;
 
-#[tauri::command]
-pub fn get_favorites(state: State<'_, AppState>) -> crate::AppResult<Vec<String>> {
+pub fn get_favorites(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
     Ok(db.get_favorites()?)
 }
 
 /// 收藏条目列表（含收录标记），与 `get_favorites` 同序。
-#[tauri::command]
-pub fn get_favorite_entries(state: State<'_, AppState>) -> crate::AppResult<Vec<FavoriteEntry>> {
+pub fn get_favorite_entries(state: &AppState) -> crate::AppResult<Vec<FavoriteEntry>> {
     let db = state.db()?;
     Ok(db.get_favorite_entries()?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn toggle_favorite(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+pub fn toggle_favorite(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&app_id);
     let db = state.db()?;
     Ok(db.toggle_favorite(&app_id, flag)?)
 }
 
-#[tauri::command]
-pub fn record_search_query(state: State<'_, AppState>, query: String) -> crate::AppResult<()> {
+pub fn record_search_query(state: &AppState, query: String) -> crate::AppResult<()> {
     let db = state.db()?;
     Ok(db.record_search_query(&query)?)
 }
 
-#[tauri::command]
-pub fn get_search_history(state: State<'_, AppState>) -> crate::AppResult<Vec<String>> {
+pub fn get_search_history(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
     Ok(db.get_search_history()?)
 }
 
-#[tauri::command]
-pub fn clear_search_history(state: State<'_, AppState>) -> crate::AppResult<()> {
+pub fn clear_search_history(state: &AppState) -> crate::AppResult<()> {
     let db = state.db()?;
     Ok(db.clear_search_history()?)
 }
 
-#[tauri::command]
-pub fn remove_search_query(state: State<'_, AppState>, query: String) -> crate::AppResult<()> {
+pub fn remove_search_query(state: &AppState, query: String) -> crate::AppResult<()> {
     let db = state.db()?;
     Ok(db.remove_search_query(&query)?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn record_app_view(state: State<'_, AppState>, app_id: String) -> crate::AppResult<()> {
+pub fn record_app_view(state: &AppState, app_id: String) -> crate::AppResult<()> {
     let app_id = super::require_app_id(&app_id)?;
     let db = state.db()?;
     Ok(db.record_app_view(&app_id)?)
@@ -69,12 +60,11 @@ pub struct RecentlyViewedApp {
 }
 
 /// 最近浏览：短锁内读浏览记录与本地详情并规划确认图标，释放锁后读图标文件并编码。
-#[tauri::command]
 pub async fn get_recently_viewed_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> crate::AppResult<Vec<RecentlyViewedApp>> {
     Ok(
-        crate::repositories::card_hydrator::recently_viewed(&state, RECENT_VIEW_DISPLAY_LIMIT)
+        crate::repositories::card_hydrator::recently_viewed(state, RECENT_VIEW_DISPLAY_LIMIT)
             .await?
             .into_iter()
             .map(|(summary, viewed_at)| RecentlyViewedApp { summary, viewed_at })
@@ -84,67 +74,52 @@ pub async fn get_recently_viewed_apps(
 
 // 关注订阅
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn watch_app(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&id);
     let db = state.db()?;
     Ok(db.watch_app(&id, flag)?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn unwatch_app(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+pub fn unwatch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let db = state.db()?;
     Ok(db.unwatch_app(&id)?)
 }
 
-#[tauri::command]
-pub fn get_watched_apps(state: State<'_, AppState>) -> crate::AppResult<Vec<WatchedApp>> {
+pub fn get_watched_apps(state: &AppState) -> crate::AppResult<Vec<WatchedApp>> {
     let db = state.db()?;
     Ok(db.get_watched_apps()?)
 }
 
-/// 待处理的关注提醒（持久化，重启后可读回）；实时提醒仍经 `yezi://watch-updated` 推送。
-#[tauri::command]
-pub fn get_watch_notifications(
-    state: State<'_, AppState>,
-) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
+/// 待处理的关注提醒（持久化，重启后可读回）；实时提醒仍经 `CoreEvent::WatchUpdated` 推送。
+pub fn get_watch_notifications(state: &AppState) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
     let db = state.db()?;
     Ok(db.get_pending_watch_notifications()?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn dismiss_watch_notification(
-    state: State<'_, AppState>,
-    app_id: String,
-) -> crate::AppResult<bool> {
+pub fn dismiss_watch_notification(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let db = state.db()?;
     Ok(db.dismiss_watch_notification(&id)?)
 }
 
 /// 已确认的关注提醒，供规则管理列出与恢复。
-#[tauri::command]
 pub fn get_dismissed_watch_notifications(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> crate::AppResult<Vec<WatchDismissedEntry>> {
     let db = state.db()?;
     Ok(db.get_dismissed_watch_notifications()?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn restore_watch_notification(
-    state: State<'_, AppState>,
-    app_id: String,
-) -> crate::AppResult<bool> {
+pub fn restore_watch_notification(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let db = state.db()?;
     Ok(db.restore_watch_notification(&id)?)
 }
 
 /// 校验导出预设文件名（纯函数）：仅允许单层 `.json` 文件名，拒绝路径分隔符、父目录引用与空值。
-fn validate_export_file_name(raw: &str) -> Result<String, String> {
+pub fn validate_export_file_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
         return Err("导出文件名无效".to_string());
@@ -174,41 +149,12 @@ fn write_export_json(out_path: &std::path::Path, content: &str) -> Result<String
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 弹出系统保存文件对话框（默认目录指向 `app_log_dir`，预填 `file_name`），
-/// 用户确认后写入导出的 JSON（已安装应用列表 / 用户数据备份）并返回落盘绝对路径；取消时返回 `None`。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn export_backup_file(
-    app: tauri::AppHandle,
-    file_name: String,
-    content: String,
-) -> crate::AppResult<Option<String>> {
-    use tauri::Manager;
-    let safe_name = validate_export_file_name(&file_name).map_err(crate::AppError::new)?;
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
-    std::fs::create_dir_all(&log_dir).map_err(|e| crate::AppError::new(e.to_string()))?;
-
-    let saved = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-        let picked = rfd::FileDialog::new()
-            .set_directory(&log_dir)
-            .set_file_name(&safe_name)
-            .add_filter("JSON", &["json"])
-            .save_file();
-        let Some(out_path) = picked else {
-            return Ok(None);
-        };
-        write_export_json(&out_path, &content).map(Some)
-    })
-    .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?
-    .map_err(crate::AppError::new)?;
-
-    Ok(saved)
+/// 将导出的 JSON（已安装应用列表 / 用户数据备份）写入调用方提供的目标路径，返回落盘路径字符串。
+pub fn export_backup_file(out_path: &std::path::Path, content: String) -> crate::AppResult<String> {
+    write_export_json(out_path, &content).map_err(crate::AppError::new)
 }
 
-// 手动跨设备同步（导入侧；导出由前端经 getters 组装）
+// 手动跨设备同步（导入侧；导出由 UI 经 getters 组装）
 
 /// 合并式导入用户数据：只增不删；
 /// 设置项仅接受白名单（主题/语言/缓存保鲜期/关注频率）。
@@ -222,11 +168,11 @@ pub(crate) fn import_user_data_inner(
         crate::userdata::import_backup_with_effects(&db, |id| state.catalog.is_cataloged(id), json)?
     };
     if let Some(mirror_id) = effects.active_mirror.as_deref() {
-        crate::commands::settings::sync_active_mirror(state, mirror_id);
+        crate::services::settings::sync_active_mirror(state, mirror_id);
     }
     if apply_os_startup {
         if let Some(enabled) = effects.launch_on_startup {
-            crate::commands::settings::sync_launch_on_startup(enabled);
+            crate::services::settings::sync_launch_on_startup(enabled);
         }
     }
     if result.favorites_added > 0 || result.watched_added > 0 {
@@ -240,12 +186,8 @@ pub(crate) fn import_user_data_inner(
     Ok(result)
 }
 
-#[tauri::command]
-pub fn import_user_data(
-    state: State<'_, AppState>,
-    json: String,
-) -> crate::AppResult<ImportUserDataResult> {
-    import_user_data_inner(&state, &json, true)
+pub fn import_user_data(state: &AppState, json: String) -> crate::AppResult<ImportUserDataResult> {
+    import_user_data_inner(state, &json, true)
 }
 
 #[cfg(test)]

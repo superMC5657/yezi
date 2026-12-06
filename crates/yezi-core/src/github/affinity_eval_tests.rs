@@ -27,7 +27,7 @@ fn visits() -> impl Iterator<Item = u64> {
 }
 
 fn real_catalog() -> Vec<CatalogItem> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../catalog.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog.json");
     let raw = std::fs::read_to_string(path).expect("读取仓库根目录 catalog.json");
     serde_json::from_str(&raw).expect("解析 catalog.json")
 }

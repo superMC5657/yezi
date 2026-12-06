@@ -1,47 +1,34 @@
 use crate::models::UpdateRule;
 use crate::AppState;
-use tauri::State;
 
-#[tauri::command]
-pub fn get_update_rules(state: State<'_, AppState>) -> crate::AppResult<Vec<UpdateRule>> {
+pub fn get_update_rules(state: &AppState) -> crate::AppResult<Vec<UpdateRule>> {
     let db = state.db()?;
     Ok(db.get_all_rules()?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub fn set_app_skip_version(
-    state: State<'_, AppState>,
+    state: &AppState,
     app_id: String,
     version: Option<String>,
 ) -> crate::AppResult<bool> {
     // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
-    let app_id = crate::commands::require_app_id(&app_id)?;
+    let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_skip_version(&db, &app_id, version.as_deref())?;
     Ok(true)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_app_frozen(
-    state: State<'_, AppState>,
-    app_id: String,
-    is_frozen: bool,
-) -> crate::AppResult<bool> {
+pub fn set_app_frozen(state: &AppState, app_id: String, is_frozen: bool) -> crate::AppResult<bool> {
     // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
-    let app_id = crate::commands::require_app_id(&app_id)?;
+    let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_frozen(&db, &app_id, is_frozen)?;
     Ok(true)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_app_hidden(
-    state: State<'_, AppState>,
-    app_id: String,
-    is_hidden: bool,
-) -> crate::AppResult<bool> {
+pub fn set_app_hidden(state: &AppState, app_id: String, is_hidden: bool) -> crate::AppResult<bool> {
     // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
-    let app_id = crate::commands::require_app_id(&app_id)?;
+    let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_hidden(&db, &app_id, is_hidden)?;
     Ok(true)

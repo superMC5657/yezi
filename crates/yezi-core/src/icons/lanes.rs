@@ -6,9 +6,9 @@
 
 use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;
+use crate::events::EventHub;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use std::sync::{Arc, Mutex};
 
 static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
 static TREND_GEN: AtomicU64 = AtomicU64::new(0);
@@ -59,12 +59,12 @@ impl IconLane {
     }
 }
 
-/// `yezi://icon-ready` 事件接收端：生产注入 `AppHandle`，测试注入内存收集器。
+/// `CoreEvent::IconReady` 事件接收端：生产注入 `EventHub`，测试注入内存收集器。
 pub trait IconEventSink: Send + Sync {
     fn icon_ready(&self, payload: &IconReadyPayload);
 }
 
-impl IconEventSink for AppHandle {
+impl IconEventSink for EventHub {
     fn icon_ready(&self, payload: &IconReadyPayload) {
         super::emit_icon_ready(self, payload);
     }
@@ -168,21 +168,21 @@ pub(crate) fn record_stream_hit(
     record_stream_hit_with(db, job, url, level, via, &|| lane.current(), sink);
 }
 
-/// `fetch_icons_stream` 命中回调（生产 adapter：库取自 `AppState`，事件发往前端）。
+/// `fetch_icons_stream` 命中回调（生产 adapter：直接持库与事件总线）。
 async fn emit_stream_hit(
-    handle: AppHandle,
+    (db, hub): (Arc<Mutex<Database>>, EventHub),
     job: IconFetchJob,
     url: String,
     level: i32,
     via: String,
 ) {
-    let state = handle.state::<crate::AppState>();
-    record_stream_hit(&state.db, &job, &url, level, &via, &handle);
+    record_stream_hit(&db, &job, &url, level, &via, &hub);
 }
 
 /// 按上下文所属通道后台派发补图流：通道世代被推进后，未开探的任务即止。
 pub(crate) fn spawn_icon_fetch_lane(
-    handle: &AppHandle,
+    db: Arc<Mutex<Database>>,
+    hub: &EventHub,
     ctx: IconFetchCtx,
     coords: Vec<RepoCoord>,
     token: Option<String>,
@@ -199,7 +199,7 @@ pub(crate) fn spawn_icon_fetch_lane(
     let should_stop: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
         std::sync::Arc::new(move || lane.current() != gen);
     tokio::spawn(super::fetch_icons_stream(
-        handle.clone(),
+        (db, hub.clone()),
         jobs,
         token,
         cfg,
@@ -210,7 +210,8 @@ pub(crate) fn spawn_icon_fetch_lane(
 
 /// Star 列表补图：新查询推进世代（本页无需补图也推进，令上一查询的流停下），续拉页沿用。
 pub(crate) fn spawn_starred_icon_stream(
-    handle: &AppHandle,
+    db: Arc<Mutex<Database>>,
+    hub: &EventHub,
     coords: Vec<RepoCoord>,
     token: Option<String>,
     new_query: bool,
@@ -220,15 +221,16 @@ pub(crate) fn spawn_starred_icon_stream(
     } else {
         IconLane::Starred.current()
     };
-    spawn_icon_fetch_lane(handle, IconFetchCtx::Starred { gen }, coords, token);
+    spawn_icon_fetch_lane(db, hub, IconFetchCtx::Starred { gen }, coords, token);
 }
 
 /// 广场补图：每次刷新推进世代（无缺图也推进，令上一轮在途补图停发）。
 pub(crate) fn spawn_launchpad_icon_stream(
-    handle: &AppHandle,
+    db: Arc<Mutex<Database>>,
+    hub: &EventHub,
     coords: Vec<RepoCoord>,
     token: Option<String>,
 ) {
     let gen = IconLane::Launchpad.advance();
-    spawn_icon_fetch_lane(handle, IconFetchCtx::Launchpad { gen }, coords, token);
+    spawn_icon_fetch_lane(db, hub, IconFetchCtx::Launchpad { gen }, coords, token);
 }

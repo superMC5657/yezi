@@ -27,6 +27,7 @@
 | `src-tauri/tests/**` | `crates/yezi-core/tests/**` | Rust 集成测试与测试夹具 |
 | `tests/fixtures/draft-validation-cases.json` | `crates/yezi-core/tests/fixtures/draft-validation-cases.json` | 由 `db/custom_apps_tests.rs` 引用；TS 消费者 `PendingView.validationParity.test.ts` 已记录在 §5 |
 | `src-tauri/config.toml` | `config.toml` | 统一配置中枢 SSOT（ADR-0034）迁至仓库根 |
+| `src/data/builtin-alternatives.json` | `crates/yezi-core/src/github/builtin-alternatives.json` | 内置开源平替字典（由 `github/alternatives.rs` `include_str!` 嵌入） |
 | `src/locales/**` | `crates/yezi-gpui/locales/**` | 双语 i18n 文案 JSON（`en-US.json` / `zh-CN.json`） |
 | `src-tauri/icons/**` | `packaging/icons/**` | 打包用图标资源 |
 | `src-tauri/nsis/installer.nsi` | `packaging/windows/installer.nsi` | Windows NSIS 安装器模板 |
@@ -159,7 +160,7 @@
 | 84 | `src/components/useFeedbackState.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/feedback_state.rs` | `3ce119d` | todo |
 | 85 | `src/components/useModalA11y.ts` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | todo |
 | 86 | `src/config/projectConfig.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/config/mod.rs`（直接读取 `config.toml`） | `3ce119d` | todo |
-| 87 | `src/data/builtin-alternatives.json` | 不迁移 | 仅供 `src/demo/alternatives.ts`（`yezi-core` 已有 `github/alternatives.rs`） | `3ce119d` | retired |
+| 87 | `src/data/builtin-alternatives.json` | Group 1 Issue 01 | 迁入 `crates/yezi-core/src/github/builtin-alternatives.json`（由 `alternatives.rs` 嵌入） | `3ce119d` | done |
 | 88 | `src/demo/alternatives.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
 | 89 | `src/demo/demoState.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
 | 90 | `src/demo/fixtures.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |

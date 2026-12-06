@@ -1,4 +1,4 @@
-//! 本地自维护草稿与收录申请 commands：草稿 CRUD、本地收录与 Issue 预填。
+//! 本地自维护草稿与收录申请服务：草稿 CRUD、本地收录与 Issue 预填。
 //! 草稿 `is_verified` 恒为 `false`；仅已收录条目允许进入 Issue 预填流程。
 
 use crate::config::LicenseGateConfig;
@@ -6,7 +6,6 @@ use crate::db::custom_apps::ValidateMode;
 use crate::db::CustomAppEntry;
 use crate::github::models::CatalogItem;
 use crate::AppState;
-use tauri::State;
 
 /// 生态清单仓库收录申请 Issue 页。
 pub const CATALOG_REPO_ISSUES_URL: &str = "https://github.com/superMC5657/yezi-catalog/issues/new";
@@ -290,9 +289,8 @@ pub fn collected_overlay_items(entries: Vec<CustomAppEntry>) -> Vec<CatalogItem>
 }
 
 /// 草稿列表（默认仅未归档；`include_archived=true` 含转正归档行）。
-#[tauri::command(rename_all = "camelCase")]
 pub fn list_custom_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     include_archived: Option<bool>,
 ) -> crate::AppResult<Vec<CustomAppEntry>> {
     let db = state.db().map_err(crate::AppError::from)?;
@@ -301,56 +299,38 @@ pub fn list_custom_apps(
 
 /// 暂存本地草稿（宽松校验，强制 `is_verified = false`）。
 /// 新建行默认 `status=draft`；已存在行保留原状态与 `pr_url`。
-#[tauri::command]
-pub fn save_custom_app(
-    state: State<'_, AppState>,
-    item: CatalogItem,
-) -> crate::AppResult<CustomAppEntry> {
+pub fn save_custom_app(state: &AppState, item: CatalogItem) -> crate::AppResult<CustomAppEntry> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.save_custom_draft(&db, item)
 }
 
 /// 删除指定草稿或收录条目（返回是否命中）。
-#[tauri::command]
-pub fn delete_custom_app(state: State<'_, AppState>, id: String) -> crate::AppResult<bool> {
+pub fn delete_custom_app(state: &AppState, id: String) -> crate::AppResult<bool> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.delete_custom_app(&db, &id)
 }
 
 /// 将草稿标记为本地已收录（严格校验，`is_verified` 保持 `false`）。
-#[tauri::command(rename_all = "camelCase")]
-pub fn collect_local_app(
-    state: State<'_, AppState>,
-    id: String,
-) -> crate::AppResult<CustomAppEntry> {
+pub fn collect_local_app(state: &AppState, id: String) -> crate::AppResult<CustomAppEntry> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.collect_local_app(&db, &id)
 }
 
 /// 将本地已收录条目退回草稿（仅未归档的已收录行可退回）。
-#[tauri::command(rename_all = "camelCase")]
-pub fn revert_collected_to_draft(
-    state: State<'_, AppState>,
-    id: String,
-) -> crate::AppResult<CustomAppEntry> {
+pub fn revert_collected_to_draft(state: &AppState, id: String) -> crate::AppResult<CustomAppEntry> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.revert_collected_to_draft(&db, &id)
 }
 
 /// 撤回已提交标记：`submitted` → `collected` 并清空 `pr_url`。
-#[tauri::command(rename_all = "camelCase")]
-pub fn withdraw_submitted(
-    state: State<'_, AppState>,
-    id: String,
-) -> crate::AppResult<CustomAppEntry> {
+pub fn withdraw_submitted(state: &AppState, id: String) -> crate::AppResult<CustomAppEntry> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.withdraw_submitted(&db, &id)
 }
 
 /// 标记为已提交并记录 `pr_url`（仅允许 `collected` 行，已归档或已提交行拒绝）。
-#[tauri::command(rename_all = "camelCase")]
 pub fn mark_submitted(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
     pr_url: String,
 ) -> crate::AppResult<CustomAppEntry> {
@@ -377,8 +357,7 @@ fn load_pr_entry(
 }
 
 /// 生成单条收录申请 Issue 预填链接（仅已收录且通过严格校验的条目可用）。
-#[tauri::command]
-pub fn get_custom_app_pr_url(state: State<'_, AppState>, id: String) -> crate::AppResult<String> {
+pub fn get_custom_app_pr_url(state: &AppState, id: String) -> crate::AppResult<String> {
     let db = state.db().map_err(crate::AppError::from)?;
     let gate = crate::db::custom_apps::resolve_license_gate();
     let entry = load_pr_entry(&db, &id, &gate)?;
@@ -386,11 +365,7 @@ pub fn get_custom_app_pr_url(state: State<'_, AppState>, id: String) -> crate::A
 }
 
 /// 生成单条收录申请 Issue 的 JSON payload（校验口径与预填链接一致）。
-#[tauri::command]
-pub fn get_custom_app_pr_payload(
-    state: State<'_, AppState>,
-    id: String,
-) -> crate::AppResult<String> {
+pub fn get_custom_app_pr_payload(state: &AppState, id: String) -> crate::AppResult<String> {
     let db = state.db().map_err(crate::AppError::from)?;
     let gate = crate::db::custom_apps::resolve_license_gate();
     let entry = load_pr_entry(&db, &id, &gate)?;
@@ -405,7 +380,6 @@ pub struct LicenseAllowlist {
 }
 
 /// 查询编译时开源许可白名单与门禁开关。
-#[tauri::command]
 pub fn get_license_allowlist() -> LicenseAllowlist {
     let gate = crate::db::custom_apps::resolve_license_gate();
     LicenseAllowlist {

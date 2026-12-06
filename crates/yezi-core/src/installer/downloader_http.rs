@@ -220,8 +220,8 @@ pub struct DownloadRequest<'a> {
     pub custom_download_dir: Option<&'a Path>,
 }
 
-async fn download_with_app_handle(
-    app_handle: &tauri::AppHandle,
+async fn download_with_event_hub(
+    hub: &crate::events::EventHub,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(PathBuf, String), String> {
@@ -240,27 +240,27 @@ async fn download_with_app_handle(
                 message: msg,
                 file_name: Some(asset_name.to_string()),
             }
-            .emit(app_handle);
+            .emit(hub);
         },
     )
     .await
 }
 
-/// 下载安装包并向前端发送流式进度事件。
+/// 下载安装包并经事件总线发送流式进度事件。
 pub async fn download_with_progress(
-    app_handle: &tauri::AppHandle,
+    hub: &crate::events::EventHub,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_app_handle(app_handle, req, None).await
+    download_with_event_hub(hub, req, None).await
 }
 
-/// 支持协同取消的下载通道（供命令层登记句柄后调用）。
+/// 支持协同取消的下载通道（供服务层登记句柄后调用）。
 pub async fn download_with_progress_cancellable(
-    app_handle: &tauri::AppHandle,
+    hub: &crate::events::EventHub,
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_app_handle(app_handle, req, Some(cancel_rx)).await
+    download_with_event_hub(hub, req, Some(cancel_rx)).await
 }
 
 #[cfg(test)]

@@ -1,17 +1,15 @@
 use crate::github::featured::{assemble_featured_page, FeaturedInput, FeaturedPage};
 use crate::AppState;
 use std::collections::HashSet;
-use tauri::State;
 
-/// 精选页整页货架：`visit_seed` 由前端每次进入精选页时生成，同一种子结果确定、换种子即轮换；
+/// 精选页整页货架：`visit_seed` 由 UI 每次进入精选页时生成，同一种子结果确定、换种子即轮换；
 /// 可选 `allowed_ids` 按结果求交。
-#[tauri::command(rename_all = "camelCase")]
 pub fn get_featured_page(
-    state: State<'_, AppState>,
+    state: &AppState,
     visit_seed: u64,
     allowed_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeaturedPage> {
-    let hidden: HashSet<String> = super::hidden_rule_ids(&state)?
+    let hidden: HashSet<String> = super::hidden_rule_ids(state)?
         .into_iter()
         .map(|id| id.to_lowercase())
         .collect();
@@ -21,7 +19,7 @@ pub fn get_featured_page(
             .filter(|id| !id.is_empty())
             .collect()
     });
-    let loaded = super::catalog_feed::load_affinity_profile(&state);
+    let loaded = super::catalog_feed::load_affinity_profile(state);
     let (enabled, profile) = match &loaded {
         Some((enabled, profile)) => (*enabled, Some(profile)),
         None => (false, None),

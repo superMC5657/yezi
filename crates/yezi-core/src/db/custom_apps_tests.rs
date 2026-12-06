@@ -998,7 +998,7 @@ fn parity_item(item: &ParityItem) -> CatalogItem {
 fn draft_validation_matches_shared_parity_cases() {
     let raw = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../tests/fixtures/draft-validation-cases.json"
+        "/tests/fixtures/draft-validation-cases.json"
     ));
     let fixture: ParityFixture = serde_json::from_str(raw).expect("parity fixture parses");
     assert!(

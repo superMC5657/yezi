@@ -1,7 +1,7 @@
+use crate::events::EventHub;
 use crate::models::{DownloadProgressPayload, ReleaseAsset};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadAssetResult {
@@ -77,7 +77,7 @@ where
 /// 安装与仅下载共用的下载通道：经用户配置镜像加速（仅安装包通道），
 /// 含流式下载 + SHA-256 校验 + 进度事件；直连失败且为 GitHub 链接时公共兜底重试。
 pub(crate) async fn download_asset_with_fallback(
-    app_handle: &AppHandle,
+    hub: &EventHub,
     state: &AppState,
     app_id: &str,
     asset: &ReleaseAsset,
@@ -95,7 +95,7 @@ pub(crate) async fn download_asset_with_fallback(
         asset,
         |msg| {
             DownloadProgressPayload::emit_state(
-                app_handle,
+                hub,
                 app_id,
                 "downloading",
                 Some(msg.to_string()),
@@ -106,7 +106,7 @@ pub(crate) async fn download_asset_with_fallback(
             let cancel_rx = cancel_rx.clone();
             async move {
                 crate::installer::download_with_progress_cancellable(
-                    app_handle,
+                    hub,
                     crate::installer::DownloadRequest {
                         task_id: app_id,
                         download_url: &url,
@@ -176,7 +176,7 @@ pub(crate) async fn select_download_asset_with_sources(
 
 /// 获取详情并择取待下载资产；与实际下载分离，便于安装流程先执行校验门禁。
 pub(crate) async fn select_download_asset(
-    state: &State<'_, AppState>,
+    state: &AppState,
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
@@ -192,8 +192,8 @@ pub(crate) async fn select_download_asset(
 }
 
 pub(crate) async fn prepare_and_download_asset(
-    app_handle: &AppHandle,
-    state: &State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
@@ -201,14 +201,9 @@ pub(crate) async fn prepare_and_download_asset(
     let custom_download_dir = resolve_download_dir(state);
     let (_, asset) = select_download_asset(state, app_id, asset_name, missing_asset_err).await?;
 
-    let (dest_path, actual_sha256) = download_asset_with_fallback(
-        app_handle,
-        state,
-        app_id,
-        &asset,
-        custom_download_dir.as_deref(),
-    )
-    .await?;
+    let (dest_path, actual_sha256) =
+        download_asset_with_fallback(hub, state, app_id, &asset, custom_download_dir.as_deref())
+            .await?;
 
     Ok(PreparedDownload {
         asset,
@@ -219,18 +214,17 @@ pub(crate) async fn prepare_and_download_asset(
 
 /// 仅下载：复用安装通道（经用户配置镜像加速）+ 流式下载 + SHA-256 校验 + 进度事件，
 /// 但不调用任何安装器。文件落盘至用户配置的下载目录，前端展示进度并提供“打开所在文件夹”。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn download_asset(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     app_id: String,
     asset_name: Option<String>,
 ) -> crate::AppResult<DownloadAssetResult> {
     let app_id = super::require_app_id(&app_id)?;
 
     let prep = prepare_and_download_asset(
-        &app_handle,
-        &state,
+        hub,
+        state,
         &app_id,
         asset_name.as_deref(),
         "该 Release 未提供可下载的产物资产",
@@ -264,14 +258,12 @@ pub async fn download_asset(
 }
 
 /// 协同取消指定应用的在途下载；若任务已进入安装阶段或已结束，返回 `false`。
-#[tauri::command(rename_all = "camelCase")]
-pub fn cancel_download(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+pub fn cancel_download(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     Ok(state.downloads.cancel(&app_id))
 }
 
 /// 在系统文件管理器中选中已下载的文件（Windows 资源管理器 /select，macOS 访达 -R，Linux 打开父目录）。
-#[tauri::command]
 pub fn show_file_in_folder(path: String) -> crate::AppResult<bool> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -284,7 +276,6 @@ pub fn show_file_in_folder(path: String) -> crate::AppResult<bool> {
 }
 
 /// 直接打开目录（若传入文件路径则打开其父目录）。
-#[tauri::command]
 pub fn open_folder(path: String) -> crate::AppResult<bool> {
     let trimmed = path.trim();
     if trimmed.is_empty() {

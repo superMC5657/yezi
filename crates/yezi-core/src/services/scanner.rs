@@ -2,7 +2,7 @@ use crate::models::InstalledApp;
 use crate::scanner::scan_dirs::{self, CustomScanDirEntry};
 use crate::scanner::NodePm;
 use crate::AppState;
-use tauri::{AppHandle, Manager, State};
+use std::sync::Arc;
 
 fn stored_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
@@ -33,19 +33,15 @@ pub(crate) fn save_custom_scan_dirs_inner(
     Ok(scan_dirs::entries_with_existence(&normalized))
 }
 
-#[tauri::command]
-pub fn list_custom_scan_dirs(
-    state: State<'_, AppState>,
-) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    list_custom_scan_dirs_inner(&state)
+pub fn list_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<CustomScanDirEntry>> {
+    list_custom_scan_dirs_inner(state)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub fn save_custom_scan_dirs(
-    state: State<'_, AppState>,
+    state: &AppState,
     dirs: Vec<String>,
 ) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    save_custom_scan_dirs_inner(&state, dirs)
+    save_custom_scan_dirs_inner(state, dirs)
 }
 
 /// 用户设置的便携根目录（未设置时为空）。
@@ -69,15 +65,12 @@ fn resolve_scan_inputs(state: &AppState) -> (std::path::PathBuf, Vec<std::path::
     (portable_dir, custom_dirs)
 }
 
-#[tauri::command]
 pub async fn scan_and_match_local_apps(
-    app_handle: AppHandle,
+    state: Arc<AppState>,
 ) -> crate::AppResult<Vec<crate::scanner::AppMatchResult>> {
-    // 注册表枚举 + 逐应用文件系统探测是慢 IO（冷盘秒级）：命令体卸到 blocking
-    // 线程池，避免同步命令冻结主线程（对照 settings.rs select_folder 同姿势）。
+    // 注册表枚举 + 逐应用文件系统探测是慢 IO（冷盘秒级）：卸到 blocking 线程池，避免冻结主线程。
     let unmanaged = tokio::task::spawn_blocking(
         move || -> crate::AppResult<Vec<crate::scanner::AppMatchResult>> {
-            let state = app_handle.state::<AppState>();
             let scan_start = std::time::Instant::now();
             let catalog_items = state.catalog.get_catalog_items();
             let installed_ids: Vec<String> = {
@@ -271,15 +264,13 @@ fn commit_imported_apps(
     })
 }
 
-#[tauri::command]
 pub async fn import_matched_apps(
-    app_handle: AppHandle,
+    state: Arc<AppState>,
     apps: Vec<crate::scanner::ImportAppRequest>,
 ) -> crate::AppResult<usize> {
     // 逐应用文件系统探测（installed_at 回溯）是慢 IO：与扫描同姿势卸 blocking 线程池，
     // 并在获取全局 SQLite 锁之前完成全部校验与探测，最后在单事务内原子落库。
     let imported_count = tokio::task::spawn_blocking(move || -> crate::AppResult<usize> {
-        let state = app_handle.state::<AppState>();
         let now = crate::now_secs();
 
         let portable_dir = configured_portable_dir(&state);

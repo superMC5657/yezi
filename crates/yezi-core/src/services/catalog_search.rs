@@ -1,8 +1,8 @@
+use crate::events::EventHub;
 use crate::icons::{IconFetchCtx, IconLane, RepoCoord};
 use crate::models::{AppCore, AppSummary};
 use crate::repositories::card_hydrator::{self, CardWrite, LocalHitSource, RemoteRow};
 use crate::AppState;
-use tauri::{AppHandle, State};
 
 /// 在线搜索回包：行 + 后端拍板的 search_id 回声。
 /// 前端以此 sid 为准做图标门控（以后端为准，后端说什么前端认什么）。
@@ -43,14 +43,16 @@ struct DirectLookupHit {
 
 /// 派生搜索结果后台流式图标探测（`Search` 通道世代推进后协作取消）。
 fn spawn_search_icon_stream(
-    app_handle: &AppHandle,
+    state: &AppState,
+    hub: &EventHub,
     candidates: Vec<RepoCoord>,
     token: Option<String>,
     search_id: &str,
     gen: u64,
 ) {
     crate::icons::spawn_icon_fetch_lane(
-        app_handle,
+        std::sync::Arc::clone(&state.db),
+        hub,
         IconFetchCtx::Search {
             search_id: search_id.to_string(),
             gen,
@@ -74,7 +76,7 @@ async fn direct_github_lookup(
     };
     let pre = card_hydrator::preload(state, std::slice::from_ref(&target), true, |_| {}).await;
     let pre_confirmed = pre.confirmed_icon(&target);
-    let token = crate::commands::resolve_active_github_token(state);
+    let token = crate::services::resolve_active_github_token(state);
     let (mut cached_etag, mut cached_payload, mut soft_fresh_payload) =
         pre.etag_inputs(&target, crate::now_secs(), is_force);
     // 纵深防御：无有效 GitHub 令牌时绝不从残留 ETag 载荷复活私有仓库。
@@ -167,14 +169,13 @@ async fn direct_github_lookup(
     })
 }
 
-#[tauri::command]
 pub async fn search_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     query: String,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> crate::AppResult<Vec<AppSummary>> {
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(&state)?;
+    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
 
     let results = state.catalog.search_local_catalog(&query);
     let filtered: Vec<AppSummary> = if hidden_ids.is_empty() {
@@ -191,10 +192,9 @@ pub async fn search_apps(
 
 /// 在线搜索：支持多源/GitHub 单仓直查（第 1 页返回单条）与 GitHub 关键词分页搜索。
 /// 非强制刷新走 ETag 条件请求并合并本地缓存，缺图标的未收录项后台流式补齐。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn search_apps_online(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     query: String,
     search_id: Option<String>,
     page: Option<u32>,
@@ -206,7 +206,7 @@ pub async fn search_apps_online(
     let current_gen = IconLane::Search.advance();
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(&state)?;
+    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
     // 优先检查是否为多源或单仓仓库直查坐标
     if let Some(coord) = crate::forge::RepositoryUrlParser::parse(&query) {
         if coord.forge != crate::forge::ForgeType::GitHub {
@@ -259,7 +259,7 @@ pub async fn search_apps_online(
                     owner: coord.owner.clone(),
                     repo: coord.repo.clone(),
                 };
-                let icon = card_hydrator::confirmed_icon(&state, &icon_coord)
+                let icon = card_hydrator::confirmed_icon(state, &icon_coord)
                     .await
                     .unwrap_or_default();
                 let mut row = AppSummary {
@@ -293,7 +293,7 @@ pub async fn search_apps_online(
                     },
                 };
                 let confirmed_other = release_ok && row.core.platforms.is_empty();
-                let written = card_hydrator::upsert_repo_card(&state, &row, confirmed_other, None);
+                let written = card_hydrator::upsert_repo_card(state, &row, confirmed_other, None);
                 state.catalog.stamp_summary(&mut row);
                 let id = row.core.id.to_lowercase();
                 let mut result = OnlineSearchResult::rows_only(vec![row], actual_search_id.clone());
@@ -314,7 +314,7 @@ pub async fn search_apps_online(
                     actual_search_id.clone(),
                 ));
             }
-            if let Some(hit) = direct_github_lookup(&state, &coord, is_force).await {
+            if let Some(hit) = direct_github_lookup(state, &coord, is_force).await {
                 if hidden_ids.contains(&hit.item.core.id) {
                     return Ok(OnlineSearchResult::rows_only(
                         Vec::new(),
@@ -329,14 +329,15 @@ pub async fn search_apps_online(
                     .dev("force", is_force);
                 ev.info();
                 if hit.needs_icon_stream {
-                    let token = crate::commands::resolve_active_github_token(&state);
+                    let token = crate::services::resolve_active_github_token(state);
                     let icon_coord = RepoCoord {
                         id: hit.item.core.id.to_lowercase(),
                         owner: hit.item.core.owner.clone(),
                         repo: hit.item.core.repo.clone(),
                     };
                     spawn_search_icon_stream(
-                        &app_handle,
+                        state,
+                        hub,
                         vec![icon_coord],
                         token,
                         &actual_search_id,
@@ -357,7 +358,7 @@ pub async fn search_apps_online(
         }
     }
 
-    let token = crate::commands::resolve_active_github_token(&state);
+    let token = crate::services::resolve_active_github_token(state);
 
     // 关键词搜索走 ETag 条件请求，await 期间不持 DB 锁。
     let endpoint = crate::github::search::online_search_endpoint(&query, page, per_page);
@@ -430,7 +431,7 @@ pub async fn search_apps_online(
         .collect();
     let etag_write = fetched.etag_write;
     let touched_url = fetched.touched_url;
-    let hydrated = card_hydrator::write_through(&state, rows, None, |db| {
+    let hydrated = card_hydrator::write_through(state, rows, None, |db| {
         let now = crate::now_secs();
         if let Some((url, etag, text)) = &etag_write {
             let _ = db.save_etag(url, etag, text, now);
@@ -481,7 +482,8 @@ pub async fn search_apps_online(
     };
 
     spawn_search_icon_stream(
-        &app_handle,
+        state,
+        hub,
         candidates,
         token,
         &actual_search_id,
@@ -611,10 +613,9 @@ async fn fetch_enrich_batch(
 
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
 /// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn enrich_trend_repos(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: Option<bool>,
@@ -629,11 +630,11 @@ pub async fn enrich_trend_repos(
     if targets.is_empty() {
         return Ok(vec![None; requested]);
     }
-    let token = crate::commands::resolve_active_github_token(&state);
+    let token = crate::services::resolve_active_github_token(state);
     let timeout_each = crate::config::api_timeout_or(std::time::Duration::from_secs(10));
     let catalog = &state.catalog;
     // 短锁预读本地富卡与 ETag（并发网络请求期间不持 DB 锁）。
-    let pre = card_hydrator::preload(&state, &targets, true, |_| {}).await;
+    let pre = card_hydrator::preload(state, &targets, true, |_| {}).await;
     let pre_confirmed: Vec<Option<String>> =
         targets.iter().map(|t| pre.confirmed_icon(t)).collect();
     let mut local_hits: Vec<Option<AppSummary>> = vec![None; targets.len()];
@@ -704,7 +705,7 @@ pub async fn enrich_trend_repos(
             });
         }
     }
-    let hydrated = card_hydrator::write_through(&state, rows, Some(pre.icons()), |db| {
+    let hydrated = card_hydrator::write_through(state, rows, Some(pre.icons()), |db| {
         let now = crate::now_secs();
         for (url, etag, text) in &etags_to_save {
             let _ = db.save_etag(url, etag, text, now);
@@ -726,7 +727,8 @@ pub async fn enrich_trend_repos(
         .map(|(coord, _)| coord)
         .collect();
     crate::icons::spawn_icon_fetch_lane(
-        &app_handle,
+        std::sync::Arc::clone(&state.db),
+        hub,
         IconFetchCtx::Trend {
             board: board_name.clone(),
             gen: current_gen,

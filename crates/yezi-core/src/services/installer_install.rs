@@ -1,7 +1,7 @@
 use super::resolve_uninstaller_command;
+use crate::events::EventHub;
 use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
-use tauri::{AppHandle, State};
 
 /// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝，仅在用户显式确认（`allow_unverified == Some(true)`）后放行。
 pub(crate) fn check_unverified_asset_gate(
@@ -66,11 +66,10 @@ async fn upgrade_node_pm_app(state: &AppState, existing: &InstalledApp) -> AppRe
     Ok(result?)
 }
 
-/// 安装应用核心命令。
-#[tauri::command(rename_all = "camelCase")]
+/// 安装应用核心服务。
 pub async fn install_app(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     app_id: String,
     asset_name: Option<String>,
     custom_install_dir: Option<String>,
@@ -88,7 +87,7 @@ pub async fn install_app(
                 .filter(|app| crate::scanner::NodePm::from_method(&app.install_method).is_some())
         };
         if let Some(existing) = existing_node_pm {
-            return upgrade_node_pm_app(&state, &existing).await;
+            return upgrade_node_pm_app(state, &existing).await;
         }
     }
 
@@ -110,7 +109,7 @@ pub async fn install_app(
 
     // 先择取资产并执行校验门禁，再下载落盘。
     let (detail, asset) = super::installer_download::select_download_asset(
-        &state,
+        state,
         &app_id,
         asset_name.as_deref(),
         "该 Release 未提供匹配当前操作系统的安装包资产",
@@ -121,10 +120,10 @@ pub async fn install_app(
     check_unverified_asset_gate(&asset, allow_unverified)?;
 
     // 3. 经用户配置镜像加速下载 + SHA-256 完整性强校验（与仅下载共用通道）
-    let custom_download_dir = super::installer_download::resolve_download_dir(&state);
+    let custom_download_dir = super::installer_download::resolve_download_dir(state);
     let (dest_path, actual_sha256) = super::installer_download::download_asset_with_fallback(
-        &app_handle,
-        &state,
+        hub,
+        state,
         &app_id,
         &asset,
         custom_download_dir.as_deref(),
@@ -133,7 +132,7 @@ pub async fn install_app(
 
     // 4. 通知前端进入不可取消的安装/解压阶段，并调用原生安装器或解压便携版
     crate::models::DownloadProgressPayload::emit_state(
-        &app_handle,
+        hub,
         &app_id,
         "installing",
         Some("正在安装...".to_string()),

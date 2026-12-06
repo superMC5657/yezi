@@ -9,7 +9,7 @@ mod tests;
 
 use std::sync::OnceLock;
 
-pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../config.toml");
+pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config.toml");
 
 pub(crate) use license_gate::normalize_license_token;
 pub use license_gate::DEFAULT_LICENSE_ALLOWLIST;

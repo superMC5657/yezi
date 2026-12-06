@@ -2,7 +2,6 @@ use super::{resolve_active_github_token, resolve_oauth_client_id_from_db};
 use crate::models::DevicePollResult;
 use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::State;
 
 /// 登录/登出 INFO 去重窗口（毫秒）。StrictMode 双调用与重复点击只产生一行 INFO，
 /// 窗口内重复调用降级为 debug，行为本身（落盘 token / 清理）不受影响。
@@ -11,12 +10,11 @@ static LAST_LOGOUT_INFO_MS: AtomicU64 = AtomicU64::new(0);
 const LOGIN_DEDUP_WINDOW_MS: u64 = 5000;
 const LOGOUT_DEDUP_WINDOW_MS: u64 = 2000;
 
-/// 开始 Device Flow：返回用户验证码与浏览器授权地址（前端展示二维码/链接并轮询）。
-#[tauri::command]
+/// 开始 Device Flow：返回用户验证码与浏览器授权地址（UI 展示二维码/链接并轮询）。
 pub async fn oauth_device_start(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> crate::AppResult<crate::oauth::DeviceStartResult> {
-    let client_id = resolve_oauth_client_id_from_db(&state);
+    let client_id = resolve_oauth_client_id_from_db(state);
     if client_id.trim().is_empty() || client_id == crate::oauth::OAUTH_CLIENT_ID_PLACEHOLDER {
         return Err("尚未配置 GitHub OAuth Client ID，请在「设置」中填写后重试".into());
     }
@@ -29,18 +27,17 @@ pub async fn oauth_device_start(
         })?)
 }
 
-/// 轮询 Device Flow 授权结果（前端按返回 `interval` 节流调用）。
+/// 轮询 Device Flow 授权结果（UI 按返回 `interval` 节流调用）。
 /// `pending` 继续轮询；`authorized` 已持久化令牌+用户；`error` 停止并提示。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn oauth_device_poll(
-    state: State<'_, AppState>,
+    state: &AppState,
     device_code: String,
 ) -> crate::AppResult<DevicePollResult> {
     let code = device_code.trim().to_string();
     if code.is_empty() {
         return Err("设备验证码不能为空".into());
     }
-    let client_id = resolve_oauth_client_id_from_db(&state);
+    let client_id = resolve_oauth_client_id_from_db(state);
     let outcome = crate::oauth::poll_device_once(&client_id, &code)
         .await
         .inspect_err(|e| {
@@ -102,11 +99,8 @@ pub async fn oauth_device_poll(
     }
 }
 
-/// 当前 OAuth 登录用户；未登录或快照无效返回 null（过期快照原样返回，`is_expired` 供前端处理重登）。
-#[tauri::command]
-pub async fn get_oauth_user(
-    state: State<'_, AppState>,
-) -> crate::AppResult<Option<crate::oauth::OAuthUser>> {
+/// 当前 OAuth 登录用户；未登录或快照无效返回 null（过期快照原样返回，`is_expired` 供 UI 处理重登）。
+pub async fn get_oauth_user(state: &AppState) -> crate::AppResult<Option<crate::oauth::OAuthUser>> {
     let (stored, is_oauth) = state
         .db
         .lock()
@@ -118,7 +112,7 @@ pub async fn get_oauth_user(
     }
     // 有令牌但缺用户快照或快照未标记权限范围时实时补拉一次
     if is_oauth {
-        if let Some(t) = resolve_active_github_token(&state) {
+        if let Some(t) = resolve_active_github_token(state) {
             match crate::oauth::fetch_oauth_user(&t).await {
                 Ok(user) => {
                     if let Ok(db) = state.db() {
@@ -137,8 +131,7 @@ pub async fn get_oauth_user(
     Ok(stored)
 }
 
-#[tauri::command]
-pub async fn oauth_logout(state: State<'_, AppState>) -> crate::AppResult<bool> {
+pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
     let fallback_pat = {
         let db = state.db()?;
         crate::oauth::revoke_oauth_session(
@@ -156,14 +149,13 @@ pub async fn oauth_logout(state: State<'_, AppState>) -> crate::AppResult<bool> 
     Ok(true)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn star_app(
-    state: State<'_, AppState>,
+    state: &AppState,
     app_id: String,
 ) -> crate::AppResult<crate::oauth::StarRepoOutcome> {
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
     let token =
-        resolve_active_github_token(&state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
+        resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
     let outcome = crate::oauth::star_repo(&token, &owner, &repo).await?;
     if outcome.starred {
         if let Ok(db) = state.db() {
@@ -173,11 +165,10 @@ pub async fn star_app(
     Ok(outcome)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn unstar_app(state: State<'_, AppState>, app_id: String) -> crate::AppResult<bool> {
+pub async fn unstar_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
     let token =
-        resolve_active_github_token(&state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
+        resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
     crate::oauth::unstar_repo(&token, &owner, &repo).await?;
     if let Ok(db) = state.db() {
         crate::oauth::apply_star_mutation(&db, &owner, &repo, false, true);
@@ -185,13 +176,9 @@ pub async fn unstar_app(state: State<'_, AppState>, app_id: String) -> crate::Ap
     Ok(true)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn fetch_starred_status(
-    state: State<'_, AppState>,
-    app_id: String,
-) -> crate::AppResult<bool> {
+pub async fn fetch_starred_status(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
-    if let Some(ref t) = resolve_active_github_token(&state) {
+    if let Some(ref t) = resolve_active_github_token(state) {
         if let Ok(remote_val) = crate::oauth::check_starred(t, &owner, &repo).await {
             if let Ok(db) = state.db() {
                 crate::oauth::apply_star_mutation(&db, &owner, &repo, remote_val, false);
@@ -204,7 +191,7 @@ pub async fn fetch_starred_status(
 }
 
 async fn mutate_github_follow(
-    state: &State<'_, AppState>,
+    state: &AppState,
     username: &str,
     is_org: Option<bool>,
     follow: bool,
@@ -218,14 +205,13 @@ async fn mutate_github_follow(
     Ok(true)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn check_github_following(
-    state: State<'_, AppState>,
+    state: &AppState,
     username: String,
     is_org: Option<bool>,
 ) -> crate::AppResult<bool> {
     let dev = crate::github::validate_github_username(&username)?;
-    let Some(token) = resolve_active_github_token(&state) else {
+    let Some(token) = resolve_active_github_token(state) else {
         return Ok(false);
     };
     Ok(crate::oauth::FollowTarget::from_is_org(is_org)
@@ -233,20 +219,18 @@ pub async fn check_github_following(
         .await?)
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn follow_github_user(
-    state: State<'_, AppState>,
+    state: &AppState,
     username: String,
     is_org: Option<bool>,
 ) -> crate::AppResult<bool> {
-    mutate_github_follow(&state, &username, is_org, true).await
+    mutate_github_follow(state, &username, is_org, true).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn unfollow_github_user(
-    state: State<'_, AppState>,
+    state: &AppState,
     username: String,
     is_org: Option<bool>,
 ) -> crate::AppResult<bool> {
-    mutate_github_follow(&state, &username, is_org, false).await
+    mutate_github_follow(state, &username, is_org, false).await
 }

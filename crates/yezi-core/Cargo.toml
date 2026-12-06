@@ -1,0 +1,41 @@
+[package]
+name = "yezi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform open-source app store core engine (UI-free)"
+authors = ["superMC"]
+
+[lib]
+name = "yezi_core"
+path = "src/lib.rs"
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+time.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+xz2.workspace = true
+futures-util.workspace = true
+urlencoding.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# 测试内本地 HTTP 桩服务（TcpListener）。
+tokio = { version = "1", features = ["net"] }
+
+[target."cfg(windows)".dependencies]
+winreg.workspace = true
+windows-sys.workspace = true

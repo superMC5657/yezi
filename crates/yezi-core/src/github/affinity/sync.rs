@@ -57,7 +57,7 @@ impl CatalogService {
         if clean.is_empty() {
             return;
         }
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             if Self::sync_github_affinity_signals_bg(&db, &clean, None)
                 .await
                 .is_ok()

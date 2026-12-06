@@ -1,3 +1,4 @@
+use crate::events::{CoreEvent, EventHub, UpdateCheckFinished, UpdateCheckProgress};
 use crate::installer::managed::{is_version_newer, should_include_update};
 use crate::models::{UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
 use crate::repositories::detail_service::{self, LightweightRelease};
@@ -7,7 +8,6 @@ use futures_util::stream::{self, StreamExt};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
 
 /// 按天限频关注通知的最小间隔时间（秒，24 小时）
 pub const DAILY_NOTIFY_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
@@ -22,7 +22,7 @@ async fn latest_release(
     app_id: &str,
     force_refresh: Option<bool>,
 ) -> Result<LightweightRelease, String> {
-    let clean_id = crate::commands::require_app_id(app_id)?;
+    let clean_id = crate::services::require_app_id(app_id)?;
     detail_service::resolve_latest_release_lightweight(
         state,
         DetailSources::default(),
@@ -78,18 +78,17 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
         .collect())
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn check_for_updates(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     // 仅显式手动刷新（force_refresh == Some(true)）回写 update_results，默认只读。
     let is_force = force_refresh.unwrap_or(false);
     let check_start = std::time::Instant::now();
-    let installed = crate::installer::managed::load_installed_apps(&state).await?;
+    let installed = crate::installer::managed::load_installed_apps(state).await?;
     let installed_ids: Vec<String> = installed.iter().map(|a| a.app_id.clone()).collect();
-    let rules_map = load_rules_map(&state)?;
+    let rules_map = load_rules_map(state)?;
 
     // 过滤掉已锁定版本的应用；隐藏应用照常检查，以便跳过其新版本
     let eligible_apps: Vec<_> = installed
@@ -108,21 +107,18 @@ pub async fn check_for_updates(
     let checked_at = crate::now_secs();
 
     // 发送初始进度通知
-    let _ = app_handle.emit(
-        "yezi://update-check-progress",
-        serde_json::json!({
-            "checked": 0,
-            "total": total,
-            "app_id": "",
-            "app_name": "",
-        }),
-    );
+    hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+        checked: 0,
+        total,
+        app_id: String::new(),
+        app_name: String::new(),
+    }));
 
     // 并发检查并逐项流式推送新版本事件（无序发射），全部完成后发射结束事件。
     let check_stream = stream::iter(eligible_apps)
         .map(|app| {
-            let app_handle = app_handle.clone();
-            let state_ref = &state;
+            let hub = hub.clone();
+            let state_ref = state;
             let checked_count = Arc::clone(&checked_count);
             let failed_count = Arc::clone(&failed_count);
             let rule_opt = rules_map.get(&app.app_id).cloned();
@@ -164,7 +160,7 @@ pub async fn check_for_updates(
                                 icon_bg,
                             };
                             // 发现更新立即单项流式推送
-                            let _ = app_handle.emit("yezi://update-item-found", &update_item);
+                            hub.emit(CoreEvent::UpdateItemFound(update_item.clone()));
                             found_item = Some(update_item);
                         }
                     }
@@ -179,15 +175,12 @@ pub async fn check_for_updates(
                 }
 
                 let curr_checked = checked_count.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = app_handle.emit(
-                    "yezi://update-check-progress",
-                    serde_json::json!({
-                        "checked": curr_checked,
-                        "total": total,
-                        "app_id": app.app_id,
-                        "app_name": app.app_name,
-                    }),
-                );
+                hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+                    checked: curr_checked,
+                    total,
+                    app_id: app.app_id,
+                    app_name: app.app_name,
+                }));
 
                 (found_item, write_row)
             }
@@ -216,13 +209,10 @@ pub async fn check_for_updates(
     }
 
     // 发送检查完成事件
-    let _ = app_handle.emit(
-        "yezi://update-check-finished",
-        serde_json::json!({
-            "total_checked": total,
-            "total_found": updates.len(),
-        }),
-    );
+    hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+        total_checked: total,
+        total_found: updates.len(),
+    }));
 
     let mut ev = crate::z_log::WideEvent::new("updater", "check done").with_started(check_start);
     ev.field("total", total)
@@ -236,15 +226,14 @@ pub async fn check_for_updates(
 
 /// 检查关注应用的新版本并推送更新提醒（独立于已安装列表，返回待处理提醒）。
 /// 缺省或 `forceRefresh=true` 走 ETag 条件请求联网；`forceRefresh=false` 只读本地缓存。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn check_watched_updates(
-    state: State<'_, AppState>,
+    state: &AppState,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
     let check_start = std::time::Instant::now();
-    let rules_map = load_rules_map(&state)?;
+    let rules_map = load_rules_map(state)?;
     let force_refresh = Some(force_refresh.unwrap_or(true));
-    let watch = notify_watched_updates(&state, &rules_map, force_refresh).await;
+    let watch = notify_watched_updates(state, &rules_map, force_refresh).await;
 
     let mut ev =
         crate::z_log::WideEvent::new("updater", "watch check done").with_started(check_start);
@@ -259,8 +248,7 @@ pub async fn check_watched_updates(
 }
 
 /// 读取本地缓存的待更新列表（纯 DB 只读，校验当前已安装版本与冻结/跳过规则）。
-#[tauri::command]
-pub fn get_cached_updates(state: State<'_, AppState>) -> crate::AppResult<Vec<UpdateItem>> {
+pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>> {
     let (installed, rules, rows) = {
         let db = state.db()?;
         let installed = db.get_installed_apps()?;

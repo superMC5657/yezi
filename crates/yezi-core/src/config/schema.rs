@@ -269,7 +269,7 @@ pub struct CatalogConfig {
 }
 
 fn default_local_path() -> String {
-    "../catalog.json".to_string()
+    "catalog.json".to_string()
 }
 
 fn default_source_url() -> String {
@@ -445,7 +445,7 @@ impl Default for LicenseGateConfig {
 
 /// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
 pub(crate) fn embedded_catalog_json() -> &'static str {
-    include_str!("../../../catalog.json")
+    include_str!("../../../../catalog.json")
 }
 
 impl CatalogConfig {
@@ -455,6 +455,15 @@ impl CatalogConfig {
         let configured = std::path::Path::new(&self.local_path);
         if configured.is_file() {
             return Some(configured.to_path_buf());
+        }
+        #[cfg(test)]
+        if configured.is_relative() {
+            let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(configured);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
 
         None

@@ -1,15 +1,14 @@
 use super::resolve_active_github_token;
+use crate::events::EventHub;
 use crate::models::{DeveloperProfile, StarredFeedCacheEntry, StarredPageResult};
 use crate::AppState;
-use tauri::{AppHandle, State};
 
 /// 开发者主页：通过 ETag 条件请求拉取用户信息与仓库列表并更新缓存。
-#[tauri::command]
 pub async fn get_developer_profile(
-    state: State<'_, AppState>,
+    state: &AppState,
     developer: String,
 ) -> crate::AppResult<DeveloperProfile> {
-    let token = resolve_active_github_token(&state);
+    let token = resolve_active_github_token(state);
     let dev = crate::github::validate_github_username(&developer)?;
     let user_key = crate::github::CatalogService::dev_user_endpoint(dev);
     let repos_key = crate::github::CatalogService::dev_repos_endpoint(dev);
@@ -49,17 +48,16 @@ pub async fn get_developer_profile(
 
 /// Star 列表单页查询（按 Star 时间倒序）：走 ETag 条件请求，失败时回退旧载荷并标 `is_stale`。
 /// 图标在后台流式补齐；`force_refresh` 仍携带 ETag 进行条件校验。
-#[tauri::command(rename_all = "camelCase")]
 pub async fn list_github_starred(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+    hub: &EventHub,
+    state: &AppState,
     username: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<StarredPageResult> {
     let start = std::time::Instant::now();
-    let token = resolve_active_github_token(&state);
+    let token = resolve_active_github_token(state);
     let page = page.unwrap_or(1).max(1);
     let per_page = per_page.unwrap_or(20);
     let url = crate::github::developer_starred::starred_url_for_token(
@@ -136,7 +134,7 @@ pub async fn list_github_starred(
         Vec::new()
     };
     let cards = crate::repositories::card_hydrator::cards_from_repo_payloads_offloaded(
-        &state,
+        state,
         fetched.page.repos,
         persist_cards,
         move |db| {
@@ -154,7 +152,13 @@ pub async fn list_github_starred(
     )
     .await;
     let rows = cards.rows;
-    crate::icons::spawn_starred_icon_stream(&app_handle, cards.need_icon, token, page == 1);
+    crate::icons::spawn_starred_icon_stream(
+        std::sync::Arc::clone(&state.db),
+        hub,
+        cards.need_icon,
+        token,
+        page == 1,
+    );
     if fetched.is_stale == Some(true) {
         let mut ev =
             crate::z_log::WideEvent::new("detail", "starred page stale").with_started(start);
@@ -178,10 +182,9 @@ pub async fn list_github_starred(
     })
 }
 
-/// 读取 Star 同步快照：`cache_key` 经 trim，空返回 `None`；新鲜度由前端判定。
-#[tauri::command(rename_all = "camelCase")]
+/// 读取 Star 同步快照：`cache_key` 经 trim，空返回 `None`；新鲜度由 UI 判定。
 pub fn get_starred_feed_cache(
-    state: State<'_, AppState>,
+    state: &AppState,
     cache_key: String,
 ) -> crate::AppResult<Option<StarredFeedCacheEntry>> {
     let db = state.db()?;
@@ -194,9 +197,8 @@ pub fn get_starred_feed_cache(
 }
 
 /// 保存 Star 同步快照：键、范围与载荷经 trim，空串跳过；单条超过 64 KiB 拒绝。
-#[tauri::command(rename_all = "camelCase")]
 pub fn save_starred_feed_cache(
-    state: State<'_, AppState>,
+    state: &AppState,
     cache_key: String,
     owner_scope: String,
     payload_json: String,

@@ -130,7 +130,7 @@ pub(crate) fn import_backup_with_effects(
 ) -> Result<(crate::models::ImportUserDataResult, ImportSideEffects), String> {
     let plan = parse_import_payload(json)?;
     for (key, value) in &plan.settings {
-        crate::commands::settings::validate_setting_value(key, value)?;
+        crate::services::settings::validate_setting_value(key, value)?;
     }
 
     let mut effects = ImportSideEffects::default();
