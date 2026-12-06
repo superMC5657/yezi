@@ -1,0 +1,1050 @@
+use super::engine::{InstallEngine, InstallRequest};
+use super::inplace;
+use super::plan::{
+    build_install_plan, inspect_existing_layout, InstallStrategy, InstalledLayout,
+    LayoutProbeContext,
+};
+use super::{AssetKind, InstallMode, InstallScope};
+use crate::db::Database;
+use crate::github::CatalogService;
+use crate::models::{InstalledApp, ReleaseAsset, VersionSource};
+use crate::release_assets::vocab::{DetectedArch, DetectedOs};
+use crate::release_assets::TargetHost;
+use crate::repositories::DetailSources;
+use crate::test_support::{serve, Reply, TestServer};
+use crate::AppState;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
+    let e_lfanew = 0x80usize;
+    let opt_offset = e_lfanew + 24;
+    let header_end = opt_offset + 96;
+    let mut buf = vec![0u8; header_end.max(256) + extra.len()];
+    buf[0..2].copy_from_slice(b"MZ");
+    buf[0x3c..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
+    buf[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
+    buf[opt_offset..opt_offset + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
+    buf[opt_offset + 68..opt_offset + 70].copy_from_slice(&subsystem.to_le_bytes());
+    if !extra.is_empty() {
+        let start = header_end.max(256);
+        buf[start..start + extra.len()].copy_from_slice(extra);
+    }
+    buf
+}
+
+fn make_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+struct MockReleaseSpec<'a> {
+    tag_name: &'a str,
+    /// `(asset_name, declared_json_size, raw_bytes, include_in_checksums)`
+    assets: Vec<(&'a str, u64, Vec<u8>, bool)>,
+}
+
+async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
+    let tag = spec.tag_name.to_string();
+    let mut checksums = String::new();
+    let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut meta: Vec<(String, u64)> = Vec::new();
+
+    for (name, size, bytes, verify) in spec.assets {
+        if verify {
+            let sum = sha256_hex(&bytes);
+            checksums.push_str(&format!("{sum}  {name}\n"));
+        }
+        meta.push((name.to_string(), size));
+        payloads.insert(name.to_string(), bytes);
+    }
+
+    let has_checksums = !checksums.is_empty();
+    let checksum_bytes = checksums.into_bytes();
+    let payloads = Arc::new(payloads);
+
+    serve(move |req| {
+        let first_line = req.lines().next().unwrap_or("");
+        let path = first_line.split_whitespace().nth(1).unwrap_or("");
+        let base_host = req
+            .lines()
+            .find_map(|l| {
+                let lower = l.to_ascii_lowercase();
+                lower
+                    .strip_prefix("host:")
+                    .map(|_| l[5..].trim().to_string())
+            })
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let origin = format!("http://{base_host}");
+
+        if let Some(asset_name) = path.strip_prefix("/dl/") {
+            if asset_name == "SHA256SUMS" && has_checksums {
+                return Reply::ok(checksum_bytes.clone());
+            }
+            if let Some(bytes) = payloads.get(asset_name) {
+                return Reply::ok(bytes.clone());
+            }
+            return Reply::status("404 Not Found");
+        }
+
+        if path.contains("/releases") {
+            let mut json_assets: Vec<serde_json::Value> = meta
+                .iter()
+                .map(|(name, size)| {
+                    serde_json::json!({
+                        "name": name,
+                        "size": size,
+                        "browser_download_url": format!("{origin}/dl/{name}")
+                    })
+                })
+                .collect();
+            if has_checksums {
+                json_assets.push(serde_json::json!({
+                    "name": "SHA256SUMS",
+                    "size": checksum_bytes.len() as u64,
+                    "browser_download_url": format!("{origin}/dl/SHA256SUMS")
+                }));
+            }
+            let release = serde_json::json!({
+                "tag_name": tag,
+                "body": format!("Release {tag}"),
+                "assets": json_assets
+            });
+            if path.ends_with("/releases/latest") {
+                return Reply::ok(release.to_string());
+            }
+            return Reply::ok(serde_json::json!([release]).to_string());
+        }
+
+        if path.contains("/readme") {
+            return Reply::ok("# Mock App");
+        }
+
+        Reply::ok(
+            serde_json::json!({
+                "name": "mock",
+                "stargazers_count": 42,
+                "forks_count": 5,
+                "default_branch": "main"
+            })
+            .to_string(),
+        )
+    })
+    .await
+}
+
+fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
+    let dl_dir = temp.join("downloads");
+    let portable_dir = temp.join("yezi-portable");
+    std::fs::create_dir_all(&dl_dir).unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    db.set_setting("download_dir", &dl_dir.to_string_lossy())
+        .unwrap();
+    db.set_setting("portable_dir", &portable_dir.to_string_lossy())
+        .unwrap();
+
+    let state = AppState::test_with(db, CatalogService::new_empty());
+    (state, dl_dir, portable_dir)
+}
+
+fn win_host() -> TargetHost {
+    TargetHost {
+        os: DetectedOs::Windows,
+        arch: DetectedArch::X86_64,
+    }
+}
+
+fn seed_installed(state: &AppState, app: InstalledApp) {
+    state.db().unwrap().save_installed_app(&app).unwrap();
+}
+
+#[tokio::test]
+async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let shared_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let jbgit_exe = shared_bin.join("jbgit.exe");
+    let rg_exe = shared_bin.join("rg.exe");
+    let v1_bytes = synthetic_pe(3, b"jbgit-v1.0.0");
+    let rg_bytes = synthetic_pe(3, b"ripgrep-sibling");
+    std::fs::write(&jbgit_exe, &v1_bytes).unwrap();
+    std::fs::write(&rg_exe, &rg_bytes).unwrap();
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: String::new(),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-windows-amd64.exe".to_string(),
+            asset_sha256: sha256_hex(&v1_bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let v2_cli = synthetic_pe(3, b"jbgit-v2.0.0-cli");
+    let v2_setup = synthetic_pe(2, b"NullsoftInst");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![
+            ("jbgit-setup.exe", 5_000_000, v2_setup, true),
+            ("jbgit-windows-amd64.exe", 2_000_000, v2_cli.clone(), true),
+            ("jbgit-linux-amd64", 2_000_000, b"elf".to_vec(), true),
+        ],
+    })
+    .await;
+
+    let sources = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let req = InstallRequest {
+        app_id: "acme/jbgit".to_string(),
+        asset_name: None,
+        custom_install_dir: None,
+        allow_unverified: None,
+        mode: InstallMode::Update,
+    };
+
+    let updated =
+        InstallEngine::install_or_update_with_sources(None, &state, sources, req, win_host())
+            .await
+            .expect("in-place single .exe update must succeed");
+
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2_cli);
+    assert_eq!(std::fs::read(&rg_exe).unwrap(), rg_bytes);
+    assert!(
+        !portable_dir.exists(),
+        "external in-place update must not create yezi portable directory"
+    );
+    assert_eq!(
+        PathBuf::from(&updated.install_path),
+        jbgit_exe,
+        "install_path and exact filename must be preserved"
+    );
+    assert_eq!(
+        updated.install_scope,
+        InstallScope::ExternalInplace.as_str()
+    );
+    assert_eq!(updated.version, "2.0.0");
+
+    let persisted = state
+        .db()
+        .unwrap()
+        .get_installed_app("acme/jbgit")
+        .unwrap()
+        .expect("db row persisted");
+    assert_eq!(persisted.install_path, updated.install_path);
+    assert_eq!(
+        persisted.install_scope,
+        InstallScope::ExternalInplace.as_str()
+    );
+    assert_eq!(persisted.version, "2.0.0");
+
+    let uninstall_err = InstallEngine::uninstall(&state, "acme/jbgit")
+        .await
+        .expect_err("uninstall must refuse deleting shared external directory");
+    let uninstall_msg = uninstall_err.to_string();
+    assert!(
+        uninstall_msg.contains("官方卸载程序") || uninstall_msg.contains("从列表移除"),
+        "unexpected uninstall error: {uninstall_msg}"
+    );
+    assert!(jbgit_exe.is_file());
+    assert!(rg_exe.is_file());
+}
+
+#[tokio::test]
+async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let shared_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let jbgit_exe = shared_bin.join("jbgit.exe");
+    let rg_exe = shared_bin.join("rg.exe");
+    let v1_bytes = synthetic_pe(3, b"jbgit-v1");
+    let rg_bytes = synthetic_pe(3, b"rg-sibling");
+    std::fs::write(&jbgit_exe, &v1_bytes).unwrap();
+    std::fs::write(&rg_exe, &rg_bytes).unwrap();
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-1.0.0-win64.zip".to_string(),
+            asset_sha256: sha256_hex(&v1_bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let v2_cli = synthetic_pe(3, b"jbgit-v2-from-zip");
+    let zip_bytes = make_zip_bytes(&[
+        ("jbgit-2.0.0/jbgit.exe", &v2_cli),
+        ("jbgit-2.0.0/README.md", b"# readme"),
+    ]);
+
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![("jbgit-2.0.0-win64.zip", 2_000_000, zip_bytes, true)],
+    })
+    .await;
+
+    let sources = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let req = InstallRequest {
+        app_id: "acme/jbgit".to_string(),
+        asset_name: None,
+        custom_install_dir: None,
+        allow_unverified: None,
+        mode: InstallMode::Update,
+    };
+
+    let updated =
+        InstallEngine::install_or_update_with_sources(None, &state, sources, req, win_host())
+            .await
+            .expect("single-binary extraction from ZIP into shared bin must succeed");
+
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2_cli);
+    assert!(
+        !shared_bin.join("README.md").exists(),
+        "README.md from ZIP must not pollute shared bin directory"
+    );
+    assert_eq!(std::fs::read(&rg_exe).unwrap(), rg_bytes);
+    assert!(!portable_dir.exists());
+    assert_eq!(PathBuf::from(&updated.install_path), jbgit_exe);
+}
+
+#[tokio::test]
+async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let app_dir = tmp.path().join("MyApps").join("jbgit");
+    std::fs::create_dir_all(app_dir.join("data")).unwrap();
+    let jbgit_exe = app_dir.join("jbgit.exe");
+    let config_yaml = app_dir.join("config.yaml");
+    let history_db = app_dir.join("data").join("history.db");
+
+    std::fs::write(&jbgit_exe, synthetic_pe(3, b"jbgit-v1")).unwrap();
+    std::fs::write(&config_yaml, b"user: alice\ntheme: dark\n").unwrap();
+    std::fs::write(&history_db, b"sqlite-history-bytes").unwrap();
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "portable_zip".to_string(),
+            install_scope: String::new(),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-1.0.0-win64.zip".to_string(),
+            asset_sha256: "0".repeat(64),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let v2_cli = synthetic_pe(3, b"jbgit-v2-overlay");
+    let helper_dll = b"MZ-helper-v2";
+    let zip_bytes = make_zip_bytes(&[
+        ("jbgit-2.0.0/jbgit.exe", &v2_cli),
+        ("jbgit-2.0.0/helper.dll", helper_dll),
+    ]);
+
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![("jbgit-2.0.0-win64.zip", 2_000_000, zip_bytes, true)],
+    })
+    .await;
+
+    let sources = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let req = InstallRequest {
+        app_id: "acme/jbgit".to_string(),
+        asset_name: None,
+        custom_install_dir: None,
+        allow_unverified: None,
+        mode: InstallMode::Update,
+    };
+
+    let updated =
+        InstallEngine::install_or_update_with_sources(None, &state, sources, req, win_host())
+            .await
+            .expect("external dedicated directory overlay must succeed");
+
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2_cli);
+    assert_eq!(
+        std::fs::read(app_dir.join("helper.dll")).unwrap(),
+        helper_dll
+    );
+    assert_eq!(
+        std::fs::read(&config_yaml).unwrap(),
+        b"user: alice\ntheme: dark\n"
+    );
+    assert_eq!(std::fs::read(&history_db).unwrap(), b"sqlite-history-bytes");
+    assert_eq!(
+        updated.install_scope,
+        InstallScope::ExternalInplace.as_str()
+    );
+    assert!(!portable_dir.exists());
+}
+
+#[tokio::test]
+async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstalls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let app_id = "e2eowner/e2eportabletool";
+    let v1_exe = synthetic_pe(3, b"app-v1");
+    let v1_zip = make_zip_bytes(&[("app.exe", &v1_exe), ("old-plugin.dll", b"old-plugin-v1")]);
+
+    let srv_v1 = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![("e2eportabletool-1.0.0-win64.zip", 2_000_000, v1_zip, true)],
+    })
+    .await;
+
+    let installed_v1 = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv_v1.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.to_string(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: None,
+            mode: InstallMode::Install,
+        },
+        win_host(),
+    )
+    .await
+    .expect("fresh portable install must succeed");
+
+    let app_dir = portable_dir.join("e2eowner-e2eportabletool");
+    assert_eq!(
+        installed_v1.install_scope,
+        InstallScope::YeziPortable.as_str()
+    );
+    assert!(app_dir.join("app.exe").is_file());
+    assert!(app_dir.join("old-plugin.dll").is_file());
+    assert!(app_dir.join(".yezi-manifest.json").is_file());
+
+    // Simulate user data added inside the YeZi-managed directory.
+    std::fs::create_dir_all(app_dir.join("data")).unwrap();
+    std::fs::write(app_dir.join("config.json"), b"{\"port\":8080}").unwrap();
+    std::fs::write(app_dir.join("data/state.db"), b"user-db-payload").unwrap();
+
+    // Serve v2 release and clear detail cache timestamp? Auto update uses revalidated endpoint.
+    let v2_exe = synthetic_pe(3, b"app-v2");
+    let v2_zip = make_zip_bytes(&[("app.exe", &v2_exe), ("new-plugin.dll", b"new-plugin-v2")]);
+    let srv_v2 = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![("e2eportabletool-2.0.0-win64.zip", 2_000_000, v2_zip, true)],
+    })
+    .await;
+
+    let updated_v2 = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv_v2.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.to_string(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: None,
+            mode: InstallMode::Update,
+        },
+        win_host(),
+    )
+    .await
+    .expect("portable dir upgrade must succeed");
+
+    assert_eq!(updated_v2.version, "2.0.0");
+    assert_eq!(
+        updated_v2.install_scope,
+        InstallScope::YeziPortable.as_str()
+    );
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v2_exe);
+    assert!(
+        !app_dir.join("old-plugin.dll").exists(),
+        "stale v1 managed plugin must be pruned via manifest diff"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("new-plugin.dll")).unwrap(),
+        b"new-plugin-v2"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("config.json")).unwrap(),
+        b"{\"port\":8080}"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("data/state.db")).unwrap(),
+        b"user-db-payload"
+    );
+
+    let removed = InstallEngine::uninstall(&state, app_id)
+        .await
+        .expect("yezi portable uninstall must succeed");
+    assert!(removed);
+    assert!(
+        !app_dir.exists(),
+        "managed directory must be completely removed"
+    );
+}
+
+#[tokio::test]
+async fn e2e_format_mismatch_external_single_binary_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let shared_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let jbgit_exe = shared_bin.join("jbgit.exe");
+    let v1_bytes = synthetic_pe(3, b"jbgit-v1");
+    std::fs::write(&jbgit_exe, &v1_bytes).unwrap();
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-windows-amd64.exe".to_string(),
+            asset_sha256: sha256_hex(&v1_bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let setup_bytes = synthetic_pe(2, b"NullsoftInst");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![("jbgit-setup.exe", 5_000_000, setup_bytes, true)],
+    })
+    .await;
+
+    let err = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "acme/jbgit".to_string(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: None,
+            mode: InstallMode::Update,
+        },
+        win_host(),
+    )
+    .await
+    .expect_err("format mismatch must fail closed");
+
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("匹配的更新包") && err_msg.contains("setup_exe"),
+        "unexpected error: {err_msg}"
+    );
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v1_bytes);
+    assert!(!portable_dir.exists());
+}
+
+#[tokio::test]
+async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
+    let cases = [
+        (
+            "D:\\Users\\alice\\scoop\\apps\\jbgit\\current\\jbgit.exe",
+            win_host(),
+            "scoop update",
+        ),
+        (
+            "/opt/homebrew/Cellar/jbgit/1.0/bin/jbgit",
+            TargetHost {
+                os: DetectedOs::MacOS,
+                arch: DetectedArch::Aarch64,
+            },
+            "brew upgrade",
+        ),
+    ];
+
+    for (pm_path, host, expected_cmd) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, _dl, _portable) = setup_state(tmp.path());
+
+        seed_installed(
+            &state,
+            InstalledApp {
+                app_id: "acme/jbgit".to_string(),
+                app_name: "jbgit".to_string(),
+                version: "1.0.0".to_string(),
+                version_source: VersionSource::Auto,
+                installed_at: 1_700_000_000,
+                install_method: "system_import".to_string(),
+                install_scope: String::new(),
+                install_path: pm_path.to_string(),
+                asset_name: "jbgit".to_string(),
+                asset_sha256: String::new(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            },
+        );
+
+        let srv = serve(|_| Reply::ok("{}")).await;
+        let err = InstallEngine::install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "acme/jbgit".to_string(),
+                asset_name: None,
+                custom_install_dir: None,
+                allow_unverified: None,
+                mode: InstallMode::Update,
+            },
+            host,
+        )
+        .await
+        .expect_err("external PM managed app must be blocked");
+
+        let err_msg = err.to_string();
+        assert!(
+            err_msg.contains(expected_cmd),
+            "expected `{expected_cmd}` in error `{err_msg}`"
+        );
+        assert_eq!(
+            srv.hits(),
+            0,
+            "external PM block must perform zero HTTP calls"
+        );
+    }
+}
+
+#[test]
+fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
+    // 1. macOS existing ~/Applications/Foo.app updates in-place inside ~/Applications (not /Applications)
+    let mac_host = TargetHost {
+        os: DetectedOs::MacOS,
+        arch: DetectedArch::Aarch64,
+    };
+    let existing_mac = InstalledApp {
+        app_id: "acme/foo".to_string(),
+        app_name: "Foo".to_string(),
+        version: "1.0.0".to_string(),
+        version_source: VersionSource::Auto,
+        installed_at: 1_700_000_000,
+        install_method: "dmg".to_string(),
+        install_scope: String::new(),
+        install_path: "/Users/alice/Applications/Foo.app".to_string(),
+        asset_name: "Foo-1.0.0-arm64.dmg".to_string(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    let mac_ctx = LayoutProbeContext {
+        host: mac_host,
+        owned_portable_dirs: Vec::new(),
+        custom_scan_dirs: Vec::new(),
+        app_tokens: vec!["foo".to_string()],
+    };
+    let mac_layout = inspect_existing_layout(&existing_mac, &mac_ctx);
+    assert!(matches!(
+        mac_layout,
+        InstalledLayout::MacAppBundle {
+            is_yezi_managed: false,
+            ..
+        }
+    ));
+
+    let mac_asset = ReleaseAsset {
+        name: "Foo-2.0.0-arm64.app.zip".to_string(),
+        download_url: "https://example.com/Foo.app.zip".to_string(),
+        size_bytes: 5_000_000,
+        sha256: Some("a".repeat(64)),
+        os: "macos".to_string(),
+        arch: "aarch64".to_string(),
+        kind: AssetKind::PortableZip.as_str().to_string(),
+        recommended: true,
+    };
+    let mac_plan = build_install_plan(
+        "acme/foo",
+        InstallMode::Update,
+        &mac_layout,
+        &mac_asset,
+        None,
+        mac_host,
+        None,
+        None,
+        Some(Path::new("/Applications")),
+        false,
+    )
+    .expect("macOS .app.zip update plan must succeed");
+    assert_eq!(mac_plan.target_scope, InstallScope::ExternalInplace);
+    match mac_plan.strategy {
+        InstallStrategy::MacAppBundleSwap {
+            target_parent_dir,
+            existing_bundle,
+            ..
+        } => {
+            assert_eq!(
+                target_parent_dir,
+                PathBuf::from("/Users/alice/Applications")
+            );
+            assert_eq!(
+                existing_bundle,
+                Some(PathBuf::from("/Users/alice/Applications/Foo.app"))
+            );
+        }
+        other => panic!("expected MacAppBundleSwap, got {other:?}"),
+    }
+
+    // 2. Linux AppImage update preserves exact ~/Applications/Obsidian-1.7.0.AppImage & places atomically
+    let tmp = tempfile::tempdir().unwrap();
+    let linux_apps = tmp.path().join("Applications");
+    std::fs::create_dir_all(&linux_apps).unwrap();
+    let existing_appimage = linux_apps.join("Obsidian-1.7.0.AppImage");
+    std::fs::write(&existing_appimage, b"appimage-v1.7.0").unwrap();
+
+    let linux_host = TargetHost {
+        os: DetectedOs::Linux,
+        arch: DetectedArch::X86_64,
+    };
+    let existing_linux = InstalledApp {
+        app_id: "obsidianmd/obsidian-releases".to_string(),
+        app_name: "Obsidian".to_string(),
+        version: "1.7.0".to_string(),
+        version_source: VersionSource::Auto,
+        installed_at: 1_700_000_000,
+        install_method: "appimage".to_string(),
+        install_scope: String::new(),
+        install_path: existing_appimage.to_string_lossy().into_owned(),
+        asset_name: "Obsidian-1.7.0.AppImage".to_string(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    let linux_ctx = LayoutProbeContext {
+        host: linux_host,
+        owned_portable_dirs: vec![tmp.path().join("yezi-apps").join("obsidian")],
+        custom_scan_dirs: Vec::new(),
+        app_tokens: vec!["obsidian".to_string()],
+    };
+    let linux_layout = inspect_existing_layout(&existing_linux, &linux_ctx);
+    assert!(matches!(
+        linux_layout,
+        InstalledLayout::LinuxAppImage {
+            is_yezi_managed: false,
+            ..
+        }
+    ));
+
+    let appimage_asset = ReleaseAsset {
+        name: "Obsidian-1.8.0.AppImage".to_string(),
+        download_url: "https://example.com/Obsidian-1.8.0.AppImage".to_string(),
+        size_bytes: 80_000_000,
+        sha256: Some("b".repeat(64)),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        kind: AssetKind::AppImage.as_str().to_string(),
+        recommended: true,
+    };
+
+    let update_plan = build_install_plan(
+        "obsidianmd/obsidian-releases",
+        InstallMode::Update,
+        &linux_layout,
+        &appimage_asset,
+        None,
+        linux_host,
+        None,
+        None,
+        None,
+        false,
+    )
+    .expect("Linux external AppImage update plan");
+    assert_eq!(update_plan.target_scope, InstallScope::ExternalInplace);
+    match &update_plan.strategy {
+        InstallStrategy::LinuxAppImagePlace {
+            target_file,
+            is_upgrade,
+            ..
+        } => {
+            assert_eq!(target_file, &existing_appimage);
+            assert!(*is_upgrade);
+        }
+        other => panic!("expected LinuxAppImagePlace, got {other:?}"),
+    }
+
+    // Exercise atomic file swap placement directly without executing the AppImage binary.
+    let downloaded_new = tmp.path().join("Obsidian-1.8.0.AppImage");
+    std::fs::write(&downloaded_new, b"appimage-v1.8.0").unwrap();
+    let placed = inplace::atomic_swap_file(&downloaded_new, &existing_appimage)
+        .expect("atomic swap AppImage file");
+    assert_eq!(placed, existing_appimage);
+    assert_eq!(
+        std::fs::read(&existing_appimage).unwrap(),
+        b"appimage-v1.8.0"
+    );
+
+    // 3. Fresh Linux AppImage install places cleanly into managed portable_dir without launching
+    let fresh_portable = tmp.path().join("yezi-portable");
+    let fresh_plan = build_install_plan(
+        "obsidianmd/obsidian-releases",
+        InstallMode::Install,
+        &InstalledLayout::None,
+        &appimage_asset,
+        None,
+        linux_host,
+        None,
+        Some(&fresh_portable.to_string_lossy()),
+        None,
+        false,
+    )
+    .expect("fresh Linux AppImage install plan");
+    assert_eq!(fresh_plan.target_scope, InstallScope::YeziPortable);
+    match fresh_plan.strategy {
+        InstallStrategy::LinuxAppImagePlace {
+            target_file,
+            is_upgrade,
+            ..
+        } => {
+            assert!(!is_upgrade);
+            assert!(target_file.starts_with(&fresh_portable));
+            assert!(target_file
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(".AppImage"));
+        }
+        other => panic!("expected LinuxAppImagePlace, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn e2e_concurrent_install_lock_rejects_second_operation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, _portable) = setup_state(tmp.path());
+    let shared = Arc::new(state);
+
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let jbgit_exe = bin_dir.join("jbgit.exe");
+    let v1 = synthetic_pe(3, b"v1");
+    std::fs::write(&jbgit_exe, &v1).unwrap();
+    seed_installed(
+        &shared,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-windows-amd64.exe".to_string(),
+            asset_sha256: sha256_hex(&v1),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let v2 = synthetic_pe(3, b"v2");
+    let v2_sum = sha256_hex(&v2);
+    let gate_entered = Arc::new(tokio::sync::Notify::new());
+    let gate_release = Arc::new(tokio::sync::Notify::new());
+
+    // Dedicated slow local TCP server that holds the /dl/jbgit-windows-amd64.exe request until released.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let entered_tx = gate_entered.clone();
+    let release_rx = gate_release.clone();
+    let v2_for_srv = v2.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let entered_tx = entered_tx.clone();
+            let release_rx = release_rx.clone();
+            let v2_bytes = v2_for_srv.clone();
+            let v2_sum = v2_sum.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("");
+                let origin = format!("http://{addr}");
+                let body: Vec<u8> = if path == "/dl/jbgit-windows-amd64.exe" {
+                    entered_tx.notify_one();
+                    release_rx.notified().await;
+                    v2_bytes
+                } else if path == "/dl/SHA256SUMS" {
+                    format!("{v2_sum}  jbgit-windows-amd64.exe\n").into_bytes()
+                } else if path.contains("/releases") {
+                    serde_json::json!({
+                        "tag_name": "2.0.0",
+                        "body": "v2",
+                        "assets": [
+                            {
+                                "name": "jbgit-windows-amd64.exe",
+                                "size": 2_000_000,
+                                "browser_download_url": format!("{origin}/dl/jbgit-windows-amd64.exe")
+                            },
+                            {
+                                "name": "jbgit-linux-amd64",
+                                "size": 2_000_000,
+                                "browser_download_url": format!("{origin}/dl/jbgit-linux-amd64")
+                            },
+                            {
+                                "name": "SHA256SUMS",
+                                "size": 128,
+                                "browser_download_url": format!("{origin}/dl/SHA256SUMS")
+                            }
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes()
+                } else if path.contains("/readme") {
+                    b"# jbgit".to_vec()
+                } else {
+                    br#"{"name":"jbgit","stargazers_count":1,"forks_count":0,"default_branch":"main"}"#
+                        .to_vec()
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let state1 = shared.clone();
+    let base1 = base_url.clone();
+    let first = tokio::spawn(async move {
+        InstallEngine::install_or_update_with_sources(
+            None,
+            &state1,
+            DetailSources {
+                github_api_base: Some(&base1),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "acme/jbgit".to_string(),
+                asset_name: None,
+                custom_install_dir: None,
+                allow_unverified: None,
+                mode: InstallMode::Update,
+            },
+            win_host(),
+        )
+        .await
+    });
+
+    gate_entered.notified().await;
+
+    let second_err = InstallEngine::install_or_update_with_sources(
+        None,
+        &shared,
+        DetailSources {
+            github_api_base: Some(&base_url),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "ACME/JBGIT".to_string(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: None,
+            mode: InstallMode::Update,
+        },
+        win_host(),
+    )
+    .await
+    .expect_err("overlapping operation on same canonical app_id must fail");
+    let second_msg = second_err.to_string();
+    assert!(
+        second_msg.contains("正在安装") || second_msg.contains("正在"),
+        "unexpected lock error: {second_msg}"
+    );
+
+    gate_release.notify_waiters();
+    let first_res = first
+        .await
+        .unwrap()
+        .expect("first operation must finish cleanly once gate releases");
+    assert_eq!(first_res.version, "2.0.0");
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2);
+}

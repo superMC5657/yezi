@@ -206,7 +206,7 @@ export function useUpdatesState({
       return;
     }
     try {
-      const updatedApp = await tauriApi.installApp(id);
+      const updatedApp = await tauriApi.installApp(id, undefined, undefined, undefined, 'update');
       const key = normalizeId(id);
       setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
       setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
@@ -286,7 +286,13 @@ export function useUpdatesState({
               failCount++;
             }
           } else {
-            const updatedApp = await tauriApi.installApp(u.app_id);
+            const updatedApp = await tauriApi.installApp(
+              u.app_id,
+              undefined,
+              undefined,
+              undefined,
+              'update',
+            );
             const key = normalizeId(u.app_id);
             setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
             updatedIds.add(key);

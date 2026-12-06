@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   DownloadAssetResult,
   DownloadProgressPayload,
+  InstallMode,
   InstalledApp,
   UpdateCheckProgressPayload,
   UpdateItem,
@@ -20,12 +21,14 @@ export async function installApp(
   customInstallDir?: string,
   // 无校验清单资产默认被后端拒绝，仅在用户确认后传 true 放行。
   allowUnverified?: boolean,
+  mode?: InstallMode,
 ): Promise<InstalledApp> {
   return tauriInvoke<InstalledApp>(CMD.installApp, {
     appId,
     assetName: assetName || null,
     customInstallDir: customInstallDir || null,
     allowUnverified: allowUnverified ?? null,
+    mode: mode ?? null,
   });
 }
 

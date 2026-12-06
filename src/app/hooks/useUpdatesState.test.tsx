@@ -192,7 +192,7 @@ describe('useUpdatesState：单项与规则动作', () => {
       await rendered.result.current.handleApplyUpdate('acme/atlas');
     });
 
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update');
     expect(deps.setInstalledApps).toHaveBeenCalled();
     expect(rendered.result.current.updates).toEqual([makeUpdate('beta/bravo')]);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.update_success'), 'success');
@@ -273,7 +273,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
       await rendered.result.current.handleBatchUpdateAll([a]);
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update');
     expect(rendered.result.current.updates).toEqual([b]);
   });
 

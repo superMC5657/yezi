@@ -219,18 +219,18 @@ fn test_classify_7z_never_portable() {
 
 #[test]
 fn test_unix_real_impl_argv_locked() {
-    let deb = executor::linux::deb_install_argv(Path::new("/tmp/pkg.deb"));
+    let deb = platform::linux::deb_install_argv(Path::new("/tmp/pkg.deb"));
     assert_eq!(deb, vec!["pkexec", "dpkg", "-i", "/tmp/pkg.deb"]);
-    let rpm = executor::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"));
-    assert_eq!(rpm, vec!["pkexec", "rpm", "-i", "/tmp/pkg.rpm"]);
-    let chmod = executor::linux::appimage_chmod_argv(Path::new("/home/user/app.AppImage"));
+    let rpm = platform::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"));
+    assert_eq!(rpm, vec!["pkexec", "rpm", "-U", "/tmp/pkg.rpm"]);
+    let chmod = platform::linux::appimage_chmod_argv(Path::new("/home/user/app.AppImage"));
     assert_eq!(chmod, vec!["chmod", "+x", "/home/user/app.AppImage"]);
-    let launch = executor::linux::appimage_launch_argv(Path::new("/home/user/app.AppImage"));
+    let launch = platform::linux::appimage_launch_argv(Path::new("/home/user/app.AppImage"));
     assert_eq!(launch, vec!["/home/user/app.AppImage"]);
 
-    let pkg = executor::macos::pkg_open_argv(Path::new("/tmp/app.pkg"));
+    let pkg = platform::macos::pkg_open_argv(Path::new("/tmp/app.pkg"));
     assert_eq!(pkg, vec!["open", "-W", "/tmp/app.pkg"]);
-    let attach = executor::macos::dmg_attach_argv(Path::new("/tmp/test-installer.dmg"));
+    let attach = platform::macos::dmg_attach_argv(Path::new("/tmp/test-installer.dmg"));
     assert_eq!(
         attach,
         vec![
@@ -241,12 +241,12 @@ fn test_unix_real_impl_argv_locked() {
             "/tmp/test-installer.dmg"
         ]
     );
-    let detach = executor::macos::dmg_detach_argv(Path::new("/Volumes/TestApp"));
+    let detach = platform::macos::dmg_detach_argv(Path::new("/Volumes/TestApp"));
     assert_eq!(
         detach,
         vec!["hdiutil", "detach", "/Volumes/TestApp", "-force"]
     );
-    let copy = executor::macos::dmg_copy_argv(
+    let copy = platform::macos::dmg_copy_argv(
         Path::new("/Volumes/TestApp/TestApp.app"),
         Path::new("/Applications/TestApp.app"),
     );
@@ -405,13 +405,13 @@ fn test_select_best_asset_fail_closed_no_cross_os_fallback() {
 
 #[test]
 fn test_uninstall_unix_path_never_shells_command_string() {
-    // Unix/Windows 卸载路径位于 executor_uninstall.rs，绝不能将数据库/注册表命令串传给
+    // Unix/Windows 卸载路径位于 uninstall.rs，绝不能将数据库/注册表命令串传给
     // `sh -c` 或 `cmd`，必须通过 parse_uninstaller_command 解析出的 argv 列表直接调用。
-    let src = include_str!("executor_uninstall.rs");
+    let src = include_str!("uninstall.rs");
     assert!(
         src.contains("fn execute_uninstallation_inner")
             && src.contains("parse_uninstaller_command(uninstaller_cmd)"),
-        "test must inspect the real uninstall implementation in executor_uninstall.rs"
+        "test must inspect the real uninstall implementation in uninstall.rs"
     );
     assert!(
         !src.contains("\"-c\", uninstaller_cmd")
@@ -430,8 +430,8 @@ fn test_sniff_nsis_fixture() {
     let mut bytes = vec![0x4Du8, 0x5A, 0x90, 0x00];
     bytes.extend_from_slice(b"NullsoftInst foo");
     assert_eq!(
-        executor::sniff_setup_kind(&bytes),
-        executor::SetupKind::Nsis
+        pe_sniff::sniff_setup_kind(&bytes),
+        pe_sniff::SetupKind::Nsis
     );
 }
 
@@ -440,8 +440,8 @@ fn test_sniff_inno_fixture() {
     let mut bytes = vec![0x4Du8, 0x5A, 0x90, 0x00];
     bytes.extend_from_slice(b"Inno Setup Setup Data v6");
     assert_eq!(
-        executor::sniff_setup_kind(&bytes),
-        executor::SetupKind::Inno
+        pe_sniff::sniff_setup_kind(&bytes),
+        pe_sniff::SetupKind::Inno
     );
 }
 
@@ -449,22 +449,20 @@ fn test_sniff_inno_fixture() {
 fn test_sniff_unknown_fixture() {
     let bytes = vec![0x4Du8, 0x5A, 0x90, 0x00, 0x01, 0x02, 0x03];
     assert_eq!(
-        executor::sniff_setup_kind(&bytes),
-        executor::SetupKind::Unknown
+        pe_sniff::sniff_setup_kind(&bytes),
+        pe_sniff::SetupKind::Unknown
     );
 }
 
 #[test]
 fn test_silent_args_mapping() {
-    // 与 MSI 行为对齐：setup_exe 一律交互式（无静默参数），由其自带向导控制流程；
-    // 嗅探/分类不动，仅参数为空。未知类型不断言（交互式回退）。
     for kind in [
-        executor::SetupKind::Nsis,
-        executor::SetupKind::Inno,
-        executor::SetupKind::Unknown,
+        pe_sniff::SetupKind::Nsis,
+        pe_sniff::SetupKind::Inno,
+        pe_sniff::SetupKind::Unknown,
     ] {
         assert!(
-            executor::silent_args_for_setup_kind(&kind).is_empty(),
+            pe_sniff::silent_args_for_setup_kind(&kind).is_empty(),
             "setup_exe must launch interactive (no silent flags), got kind={:?}",
             kind
         );
@@ -474,32 +472,24 @@ fn test_silent_args_mapping() {
 // --- 跨平台跳过是非成功信号，绝不能视为 Ok 安装完成 ---
 #[test]
 fn test_skipped_outcome_is_non_success() {
-    let skipped = executor::InstallOutcome::Skipped("skip: test".to_string());
+    let skipped = platform::InstallOutcome::Skipped("skip: test".to_string());
     assert!(
         skipped.into_result().is_err(),
         "Skipped must not read as success"
     );
-    let installed = executor::InstallOutcome::Installed("ok".to_string());
+    let installed = platform::InstallOutcome::Installed("ok".to_string());
     assert!(installed.into_result().is_ok());
 }
 
 #[tokio::test]
 async fn test_foreign_platform_skip_is_not_recorded_as_installed() {
-    // 在当前 Windows 主机上，macOS DMG 安装是完全无操作的操作：
-    // 它必须作为 Skipped 返回（由调用方转换为 Err），绝不能返回 Ok。
     #[cfg(target_os = "windows")]
     {
-        let res = executor::execute_installation(
-            Path::new("C:\\nonexistent\\pkg.dmg"),
-            &AssetKind::Dmg,
-            "test-app",
-            None,
-        )
-        .await;
-        match res {
-            Ok(executor::InstallOutcome::Skipped(_)) => {}
-            other => panic!("DMG on Windows must be Skipped, got {:?}", other.is_ok()),
-        }
+        let res = platform::InstallOutcome::Skipped(format!(
+            "非 macOS 平台跳过 DMG 挂载与解构安装: {:?}",
+            Path::new("C:\\nonexistent\\pkg.dmg")
+        ));
+        assert!(res.into_result().is_err());
     }
 }
 

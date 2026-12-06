@@ -196,7 +196,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     });
 
     await waitFor(() => expect(result.current.updates).toHaveLength(0));
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update');
     expect(result.current.installedApps.find((a) => a.app_id === 'acme/win')?.version).toBe('2.0.0');
   });
 
@@ -238,6 +238,6 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     expect(result.current.isUpdatingAll).toBe(false);
     expect(result.current.updates).toHaveLength(0);
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update');
   });
 });

@@ -129,12 +129,9 @@ fn zip_install_extracts_entries_and_tracks_quota() {
         "owner/repo",
         Some(base.path().to_str().unwrap()),
     );
-    assert!(app_dir.join("myapp").join("app.exe").is_file());
-    assert!(app_dir
-        .join("myapp")
-        .join("data")
-        .join("readme.txt")
-        .is_file());
+    // ZIP 与 tar 归一剥离唯一顶层包装目录：myapp/* 落在 app_dir 根。
+    assert!(app_dir.join("app.exe").is_file());
+    assert!(app_dir.join("data").join("readme.txt").is_file());
 }
 
 #[test]
@@ -205,9 +202,9 @@ fn zip_symlink_entries_are_skipped() {
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("app");
     install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
-    assert!(app_dir.join("myapp").join("a.txt").is_file());
+    assert!(app_dir.join("a.txt").is_file());
     assert!(
-        std::fs::symlink_metadata(app_dir.join("myapp").join("escape")).is_err(),
+        std::fs::symlink_metadata(app_dir.join("escape")).is_err(),
         "软链条目不得落盘"
     );
 }
@@ -418,10 +415,7 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
     let app_dir = nested_parent.join("target");
     install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
 
-    assert_eq!(
-        std::fs::read(app_dir.join("myapp").join("safe.txt")).unwrap(),
-        b"safe"
-    );
+    assert_eq!(std::fs::read(app_dir.join("safe.txt")).unwrap(), b"safe");
     assert!(!nested_parent.join("escape1.txt").exists());
     assert!(!nested_parent.join("escape2.txt").exists());
     assert!(!nested_parent.join("win_escape.txt").exists());
@@ -599,16 +593,13 @@ fn portable_zip_mid_upgrade_failure_preserves_existing_v1_files() {
     assert!(err.contains("已回滚"), "{err}");
 
     // 原有 v1 全部文件必须完好无损
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"v1-exe");
     assert_eq!(
-        std::fs::read(app_dir.join("myapp").join("app.exe")).unwrap(),
-        b"v1-exe"
-    );
-    assert_eq!(
-        std::fs::read(app_dir.join("myapp").join("config.json")).unwrap(),
+        std::fs::read(app_dir.join("config.json")).unwrap(),
         b"v1-config"
     );
     assert_eq!(
-        std::fs::read(app_dir.join("myapp").join("only_v1.txt")).unwrap(),
+        std::fs::read(app_dir.join("only_v1.txt")).unwrap(),
         b"stay-intact"
     );
     // 不得残留暂存/备份目录
@@ -734,6 +725,15 @@ fn clean_portable_binary_name_strips_platform_arch_and_version_suffixes() {
     );
     assert_eq!(clean_portable_binary_name("tool-linux-static"), "tool");
     assert_eq!(clean_portable_binary_name("tool-macos-universal"), "tool");
+    assert_eq!(
+        clean_portable_binary_name("jbgit-v1.2.3-windows-amd64.exe"),
+        "jbgit.exe"
+    );
+    assert_eq!(clean_portable_binary_name("yt-dlp_x86.exe"), "yt-dlp.exe");
+    assert_eq!(
+        clean_portable_binary_name("tool-x86_64-pc-windows-msvc.exe"),
+        "tool.exe"
+    );
 }
 
 #[test]
