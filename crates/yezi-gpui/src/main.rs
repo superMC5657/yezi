@@ -2,7 +2,9 @@
 
 pub mod app_runtime;
 pub mod assets;
+pub mod components;
 pub mod i18n;
+pub mod stores;
 pub mod theme;
 pub mod window;
 
