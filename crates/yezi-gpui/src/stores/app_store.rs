@@ -1,0 +1,1479 @@
+//! 全局响应式根状态协调器（`AppStore`）：
+//! 统一装载启动快照、消费 10 类 `CoreEvent` 与 `Lagged` 快照重建、
+//! 分发 8 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
+
+use crate::app_runtime::{
+    on_core_event, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
+};
+use crate::components::{ToastStore, TOAST_MAX_QUEUE};
+use crate::i18n::{t, t_args, Locale};
+use crate::stores::app_event::{AppEvent, ToastSpec};
+use crate::stores::catalog_store::CatalogStore;
+use crate::stores::download_store::{DownloadStore, DownloadTaskMeta};
+use crate::stores::icon_store::{
+    is_local_image_path, is_remote_http_url, AdmitIconHitArgs, IconStore,
+};
+use crate::stores::library_store::LibraryStore;
+use crate::stores::navigation::{OpenModal, ViewType};
+use crate::stores::platform_filter::{
+    select_list_lite_targets, PlatformCounts, PlatformFilterStore, PlatformId, LITE_BATCH_SIZE,
+    LITE_TARGET_CAP, UI_PREF_PLATFORM_FILTER_KEY,
+};
+use crate::stores::selectors::{
+    build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
+    select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
+    select_platform_filtered_updates, sidebar_favorites_count, sidebar_pending_count,
+    sidebar_updates_count, PendingGroupCounts,
+};
+use crate::theme::{set_font_scale, set_theme_preference, set_ui_scale, NoticeTone, YeziTheme};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use yezi_core::db::{CustomAppEntry, UI_PREF_PLATFORM_FILTER, UI_PREF_RECENT_VIEWS_MASK};
+use yezi_core::events::CoreEvent;
+use yezi_core::forge::canonical_lookup_id;
+use yezi_core::github::models::CatalogItem;
+use yezi_core::models::{
+    AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
+};
+use yezi_core::oauth::OAuthUser;
+use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
+use yezi_core::services::RecentlyViewedApp;
+
+#[derive(Clone)]
+struct GlobalAppStore(Entity<AppStore>);
+
+impl Global for GlobalAppStore {}
+
+/// 启动期一次性快照批次（后台线程装配，主线程一次性合入）。
+struct StartupSyncSnapshot {
+    settings: HashMap<String, String>,
+    favorites: Vec<String>,
+    watched: Vec<WatchedApp>,
+    watch_notifications: Vec<WatchUpdatedPayload>,
+    cached_updates: Vec<UpdateItem>,
+    update_rules: Vec<UpdateRule>,
+    custom_entries: Vec<CustomAppEntry>,
+    downloads: Vec<yezi_core::models::DownloadTask>,
+    catalog_apps: Vec<AppSummary>,
+    installed_apps: Vec<InstalledApp>,
+    recent_views: Vec<RecentlyViewedApp>,
+    oauth_user: Option<OAuthUser>,
+    startup_catalog_synced: bool,
+}
+
+/// 下载任务元数据解析（分离借用以兼容 `self.downloads` 可变更新）。
+fn resolve_download_meta_from(
+    catalog: &CatalogStore,
+    library: &LibraryStore,
+    key: &str,
+    raw_id: &str,
+) -> DownloadTaskMeta {
+    let lookup_key = canonical_lookup_id(key);
+    let summary = catalog
+        .full_merged_catalog_apps
+        .iter()
+        .find(|a| canonical_lookup_id(&a.core.id) == lookup_key)
+        .or_else(|| catalog.find_by_id(raw_id));
+    if let Some(s) = summary {
+        return DownloadTaskMeta {
+            app_name: s.core.name.clone(),
+            icon: (!s.core.icon.trim().is_empty()).then(|| s.core.icon.clone()),
+            icon_bg: (!s.core.icon_bg.trim().is_empty()).then(|| s.core.icon_bg.clone()),
+        };
+    }
+    if let Some(inst) = library
+        .installed_apps
+        .iter()
+        .find(|i| canonical_lookup_id(&i.app_id) == lookup_key)
+    {
+        return DownloadTaskMeta {
+            app_name: inst.app_name.clone(),
+            icon: inst.icon.clone(),
+            icon_bg: inst.icon_bg.clone(),
+        };
+    }
+    DownloadTaskMeta {
+        app_name: raw_id.split('/').next_back().unwrap_or(raw_id).to_string(),
+        icon: None,
+        icon_bg: None,
+    }
+}
+
+/// 应用全局响应式根状态 Store（GPUI `Entity<AppStore>` + `EventEmitter<AppEvent>`）。
+pub struct AppStore {
+    pub catalog: CatalogStore,
+    pub platform_filter: PlatformFilterStore,
+    pub library: LibraryStore,
+    pub downloads: DownloadStore,
+    pub navigation: crate::stores::navigation::NavigationStore,
+    toast_store: Option<Entity<ToastStore>>,
+    icon_store: Option<Entity<IconStore>>,
+    core_subs: Vec<CoreEventSubscription>,
+    startup_loaded: bool,
+    live_catalog_sync_received: bool,
+    catalog_load_seq: u64,
+    custom_reload_seq: u64,
+    installed_hydrate_seq: u64,
+}
+
+impl EventEmitter<AppEvent> for AppStore {}
+
+impl AppStore {
+    /// 构造 `AppStore` 并绑定全局 `IconStore` / `ToastStore`；不主动触发异步加载（供单测灵活控制）。
+    pub fn new(cx: &mut App) -> Self {
+        let icon_store = Some(match IconStore::try_global(cx) {
+            Some(existing) => existing,
+            None => {
+                let entity = cx.new(|_| IconStore::new());
+                IconStore::install_global(cx, entity.clone());
+                entity
+            }
+        });
+        let toast_store = Some(match ToastStore::try_global(cx) {
+            Some(existing) => existing,
+            None => {
+                let entity = cx.new(|_| ToastStore::new());
+                ToastStore::install_global(cx, entity.clone());
+                entity
+            }
+        });
+
+        let mut store = Self {
+            catalog: CatalogStore::new(),
+            platform_filter: PlatformFilterStore::new(),
+            library: LibraryStore::new(),
+            downloads: DownloadStore::new(),
+            navigation: crate::stores::navigation::NavigationStore::new(),
+            toast_store,
+            icon_store,
+            core_subs: Vec::new(),
+            startup_loaded: false,
+            live_catalog_sync_received: false,
+            catalog_load_seq: 0,
+            custom_reload_seq: 0,
+            installed_hydrate_seq: 0,
+        };
+
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            store.load_ui_prefs_sync(&global.core);
+        }
+        store
+    }
+
+    /// 初始化全局 `AppStore`、挂载 `CoreEvent` 与 `resync_snapshot` 监听器并开始装载启动快照。
+    pub fn init(cx: &mut App) -> Entity<Self> {
+        let entity = cx.new(|cx| Self::new(cx));
+        Self::install_global(cx, entity.clone());
+
+        let weak_ev = entity.downgrade();
+        let ev_sub = on_core_event(cx, move |event, cx| {
+            let _ = weak_ev.update(cx, |store, cx| {
+                store.handle_core_event(event, cx);
+            });
+        });
+
+        let weak_resync = entity.downgrade();
+        let resync_sub = on_resync_snapshot(cx, move |snapshot, cx| {
+            let _ = weak_resync.update(cx, |store, cx| {
+                store.handle_resync_snapshot(snapshot, cx);
+            });
+        });
+
+        entity.update(cx, |store, cx| {
+            store.core_subs.push(ev_sub);
+            store.core_subs.push(resync_sub);
+            if YeziGlobal::try_global(cx).is_some() {
+                store.load_startup_snapshot(cx);
+            }
+        });
+
+        entity
+    }
+
+    pub fn install_global(cx: &mut App, store: Entity<Self>) {
+        cx.set_global(GlobalAppStore(store));
+    }
+
+    pub fn global(cx: &App) -> &Entity<Self> {
+        &cx.global::<GlobalAppStore>().0
+    }
+
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalAppStore>().map(|g| g.0.clone())
+    }
+
+    pub fn toast_store(&self) -> Option<Entity<ToastStore>> {
+        self.toast_store.clone()
+    }
+
+    pub fn icon_store(&self) -> Option<Entity<IconStore>> {
+        self.icon_store.clone()
+    }
+
+    pub fn is_startup_loaded(&self) -> bool {
+        self.startup_loaded
+    }
+
+    fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
+        let settings = core.settings();
+        let raw_platform = settings
+            .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                settings
+                    .ui_prefs_get(UI_PREF_PLATFORM_FILTER)
+                    .ok()
+                    .flatten()
+            });
+        self.platform_filter.load_from_pref(raw_platform.as_deref());
+
+        let raw_mask = settings
+            .ui_prefs_get(UI_PREF_RECENT_VIEWS_MASK)
+            .ok()
+            .flatten();
+        self.catalog.recent_views_mask =
+            crate::stores::catalog_store::RecentViewsMask::from_json(raw_mask.as_deref());
+    }
+
+    fn persist_platform_filter(&self, cx: &App) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let serialized = self.platform_filter.serialize_selected();
+        if let Err(err) = global
+            .core
+            .settings()
+            .ui_prefs_set(UI_PREF_PLATFORM_FILTER_KEY, &serialized)
+        {
+            log::warn!(target: "app", "failed to persist platform filter ui_pref: {err}");
+        }
+    }
+
+    fn persist_recent_views_mask(&self, cx: &App) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let serialized = self.catalog.recent_views_mask.to_json();
+        if let Err(err) = global
+            .core
+            .settings()
+            .ui_prefs_set(UI_PREF_RECENT_VIEWS_MASK, &serialized)
+        {
+            log::warn!(target: "app", "failed to persist recent views mask ui_pref: {err}");
+        }
+    }
+
+    /// 启动快照装载：`search_apps("")` + `consume_startup_catalog_synced` + `get_settings` + `get_favorites` +
+    /// `get_watched_apps` + `get_watch_notifications` + `get_installed_apps` + `get_cached_updates` +
+    /// `get_update_rules` + `list_custom_apps` + `get_recently_viewed_apps` + `get_oauth_user` + Top 30 图标预热。
+    pub fn load_startup_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move {
+                let settings = core.settings().get_settings().unwrap_or_default();
+                let favorites = core.social().get_favorites().unwrap_or_default();
+                let watched = core.social().get_watched_apps().unwrap_or_default();
+                let watch_notifications =
+                    core.social().get_watch_notifications().unwrap_or_default();
+                let cached_updates = core.updates().get_cached_updates().unwrap_or_default();
+                let update_rules = core.updates().get_update_rules().unwrap_or_default();
+                let custom_entries = core.custom().list_custom_apps(true).unwrap_or_default();
+                let downloads = core.installer().downloads_snapshot();
+
+                let catalog_facade = core.catalog();
+                let installer_facade = core.installer();
+                let social_facade = core.social();
+                let oauth_facade = core.oauth();
+                let (catalog_res, installed_res, recent_res, oauth_res) = tokio::join!(
+                    catalog_facade.search_apps("", None, None),
+                    installer_facade.get_installed_apps(),
+                    social_facade.get_recently_viewed_apps(),
+                    oauth_facade.get_oauth_user(),
+                );
+                let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
+
+                StartupSyncSnapshot {
+                    settings,
+                    favorites,
+                    watched,
+                    watch_notifications,
+                    cached_updates,
+                    update_rules,
+                    custom_entries,
+                    downloads,
+                    catalog_apps: catalog_res.unwrap_or_default(),
+                    installed_apps: installed_res.unwrap_or_default(),
+                    recent_views: recent_res.unwrap_or_default(),
+                    oauth_user: oauth_res.ok().flatten(),
+                    startup_catalog_synced,
+                }
+            },
+            |this, snap, cx| {
+                this.apply_persisted_settings_map(&snap.settings, cx);
+                this.library.set_favorites_from_raw(&snap.favorites);
+                this.library.set_watched_from_entries(&snap.watched);
+                this.library
+                    .merge_watch_notifications(snap.watch_notifications);
+                this.library.updates = snap.cached_updates;
+                this.library.update_rules = snap.update_rules;
+                this.library
+                    .set_custom_app_entries(snap.custom_entries.clone());
+                this.catalog
+                    .sync_local_library_from_entries(&snap.custom_entries);
+                this.catalog.set_full_catalog_apps(snap.catalog_apps);
+                this.library.set_installed_apps(snap.installed_apps);
+                this.catalog.set_recently_viewed(snap.recent_views);
+                this.library.oauth_user = snap.oauth_user;
+                let catalog_ref = &this.catalog;
+                let library_ref = &this.library;
+                this.downloads
+                    .apply_resync_snapshot(&snap.downloads, |key| {
+                        resolve_download_meta_from(catalog_ref, library_ref, key, key)
+                    });
+                this.startup_loaded = true;
+
+                this.preheat_top_30_icons(cx);
+                this.hydrate_missing_installed_platforms(cx);
+
+                if snap.startup_catalog_synced && !this.live_catalog_sync_received {
+                    this.reload_catalog_and_custom(cx);
+                    cx.emit(AppEvent::CatalogSynced);
+                    cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+                }
+
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    fn apply_persisted_settings_map(
+        &mut self,
+        map: &HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.apply_persisted_settings(map);
+        self.catalog
+            .set_show_custom(self.library.settings.show_custom);
+        Locale::set(cx, self.library.settings.language);
+        if YeziTheme::try_global(cx).is_some() {
+            set_theme_preference(self.library.settings.theme, None, cx);
+            set_ui_scale(self.library.settings.ui_scale, None, cx);
+            set_font_scale(self.library.settings.font_scale, None, cx);
+        }
+    }
+
+    /// 预热权威目录前 30 个远端/本地图标至 `IconStore`。
+    pub fn preheat_top_30_icons(&self, cx: &mut App) {
+        let Some(icon_store) = self.icon_store.clone() else {
+            return;
+        };
+        let top_apps: Vec<(String, String)> = self
+            .catalog
+            .full_catalog_apps
+            .iter()
+            .take(30)
+            .filter(|a| !a.core.icon.trim().is_empty())
+            .map(|a| (a.core.id.clone(), a.core.icon.trim().to_string()))
+            .collect();
+        if top_apps.is_empty() {
+            return;
+        }
+        icon_store.update(cx, |store, cx| {
+            let mut remote_rows: Vec<(&str, &str)> = Vec::new();
+            for (id, icon) in &top_apps {
+                if is_remote_http_url(icon) {
+                    remote_rows.push((id.as_str(), icon.as_str()));
+                } else if is_local_image_path(Path::new(icon)) {
+                    store.admit_icon_hit(
+                        AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
+                        cx,
+                    );
+                }
+            }
+            if !remote_rows.is_empty() {
+                store.queue_assembled_row_icons(&remote_rows, cx);
+            }
+        });
+    }
+
+    /// 为不在 `full_merged_catalog_apps` 内的已装应用（含被隐藏目录项）批量读取本地缓存详情补齐平台。
+    pub fn hydrate_missing_installed_platforms(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let catalog_keys: HashSet<String> = self
+            .catalog
+            .full_merged_catalog_apps
+            .iter()
+            .map(|a| canonical_lookup_id(&a.core.id))
+            .collect();
+
+        let missing: Vec<String> = self
+            .library
+            .installed_apps
+            .iter()
+            .map(|inst| canonical_lookup_id(&inst.app_id))
+            .filter(|key| {
+                !key.is_empty()
+                    && !catalog_keys.contains(key)
+                    && !self.library.installed_hydrated_by_id.contains_key(key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+
+        self.installed_hydrate_seq = self.installed_hydrate_seq.wrapping_add(1);
+        let seq = self.installed_hydrate_seq;
+        let core = Arc::clone(&global.core);
+        let req_ids = missing.clone();
+
+        spawn_core(
+            cx,
+            async move {
+                let res = core.detail().get_cached_app_details_batch(req_ids).await;
+                (missing, res)
+            },
+            move |this, (requested, res), cx| {
+                if this.installed_hydrate_seq != seq {
+                    return;
+                }
+                if let Ok(rows) = res {
+                    let mut changed = false;
+                    for (req_key, item_opt) in requested.into_iter().zip(rows) {
+                        if let Some(summary) = item_opt {
+                            let canonical = canonical_lookup_id(&summary.core.id);
+                            this.library
+                                .installed_hydrated_by_id
+                                .insert(req_key, summary.clone());
+                            if !canonical.is_empty() {
+                                this.library
+                                    .installed_hydrated_by_id
+                                    .insert(canonical, summary);
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn resolve_download_meta(&self, key: &str, raw_id: &str) -> DownloadTaskMeta {
+        resolve_download_meta_from(&self.catalog, &self.library, key, raw_id)
+    }
+
+    fn push_toast_internal(
+        &self,
+        text: impl Into<SharedString>,
+        tone: NoticeTone,
+        cx: &mut Context<Self>,
+    ) {
+        let text: SharedString = text.into();
+        if let Some(toast_store) = &self.toast_store {
+            let text_clone = text.clone();
+            toast_store.update(cx, |store, cx| {
+                // 在无 Window 的纯 Entity 测试下安全兜底
+                let _ = TOAST_MAX_QUEUE;
+                store.show(text_clone, tone, cx);
+            });
+        }
+        cx.emit(AppEvent::Toast(ToastSpec::new(text, tone)));
+    }
+
+    /// 对外投递 Toast 并广播 `AppEvent::Toast`。
+    pub fn emit_toast(
+        &mut self,
+        text: impl Into<SharedString>,
+        tone: NoticeTone,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast_internal(text, tone, cx);
+    }
+
+    /// 消费来自 `CoreRuntime` 的全部 10 类领域事件。
+    pub fn handle_core_event(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        match event {
+            CoreEvent::QuotaUpdated(ev) => {
+                self.library.upsert_host_quota(ev.clone());
+                cx.notify();
+            }
+            CoreEvent::WatchUpdated(payload) => {
+                self.library.push_watch_notification(payload.clone());
+                let name = self
+                    .catalog
+                    .find_by_id(&payload.app_id)
+                    .map(|s| s.core.name.clone())
+                    .unwrap_or_else(|| payload.app_id.clone());
+                let locale = Locale::current(cx);
+                let msg = t_args(
+                    locale,
+                    "toast.watch_update_released",
+                    &[
+                        ("name", name.as_str()),
+                        ("version", payload.version.as_str()),
+                    ],
+                );
+                self.push_toast_internal(msg, NoticeTone::Info, cx);
+                cx.notify();
+            }
+            CoreEvent::OAuthExpired => {
+                self.library.oauth_user = None;
+                let locale = Locale::current(cx);
+                let msg = t(locale, "toast.github_auth_expired").to_string();
+                self.push_toast_internal(msg, NoticeTone::Warning, cx);
+                self.refresh_oauth_user(cx);
+                cx.emit(AppEvent::OAuthChanged);
+                cx.notify();
+            }
+            CoreEvent::AffinityUpdated => {
+                cx.emit(AppEvent::AffinityUpdated);
+                cx.notify();
+            }
+            CoreEvent::CatalogSynced => {
+                self.live_catalog_sync_received = true;
+                self.reload_catalog_and_custom(cx);
+                cx.emit(AppEvent::CatalogSynced);
+                cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+                cx.notify();
+            }
+            CoreEvent::IconReady(payload) => {
+                if let Some(icon_store) = &self.icon_store {
+                    let result =
+                        icon_store.update(cx, |store, cx| store.admit_core_icon_ready(payload, cx));
+                    if result.accepted {
+                        if let Some(path) = result.path {
+                            self.catalog
+                                .patch_icons(&result.target_id, &path.to_string_lossy());
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            CoreEvent::DownloadProgress(payload) => {
+                let key = canonical_lookup_id(&payload.task_id);
+                let meta = self.resolve_download_meta(&key, &payload.task_id);
+                self.downloads.apply_progress(payload, meta);
+                cx.notify();
+            }
+            CoreEvent::UpdateCheckProgress(payload) => {
+                self.library.is_checking_updates = true;
+                self.library.update_check_progress = Some(payload.clone());
+                cx.notify();
+            }
+            CoreEvent::UpdateItemFound(item) => {
+                self.library.upsert_update_item(item.clone());
+                cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
+                cx.notify();
+            }
+            CoreEvent::UpdateCheckFinished(_) => {
+                self.library.is_checking_updates = false;
+                self.library.update_check_progress = None;
+                if let Some(global) = YeziGlobal::try_global(cx) {
+                    if let Ok(cached) = global.core.updates().get_cached_updates() {
+                        self.library.updates = cached;
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 消费事件泵 `Lagged` 触发的 `RuntimeSnapshot`：重建下载终态、更新快照、配额与 OAuth 用户态。
+    pub fn handle_resync_snapshot(&mut self, snapshot: &RuntimeSnapshot, cx: &mut Context<Self>) {
+        let catalog_ref = &self.catalog;
+        let library_ref = &self.library;
+        self.downloads
+            .apply_resync_snapshot(&snapshot.downloads, |key| {
+                resolve_download_meta_from(catalog_ref, library_ref, key, key)
+            });
+        self.library.updates = snapshot.cached_updates.clone();
+        self.library
+            .replace_host_quotas(snapshot.host_quotas.clone());
+        self.library.oauth_user = snapshot.oauth_user.clone();
+        cx.notify();
+    }
+
+    /// 分发进程内 `AppEvent`：同步应用 `AppStore` 状态并广播给所有 `cx.subscribe` 监听者。
+    pub fn trigger_app_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        match &event {
+            AppEvent::CustomAppsChanged { app_id } => {
+                if let Some(id) = app_id.as_deref() {
+                    self.library.note_optimistic_move_in(id);
+                }
+                self.reload_custom_apps(cx);
+            }
+            AppEvent::DataImported => {
+                self.reload_after_data_import(cx);
+            }
+            AppEvent::OAuthChanged => {
+                self.refresh_oauth_user(cx);
+                self.refresh_cached_updates(cx);
+            }
+            AppEvent::DetailCacheInvalidate { .. } => {}
+            AppEvent::Toast(spec) => {
+                if let Some(toast_store) = &self.toast_store {
+                    let text = spec.text.clone();
+                    let tone = spec.tone;
+                    toast_store.update(cx, |store, cx| {
+                        store.show(text, tone, cx);
+                    });
+                }
+            }
+            AppEvent::ResetPlatformFilter => {
+                self.platform_filter.reset();
+                self.persist_platform_filter(cx);
+            }
+            AppEvent::CatalogSynced => {
+                self.reload_catalog_and_custom(cx);
+            }
+            AppEvent::AffinityUpdated => {}
+        }
+        cx.emit(event);
+        cx.notify();
+    }
+
+    // ── 导航与弹窗指令 ─────────────────────────────────────────────────────────
+
+    pub fn current_view(&self) -> ViewType {
+        self.navigation.current_view
+    }
+
+    pub fn navigate(&mut self, view: ViewType, cx: &mut Context<Self>) -> bool {
+        let changed = self.navigation.navigate(view);
+        if changed {
+            self.platform_filter.clear_view_counts_on_switch();
+            cx.notify();
+        }
+        changed
+    }
+
+    pub fn navigate_str(&mut self, raw: &str, cx: &mut Context<Self>) -> bool {
+        let prev = self.navigation.current_view;
+        let ok = self.navigation.navigate_str(raw);
+        if ok && self.navigation.current_view != prev {
+            self.platform_filter.clear_view_counts_on_switch();
+        }
+        if ok {
+            cx.notify();
+        }
+        ok
+    }
+
+    pub fn open_modal(&mut self, modal: OpenModal, cx: &mut Context<Self>) {
+        self.navigation.push_modal(modal);
+        cx.notify();
+    }
+
+    pub fn close_top_modal(&mut self, cx: &mut Context<Self>) -> Option<OpenModal> {
+        let closed = self.navigation.close_top_modal();
+        if closed.is_some() {
+            cx.notify();
+        }
+        closed
+    }
+
+    pub fn save_scroll_offset(&mut self, view: ViewType, offset: f32) {
+        self.navigation.save_scroll_offset(view, offset);
+    }
+
+    pub fn scroll_offset(&self, view: ViewType) -> f32 {
+        let is_home_searching =
+            view == ViewType::Home && !self.catalog.search_query.trim().is_empty();
+        self.navigation.scroll_offset(view, is_home_searching)
+    }
+
+    // ── 平台筛选与视图分布槽 ───────────────────────────────────────────────────
+
+    pub fn toggle_platform(&mut self, id: PlatformId, cx: &mut Context<Self>) {
+        self.platform_filter.toggle_platform(id);
+        self.persist_platform_filter(cx);
+        cx.notify();
+    }
+
+    pub fn set_selected_platforms(
+        &mut self,
+        selected: BTreeSet<PlatformId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.platform_filter.set_selected(selected);
+        self.persist_platform_filter(cx);
+        cx.notify();
+    }
+
+    pub fn reset_platform_filter(&mut self, cx: &mut Context<Self>) {
+        self.platform_filter.reset();
+        self.persist_platform_filter(cx);
+        cx.emit(AppEvent::ResetPlatformFilter);
+        cx.notify();
+    }
+
+    pub fn report_view_platform_counts(
+        &mut self,
+        view: ViewType,
+        counts: Option<PlatformCounts>,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.platform_filter.view_platform_counts;
+        self.platform_filter
+            .report_view_counts(self.navigation.current_view, view, counts);
+        if self.platform_filter.view_platform_counts != prev {
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_platform_other_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if self.platform_filter.confirm_other_ids(ids) {
+            cx.notify();
+        }
+    }
+
+    /// 批量调用 `yezi-core` `get_platforms_lite` 为空平台未收录行回填平台，并写回 `resolved_other_ids` 与卡片缓存。
+    pub fn lazy_backfill_platforms(
+        &mut self,
+        summaries: &[AppSummary],
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let targets = select_list_lite_targets(
+            summaries,
+            &self.platform_filter.resolved_other_ids,
+            &self.platform_filter.inflight_backfill,
+            LITE_TARGET_CAP,
+        );
+        if targets.is_empty() {
+            return;
+        }
+        for t in &targets {
+            self.platform_filter.inflight_backfill.insert(t.key.clone());
+        }
+        let seq = self.platform_filter.backfill_seq;
+        let core = Arc::clone(&global.core);
+        let claimed_keys: Vec<String> = targets.iter().map(|t| t.key.clone()).collect();
+
+        spawn_core(
+            cx,
+            async move {
+                let mut patched: HashMap<String, Vec<String>> = HashMap::new();
+                let mut confirmed_empty: Vec<String> = Vec::new();
+                for chunk in targets.chunks(LITE_BATCH_SIZE) {
+                    let mut set = tokio::task::JoinSet::new();
+                    for target in chunk {
+                        let core_cloned = Arc::clone(&core);
+                        let key = target.key.clone();
+                        let lite_id = target.lite_id.clone();
+                        set.spawn(async move {
+                            let res = core_cloned
+                                .detail()
+                                .get_platforms_lite(&lite_id, force_refresh)
+                                .await;
+                            (key, res)
+                        });
+                    }
+                    while let Some(joined) = set.join_next().await {
+                        if let Ok((key, Ok(res))) = joined {
+                            if !res.platforms.is_empty() {
+                                patched.insert(key, res.platforms);
+                            } else if res.is_stale != Some(true) {
+                                confirmed_empty.push(key);
+                            }
+                        }
+                    }
+                }
+                (claimed_keys, patched, confirmed_empty)
+            },
+            move |this, (claimed, patched, confirmed_empty), cx| {
+                for key in claimed {
+                    this.platform_filter.inflight_backfill.remove(&key);
+                }
+                if this.platform_filter.backfill_seq != seq {
+                    return;
+                }
+                let mut changed = false;
+                if !patched.is_empty() {
+                    this.platform_filter
+                        .clear_resolved_other_for_patched(patched.keys().cloned());
+                    this.catalog.patch_platforms(&patched);
+                    for (key, platforms) in &patched {
+                        if let Some(entry) = this.library.installed_hydrated_by_id.get_mut(key) {
+                            entry.core.platforms = platforms.clone();
+                        }
+                    }
+                    changed = true;
+                }
+                if !confirmed_empty.is_empty()
+                    && this.platform_filter.confirm_other_ids(&confirmed_empty)
+                {
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    // ── 目录与搜索隔离 ─────────────────────────────────────────────────────────
+
+    pub fn set_search_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        self.catalog.set_search_query(query);
+        self.platform_filter.advance_backfill_seq();
+        cx.notify();
+    }
+
+    pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.catalog.set_search_local_apps(apps);
+        cx.notify();
+    }
+
+    pub fn set_online_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.catalog.set_online_apps(apps);
+        cx.notify();
+    }
+
+    pub fn set_uncataloged_extra_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.catalog.uncataloged_extra_apps = apps;
+        cx.notify();
+    }
+
+    pub fn mask_recent_views(&mut self, cx: &mut Context<Self>) {
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1);
+        self.catalog
+            .recent_views_mask
+            .mark_cleared(&self.catalog.recently_viewed, now_sec);
+        self.catalog.recently_viewed.clear();
+        self.persist_recent_views_mask(cx);
+        cx.notify();
+    }
+
+    pub fn unmask_recent_view(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(1);
+        if self.catalog.recent_views_mask.unmask_app(app_id, now_ms) {
+            self.persist_recent_views_mask(cx);
+        }
+    }
+
+    /// 同步重拉权威目录 `full_catalog_apps` 与 `custom_app_entries`，并重标最近浏览行。
+    pub fn reload_catalog_and_custom(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
+        let seq = self.catalog_load_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move {
+                let custom = core.custom().list_custom_apps(true).unwrap_or_default();
+                let catalog = core
+                    .catalog()
+                    .search_apps("", None, None)
+                    .await
+                    .unwrap_or_default();
+                (custom, catalog)
+            },
+            move |this, (custom_entries, catalog_apps), cx| {
+                if this.catalog_load_seq != seq {
+                    return;
+                }
+                this.library.set_custom_app_entries(custom_entries.clone());
+                this.catalog
+                    .sync_local_library_from_entries(&custom_entries);
+                this.catalog.set_full_catalog_apps(catalog_apps);
+                this.preheat_top_30_icons(cx);
+                this.hydrate_missing_installed_platforms(cx);
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_catalog_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
+        let seq = self.catalog_load_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move { core.catalog().search_apps("", None, None).await },
+            move |this, res, cx| {
+                if this.catalog_load_seq != seq {
+                    return;
+                }
+                if let Ok(next_apps) = res {
+                    this.catalog.set_full_catalog_apps(next_apps);
+                    this.preheat_top_30_icons(cx);
+                    this.hydrate_missing_installed_platforms(cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_custom_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
+        let seq = self.custom_reload_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move { core.custom().list_custom_apps(true) },
+            move |this, res, cx| {
+                if this.custom_reload_seq != seq {
+                    return;
+                }
+                if let Ok(entries) = res {
+                    this.library.set_custom_app_entries(entries.clone());
+                    this.catalog.sync_local_library_from_entries(&entries);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_recent_views(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.social().get_recently_viewed_apps().await },
+            |this, res, cx| {
+                if let Ok(items) = res {
+                    this.catalog.set_recently_viewed(items);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn reload_after_data_import(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                let settings = core.settings().get_settings().unwrap_or_default();
+                let favorites = core.social().get_favorites().unwrap_or_default();
+                let watched = core.social().get_watched_apps().unwrap_or_default();
+                let custom = core.custom().list_custom_apps(true).unwrap_or_default();
+                (settings, favorites, watched, custom)
+            },
+            |this, (settings, favorites, watched, custom), cx| {
+                this.apply_persisted_settings_map(&settings, cx);
+                this.library.set_favorites_from_raw(&favorites);
+                this.library.set_watched_from_entries(&watched);
+                this.library.set_custom_app_entries(custom.clone());
+                this.catalog.sync_local_library_from_entries(&custom);
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn refresh_installed_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.installer().get_installed_apps().await },
+            |this, res, cx| {
+                match res {
+                    Ok(apps) => {
+                        this.library.set_installed_apps(apps);
+                        this.hydrate_missing_installed_platforms(cx);
+                    }
+                    Err(err) => {
+                        this.library.installed_loaded = true;
+                        this.library.install_load_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn refresh_cached_updates(&mut self, cx: &mut Context<Self>) {
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            if let Ok(rows) = global.core.updates().get_cached_updates() {
+                self.library.updates = rows;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn refresh_update_rules(&mut self, cx: &mut Context<Self>) {
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            if let Ok(rules) = global.core.updates().get_update_rules() {
+                self.library.update_rules = rules;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn refresh_oauth_user(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.oauth().get_oauth_user().await },
+            |this, res, cx| {
+                this.library.oauth_user = res.ok().flatten();
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    // ── 本地库与规则写操作（自动刷新全量目录与草稿并重标最近浏览） ───────────────────
+
+    fn mutate_local_library<F>(
+        &mut self,
+        mutate: F,
+        app_id_hint: Option<String>,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&CoreRuntime) -> yezi_core::AppResult<()> + Send + 'static,
+    {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                mutate(&core)?;
+                let custom = core.custom().list_custom_apps(true)?;
+                let catalog = core.catalog().search_apps("", None, None).await?;
+                Ok::<_, yezi_core::AppError>((custom, catalog))
+            },
+            move |this, res, cx| {
+                match res {
+                    Ok((custom_entries, catalog_apps)) => {
+                        this.library.set_custom_app_entries(custom_entries.clone());
+                        this.catalog
+                            .sync_local_library_from_entries(&custom_entries);
+                        this.catalog.set_full_catalog_apps(catalog_apps);
+                        this.hydrate_missing_installed_platforms(cx);
+                        cx.emit(AppEvent::CustomAppsChanged {
+                            app_id: app_id_hint,
+                        });
+                        cx.emit(AppEvent::CatalogSynced);
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn save_custom_app(&mut self, item: CatalogItem, cx: &mut Context<Self>) {
+        let hint = Some(item.id.clone());
+        self.mutate_local_library(
+            move |core| {
+                core.custom().save_custom_app(item)?;
+                Ok(())
+            },
+            hint,
+            cx,
+        );
+    }
+
+    pub fn collect_local_app(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_string();
+        self.mutate_local_library(
+            move |core| {
+                core.custom().collect_local_app(&id_owned)?;
+                Ok(())
+            },
+            Some(id.to_string()),
+            cx,
+        );
+    }
+
+    pub fn revert_collected_to_draft(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_string();
+        self.mutate_local_library(
+            move |core| {
+                core.custom().revert_collected_to_draft(&id_owned)?;
+                Ok(())
+            },
+            None,
+            cx,
+        );
+    }
+
+    pub fn mark_custom_submitted(&mut self, id: &str, pr_url: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_string();
+        let url_owned = pr_url.to_string();
+        self.mutate_local_library(
+            move |core| {
+                core.custom().mark_submitted(&id_owned, &url_owned)?;
+                Ok(())
+            },
+            None,
+            cx,
+        );
+    }
+
+    pub fn withdraw_submitted(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_string();
+        self.mutate_local_library(
+            move |core| {
+                core.custom().withdraw_submitted(&id_owned)?;
+                Ok(())
+            },
+            None,
+            cx,
+        );
+    }
+
+    pub fn delete_custom_app(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id_owned = id.to_string();
+        self.mutate_local_library(
+            move |core| {
+                core.custom().delete_custom_app(&id_owned)?;
+                Ok(())
+            },
+            None,
+            cx,
+        );
+    }
+
+    /// 切换应用隐藏规则，成功后自动刷新更新列表、全量目录与本地库并重标最近浏览。
+    pub fn set_app_hidden(
+        &mut self,
+        app_id: &str,
+        is_hidden: bool,
+        silent_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let id_owned = app_id.to_string();
+        spawn_core(
+            cx,
+            async move {
+                core.updates().set_app_hidden(&id_owned, is_hidden)?;
+                let rules = core.updates().get_update_rules()?;
+                let updates = core.updates().get_cached_updates()?;
+                let custom = core.custom().list_custom_apps(true)?;
+                let catalog = core.catalog().search_apps("", None, None).await?;
+                Ok::<_, yezi_core::AppError>((id_owned, rules, updates, custom, catalog))
+            },
+            move |this, res, cx| {
+                match res {
+                    Ok((id, rules, updates, custom, catalog)) => {
+                        this.library.update_rules = rules;
+                        this.library.updates = updates;
+                        this.library.set_custom_app_entries(custom.clone());
+                        this.catalog.sync_local_library_from_entries(&custom);
+                        this.catalog.set_full_catalog_apps(catalog);
+                        this.hydrate_missing_installed_platforms(cx);
+                        if !silent_toast {
+                            let locale = Locale::current(cx);
+                            let key = if is_hidden {
+                                "toast.rule_hidden"
+                            } else {
+                                "toast.rule_unhidden"
+                            };
+                            this.push_toast_internal(
+                                t_args(locale, key, &[("id", id.as_str())]),
+                                NoticeTone::Success,
+                                cx,
+                            );
+                        }
+                        cx.emit(AppEvent::CatalogSynced);
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    /// 切换收藏状态：严格仅在后端成功后更新内存集合（失败回滚/保持原态并按需提示）。
+    pub fn toggle_favorite(&mut self, app_id: &str, silent: bool, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        match global.core.social().toggle_favorite(&key) {
+            Ok(added) => {
+                if added {
+                    self.library.favorite_ids.insert(key);
+                } else {
+                    self.library.favorite_ids.remove(&key);
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                if !silent {
+                    let locale = Locale::current(cx);
+                    let msg = t_args(
+                        locale,
+                        "toast.favorite_failed",
+                        &[("error", err.to_string().as_str())],
+                    );
+                    self.push_toast_internal(msg, NoticeTone::Error, cx);
+                }
+            }
+        }
+    }
+
+    /// 切换关注状态：成功后更新 `watched_ids` 并按需清理待处理通知。
+    pub fn toggle_watch(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let is_watched = self.library.watched_ids.contains(&key);
+        let res = if is_watched {
+            global.core.social().unwatch_app(&key)
+        } else {
+            global.core.social().watch_app(&key)
+        };
+        match res {
+            Ok(_) => {
+                if is_watched {
+                    self.library.watched_ids.remove(&key);
+                    self.library
+                        .watch_notifications
+                        .retain(|n| canonical_lookup_id(&n.app_id) != key);
+                } else {
+                    self.library.watched_ids.insert(key);
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                let locale = Locale::current(cx);
+                let msg = t_args(
+                    locale,
+                    "toast.watch_failed",
+                    &[("error", err.to_string().as_str())],
+                );
+                self.push_toast_internal(msg, NoticeTone::Error, cx);
+            }
+        }
+    }
+
+    // ── 派生选择器（委托 `selectors.rs`，全站同源闭合） ────────────────────────
+
+    pub fn full_merged_catalog_apps(&self) -> &[AppSummary] {
+        &self.catalog.full_merged_catalog_apps
+    }
+
+    pub fn catalog_platform_filtered_apps(&self) -> Vec<AppSummary> {
+        select_platform_filtered_apps(
+            &self.catalog.full_merged_catalog_apps,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn search_merged_apps(&self) -> Vec<AppSummary> {
+        self.catalog.search_merged_apps()
+    }
+
+    pub fn search_platform_filtered_apps(&self) -> Vec<AppSummary> {
+        let merged = self.catalog.search_merged_apps();
+        select_platform_filtered_apps(
+            &merged,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn annotated_online_apps(&self) -> Vec<AppSummary> {
+        crate::stores::selectors::annotate_online_cataloged(
+            &self.catalog.online_apps,
+            &self.catalog.full_merged_catalog_apps,
+            &self.catalog.local_library_summaries,
+        )
+    }
+
+    pub fn platform_filtered_online_apps(&self) -> Vec<AppSummary> {
+        let annotated = self.annotated_online_apps();
+        select_platform_filtered_apps(
+            &annotated,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn platform_filtered_recent_apps(&self) -> Vec<AppSummary> {
+        let summaries = self.catalog.recently_viewed_summaries();
+        select_platform_filtered_apps(
+            &summaries,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn favorites_view_apps(&self) -> Vec<AppSummary> {
+        let catalog_filtered = self.catalog_platform_filtered_apps();
+        select_favorites_view_apps(
+            &catalog_filtered,
+            &self.catalog.uncataloged_extra_apps,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn apps_by_id(&self) -> HashMap<String, AppSummary> {
+        build_apps_by_id(&self.catalog.full_merged_catalog_apps)
+    }
+
+    pub fn filtered_installed_apps(&self) -> Vec<InstalledApp> {
+        let apps_by_id = self.apps_by_id();
+        let rows = crate::stores::selectors::resolve_installed_platform_rows(
+            &self.library.installed_apps,
+            &apps_by_id,
+            &self.library.installed_hydrated_by_id,
+            host_platform(),
+        );
+        select_platform_filtered_installed(
+            &self.library.installed_apps,
+            &rows,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn filtered_updates(&self) -> Vec<UpdateItem> {
+        let apps_by_id = self.apps_by_id();
+        let rows = crate::stores::selectors::resolve_installed_platform_rows(
+            &self.library.installed_apps,
+            &apps_by_id,
+            &self.library.installed_hydrated_by_id,
+            host_platform(),
+        );
+        select_platform_filtered_updates(
+            &self.library.updates,
+            &rows,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn sidebar_updates_count(&self) -> usize {
+        let apps_by_id = self.apps_by_id();
+        sidebar_updates_count(
+            &self.library.installed_apps,
+            &self.library.updates,
+            &self.library.update_rules,
+            &apps_by_id,
+            &self.library.installed_hydrated_by_id,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+            host_platform(),
+        )
+    }
+
+    pub fn sidebar_favorites_count(&self) -> usize {
+        sidebar_favorites_count(
+            &self.library.favorite_ids,
+            &self.catalog.full_merged_catalog_apps,
+            &self.catalog.uncataloged_extra_apps,
+            &self.platform_filter.selected_platforms,
+            &self.platform_filter.resolved_other_ids,
+        )
+    }
+
+    pub fn pending_group_counts(&self) -> PendingGroupCounts {
+        let Some(entries) = self.library.custom_app_entries.as_deref() else {
+            return PendingGroupCounts::default();
+        };
+        crate::stores::selectors::select_pending_group_counts(
+            entries,
+            &self.platform_filter.selected_platforms,
+        )
+    }
+
+    pub fn sidebar_pending_count(&self) -> usize {
+        let Some(entries) = self.library.custom_app_entries.as_deref() else {
+            return 0;
+        };
+        sidebar_pending_count(entries, &self.platform_filter.selected_platforms)
+    }
+
+    pub fn sidebar_platform_counts(&self) -> PlatformCounts {
+        let catalog_counts = select_platform_counts(
+            &self.catalog.full_merged_catalog_apps,
+            &self.platform_filter.resolved_other_ids,
+        );
+        let search_counts = (self.navigation.current_view == ViewType::Home
+            && !self.catalog.search_query.trim().is_empty())
+        .then(|| {
+            let search_merged = self.catalog.search_merged_apps();
+            let online = self.annotated_online_apps();
+            let combined = if online.is_empty() {
+                search_merged
+            } else {
+                merge_apps_for_platform_counts(&search_merged, &online)
+            };
+            select_platform_counts(&combined, &self.platform_filter.resolved_other_ids)
+        });
+
+        self.platform_filter.effective_sidebar_counts(
+            self.navigation.current_view,
+            catalog_counts,
+            search_counts,
+        )
+    }
+}

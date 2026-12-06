@@ -1,6 +1,6 @@
 # Issue 05: 全局响应式 `AppStore` 与派生选择器（口径唯一真源）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01, 04
 
 ## Summary
@@ -57,11 +57,16 @@ Blocked by: 01, 04
 
 ## Acceptance Criteria
 
-- [ ] 针对 `selectors.rs` 与 `platform_filter.rs` 编写完备纯 Rust 单元测试，覆盖：
+- [x] 针对 `selectors.rs` 与 `platform_filter.rs` 编写完备纯 Rust 单元测试，覆盖：
   - 顶栏搜索词非空时不裁剪 `full_merged_catalog_apps` / 收藏数 / 已装数；
   - 平台全不选 `∅` 时各视图过滤结果均为空、隐藏/未收录已装应用不穿透；
   - `sidebar_updates_count` 排除 `is_frozen` 与 `is_hidden`；
   - `sidebar_pending_count` 严格等于 `draft + to_submit + submitted` 三组过滤后之和；
   - `CoreEvent` 10 类事件与 `AppEvent` 8 类事件均能在 headless 测试中正确驱动状态变更；模拟 `Lagged` 后下载终态不丢失；
   - 平台筛选选择写入 `ui_prefs` 并在重启后恢复。
-- [ ] `cargo test -p yezi-gpui stores` 全部通过。
+- [x] `cargo test -p yezi-gpui stores` 全部通过。
+
+## Comments
+
+- 2026-12-06: Implemented global `AppStore` (`app_store.rs`), `CatalogStore` (`catalog_store.rs`), `PlatformFilterStore` (`platform_filter.rs`), `LibraryStore` (`library_store.rs`), `DownloadStore` (`download_store.rs`), `NavigationStore` (`navigation.rs`), pure `selectors.rs`, and strongly-typed `AppEvent` (`app_event.rs`), wired `AppStore::init(cx)` in `main.rs`, and added unit + GPUI headless tests in `stores/tests.rs`.
+- Verified `cargo test -p yezi-gpui stores`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.

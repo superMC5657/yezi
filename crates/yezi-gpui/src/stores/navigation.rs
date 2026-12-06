@@ -1,0 +1,249 @@
+//! 合法 9 视图导航、视图内落点、滚动位置记忆与弹窗指令栈。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// 全部合法视图，顺序即侧边栏渲染顺序。
+pub const VIEW_TYPES: [ViewType; 9] = [
+    ViewType::Home,
+    ViewType::Latest,
+    ViewType::Categories,
+    ViewType::Trends,
+    ViewType::Launchpad,
+    ViewType::Pending,
+    ViewType::Installed,
+    ViewType::Favorites,
+    ViewType::Settings,
+];
+
+/// 主窗口 9 个一级视图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ViewType {
+    #[default]
+    Home,
+    Latest,
+    Categories,
+    Trends,
+    Launchpad,
+    Pending,
+    Installed,
+    Favorites,
+    Settings,
+}
+
+impl ViewType {
+    /// 对应基线路由字符串（`"home"` .. `"settings"`）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Latest => "latest",
+            Self::Categories => "categories",
+            Self::Trends => "trends",
+            Self::Launchpad => "launchpad",
+            Self::Pending => "pending",
+            Self::Installed => "installed",
+            Self::Favorites => "favorites",
+            Self::Settings => "settings",
+        }
+    }
+
+    /// 严格解析现行视图名（未知值与别名均返回 `None`）。
+    pub fn from_str_strict(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "home" => Some(Self::Home),
+            "latest" => Some(Self::Latest),
+            "categories" => Some(Self::Categories),
+            "trends" => Some(Self::Trends),
+            "launchpad" => Some(Self::Launchpad),
+            "pending" => Some(Self::Pending),
+            "installed" => Some(Self::Installed),
+            "favorites" => Some(Self::Favorites),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+}
+
+/// 视图内的二次落点聚焦指令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewFocus {
+    /// 「我的应用」->「有更新」筛选签。
+    Updates,
+    /// 「设置」-> 推荐隐私分区。
+    SettingsAffinity,
+    /// 「设置」-> GitHub 账号分区。
+    SettingsAccount,
+    /// 「广场」-> 高亮特定应用卡片。
+    LaunchpadItem,
+}
+
+/// 外部入口（如深链 `yezi://view/...`）解析出的视图目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewTarget {
+    pub view: ViewType,
+    pub focus: Option<ViewFocus>,
+}
+
+/// 外部字符串转视图目标：先认现行 9 视图，再认别名（`updates` -> `installed` + `Updates`），其余返回 `None`。
+pub fn resolve_view_target(raw: &str) -> Option<ViewTarget> {
+    if let Some(view) = ViewType::from_str_strict(raw) {
+        return Some(ViewTarget { view, focus: None });
+    }
+    match raw.trim() {
+        "updates" => Some(ViewTarget {
+            view: ViewType::Installed,
+            focus: Some(ViewFocus::Updates),
+        }),
+        _ => None,
+    }
+}
+
+/// 安装确认安全门禁类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallConfirmKind {
+    DeepLink,
+    UnverifiedAsset {
+        asset_name: Option<String>,
+        custom_install_dir: Option<PathBuf>,
+        is_update: bool,
+    },
+}
+
+/// 安装确认弹窗请求上下文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallConfirmRequest {
+    pub app_id: String,
+    pub kind: InstallConfirmKind,
+}
+
+/// 9 + 1 弹窗指令（供 Issue 06 壳层及 Group 5 弹窗宿主消费）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenModal {
+    AppDetail {
+        app_id: String,
+        force_refresh: bool,
+    },
+    DeveloperProfile {
+        login: String,
+    },
+    AppImport,
+    RulesManager,
+    LaunchpadDiscussion {
+        discussion_repo: String,
+        discussion_number: u64,
+        app_id: Option<String>,
+    },
+    LaunchpadSubmit,
+    ShareBadge {
+        app_id: String,
+    },
+    CollectionPreview {
+        title: Option<String>,
+        app_ids: Vec<String>,
+    },
+    CollectionShare {
+        app_ids: Vec<String>,
+    },
+    InstallConfirm(InstallConfirmRequest),
+}
+
+/// 全局导航、聚焦参数、每视图滚动记忆与弹窗指令栈。
+#[derive(Debug, Clone, Default)]
+pub struct NavigationStore {
+    pub current_view: ViewType,
+    pub view_focus: Option<ViewFocus>,
+    pub category_focus: Option<String>,
+    pub launchpad_focus_id: Option<String>,
+    pub scroll_offsets: HashMap<ViewType, f32>,
+    pub modal_stack: Vec<OpenModal>,
+}
+
+impl NavigationStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 切换至合法视图；离开 `Categories` 自动清除分类聚焦；返回视图是否发生变化。
+    pub fn navigate(&mut self, view: ViewType) -> bool {
+        if self.current_view == view {
+            return false;
+        }
+        if self.current_view == ViewType::Categories && view != ViewType::Categories {
+            self.category_focus = None;
+        }
+        self.current_view = view;
+        true
+    }
+
+    /// 按字符串导航（兼容深链别名 `updates`）；未知视图名被拒绝并保持原状，返回是否合法并处理。
+    pub fn navigate_str(&mut self, raw: &str) -> bool {
+        let Some(target) = resolve_view_target(raw) else {
+            return false;
+        };
+        let _ = self.navigate(target.view);
+        if let Some(focus) = target.focus {
+            self.view_focus = Some(focus);
+        }
+        true
+    }
+
+    pub fn open_category(&mut self, category: impl Into<String>) {
+        self.category_focus = Some(category.into());
+        let _ = self.navigate(ViewType::Categories);
+    }
+
+    pub fn open_launchpad_item(&mut self, app_id: impl Into<String>) {
+        self.launchpad_focus_id = Some(app_id.into());
+        self.view_focus = Some(ViewFocus::LaunchpadItem);
+        let _ = self.navigate(ViewType::Launchpad);
+    }
+
+    pub fn consume_view_focus(&mut self) -> Option<ViewFocus> {
+        self.view_focus.take()
+    }
+
+    pub fn consume_launchpad_focus(&mut self) -> Option<String> {
+        self.launchpad_focus_id.take()
+    }
+
+    pub fn save_scroll_offset(&mut self, view: ViewType, offset: f32) {
+        let clamped = if offset.is_finite() && offset > 0.0 {
+            offset
+        } else {
+            0.0
+        };
+        self.scroll_offsets.insert(view, clamped);
+    }
+
+    /// 读取指定视图的滚动位置；`home` 处于临时搜索态时不恢复记忆，统一回到顶部 `0.0`。
+    pub fn scroll_offset(&self, view: ViewType, is_home_searching: bool) -> f32 {
+        if view == ViewType::Home && is_home_searching {
+            return 0.0;
+        }
+        self.scroll_offsets.get(&view).copied().unwrap_or(0.0)
+    }
+
+    pub fn clear_scroll_offset(&mut self, view: ViewType) {
+        self.scroll_offsets.remove(&view);
+    }
+
+    pub fn push_modal(&mut self, modal: OpenModal) {
+        self.modal_stack.push(modal);
+    }
+
+    pub fn close_top_modal(&mut self) -> Option<OpenModal> {
+        self.modal_stack.pop()
+    }
+
+    pub fn close_all_modals(&mut self) {
+        self.modal_stack.clear();
+    }
+
+    pub fn top_modal(&self) -> Option<&OpenModal> {
+        self.modal_stack.last()
+    }
+
+    pub fn has_open_modal(&self) -> bool {
+        !self.modal_stack.is_empty()
+    }
+}
