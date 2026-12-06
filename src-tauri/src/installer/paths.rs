@@ -740,6 +740,91 @@ fn select_uninstaller_from_candidates(
         .map(|c| c.uninstall_string.trim().to_string())
 }
 
+#[cfg(target_os = "windows")]
+fn collect_windows_uninstall_candidates() -> Vec<RegUninstallCandidate> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let targets = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+
+    let mut collected = Vec::new();
+    for (hive, subpath) in targets {
+        let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
+            continue;
+        };
+        for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
+            let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
+                continue;
+            };
+            let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
+                continue;
+            };
+            let uninst = uninst.trim().to_string();
+            if uninst.is_empty() {
+                continue;
+            }
+            collected.push(RegUninstallCandidate {
+                display_name: app_key
+                    .get_value::<String, _>("DisplayName")
+                    .unwrap_or_default(),
+                install_location: app_key
+                    .get_value::<String, _>("InstallLocation")
+                    .ok(),
+                display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
+                uninstall_string: uninst,
+            });
+        }
+    }
+    collected
+}
+
+/// 探测 `system_import` 路径是否由系统安装包托管（Windows 卸载注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
+pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super::AssetKind>> {
+    let clean = install_path.trim().trim_matches('"');
+    if clean.is_empty() {
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = collect_windows_uninstall_candidates();
+        if let Some(hit) = candidates
+            .into_iter()
+            .find(|c| candidate_matches_install_path(c, clean))
+        {
+            let lower = hit.uninstall_string.to_ascii_lowercase();
+            let kind_hint = if lower.contains("msiexec") {
+                Some(super::AssetKind::Msi)
+            } else {
+                Some(super::AssetKind::SetupExe)
+            };
+            return Some(kind_hint);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((kind, _)) = super::platform::linux::resolve_package_owner_by_path(clean) {
+            return Some(Some(kind));
+        }
+    }
+
+    None
+}
+
 /// 自动嗅探或构造已安装应用的系统卸载命令行
 pub fn resolve_uninstaller_command(
     app_name: &str,
@@ -778,24 +863,6 @@ pub fn resolve_uninstaller_command_in(
     // 2. Windows 平台：动态查询注册表中的 UninstallString（优先 install_path 锚定，再安全 DisplayName 回退）
     #[cfg(target_os = "windows")]
     {
-        use winreg::enums::*;
-        use winreg::RegKey;
-
-        let targets = [
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-        ];
-
         let candidates: Vec<RegUninstallCandidate> = match registry {
             Some(entries) => entries
                 .iter()
@@ -812,37 +879,7 @@ pub fn resolve_uninstaller_command_in(
                     })
                 })
                 .collect(),
-            None => {
-                let mut collected = Vec::new();
-                for (hive, subpath) in targets {
-                    let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
-                        continue;
-                    };
-                    for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
-                        let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
-                            continue;
-                        };
-                        let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
-                            continue;
-                        };
-                        let uninst = uninst.trim().to_string();
-                        if uninst.is_empty() {
-                            continue;
-                        }
-                        collected.push(RegUninstallCandidate {
-                            display_name: app_key
-                                .get_value::<String, _>("DisplayName")
-                                .unwrap_or_default(),
-                            install_location: app_key
-                                .get_value::<String, _>("InstallLocation")
-                                .ok(),
-                            display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
-                            uninstall_string: uninst,
-                        });
-                    }
-                }
-                collected
-            }
+            None => collect_windows_uninstall_candidates(),
         };
 
         if let Some(hit) =

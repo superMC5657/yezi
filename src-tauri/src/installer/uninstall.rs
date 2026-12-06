@@ -551,7 +551,7 @@ pub async fn uninstall_app_by_scope(state: &AppState, app_id: &str) -> AppResult
                 version_source: crate::models::VersionSource::Auto,
                 installed_at: 0,
                 install_method: "system_import".to_string(),
-                install_scope: String::new(),
+                install_scope: None,
                 install_path: resolved_path.unwrap_or_default(),
                 asset_name: "system_detected".to_string(),
                 asset_sha256: "system_verified".to_string(),
@@ -564,7 +564,8 @@ pub async fn uninstall_app_by_scope(state: &AppState, app_id: &str) -> AppResult
 
     let owned_portable_dirs =
         resolve_owned_portable_dirs(&app.app_id, custom_portable_dir.as_deref());
-    let scope = InstallScope::from_db(&app.install_scope)
+    let scope = app
+        .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
     match scope {
@@ -661,7 +662,7 @@ mod tests {
             version_source: crate::models::VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "portable_binary".to_string(),
-            install_scope: "external_inplace".to_string(),
+            install_scope: Some(InstallScope::ExternalInplace),
             install_path: exe.to_string_lossy().to_string(),
             asset_name: "jbgit-windows-amd64.exe".to_string(),
             asset_sha256: "sha".to_string(),

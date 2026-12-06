@@ -8,6 +8,7 @@ pub fn is_checksum_manifest_asset(lower_name: &str) -> bool {
         ".exe",
         ".msi",
         ".msix",
+        ".msixbundle",
         ".dmg",
         ".pkg",
         ".appimage",

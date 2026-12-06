@@ -2,7 +2,7 @@ use super::engine::{InstallEngine, InstallRequest};
 use super::inplace;
 use super::plan::{
     build_install_plan, inspect_existing_layout, InstallStrategy, InstalledLayout,
-    LayoutProbeContext,
+    LayoutProbeContext, PlanInput,
 };
 use super::{AssetKind, InstallMode, InstallScope};
 use crate::db::Database;
@@ -201,7 +201,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
             version_source: VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "system_import".to_string(),
-            install_scope: String::new(),
+            install_scope: None,
             install_path: jbgit_exe.to_string_lossy().into_owned(),
             asset_name: "jbgit-windows-amd64.exe".to_string(),
             asset_sha256: sha256_hex(&v1_bytes),
@@ -253,7 +253,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
     );
     assert_eq!(
         updated.install_scope,
-        InstallScope::ExternalInplace.as_str()
+        Some(InstallScope::ExternalInplace)
     );
     assert_eq!(updated.version, "2.0.0");
 
@@ -264,10 +264,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         .unwrap()
         .expect("db row persisted");
     assert_eq!(persisted.install_path, updated.install_path);
-    assert_eq!(
-        persisted.install_scope,
-        InstallScope::ExternalInplace.as_str()
-    );
+    assert_eq!(persisted.install_scope, Some(InstallScope::ExternalInplace));
     assert_eq!(persisted.version, "2.0.0");
 
     let uninstall_err = InstallEngine::uninstall(&state, "acme/jbgit")
@@ -305,7 +302,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
             version_source: VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "system_import".to_string(),
-            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_scope: Some(InstallScope::ExternalInplace),
             install_path: jbgit_exe.to_string_lossy().into_owned(),
             asset_name: "jbgit-1.0.0-win64.zip".to_string(),
             asset_sha256: sha256_hex(&v1_bytes),
@@ -378,7 +375,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
             version_source: VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "portable_zip".to_string(),
-            install_scope: String::new(),
+            install_scope: None,
             install_path: jbgit_exe.to_string_lossy().into_owned(),
             asset_name: "jbgit-1.0.0-win64.zip".to_string(),
             asset_sha256: "0".repeat(64),
@@ -430,7 +427,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
     assert_eq!(std::fs::read(&history_db).unwrap(), b"sqlite-history-bytes");
     assert_eq!(
         updated.install_scope,
-        InstallScope::ExternalInplace.as_str()
+        Some(InstallScope::ExternalInplace)
     );
     assert!(!portable_dir.exists());
 }
@@ -472,7 +469,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     let app_dir = portable_dir.join("e2eowner-e2eportabletool");
     assert_eq!(
         installed_v1.install_scope,
-        InstallScope::YeziPortable.as_str()
+        Some(InstallScope::YeziPortable)
     );
     assert!(app_dir.join("app.exe").is_file());
     assert!(app_dir.join("old-plugin.dll").is_file());
@@ -512,10 +509,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     .expect("portable dir upgrade must succeed");
 
     assert_eq!(updated_v2.version, "2.0.0");
-    assert_eq!(
-        updated_v2.install_scope,
-        InstallScope::YeziPortable.as_str()
-    );
+    assert_eq!(updated_v2.install_scope, Some(InstallScope::YeziPortable));
     assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v2_exe);
     assert!(
         !app_dir.join("old-plugin.dll").exists(),
@@ -564,7 +558,7 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
             version_source: VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "system_import".to_string(),
-            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_scope: Some(InstallScope::ExternalInplace),
             install_path: jbgit_exe.to_string_lossy().into_owned(),
             asset_name: "jbgit-windows-amd64.exe".to_string(),
             asset_sha256: sha256_hex(&v1_bytes),
@@ -640,7 +634,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
                 version_source: VersionSource::Auto,
                 installed_at: 1_700_000_000,
                 install_method: "system_import".to_string(),
-                install_scope: String::new(),
+                install_scope: None,
                 install_path: pm_path.to_string(),
                 asset_name: "jbgit".to_string(),
                 asset_sha256: String::new(),
@@ -697,7 +691,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         version_source: VersionSource::Auto,
         installed_at: 1_700_000_000,
         install_method: "dmg".to_string(),
-        install_scope: String::new(),
+        install_scope: None,
         install_path: "/Users/alice/Applications/Foo.app".to_string(),
         asset_name: "Foo-1.0.0-arm64.dmg".to_string(),
         asset_sha256: String::new(),
@@ -710,6 +704,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         owned_portable_dirs: Vec::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec!["foo".to_string()],
+        system_import_owner: None,
     };
     let mac_layout = inspect_existing_layout(&existing_mac, &mac_ctx);
     assert!(matches!(
@@ -730,18 +725,18 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         kind: AssetKind::PortableZip.as_str().to_string(),
         recommended: true,
     };
-    let mac_plan = build_install_plan(
-        "acme/foo",
-        InstallMode::Update,
-        &mac_layout,
-        &mac_asset,
-        None,
-        mac_host,
-        None,
-        None,
-        Some(Path::new("/Applications")),
-        false,
-    )
+    let mac_plan = build_install_plan(PlanInput {
+        app_id: "acme/foo",
+        mode: InstallMode::Update,
+        layout: &mac_layout,
+        asset: &mac_asset,
+        exe_disposition: None,
+        host: mac_host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: Some(Path::new("/Applications")),
+        explicit_asset_selected: false,
+    })
     .expect("macOS .app.zip update plan must succeed");
     assert_eq!(mac_plan.target_scope, InstallScope::ExternalInplace);
     match mac_plan.strategy {
@@ -780,7 +775,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         version_source: VersionSource::Auto,
         installed_at: 1_700_000_000,
         install_method: "appimage".to_string(),
-        install_scope: String::new(),
+        install_scope: None,
         install_path: existing_appimage.to_string_lossy().into_owned(),
         asset_name: "Obsidian-1.7.0.AppImage".to_string(),
         asset_sha256: String::new(),
@@ -793,6 +788,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         owned_portable_dirs: vec![tmp.path().join("yezi-apps").join("obsidian")],
         custom_scan_dirs: Vec::new(),
         app_tokens: vec!["obsidian".to_string()],
+        system_import_owner: None,
     };
     let linux_layout = inspect_existing_layout(&existing_linux, &linux_ctx);
     assert!(matches!(
@@ -814,18 +810,18 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         recommended: true,
     };
 
-    let update_plan = build_install_plan(
-        "obsidianmd/obsidian-releases",
-        InstallMode::Update,
-        &linux_layout,
-        &appimage_asset,
-        None,
-        linux_host,
-        None,
-        None,
-        None,
-        false,
-    )
+    let update_plan = build_install_plan(PlanInput {
+        app_id: "obsidianmd/obsidian-releases",
+        mode: InstallMode::Update,
+        layout: &linux_layout,
+        asset: &appimage_asset,
+        exe_disposition: None,
+        host: linux_host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .expect("Linux external AppImage update plan");
     assert_eq!(update_plan.target_scope, InstallScope::ExternalInplace);
     match &update_plan.strategy {
@@ -853,18 +849,18 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
 
     // 3. Fresh Linux AppImage install places cleanly into managed portable_dir without launching
     let fresh_portable = tmp.path().join("yezi-portable");
-    let fresh_plan = build_install_plan(
-        "obsidianmd/obsidian-releases",
-        InstallMode::Install,
-        &InstalledLayout::None,
-        &appimage_asset,
-        None,
-        linux_host,
-        None,
-        Some(&fresh_portable.to_string_lossy()),
-        None,
-        false,
-    )
+    let fresh_plan = build_install_plan(PlanInput {
+        app_id: "obsidianmd/obsidian-releases",
+        mode: InstallMode::Install,
+        layout: &InstalledLayout::None,
+        asset: &appimage_asset,
+        exe_disposition: None,
+        host: linux_host,
+        custom_install_dir: None,
+        portable_dir: Some(&fresh_portable.to_string_lossy()),
+        default_macos_apps_dir: None,
+        explicit_asset_selected: false,
+    })
     .expect("fresh Linux AppImage install plan");
     assert_eq!(fresh_plan.target_scope, InstallScope::YeziPortable);
     match fresh_plan.strategy {
@@ -905,7 +901,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
             version_source: VersionSource::Auto,
             installed_at: 1_700_000_000,
             install_method: "system_import".to_string(),
-            install_scope: InstallScope::ExternalInplace.as_str().to_string(),
+            install_scope: Some(InstallScope::ExternalInplace),
             install_path: jbgit_exe.to_string_lossy().into_owned(),
             asset_name: "jbgit-windows-amd64.exe".to_string(),
             asset_sha256: sha256_hex(&v1),

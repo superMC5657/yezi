@@ -450,11 +450,7 @@ fn should_apply_detected_version(detected: &str, current: &str) -> bool {
 }
 
 fn is_scanned_import(app: &InstalledApp) -> bool {
-    app.install_method == "system_import"
-        || app.asset_sha256 == "system_verified"
-        || (app.install_method == "portable_zip"
-            && app.asset_name == "portable_detected"
-            && app.asset_sha256 == "system_verified")
+    app.install_method == "system_import" || app.asset_sha256 == "system_verified"
 }
 
 fn detect_static_version_for_import(
