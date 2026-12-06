@@ -1,6 +1,6 @@
 # Issue 04: 共享 UI 原语与原生无 base64 图标管线
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02, 03
 
 ## Summary
@@ -46,7 +46,13 @@ Blocked by: 02, 03
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：`format_count`（0 / 999 / 1000 -> `999+`）、`CountBadge` `hide_zero` 逻辑、`ToastStore` 四档 `NoticeTone` 超时时长、`InlineNotice` warning/error 持久保留、`IconStore` L1–L5 优先级单调性 + L5 强制轮换 + 四路世代门控丢弃旧批次。
-- [ ] 新增静态源码守卫测试：确认 `crates/yezi-gpui/src/` 中不存在向 `img(` 传外部 `http(s)://` 字符串的调用，且未给 GPUI 应用配置 HTTP 客户端（双重保障 ADR-0025）。
-- [ ] 静态守卫测试（取代基线 `countDisplay.test.ts` 的组件侧检查）：除 `components/count_badge.rs` 外不出现自绘计数徽标，文案拼接不出现 `format!("{} ({})", ..)` 式括号计数。
-- [ ] `cargo test -p yezi-gpui` 全部通过。
+- [x] 单元测试覆盖：`format_count`（0 / 999 / 1000 -> `999+`）、`CountBadge` `hide_zero` 逻辑、`ToastStore` 四档 `NoticeTone` 超时时长、`InlineNotice` warning/error 持久保留、`IconStore` L1–L5 优先级单调性 + L5 强制轮换 + 四路世代门控丢弃旧批次。
+- [x] 新增静态源码守卫测试：确认 `crates/yezi-gpui/src/` 中不存在向 `img(` 传外部 `http(s)://` 字符串的调用，且未给 GPUI 应用配置 HTTP 客户端（双重保障 ADR-0025）。
+- [x] 静态守卫测试（取代基线 `countDisplay.test.ts` 的组件侧检查）：除 `components/count_badge.rs` 外不出现自绘计数徽标，文案拼接不出现 `format!("{} ({})", ..)` 式括号计数。
+- [x] `cargo test -p yezi-gpui` 全部通过。
+
+## Comments
+
+- Implemented shared UI primitives under `crates/yezi-gpui/src/components/{mod.rs, count_badge.rs, status_tag.rs, feedback.rs, segmented.rs, empty_state.rs, flyout_menu.rs, app_icon.rs}` and native path-based icon pipeline under `crates/yezi-gpui/src/stores/{mod.rs, icon_store.rs}`, exposed via `crates/yezi-gpui/src/main.rs`.
+- `CountBadge`, `CountLabel`, `StatusTag`, `VerifiedBadge`, `StarTag`, `ToastStore`/`ToastLayer`, `FeedbackState`/`InlineNotice`, `StatusBanner`, `InlineConfirmButton`, `SegmentedControl`, `EmptyState`/`FilterEmptyState`, `FlyoutMenu`/`FlyoutPopover`/`FlyoutContextMenuExt`, `IconStore`, `AssetImageCache`, `AppIcon`/`AppIconFrame`/`CachedAvatar` all follow Linear D4 palette/typography/radii tokens (`YeziTheme`) without hardcoded colors.
+- Verified `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass cleanly.
