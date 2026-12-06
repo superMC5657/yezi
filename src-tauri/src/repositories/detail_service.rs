@@ -1024,9 +1024,10 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
-                let resolved_tag = matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
-                    .then_some(rel.tag.as_str())
-                    .filter(|_| stale != Some(true));
+                let resolved_tag =
+                    matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
+                        .then_some(rel.tag.as_str())
+                        .filter(|_| stale != Some(true));
                 apply_release_cache_effects(
                     &db,
                     &probe.endpoint,
@@ -1218,9 +1219,10 @@ async fn github_latest_release_lightweight(
     match resolution {
         Ok(rel) => {
             if let Ok(db) = state.db() {
-                let resolved_tag = matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
-                    .then_some(rel.tag.as_str())
-                    .filter(|_| rel.stale != Some(true));
+                let resolved_tag =
+                    matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
+                        .then_some(rel.tag.as_str())
+                        .filter(|_| rel.stale != Some(true));
                 apply_release_cache_effects(
                     &db,
                     &probe.endpoint,

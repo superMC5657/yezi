@@ -48,7 +48,10 @@ impl DownloadRegistry {
     }
 
     /// 登记一次下载任务并获取 RAII 守卫与取消接收端。
-    pub fn register(&self, app_id: &str) -> (DownloadGuard<'_>, tokio::sync::watch::Receiver<bool>) {
+    pub fn register(
+        &self,
+        app_id: &str,
+    ) -> (DownloadGuard<'_>, tokio::sync::watch::Receiver<bool>) {
         let key = crate::forge::coord::canonical_lookup_id(app_id);
         let (tx, rx) = tokio::sync::watch::channel(false);
         let seq = {
@@ -835,7 +838,10 @@ mod tests {
         drop(g1);
         assert!(reg.cancel("owner/app"));
         assert!(*rx2.borrow(), "newer task receiver must observe cancel");
-        assert!(!*rx1.borrow(), "old task receiver must not receive newer cancel");
+        assert!(
+            !*rx1.borrow(),
+            "old task receiver must not receive newer cancel"
+        );
 
         drop(g2);
         assert!(!reg.cancel("owner/app"), "dropped guard removes entry");
@@ -904,7 +910,9 @@ mod tests {
                 let mut req_buf = [0u8; 1024];
                 let _ = sock.read(&mut req_buf).await;
                 let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n",
+                    )
                     .await;
                 let _ = sock.write_all(b"12345").await;
                 let _ = sock.flush().await;
