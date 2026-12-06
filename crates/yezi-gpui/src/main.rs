@@ -43,6 +43,7 @@ fn main() -> ExitCode {
             app_runtime::YeziGlobal::init(cx, core, tokio);
             theme::init(cx);
             app_runtime::spawn_core_event_pump(cx).detach();
+            stores::AppStore::init(cx);
 
             cx.on_window_closed(|cx, _window_id| {
                 if cx.windows().is_empty() {

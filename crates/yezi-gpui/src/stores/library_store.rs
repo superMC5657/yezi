@@ -1,0 +1,381 @@
+//! 已装应用、更新与规则、收藏与关注、自维护草稿、OAuth 用户态、主机配额与设置快照状态域。
+
+use crate::i18n::Locale;
+use crate::stores::selectors::row_alias_keys;
+use crate::theme::{FontScale, ThemePreference, UiScale};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use yezi_core::db::CustomAppEntry;
+use yezi_core::events::UpdateCheckProgress;
+use yezi_core::forge::canonical_lookup_id;
+use yezi_core::models::{
+    AppSummary, HostQuotaEvent, InstalledApp, UpdateItem, UpdateRule, WatchDismissedEntry,
+    WatchUpdatedPayload, WatchedApp,
+};
+use yezi_core::oauth::OAuthUser;
+
+/// 自动检查更新频率。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateFrequency {
+    #[default]
+    Startup,
+    Daily,
+    Manual,
+}
+
+impl UpdateFrequency {
+    pub fn from_setting(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("daily") => Self::Daily,
+            Some("manual") => Self::Manual,
+            _ => Self::Startup,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Daily => "daily",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// 关注更新提醒频率。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchNotifyFrequency {
+    Startup,
+    #[default]
+    Daily,
+}
+
+impl WatchNotifyFrequency {
+    pub fn from_setting(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("startup") => Self::Startup,
+            _ => Self::Daily,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Daily => "daily",
+        }
+    }
+}
+
+/// 强类型应用设置快照（对应 `yezi_core::services::settings::get_settings`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppSettings {
+    pub theme: ThemePreference,
+    pub language: Locale,
+    pub ui_scale: UiScale,
+    pub font_scale: FontScale,
+    pub font_size_raw: String,
+    pub portable_dir: String,
+    pub download_dir: String,
+    pub custom_scan_dirs: String,
+    pub active_mirror: String,
+    pub launch_on_startup: bool,
+    pub update_frequency: UpdateFrequency,
+    pub detail_cache_ttl_minutes: i64,
+    pub asset_cache_max_mb: u64,
+    pub asset_cache_max_files: usize,
+    pub catalog_source_url: String,
+    pub watch_notify_frequency: WatchNotifyFrequency,
+    pub show_custom: bool,
+    pub enable_local_affinity: bool,
+    pub enable_github_affinity: bool,
+    pub strict_errors: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let cfg = yezi_core::config::get_project_config();
+        Self {
+            theme: ThemePreference::System,
+            language: Locale::ZhCn,
+            ui_scale: UiScale::Scale100,
+            font_scale: FontScale::Standard,
+            font_size_raw: "14".to_string(),
+            portable_dir: "%LOCALAPPDATA%\\Programs\\yezi-apps".to_string(),
+            download_dir: "~/Downloads".to_string(),
+            custom_scan_dirs: "[]".to_string(),
+            active_mirror: "ghproxy".to_string(),
+            launch_on_startup: false,
+            update_frequency: UpdateFrequency::Startup,
+            detail_cache_ttl_minutes: cfg.cache.detail_ttl_minutes,
+            asset_cache_max_mb: cfg.cache.asset_max_mb,
+            asset_cache_max_files: cfg.cache.asset_max_files,
+            catalog_source_url: cfg.catalog.default_source_url.clone(),
+            watch_notify_frequency: WatchNotifyFrequency::Daily,
+            show_custom: true,
+            enable_local_affinity: true,
+            enable_github_affinity: true,
+            strict_errors: cfg.runtime.strict_errors,
+        }
+    }
+}
+
+fn parse_bool(raw: Option<&String>, default: bool) -> bool {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        _ => default,
+    }
+}
+
+impl AppSettings {
+    /// 从 `get_settings()` 键值映射解析并按后端同口径回退默认值。
+    pub fn from_persisted(map: &HashMap<String, String>) -> Self {
+        let mut s = Self::default();
+        if let Some(v) = map.get("theme") {
+            s.theme = ThemePreference::from_setting(Some(v));
+        }
+        if let Some(v) = map.get("language") {
+            s.language = Locale::from_setting(v);
+        }
+        if let Some(v) = map.get("ui_scale") {
+            s.ui_scale = UiScale::from_setting(Some(v));
+        }
+        if let Some(v) = map.get("font_size") {
+            s.font_scale = FontScale::from_setting(Some(v));
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.font_size_raw = trimmed.to_string();
+            }
+        }
+        if let Some(v) = map.get("portable_dir") {
+            if !v.trim().is_empty() {
+                s.portable_dir = v.clone();
+            }
+        }
+        if let Some(v) = map.get("download_dir") {
+            if !v.trim().is_empty() {
+                s.download_dir = v.clone();
+            }
+        }
+        if let Some(v) = map.get("custom_scan_dirs") {
+            s.custom_scan_dirs = v.clone();
+        }
+        if let Some(v) = map.get("active_mirror") {
+            s.active_mirror = v.clone();
+        }
+        s.launch_on_startup = parse_bool(map.get("launch_on_startup"), s.launch_on_startup);
+        s.update_frequency =
+            UpdateFrequency::from_setting(map.get("update_frequency").map(String::as_str));
+        if let Some(v) = map.get("detail_cache_ttl_minutes") {
+            if let Ok(n) = v.trim().parse::<i64>() {
+                s.detail_cache_ttl_minutes = n;
+            }
+        }
+        if let Some(v) = map.get("asset_cache_max_mb") {
+            if let Ok(n) = v.trim().parse::<u64>() {
+                if n > 0 {
+                    s.asset_cache_max_mb = n;
+                }
+            }
+        }
+        if let Some(v) = map.get("asset_cache_max_files") {
+            if let Ok(n) = v.trim().parse::<usize>() {
+                if n > 0 {
+                    s.asset_cache_max_files = n;
+                }
+            }
+        }
+        if let Some(v) = map.get("catalog_source_url") {
+            s.catalog_source_url = v.clone();
+        }
+        s.watch_notify_frequency = WatchNotifyFrequency::from_setting(
+            map.get("watch_notify_frequency").map(String::as_str),
+        );
+        s.show_custom = parse_bool(map.get("show_custom"), s.show_custom);
+        s.enable_local_affinity =
+            parse_bool(map.get("enable_local_affinity"), s.enable_local_affinity);
+        s.enable_github_affinity =
+            parse_bool(map.get("enable_github_affinity"), s.enable_github_affinity);
+        s.strict_errors = parse_bool(map.get("strict_errors"), s.strict_errors);
+        s
+    }
+}
+
+/// 跨视图共享库状态域。
+#[derive(Debug, Clone, Default)]
+pub struct LibraryStore {
+    pub installed_apps: Vec<InstalledApp>,
+    pub installed_loaded: bool,
+    pub install_load_error: Option<String>,
+    pub installing_app_ids: HashSet<String>,
+    pub uninstalling_app_ids: HashSet<String>,
+    /// 不在全量目录内的已装应用水合缓存（含被隐藏目录项回退），key 为 `canonical_lookup_id`。
+    pub installed_hydrated_by_id: HashMap<String, AppSummary>,
+
+    pub updates: Vec<UpdateItem>,
+    pub update_rules: Vec<UpdateRule>,
+    pub is_checking_updates: bool,
+    pub is_updating_all: bool,
+    pub update_check_progress: Option<UpdateCheckProgress>,
+
+    pub favorite_ids: BTreeSet<String>,
+    pub watched_ids: BTreeSet<String>,
+    pub watch_notifications: Vec<WatchUpdatedPayload>,
+    pub dismissed_watches: Vec<WatchDismissedEntry>,
+
+    /// `None` 表示尚未加载；`Some(vec)` 为后端 `custom_apps` 全量行（含已归档）。
+    pub custom_app_entries: Option<Vec<CustomAppEntry>>,
+    /// 乐观移入抑制集（`AppEvent::CustomAppsChanged { app_id }` 时写入，重拉完成后清空）。
+    pub moved_in_ids: HashSet<String>,
+
+    pub oauth_user: Option<OAuthUser>,
+    pub host_quotas: HashMap<String, HostQuotaEvent>,
+    pub settings: AppSettings,
+}
+
+impl LibraryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
+        self.installed_apps = apps;
+        self.installed_loaded = true;
+        self.install_load_error = None;
+    }
+
+    pub fn set_favorites_from_raw(&mut self, raw_ids: &[String]) {
+        self.favorite_ids = raw_ids
+            .iter()
+            .map(|id| canonical_lookup_id(id))
+            .filter(|id| !id.is_empty())
+            .collect();
+    }
+
+    pub fn set_watched_from_entries(&mut self, entries: &[WatchedApp]) {
+        self.watched_ids = entries
+            .iter()
+            .map(|e| canonical_lookup_id(&e.app_id))
+            .filter(|id| !id.is_empty())
+            .collect();
+    }
+
+    /// 合入实时 `WatchUpdated` 推送：去重后置顶最新条目。
+    pub fn push_watch_notification(&mut self, payload: WatchUpdatedPayload) {
+        let key = canonical_lookup_id(&payload.app_id);
+        self.watch_notifications
+            .retain(|item| canonical_lookup_id(&item.app_id) != key);
+        self.watch_notifications.insert(0, payload);
+    }
+
+    /// 启动/刷新读取持久化关注提醒时保留到达在途的实时提醒。
+    pub fn merge_watch_notifications(&mut self, pending: Vec<WatchUpdatedPayload>) {
+        let live_keys: HashSet<String> = self
+            .watch_notifications
+            .iter()
+            .map(|n| canonical_lookup_id(&n.app_id))
+            .collect();
+        for item in pending {
+            let key = canonical_lookup_id(&item.app_id);
+            if !live_keys.contains(&key) {
+                self.watch_notifications.push(item);
+            }
+        }
+    }
+
+    /// 同一应用的待处理提醒与已读记录互斥：待处理存在时过滤掉对应已读记录。
+    pub fn active_dismissed_watches(&self) -> Vec<WatchDismissedEntry> {
+        if self.watch_notifications.is_empty() {
+            return self.dismissed_watches.clone();
+        }
+        let pending_keys: HashSet<String> = self
+            .watch_notifications
+            .iter()
+            .map(|n| canonical_lookup_id(&n.app_id))
+            .collect();
+        self.dismissed_watches
+            .iter()
+            .filter(|d| !pending_keys.contains(&canonical_lookup_id(&d.app_id)))
+            .cloned()
+            .collect()
+    }
+
+    /// 流式更新检查发现单项可更新应用：原地更新或追加，不破坏现有列表。
+    pub fn upsert_update_item(&mut self, item: UpdateItem) {
+        let key = canonical_lookup_id(&item.app_id);
+        if let Some(slot) = self
+            .updates
+            .iter_mut()
+            .find(|u| canonical_lookup_id(&u.app_id) == key)
+        {
+            *slot = item;
+        } else {
+            self.updates.push(item);
+        }
+    }
+
+    pub fn remove_updates_for(&mut self, app_id: &str) {
+        let key = canonical_lookup_id(app_id);
+        self.updates
+            .retain(|u| canonical_lookup_id(&u.app_id) != key);
+    }
+
+    pub fn set_custom_app_entries(&mut self, entries: Vec<CustomAppEntry>) {
+        self.custom_app_entries = Some(entries);
+        self.moved_in_ids.clear();
+    }
+
+    pub fn note_optimistic_move_in(&mut self, raw_id: &str) {
+        for key in row_alias_keys(raw_id, None, None, None) {
+            self.moved_in_ids.insert(key);
+        }
+    }
+
+    /// 全量草稿与乐观移入 ID 抑制集（供卡片隐藏重复「移入收录」按钮）。
+    pub fn custom_ids(&self) -> HashSet<String> {
+        let mut out = self.moved_in_ids.clone();
+        if let Some(entries) = &self.custom_app_entries {
+            for e in entries {
+                for key in row_alias_keys(
+                    &e.id,
+                    Some(e.item.owner.as_str()),
+                    Some(e.item.repo.as_str()),
+                    None,
+                ) {
+                    out.insert(key);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn installed_id_set(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for inst in &self.installed_apps {
+            out.insert(inst.app_id.clone());
+            let norm = canonical_lookup_id(&inst.app_id);
+            if !norm.is_empty() {
+                out.insert(norm);
+            }
+        }
+        out
+    }
+
+    pub fn visible_managed_id_set(&self) -> Option<HashSet<String>> {
+        self.installed_loaded.then(|| self.installed_id_set())
+    }
+
+    pub fn upsert_host_quota(&mut self, ev: HostQuotaEvent) {
+        self.host_quotas
+            .insert(ev.host.trim().to_ascii_lowercase(), ev);
+    }
+
+    pub fn replace_host_quotas(&mut self, quotas: Vec<HostQuotaEvent>) {
+        self.host_quotas.clear();
+        for q in quotas {
+            self.upsert_host_quota(q);
+        }
+    }
+
+    pub fn apply_persisted_settings(&mut self, map: &HashMap<String, String>) {
+        self.settings = AppSettings::from_persisted(map);
+    }
+}
