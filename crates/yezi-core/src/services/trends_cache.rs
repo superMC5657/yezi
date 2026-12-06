@@ -8,14 +8,15 @@ pub async fn get_trend_board(
     category: Option<String>,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<crate::trends::models::TrendBoardResponse> {
-    crate::trends::get_trend_board(
-        state,
-        &board,
-        language.as_deref(),
-        category.as_deref(),
-        force_refresh.unwrap_or(false),
-    )
-    .await
+    state
+        .scope(crate::trends::get_trend_board(
+            state,
+            &board,
+            language.as_deref(),
+            category.as_deref(),
+            force_refresh.unwrap_or(false),
+        ))
+        .await
 }
 
 /// 读取在线搜索列表快照：`cache_key` 经 trim，空返回 `None`；新鲜度由 UI 判定。

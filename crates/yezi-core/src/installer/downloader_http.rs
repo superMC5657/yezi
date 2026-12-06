@@ -3,7 +3,7 @@ use super::downloader_progress::{
     verify_terminal_state, wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
 };
 use crate::log_support::{file_base, http_err_reason, short_reason};
-use crate::models::DownloadProgressPayload;
+use crate::models::{DownloadProgressPayload, DownloadTask};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -12,13 +12,17 @@ use std::time::Instant;
 /// 主动取消下载的机器可读错误前缀（前后端统一识别，不触发镜像回退或错误弹窗）。
 pub const DOWNLOAD_CANCELLED_MARKER: &str = "download-cancelled:";
 
+const MAX_TERMINAL_SNAPSHOTS: usize = 128;
+
 #[derive(Default)]
 struct DownloadRegistryInner {
     seq: u64,
     tasks: HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>,
+    snapshots: HashMap<String, DownloadTask>,
 }
 
-/// 进程级在途下载任务注册表：按规范小写 `app_id` 索引取消句柄，并经 `seq` 防 ABA 误删。
+/// 进程级在途下载任务注册表：按规范小写 `app_id` 索引取消句柄，并经 `seq` 防 ABA 误删；
+/// 同时维护进行中与已终结任务快照供 `DownloadRegistry::snapshot` 与滞后重同步使用。
 #[derive(Default)]
 pub struct DownloadRegistry {
     inner: Mutex<DownloadRegistryInner>,
@@ -59,6 +63,19 @@ impl DownloadRegistry {
             guard.seq = guard.seq.wrapping_add(1);
             let seq = guard.seq;
             guard.tasks.insert(key.clone(), (seq, tx));
+            guard.snapshots.insert(
+                key.clone(),
+                DownloadTask {
+                    task_id: key.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    speed_bytes_per_sec: 0,
+                    state: "downloading".to_string(),
+                    message: None,
+                    file_name: None,
+                    updated_at: crate::now_secs(),
+                },
+            );
             seq
         };
         (
@@ -69,6 +86,51 @@ impl DownloadRegistry {
             },
             rx,
         )
+    }
+
+    /// 记录一次下载进度或终态变更到快照表（超出上限时仅淘汰最旧的已终结非活跃条目）。
+    pub fn record_progress(&self, payload: &DownloadProgressPayload) {
+        let key = crate::forge::coord::canonical_lookup_id(&payload.task_id);
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let file_name = payload.file_name.clone().or_else(|| {
+            guard
+                .snapshots
+                .get(&key)
+                .and_then(|prev| prev.file_name.clone())
+        });
+        guard.snapshots.insert(
+            key,
+            DownloadTask {
+                task_id: payload.task_id.clone(),
+                downloaded_bytes: payload.downloaded_bytes,
+                total_bytes: payload.total_bytes,
+                speed_bytes_per_sec: payload.speed_bytes_per_sec,
+                state: payload.state.clone(),
+                message: payload.message.clone(),
+                file_name,
+                updated_at: crate::now_secs(),
+            },
+        );
+        while guard.snapshots.len() > MAX_TERMINAL_SNAPSHOTS {
+            let evict_key = guard
+                .snapshots
+                .iter()
+                .filter(|(k, t)| !guard.tasks.contains_key(*k) && t.is_terminal())
+                .min_by_key(|(_, t)| t.updated_at)
+                .map(|(k, _)| k.clone());
+            let Some(k) = evict_key else {
+                break;
+            };
+            guard.snapshots.remove(&k);
+        }
+    }
+
+    /// 返回当前全部下载任务快照（同时包含进行中与已终结任务），按 `task_id` 稳定排序。
+    pub fn snapshot(&self) -> Vec<DownloadTask> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<DownloadTask> = guard.snapshots.values().cloned().collect();
+        out.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        out
     }
 
     /// 向指定 `app_id` 的在途下载发送取消信号；不存在或已结束返回 `false`。
@@ -222,6 +284,7 @@ pub struct DownloadRequest<'a> {
 
 async fn download_with_event_hub(
     hub: &crate::events::EventHub,
+    registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(PathBuf, String), String> {
@@ -231,7 +294,7 @@ async fn download_with_event_hub(
         req,
         cancel_rx.as_mut(),
         |downloaded, total, speed, status, msg| {
-            DownloadProgressPayload {
+            let payload = DownloadProgressPayload {
                 task_id: task_id.to_string(),
                 downloaded_bytes: downloaded,
                 total_bytes: total,
@@ -239,8 +302,11 @@ async fn download_with_event_hub(
                 state: status.to_string(),
                 message: msg,
                 file_name: Some(asset_name.to_string()),
+            };
+            if let Some(reg) = registry {
+                reg.record_progress(&payload);
             }
-            .emit(hub);
+            payload.emit(hub);
         },
     )
     .await
@@ -251,7 +317,7 @@ pub async fn download_with_progress(
     hub: &crate::events::EventHub,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, req, None).await
+    download_with_event_hub(hub, None, req, None).await
 }
 
 /// 支持协同取消的下载通道（供服务层登记句柄后调用）。
@@ -260,7 +326,17 @@ pub async fn download_with_progress_cancellable(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, req, Some(cancel_rx)).await
+    download_with_event_hub(hub, None, req, Some(cancel_rx)).await
+}
+
+/// 支持协同取消与 [`DownloadRegistry::snapshot`] 同步追踪的下载通道。
+pub async fn download_with_progress_tracked(
+    hub: &crate::events::EventHub,
+    registry: &DownloadRegistry,
+    req: DownloadRequest<'_>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<(PathBuf, String), String> {
+    download_with_event_hub(hub, Some(registry), req, Some(cancel_rx)).await
 }
 
 #[cfg(test)]
@@ -845,6 +921,42 @@ mod tests {
 
         drop(g2);
         assert!(!reg.cancel("owner/app"), "dropped guard removes entry");
+    }
+
+    #[test]
+    fn download_registry_snapshot_preserves_inflight_and_terminal_tasks() {
+        let reg = super::DownloadRegistry::new();
+        let (_g_live, _rx_live) = reg.register("acme/inflight");
+        reg.record_progress(&crate::models::DownloadProgressPayload {
+            task_id: "acme/inflight".to_string(),
+            downloaded_bytes: 256,
+            total_bytes: 1024,
+            speed_bytes_per_sec: 128,
+            state: "downloading".to_string(),
+            message: None,
+            file_name: Some("inflight.zip".to_string()),
+        });
+
+        let (g_done, _rx_done) = reg.register("acme/finished");
+        reg.record_progress(&crate::models::DownloadProgressPayload {
+            task_id: "acme/finished".to_string(),
+            downloaded_bytes: 512,
+            total_bytes: 512,
+            speed_bytes_per_sec: 0,
+            state: "verified".to_string(),
+            message: Some("ok".to_string()),
+            file_name: Some("finished.exe".to_string()),
+        });
+        drop(g_done);
+
+        let snap = reg.snapshot();
+        assert_eq!(snap.len(), 2);
+        let done = snap.iter().find(|t| t.task_id == "acme/finished").unwrap();
+        assert!(done.is_terminal());
+        assert_eq!(done.downloaded_bytes, 512);
+        let live = snap.iter().find(|t| t.task_id == "acme/inflight").unwrap();
+        assert!(!live.is_terminal());
+        assert_eq!(live.downloaded_bytes, 256);
     }
 
     #[tokio::test]

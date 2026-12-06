@@ -83,6 +83,16 @@ pub async fn check_for_updates(
     state: &AppState,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<UpdateItem>> {
+    state
+        .scope(check_for_updates_inner(hub, state, force_refresh))
+        .await
+}
+
+async fn check_for_updates_inner(
+    hub: &EventHub,
+    state: &AppState,
+    force_refresh: Option<bool>,
+) -> crate::AppResult<Vec<UpdateItem>> {
     // 仅显式手动刷新（force_refresh == Some(true)）回写 update_results，默认只读。
     let is_force = force_refresh.unwrap_or(false);
     let check_start = std::time::Instant::now();
@@ -227,6 +237,15 @@ pub async fn check_for_updates(
 /// 检查关注应用的新版本并推送更新提醒（独立于已安装列表，返回待处理提醒）。
 /// 缺省或 `forceRefresh=true` 走 ETag 条件请求联网；`forceRefresh=false` 只读本地缓存。
 pub async fn check_watched_updates(
+    state: &AppState,
+    force_refresh: Option<bool>,
+) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
+    state
+        .scope(check_watched_updates_inner(state, force_refresh))
+        .await
+}
+
+async fn check_watched_updates_inner(
     state: &AppState,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
@@ -428,12 +447,12 @@ async fn notify_watched_updates(
                     let _ = db.set_watch_notified(&w.app_id, &latest, now);
                 }
                 notified.fetch_add(1, Ordering::Relaxed);
-                if let Some(tx) = crate::GLOBAL_WATCH_TX.get() {
-                    let _ = tx.send(WatchUpdatedPayload {
+                state
+                    .events
+                    .emit(CoreEvent::WatchUpdated(WatchUpdatedPayload {
                         app_id: w.app_id.clone(),
                         version: latest,
-                    });
-                }
+                    }));
             }
         })
         .buffer_unordered(6)

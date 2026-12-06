@@ -125,6 +125,7 @@ pub fn build_affinity_profile_summary(
 pub fn save_interest_seeds(state: &AppState, categories: Vec<String>) -> crate::AppResult<()> {
     let normalized = normalize_interest_categories(&categories)?;
     state.db()?.replace_interest_seeds(&normalized)?;
+    state.notify_affinity_updated();
     Ok(())
 }
 
@@ -136,8 +137,12 @@ pub fn dismiss_featured(
     scope: String,
     app_id: Option<String>,
 ) -> crate::AppResult<()> {
-    let db = state.db()?;
-    record_featured_dismissal(&db, &target, &scope, app_id.as_deref(), crate::now_secs())
+    {
+        let db = state.db()?;
+        record_featured_dismissal(&db, &target, &scope, app_id.as_deref(), crate::now_secs())?;
+    }
+    state.notify_affinity_updated();
+    Ok(())
 }
 
 fn record_featured_dismissal(
@@ -173,7 +178,9 @@ fn record_featured_dismissal(
 
 /// 清空全部推荐负反馈，返回删除条数。
 pub fn clear_feed_feedback(state: &AppState) -> crate::AppResult<usize> {
-    Ok(state.db()?.clear_feed_feedback()?)
+    let removed = state.db()?.clear_feed_feedback()?;
+    state.notify_affinity_updated();
+    Ok(removed)
 }
 
 fn normalize_interest_categories(categories: &[String]) -> Result<Vec<String>, String> {
@@ -217,10 +224,12 @@ pub fn get_affinity_profile_summary(state: &AppState) -> crate::AppResult<Affini
 pub async fn sync_affinity_signals(state: &AppState) -> crate::AppResult<usize> {
     let token = crate::services::resolve_active_github_token(state)
         .ok_or_else(|| "请先在「设置」中登录 GitHub 账号".to_string())?;
-    let count =
-        crate::github::CatalogService::sync_github_affinity_signals_bg(&state.db, &token, None)
-            .await?;
-    crate::notify_affinity_updated();
+    let count = state
+        .scope(
+            crate::github::CatalogService::sync_github_affinity_signals_bg(&state.db, &token, None),
+        )
+        .await?;
+    state.notify_affinity_updated();
     Ok(count)
 }
 

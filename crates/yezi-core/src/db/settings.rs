@@ -231,4 +231,27 @@ impl Database {
         )?;
         Ok(())
     }
+
+    /// 读取已落库的主机限额快照（按 host 升序）。
+    pub fn list_host_quotas(&self) -> Result<Vec<crate::models::HostQuotaEvent>> {
+        self.query_vec(
+            r#"
+            SELECT host, rate_limit_remaining, rate_limit_limit, rate_limit_reset
+            FROM host_tokens
+            WHERE rate_limit_remaining IS NOT NULL
+               OR rate_limit_limit IS NOT NULL
+               OR rate_limit_reset IS NOT NULL
+            ORDER BY host ASC
+            "#,
+            [],
+            |row| {
+                Ok(crate::models::HostQuotaEvent {
+                    host: row.get(0)?,
+                    rate_limit_remaining: row.get(1)?,
+                    rate_limit_limit: row.get(2)?,
+                    rate_limit_reset: row.get(3)?,
+                })
+            },
+        )
+    }
 }

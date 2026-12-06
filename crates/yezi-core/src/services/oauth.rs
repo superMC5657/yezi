@@ -65,9 +65,12 @@ pub async fn oauth_device_poll(
             if let Ok(mut t) = state.github_token.lock() {
                 *t = Some(clean_token.clone());
             }
-            crate::probe_and_announce_rate_limit(Some(&clean_token)).await;
+            crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&clean_token))
+                .await;
             crate::github::CatalogService::spawn_github_affinity_sync(
                 std::sync::Arc::clone(&state.db),
+                std::sync::Arc::clone(&state.events),
+                state.signals.clone(),
                 clean_token,
             );
             Ok(DevicePollResult {
@@ -110,25 +113,29 @@ pub async fn get_oauth_user(state: &AppState) -> crate::AppResult<Option<crate::
     if !crate::oauth::should_refetch_oauth_user(stored.as_ref()) {
         return Ok(stored);
     }
-    // 有令牌但缺用户快照或快照未标记权限范围时实时补拉一次
-    if is_oauth {
-        if let Some(t) = resolve_active_github_token(state) {
-            match crate::oauth::fetch_oauth_user(&t).await {
-                Ok(user) => {
-                    if let Ok(db) = state.db() {
-                        crate::oauth::save_oauth_user_snapshot(&db, &user);
+    state
+        .scope(async move {
+            // 有令牌但缺用户快照或快照未标记权限范围时实时补拉一次
+            if is_oauth {
+                if let Some(t) = resolve_active_github_token(state) {
+                    match crate::oauth::fetch_oauth_user(&t).await {
+                        Ok(user) => {
+                            if let Ok(db) = state.db() {
+                                crate::oauth::save_oauth_user_snapshot(&db, &user);
+                            }
+                            return Ok(Some(user));
+                        }
+                        Err(e) => {
+                            let mut ev = crate::z_log::WideEvent::new("oauth", "refresh failed");
+                            ev.field("reason", crate::log_support::short_reason(&e));
+                            ev.warn();
+                        }
                     }
-                    return Ok(Some(user));
-                }
-                Err(e) => {
-                    let mut ev = crate::z_log::WideEvent::new("oauth", "refresh failed");
-                    ev.field("reason", crate::log_support::short_reason(&e));
-                    ev.warn();
                 }
             }
-        }
-    }
-    Ok(stored)
+            Ok(stored)
+        })
+        .await
 }
 
 pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
@@ -145,7 +152,8 @@ pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
     if now.saturating_sub(last) >= LOGOUT_DEDUP_WINDOW_MS {
         crate::z_log::WideEvent::new("oauth", "logout ok").info();
     }
-    crate::probe_and_announce_rate_limit(fallback_pat.as_deref()).await;
+    state.notify_affinity_updated();
+    crate::probe_and_announce_rate_limit_with(Some(&state.signals), fallback_pat.as_deref()).await;
     Ok(true)
 }
 
@@ -156,10 +164,16 @@ pub async fn star_app(
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
     let token =
         resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
-    let outcome = crate::oauth::star_repo(&token, &owner, &repo).await?;
+    let outcome = state
+        .scope(crate::oauth::star_repo(&token, &owner, &repo))
+        .await?;
     if outcome.starred {
-        if let Ok(db) = state.db() {
-            crate::oauth::apply_star_mutation(&db, &owner, &repo, true, true);
+        let changed = state
+            .db()
+            .ok()
+            .is_some_and(|db| crate::oauth::apply_star_mutation(&db, &owner, &repo, true, true));
+        if changed {
+            state.notify_affinity_updated();
         }
     }
     Ok(outcome)
@@ -169,9 +183,15 @@ pub async fn unstar_app(state: &AppState, app_id: String) -> crate::AppResult<bo
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
     let token =
         resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
-    crate::oauth::unstar_repo(&token, &owner, &repo).await?;
-    if let Ok(db) = state.db() {
-        crate::oauth::apply_star_mutation(&db, &owner, &repo, false, true);
+    state
+        .scope(crate::oauth::unstar_repo(&token, &owner, &repo))
+        .await?;
+    let changed = state
+        .db()
+        .ok()
+        .is_some_and(|db| crate::oauth::apply_star_mutation(&db, &owner, &repo, false, true));
+    if changed {
+        state.notify_affinity_updated();
     }
     Ok(true)
 }
@@ -179,9 +199,15 @@ pub async fn unstar_app(state: &AppState, app_id: String) -> crate::AppResult<bo
 pub async fn fetch_starred_status(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let (owner, repo) = crate::oauth::split_github_repo_id(&app_id)?;
     if let Some(ref t) = resolve_active_github_token(state) {
-        if let Ok(remote_val) = crate::oauth::check_starred(t, &owner, &repo).await {
-            if let Ok(db) = state.db() {
-                crate::oauth::apply_star_mutation(&db, &owner, &repo, remote_val, false);
+        if let Ok(remote_val) = state
+            .scope(crate::oauth::check_starred(t, &owner, &repo))
+            .await
+        {
+            let changed = state.db().ok().is_some_and(|db| {
+                crate::oauth::apply_star_mutation(&db, &owner, &repo, remote_val, false)
+            });
+            if changed {
+                state.notify_affinity_updated();
             }
             return Ok(remote_val);
         }
@@ -199,8 +225,8 @@ async fn mutate_github_follow(
     let dev = crate::github::validate_github_username(username)?;
     let token =
         resolve_active_github_token(state).ok_or_else(|| "请先完成 GitHub 登录".to_string())?;
-    crate::oauth::FollowTarget::from_is_org(is_org)
-        .set_following(&token, dev, follow)
+    state
+        .scope(crate::oauth::FollowTarget::from_is_org(is_org).set_following(&token, dev, follow))
         .await?;
     Ok(true)
 }
@@ -214,8 +240,8 @@ pub async fn check_github_following(
     let Some(token) = resolve_active_github_token(state) else {
         return Ok(false);
     };
-    Ok(crate::oauth::FollowTarget::from_is_org(is_org)
-        .check(&token, dev)
+    Ok(state
+        .scope(crate::oauth::FollowTarget::from_is_org(is_org).check(&token, dev))
         .await?)
 }
 

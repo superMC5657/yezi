@@ -1,207 +1,858 @@
-//! 核心运行时引导草稿：将原 `lib.rs::run()` 的 setup 启动序列搬迁至此，Issue 02 正式化为 `CoreRuntime::bootstrap`。
+//! 核心运行时引导与生命周期管理：正式化 [`CoreRuntime::bootstrap`] 与滞后快照重建。
 
+use crate::config::AppConfig;
 use crate::db::Database;
 use crate::events::{CoreEvent, EventHub};
 use crate::github::CatalogService;
 use crate::mirror::MirrorManager;
-use crate::{
-    get_app_data_dir, models, now_secs, z_log, AppState, APP_DATA_DIR, GLOBAL_AFFINITY_TX,
-    GLOBAL_AUTH_EXPIRED_TX, GLOBAL_QUOTA_TX, GLOBAL_WATCH_TX,
-};
+use crate::{models, now_secs, z_log, AppState};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
-/// 原 `lib.rs::run()` setup 闭包内的启动序列草稿（无 Tauri 依赖，Issue 02 收敛为 `CoreRuntime::bootstrap`）。
-#[allow(dead_code)]
-pub(crate) fn bootstrap_legacy_sequence(
-    log_dir: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
-) -> (Arc<AppState>, EventHub) {
-    z_log::install_panic_hook();
+tokio::task_local! {
+    static TASK_SIGNALS: RuntimeSignals;
+}
 
-    if let Some(log_dir) = log_dir {
-        z_log::prune(&log_dir);
-    }
-    if let Some(data_dir) = data_dir {
-        let _ = APP_DATA_DIR.set(data_dir);
-    }
+/// 实例级信号路由：绑定特定 [`CoreRuntime`] 的事件总线与后台落库/吊销通道，
+/// 经 Tokio task-local 或显式注入取代进程级 `OnceLock` 静态通道。
+#[derive(Clone)]
+pub(crate) struct RuntimeSignals {
+    events: Arc<EventHub>,
+    quota_tx: Option<mpsc::UnboundedSender<models::HostQuotaEvent>>,
+    auth_tx: Option<mpsc::UnboundedSender<()>>,
+}
 
-    // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
-    let proxy_summary = crate::proxy::capture_initial_env_proxy();
-
-    let db_dir = get_app_data_dir();
-    let _ = std::fs::create_dir_all(&db_dir);
-    let db_path = db_dir.join("yezi.db");
-
-    let config_source = crate::config::config_source_summary();
-    let strict_errors = crate::config::is_strict_errors();
-
-    let (db, db_mode, db_fallback_err) = match Database::open(&db_path) {
-        Ok(db) => (db, "disk", None),
-        Err(open_err) => {
-            if strict_errors {
-                panic!("db open failed strict_errors=true: {open_err}");
-            }
-            (
-                Database::open_in_memory().expect("failed to init database"),
-                "memory",
-                Some(open_err.to_string()),
-            )
+impl RuntimeSignals {
+    pub(crate) fn with_hub(events: Arc<EventHub>) -> Self {
+        Self {
+            events,
+            quota_tx: None,
+            auth_tx: None,
         }
-    };
+    }
 
-    // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
+    pub(crate) fn with_channels(
+        events: Arc<EventHub>,
+        quota_tx: mpsc::UnboundedSender<models::HostQuotaEvent>,
+        auth_tx: mpsc::UnboundedSender<()>,
+    ) -> Self {
+        Self {
+            events,
+            quota_tx: Some(quota_tx),
+            auth_tx: Some(auth_tx),
+        }
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        TASK_SIGNALS.try_with(Clone::clone).ok()
+    }
+
+    pub(crate) async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
+        TASK_SIGNALS.scope(self.clone(), fut).await
+    }
+
+    pub(crate) fn notify_affinity_updated(&self) {
+        self.events.emit(CoreEvent::AffinityUpdated);
+    }
+
+    pub(crate) fn notify_auth_expired(&self) {
+        if let Some(ref tx) = self.auth_tx {
+            let _ = tx.send(());
+        }
+    }
+
+    pub(crate) fn notify_rate_limit_event(&self, ev: models::HostQuotaEvent) {
+        if let Some(ref tx) = self.quota_tx {
+            let _ = tx.send(ev);
+        }
+    }
+}
+
+/// [`CoreRuntime::bootstrap`] 引导选项。
+#[derive(Debug, Clone)]
+pub struct BootstrapOptions {
+    /// 显式覆写数据目录（优先级高于 `YEZI_DATA_DIR` 与平台默认目录）。
+    pub data_dir: Option<PathBuf>,
+    /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
+    pub log_dir: Option<PathBuf>,
+    /// 派生后台工作协程所使用的 Tokio 运行时句柄。
+    pub tokio: tokio::runtime::Handle,
+    /// 是否启动后台协程（配额落库、401 吊销、静默清单同步、限额探针与画像同步）。
+    pub background_tasks: bool,
+    /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
+    pub register_protocol: bool,
+}
+
+impl BootstrapOptions {
+    /// 构造默认引导选项：`background_tasks = true`，`register_protocol` 仅在 `stable` 通道启用。
+    pub fn new(tokio: tokio::runtime::Handle) -> Self {
+        let cfg = crate::config::get_project_config();
+        Self {
+            data_dir: None,
+            log_dir: None,
+            tokio,
+            background_tasks: true,
+            register_protocol: cfg.app.is_stable(),
+        }
+    }
+}
+
+/// 运行时解析出的关键目录路径集合。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePaths {
+    pub data_dir: PathBuf,
+    pub log_dir: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+/// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RuntimeSnapshot {
+    pub downloads: Vec<models::DownloadTask>,
+    pub cached_updates: Vec<models::UpdateItem>,
+    pub host_quotas: Vec<models::HostQuotaEvent>,
+    pub oauth_user: Option<crate::oauth::OAuthUser>,
+}
+
+/// [`CoreRuntime::bootstrap`] 初始化失败错误。
+#[derive(Debug, thiserror::Error)]
+pub enum BootstrapError {
+    #[error("failed to open database '{path}': {reason}")]
+    DatabaseOpen { path: PathBuf, reason: String },
+    #[error("failed to open fallback in-memory database: {0}")]
+    InMemoryDatabase(String),
+}
+
+/// 按 `[app]` 配置解析平台默认应用数据目录：
+/// - Windows：`%APPDATA%/<effective_id>`
+/// - macOS：`~/Library/Application Support/<effective_id>`
+/// - Linux：`$XDG_DATA_HOME/<effective_id>` 或 `~/.local/share/<effective_id>`
+/// - 回退：`$HOME/.<effective_id>` / `%USERPROFILE%/.<effective_id>` / `temp_dir/<effective_id>`
+pub(crate) fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
+    let identifier = app.effective_identifier();
+
+    #[cfg(target_os = "windows")]
     {
-        let _ = db.prune_expired_trend_board_cache(now_secs());
-        let _ = db.prune_starred_feed_cache(now_secs());
-        let _ = db.prune_bounded_caches(
-            crate::db::cache::API_ETAG_CACHE_MAX_ROWS,
-            crate::db::cache::APP_DETAILS_CACHE_MAX_ROWS,
+        if let Ok(app_data) = std::env::var("APPDATA") {
+            if !app_data.trim().is_empty() {
+                return PathBuf::from(app_data).join(&identifier);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join(&identifier);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join(&identifier);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join(&identifier);
+            }
+        }
+    }
+
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(format!(".{}", identifier));
+        }
+    }
+    std::env::temp_dir().join(identifier)
+}
+
+pub(crate) fn resolve_app_data_dir_with_env(
+    opts: &BootstrapOptions,
+    app: &AppConfig,
+    yezi_data_dir: Option<&OsStr>,
+) -> PathBuf {
+    if let Some(ref explicit) = opts.data_dir {
+        if !explicit.as_os_str().is_empty() {
+            return explicit.clone();
+        }
+    }
+    if let Some(env_val) = yezi_data_dir {
+        let s = env_val.to_string_lossy();
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    resolve_platform_app_data_dir(app)
+}
+
+/// 按优先级解析应用数据目录：
+/// `BootstrapOptions.data_dir` > `YEZI_DATA_DIR` > 平台目录 + 通道标识（`preview` 带 `.preview` 后缀）。
+pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
+    let app = &crate::config::get_project_config().app;
+    let env_dir = std::env::var_os("YEZI_DATA_DIR");
+    resolve_app_data_dir_with_env(opts, app, env_dir.as_deref())
+}
+
+/// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与通道名。
+pub struct CoreRuntime {
+    pub state: Arc<AppState>,
+    pub events: Arc<EventHub>,
+    pub paths: RuntimePaths,
+    pub channel: String,
+    signals: RuntimeSignals,
+    protocol_registered: bool,
+}
+
+impl CoreRuntime {
+    /// 引导并构造隔离的核心运行时实例。
+    pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+        z_log::install_panic_hook();
+
+        let cfg = crate::config::get_project_config();
+        let channel = cfg.app.channel.clone();
+        let data_dir = resolve_app_data_dir(&opts);
+        let log_dir = opts
+            .log_dir
+            .clone()
+            .unwrap_or_else(|| data_dir.join("logs"));
+        let cache_dir = data_dir.join("cache");
+        let paths = RuntimePaths {
+            data_dir: data_dir.clone(),
+            log_dir: log_dir.clone(),
+            cache_dir: cache_dir.clone(),
+        };
+
+        z_log::prune(&log_dir);
+
+        // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
+        let proxy_summary = crate::proxy::capture_initial_env_proxy();
+
+        let _ = std::fs::create_dir_all(&data_dir);
+        let db_path = data_dir.join("yezi.db");
+
+        let config_source = crate::config::config_source_summary();
+        let strict_errors = crate::config::is_strict_errors();
+
+        let (db, db_mode, db_fallback_err) = match Database::open(&db_path) {
+            Ok(db) => (db, "disk", None),
+            Err(open_err) => {
+                if strict_errors {
+                    return Err(BootstrapError::DatabaseOpen {
+                        path: db_path,
+                        reason: open_err.to_string(),
+                    });
+                }
+                let mem_db = Database::open_in_memory()
+                    .map_err(|e| BootstrapError::InMemoryDatabase(e.to_string()))?;
+                (mem_db, "memory", Some(open_err.to_string()))
+            }
+        };
+
+        // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
+        {
+            let _ = db.prune_expired_trend_board_cache(now_secs());
+            let _ = db.prune_starred_feed_cache(now_secs());
+            let _ = db.prune_bounded_caches(
+                crate::db::cache::API_ETAG_CACHE_MAX_ROWS,
+                crate::db::cache::APP_DETAILS_CACHE_MAX_ROWS,
+            );
+            let assets_dir = cache_dir.join("assets");
+            let _ = db.enforce_asset_quota_lru(&assets_dir);
+            // 运行期图标写入按节流触发淘汰，启动期补一次全量。
+            crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));
+        }
+
+        let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
+        let saved_mirror = db.get_setting("active_mirror").ok().flatten();
+
+        // 空库播种 catalog.json、装载远端精选与本地库 overlay、校准收录标记（零网络）；
+        // 此后目录权威归 SQLite catalog_apps 维护。
+        let catalog = CatalogService::new_empty();
+        catalog.initialize_from_db(&db);
+        let mut mirror = MirrorManager::new();
+        if let Some(ref m_id) = saved_mirror {
+            mirror.apply_initial_mirror(m_id);
+        }
+        let mirror_summary = mirror.active_summary();
+
+        let events = Arc::new(EventHub::default());
+        let (signals, worker_rxs) = if opts.background_tasks {
+            let (quota_tx, quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
+            let (auth_tx, auth_rx) = mpsc::unbounded_channel::<()>();
+            (
+                RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx),
+                Some((quota_rx, auth_rx)),
+            )
+        } else {
+            (RuntimeSignals::with_hub(Arc::clone(&events)), None)
+        };
+
+        let db_arc = Arc::new(Mutex::new(db));
+        let state = Arc::new(AppState {
+            db: Arc::clone(&db_arc),
+            catalog,
+            mirror: Mutex::new(mirror),
+            github_token: Mutex::new(saved_token.clone()),
+            sync_lock: tokio::sync::Mutex::new(()),
+            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+            downloads: crate::installer::DownloadRegistry::new(),
+            data_dir,
+            events: Arc::clone(&events),
+            signals: signals.clone(),
+        });
+
+        z_log::log_startup_banner(&z_log::StartupBanner {
+            config_source,
+            proxy: &proxy_summary,
+            mirror: &mirror_summary,
+            strict_errors,
+            db_mode,
+        });
+        if let Some(reason) = db_fallback_err {
+            let mut ev = z_log::WideEvent::new("app", "db open failed fallback to in-memory");
+            ev.field("db_mode", db_mode)
+                .field("reason", crate::log_support::short_reason(&reason));
+            ev.error();
+        }
+        for warn_msg in crate::config::take_startup_warnings() {
+            log::warn!(target: "app", "{}", warn_msg);
+        }
+
+        // 仅在稳定通道且显式开启时注册 yezi:// 深链协议，避免预览通道抢占正式版协议。
+        let protocol_registered = if opts.register_protocol && cfg.app.is_stable() {
+            crate::deeplink::register_windows_protocol().unwrap_or(false)
+        } else {
+            false
+        };
+
+        if let Some((mut quota_rx, mut auth_rx)) = worker_rxs {
+            let quota_hub = Arc::clone(&events);
+            let db_for_quota = Arc::clone(&db_arc);
+            opts.tokio.spawn(async move {
+                while let Some(ev) = quota_rx.recv().await {
+                    if let Ok(db) = db_for_quota.lock() {
+                        let _ = db.update_host_rate_limit(
+                            &ev.host,
+                            ev.rate_limit_remaining,
+                            ev.rate_limit_limit,
+                            ev.rate_limit_reset,
+                        );
+                    }
+                    quota_hub.emit(CoreEvent::QuotaUpdated(ev));
+                }
+            });
+
+            let auth_hub = Arc::clone(&events);
+            let db_for_auth = Arc::clone(&db_arc);
+            let state_for_auth = Arc::clone(&state);
+            opts.tokio.spawn(async move {
+                while auth_rx.recv().await.is_some() {
+                    if let Ok(db) = db_for_auth.lock() {
+                        let _ = crate::oauth::revoke_oauth_session(
+                            &db,
+                            &state_for_auth.github_token,
+                            crate::oauth::RevokeReason::AuthExpired401,
+                        );
+                    }
+                    auth_hub.emit(CoreEvent::OAuthExpired);
+                }
+            });
+
+            let sync_hub = Arc::clone(&events);
+            let state_for_sync = Arc::clone(&state);
+            let signals_for_sync = signals.clone();
+            opts.tokio.spawn(async move {
+                signals_for_sync
+                    .scope(async move {
+                        if let Ok(res) =
+                            crate::services::run_sync_catalog(&state_for_sync, false).await
+                        {
+                            if res.updated {
+                                state_for_sync
+                                    .startup_catalog_synced
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                sync_hub.emit(CoreEvent::CatalogSynced);
+                            }
+                        }
+                    })
+                    .await;
+            });
+
+            let init_token = saved_token;
+            let db_for_startup_affinity = Arc::clone(&db_arc);
+            let signals_for_probe = signals.clone();
+            opts.tokio.spawn(async move {
+                signals_for_probe
+                    .clone()
+                    .scope(async move {
+                        crate::probe_and_announce_rate_limit_with(
+                            Some(&signals_for_probe),
+                            init_token.as_deref(),
+                        )
+                        .await;
+                        if let Some(ref tok) = init_token {
+                            let should_sync = db_for_startup_affinity
+                                .lock()
+                                .ok()
+                                .map(|db| {
+                                    CatalogService::should_sync_affinity(&db, crate::now_secs())
+                                })
+                                .unwrap_or(false);
+                            if should_sync
+                                && CatalogService::sync_github_affinity_signals_bg(
+                                    &db_for_startup_affinity,
+                                    tok,
+                                    None,
+                                )
+                                .await
+                                .is_ok()
+                            {
+                                signals_for_probe.notify_affinity_updated();
+                            }
+                        }
+                    })
+                    .await;
+            });
+        }
+
+        Ok(Arc::new(Self {
+            state,
+            events,
+            paths,
+            channel,
+            signals,
+            protocol_registered,
+        }))
+    }
+
+    /// 在订阅端收到 `RecvError::Lagged(n)` 后重建权威状态快照。
+    pub fn resync_snapshot(&self) -> RuntimeSnapshot {
+        let downloads = self.state.downloads.snapshot();
+        let cached_updates =
+            crate::services::updates_check::get_cached_updates(&self.state).unwrap_or_default();
+        let (host_quotas, oauth_user) = self
+            .state
+            .db()
+            .ok()
+            .map(|db| {
+                let quotas = db.list_host_quotas().unwrap_or_default();
+                let (user, _) = crate::oauth::load_oauth_user_snapshot(&db);
+                (quotas, user)
+            })
+            .unwrap_or_default();
+        RuntimeSnapshot {
+            downloads,
+            cached_updates,
+            host_quotas,
+            oauth_user,
+        }
+    }
+
+    /// 在当前运行时的任务局部信号作用域内执行异步操作。
+    pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
+        self.signals.scope(fut).await
+    }
+
+    /// 触发 401 会话吊销并广播 `CoreEvent::OAuthExpired`。
+    pub fn notify_auth_expired(&self) {
+        self.signals.notify_auth_expired();
+    }
+
+    /// 上报主机速率限制头至本运行时的配额落库工作协程。
+    pub fn notify_rate_limit(&self, host: &str, headers: &reqwest::header::HeaderMap) {
+        crate::notify_rate_limit_with(Some(&self.signals), host, headers);
+    }
+
+    /// 广播亲和度画像变更事件。
+    pub fn notify_affinity_updated(&self) {
+        self.signals.notify_affinity_updated();
+    }
+
+    /// 本实例引导期是否实际执行了 `yezi://` 协议注册。
+    pub fn protocol_registered(&self) -> bool {
+        self.protocol_registered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventRecorder;
+    use crate::models::{DownloadProgressPayload, InstalledApp, VersionSource};
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    static ENV_LOCK: StdMutex<()> = StdMutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, val: &OsStr) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn opts_with_dir(dir: &std::path::Path, background_tasks: bool) -> BootstrapOptions {
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.to_path_buf());
+        opts.background_tasks = background_tasks;
+        opts
+    }
+
+    #[tokio::test]
+    async fn parallel_bootstraps_in_same_process_are_completely_isolated() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+
+        let rt1 = CoreRuntime::bootstrap(opts_with_dir(dir1.path(), true)).unwrap();
+        let rt2 = CoreRuntime::bootstrap(opts_with_dir(dir2.path(), true)).unwrap();
+
+        assert_eq!(rt1.paths.data_dir, dir1.path());
+        assert_eq!(rt2.paths.data_dir, dir2.path());
+        assert_ne!(rt1.paths.data_dir, rt2.paths.data_dir);
+
+        // 两个运行时各自持有独立的 SQLite 与 EventHub，互不串扰。
+        {
+            let db1 = rt1.state.db().unwrap();
+            db1.set_setting("isolated_key", "val1").unwrap();
+        }
+        assert_eq!(
+            rt2.state.db().unwrap().get_setting("isolated_key").unwrap(),
+            None
         );
-        let assets_dir = db_dir.join("cache").join("assets");
-        let _ = db.enforce_asset_quota_lru(&assets_dir);
-        // 运行期图标写入按节流触发淘汰，启动期补一次全量。
-        crate::icons::enforce_icon_quota_lru(Some(&db), &db_dir.join("icons"));
+
+        let mut rec1 = EventRecorder::new(&rt1.events);
+        let mut rec2 = EventRecorder::new(&rt2.events);
+
+        rt1.notify_affinity_updated();
+        let ev1 = rec1.recv_timeout(Duration::from_millis(200)).await;
+        assert!(matches!(ev1, Some(CoreEvent::AffinityUpdated)));
+        assert!(rec2.drain().is_empty());
+
+        // 经 task-local scope 触发的 401 仅路由到对应运行时。
+        {
+            let db2 = rt2.state.db().unwrap();
+            crate::oauth::save_oauth_session(&db2, "gho_secret_rt2", None);
+        }
+        *rt2.state.github_token.lock().unwrap() = Some("gho_secret_rt2".to_string());
+
+        rt1.scope(async {
+            crate::check_auth_expired(401, "isolated-rt1");
+        })
+        .await;
+
+        let got1 = rec1.recv_timeout(Duration::from_millis(500)).await;
+        assert!(matches!(got1, Some(CoreEvent::OAuthExpired)));
+        assert!(rec2.drain().is_empty());
+        assert_eq!(
+            rt2.state.github_token.lock().unwrap().as_deref(),
+            Some("gho_secret_rt2"),
+            "rt1 401 must not revoke rt2 token"
+        );
     }
 
-    let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
-    let saved_mirror = db.get_setting("active_mirror").ok().flatten();
+    #[tokio::test]
+    async fn lagged_subscriber_resync_snapshot_preserves_inflight_and_terminal_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
 
-    // 空库播种 catalog.json、装载远端精选与本地库 overlay、校准收录标记（零网络）；
-    // 此后目录权威归 SQLite catalog_apps 维护。
-    let catalog = CatalogService::new_empty();
-    catalog.initialize_from_db(&db);
-    let mut mirror = MirrorManager::new();
-    if let Some(ref m_id) = saved_mirror {
-        mirror.apply_initial_mirror(m_id);
+        let (_g_live, _rx_live) = rt.state.downloads.register("acme/live");
+        rt.state
+            .downloads
+            .record_progress(&DownloadProgressPayload {
+                task_id: "acme/live".to_string(),
+                downloaded_bytes: 400,
+                total_bytes: 1000,
+                speed_bytes_per_sec: 100,
+                state: "downloading".to_string(),
+                message: None,
+                file_name: Some("live.zip".to_string()),
+            });
+
+        let (g_done, _rx_done) = rt.state.downloads.register("acme/done");
+        rt.state
+            .downloads
+            .record_progress(&DownloadProgressPayload {
+                task_id: "acme/done".to_string(),
+                downloaded_bytes: 800,
+                total_bytes: 800,
+                speed_bytes_per_sec: 0,
+                state: "verified".to_string(),
+                message: Some("verified".to_string()),
+                file_name: Some("done.exe".to_string()),
+            });
+        drop(g_done);
+
+        {
+            let db = rt.state.db().unwrap();
+            db.update_host_rate_limit("github.com", Some(42), Some(60), Some(1_800_000_000))
+                .unwrap();
+            crate::oauth::save_oauth_user_snapshot(
+                &db,
+                &crate::oauth::OAuthUser {
+                    login: "octocat".to_string(),
+                    avatar_url: "https://example.com/a.png".to_string(),
+                    has_list_scope: true,
+                    has_org_scope: false,
+                    is_expired: false,
+                },
+            );
+            db.save_installed_app(&InstalledApp {
+                app_id: "acme/tool".to_string(),
+                app_name: "Tool".to_string(),
+                version: "v1.0.0".to_string(),
+                version_source: VersionSource::Auto,
+                installed_at: 100,
+                install_method: "portable_zip".to_string(),
+                install_path: "C:\\tool".to_string(),
+                asset_name: "tool.zip".to_string(),
+                asset_sha256: "abc".to_string(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            })
+            .unwrap();
+            db.save_update_check(&crate::db::UpdateCheckRow {
+                app_id: "acme/tool".to_string(),
+                app_name: "Tool".to_string(),
+                installed_version: "v1.0.0".to_string(),
+                latest_version: "v1.1.0".to_string(),
+                has_update: true,
+                changelog: "fix".to_string(),
+                icon: None,
+                icon_bg: None,
+                checked_at: crate::now_secs(),
+            })
+            .unwrap();
+        }
+
+        // 用容量大于 DEFAULT_CAPACITY 的事件流制造真实 RecvError::Lagged
+        let mut slow_rx = rt.events.subscribe();
+        for _ in 0..=(EventHub::DEFAULT_CAPACITY + 32) {
+            rt.events.emit(CoreEvent::AffinityUpdated);
+        }
+        let err = slow_rx.try_recv().unwrap_err();
+        assert!(matches!(
+            err,
+            tokio::sync::broadcast::error::TryRecvError::Lagged(_)
+        ));
+
+        let snap = rt.resync_snapshot();
+        assert_eq!(snap.downloads.len(), 2);
+        let live = snap
+            .downloads
+            .iter()
+            .find(|d| d.task_id == "acme/live")
+            .unwrap();
+        assert!(!live.is_terminal());
+        assert_eq!(live.downloaded_bytes, 400);
+
+        let done = snap
+            .downloads
+            .iter()
+            .find(|d| d.task_id == "acme/done")
+            .unwrap();
+        assert!(done.is_terminal());
+        assert_eq!(done.state, "verified");
+
+        assert_eq!(snap.cached_updates.len(), 1);
+        assert_eq!(snap.cached_updates[0].latest_version, "v1.1.0");
+        assert_eq!(snap.host_quotas.len(), 1);
+        assert_eq!(snap.host_quotas[0].rate_limit_remaining, Some(42));
+        assert_eq!(
+            snap.oauth_user.as_ref().map(|u| u.login.as_str()),
+            Some("octocat")
+        );
     }
-    let mirror_summary = mirror.active_summary();
 
-    let (quota_tx, mut quota_rx) = tokio::sync::mpsc::unbounded_channel::<models::HostQuotaEvent>();
-    let _ = GLOBAL_QUOTA_TX.set(quota_tx);
-    let (watch_tx, mut watch_rx) =
-        tokio::sync::mpsc::unbounded_channel::<models::WatchUpdatedPayload>();
-    let _ = GLOBAL_WATCH_TX.set(watch_tx);
-    let (auth_tx, mut auth_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let _ = GLOBAL_AUTH_EXPIRED_TX.set(auth_tx);
-    let (affinity_tx, mut affinity_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let _ = GLOBAL_AFFINITY_TX.set(affinity_tx);
+    #[tokio::test]
+    async fn http_401_revokes_oauth_token_before_emitting_oauth_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), true)).unwrap();
 
-    let db_arc = Arc::new(Mutex::new(db));
-    let state = Arc::new(AppState {
-        db: Arc::clone(&db_arc),
-        catalog,
-        mirror: Mutex::new(mirror),
-        github_token: Mutex::new(saved_token.clone()),
-        sync_lock: tokio::sync::Mutex::new(()),
-        startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
-        downloads: crate::installer::DownloadRegistry::new(),
-    });
-    let hub = EventHub::default();
+        {
+            let db = rt.state.db().unwrap();
+            crate::oauth::save_oauth_session(
+                &db,
+                "gho_expired_token",
+                Some(&crate::oauth::OAuthUser {
+                    login: "alice".to_string(),
+                    avatar_url: "https://example.com/alice.png".to_string(),
+                    has_list_scope: true,
+                    has_org_scope: false,
+                    is_expired: false,
+                }),
+            );
+        }
+        *rt.state.github_token.lock().unwrap() = Some("gho_expired_token".to_string());
 
-    let db_for_worker = Arc::clone(&db_arc);
-    let db_for_auth = Arc::clone(&db_arc);
-    let db_for_startup_affinity = Arc::clone(&db_arc);
+        let mut rec = EventRecorder::new(&rt.events);
 
-    z_log::log_startup_banner(&z_log::StartupBanner {
-        config_source,
-        proxy: &proxy_summary,
-        mirror: &mirror_summary,
-        strict_errors,
-        db_mode,
-    });
-    if let Some(reason) = db_fallback_err {
-        let mut ev = z_log::WideEvent::new("app", "db open failed fallback to in-memory");
-        ev.field("db_mode", db_mode)
-            .field("reason", crate::log_support::short_reason(&reason));
-        ev.error();
+        // 通过真实本地 HTTP 401 桩响应 + task-local scope 触发 401 链路。
+        let srv = crate::test_support::serve(|_| {
+            crate::test_support::Reply::status("401 Unauthorized")
+                .header("x-ratelimit-remaining", "59")
+                .header("x-ratelimit-limit", "60")
+        })
+        .await;
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(format!("{}/user", srv.base))
+            .send()
+            .await
+            .unwrap();
+        rt.scope(async {
+            crate::notify_rate_limit("github.com", resp.headers());
+            assert!(crate::check_auth_expired(
+                resp.status().as_u16(),
+                "test-401-order"
+            ));
+        })
+        .await;
+
+        let mut saw_expired = false;
+        let mut saw_quota = false;
+        let collected = rec.collect_for(Duration::from_millis(500)).await;
+        for ev in collected {
+            match ev {
+                CoreEvent::OAuthExpired => {
+                    saw_expired = true;
+                    // 收到 OAuthExpired 通知的瞬间，token 必须已被吊销且用户快照已标过期。
+                    assert!(
+                        rt.state.github_token.lock().unwrap().is_none(),
+                        "memory token must be revoked before OAuthExpired"
+                    );
+                    let db = rt.state.db().unwrap();
+                    assert_eq!(
+                        db.get_setting(crate::oauth::SETTING_OAUTH_TOKEN).unwrap(),
+                        None,
+                        "persisted OAuth token must be deleted before OAuthExpired"
+                    );
+                    let (user, has_tok) = crate::oauth::load_oauth_user_snapshot(&db);
+                    assert!(!has_tok);
+                    assert!(user.is_some_and(|u| u.is_expired));
+                }
+                CoreEvent::QuotaUpdated(q) => {
+                    saw_quota = true;
+                    assert_eq!(q.rate_limit_remaining, Some(59));
+                    let db = rt.state.db().unwrap();
+                    let quotas = db.list_host_quotas().unwrap();
+                    assert!(
+                        quotas
+                            .iter()
+                            .any(|row| row.host == "github.com"
+                                && row.rate_limit_remaining == Some(59)),
+                        "quota must be persisted in DB before QuotaUpdated"
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_expired, "expected CoreEvent::OAuthExpired");
+        assert!(saw_quota, "expected CoreEvent::QuotaUpdated");
     }
-    for warn_msg in crate::config::take_startup_warnings() {
-        log::warn!(target: "app", "{}", warn_msg);
+
+    #[tokio::test]
+    async fn preview_channel_uses_preview_suffix_and_skips_protocol_registration() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prev_yezi_dir = std::env::var_os("YEZI_DATA_DIR");
+        std::env::remove_var("YEZI_DATA_DIR");
+
+        let opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        assert!(
+            !opts.register_protocol,
+            "preview channel must default register_protocol to false"
+        );
+        let default_dir = resolve_app_data_dir(&opts);
+        let s = default_dir.to_string_lossy();
+        assert!(
+            s.ends_with("com.yezi.app.preview") || s.ends_with(".com.yezi.app.preview"),
+            "preview channel data_dir must end with .preview, got {s}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut preview_opts = opts_with_dir(dir.path(), false);
+        preview_opts.register_protocol = true;
+        let rt = CoreRuntime::bootstrap(preview_opts).unwrap();
+        assert_eq!(rt.channel, "preview");
+        assert!(
+            !rt.protocol_registered(),
+            "preview channel must never register yezi:// protocol"
+        );
+
+        let stable_cfg = AppConfig {
+            identifier: "com.yezi.app".to_string(),
+            channel: "stable".to_string(),
+        };
+        let stable_dir = resolve_platform_app_data_dir(&stable_cfg);
+        let stable_s = stable_dir.to_string_lossy();
+        assert!(
+            stable_s.ends_with("com.yezi.app") || stable_s.ends_with(".com.yezi.app"),
+            "stable channel data_dir must not have .preview suffix, got {stable_s}"
+        );
+
+        if let Some(v) = prev_yezi_dir {
+            std::env::set_var("YEZI_DATA_DIR", v);
+        }
     }
 
-    let quota_hub = hub.clone();
-    tokio::spawn(async move {
-        while let Some(ev) = quota_rx.recv().await {
-            if let Ok(db) = db_for_worker.lock() {
-                let _ = db.update_host_rate_limit(
-                    &ev.host,
-                    ev.rate_limit_remaining,
-                    ev.rate_limit_limit,
-                    ev.rate_limit_reset,
-                );
-            }
-            quota_hub.emit(CoreEvent::QuotaUpdated(ev));
-        }
-    });
+    #[tokio::test]
+    async fn yezi_data_dir_env_override_and_explicit_option_precedence() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let override_dir = tempfile::tempdir().unwrap();
+        let _guard = EnvVarGuard::set("YEZI_DATA_DIR", override_dir.path().as_os_str());
 
-    let watch_hub = hub.clone();
-    tokio::spawn(async move {
-        while let Some(ev) = watch_rx.recv().await {
-            watch_hub.emit(CoreEvent::WatchUpdated(ev));
-        }
-    });
+        let mut env_opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        env_opts.background_tasks = false;
+        assert_eq!(resolve_app_data_dir(&env_opts), override_dir.path());
 
-    let auth_hub = hub.clone();
-    let state_for_auth = Arc::clone(&state);
-    tokio::spawn(async move {
-        while auth_rx.recv().await.is_some() {
-            if let Ok(db) = db_for_auth.lock() {
-                let _ = crate::oauth::revoke_oauth_session(
-                    &db,
-                    &state_for_auth.github_token,
-                    crate::oauth::RevokeReason::AuthExpired401,
-                );
-            }
-            auth_hub.emit(CoreEvent::OAuthExpired);
-        }
-    });
+        let rt_env = CoreRuntime::bootstrap(env_opts).unwrap();
+        assert_eq!(rt_env.paths.data_dir, override_dir.path());
+        assert!(override_dir.path().join("yezi.db").is_file());
 
-    let affinity_hub = hub.clone();
-    tokio::spawn(async move {
-        while affinity_rx.recv().await.is_some() {
-            affinity_hub.emit(CoreEvent::AffinityUpdated);
-        }
-    });
+        // BootstrapOptions.data_dir 优先级高于 YEZI_DATA_DIR。
+        let explicit_dir = tempfile::tempdir().unwrap();
+        let explicit_opts = opts_with_dir(explicit_dir.path(), false);
+        assert_eq!(resolve_app_data_dir(&explicit_opts), explicit_dir.path());
+    }
 
-    let sync_hub = hub.clone();
-    let state_for_sync = Arc::clone(&state);
-    tokio::spawn(async move {
-        if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await {
-            if res.updated {
-                state_for_sync
-                    .startup_catalog_synced
-                    .store(true, std::sync::atomic::Ordering::Release);
-                sync_hub.emit(CoreEvent::CatalogSynced);
-            }
-        }
-    });
+    #[tokio::test]
+    async fn strict_errors_returns_bootstrap_error_instead_of_panicking() {
+        // 用已存在的普通文件作为 data_dir，使 <file>/yezi.db 必然无法打开，验证 strict_errors 返回 Err。
+        let dir = tempfile::tempdir().unwrap();
+        let blocker_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocker_file, b"file").unwrap();
 
-    // 进程启动只注册一次深链协议，不依赖 UI 挂载。
-    let _ = crate::deeplink::register_windows_protocol();
-
-    let init_token = saved_token;
-    tokio::spawn(async move {
-        crate::probe_and_announce_rate_limit(init_token.as_deref()).await;
-        if let Some(ref tok) = init_token {
-            let should_sync = db_for_startup_affinity
-                .lock()
-                .ok()
-                .map(|db| CatalogService::should_sync_affinity(&db, crate::now_secs()))
-                .unwrap_or(false);
-            if should_sync
-                && CatalogService::sync_github_affinity_signals_bg(
-                    &db_for_startup_affinity,
-                    tok,
-                    None,
-                )
-                .await
-                .is_ok()
-            {
-                crate::notify_affinity_updated();
-            }
-        }
-    });
-
-    (state, hub)
+        let opts = opts_with_dir(&blocker_file, false);
+        let err = CoreRuntime::bootstrap(opts)
+            .err()
+            .expect("strict_errors=true must return Err when db open fails");
+        assert!(matches!(err, BootstrapError::DatabaseOpen { .. }));
+    }
 }

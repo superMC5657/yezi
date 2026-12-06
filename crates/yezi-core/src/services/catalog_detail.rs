@@ -12,13 +12,14 @@ pub async fn get_app_details(
     force_refresh: Option<bool>,
 ) -> crate::AppResult<AppDetail> {
     let clean_id = crate::services::require_app_id(&id)?;
-    detail_service::resolve_app_detail(
-        state,
-        DetailSources::default(),
-        &clean_id,
-        force_refresh.unwrap_or(false),
-    )
-    .await
+    state
+        .scope(detail_service::resolve_app_detail(
+            state,
+            DetailSources::default(),
+            &clean_id,
+            force_refresh.unwrap_or(false),
+        ))
+        .await
 }
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。
@@ -29,13 +30,14 @@ pub async fn get_platforms_lite(
     force_refresh: Option<bool>,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let clean_id = crate::services::require_app_id(&id)?;
-    detail_service::resolve_platforms_lite(
-        state,
-        DetailSources::default(),
-        &clean_id,
-        force_refresh.unwrap_or(false),
-    )
-    .await
+    state
+        .scope(detail_service::resolve_platforms_lite(
+            state,
+            DetailSources::default(),
+            &clean_id,
+            force_refresh.unwrap_or(false),
+        ))
+        .await
 }
 
 /// 批量读取本地缓存的应用详情摘要（无网络、只读）：优先读详情与富卡缓存，缺失时回退收录目录。
@@ -90,7 +92,13 @@ pub async fn fetch_or_cache_asset_url(
     app_id: Option<String>,
 ) -> crate::AppResult<String> {
     let app = app_id.unwrap_or_default();
-    Ok(crate::github::asset_fetch::fetch_or_cache_asset_url_inner(&state.db, &url, &app).await)
+    Ok(crate::github::asset_fetch::fetch_or_cache_asset_url_inner(
+        &state.data_dir,
+        &state.db,
+        &url,
+        &app,
+    )
+    .await)
 }
 
 pub async fn get_readme_variants(
@@ -113,8 +121,11 @@ pub async fn get_readme_variants(
     }
     let token = crate::services::resolve_active_github_token(state);
     let variants = state
-        .catalog
-        .fetch_readme_variants(&clean_id, token.as_deref(), None)
+        .scope(
+            state
+                .catalog
+                .fetch_readme_variants(&clean_id, token.as_deref(), None),
+        )
         .await?;
     if !variants.is_empty() {
         if let Ok(db) = state.db() {
@@ -244,7 +255,7 @@ pub(crate) fn get_similar_apps_sync(
     )?;
 
     if !jobs.is_empty() {
-        let icons_dir = crate::get_app_data_dir().join("icons");
+        let icons_dir = state.icons_dir();
         let (icons, heals) = crate::icons::materialize_icons(&icons_dir, &jobs);
         if !heals.is_empty() {
             if let Ok(db) = state.db() {

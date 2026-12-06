@@ -205,6 +205,32 @@ pub(super) fn sanitize_external_overrides(
     compiled: &ProjectConfig,
     warnings: &mut Vec<String>,
 ) -> ProjectConfig {
+    let id_trimmed = external.app.identifier.trim();
+    if id_trimmed.is_empty()
+        || id_trimmed.contains('/')
+        || id_trimmed.contains('\\')
+        || id_trimmed.chars().any(char::is_whitespace)
+    {
+        warnings.push(format!(
+            "app.identifier invalid override ignored value='{}'",
+            external.app.identifier
+        ));
+        external.app.identifier = compiled.app.identifier.clone();
+    } else {
+        external.app.identifier = id_trimmed.to_string();
+    }
+
+    let ch_lower = external.app.channel.trim().to_ascii_lowercase();
+    if ch_lower == "preview" || ch_lower == "stable" {
+        external.app.channel = ch_lower;
+    } else {
+        warnings.push(format!(
+            "app.channel invalid override ignored value='{}'",
+            external.app.channel
+        ));
+        external.app.channel = compiled.app.channel.clone();
+    }
+
     sanitize_https_field(
         &mut external.network.default_mirror_url,
         &compiled.network.default_mirror_url,
