@@ -18,6 +18,7 @@ pub mod release_assets;
 pub mod repositories;
 pub mod runtime;
 pub mod scanner;
+pub mod self_update;
 pub mod services;
 #[cfg(test)]
 pub(crate) mod test_support;

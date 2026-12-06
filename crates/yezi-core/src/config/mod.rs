@@ -17,7 +17,7 @@ pub(crate) use schema::embedded_catalog_json;
 pub use schema::{
     AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
-    RuntimeConfig, SiteConfig, TrendsConfig, ONLINE_SEARCH_PER_PAGE_MAX,
+    RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig, ONLINE_SEARCH_PER_PAGE_MAX,
     ONLINE_SEARCH_PER_PAGE_MIN,
 };
 

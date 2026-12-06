@@ -334,5 +334,44 @@ pub(super) fn sanitize_external_overrides(
         external.license_gate = compiled.license_gate.clone();
     }
 
+    if crate::self_update::verify::decode_public_key(&external.updater.pubkey).is_err() {
+        warnings.push("updater.pubkey invalid override ignored".to_string());
+        external.updater.pubkey = compiled.updater.pubkey.clone();
+    } else {
+        external.updater.pubkey = external.updater.pubkey.trim().to_string();
+    }
+
+    sanitize_https_endpoints(
+        &mut external.updater.endpoints_stable,
+        &compiled.updater.endpoints_stable,
+        "updater.endpoints_stable",
+        warnings,
+    );
+    sanitize_https_endpoints(
+        &mut external.updater.endpoints_preview,
+        &compiled.updater.endpoints_preview,
+        "updater.endpoints_preview",
+        warnings,
+    );
+
     external
+}
+
+fn sanitize_https_endpoints(
+    field: &mut Vec<String>,
+    compiled: &[String],
+    name: &str,
+    warnings: &mut Vec<String>,
+) {
+    let cleaned: Vec<String> = field
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_valid_https_url(s, false))
+        .collect();
+    if cleaned.is_empty() || cleaned.len() != field.len() {
+        warnings.push(format!("{name} invalid override ignored"));
+        *field = compiled.to_vec();
+    } else {
+        *field = cleaned;
+    }
 }
