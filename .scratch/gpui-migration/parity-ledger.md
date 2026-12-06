@@ -74,14 +74,14 @@
 
 | # | `gpui-baseline` 路径 | 目标 Group / Issue | 目标 Rust 模块 / 处理方式 | 对标 SHA | 状态 |
 |---|---|---|---|---|---|
-| 1 | `src/@types/i18next.d.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs`（强类型键替代 TS 声明） | `3ce119d` | todo |
+| 1 | `src/@types/i18next.d.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs`（强类型键替代 TS 声明） | `3ce119d` | done |
 | 2 | `src/App.tsx` | Group 2 Issue 01 / 06 | `crates/yezi-gpui/src/app.rs` | `3ce119d` | todo |
 | 3 | `src/main.tsx` | Group 2 Issue 01 | `crates/yezi-gpui/src/main.rs` | `3ce119d` | todo |
 | 4 | `src/vite-env.d.ts` | 不迁移 | Vite 构建声明，纯 Rust 无对应物 | `3ce119d` | retired |
 | 5 | `src/types/index.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/models.rs` + `crates/yezi-gpui/src/stores/` | `3ce119d` | todo |
-| 6 | `src/i18n.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs` | `3ce119d` | todo |
-| 7 | `src/locales/en-US.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/en-US.json` | `3ce119d` | todo |
-| 8 | `src/locales/zh-CN.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/zh-CN.json` | `3ce119d` | todo |
+| 6 | `src/i18n.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs` | `3ce119d` | done |
+| 7 | `src/locales/en-US.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/en-US.json` | `3ce119d` | done |
+| 8 | `src/locales/zh-CN.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/zh-CN.json` | `3ce119d` | done |
 | 9 | `src/useAppSettings.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/settings_store.rs` | `3ce119d` | todo |
 | 10 | `src/useToasts.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/toast.rs` | `3ce119d` | todo |
 | 11 | `src/app/AppContext.tsx` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` | `3ce119d` | todo |
@@ -122,7 +122,7 @@
 | 46 | `src/components/AppIcon.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/app_icon.rs` | `3ce119d` | todo |
 | 47 | `src/components/AppIconFrame.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/app_icon.rs` | `3ce119d` | todo |
 | 48 | `src/components/AppImportModal.tsx` | Group 5 Issue 04 | `crates/yezi-gpui/src/modals/app_import.rs` | `3ce119d` | todo |
-| 49 | `src/components/BrandLogo.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets/icons.rs` | `3ce119d` | todo |
+| 49 | `src/components/BrandLogo.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets.rs` + `assets/icons/brand/yezi-sprout.svg` | `3ce119d` | done |
 | 50 | `src/components/CachedAvatar.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/cached_avatar.rs` | `3ce119d` | todo |
 | 51 | `src/components/ClientUpdateRow.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/client_update.rs` | `3ce119d` | todo |
 | 52 | `src/components/CollectionPreviewModal.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/collection_preview.rs` | `3ce119d` | todo |
@@ -142,7 +142,7 @@
 | 66 | `src/components/InlineNotice.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/inline_notice.rs` | `3ce119d` | todo |
 | 67 | `src/components/InstallActionButton.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/install_button.rs` | `3ce119d` | todo |
 | 68 | `src/components/ModalShell.tsx` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | todo |
-| 69 | `src/components/NoticeIcon.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets/icons.rs` | `3ce119d` | todo |
+| 69 | `src/components/NoticeIcon.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets.rs`（`YeziIcon` 语义图标） | `3ce119d` | done |
 | 70 | `src/components/OAuthAccountCard.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/oauth_card.rs` | `3ce119d` | todo |
 | 71 | `src/components/ResizeHandles.tsx` | Group 2 Issue 01 | `crates/yezi-gpui/src/shell/window_chrome.rs`（GPUI 原生边缘缩放） | `3ce119d` | todo |
 | 72 | `src/components/RulesManagerModal.tsx` | Group 5 Issue 04 | `crates/yezi-gpui/src/modals/rules_manager.rs` | `3ce119d` | todo |
@@ -155,7 +155,7 @@
 | 79 | `src/components/Toast.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/toast.rs` | `3ce119d` | todo |
 | 80 | `src/components/VerifiedBadge.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/verified_badge.rs` | `3ce119d` | todo |
 | 81 | `src/components/cardDisplay.ts` | Group 2 Issue 06 | `crates/yezi-gpui/src/primitives/card_display.rs` | `3ce119d` | todo |
-| 82 | `src/components/icons/PlatformIcons.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets/icons.rs` | `3ce119d` | todo |
+| 82 | `src/components/icons/PlatformIcons.tsx` | Group 2 Issue 03 | `crates/yezi-gpui/src/assets.rs` + `assets/icons/platforms/*.svg` | `3ce119d` | done |
 | 83 | `src/components/moveInState.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/move_in.rs` | `3ce119d` | todo |
 | 84 | `src/components/useFeedbackState.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/feedback_state.rs` | `3ce119d` | todo |
 | 85 | `src/components/useModalA11y.ts` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | todo |
@@ -392,7 +392,7 @@
 | 71 | `src/demo/handlers/statefulHandlers.test.ts` | 失效原因：Demo mock（Live Demo 有状态 handler 已删除） | todo |
 | 72 | `src/demo/mockImportGraph.test.ts` | 失效原因：Demo mock（Vite demo import 图校验已删除） | todo |
 | 73 | `src/demo/seed.test.ts` | 失效原因：Demo mock（Live Demo 种子数据测试已删除） | todo |
-| 74 | `src/i18n.test.ts` | Group 2 Issue 03（`en-US.json` / `zh-CN.json` 键集合与插值占位符一致性测试） | todo |
+| 74 | `src/i18n.test.ts` | Group 2 Issue 03（`crates/yezi-gpui/src/i18n.rs::tests`） | done |
 | 75 | `src/lib/platformFilter.lifecycle.test.ts` | Group 2 Issue 05（平台筛选与 `ui_prefs` 生命周期测试） | todo |
 | 76 | `src/lib/platformFilter.test.ts` | Group 2 Issue 05（平台筛选归一化与序列化测试） | todo |
 | 77 | `src/lib/serializedKeyWriter.test.ts` | Group 2 Issue 05（串行持久化写入保序测试） | todo |
