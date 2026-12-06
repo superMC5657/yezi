@@ -4,8 +4,10 @@ pub mod app_runtime;
 pub mod assets;
 pub mod components;
 pub mod i18n;
+pub mod shell;
 pub mod stores;
 pub mod theme;
+pub mod views;
 pub mod window;
 
 use std::process::ExitCode;

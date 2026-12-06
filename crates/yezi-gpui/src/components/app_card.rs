@@ -1,0 +1,1883 @@
+//! 应用卡片（紧凑行式与精选卡片双变体）、主操作按钮 [`InstallActionButton`]、
+//! 虚拟化单列列表 [`AppRowList`] 与响应式精选卡片栅格 [`FeaturedCardGrid`]。
+
+use crate::assets::YeziIcon;
+use crate::components::{
+    resolve_verified_badge_variant, skeleton_box, AppIconFrame, AppIconFrameSize, StarTag,
+    StatusTag, VerifiedBadge, VerifiedBadgeSize,
+};
+use crate::i18n::{get_app_description, t, t_args, Locale};
+use crate::stores::{is_summary_platform_loading, AppStore, OpenModal, PlatformId};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use gpui::{
+    canvas, div, prelude::FluentBuilder as _, px, relative, uniform_list, AnyElement, App,
+    ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, UniformListScrollHandle, Window,
+};
+use gpui_component::button::Button;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use yezi_core::models::AppSummary;
+
+/// 精选与分类四列栅格的共享内容区最小宽度断点（与基线 `FOUR_COLUMN_CONTENT_WIDTH = 800` 同口径）。
+pub const FOUR_COLUMN_CONTENT_WIDTH: f32 = 800.0;
+/// 精选与分类两列栅格的最小内容区宽度断点（`440..799px` -> 2 列，`< 440px` -> 1 列）。
+pub const TWO_COLUMN_MIN_WIDTH: f32 = 440.0;
+/// 主列表与视图内容区的最大宽度（`min(100%, 1600px)`）。
+pub const APP_ROW_LIST_MAX_WIDTH: f32 = 1600.0;
+/// 紧凑行列表行间距（4px）。
+pub const APP_ROW_GAP_PX: f32 = 4.0;
+
+/// 应用主操作五态（对应 `InstallActionButton.tsx`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallActionKind {
+    /// 已安装但纳管列表尚未加载：中性骨架占位，不可交互。
+    Unknown,
+    /// 未安装且平台列表为空（加载中或已确认 Other）：降级为「查看详情」。
+    Detail,
+    /// 正在安装或下载中：不可交互。
+    Installing,
+    /// 正在卸载中：不可交互。
+    Uninstalling,
+    /// 已纳管（可显示「启动」或「已装」）：点击打开详情或启动。
+    Managed,
+    /// 可获取 / 快速安装（含已安装但未纳管）。
+    Get,
+}
+
+/// 卡片与主操作按钮之间的安装状态快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InstallStatus {
+    pub is_installed: bool,
+    pub is_managed: Option<bool>,
+    pub is_installing: bool,
+    pub is_uninstalling: bool,
+    pub download_progress_pct: Option<u8>,
+    pub can_launch: bool,
+}
+
+impl InstallStatus {
+    pub fn new(is_installed: bool, is_managed: Option<bool>, is_installing: bool) -> Self {
+        Self {
+            is_installed,
+            is_managed,
+            is_installing,
+            is_uninstalling: false,
+            download_progress_pct: None,
+            can_launch: false,
+        }
+    }
+
+    pub fn uninstalling(mut self, is_uninstalling: bool) -> Self {
+        self.is_uninstalling = is_uninstalling;
+        self
+    }
+
+    pub fn progress_pct(mut self, pct: Option<u8>) -> Self {
+        self.download_progress_pct = pct.map(|p| p.min(100));
+        self
+    }
+
+    pub fn can_launch(mut self, can_launch: bool) -> Self {
+        self.can_launch = can_launch;
+        self
+    }
+}
+
+/// 应用主操作的唯一判定（行卡片、货架卡片与精选顶部大卡共用）。
+pub fn resolve_install_action(platforms: &[String], status: InstallStatus) -> InstallActionKind {
+    if status.is_installed && status.is_managed.is_none() {
+        return InstallActionKind::Unknown;
+    }
+    if status.is_uninstalling {
+        return InstallActionKind::Uninstalling;
+    }
+    if status.is_installing {
+        return InstallActionKind::Installing;
+    }
+    if !status.is_installed && platforms.is_empty() {
+        return InstallActionKind::Detail;
+    }
+    if status.is_managed == Some(true) {
+        return InstallActionKind::Managed;
+    }
+    InstallActionKind::Get
+}
+
+pub fn is_install_action_disabled(kind: InstallActionKind) -> bool {
+    matches!(
+        kind,
+        InstallActionKind::Unknown
+            | InstallActionKind::Installing
+            | InstallActionKind::Uninstalling
+    )
+}
+
+type AppIdCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+type MoveInCallback = Rc<dyn Fn(&AppSummary, &mut Window, &mut App)>;
+
+/// 紧凑主操作按钮（安装 / 启动 / 下载中进度百分比 / 卸载中 / 未纳管骨架占位）；点击阻止事件冒泡至卡片。
+#[derive(IntoElement)]
+pub struct InstallActionButton {
+    id: ElementId,
+    app_id: String,
+    app_name: String,
+    platforms: Vec<String>,
+    status: InstallStatus,
+    on_open_detail: Option<AppIdCallback>,
+    on_quick_install: Option<AppIdCallback>,
+    on_launch: Option<AppIdCallback>,
+}
+
+impl InstallActionButton {
+    pub fn new(
+        id: impl Into<ElementId>,
+        app_id: impl Into<String>,
+        app_name: impl Into<String>,
+        platforms: Vec<String>,
+        status: InstallStatus,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            app_id: app_id.into(),
+            app_name: app_name.into(),
+            platforms,
+            status,
+            on_open_detail: None,
+            on_quick_install: None,
+            on_launch: None,
+        }
+    }
+
+    pub fn on_open_detail(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_detail = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_quick_install(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_quick_install = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_launch(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_launch = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for InstallActionButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let kind = resolve_install_action(&self.platforms, self.status);
+
+        if kind == InstallActionKind::Unknown {
+            return div()
+                .id(self.id)
+                .h(px(26.0))
+                .min_w(px(64.0))
+                .px(px(10.0))
+                .rounded(theme.radii.sm)
+                .border_1()
+                .border_color(palette.btn_secondary_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.65)
+                .tooltip(move |window, cx| {
+                    Tooltip::new(t(locale, "app.loading").to_string()).build(window, cx)
+                })
+                .child(skeleton_box(px(44.0).into(), px(10.0).into(), cx))
+                .into_any_element();
+        }
+
+        let (icon, label_text, tooltip_text, is_muted_managed) = match kind {
+            InstallActionKind::Detail => {
+                let lbl = t(locale, "app.view_details").to_string();
+                (YeziIcon::Eye, lbl.clone(), lbl, false)
+            }
+            InstallActionKind::Installing => {
+                let lbl = match self.status.download_progress_pct {
+                    Some(pct) => format!("{pct}%"),
+                    None => t(locale, "app.installing").to_string(),
+                };
+                let tip = t_args(
+                    locale,
+                    "app.installing_app",
+                    &[("name", self.app_name.as_str())],
+                );
+                (YeziIcon::LoaderCircle, lbl, tip, false)
+            }
+            InstallActionKind::Uninstalling => {
+                let lbl = t(locale, "installed.uninstalling").to_string();
+                (YeziIcon::LoaderCircle, lbl.clone(), lbl, true)
+            }
+            InstallActionKind::Managed => {
+                if self.status.can_launch && self.on_launch.is_some() {
+                    let lbl = t(locale, "app.launch").to_string();
+                    (YeziIcon::Play, lbl.clone(), lbl, true)
+                } else {
+                    let lbl = t(locale, "app.installed").to_string();
+                    let tip = t_args(
+                        locale,
+                        "app.installed_details",
+                        &[("name", self.app_name.as_str())],
+                    );
+                    (YeziIcon::Check, lbl, tip, true)
+                }
+            }
+            InstallActionKind::Get => {
+                let lbl = t(locale, "app.get").to_string();
+                let tip = t_args(locale, "app.get_app", &[("name", self.app_name.as_str())]);
+                (YeziIcon::Download, lbl, tip, false)
+            }
+            InstallActionKind::Unknown => unreachable!(),
+        };
+
+        let disabled = is_install_action_disabled(kind);
+        let app_id = self.app_id;
+        let on_open_detail = self.on_open_detail;
+        let on_quick_install = self.on_quick_install;
+        let on_launch = self.on_launch;
+        let can_launch = self.status.can_launch;
+
+        let (bg, border, fg, hover_bg) = if is_muted_managed {
+            (
+                palette.bg_hover,
+                palette.border_subtle,
+                palette.text_tertiary,
+                palette.bg_hover,
+            )
+        } else {
+            (
+                palette.btn_secondary_bg,
+                palette.btn_secondary_border,
+                palette.btn_secondary_text,
+                palette.btn_secondary_hover,
+            )
+        };
+
+        h_flex()
+            .id(self.id)
+            .h(px(26.0))
+            .min_w(px(62.0))
+            .px(px(9.0))
+            .gap(px(4.0))
+            .items_center()
+            .justify_center()
+            .rounded(theme.radii.sm)
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_color(fg)
+            .text_size(theme.typography.xs)
+            .font_weight(FONT_WEIGHT_MEDIUM)
+            .line_height(relative(1.0))
+            .whitespace_nowrap()
+            .when(disabled, |this| this.opacity(0.7).cursor_default())
+            .when(!disabled, |this| {
+                this.cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(hover_bg)
+                            .border_color(palette.btn_secondary_hover_border)
+                            .text_color(palette.btn_secondary_hover_text)
+                    })
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match kind {
+                            InstallActionKind::Detail => {
+                                if let Some(cb) = &on_open_detail {
+                                    cb(&app_id, window, cx);
+                                }
+                            }
+                            InstallActionKind::Managed => {
+                                if can_launch {
+                                    if let Some(cb) = &on_launch {
+                                        cb(&app_id, window, cx);
+                                        return;
+                                    }
+                                }
+                                if let Some(cb) = &on_open_detail {
+                                    cb(&app_id, window, cx);
+                                }
+                            }
+                            InstallActionKind::Get => {
+                                if let Some(cb) = &on_quick_install {
+                                    cb(&app_id, window, cx);
+                                } else if let Some(cb) = &on_open_detail {
+                                    cb(&app_id, window, cx);
+                                }
+                            }
+                            InstallActionKind::Unknown
+                            | InstallActionKind::Installing
+                            | InstallActionKind::Uninstalling => {}
+                        }
+                    })
+            })
+            .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+            .child(Icon::new(icon).size(px(12.0)).text_color(fg))
+            .child(div().child(label_text))
+            .into_any_element()
+    }
+}
+
+/// 判断描述字符串是否为空或占位文案。
+pub fn is_placeholder_description(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(trimmed, "..." | "-" | "暂无简介" | "暂无描述")
+        || lower.contains("no description available")
+        || lower == "no description"
+}
+
+/// 卡片展示简介：当前语言描述 -> `description_en` -> `description`，跳过占位文案，全无效时回退 `fallback`。
+pub fn card_description(app: &AppSummary, locale: Locale, fallback: &str) -> String {
+    let lang_desc = get_app_description(app, locale);
+    if !is_placeholder_description(lang_desc) {
+        return lang_desc.trim().to_string();
+    }
+    if let Some(desc_en) = app.core.description_en.as_deref() {
+        if !is_placeholder_description(desc_en) {
+            return desc_en.trim().to_string();
+        }
+    }
+    if !is_placeholder_description(&app.core.description) {
+        return app.core.description.trim().to_string();
+    }
+    fallback.to_string()
+}
+
+/// 翻译分类名（匹配 `categories.cat_{category}_name`，未命中回退 `default_name`）。
+pub fn localized_category_label(category: &str, default_name: &str, locale: Locale) -> String {
+    let norm = category.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return default_name.to_string();
+    }
+    let key = format!("categories.cat_{norm}_name");
+    let translated = t(locale, &key);
+    if translated == key || translated.trim().is_empty() {
+        default_name.to_string()
+    } else {
+        translated.to_string()
+    }
+}
+
+/// 卡片层收录态判定（显式 `is_cataloged` 优先，缺席按 `category != "external"` 兜底）。
+pub fn is_app_cataloged(app: &AppSummary) -> bool {
+    if let Some(flag) = app.core.is_cataloged {
+        return flag;
+    }
+    let cat = app.core.category.trim().to_ascii_lowercase();
+    !cat.is_empty() && cat != "external"
+}
+
+/// 移入收录入口三态判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveInState {
+    Official,
+    MovedIn,
+    Available,
+}
+
+pub fn resolve_move_in_state(app: &AppSummary, is_custom_existing: bool) -> MoveInState {
+    let variant = resolve_verified_badge_variant(
+        app.core.is_verified,
+        app.core.source.as_deref(),
+        app.core.status.as_deref(),
+    );
+    if variant == Some(crate::components::VerifiedBadgeVariant::Verified) {
+        return MoveInState::Official;
+    }
+    let is_custom_row = app.core.source.as_deref() == Some("custom");
+    if variant != Some(crate::components::VerifiedBadgeVariant::Local)
+        && !is_custom_row
+        && is_app_cataloged(app)
+    {
+        return MoveInState::Official;
+    }
+    if variant == Some(crate::components::VerifiedBadgeVariant::Local)
+        || is_custom_row
+        || is_custom_existing
+    {
+        return MoveInState::MovedIn;
+    }
+    MoveInState::Available
+}
+
+/// `AppCard` 渲染变体：紧凑行式或精选卡片。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppCardVariant {
+    #[default]
+    CompactRow,
+    FeaturedCard,
+}
+
+fn is_meaningful_version(v: &str) -> bool {
+    let trimmed = v.trim();
+    !trimmed.is_empty() && trimmed != "latest" && trimmed != "..."
+}
+
+fn is_meaningful_license(v: &str) -> bool {
+    let trimmed = v.trim();
+    !trimmed.is_empty()
+        && trimmed != "..."
+        && trimmed != "OpenSource"
+        && !trimmed.eq_ignore_ascii_case("unknown")
+        && !trimmed.eq_ignore_ascii_case("noassertion")
+}
+
+/// 统一应用卡片（支持 `CompactRow` 紧凑列表行与 `FeaturedCard` 精选网格卡）。
+#[derive(IntoElement)]
+pub struct AppCard {
+    id: ElementId,
+    app: AppSummary,
+    variant: AppCardVariant,
+    install_status: InstallStatus,
+    is_favorite: bool,
+    is_watched: bool,
+    platform_loading: bool,
+    is_moving_in: bool,
+    is_custom_existing: bool,
+    trend_gain_text: Option<SharedString>,
+    alternative_hint: Option<SharedString>,
+    local_icon_path: Option<PathBuf>,
+    on_open_detail: Option<AppIdCallback>,
+    on_open_developer: Option<AppIdCallback>,
+    on_quick_install: Option<AppIdCallback>,
+    on_launch: Option<AppIdCallback>,
+    on_toggle_favorite: Option<AppIdCallback>,
+    on_toggle_watch: Option<AppIdCallback>,
+    on_move_in: Option<MoveInCallback>,
+    app_store: Option<Entity<AppStore>>,
+}
+
+impl AppCard {
+    pub fn new(id: impl Into<ElementId>, app: AppSummary) -> Self {
+        Self {
+            id: id.into(),
+            app,
+            variant: AppCardVariant::CompactRow,
+            install_status: InstallStatus::default(),
+            is_favorite: false,
+            is_watched: false,
+            platform_loading: false,
+            is_moving_in: false,
+            is_custom_existing: false,
+            trend_gain_text: None,
+            alternative_hint: None,
+            local_icon_path: None,
+            on_open_detail: None,
+            on_open_developer: None,
+            on_quick_install: None,
+            on_launch: None,
+            on_toggle_favorite: None,
+            on_toggle_watch: None,
+            on_move_in: None,
+            app_store: None,
+        }
+    }
+
+    pub fn variant(mut self, variant: AppCardVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn install_status(mut self, status: InstallStatus) -> Self {
+        self.install_status = status;
+        self
+    }
+
+    pub fn is_favorite(mut self, favorite: bool) -> Self {
+        self.is_favorite = favorite;
+        self
+    }
+
+    pub fn is_watched(mut self, watched: bool) -> Self {
+        self.is_watched = watched;
+        self
+    }
+
+    pub fn platform_loading(mut self, loading: bool) -> Self {
+        self.platform_loading = loading;
+        self
+    }
+
+    pub fn is_moving_in(mut self, moving: bool) -> Self {
+        self.is_moving_in = moving;
+        self
+    }
+
+    pub fn is_custom_existing(mut self, existing: bool) -> Self {
+        self.is_custom_existing = existing;
+        self
+    }
+
+    pub fn trend_gain_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.trend_gain_text = Some(text.into());
+        self
+    }
+
+    pub fn alternative_hint(mut self, target: impl Into<SharedString>) -> Self {
+        self.alternative_hint = Some(target.into());
+        self
+    }
+
+    pub fn local_icon_path(mut self, path: Option<PathBuf>) -> Self {
+        self.local_icon_path = path;
+        self
+    }
+
+    /// 绑定 `AppStore`：自动读取已装/纳管/收藏/关注/下载进度与平台加载态，并自动派发弹窗与收藏操作。
+    pub fn bind_app_store(mut self, store: Entity<AppStore>, cx: &App) -> Self {
+        let s = store.read(cx);
+        let id = &self.app.core.id;
+        let canon = yezi_core::forge::canonical_lookup_id(id);
+        let installed_set = s.library.installed_id_set();
+        let is_installed = installed_set.contains(id) || installed_set.contains(&canon);
+        let is_managed = if s.library.installed_loaded {
+            Some(is_installed)
+        } else {
+            None
+        };
+        let dl_task = s.downloads.get(id);
+        let is_dl_active = dl_task.is_some_and(|t| t.status.is_active());
+        let pct = dl_task.and_then(|t| {
+            if t.status.is_active() && t.total_bytes > 0 {
+                Some(((t.downloaded_bytes.saturating_mul(100)) / t.total_bytes).min(100) as u8)
+            } else {
+                None
+            }
+        });
+        let is_installing = s.library.installing_app_ids.contains(id)
+            || s.library.installing_app_ids.contains(&canon)
+            || is_dl_active;
+        let is_uninstalling = s.library.uninstalling_app_ids.contains(id)
+            || s.library.uninstalling_app_ids.contains(&canon);
+
+        self.install_status = InstallStatus::new(is_installed, is_managed, is_installing)
+            .uninstalling(is_uninstalling)
+            .progress_pct(pct);
+        self.is_favorite = s.library.favorite_ids.contains(&canon);
+        self.is_watched = s.library.watched_ids.contains(&canon);
+        self.platform_loading =
+            is_summary_platform_loading(&self.app, &s.platform_filter.resolved_other_ids);
+        self.is_custom_existing = s.library.custom_ids().contains(&canon);
+        self.app_store = Some(store);
+        self
+    }
+
+    pub fn on_open_detail(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_detail = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_open_developer(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_developer = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_quick_install(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_quick_install = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_launch(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_launch = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_toggle_favorite(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle_favorite = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_toggle_watch(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle_watch = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_move_in(
+        mut self,
+        handler: impl Fn(&AppSummary, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_move_in = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl AppCard {
+    fn build_icon(&self) -> AppIconFrame {
+        let mut frame = AppIconFrame::new(self.app.core.name.clone())
+            .app_id(self.app.core.id.clone())
+            .size(AppIconFrameSize::Md)
+            .local_path(self.local_icon_path.clone());
+        let icon_str = self.app.core.icon.trim();
+        if !icon_str.is_empty() {
+            if icon_str.starts_with("http://") || icon_str.starts_with("https://") {
+                frame = frame.remote_url_hint(icon_str.to_string());
+            } else {
+                let path = PathBuf::from(icon_str);
+                frame = frame.local_path(Some(path));
+            }
+        }
+        frame
+    }
+
+    fn build_platform_badge(&self, locale: Locale, cx: &App) -> AnyElement {
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let has_platforms = !self.app.core.platforms.is_empty();
+
+        if !has_platforms && self.platform_loading {
+            return h_flex()
+                .h(px(20.0))
+                .min_w(px(48.0))
+                .px(px(6.0))
+                .items_center()
+                .justify_center()
+                .rounded(theme.radii.xs)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_hover)
+                .opacity(0.6)
+                .child(skeleton_box(px(30.0).into(), px(9.0).into(), cx))
+                .into_any_element();
+        }
+
+        let supported_label = t(locale, "app.supported_devices");
+        let other_label = t(locale, "nav.platforms_other");
+        let tip: SharedString = if has_platforms {
+            let names: Vec<String> = self
+                .app
+                .core
+                .platforms
+                .iter()
+                .map(|p| {
+                    PlatformId::parse(p)
+                        .map(|pid| {
+                            if pid == PlatformId::Other {
+                                other_label.to_string()
+                            } else {
+                                pid.default_label().to_string()
+                            }
+                        })
+                        .unwrap_or_else(|| p.clone())
+                })
+                .collect();
+            format!("{supported_label}: {}", names.join(", ")).into()
+        } else {
+            format!("{supported_label}: {other_label}").into()
+        };
+
+        h_flex()
+            .id(SharedString::from(format!(
+                "card-plat-{}",
+                self.app.core.id
+            )))
+            .h(px(20.0))
+            .min_w(px(44.0))
+            .px(px(6.0))
+            .gap(px(4.0))
+            .items_center()
+            .justify_center()
+            .rounded(theme.radii.xs)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.bg_hover)
+            .text_color(palette.text_secondary)
+            .text_size(theme.typography.xs)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .when(has_platforms, |this| {
+                this.children(self.app.core.platforms.iter().take(5).map(|p| {
+                    Icon::new(YeziIcon::for_platform(p))
+                        .size(px(11.0))
+                        .text_color(palette.text_secondary)
+                }))
+            })
+            .when(!has_platforms, |this| {
+                this.child(
+                    Icon::new(YeziIcon::PlatformOther)
+                        .size(px(11.0))
+                        .text_color(palette.text_secondary),
+                )
+                .child(div().child(other_label.to_string()))
+            })
+            .into_any_element()
+    }
+}
+
+impl RenderOnce for AppCard {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let locale = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+
+        let display_name: SharedString = self.app.core.name.clone().into();
+        let display_desc: SharedString =
+            card_description(&self.app, locale, t(locale, "trends.no_desc")).into();
+        let display_category = localized_category_label(
+            &self.app.core.category,
+            &self.app.core.category_name,
+            locale,
+        );
+        let badge = VerifiedBadge::from_app(
+            self.app.core.is_verified,
+            self.app.core.source.as_deref(),
+            self.app.core.status.as_deref(),
+        )
+        .map(|b| b.size(VerifiedBadgeSize::Sm));
+
+        let is_custom_row = self.app.core.source.as_deref() == Some("custom");
+        let show_move_in = self.on_move_in.is_some()
+            && resolve_move_in_state(&self.app, self.is_custom_existing) == MoveInState::Available;
+
+        let app_id = self.app.core.id.clone();
+        let owner = self.app.core.owner.clone();
+
+        let store_for_detail = self.app_store.clone();
+        let on_open_detail = self.on_open_detail.clone();
+        let detail_handler: AppIdCallback = Rc::new(move |id, window, cx| {
+            if let Some(cb) = &on_open_detail {
+                cb(id, window, cx);
+            } else if let Some(store) = &store_for_detail {
+                store.update(cx, |s, cx| {
+                    s.open_modal(
+                        OpenModal::AppDetail {
+                            app_id: id.to_string(),
+                            force_refresh: false,
+                        },
+                        cx,
+                    );
+                });
+            }
+        });
+
+        let store_for_dev = self.app_store.clone();
+        let on_open_dev = self.on_open_developer.clone();
+        let dev_handler: AppIdCallback = Rc::new(move |login, window, cx| {
+            if let Some(cb) = &on_open_dev {
+                cb(login, window, cx);
+            } else if let Some(store) = &store_for_dev {
+                store.update(cx, |s, cx| {
+                    s.open_modal(
+                        OpenModal::DeveloperProfile {
+                            login: login.to_string(),
+                        },
+                        cx,
+                    );
+                });
+            }
+        });
+
+        let store_for_fav = self.app_store.clone();
+        let on_toggle_fav = self.on_toggle_favorite.clone();
+        let fav_handler: Option<AppIdCallback> =
+            if on_toggle_fav.is_some() || store_for_fav.is_some() {
+                Some(Rc::new(move |id, window, cx| {
+                    if let Some(cb) = &on_toggle_fav {
+                        cb(id, window, cx);
+                    } else if let Some(store) = &store_for_fav {
+                        store.update(cx, |s, cx| {
+                            s.toggle_favorite(id, false, cx);
+                        });
+                    }
+                }))
+            } else {
+                None
+            };
+
+        let store_for_watch = self.app_store.clone();
+        let on_toggle_watch = self.on_toggle_watch.clone();
+        let watch_handler: Option<AppIdCallback> =
+            if on_toggle_watch.is_some() || store_for_watch.is_some() {
+                Some(Rc::new(move |id, window, cx| {
+                    if let Some(cb) = &on_toggle_watch {
+                        cb(id, window, cx);
+                    } else if let Some(store) = &store_for_watch {
+                        store.update(cx, |s, cx| {
+                            s.toggle_watch(id, cx);
+                        });
+                    }
+                }))
+            } else {
+                None
+            };
+
+        let icon_el = self.build_icon();
+        let platform_badge = self.build_platform_badge(locale, cx);
+
+        let mut meta_parts: Vec<String> = Vec::new();
+        if !display_category.trim().is_empty() {
+            meta_parts.push(display_category);
+        }
+        if is_meaningful_version(&self.app.core.latest_version) {
+            let v = self.app.core.latest_version.trim();
+            if v.starts_with('v') || v.starts_with('V') {
+                meta_parts.push(v.to_string());
+            } else {
+                meta_parts.push(format!("v{v}"));
+            }
+        }
+        if is_meaningful_license(&self.app.core.license) {
+            meta_parts.push(self.app.core.license.trim().to_string());
+        }
+        let trailing_meta = if meta_parts.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", meta_parts.join(" · "))
+        };
+
+        let owner_btn = (!owner.trim().is_empty()).then(|| {
+            let owner_click = owner.clone();
+            let dev_cb = Rc::clone(&dev_handler);
+            div()
+                .id(SharedString::from(format!("card-owner-{}", app_id)))
+                .text_color(palette.text_secondary)
+                .text_size(theme.typography.xs)
+                .cursor_pointer()
+                .hover(|s| s.text_color(palette.text_primary).underline())
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    dev_cb(&owner_click, window, cx);
+                })
+                .child(owner.clone())
+        });
+
+        let watch_btn = watch_handler.map(|cb| {
+            let id_for_watch = app_id.clone();
+            let is_watched = self.is_watched;
+            let tip: SharedString = if is_watched {
+                t(locale, "app.watch_active").into()
+            } else {
+                t(locale, "app.watch_inactive").into()
+            };
+            let icon = if is_watched {
+                YeziIcon::WatchEyeActive
+            } else {
+                YeziIcon::Eye
+            };
+            let color = if is_watched {
+                palette.brand_primary
+            } else {
+                palette.text_tertiary
+            };
+            div()
+                .id(SharedString::from(format!("card-watch-{}", app_id)))
+                .size(px(24.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radii.xs)
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.bg_hover))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(&id_for_watch, window, cx);
+                })
+                .child(Icon::new(icon).size(px(13.0)).text_color(color))
+        });
+
+        let fav_btn = fav_handler.map(|cb| {
+            let id_for_fav = app_id.clone();
+            let is_fav = self.is_favorite;
+            let tip: SharedString = if is_fav {
+                t(locale, "app.fav_active").into()
+            } else {
+                t(locale, "app.fav_inactive").into()
+            };
+            let color = if is_fav {
+                palette.verified_local_amber
+            } else {
+                palette.text_tertiary
+            };
+            div()
+                .id(SharedString::from(format!("card-fav-{}", app_id)))
+                .size(px(24.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radii.xs)
+                .cursor_pointer()
+                .hover(|s| s.bg(palette.bg_hover))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(&id_for_fav, window, cx);
+                })
+                .child(
+                    Icon::new(YeziIcon::Bookmark)
+                        .size(px(13.0))
+                        .text_color(color),
+                )
+        });
+
+        let detail_for_install = Rc::clone(&detail_handler);
+        let mut install_btn = InstallActionButton::new(
+            SharedString::from(format!("card-install-{}", app_id)),
+            app_id.clone(),
+            self.app.core.name.clone(),
+            self.app.core.platforms.clone(),
+            self.install_status,
+        )
+        .on_open_detail(move |id, window, cx| detail_for_install(id, window, cx));
+        if let Some(cb) = self.on_quick_install.clone() {
+            install_btn = install_btn.on_quick_install(move |id, window, cx| cb(id, window, cx));
+        }
+        if let Some(cb) = self.on_launch.clone() {
+            install_btn = install_btn.on_launch(move |id, window, cx| cb(id, window, cx));
+        }
+
+        let move_in_btn = show_move_in.then(|| {
+            let app_clone = self.app.clone();
+            let cb = self.on_move_in.clone().unwrap();
+            let label = if self.is_moving_in {
+                t(locale, "custom.moving_in")
+            } else {
+                t(locale, "custom.move_in")
+            };
+            Button::new(SharedString::from(format!("card-movein-{}", app_id)))
+                .xsmall()
+                .compact()
+                .icon(Icon::new(YeziIcon::Inbox).size(px(12.0)))
+                .label(label.to_string())
+                .disabled(self.is_moving_in)
+                .tooltip(t(locale, "custom.move_in_hint").to_string())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(&app_clone, window, cx);
+                })
+        });
+
+        let custom_tag = is_custom_row.then(|| {
+            StatusTag::new(t(locale, "app.custom_badge").to_string())
+                .tone(crate::theme::NoticeTone::Info)
+        });
+        let trend_tag = self
+            .trend_gain_text
+            .map(|text| StatusTag::new(text).tone(crate::theme::NoticeTone::Success));
+        let alt_tag = self.alternative_hint.map(|target| {
+            let text = t_args(
+                locale,
+                "search.alternative_to",
+                &[("target", target.as_ref())],
+            );
+            StatusTag::new(text)
+        });
+        let forge_tag = self
+            .app
+            .core
+            .forge
+            .as_deref()
+            .filter(|f| !f.trim().is_empty() && !f.eq_ignore_ascii_case("github"))
+            .map(|forge| {
+                let host = self
+                    .app
+                    .core
+                    .forge_host
+                    .as_deref()
+                    .filter(|h| !h.trim().is_empty())
+                    .unwrap_or(forge);
+                h_flex()
+                    .h(px(20.0))
+                    .px(px(6.0))
+                    .gap(px(4.0))
+                    .items_center()
+                    .rounded(theme.radii.xs)
+                    .border_1()
+                    .border_color(palette.border_nav_active)
+                    .bg(palette.brand_subtle)
+                    .text_color(palette.brand_primary)
+                    .text_size(theme.typography.xs)
+                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                    .child(
+                        Icon::new(YeziIcon::for_forge(forge))
+                            .size(px(11.0))
+                            .text_color(palette.brand_primary),
+                    )
+                    .child(div().child(host.to_string()))
+            });
+
+        let click_app_id = app_id.clone();
+        let card_detail_cb = Rc::clone(&detail_handler);
+
+        match self.variant {
+            AppCardVariant::CompactRow => h_flex()
+                .id(self.id)
+                .w_full()
+                .min_w_0()
+                .min_h(px(48.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .gap(px(10.0))
+                .items_center()
+                .justify_between()
+                .rounded(theme.radii.lg)
+                .border_1()
+                .border_color(palette.border_default)
+                .bg(palette.bg_card)
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(palette.bg_hover)
+                        .border_color(palette.border_highlight)
+                })
+                .on_click(move |_, window, cx| {
+                    card_detail_cb(&click_app_id, window, cx);
+                })
+                .child(
+                    h_flex()
+                        .w(px(240.0))
+                        .max_w(relative(0.6))
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon_el)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.0))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(palette.text_primary)
+                                                .text_size(theme.typography.base)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .child(display_name),
+                                        )
+                                        .when_some(badge, |this, b| this.child(b)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(palette.text_tertiary)
+                                        .text_size(theme.typography.xs)
+                                        .when_some(owner_btn, |this, ob| this.child(ob))
+                                        .when(!trailing_meta.is_empty(), |this| {
+                                            this.child(div().truncate().child(trailing_meta))
+                                        }),
+                                ),
+                        )
+                        .when_some(watch_btn, |this, wb| this.child(wb))
+                        .when_some(fav_btn, |this, fb| this.child(fb)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(palette.text_secondary)
+                        .text_size(theme.typography.sm)
+                        .child(display_desc),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(StarTag::new(self.app.core.stars))
+                        .when_some(custom_tag, |this, tag| this.child(tag))
+                        .when_some(trend_tag, |this, tag| this.child(tag))
+                        .when_some(alt_tag, |this, tag| this.child(tag))
+                        .child(platform_badge)
+                        .when_some(forge_tag, |this, tag| this.child(tag))
+                        .when_some(move_in_btn, |this, btn| this.child(btn))
+                        .child(install_btn),
+                )
+                .into_any_element(),
+
+            AppCardVariant::FeaturedCard => v_flex()
+                .id(self.id)
+                .w_full()
+                .min_w_0()
+                .p(px(14.0))
+                .gap(px(8.0))
+                .rounded(theme.radii.lg)
+                .border_1()
+                .border_color(palette.border_default)
+                .bg(palette.bg_card)
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(palette.bg_hover)
+                        .border_color(palette.border_highlight)
+                })
+                .on_click(move |_, window, cx| {
+                    card_detail_cb(&click_app_id, window, cx);
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .min_w_0()
+                        .child(icon_el)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(palette.text_primary)
+                                                .text_size(theme.typography.base)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .child(display_name),
+                                        )
+                                        .when_some(badge, |this, b| this.child(b)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(palette.text_tertiary)
+                                        .text_size(theme.typography.xs)
+                                        .when_some(owner_btn, |this, ob| this.child(ob))
+                                        .when(!trailing_meta.is_empty(), |this| {
+                                            this.child(div().truncate().child(trailing_meta))
+                                        }),
+                                ),
+                        )
+                        .when_some(fav_btn, |this, fb| this.child(fb)),
+                )
+                .child(
+                    div()
+                        .min_h(px(34.0))
+                        .text_color(palette.text_secondary)
+                        .text_size(theme.typography.sm)
+                        .line_height(relative(1.4))
+                        .line_clamp(2)
+                        .child(display_desc),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .pt(px(2.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .min_w_0()
+                                .child(StarTag::new(self.app.core.stars))
+                                .child(platform_badge),
+                        )
+                        .child(install_btn),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+type RowRenderFn = Rc<dyn Fn(usize, &mut Window, &mut App) -> AppCard>;
+type ColumnsMeasuredFn = Rc<dyn Fn(usize, f32, &mut App)>;
+
+/// 虚拟化单列紧凑行列表（基于 `gpui::uniform_list`，行间距 `4px`，最大内容宽 `min(100%, 1600px)`）。
+#[derive(IntoElement)]
+pub struct AppRowList {
+    id: ElementId,
+    item_count: usize,
+    scroll_handle: Option<UniformListScrollHandle>,
+    sizing_behavior: ListSizingBehavior,
+    render_row: RowRenderFn,
+}
+
+impl AppRowList {
+    pub fn new(
+        id: impl Into<ElementId>,
+        item_count: usize,
+        render_row: impl Fn(usize, &mut Window, &mut App) -> AppCard + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            item_count,
+            scroll_handle: None,
+            sizing_behavior: ListSizingBehavior::Auto,
+            render_row: Rc::new(render_row),
+        }
+    }
+
+    /// 从 [`AppSummary`] 切片构建标准行列表（自动绑定 `AppStore`）。
+    pub fn from_apps(
+        id: impl Into<ElementId>,
+        apps: Rc<Vec<AppSummary>>,
+        app_store: Option<Entity<AppStore>>,
+    ) -> Self {
+        let count = apps.len();
+        Self::new(id, count, move |ix, _window, cx| {
+            let app = apps[ix].clone();
+            let mut card =
+                AppCard::new(SharedString::from(format!("row-{ix}-{}", app.core.id)), app);
+            if let Some(store) = &app_store {
+                card = card.bind_app_store(store.clone(), cx);
+            }
+            card
+        })
+    }
+
+    pub fn scroll_handle(mut self, handle: UniformListScrollHandle) -> Self {
+        self.scroll_handle = Some(handle);
+        self
+    }
+
+    pub fn sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
+        self.sizing_behavior = behavior;
+        self
+    }
+}
+
+impl RenderOnce for AppRowList {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let count = self.item_count;
+        let render_row = self.render_row;
+
+        let mut list = uniform_list(self.id, count, move |range, window, cx| {
+            let mut rows = Vec::with_capacity(range.len());
+            for ix in range {
+                let is_last = ix + 1 == count;
+                let card = render_row(ix, window, cx);
+                rows.push(
+                    div()
+                        .w_full()
+                        .when(!is_last, |this| this.pb(px(APP_ROW_GAP_PX)))
+                        .child(card),
+                );
+            }
+            rows
+        })
+        .w_full()
+        .max_w(px(APP_ROW_LIST_MAX_WIDTH))
+        .mx_auto()
+        .h_full()
+        .with_sizing_behavior(self.sizing_behavior);
+
+        if let Some(handle) = self.scroll_handle {
+            list = list.track_scroll(&handle);
+        }
+
+        list
+    }
+}
+
+/// 精选卡片栅格变体：`Standard`（`>=800`: 4 列, `440..799`: 2 列, `<440`: 1 列）或 `Pair`（`>=440`: 2 列, `<440`: 1 列）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FeaturedGridVariant {
+    #[default]
+    Standard,
+    Pair,
+}
+
+/// 按内容区容器宽度计算精选卡片栅格列数（与基线 `components-featured.css` 断点同口径）。
+pub fn featured_grid_columns(content_width_px: f32, variant: FeaturedGridVariant) -> usize {
+    if content_width_px < TWO_COLUMN_MIN_WIDTH {
+        1
+    } else if variant == FeaturedGridVariant::Pair || content_width_px < FOUR_COLUMN_CONTENT_WIDTH {
+        2
+    } else {
+        4
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FeaturedGridMeasureState {
+    cols: usize,
+    width_px: f32,
+}
+
+/// 响应式精选卡片栅格（4 / 2 / 1 列与 Pair 2 / 1 列，按内容区容器宽度自动切列）。
+#[derive(IntoElement)]
+pub struct FeaturedCardGrid {
+    id: ElementId,
+    items: Vec<AnyElement>,
+    variant: FeaturedGridVariant,
+    gap: Pixels,
+    width_override: Option<f32>,
+    on_columns_measured: Option<ColumnsMeasuredFn>,
+}
+
+impl FeaturedCardGrid {
+    pub fn new(id: impl Into<ElementId>, items: Vec<AnyElement>) -> Self {
+        Self {
+            id: id.into(),
+            items,
+            variant: FeaturedGridVariant::Standard,
+            gap: px(10.0),
+            width_override: None,
+            on_columns_measured: None,
+        }
+    }
+
+    pub fn variant(mut self, variant: FeaturedGridVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn gap(mut self, gap: Pixels) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// 显式指定容器宽度（px），跳过自适应测量直接按该宽度切列。
+    pub fn width_override(mut self, width_px: f32) -> Self {
+        self.width_override = Some(width_px);
+        self
+    }
+
+    /// 容器宽度测量回调：每帧测量后报告实际 `(columns, measured_width_px)`。
+    pub fn on_columns_measured(mut self, handler: impl Fn(usize, f32, &mut App) + 'static) -> Self {
+        self.on_columns_measured = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for FeaturedCardGrid {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let variant = self.variant;
+        let initial_width = self
+            .width_override
+            .unwrap_or_else(|| f32::from(window.viewport_size().width));
+        let initial_cols = featured_grid_columns(initial_width, variant);
+
+        let measure_state =
+            window.use_keyed_state(self.id.clone(), cx, |_, _| FeaturedGridMeasureState {
+                cols: initial_cols,
+                width_px: initial_width,
+            });
+
+        let cols = if let Some(override_w) = self.width_override {
+            featured_grid_columns(override_w, variant)
+        } else {
+            measure_state.read(cx).cols
+        };
+
+        let on_measured = self.on_columns_measured;
+        let state_for_canvas = measure_state.clone();
+        let override_w = self.width_override;
+        let probe = canvas(
+            move |bounds, _window, cx| {
+                let width_px = override_w.unwrap_or_else(|| f32::from(bounds.size.width));
+                let next_cols = featured_grid_columns(width_px, variant);
+                if let Some(cb) = &on_measured {
+                    cb(next_cols, width_px, cx);
+                }
+                let prev = *state_for_canvas.read(cx);
+                if prev.cols != next_cols || (prev.width_px - width_px).abs() > 0.5 {
+                    let st = state_for_canvas.clone();
+                    cx.defer(move |cx| {
+                        st.update(cx, |s, cx| {
+                            if s.cols != next_cols || (s.width_px - width_px).abs() > 0.5 {
+                                s.cols = next_cols;
+                                s.width_px = width_px;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h(px(0.0));
+
+        let mut rows: Vec<Vec<Option<AnyElement>>> = Vec::new();
+        let mut current_row: Vec<Option<AnyElement>> = Vec::with_capacity(cols);
+        for item in self.items {
+            current_row.push(Some(item));
+            if current_row.len() == cols {
+                rows.push(current_row);
+                current_row = Vec::with_capacity(cols);
+            }
+        }
+        if !current_row.is_empty() {
+            while current_row.len() < cols {
+                current_row.push(None);
+            }
+            rows.push(current_row);
+        }
+
+        let gap = self.gap;
+        v_flex()
+            .id(self.id)
+            .w_full()
+            .max_w(px(APP_ROW_LIST_MAX_WIDTH))
+            .mx_auto()
+            .gap(gap)
+            .child(probe)
+            .children(rows.into_iter().map(|row| {
+                h_flex()
+                    .w_full()
+                    .gap(gap)
+                    .children(row.into_iter().map(|slot| match slot {
+                        Some(el) => div().flex_1().min_w_0().child(el).into_any_element(),
+                        None => div().flex_1().min_w_0().into_any_element(),
+                    }))
+            }))
+    }
+}
+
+/// 从 `AppStore` 构造已装 ID 集合的辅助函数（供外部视图复用）。
+pub fn installed_id_set_from_store(store: &AppStore) -> HashSet<String> {
+    store.library.installed_id_set()
+}
+
+/// 占位保留的 ClickEvent 辅助签名，避免未使用导入警告。
+#[allow(dead_code)]
+fn _touch_click(_: &ClickEvent) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+    use gpui::{AppContext as _, Bounds, Context, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use yezi_core::models::AppCore;
+
+    fn sample_app(id: &str, owner: &str, name: &str, platforms: Vec<&str>) -> AppSummary {
+        AppSummary {
+            core: AppCore {
+                id: id.to_string(),
+                name: name.to_string(),
+                description_en: Some(format!("English desc for {name}")),
+                owner: owner.to_string(),
+                repo: name.to_lowercase(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: format!("{name} 中文简介"),
+                stars: 1250,
+                forks: 42,
+                license: "MIT".to_string(),
+                latest_version: "1.4.2".to_string(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_verified: true,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: platforms.into_iter().map(str::to_string).collect(),
+                is_cataloged: Some(true),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn install_action_resolution_matches_five_states() {
+        let with_plat = vec!["windows".to_string()];
+        let empty_plat: Vec<String> = Vec::new();
+
+        assert_eq!(
+            resolve_install_action(&with_plat, InstallStatus::new(true, None, false)),
+            InstallActionKind::Unknown
+        );
+        assert_eq!(
+            resolve_install_action(&empty_plat, InstallStatus::new(false, None, false)),
+            InstallActionKind::Detail
+        );
+        assert_eq!(
+            resolve_install_action(&with_plat, InstallStatus::new(false, None, true)),
+            InstallActionKind::Installing
+        );
+        assert_eq!(
+            resolve_install_action(
+                &with_plat,
+                InstallStatus::new(true, Some(true), false).uninstalling(true)
+            ),
+            InstallActionKind::Uninstalling
+        );
+        assert_eq!(
+            resolve_install_action(&with_plat, InstallStatus::new(true, Some(true), false)),
+            InstallActionKind::Managed
+        );
+        assert_eq!(
+            resolve_install_action(&with_plat, InstallStatus::new(false, Some(false), false)),
+            InstallActionKind::Get
+        );
+        assert_eq!(
+            resolve_install_action(&with_plat, InstallStatus::new(true, Some(false), false)),
+            InstallActionKind::Get
+        );
+    }
+
+    #[test]
+    fn featured_grid_breakpoints_match_baseline_css() {
+        assert_eq!(
+            featured_grid_columns(1200.0, FeaturedGridVariant::Standard),
+            4
+        );
+        assert_eq!(
+            featured_grid_columns(800.0, FeaturedGridVariant::Standard),
+            4
+        );
+        assert_eq!(
+            featured_grid_columns(799.0, FeaturedGridVariant::Standard),
+            2
+        );
+        assert_eq!(
+            featured_grid_columns(440.0, FeaturedGridVariant::Standard),
+            2
+        );
+        assert_eq!(
+            featured_grid_columns(439.0, FeaturedGridVariant::Standard),
+            1
+        );
+
+        assert_eq!(featured_grid_columns(1200.0, FeaturedGridVariant::Pair), 2);
+        assert_eq!(featured_grid_columns(440.0, FeaturedGridVariant::Pair), 2);
+        assert_eq!(featured_grid_columns(439.0, FeaturedGridVariant::Pair), 1);
+    }
+
+    #[test]
+    fn card_description_and_category_label_skip_placeholders() {
+        let mut app = sample_app("acme/tool", "acme", "Tool", vec!["windows"]);
+        assert_eq!(
+            card_description(&app, Locale::ZhCn, "fallback"),
+            "Tool 中文简介"
+        );
+        assert_eq!(
+            card_description(&app, Locale::EnUs, "fallback"),
+            "English desc for Tool"
+        );
+
+        app.core.description = "No description available".to_string();
+        app.core.description_en = Some("...".to_string());
+        assert_eq!(card_description(&app, Locale::EnUs, "fallback"), "fallback");
+
+        assert_eq!(
+            localized_category_label("dev", "Dev", Locale::ZhCn),
+            "开发工具"
+        );
+        assert_eq!(
+            localized_category_label("dev", "Dev", Locale::EnUs),
+            "Development"
+        );
+    }
+
+    #[gpui::test]
+    fn featured_card_grid_measures_1200_800_799_440_439_widths_in_headless_window(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+        });
+
+        let measured_cols = Arc::new(AtomicUsize::new(0));
+        let measured_w = Rc::new(RefCell::new(0.0f32));
+
+        struct GridHarness {
+            width: f32,
+            measured_cols: Arc<AtomicUsize>,
+            measured_w: Rc<RefCell<f32>>,
+        }
+
+        impl gpui::Render for GridHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let cols_out = Arc::clone(&self.measured_cols);
+                let w_out = Rc::clone(&self.measured_w);
+                let cards: Vec<AnyElement> = (0..5)
+                    .map(|i| {
+                        AppCard::new(
+                            SharedString::from(format!("fc-{i}")),
+                            sample_app(
+                                &format!("acme/app-{i}"),
+                                "acme",
+                                &format!("App {i}"),
+                                vec!["windows"],
+                            ),
+                        )
+                        .variant(AppCardVariant::FeaturedCard)
+                        .into_any_element()
+                    })
+                    .collect();
+
+                div().w(px(self.width)).h(px(700.0)).child(
+                    FeaturedCardGrid::new("test-featured-grid", cards).on_columns_measured(
+                        move |cols, w, _| {
+                            cols_out.store(cols, Ordering::SeqCst);
+                            *w_out.borrow_mut() = w;
+                        },
+                    ),
+                )
+            }
+        }
+
+        let cols_ref = Arc::clone(&measured_cols);
+        let w_ref = Rc::clone(&measured_w);
+        let (handle, harness) = cx.update(|cx| {
+            let mut view_entity = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let v = cx.new(|_| GridHarness {
+                        width: 1200.0,
+                        measured_cols: Arc::clone(&cols_ref),
+                        measured_w: Rc::clone(&w_ref),
+                    });
+                    view_entity = Some(v.clone());
+                    cx.new(|cx| Root::new(v, window, cx))
+                })
+                .unwrap();
+            (handle, view_entity.unwrap())
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        for (width, expected_cols) in [
+            (1200.0f32, 4usize),
+            (800.0, 4),
+            (799.0, 2),
+            (440.0, 2),
+            (439.0, 1),
+        ] {
+            harness.update(&mut vcx, |h, cx| {
+                h.width = width;
+                cx.notify();
+            });
+            vcx.simulate_resize(gpui::size(px(width.max(440.0) + 40.0), px(800.0)));
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+
+            assert_eq!(
+                measured_cols.load(Ordering::SeqCst),
+                expected_cols,
+                "width {width}px must produce {expected_cols} columns"
+            );
+            assert!((*measured_w.borrow() - width).abs() < 1.0);
+        }
+    }
+
+    #[gpui::test]
+    fn app_row_list_virtualizes_400_rows_and_only_renders_visible_subset(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+        });
+
+        let rendered_indices = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let apps: Rc<Vec<AppSummary>> = Rc::new(
+            (0..400)
+                .map(|i| {
+                    sample_app(
+                        &format!("acme/row-{i}"),
+                        "acme",
+                        &format!("RowApp {i}"),
+                        vec!["windows", "linux"],
+                    )
+                })
+                .collect(),
+        );
+
+        struct ListHarness {
+            apps: Rc<Vec<AppSummary>>,
+            rendered: Rc<RefCell<Vec<usize>>>,
+        }
+
+        impl gpui::Render for ListHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let apps = Rc::clone(&self.apps);
+                let rendered = Rc::clone(&self.rendered);
+                div().w(px(960.0)).h(px(420.0)).child(AppRowList::new(
+                    "virtual-400-list",
+                    apps.len(),
+                    move |ix, _, _| {
+                        rendered.borrow_mut().push(ix);
+                        AppCard::new(SharedString::from(format!("r-{ix}")), apps[ix].clone())
+                    },
+                ))
+            }
+        }
+
+        let log_ref = Rc::clone(&rendered_indices);
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), move |window, cx| {
+                let view = cx.new(|_| ListHarness {
+                    apps,
+                    rendered: Rc::clone(&log_ref),
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(gpui::size(px(1000.0), px(500.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let rendered = rendered_indices.borrow();
+        assert!(
+            !rendered.is_empty() && rendered.len() < 40,
+            "expected only visible subset of 400 rows to render, got {} rows: {:?}",
+            rendered.len(),
+            *rendered
+        );
+    }
+
+    #[gpui::test]
+    fn app_card_clicks_dispatch_app_detail_and_developer_profile_modals(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+
+        struct CardClickHarness {
+            store: Entity<AppStore>,
+            card_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl gpui::Render for CardClickHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let app = sample_app("acme/rustdesk", "acme-owner", "RustDesk", vec!["windows"]);
+                let card =
+                    AppCard::new("clickable-card", app).bind_app_store(self.store.clone(), cx);
+
+                let card_bounds = Rc::clone(&self.card_bounds);
+                div()
+                    .w(px(900.0))
+                    .h(px(200.0))
+                    .p(px(12.0))
+                    .on_children_prepainted(move |children, _, _| {
+                        if let Some(first) = children.first() {
+                            *card_bounds.borrow_mut() = Some(*first);
+                        }
+                    })
+                    .child(card)
+            }
+        }
+
+        let card_bounds = Rc::new(RefCell::new(None));
+        let store_for_win = store.clone();
+        let cb_ref = Rc::clone(&card_bounds);
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), move |window, cx| {
+                let view = cx.new(|_| CardClickHarness {
+                    store: store_for_win,
+                    card_bounds: cb_ref,
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(gpui::size(px(960.0), px(300.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // Click card body -> dispatches OpenModal::AppDetail
+        let bounds = card_bounds.borrow().expect("card bounds captured");
+        vcx.simulate_click(
+            gpui::point(bounds.center().x, bounds.center().y),
+            gpui::Modifiers::none(),
+        );
+        cx.read(|cx| {
+            assert_eq!(
+                store.read(cx).navigation.top_modal(),
+                Some(&OpenModal::AppDetail {
+                    app_id: "acme/rustdesk".to_string(),
+                    force_refresh: false,
+                })
+            );
+        });
+
+        // Click owner element directly by bounds lookup via mouse hit -> OpenModal::DeveloperProfile
+        // Verify owner coordinates sit inside the left metadata column (approx x=80, y=38).
+        let owner_pos = gpui::point(bounds.origin.x + px(70.0), bounds.origin.y + px(34.0));
+        vcx.simulate_click(owner_pos, gpui::Modifiers::none());
+        cx.read(|cx| {
+            assert_eq!(
+                store.read(cx).navigation.top_modal(),
+                Some(&OpenModal::DeveloperProfile {
+                    login: "acme-owner".to_string(),
+                })
+            );
+        });
+    }
+}

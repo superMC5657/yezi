@@ -1,10 +1,13 @@
 //! 主窗口引导、启动尺寸计算、无边框窗口选项与关闭前尺寸持久化。
 
 use crate::app_runtime::YeziGlobal;
+use crate::i18n::Locale;
+use crate::shell::{init_keybindings, MainShellView};
+use crate::stores::AppStore;
+use crate::theme::{self, YeziTheme};
 use gpui::{
-    div, point, px, size, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowHandle, WindowOptions,
+    point, px, size, App, AppContext as _, Bounds, Context, Render, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::Root;
 use yezi_core::runtime::CoreRuntime;
@@ -13,32 +16,10 @@ use yezi_core::window_size::{
     MIN_WIDTH,
 };
 
-/// 最小占位根视图（Group 2 Issue 06 将其替换为完整 `AppShell`）。
-pub struct BootstrapShellView;
-
-impl Render for BootstrapShellView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(38.))
-                    .w_full()
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(format!("YeZi v{}", env!("CARGO_PKG_VERSION"))),
-            )
-            .child(div().flex_1().min_h_0())
-    }
-}
-
-/// 初始化 `gpui-component` 全局组件体系。
+/// 初始化 `gpui-component` 全局组件体系与标题栏快捷键。
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
+    init_keybindings(cx);
 }
 
 /// 读取主显示器可用工作区逻辑尺寸（排除任务栏/Dock）；无可用显示器时回退默认尺寸。
@@ -118,16 +99,29 @@ where
             true
         });
 
-        let view: Entity<V> = cx.new(|cx| build_view(window, cx));
+        let view = cx.new(|cx| build_view(window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     })?;
 
     Ok(handle)
 }
 
-/// 打开默认主窗口（当前为最小占位视图，后续由 Issue 06 切换为完整 `AppShell`）。
+/// 打开主窗口并挂载 [`MainShellView`] 到 `gpui_component::Root`。
 pub fn open_main_window(cx: &mut App) -> gpui::Result<WindowHandle<Root>> {
-    open_main_window_with(cx, |_, _| BootstrapShellView)
+    if !cx.has_global::<Locale>() {
+        Locale::init(cx, Locale::default());
+    }
+    if YeziTheme::try_global(cx).is_none() {
+        theme::init(cx);
+    }
+    let app_store = match AppStore::try_global(cx) {
+        Some(store) => store,
+        None => AppStore::init(cx),
+    };
+
+    open_main_window_with(cx, move |window, cx| {
+        MainShellView::new(app_store, window, cx)
+    })
 }
 
 #[cfg(test)]
@@ -195,6 +189,7 @@ mod tests {
 
     #[gpui::test]
     fn open_main_window_mounts_root_and_persists_size_on_close(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let (_dir, tokio, core) = test_core();
 
         let handle = cx.update(|cx| {

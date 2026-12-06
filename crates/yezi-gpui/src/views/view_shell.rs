@@ -1,0 +1,361 @@
+//! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆（对标基线 `ViewShell.tsx` + `useViewScrollMemory.ts`）。
+
+use crate::stores::{AppStore, ViewType};
+use crate::theme::YeziTheme;
+use gpui::{
+    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
+use gpui_component::scroll::ScrollableElement as _;
+use std::collections::HashMap;
+
+/// 内容区最大宽度（与 `layout-content.css` `max-width: min(100%, 1600px)` 一致）。
+pub const CONTENT_MAX_WIDTH: f32 = 1600.0;
+
+/// 纯滚动位置记忆状态（对标 `useViewScrollMemory`：`home` 搜索态不记位置且进入归零）。
+#[derive(Debug, Clone)]
+pub struct ViewScrollMemory {
+    active_view: ViewType,
+    active_is_searching: bool,
+    positions: HashMap<ViewType, f32>,
+    pending_restore_target: Option<f32>,
+}
+
+impl Default for ViewScrollMemory {
+    fn default() -> Self {
+        Self::new(ViewType::Home, false)
+    }
+}
+
+impl ViewScrollMemory {
+    pub fn new(initial_view: ViewType, initial_is_searching: bool) -> Self {
+        Self {
+            active_view: initial_view,
+            active_is_searching: initial_is_searching,
+            positions: HashMap::new(),
+            pending_restore_target: None,
+        }
+    }
+
+    pub fn active_key(&self) -> (ViewType, bool) {
+        (self.active_view, self.active_is_searching)
+    }
+
+    /// 切换视图键：保存上一非搜索视图位置，并返回新视图应恢复的目标滚动偏移（非负像素值）。
+    pub fn transition(
+        &mut self,
+        next_view: ViewType,
+        next_is_searching: bool,
+        current_scroll_y: f32,
+    ) -> Option<f32> {
+        if self.active_view == next_view && self.active_is_searching == next_is_searching {
+            return None;
+        }
+        let was_temp_search = self.active_view == ViewType::Home && self.active_is_searching;
+        if !was_temp_search {
+            let clamped = if current_scroll_y.is_finite() && current_scroll_y > 0.0 {
+                current_scroll_y
+            } else {
+                0.0
+            };
+            self.positions.insert(self.active_view, clamped);
+        }
+
+        self.active_view = next_view;
+        self.active_is_searching = next_is_searching;
+
+        let target = if next_view == ViewType::Home && next_is_searching {
+            0.0
+        } else {
+            self.positions.get(&next_view).copied().unwrap_or(0.0)
+        };
+        self.pending_restore_target = (target > 0.0).then_some(target);
+        Some(target)
+    }
+
+    pub fn saved_offset(&self, view: ViewType) -> f32 {
+        self.positions.get(&view).copied().unwrap_or(0.0)
+    }
+
+    pub fn pending_restore(&self) -> Option<f32> {
+        self.pending_restore_target
+    }
+
+    pub fn clear_pending_restore(&mut self) {
+        self.pending_restore_target = None;
+    }
+}
+
+type ContentBuilderFn = Box<dyn Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement>;
+
+/// 主内容滚动壳层：包裹当前活动视图，维护每 `ViewType` 独立滚动记忆并同步 `AppStore::navigation`。
+pub struct ViewShell {
+    app_store: Entity<AppStore>,
+    scroll_handle: ScrollHandle,
+    memory: ViewScrollMemory,
+    content_builder: ContentBuilderFn,
+}
+
+impl ViewShell {
+    pub fn new(
+        app_store: Entity<AppStore>,
+        content_builder: impl Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement + 'static,
+        cx: &App,
+    ) -> Self {
+        let store_ref = app_store.read(cx);
+        let initial_view = store_ref.current_view();
+        let initial_searching =
+            initial_view == ViewType::Home && !store_ref.catalog.search_query.trim().is_empty();
+        Self {
+            app_store,
+            scroll_handle: ScrollHandle::default(),
+            memory: ViewScrollMemory::new(initial_view, initial_searching),
+            content_builder: Box::new(content_builder),
+        }
+    }
+
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll_handle
+    }
+
+    /// 读取当前纵向正偏移量（GPUI `ScrollHandle::offset().y` 向下滚动为负值）。
+    pub fn current_scroll_y(&self) -> f32 {
+        (-f32::from(self.scroll_handle.offset().y)).max(0.0)
+    }
+
+    /// 显式设置当前滚动正偏移量（向下为正，供测试与外部锚点跳转使用）。
+    pub fn set_scroll_y(&mut self, offset_y: f32) {
+        let clamped = if offset_y.is_finite() && offset_y > 0.0 {
+            offset_y
+        } else {
+            0.0
+        };
+        self.scroll_handle.set_offset(point(px(0.0), px(-clamped)));
+        self.memory.clear_pending_restore();
+    }
+
+    pub fn memory(&self) -> &ViewScrollMemory {
+        &self.memory
+    }
+
+    /// 同步 `AppStore` 当前视图切换：保存旧视图滚动位置并恢复目标视图滚动位置。
+    pub fn sync_view_transition(&mut self, cx: &mut App) {
+        let (next_view, next_searching) = {
+            let s = self.app_store.read(cx);
+            let v = s.current_view();
+            let searching = v == ViewType::Home && !s.catalog.search_query.trim().is_empty();
+            (v, searching)
+        };
+
+        let (prev_view, prev_searching) = self.memory.active_key();
+        let current_y = self.current_scroll_y();
+        if let Some(target_from_mem) = self.memory.transition(next_view, next_searching, current_y)
+        {
+            if !(prev_view == ViewType::Home && prev_searching) {
+                self.app_store.update(cx, |store, _| {
+                    store.save_scroll_offset(prev_view, current_y);
+                });
+            }
+            let target = self
+                .app_store
+                .read(cx)
+                .scroll_offset(next_view)
+                .max(target_from_mem);
+            let applied = if next_view == ViewType::Home && next_searching {
+                0.0
+            } else {
+                target
+            };
+            self.scroll_handle.set_offset(point(px(0.0), px(-applied)));
+        }
+    }
+}
+
+impl Render for ViewShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_view_transition(cx);
+
+        let content = (self.content_builder)(&self.app_store, window, cx);
+        let palette = &YeziTheme::global(cx).palette;
+        let handle_for_restore = self.scroll_handle.clone();
+        let pending_target = self.memory.pending_restore();
+        let shell_entity = cx.entity().clone();
+
+        div()
+            .id("yezi-view-shell-scroll-root")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(palette.bg_canvas)
+            .child(
+                div()
+                    .id("yezi-content-area")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .px(px(24.0))
+                    .py(px(20.0))
+                    .on_scroll(cx.listener(|this, _, _, _| {
+                        this.memory.clear_pending_restore();
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .mx_auto()
+                            .min_w_0()
+                            .when_some(pending_target, |this, target| {
+                                this.on_children_prepainted(move |_, _, cx| {
+                                    let current =
+                                        (-f32::from(handle_for_restore.offset().y)).max(0.0);
+                                    if (current - target).abs() > 1.0 {
+                                        let max_scroll =
+                                            (-f32::from(handle_for_restore.max_offset().y))
+                                                .max(0.0);
+                                        if max_scroll >= target - 1.0 {
+                                            handle_for_restore
+                                                .set_offset(point(px(0.0), px(-target)));
+                                            let st = shell_entity.clone();
+                                            cx.defer(move |cx| {
+                                                st.update(cx, |s, _| {
+                                                    s.memory.clear_pending_restore();
+                                                });
+                                            });
+                                        }
+                                    }
+                                })
+                            })
+                            .child(content),
+                    ),
+            )
+            .vertical_scrollbar(&self.scroll_handle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+    use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    #[test]
+    fn view_scroll_memory_saves_and_restores_per_view_and_resets_home_search() {
+        let mut mem = ViewScrollMemory::new(ViewType::Home, false);
+        assert_eq!(mem.transition(ViewType::Latest, false, 320.0), Some(0.0));
+        assert_eq!(mem.saved_offset(ViewType::Home), 320.0);
+
+        assert_eq!(mem.transition(ViewType::Home, false, 180.0), Some(320.0));
+        assert_eq!(mem.saved_offset(ViewType::Latest), 180.0);
+
+        // Entering Home search always resets scroll to 0 and leaves Home featured offset untouched.
+        assert_eq!(mem.transition(ViewType::Home, true, 320.0), Some(0.0));
+        assert_eq!(mem.saved_offset(ViewType::Home), 320.0);
+
+        // Returning from Home search restores Home featured offset (320.0).
+        assert_eq!(mem.transition(ViewType::Home, false, 95.0), Some(320.0));
+    }
+
+    #[gpui::test]
+    fn view_shell_restores_scroll_offset_across_view_switches_in_headless_window(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::i18n::Locale::init(cx, crate::i18n::Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+
+        let shell = cx.update(|cx| {
+            let st = store.clone();
+            cx.new(|cx| {
+                ViewShell::new(
+                    st,
+                    |app_store, _, cx| {
+                        let view = app_store.read(cx).current_view();
+                        div()
+                            .w_full()
+                            .h(px(2400.0))
+                            .child(format!("view:{:?}", view))
+                            .into_any_element()
+                    },
+                    cx,
+                )
+            })
+        });
+
+        let shell_for_win = shell.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), move |window, cx| {
+                let s = shell_for_win.clone();
+                cx.new(|cx| Root::new(s, window, cx))
+            })
+            .unwrap()
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1000.0), px(500.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // Scroll Home to y = 260px
+        shell.update(&mut vcx, |s, cx| {
+            s.set_scroll_y(260.0);
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            assert!((shell.read(cx).current_scroll_y() - 260.0).abs() < 1.0);
+        });
+
+        // Switch to Latest -> scroll resets to 0.0, Home=260.0 saved in AppStore
+        store.update(&mut vcx, |s, cx| {
+            s.navigate(ViewType::Latest, cx);
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            assert!((store.read(cx).scroll_offset(ViewType::Home) - 260.0).abs() < 1.0);
+            assert!((shell.read(cx).current_scroll_y() - 0.0).abs() < 1.0);
+        });
+
+        // Scroll Latest to y = 140px
+        shell.update(&mut vcx, |s, cx| {
+            s.set_scroll_y(140.0);
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // Switch back to Home -> restores 260.0, Latest=140.0 saved
+        store.update(&mut vcx, |s, cx| {
+            s.navigate(ViewType::Home, cx);
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        cx.read(|cx| {
+            assert!((store.read(cx).scroll_offset(ViewType::Latest) - 140.0).abs() < 1.0);
+            assert!((shell.read(cx).current_scroll_y() - 260.0).abs() < 1.0);
+        });
+    }
+}
