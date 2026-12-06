@@ -1,0 +1,1390 @@
+//! 自定义无边框标题栏（对标基线 `TitleBar.tsx` + `layout-titlebar.css`）：
+//! 窗口拖拽与三键控制、侧栏折叠按钮、品牌徽标、Linear `Cmd/Ctrl+K` 搜索框（250ms 防抖、IME 安全、历史浮层）、
+//! 语言与深浅色快速切换。
+
+use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::assets::YeziIcon;
+use crate::i18n::{t, Locale};
+use crate::stores::{AppStore, ViewType};
+use crate::theme::{
+    set_theme_preference, ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD,
+};
+use gpui::{
+    actions, anchored, deferred, div, img, prelude::FluentBuilder as _, px, relative, Anchor, App,
+    AppContext as _, AsyncApp, BorrowAppContext as _, Context, Entity, Focusable as _, Global,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Point,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, WindowControlArea, WindowId,
+};
+use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, v_flex, Icon, InteractiveElementExt as _};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// 标题栏固定高度（与 `layout-titlebar.css` `40px` 一致）。
+pub const TITLEBAR_HEIGHT: f32 = 40.0;
+/// 侧栏展开态对应的标题栏左区宽度。
+pub const TITLEBAR_LEFT_EXPANDED_WIDTH: f32 = 220.0;
+/// 侧栏折叠态对应的标题栏左区宽度。
+pub const TITLEBAR_LEFT_COLLAPSED_WIDTH: f32 = 56.0;
+/// macOS 交通灯避让占位宽度。
+pub const MACOS_TRAFFIC_LIGHT_SPACER_WIDTH: f32 = 68.0;
+/// 搜索输入防抖延迟（毫秒）。
+pub const SEARCH_DEBOUNCE_MS: u64 = 250;
+
+actions!(yezi_titlebar, [FocusSearch, EscapeSearch]);
+
+#[derive(Default)]
+struct TitlebarKeybindingsInitialized;
+impl Global for TitlebarKeybindingsInitialized {}
+
+#[derive(Default)]
+struct ActiveTitleBarRegistry(std::collections::HashMap<WindowId, WeakEntity<TitleBar>>);
+impl Global for ActiveTitleBarRegistry {}
+
+/// 幂等注册标题栏全局快捷键（`Cmd+K` / `Ctrl+K` 与 `Escape`）。
+pub fn init_keybindings(cx: &mut App) {
+    if cx.has_global::<TitlebarKeybindingsInitialized>() {
+        return;
+    }
+    cx.set_global(TitlebarKeybindingsInitialized);
+    if !cx.has_global::<ActiveTitleBarRegistry>() {
+        cx.set_global(ActiveTitleBarRegistry::default());
+    }
+    #[cfg(target_os = "macos")]
+    let focus_binding = KeyBinding::new("cmd-k", FocusSearch, None);
+    #[cfg(not(target_os = "macos"))]
+    let focus_binding = KeyBinding::new("ctrl-k", FocusSearch, None);
+
+    cx.bind_keys([
+        focus_binding,
+        KeyBinding::new("escape", EscapeSearch, Some("YeziSearchBox")),
+    ]);
+
+    cx.on_action(|_: &FocusSearch, cx| {
+        let target_win = cx
+            .active_window()
+            .or_else(|| cx.windows().into_iter().next());
+        let Some(handle) = target_win else {
+            return;
+        };
+        let weak_tb = cx
+            .try_global::<ActiveTitleBarRegistry>()
+            .and_then(|reg| reg.0.get(&handle.window_id()).cloned());
+        if let Some(weak) = weak_tb {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |tb, cx| {
+                        tb.focus_search(window, cx);
+                    });
+                });
+            });
+        }
+    });
+}
+
+type SidebarToggleFn = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// 自定义无边框标题栏视图。
+pub struct TitleBar {
+    app_store: Entity<AppStore>,
+    search_input: Entity<InputState>,
+    focus_handle: gpui::FocusHandle,
+    is_sidebar_collapsed: bool,
+    is_dropdown_open: bool,
+    search_history: Vec<String>,
+    draft_query: String,
+    last_synced_query: String,
+    last_locale: Locale,
+    search_seq: u64,
+    debounce_task: Option<Task<()>>,
+    on_toggle_sidebar: Option<SidebarToggleFn>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TitleBar {
+    pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        init_keybindings(cx);
+
+        let locale = Locale::current(cx);
+        let initial_query = app_store.read(cx).catalog.search_query.clone();
+        let search_input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(t(locale, "titlebar.search_placeholder"));
+            if !initial_query.is_empty() {
+                state.set_value(initial_query.clone(), window, cx);
+            }
+            state
+        });
+
+        let sub_input = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.handle_input_change(state, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.handle_press_enter(cx);
+                }
+                InputEvent::Focus => {
+                    this.is_dropdown_open = true;
+                    this.load_search_history(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    let _ = window;
+                    this.is_dropdown_open = false;
+                    cx.notify();
+                }
+            },
+        );
+
+        let sub_store = cx.subscribe_in(&app_store, window, |this, store, _, window, cx| {
+            let store_query = store.read(cx).catalog.search_query.clone();
+            if store_query != this.last_synced_query {
+                this.last_synced_query = store_query.clone();
+                this.draft_query = store_query.clone();
+                if this.search_input.read(cx).value().as_ref() != store_query {
+                    this.search_input.update(cx, |state, cx| {
+                        state.set_value(store_query, window, cx);
+                    });
+                }
+                cx.notify();
+            }
+        });
+
+        let mut bar = Self {
+            app_store,
+            search_input,
+            focus_handle: cx.focus_handle(),
+            is_sidebar_collapsed: false,
+            is_dropdown_open: false,
+            search_history: Vec::new(),
+            draft_query: initial_query.clone(),
+            last_synced_query: initial_query,
+            last_locale: locale,
+            search_seq: 0,
+            debounce_task: None,
+            on_toggle_sidebar: None,
+            _subscriptions: vec![sub_input, sub_store],
+        };
+        let win_id = window.window_handle().window_id();
+        let weak_self = cx.weak_entity();
+        if !cx.has_global::<ActiveTitleBarRegistry>() {
+            cx.set_global(ActiveTitleBarRegistry::default());
+        }
+        cx.update_global::<ActiveTitleBarRegistry, _>(|reg, _| {
+            reg.0.retain(|_, w| w.upgrade().is_some());
+            reg.0.insert(win_id, weak_self);
+        });
+        window.focus(&bar.focus_handle, cx);
+        bar.load_search_history(cx);
+        bar
+    }
+
+    pub fn set_on_toggle_sidebar(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_toggle_sidebar = Some(Box::new(handler));
+    }
+
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.is_sidebar_collapsed != collapsed {
+            self.is_sidebar_collapsed = collapsed;
+            cx.notify();
+        }
+    }
+
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search_input
+    }
+
+    pub fn is_dropdown_open(&self) -> bool {
+        self.is_dropdown_open
+    }
+
+    pub fn search_history(&self) -> &[String] {
+        &self.search_history
+    }
+
+    #[cfg(test)]
+    pub fn set_search_history_for_test(&mut self, history: Vec<String>, cx: &mut Context<Self>) {
+        self.search_history = history;
+        cx.notify();
+    }
+
+    /// 全局快捷键 `Ctrl/Cmd+K` 响应：若存在打开的模态弹窗则让位给弹窗焦点陷阱。
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_store.read(cx).navigation.has_open_modal() {
+            return;
+        }
+        self.load_search_history(cx);
+        self.is_dropdown_open = true;
+        self.search_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 收起历史浮层并使搜索框失焦。
+    pub fn escape_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_dropdown_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn load_search_history(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.social().get_search_history().unwrap_or_default() },
+            |this, history, cx| {
+                this.search_history = history;
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    fn record_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                let _ = core.social().record_search_query(&trimmed);
+                core.social().get_search_history().unwrap_or_default()
+            },
+            |this, history, cx| {
+                this.search_history = history;
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    fn remove_history_item(&mut self, item: &str, cx: &mut Context<Self>) {
+        self.search_history.retain(|x| x != item);
+        cx.notify();
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let item_owned = item.to_string();
+        spawn_core(
+            cx,
+            async move {
+                let _ = core.social().remove_search_query(&item_owned);
+            },
+            |_, _, _| {},
+        )
+        .detach();
+    }
+
+    fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.search_history.clear();
+        cx.notify();
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                let _ = core.social().clear_search_history();
+            },
+            |_, _, _| {},
+        )
+        .detach();
+    }
+
+    fn handle_input_change(&mut self, state: &Entity<InputState>, cx: &mut Context<Self>) {
+        let val = state.read(cx).value().to_string();
+        if val == self.last_synced_query && self.draft_query == val {
+            return;
+        }
+        self.draft_query = val.clone();
+        self.debounce_task = None;
+
+        if val.trim().is_empty() {
+            self.commit_local_search(String::new(), false, cx);
+            cx.notify();
+            return;
+        }
+
+        // 输入非空时立即清空旧在线搜索残留，再防抖 250ms 触发本地检索并路由至 `ViewType::Home`。
+        self.app_store.update(cx, |store, cx| {
+            if !store.catalog.online_apps.is_empty() {
+                store.set_online_apps(Vec::new(), cx);
+            }
+        });
+
+        let query_for_debounce = val;
+        self.debounce_task = Some(cx.spawn(
+            async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                    .await;
+                let _ = this.update(cx, |bar, cx| {
+                    bar.commit_local_search(query_for_debounce, false, cx);
+                });
+            },
+        ));
+        cx.notify();
+    }
+
+    fn handle_press_enter(&mut self, cx: &mut Context<Self>) {
+        // Spike 1 关键结论：`InputBaseState::enter()` 不拦截 IME 组合态回车，必须显式检查 `is_composing()`。
+        if self.search_input.read(cx).is_composing() {
+            return;
+        }
+        self.debounce_task = None;
+        self.is_dropdown_open = false;
+        let query = self.search_input.read(cx).value().to_string();
+        self.draft_query = query.clone();
+        self.commit_local_search(query.clone(), true, cx);
+        if !query.trim().is_empty() {
+            self.record_search_query(&query, cx);
+        }
+        cx.notify();
+    }
+
+    fn select_history_item(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.debounce_task = None;
+        self.is_dropdown_open = false;
+        let query = item.to_string();
+        self.draft_query = query.clone();
+        self.search_input.update(cx, |state, cx| {
+            state.set_value(query.clone(), window, cx);
+        });
+        self.commit_local_search(query.clone(), true, cx);
+        self.record_search_query(&query, cx);
+        cx.notify();
+    }
+
+    fn commit_local_search(
+        &mut self,
+        query: String,
+        _explicit_submit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_synced_query = query.clone();
+        let trimmed = query.trim().to_string();
+
+        self.app_store.update(cx, |store, cx| {
+            store.set_online_apps(Vec::new(), cx);
+            store.set_search_query(query.clone(), cx);
+            if !trimmed.is_empty() {
+                store.navigate(ViewType::Home, cx);
+            }
+        });
+
+        if trimmed.is_empty() {
+            return;
+        }
+
+        self.search_seq = self.search_seq.wrapping_add(1);
+        let seq = self.search_seq;
+
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
+            let lower = trimmed.to_lowercase();
+            self.app_store.update(cx, |store, cx| {
+                let matched = store
+                    .catalog
+                    .full_catalog_apps
+                    .iter()
+                    .filter(|a| {
+                        a.core.name.to_lowercase().contains(&lower)
+                            || a.core.id.to_lowercase().contains(&lower)
+                            || a.core.owner.to_lowercase().contains(&lower)
+                            || a.core.description.to_lowercase().contains(&lower)
+                    })
+                    .cloned()
+                    .collect();
+                store.set_search_local_apps(matched, cx);
+            });
+            return;
+        };
+
+        let core = Arc::clone(&global.core);
+        let app_store = self.app_store.clone();
+        spawn_core(
+            cx,
+            async move { core.catalog().search_apps(&trimmed, None, None).await },
+            move |this, res, cx| {
+                if this.search_seq != seq {
+                    return;
+                }
+                if let Ok(apps) = res {
+                    app_store.update(cx, |store, cx| {
+                        store.set_search_local_apps(apps, cx);
+                    });
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// 切换界面语言并持久化到 `yezi_core` 设置（静默生效，不弹 Toast）。
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        let next = Locale::current(cx).toggle();
+        Locale::set(cx, next);
+        self.app_store.update(cx, |store, cx| {
+            store.library.settings.language = next;
+            cx.notify();
+        });
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            let core = Arc::clone(&global.core);
+            let val = next.as_str().to_string();
+            spawn_core(
+                cx,
+                async move {
+                    let _ = core.settings().save_setting("language", &val);
+                },
+                |_, _, _| {},
+            )
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// 切换明暗主题并同步更新 `YeziTheme` / `gpui_component::Theme` 与设置持久化。
+    pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if YeziTheme::global(cx).is_dark() {
+            ThemePreference::Light
+        } else {
+            ThemePreference::Dark
+        };
+        set_theme_preference(next, Some(window), cx);
+        self.app_store.update(cx, |store, cx| {
+            store.library.settings.theme = next;
+            cx.notify();
+        });
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            let core = Arc::clone(&global.core);
+            let val = next.as_str().to_string();
+            spawn_core(
+                cx,
+                async move {
+                    let _ = core.settings().save_setting("theme", &val);
+                },
+                |_, _, _| {},
+            )
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn sync_placeholder_if_locale_changed(
+        &mut self,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.last_locale != locale {
+            self.last_locale = locale;
+            let ph = t(locale, "titlebar.search_placeholder").to_string();
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(ph, window, cx);
+            });
+        }
+    }
+
+    fn render_history_popover(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
+        if !self.is_dropdown_open
+            || self.search_history.is_empty()
+            || !self.draft_query.trim().is_empty()
+        {
+            return None;
+        }
+        let locale = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+
+        let chips: Vec<_> = self
+            .search_history
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let item_select = item.clone();
+                let item_remove = item.clone();
+                let remove_title: SharedString = t(locale, "titlebar.delete_history_item").into();
+                h_flex()
+                    .id(("search-history-chip", ix))
+                    .items_center()
+                    .gap(px(4.0))
+                    .pl(px(8.0))
+                    .pr(px(4.0))
+                    .py(px(3.0))
+                    .rounded(theme.radii.xs)
+                    .bg(palette.bg_hover)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .text_color(palette.text_primary)
+                    .text_size(theme.typography.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(palette.border_highlight))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.select_history_item(&item_select, window, cx);
+                    }))
+                    .child(div().child(item.clone()))
+                    .child(
+                        div()
+                            .id(("search-history-remove", ix))
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.xs)
+                            .text_color(palette.text_tertiary)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(remove_title.clone()).build(window, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_history_item(&item_remove, cx);
+                            }))
+                            .child(
+                                Icon::new(YeziIcon::X)
+                                    .size(px(11.0))
+                                    .text_color(palette.text_tertiary),
+                            ),
+                    )
+            })
+            .collect();
+
+        let clear_tip: SharedString = t(locale, "titlebar.clear_history_tooltip").into();
+        let panel = v_flex()
+            .id("search-history-popover")
+            .w(px(520.0))
+            .max_w(px(640.0))
+            .mt(px(4.0))
+            .px(px(12.0))
+            .py(px(10.0))
+            .gap(px(8.0))
+            .rounded(theme.radii.lg)
+            .border_1()
+            .border_color(palette.border_default)
+            .bg(palette.bg_card)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .text_color(palette.text_tertiary)
+                    .text_size(theme.typography.xs)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                Icon::new(YeziIcon::Clock)
+                                    .size(px(12.0))
+                                    .text_color(palette.text_tertiary),
+                            )
+                            .child(div().child(t(locale, "titlebar.search_history").to_string())),
+                    )
+                    .child(
+                        div()
+                            .id("search-history-clear-all")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(theme.radii.xs)
+                            .text_color(palette.text_secondary)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(clear_tip.clone()).build(window, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.clear_history(cx);
+                            }))
+                            .child(t(locale, "titlebar.clear_all").to_string()),
+                    ),
+            )
+            .child(h_flex().flex_wrap().gap(px(6.0)).children(chips));
+
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .offset(Point::new(px(0.0), px(34.0)))
+                    .child(panel),
+            )
+            .with_priority(2),
+        )
+    }
+}
+
+fn drag_spacer(id: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .h_full()
+        .flex_1()
+        .min_w(px(8.0))
+        .window_control_area(WindowControlArea::Drag)
+        .on_double_click(|_, window, _| {
+            #[cfg(target_os = "macos")]
+            window.titlebar_double_click();
+            #[cfg(not(target_os = "macos"))]
+            window.zoom_window();
+        })
+}
+
+impl Render for TitleBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = Locale::current(cx);
+        self.sync_placeholder_if_locale_changed(locale, window, cx);
+
+        let history_popover = self.render_history_popover(cx);
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let is_dark = theme.is_dark();
+        let is_macos = cfg!(target_os = "macos");
+        let is_windows = cfg!(target_os = "windows");
+        let is_maximized = window.is_maximized();
+
+        let toggle_tip: SharedString = if self.is_sidebar_collapsed {
+            t(locale, "titlebar.nav_toggle_expand").into()
+        } else {
+            t(locale, "titlebar.nav_toggle_collapse").into()
+        };
+        let shortcut_tip: SharedString = t(locale, "titlebar.search_shortcut_title").into();
+        let lang_tip: SharedString = t(locale, "titlebar.lang_toggle_tooltip").into();
+        let theme_tip: SharedString = t(locale, "titlebar.theme_toggle").into();
+        let kbd_label = if is_macos { "⌘K" } else { "Ctrl+K" };
+        let lang_label: SharedString = if locale == Locale::EnUs {
+            t(locale, "titlebar.lang_target_zh").into()
+        } else {
+            "EN".into()
+        };
+
+        let left_width = if self.is_sidebar_collapsed {
+            px(TITLEBAR_LEFT_COLLAPSED_WIDTH)
+        } else {
+            px(TITLEBAR_LEFT_EXPANDED_WIDTH)
+        };
+
+        h_flex()
+            .id("yezi-titlebar")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.focus_search(window, cx);
+            }))
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .min_h(px(TITLEBAR_HEIGHT))
+            .max_h(px(TITLEBAR_HEIGHT))
+            .px(px(10.0))
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.bg_panel)
+            .when(is_macos, |this| {
+                this.child(
+                    div()
+                        .id("macos-traffic-light-spacer")
+                        .w(px(MACOS_TRAFFIC_LIGHT_SPACER_WIDTH))
+                        .h_full()
+                        .flex_shrink_0()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
+            // 左侧：侧栏折叠按钮 + 品牌徽标
+            .child(
+                h_flex()
+                    .id("titlebar-left")
+                    .w(left_width)
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(self.is_sidebar_collapsed, |this| this.justify_center())
+                    .child(
+                        div()
+                            .id("titlebar-sidebar-toggle")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_hover).border_color(palette.border_subtle))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(toggle_tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(cb) = &this.on_toggle_sidebar {
+                                    cb(window, cx);
+                                }
+                            }))
+                            .child(
+                                Icon::new(YeziIcon::Menu)
+                                    .size(px(14.0))
+                                    .text_color(palette.text_secondary),
+                            ),
+                    )
+                    .when(!self.is_sidebar_collapsed, |this| {
+                        this.child(
+                            h_flex()
+                                .id("titlebar-brand-badge")
+                                .flex_1()
+                                .h_full()
+                                .items_center()
+                                .gap(px(8.0))
+                                .window_control_area(WindowControlArea::Drag)
+                                .on_double_click(|_, window, _| {
+                                    #[cfg(target_os = "macos")]
+                                    window.titlebar_double_click();
+                                    #[cfg(not(target_os = "macos"))]
+                                    window.zoom_window();
+                                })
+                                .child(
+                                    img(YeziIcon::BrandSprout.path())
+                                        .size(px(22.0))
+                                        .rounded(px(5.0))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(palette.text_primary)
+                                        .text_size(theme.typography.base)
+                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                        .child("YeZi"),
+                                ),
+                        )
+                    }),
+            )
+            .child(drag_spacer("titlebar-drag-left"))
+            // 中部：Linear Cmd/Ctrl+K 搜索框 + 历史浮层
+            .child(
+                div()
+                    .id("titlebar-search-wrapper")
+                    .relative()
+                    .flex_1()
+                    .max_w(px(640.0))
+                    .min_w(px(220.0))
+                    .key_context("YeziSearchBox")
+                    .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                        this.escape_search(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &EscapeSearch, window, cx| {
+                        this.escape_search(window, cx);
+                    }))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.is_dropdown_open {
+                            this.is_dropdown_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        h_flex()
+                            .id("titlebar-search-box")
+                            .w_full()
+                            .h(px(30.0))
+                            .px(px(8.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .rounded(theme.radii.sm)
+                            .bg(palette.bg_search_box)
+                            .border_1()
+                            .border_color(if search_focused {
+                                palette.brand_primary
+                            } else {
+                                palette.border_default
+                            })
+                            .hover(|s| {
+                                if search_focused {
+                                    s
+                                } else {
+                                    s.border_color(palette.border_highlight)
+                                }
+                            })
+                            .child(Icon::new(YeziIcon::Search).size(px(14.0)).text_color(
+                                if search_focused {
+                                    palette.brand_primary
+                                } else {
+                                    palette.text_tertiary
+                                },
+                            ))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.search_input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .cleanable(true)
+                                        .h(px(26.0)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id("titlebar-search-kbd")
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(theme.radii.xs)
+                                    .bg(palette.bg_hover)
+                                    .border_1()
+                                    .border_color(palette.border_subtle)
+                                    .text_color(palette.text_tertiary)
+                                    .text_size(theme.typography.xs)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .line_height(relative(1.2))
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.text_color(palette.text_primary)
+                                            .border_color(palette.border_highlight)
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(shortcut_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_search(window, cx);
+                                    }))
+                                    .child(kbd_label),
+                            ),
+                    )
+                    .when_some(history_popover, |this, pop| this.child(pop)),
+            )
+            .child(drag_spacer("titlebar-drag-right"))
+            // 右侧：语言切换 + 主题切换 + Windows/Linux 窗口三键
+            .child(
+                h_flex()
+                    .id("titlebar-right")
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("titlebar-lang-toggle")
+                            .w(px(40.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .text_color(palette.text_secondary)
+                            .text_size(theme.typography.xs)
+                            .font_weight(FONT_WEIGHT_MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(palette.bg_hover)
+                                    .text_color(palette.text_primary)
+                                    .border_color(palette.border_subtle)
+                            })
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(lang_tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_language(cx);
+                            }))
+                            .child(lang_label),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-theme-toggle")
+                            .size(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_hover).border_color(palette.border_subtle))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(theme_tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_theme(window, cx);
+                            }))
+                            .child(
+                                Icon::new(if is_dark {
+                                    YeziIcon::Sun
+                                } else {
+                                    YeziIcon::Moon
+                                })
+                                .size(px(14.0))
+                                .text_color(palette.text_secondary),
+                            ),
+                    )
+                    .when(!is_macos, |this| {
+                        let min_tip: SharedString = t(locale, "titlebar.minimize").into();
+                        let max_tip: SharedString = if is_maximized {
+                            t(locale, "titlebar.restore").into()
+                        } else {
+                            t(locale, "titlebar.maximize").into()
+                        };
+                        let close_tip: SharedString = t(locale, "titlebar.close").into();
+                        let max_icon = if is_maximized {
+                            YeziIcon::WindowRestore
+                        } else {
+                            YeziIcon::WindowMaximize
+                        };
+
+                        this.child(
+                            h_flex()
+                                .id("titlebar-win-controls")
+                                .ml(px(6.0))
+                                .h_full()
+                                .items_center()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .id("win-btn-minimize")
+                                        .w(px(32.0))
+                                        .h(px(28.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme.radii.xs)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.bg_hover))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(min_tip.clone()).build(window, cx)
+                                        })
+                                        .when(is_windows, |d| {
+                                            d.window_control_area(WindowControlArea::Min)
+                                        })
+                                        .when(!is_windows, |d| {
+                                            d.on_click(|_, window, _| window.minimize_window())
+                                        })
+                                        .child(
+                                            Icon::new(YeziIcon::WindowMinimize)
+                                                .size(px(11.0))
+                                                .text_color(palette.text_secondary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("win-btn-maximize")
+                                        .w(px(32.0))
+                                        .h(px(28.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme.radii.xs)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.bg_hover))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(max_tip.clone()).build(window, cx)
+                                        })
+                                        .when(is_windows, |d| {
+                                            d.window_control_area(WindowControlArea::Max)
+                                        })
+                                        .when(!is_windows, |d| {
+                                            d.on_click(|_, window, _| window.zoom_window())
+                                        })
+                                        .child(
+                                            Icon::new(max_icon)
+                                                .size(px(11.0))
+                                                .text_color(palette.text_secondary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("win-btn-close")
+                                        .w(px(32.0))
+                                        .h(px(28.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme.radii.xs)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(palette.status_danger))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(close_tip.clone()).build(window, cx)
+                                        })
+                                        .when(is_windows, |d| {
+                                            d.window_control_area(WindowControlArea::Close)
+                                        })
+                                        .when(!is_windows, |d| {
+                                            d.on_click(|_, window, _| window.remove_window())
+                                        })
+                                        .child(
+                                            Icon::new(YeziIcon::WindowClose)
+                                                .size(px(11.0))
+                                                .text_color(palette.text_secondary),
+                                        ),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::theme;
+    use gpui::{size, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+    use yezi_core::models::{AppCore, AppSummary};
+    use yezi_core::runtime::BootstrapOptions;
+
+    fn sample_catalog_app(id: &str, name: &str) -> AppSummary {
+        AppSummary {
+            core: AppCore {
+                id: id.to_string(),
+                name: name.to_string(),
+                description_en: Some(format!("Desc for {name}")),
+                owner: "acme".to_string(),
+                repo: name.to_lowercase(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: format!("{name} 简介"),
+                stars: 100,
+                forks: 10,
+                license: "MIT".to_string(),
+                latest_version: "1.0.0".to_string(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_verified: true,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: vec!["windows".to_string()],
+                is_cataloged: Some(true),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn titlebar_shortcut_ime_guard_and_submit_route_to_home_search(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tokio = build_tokio_runtime().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(&tokio, opts).unwrap();
+
+        let (store, titlebar, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog
+                    .set_full_catalog_apps(vec![sample_catalog_app("acme/rustdesk", "RustDesk")]);
+                s.navigate(ViewType::Latest, cx);
+            });
+
+            let mut tb_entity = None;
+            let st_for_win = store.clone();
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
+                    tb_entity = Some(tb.clone());
+                    cx.new(|cx| Root::new(tb, window, cx))
+                })
+                .unwrap();
+            (store, tb_entity.unwrap(), handle)
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.0), px(120.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 1. Ctrl/Cmd+K focuses the search input when no modal is open.
+        #[cfg(target_os = "macos")]
+        let shortcut = "cmd-k";
+        #[cfg(not(target_os = "macos"))]
+        let shortcut = "ctrl-k";
+        vcx.simulate_keystrokes(shortcut);
+        vcx.update(|window, cx| {
+            let focused = titlebar
+                .read(cx)
+                .search_input()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            assert!(focused, "Ctrl/Cmd+K must focus search input");
+        });
+
+        // 2. IME composition: PressEnter while `ime_marked_range` is active must NOT submit.
+        let input_entity = titlebar.read_with(&vcx, |tb, _| tb.search_input().clone());
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                use gpui::EntityInputHandler as _;
+                state.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                assert!(state.is_composing());
+            });
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "enter".to_string(),
+                    key_char: None,
+                    modifiers: Modifiers::none(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(store.read(cx).current_view(), ViewType::Latest);
+            assert!(store.read(cx).catalog.search_query.is_empty());
+        });
+
+        // 3. Commit composition & press Enter -> routes to ViewType::Home and sets AppStore search_query.
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                use gpui::EntityInputHandler as _;
+                state.replace_text_in_range(None, "rustdesk", window, cx);
+                assert!(!state.is_composing());
+            });
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "enter".to_string(),
+                    key_char: None,
+                    modifiers: Modifiers::none(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.current_view(), ViewType::Home);
+            assert_eq!(s.catalog.search_query, "rustdesk");
+        });
+
+        // 4. Escape blurs search input and closes history dropdown.
+        vcx.update(|window, cx| {
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "escape".to_string(),
+                    key_char: None,
+                    modifiers: Modifiers::none(),
+                },
+                cx,
+            );
+        });
+        vcx.update(|window, cx| {
+            let tb = titlebar.read(cx);
+            assert!(!tb.is_dropdown_open());
+            assert!(!tb
+                .search_input()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window));
+        });
+
+        // 5. Modal focus-trap deferral: when a modal is open, FocusSearch does not steal focus.
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                crate::stores::OpenModal::AppDetail {
+                    app_id: "acme/rustdesk".to_string(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+        vcx.simulate_keystrokes(shortcut);
+        vcx.update(|window, cx| {
+            let focused = titlebar
+                .read(cx)
+                .search_input()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            assert!(
+                !focused,
+                "Ctrl/Cmd+K must defer to modal focus trap when a modal is open"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn titlebar_debounce_history_and_theme_lang_toggles_work(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let tokio = build_tokio_runtime().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(&tokio, opts).unwrap();
+
+        let (store, titlebar, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog
+                    .set_full_catalog_apps(vec![sample_catalog_app("acme/localsend", "LocalSend")]);
+                s.set_online_apps(vec![sample_catalog_app("old/online", "OldOnline")], cx);
+                s.navigate(ViewType::Trends, cx);
+            });
+
+            let mut tb_entity = None;
+            let st_for_win = store.clone();
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
+                    tb_entity = Some(tb.clone());
+                    cx.new(|cx| Root::new(tb, window, cx))
+                })
+                .unwrap();
+            (store, tb_entity.unwrap(), handle)
+        });
+
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.0), px(120.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 1. Typing triggers immediate clearing of stale online apps and 250ms debounced local search.
+        let input_entity = titlebar.read_with(&vcx, |tb, _| tb.search_input().clone());
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                use gpui::EntityInputHandler as _;
+                state.focus(window, cx);
+                state.replace_text_in_range(None, "localsend", window, cx);
+            });
+        });
+        cx.read(|cx| {
+            assert!(
+                store.read(cx).catalog.online_apps.is_empty(),
+                "typing non-empty draft must clear stale online search immediately"
+            );
+            assert_eq!(store.read(cx).current_view(), ViewType::Trends);
+        });
+
+        cx.executor()
+            .advance_clock(Duration::from_millis(SEARCH_DEBOUNCE_MS));
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.current_view(), ViewType::Home);
+            assert_eq!(s.catalog.search_query, "localsend");
+        });
+
+        // 2. Enter records history; remove_history_item & clear_history mutate core + state.
+        vcx.update(|window, cx| {
+            input_entity.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "enter".to_string(),
+                    key_char: None,
+                    modifiers: Modifiers::none(),
+                },
+                cx,
+            );
+        });
+        for _ in 0..10 {
+            cx.run_until_parked();
+            let len = titlebar.read_with(&vcx, |tb, _| tb.search_history().len());
+            if len > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        titlebar.read_with(&vcx, |tb, _| {
+            assert!(tb.search_history().iter().any(|q| q == "localsend"));
+        });
+
+        titlebar.update(&mut vcx, |tb, cx| {
+            tb.remove_history_item("localsend", cx);
+        });
+        cx.run_until_parked();
+        titlebar.read_with(&vcx, |tb, _| {
+            assert!(!tb.search_history().iter().any(|q| q == "localsend"));
+        });
+
+        titlebar.update(&mut vcx, |tb, cx| {
+            tb.set_search_history_for_test(vec!["alpha".into(), "beta".into()], cx);
+            tb.clear_history(cx);
+        });
+        cx.run_until_parked();
+        titlebar.read_with(&vcx, |tb, _| {
+            assert!(tb.search_history().is_empty());
+        });
+
+        // 3. Language & Theme toggles update Locale, YeziTheme, and AppStore.
+        titlebar.update(&mut vcx, |tb, cx| {
+            tb.toggle_language(cx);
+        });
+        cx.read(|cx| {
+            assert_eq!(Locale::current(cx), Locale::EnUs);
+            assert_eq!(store.read(cx).library.settings.language, Locale::EnUs);
+        });
+
+        vcx.update(|window, cx| {
+            titlebar.update(cx, |tb, cx| {
+                tb.toggle_theme(window, cx);
+            });
+            let expected_dark = YeziTheme::global(cx).is_dark();
+            assert_eq!(
+                store.read(cx).library.settings.theme,
+                if expected_dark {
+                    ThemePreference::Dark
+                } else {
+                    ThemePreference::Light
+                }
+            );
+        });
+    }
+}
