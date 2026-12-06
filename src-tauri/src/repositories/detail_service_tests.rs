@@ -827,10 +827,12 @@ async fn lightweight_update_check_expires_stale_detail_and_304_rebuilds_new_vers
 
     let step = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let step_srv = std::sync::Arc::clone(&step);
-    let srv = serve(move |_req| match step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-        0 => Reply::ok(release_json("v0.2.3", "app-0.2.3-setup.exe")).header("etag", "\"r2\""),
-        _ => Reply::status("304 Not Modified"),
-    })
+    let srv = serve(
+        move |_req| match step_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Reply::ok(release_json("v0.2.3", "app-0.2.3-setup.exe")).header("etag", "\"r2\""),
+            _ => Reply::status("304 Not Modified"),
+        },
+    )
     .await;
 
     // 1. 轻量检查更新拉到 v0.2.3，必须使 app_details 中的 v0.2.1 立即过期（cached_at = 0）。
@@ -894,7 +896,10 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
         let db = state_etag.db().unwrap();
         let mut old = detail("acme/tool", "acme", "tool");
         old.core.latest_version = "v0.2.1".to_string();
-        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        old.releases = vec![asset(
+            "app-0.2.1-setup.exe",
+            "https://example.com/0.2.1.exe",
+        )];
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_etag(
             &crate::github::github_latest_release_endpoint("acme", "tool"),
@@ -950,7 +955,9 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
         } else if req.contains("/readme") {
             Reply::ok("# Tool")
         } else {
-            Reply::ok(r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#)
+            Reply::ok(
+                r#"{"name":"tool","stargazers_count":7,"forks_count":3,"default_branch":"main"}"#,
+            )
         }
     })
     .await;
@@ -970,7 +977,10 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         let db = state.db().unwrap();
         let mut old = detail("acme/tool", "acme", "tool");
         old.core.latest_version = "v0.2.1".to_string();
-        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        old.releases = vec![asset(
+            "app-0.2.1-setup.exe",
+            "https://example.com/0.2.1.exe",
+        )];
         db.save_app_detail("acme/tool", &old).unwrap();
     }
 
@@ -991,7 +1001,10 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         let db = state.db().unwrap();
         let mut old = detail("acme/tool", "acme", "tool");
         old.core.latest_version = "v0.2.1".to_string();
-        old.releases = vec![asset("app-0.2.1-setup.exe", "https://example.com/0.2.1.exe")];
+        old.releases = vec![asset(
+            "app-0.2.1-setup.exe",
+            "https://example.com/0.2.1.exe",
+        )];
         db.save_app_detail("acme/tool", &old).unwrap();
     }
     let mut same_empty = detail("acme/tool", "acme", "tool");
