@@ -1,0 +1,96 @@
+{
+  "version": "0.2.4",
+  "notes": "YeZi v0.2.4",
+  "pub_date": "2026-12-06T03:04:12.982Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVXZYWGtlRXRsZmczTWI5cGpuYTBOUHhCam5ydUhqMUEvVzdCR1NNWjc1Q3F0RXhFbHV1cDlGc0Z0a2RNRXR6UHc2NmRheFk4ZjY5MVVCTytWN2FuMEFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI1NjE1CWZpbGU6WWVaaV8wLjIuNF94NjQtc2V0dXAuZXhlCmZNVGdGSUR3WldoSHJvSGFObGwzNFhtODZ6WFZ4VHdUOCtVTmgzNzZZNko4MGdTN21JVDJmUk9ZMHdrNDgzalFuWGpiaThKNzVrYS85UWpQcGp5SkNnPT0K",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64-setup.exe",
+      "name": "YeZi_0.2.4_x64-setup.exe",
+      "size": 7148195,
+      "sha256": "4d53c7fc13155e667c2a7b5da48577ea899931e15fd57e9dda1d1737b465368a"
+    },
+    "linux-x86_64-deb": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVWx2Z2F4ZStZallVQjl3L2k4T1NzWmJ2NGFwa3BvZGxtWnROTnRBeVlqV0MrWERYczU2WkQ1N0ZZWkVzWkR2YU5LcXN3WkFudkdJZ1JoQ1QrbVc1cUFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI1NzIyCWZpbGU6WWVaaV8wLjIuNF9hbWQ2NC5kZWIKM0thNm5lN0lkWXhqYithRG11UHk5ZmtCdXFjMnphMDdrYThzMjN4LzhXT0tQN3gxUUxTMnp5UDVwTXVOcy9vQ3B5WVVKNUJteGhsYVM3dWRMeWNPQ3c9PQo=",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_amd64.deb",
+      "name": "YeZi_0.2.4_amd64.deb",
+      "size": 10126320,
+      "sha256": "eccb33f06104b8a3cf432fcdb88b022f58d0394430ad8ef0cdbb14d12374479e"
+    },
+    "linux-x86_64-appimage": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVW54a1JLaDhxT3lSdXNteWdyU3lWcFpwRlNpZ2dEd09VeUEwK0xJcnBRRFF4OXBIemlBTWV6T3dUVlgzUmY4c2t3NUNHdlFrY0ZhK21lUFBwdTloNFFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI1NzIyCWZpbGU6WWVaaV8wLjIuNF9hbWQ2NC5BcHBJbWFnZQpUK1AzUHVUNzZyRU50RkV0N0pkU0F2R1FZVnRGQkxLMEF1a1NjT2l4eDNNTHFiT3NlaDlrTFFrY2ZCYlgwZGQrOGlFRFl3RVlrTGpTTXhzOWNLYUlEQT09Cg==",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_amd64.AppImage",
+      "name": "YeZi_0.2.4_amd64.AppImage",
+      "size": 89557496,
+      "sha256": "fc401451afd2189316fab3f45133e0dde6276ec554847f5bc479f0daef157a08"
+    },
+    "linux-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVW54a1JLaDhxT3lSdXNteWdyU3lWcFpwRlNpZ2dEd09VeUEwK0xJcnBRRFF4OXBIemlBTWV6T3dUVlgzUmY4c2t3NUNHdlFrY0ZhK21lUFBwdTloNFFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI1NzIyCWZpbGU6WWVaaV8wLjIuNF9hbWQ2NC5BcHBJbWFnZQpUK1AzUHVUNzZyRU50RkV0N0pkU0F2R1FZVnRGQkxLMEF1a1NjT2l4eDNNTHFiT3NlaDlrTFFrY2ZCYlgwZGQrOGlFRFl3RVlrTGpTTXhzOWNLYUlEQT09Cg==",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_amd64.AppImage",
+      "name": "YeZi_0.2.4_amd64.AppImage",
+      "size": 89557496,
+      "sha256": "fc401451afd2189316fab3f45133e0dde6276ec554847f5bc479f0daef157a08"
+    },
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVWdMVXlxT0kxVU1LNWJ5Y0h5RmpkL0NIaXFJZEJYOUVHaFJsNTJGVlFLa1VsUmFUYWZuSDE5ejlSTURFeEFTeFlSU0FnS2p3dU5lM3BQTWJkTU9qTEFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI1NzM2CWZpbGU6WWVaaS5hcHAudGFyLmd6CnpOb2VIS0NLR3RuZGMzajFDV1RGaDg4dzZtNWtsVjM1N1Zuais2Q3RGT25CUTM5VmVkV1FRcFRBVGlGRGM3bEl5eFkxc0Q2VGZobFdrcWEyRjhXc0F3PT0K",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_aarch64.app.tar.gz",
+      "name": "YeZi_aarch64.app.tar.gz",
+      "size": 8659912,
+      "sha256": "ee6f1b1ab32dc0dda92baab1ddd109d7bdeb3fe2a87d8469f1cb82aa14485c44"
+    },
+    "darwin-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUOFZKNmhQTjNyVWpLQnYzSEJoYTIwcldVM1lzeTJpL2hJQTRuY3Q1bG1nOWZqcGdZOU83dU5DblROZEhFa0dUeDEzaFE1TUJlK3VOSFJhT3pHb1VybHNmTlZXWXZQWlFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI2MTkxCWZpbGU6WWVaaS5hcHAudGFyLmd6CmFTT0FWQjdkaDNjUnoxVVlvdnJVVFVObDNDdE1KejFHZ25uRXAvTC81QjVuTnNHUFhObGFsbkE0S21mTUpiTmE3Q1ZMN29qZVFzYXpBcDgxMGlSQUNBPT0K",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_x64.app.tar.gz",
+      "name": "YeZi_x64.app.tar.gz",
+      "size": 9148902,
+      "sha256": "59e4090d2a7d2d0f53df55b277a5bc9813c7702cba7ca46cff0f736bd0382201"
+    }
+  },
+  "downloads": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "kind": "exe",
+      "name": "YeZi_0.2.4_x64-setup.exe",
+      "size": 7148195,
+      "sha256": "4d53c7fc13155e667c2a7b5da48577ea899931e15fd57e9dda1d1737b465368a",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64-setup.exe"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "kind": "appimage",
+      "name": "YeZi_0.2.4_amd64.AppImage",
+      "size": 89557496,
+      "sha256": "fc401451afd2189316fab3f45133e0dde6276ec554847f5bc479f0daef157a08",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_amd64.AppImage"
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "kind": "deb",
+      "name": "YeZi_0.2.4_amd64.deb",
+      "size": 10126320,
+      "sha256": "eccb33f06104b8a3cf432fcdb88b022f58d0394430ad8ef0cdbb14d12374479e",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_amd64.deb"
+    },
+    {
+      "platform": "macos",
+      "arch": "arm64",
+      "kind": "dmg",
+      "name": "YeZi_0.2.4_aarch64.dmg",
+      "size": 8480767,
+      "sha256": "94e2a026c158c528fa0a6215de65674723646508326c03f5cbe47b78c15b0bd5",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_aarch64.dmg"
+    },
+    {
+      "platform": "macos",
+      "arch": "x64",
+      "kind": "dmg",
+      "name": "YeZi_0.2.4_x64.dmg",
+      "size": 9063985,
+      "sha256": "3f5e734a7b967ee7dd62899c3d53e259975c2056ac0c1ccfabe78b8d84db87b1",
+      "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64.dmg"
+    }
+  ]
+}

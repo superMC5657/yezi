@@ -30,11 +30,15 @@ futures-util.workspace = true
 urlencoding.workspace = true
 toml.workspace = true
 thiserror.workspace = true
+minisign-verify = "0.2"
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net"] }
+# 测试内生成 minisign 密钥对与签名。
+minisign = "0.10"
 
 [target."cfg(windows)".dependencies]
 winreg.workspace = true

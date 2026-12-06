@@ -611,6 +611,7 @@ fn serde_field_defaults_match_embedded_baseline() {
         logging: LoggingConfig::default(),
         trends: TrendsConfig::default(),
         site: SiteConfig::default(),
+        updater: UpdaterConfig::default(),
     };
     assert_eq!(baseline.runtime.strict_errors, cfg!(debug_assertions));
     assert_eq!(embedded.compile_locks, baseline.compile_locks);
@@ -625,6 +626,7 @@ fn serde_field_defaults_match_embedded_baseline() {
     assert_eq!(embedded.logging, baseline.logging);
     assert_eq!(embedded.trends, baseline.trends);
     assert_eq!(embedded.site, baseline.site);
+    assert_eq!(embedded.updater, baseline.updater);
 
     // 锁定基线常量与嵌入配置同值，防静默漂移。
     assert_eq!(
@@ -683,6 +685,7 @@ fn embedded_config_toml_declares_every_section() {
         "logging",
         "trends",
         "site",
+        "updater",
     ] {
         assert!(
             doc.get(section).is_some_and(|v| v.is_table()),
@@ -742,4 +745,42 @@ fn external_config_candidates_are_absolute_and_cwd_independent() {
             Some("config.toml".into())
         );
     }
+}
+
+#[test]
+fn external_compile_locks_reject_updater_override() {
+    let compiled = ProjectConfig::default();
+    let (merged, warnings) = parse_and_lock_external_config(
+        r#"
+        [updater]
+        pubkey = "evil-pubkey"
+        endpoints_stable = ["https://evil.example.com/latest.json"]
+        endpoints_preview = ["https://evil.example.com/latest-preview.json"]
+        "#,
+        &compiled,
+    )
+    .expect("payload must parse");
+    assert_eq!(merged.updater, compiled.updater);
+    assert!(
+        warnings.iter().any(|w| w.contains("updater")),
+        "expected compile_locks warning for [updater], got {warnings:?}"
+    );
+}
+
+#[test]
+fn unlocked_external_updater_sanitizes_invalid_pubkey_and_endpoints() {
+    let compiled = ProjectConfig::default();
+    let external: ProjectConfig = toml::from_str(
+        r#"
+        [updater]
+        pubkey = "not-valid-base64-pubkey"
+        endpoints_stable = ["http://insecure.example.com/latest.json"]
+        endpoints_preview = []
+        "#,
+    )
+    .expect("payload must parse");
+    let mut warnings = Vec::new();
+    let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+    assert_eq!(sanitized.updater, compiled.updater);
+    assert_eq!(warnings.len(), 3);
 }

@@ -17,6 +17,7 @@ fn default_compile_locks() -> Vec<String> {
         "launchpad".to_string(),
         "trends".to_string(),
         "site".to_string(),
+        "updater".to_string(),
         "catalog.submit_issue_url".to_string(),
     ]
 }
@@ -110,6 +111,8 @@ pub struct ProjectConfig {
     pub trends: TrendsConfig,
     #[serde(default)]
     pub site: SiteConfig,
+    #[serde(default)]
+    pub updater: UpdaterConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -470,6 +473,56 @@ impl Default for SiteConfig {
     }
 }
 
+/// 客户端纯 Rust 自更新配置（默认在 `[compile_locks]` 锁定，防外部配置替换验签公钥或更新源）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdaterConfig {
+    #[serde(default = "default_updater_pubkey")]
+    pub pubkey: String,
+    #[serde(default = "default_updater_endpoints_stable")]
+    pub endpoints_stable: Vec<String>,
+    #[serde(default = "default_updater_endpoints_preview")]
+    pub endpoints_preview: Vec<String>,
+}
+
+fn default_updater_pubkey() -> String {
+    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUyRUJERDNDQTE5RTU0RkMKUldUOFZKNmhQTjNyVWt3WjJxRnJleU9HbjlURHR6bDJ5WlpVY0RLamxveGYvRDF0NHBjQmRna1gK".to_string()
+}
+
+fn default_updater_endpoints_stable() -> Vec<String> {
+    vec![
+        "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json".to_string(),
+        "https://github.com/superMC5657/yezi/releases/latest/download/latest.json".to_string(),
+    ]
+}
+
+fn default_updater_endpoints_preview() -> Vec<String> {
+    vec![
+        "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-preview-cn.json".to_string(),
+        "https://github.com/superMC5657/yezi/releases/latest/download/latest-preview.json".to_string(),
+    ]
+}
+
+impl UpdaterConfig {
+    /// 按 `[app].channel` 选择对应通道的更新清单端点列表。
+    pub fn endpoints_for_channel(&self, app: &AppConfig) -> &[String] {
+        if app.is_preview() {
+            &self.endpoints_preview
+        } else {
+            &self.endpoints_stable
+        }
+    }
+}
+
+impl Default for UpdaterConfig {
+    fn default() -> Self {
+        Self {
+            pubkey: default_updater_pubkey(),
+            endpoints_stable: default_updater_endpoints_stable(),
+            endpoints_preview: default_updater_endpoints_preview(),
+        }
+    }
+}
+
 /// 开源协议门禁配置（默认在 `[compile_locks]` 锁定；解锁后经防呆校验回退编译期基线）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LicenseGateConfig {
@@ -572,6 +625,7 @@ impl Default for ProjectConfig {
                 logging: LoggingConfig::default(),
                 trends: TrendsConfig::default(),
                 site: SiteConfig::default(),
+                updater: UpdaterConfig::default(),
             }
         });
         if let Err(msg) = validate_embedded_license_gate(&cfg.license_gate) {
