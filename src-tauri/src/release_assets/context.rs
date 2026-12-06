@@ -88,6 +88,23 @@ pub(crate) struct ContextualAsset {
     pub is_valid_installer: bool,
 }
 
+fn strip_os_tokens_from_template(template_key: &str) -> String {
+    let kept: Vec<&str> = template_key
+        .split('-')
+        .filter(|tok| {
+            !tok.is_empty()
+                && !super::vocab::WINDOWS_OS_TOKENS.contains(tok)
+                && !super::vocab::MACOS_OS_TOKENS.contains(tok)
+                && !super::vocab::LINUX_OS_TOKENS.contains(tok)
+        })
+        .collect();
+    if kept.is_empty() {
+        template_key.to_string()
+    } else {
+        kept.join("-")
+    }
+}
+
 fn is_mac_updater_manifest(name_lower: &str) -> bool {
     name_lower == "latest-mac.yml"
         || name_lower == "beta-mac.yml"
@@ -283,6 +300,38 @@ pub(crate) fn refine_release_context(
             && linux_hard_stems.contains(&cls.stem_lower)
         {
             item.is_valid_installer = true;
+        }
+    }
+
+    // Pass B2: 若同 Release 存在有效 Unix `PortableBinary`（linux / macos），且同族 Windows `.exe`
+    // 不含安装器关键词（如 `jbgit-windows-amd64.exe` 与 `jbgit-linux-amd64` / `jbgit-darwin-arm64`），
+    // 提升为 `AssetKind::PortableBinary`（Windows 单文件便携二进制）。
+    let unix_portable_templates: HashSet<String> = items
+        .iter()
+        .filter(|item| {
+            item.is_valid_installer
+                && item.classification.kind == AssetKind::PortableBinary
+                && matches!(
+                    item.classification.os,
+                    DetectedOs::Linux | DetectedOs::MacOS
+                )
+        })
+        .map(|item| strip_os_tokens_from_template(&item.classification.template_key))
+        .collect();
+    if !unix_portable_templates.is_empty() {
+        for (idx, item) in items.iter_mut().enumerate() {
+            if !item.is_valid_installer || !name_lowers[idx].ends_with(".exe") {
+                continue;
+            }
+            let cls = &mut item.classification;
+            if cls.kind == AssetKind::SetupExe
+                && cls.os == DetectedOs::Windows
+                && !super::single::has_explicit_installer_keyword(&cls.stem_lower)
+                && unix_portable_templates
+                    .contains(&strip_os_tokens_from_template(&cls.template_key))
+            {
+                cls.kind = AssetKind::PortableBinary;
+            }
         }
     }
 

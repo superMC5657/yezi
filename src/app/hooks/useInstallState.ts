@@ -157,6 +157,7 @@ export function useInstallState({
           opts.assetName,
           opts.customInstallDir,
           opts.allowUnverified,
+          opts.mode,
         );
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);

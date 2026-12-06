@@ -86,6 +86,34 @@ describe('DemoStore resolves non-catalog cards', () => {
   it('still rejects ids that are not coordinates', () => {
     expect(() => handleGetAppDetails({ id: 'not a repo' })).toThrow('unknown app');
   });
+
+  it('update mode preserves existing install_path, install_method, install_scope and uninstall_command', async () => {
+    demoStore().installed = [
+      {
+        app_id: LOCAL_ID,
+        app_name: 'Pake',
+        version: 'v0.1.0',
+        installed_at: 1700000000,
+        install_method: 'portable_exe',
+        install_path: 'D:\\Tools\\bin\\pake.exe',
+        install_scope: 'external_inplace',
+        asset_name: 'pake-windows.exe',
+        asset_sha256: 'abc',
+        uninstall_command: 'custom-uninstall',
+      },
+    ];
+
+    const pending = handleInstallApp({ appId: LOCAL_ID, mode: 'update' });
+    await vi.runAllTimersAsync();
+    const updated = await pending;
+
+    expect(updated.install_path).toBe('D:\\Tools\\bin\\pake.exe');
+    expect(updated.install_method).toBe('portable_exe');
+    expect(updated.install_scope).toBe('external_inplace');
+    expect(updated.uninstall_command).toBe('custom-uninstall');
+    expect(updated.asset_name).toBe('pake-windows.exe');
+    expect(updated.version).not.toBe('v0.1.0');
+  });
 });
 
 describe('UpdateRule.is_hidden filters every catalog list', () => {

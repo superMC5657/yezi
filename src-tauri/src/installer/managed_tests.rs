@@ -8,6 +8,7 @@ pub(super) fn sample_app(id: &str, version: &str) -> InstalledApp {
         version_source: VersionSource::Auto,
         installed_at: 0,
         install_method: "portable_zip".to_string(),
+        install_scope: String::new(),
         install_path: String::new(),
         asset_name: "a.zip".to_string(),
         asset_sha256: "x".to_string(),

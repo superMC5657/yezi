@@ -2,9 +2,35 @@
 
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
-use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
-use std::path::PathBuf;
+use crate::installer::inplace::preflight_parent_writable;
+use crate::installer::portable::{unpack_archive_to_staging, StagingDirGuard};
+use crate::installer::AssetKind;
+use std::path::{Path, PathBuf};
+
+/// macOS `.app` 安装/更新结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledBundleResult {
+    pub bundle_path: PathBuf,
+    pub detected_version: Option<String>,
+}
+
+/// 选择 macOS 首次安装应用目录：`/Applications` 可写优先，否则自动降级并创建 `~/Applications`。
+pub fn choose_fresh_macos_apps_dir(sys_apps: &Path, user_apps: &Path) -> PathBuf {
+    if preflight_parent_writable(sys_apps).is_ok() {
+        return sys_apps.to_path_buf();
+    }
+    let _ = std::fs::create_dir_all(user_apps);
+    user_apps.to_path_buf()
+}
+
+/// 返回当前宿主默认的 macOS 应用安装目录（`/Applications` 或降级 `~/Applications`）。
+pub fn default_fresh_macos_apps_dir() -> PathBuf {
+    let sys_apps = PathBuf::from("/Applications");
+    let user_apps = crate::installer::paths::user_home_dir()
+        .map(|h| h.join("Applications"))
+        .unwrap_or_else(|| PathBuf::from("/Applications"));
+    choose_fresh_macos_apps_dir(&sys_apps, &user_apps)
+}
 
 /// macOS PKG 拉起 argv 纯函数（真实实现为 `open -W`）。
 pub fn pkg_open_argv(path: &Path) -> Vec<String> {
@@ -46,9 +72,9 @@ pub fn dmg_copy_argv(src_app: &Path, dst_app: &Path) -> Vec<String> {
     ]
 }
 
-/// 挂载卷内的 `.app` 包探测：以 `symlink_metadata` 判定真实目录，
-/// 符号链接（可指向卷外任意目录）一律不认作应用包。
-pub fn find_app_bundle(volume: &Path) -> Option<std::path::PathBuf> {
+/// 挂载卷或解压暂存目录内的 `.app` 包探测：以 `symlink_metadata` 判定真实目录，
+/// 符号链接（可指向外部任意目录）一律不认作应用包。
+pub fn find_app_bundle(volume: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(volume).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -65,10 +91,23 @@ pub fn find_app_bundle(volume: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
-/// DMG 挂载点守卫：`hdiutil attach` 成功后持有卷路径。正常流程经 [`DmgMountGuard::detach`]
-/// 异步卸载；任何提前返回或 Future 被取消时由 `Drop` 在独立线程尽力 `hdiutil detach`，
-/// 不阻塞 async worker，也不残留挂载点。
+/// 从 `.app/Contents/Info.plist` 读取静态版本号（XML 全平台可读，macOS 额外支持二进制 plist）。
+pub fn read_macos_bundle_version(bundle_path: &Path) -> Option<String> {
+    let plist = bundle_path.join("Contents").join("Info.plist");
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(meta) = crate::scanner::macos::read_info_plist(&plist) {
+            return meta.version_string().map(str::to_string);
+        }
+    }
+    let bytes = std::fs::read(&plist).ok()?;
+    let xml = String::from_utf8_lossy(&bytes);
+    crate::scanner::macos::parse_info_plist_xml(&xml)
+        .and_then(|m| m.version_string().map(str::to_string))
+}
+
 #[cfg(any(target_os = "macos", test))]
+#[allow(dead_code)]
 struct DmgMountGuard {
     volume: Option<PathBuf>,
     #[cfg(test)]
@@ -76,6 +115,7 @@ struct DmgMountGuard {
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[allow(dead_code)]
 impl DmgMountGuard {
     #[cfg(target_os = "macos")]
     fn new(volume: PathBuf) -> Self {
@@ -143,7 +183,6 @@ impl Drop for DmgMountGuard {
 
 static MACOS_STAGE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 在目标应用目录同级生成唯一暂存/备份 `.app` 路径，确保同卷原子 `rename`。
 fn sibling_bundle_path(apps_dir: &Path, app_name: &std::ffi::OsStr, tag: &str) -> PathBuf {
     let nonce = MACOS_STAGE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     apps_dir.join(format!(
@@ -155,8 +194,6 @@ fn sibling_bundle_path(apps_dir: &Path, app_name: &std::ffi::OsStr, tag: &str) -
     ))
 }
 
-/// 原子替换目标 `.app`：已有旧版本时先改名为 `.bak`，再切入新暂存包；
-/// 任一步失败立即恢复 `.bak`，避免升级中断删毁可用旧版本。
 fn swap_staged_bundle_with<F>(
     staging_app: &Path,
     dest_app: &Path,
@@ -203,8 +240,6 @@ where
     Ok(())
 }
 
-/// 先将 `.app` 完整拷贝到同级暂存目录，再在阻塞线程池原子切入目标路径；
-/// 拷贝或切换任一步失败均清理暂存目录且保留原有可用 `.app`。
 async fn stage_and_swap_app_bundle<F, Fut>(
     src_app: &Path,
     apps_dir: &Path,
@@ -232,7 +267,7 @@ where
     let apps_dir_owned = apps_dir.to_path_buf();
     let app_name_owned = app_name.to_os_string();
     let staging_for_swap = staging_app.clone();
-    let swap_res = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let res = swap_staged_bundle_with(
             &staging_for_swap,
             &dest_app,
@@ -246,16 +281,220 @@ where
         res
     })
     .await
-    .map_err(|e| format!("原子替换应用线程异常: {}", e))?;
-
-    swap_res
+    .map_err(|e| format!("原子替换应用线程异常: {}", e))?
 }
 
-/// macOS DMG 安装体。
+fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("创建暂存应用目录失败 ({}): {}", dst.display(), e))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("读取应用包目录失败 ({}): {}", src.display(), e))?;
+    for entry in entries.flatten() {
+        let s = entry.path();
+        let d = dst.join(entry.file_name());
+        let Ok(meta) = std::fs::symlink_metadata(&s) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_dir_recursive_sync(&s, &d)?;
+        } else if meta.is_file() {
+            std::fs::copy(&s, &d).map_err(|e| {
+                format!(
+                    "复制应用文件失败 ({} -> {}): {}",
+                    s.display(),
+                    d.display(),
+                    e
+                )
+            })?;
+            #[cfg(unix)]
+            {
+                let _ = std::fs::set_permissions(&d, meta.permissions());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_renamed_old_bundle(dest_bundle: &Path, existing_bundle: Option<&Path>) {
+    let Some(old) = existing_bundle else {
+        return;
+    };
+    if old != dest_bundle
+        && old.parent() == dest_bundle.parent()
+        && old
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        && old.is_dir()
+    {
+        let _ = std::fs::remove_dir_all(old);
+    }
+}
+
+/// 从 `.app.zip` / `.app.tar.*` 解包并原子安装/替换 `.app` 包到指定父目录（跨平台可单测）。
+pub async fn install_app_archive_into(
+    archive_path: &Path,
+    archive_kind: &AssetKind,
+    target_parent_dir: &Path,
+    existing_bundle: Option<&Path>,
+) -> Result<InstalledBundleResult, String> {
+    let nonce = MACOS_STAGE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let unpack_dir =
+        std::env::temp_dir().join(format!("yezi-mac-archive-{}-{}", std::process::id(), nonce));
+    let unpack_guard = StagingDirGuard::new(unpack_dir);
+    let archive_owned = archive_path.to_path_buf();
+    let kind_owned = archive_kind.clone();
+    let unpack_path = unpack_guard.path().to_path_buf();
+
+    let (promote_dir, _) = tokio::task::spawn_blocking(move || {
+        unpack_archive_to_staging(&archive_owned, &kind_owned, &unpack_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(src_app) = find_app_bundle(&promote_dir) else {
+        return Err("归档内未发现有效的 .app 应用程序包".to_string());
+    };
+    let app_name = src_app
+        .file_name()
+        .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
+        .to_os_string();
+
+    std::fs::create_dir_all(target_parent_dir).map_err(|e| {
+        format!(
+            "创建 macOS 应用目录失败 ({}): {}",
+            target_parent_dir.display(),
+            e
+        )
+    })?;
+    preflight_parent_writable(target_parent_dir)?;
+
+    stage_and_swap_app_bundle(
+        &src_app,
+        target_parent_dir,
+        &app_name,
+        |src, dst| async move {
+            tokio::task::spawn_blocking(move || copy_dir_recursive_sync(&src, &dst))
+                .await
+                .map_err(|e| e.to_string())?
+        },
+    )
+    .await?;
+
+    let dest_bundle = target_parent_dir.join(&app_name);
+    cleanup_renamed_old_bundle(&dest_bundle, existing_bundle);
+    let detected_version = read_macos_bundle_version(&dest_bundle);
+
+    Ok(InstalledBundleResult {
+        bundle_path: dest_bundle,
+        detected_version,
+    })
+}
+
+/// macOS DMG 安装体（新装优先 `/Applications`，无权自动降级 `~/Applications`）。
 #[cfg(target_os = "macos")]
 pub async fn install_dmg(installer_path: &Path) -> Result<InstallOutcome, String> {
-    let res = install_macos_dmg(installer_path).await;
-    res.map(InstallOutcome::Installed)
+    let res = install_dmg_into(installer_path, None, None).await?;
+    Ok(InstallOutcome::Installed(format!(
+        "已成功解包并安装至 {}",
+        res.bundle_path.display()
+    )))
+}
+
+/// macOS DMG 目标感知安装/原地替换。
+#[cfg(target_os = "macos")]
+pub async fn install_dmg_into(
+    installer_path: &Path,
+    target_parent_dir: Option<&Path>,
+    existing_bundle: Option<&Path>,
+) -> Result<InstalledBundleResult, String> {
+    let attach_argv = dmg_attach_argv(installer_path);
+    let (attach_prog, attach_args) = attach_argv
+        .split_first()
+        .ok_or_else(|| "空 argv：拒绝执行".to_string())?;
+    let attach_output = tokio::process::Command::new(attach_prog)
+        .args(attach_args)
+        .output()
+        .await
+        .map_err(|e| format!("挂载 DMG 镜像失败: {}", e))?;
+
+    if !attach_output.status.success() {
+        let err = String::from_utf8_lossy(&attach_output.stderr);
+        return Err(format!("挂载 DMG 镜像失败: {}", err));
+    }
+
+    let stdout_str = String::from_utf8_lossy(&attach_output.stdout);
+    let mount_point = stdout_str
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            parts.last().map(|p| p.trim())
+        })
+        .find(|p| p.starts_with("/Volumes/"))
+        .map(PathBuf::from);
+
+    let Some(volume_path) = mount_point else {
+        return Err("无法从 hdiutil 输出中探测到挂载卷路径".to_string());
+    };
+    let mount = DmgMountGuard::new(volume_path);
+
+    let Some(target_app) = find_app_bundle(mount.volume()) else {
+        mount.detach().await;
+        return Err("DMG 挂载卷内未发现有效 .app 应用程序包".to_string());
+    };
+
+    let app_name = target_app
+        .file_name()
+        .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
+        .to_os_string();
+
+    let dest_parent = match target_parent_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("创建目标应用目录失败 ({}): {}", dir.display(), e))?;
+            dir.to_path_buf()
+        }
+        None => default_fresh_macos_apps_dir(),
+    };
+    preflight_parent_writable(&dest_parent)?;
+
+    let app_name_for_err = app_name.to_string_lossy().to_string();
+    let dest_parent_for_err = dest_parent.display().to_string();
+    let install_res = stage_and_swap_app_bundle(
+        &target_app,
+        &dest_parent,
+        &app_name,
+        |src, dst| async move {
+            let copy_argv = dmg_copy_argv(&src, &dst);
+            let cp_status = super::run_argv(&copy_argv)
+                .await
+                .map_err(|e| format!("拷贝应用至 {} 失败: {}", dest_parent_for_err, e))?;
+            if cp_status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "拷贝应用至 {}/{} 失败",
+                    dest_parent_for_err, app_name_for_err
+                ))
+            }
+        },
+    )
+    .await;
+
+    mount.detach().await;
+    install_res?;
+
+    let dest_bundle = dest_parent.join(&app_name);
+    cleanup_renamed_old_bundle(&dest_bundle, existing_bundle);
+    let detected_version = read_macos_bundle_version(&dest_bundle);
+
+    Ok(InstalledBundleResult {
+        bundle_path: dest_bundle,
+        detected_version,
+    })
 }
 
 /// macOS PKG 安装体。
@@ -275,86 +514,10 @@ pub async fn install_pkg(installer_path: &Path) -> Result<InstallOutcome, String
     }
 }
 
-#[cfg(target_os = "macos")]
-pub async fn install_macos_dmg(installer_path: &Path) -> Result<String, String> {
-    // 1. 命令行 hdiutil attach -nobrowse -readonly 挂载镜像
-    // attach 需解析 stdout（output），走同一空 argv 守卫后直调 tokio output；
-    // 其余 detach/cp -R 状态执行统一走 super::run_argv。
-    let attach_argv = dmg_attach_argv(installer_path);
-    let (attach_prog, attach_args) = attach_argv
-        .split_first()
-        .ok_or_else(|| "空 argv：拒绝执行".to_string())?;
-    let attach_output = tokio::process::Command::new(attach_prog)
-        .args(attach_args)
-        .output()
-        .await
-        .map_err(|e| format!("挂载 DMG 镜像失败: {}", e))?;
-
-    if !attach_output.status.success() {
-        let err = String::from_utf8_lossy(&attach_output.stderr);
-        return Err(format!("挂载 DMG 镜像失败: {}", err));
-    }
-
-    // 2. 探测挂载卷路径 (/Volumes/...)
-    let stdout_str = String::from_utf8_lossy(&attach_output.stdout);
-    let mount_point = stdout_str
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
-            parts.last().map(|p| p.trim())
-        })
-        .find(|p| p.starts_with("/Volumes/"))
-        .map(PathBuf::from);
-
-    let Some(volume_path) = mount_point else {
-        return Err("无法从 hdiutil 输出中探测到挂载卷路径".to_string());
-    };
-    let mount = DmgMountGuard::new(volume_path);
-
-    // 3. 探测挂载卷内的 .app 目录
-    let Some(target_app) = find_app_bundle(mount.volume()) else {
-        mount.detach().await;
-        return Err("DMG 挂载卷内未发现有效 .app 应用程序包".to_string());
-    };
-
-    let app_name = target_app
-        .file_name()
-        .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
-        .to_os_string();
-
-    // 4. 先完整拷贝至 /Applications 同级暂存包，再原子切换（失败回滚 .bak 保留旧版本）
-    let sys_apps = PathBuf::from("/Applications");
-    let app_name_for_err = app_name.to_string_lossy().to_string();
-    let install_res =
-        stage_and_swap_app_bundle(&target_app, &sys_apps, &app_name, |src, dst| async move {
-            let copy_argv = dmg_copy_argv(&src, &dst);
-            let cp_status = super::run_argv(&copy_argv)
-                .await
-                .map_err(|e| format!("拷贝应用至 /Applications 失败: {}", e))?;
-            if cp_status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "拷贝应用至 /Applications/{} 失败",
-                    app_name_for_err
-                ))
-            }
-        })
-        .await;
-
-    // 5. 卸载 DMG 释放挂载点
-    mount.detach().await;
-
-    install_res?;
-    Ok(format!(
-        "已成功解包并安装至 /Applications/{}",
-        app_name.to_string_lossy()
-    ))
-}
-
 #[cfg(test)]
 mod app_bundle_tests {
-    use super::find_app_bundle;
+    use super::*;
+    use std::io::Write;
 
     #[test]
     fn finds_real_app_directory_and_ignores_plain_files() {
@@ -378,6 +541,67 @@ mod app_bundle_tests {
     }
 
     #[test]
+    fn choose_fresh_macos_apps_dir_falls_back_when_sys_unwritable() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_sys = dir.path().join("MissingApplications");
+        let user_apps = dir.path().join("UsersMe").join("Applications");
+        let chosen = choose_fresh_macos_apps_dir(&missing_sys, &user_apps);
+        assert_eq!(chosen, user_apps);
+        assert!(user_apps.is_dir());
+
+        let writable_sys = dir.path().join("SysApplications");
+        std::fs::create_dir_all(&writable_sys).unwrap();
+        assert_eq!(
+            choose_fresh_macos_apps_dir(&writable_sys, &user_apps),
+            writable_sys
+        );
+    }
+
+    #[tokio::test]
+    async fn install_app_archive_into_swaps_existing_bundle_and_reads_plist_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_apps = dir.path().join("UserApps");
+        let v1_app = user_apps.join("Foo.app");
+        std::fs::create_dir_all(v1_app.join("Contents")).unwrap();
+        std::fs::write(v1_app.join("Contents").join("old"), b"v1").unwrap();
+
+        let archive_path = dir.path().join("Foo.app.zip");
+        {
+            let f = std::fs::File::create(&archive_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("Foo.app/Contents/Info.plist", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+                <plist version="1.0"><dict>
+                <key>CFBundleShortVersionString</key><string>2.4.1</string>
+                </dict></plist>"#,
+            )
+            .unwrap();
+            zw.start_file("Foo.app/Contents/MacOS/Foo", opts).unwrap();
+            zw.write_all(b"bin-v2").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let res = install_app_archive_into(
+            &archive_path,
+            &AssetKind::PortableZip,
+            &user_apps,
+            Some(&v1_app),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.bundle_path, v1_app);
+        assert_eq!(res.detected_version.as_deref(), Some("2.4.1"));
+        assert!(!v1_app.join("Contents").join("old").exists());
+        assert_eq!(
+            std::fs::read(v1_app.join("Contents").join("MacOS").join("Foo")).unwrap(),
+            b"bin-v2"
+        );
+    }
+
+    #[test]
     fn dmg_mount_guard_detaches_on_early_drop_with_expected_argv() {
         use std::sync::{Arc, Mutex};
         let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -387,7 +611,6 @@ mod app_bundle_tests {
                 std::path::PathBuf::from("/Volumes/TestApp"),
                 Arc::new(move |argv| recorded.lock().unwrap().push(argv)),
             );
-            // 模拟挂载后提前 `?` 返回或 Future 被取消，未显式调用 `.detach()`。
         }
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
@@ -418,7 +641,6 @@ mod app_bundle_tests {
         let src_app = src.path().join("MyApp.app");
         std::fs::create_dir_all(&src_app).unwrap();
 
-        // 预先存在的 v1 应用包
         let dest_app = apps.path().join("MyApp.app");
         std::fs::create_dir_all(dest_app.join("Contents")).unwrap();
         std::fs::write(dest_app.join("Contents").join("version"), b"v1.0.0").unwrap();
@@ -428,7 +650,6 @@ mod app_bundle_tests {
             apps.path(),
             std::ffi::OsStr::new("MyApp.app"),
             |_src, dst| async move {
-                // 模拟拷贝中途写入部分内容后失败（如磁盘满/镜像损坏）
                 std::fs::create_dir_all(&dst).unwrap();
                 std::fs::write(dst.join("partial"), b"half").unwrap();
                 Err("cp failed: disk full".to_string())
@@ -440,10 +661,8 @@ mod app_bundle_tests {
         assert!(err.contains("disk full"), "{err}");
         assert_eq!(
             std::fs::read(dest_app.join("Contents").join("version")).unwrap(),
-            b"v1.0.0",
-            "existing v1 .app must remain completely intact when copy fails"
+            b"v1.0.0"
         );
-        // 暂存目录必须已清理，不得残留
         let entries: Vec<_> = std::fs::read_dir(apps.path())
             .unwrap()
             .flatten()
@@ -509,7 +728,6 @@ mod app_bundle_tests {
             |from, to| {
                 step += 1;
                 if step == 2 {
-                    // 第 1 步 dest -> bak 成功，第 2 步 staging -> dest 注入失败，第 3 步 bak -> dest 恢复
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "injected swap failure",

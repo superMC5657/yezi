@@ -1,0 +1,350 @@
+use super::*;
+use crate::installer::portable::{
+    install_portable_zip_into_with_policy, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS,
+    YEZI_MANIFEST_FILE,
+};
+use std::io::Write;
+
+fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+    let f = std::fs::File::create(path).unwrap();
+    let mut zw = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default();
+    for (name, data) in files {
+        zw.start_file(*name, opts).unwrap();
+        zw.write_all(data).unwrap();
+    }
+    zw.finish().unwrap();
+}
+
+fn write_targz(path: &Path, files: &[(&str, &[u8])]) {
+    let f = std::fs::File::create(path).unwrap();
+    let gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+    let mut tb = tar::Builder::new(gz);
+    for (name, data) in files {
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_size(data.len() as u64);
+        hdr.set_mode(0o755);
+        hdr.set_cksum();
+        tb.append_data(&mut hdr, *name, *data).unwrap();
+    }
+    tb.into_inner().unwrap().finish().unwrap();
+}
+
+#[test]
+fn atomic_swap_file_updates_inplace_preserves_siblings_and_rolls_back_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_bin = dir.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let target = shared_bin.join("jbgit.exe");
+    let sibling = shared_bin.join("rg.exe");
+    std::fs::write(&target, b"jbgit-v1").unwrap();
+    std::fs::write(&sibling, b"rg-v1").unwrap();
+
+    let v2_src = dir.path().join("jbgit-v2-windows-amd64.exe");
+    std::fs::write(&v2_src, b"jbgit-v2").unwrap();
+
+    let res = atomic_swap_file(&v2_src, &target).unwrap();
+    assert_eq!(res, target);
+    assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v2");
+    assert_eq!(std::fs::read(&sibling).unwrap(), b"rg-v1");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "executable bit must be preserved/set");
+    }
+
+    // 注入第 2 步 rename 失败，验证 Windows 下回滚恢复 v2
+    let v3_src = dir.path().join("jbgit-v3.exe");
+    std::fs::write(&v3_src, b"jbgit-v3").unwrap();
+    let mut step = 0usize;
+    let err = atomic_swap_file_with(&v3_src, &target, |from, to| {
+        step += 1;
+        let fail_step = if cfg!(target_os = "windows") { 2 } else { 1 };
+        if step == fail_step {
+            return Err(io::Error::other("injected swap failure"));
+        }
+        std::fs::rename(from, to)
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("已回滚") || err.contains("原子替换"),
+        "unexpected err: {err}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v2");
+    assert_eq!(std::fs::read(&sibling).unwrap(), b"rg-v1");
+}
+
+#[test]
+fn extract_single_binary_for_inplace_skips_docs_and_rejects_multi_dll_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_bin = dir.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let target = shared_bin.join("jbgit.exe");
+    std::fs::write(&target, b"jbgit-v1").unwrap();
+
+    let zip_path = dir.path().join("jbgit-v2.zip");
+    write_zip(
+        &zip_path,
+        &[
+            ("jbgit-v2/jbgit.exe", b"jbgit-v2-from-zip"),
+            ("jbgit-v2/README.md", b"# readme"),
+            ("jbgit-v2/LICENSE", b"MIT"),
+        ],
+    );
+
+    extract_single_binary_for_inplace(&zip_path, &AssetKind::PortableZip, &target, &["jbgit"])
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v2-from-zip");
+    assert!(!shared_bin.join("README.md").exists());
+    assert!(!shared_bin.join("LICENSE").exists());
+
+    // Tarball 单文件同样支持
+    let tgz_path = dir.path().join("jbgit-v3.tar.gz");
+    write_targz(
+        &tgz_path,
+        &[
+            ("jbgit-v3/jbgit.exe", b"jbgit-v3-from-tgz"),
+            ("jbgit-v3/README.md", b"# readme"),
+        ],
+    );
+    extract_single_binary_for_inplace(&tgz_path, &AssetKind::PortableTarball, &target, &["jbgit"])
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v3-from-tgz");
+
+    // 含 DLL 运行依赖的多文件归档必须拒绝污染共享目录
+    let dll_zip = dir.path().join("multi.zip");
+    write_zip(&dll_zip, &[("jbgit.exe", b"v4"), ("core.dll", b"dll")]);
+    let err =
+        extract_single_binary_for_inplace(&dll_zip, &AssetKind::PortableZip, &target, &["jbgit"])
+            .unwrap_err();
+    assert!(err.contains("运行依赖文件"), "err: {err}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v3-from-tgz");
+}
+
+#[test]
+fn overlay_external_dedicated_dir_preserves_user_data_and_rolls_back_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_dir = dir.path().join("PortableApps").join("MyApp");
+    std::fs::create_dir_all(app_dir.join("data")).unwrap();
+    std::fs::write(app_dir.join("app.exe"), b"app-v1").unwrap();
+    std::fs::write(app_dir.join("core.dll"), b"core-v1").unwrap();
+    std::fs::write(app_dir.join("config.yaml"), b"user-config-keep").unwrap();
+    std::fs::write(app_dir.join("data").join("user.db"), b"user-db-keep").unwrap();
+
+    let v2_zip = dir.path().join("myapp-v2.zip");
+    write_zip(
+        &v2_zip,
+        &[
+            ("MyApp-v2/app.exe", b"app-v2"),
+            ("MyApp-v2/core.dll", b"core-v2"),
+            ("MyApp-v2/extra.dll", b"extra-v2"),
+        ],
+    );
+
+    overlay_external_dedicated_dir(&v2_zip, &AssetKind::PortableZip, &app_dir).unwrap();
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
+    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v2");
+    assert_eq!(
+        std::fs::read(app_dir.join("extra.dll")).unwrap(),
+        b"extra-v2"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("config.yaml")).unwrap(),
+        b"user-config-keep"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("data").join("user.db")).unwrap(),
+        b"user-db-keep"
+    );
+
+    // 注入第 4 次移动失败，验证全部文件回滚到 v2 且新增文件不残留
+    let v3_zip = dir.path().join("myapp-v3.zip");
+    write_zip(
+        &v3_zip,
+        &[
+            ("app.exe", b"app-v3"),
+            ("core.dll", b"core-v3"),
+            ("new3.dll", b"new3-v3"),
+        ],
+    );
+    let mut move_count = 0usize;
+    let err = overlay_external_dedicated_dir_with(
+        &v3_zip,
+        &AssetKind::PortableZip,
+        &app_dir,
+        |from, to| {
+            move_count += 1;
+            if move_count == 4 {
+                return Err(io::Error::other("injected mid-overlay lock"));
+            }
+            std::fs::rename(from, to)
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("已回滚") || err.contains("占用"), "err: {err}");
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
+    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v2");
+    assert!(!app_dir.join("new3.dll").exists());
+    assert_eq!(
+        std::fs::read(app_dir.join("config.yaml")).unwrap(),
+        b"user-config-keep"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("data").join("user.db")).unwrap(),
+        b"user-db-keep"
+    );
+}
+
+#[test]
+fn resolve_safe_file_target_blocks_external_pm_and_unc_and_protected_dirs() {
+    assert!(resolve_safe_file_target(Path::new(r"\\server\share\jbgit.exe")).is_err());
+    assert!(
+        resolve_safe_file_target(Path::new(r"C:\Users\u\scoop\apps\jbgit\current\jbgit.exe"))
+            .is_err()
+    );
+    assert!(
+        resolve_safe_file_target(Path::new("/opt/homebrew/Cellar/jbgit/1.0/bin/jbgit")).is_err()
+    );
+    assert!(resolve_safe_file_target(Path::new(r"C:\Windows\System32\tool.exe")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_user_file_updates_real_target_while_preserving_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_v1 = dir.path().join("store").join("jbgit-real");
+    std::fs::create_dir_all(real_v1.parent().unwrap()).unwrap();
+    std::fs::write(&real_v1, b"v1").unwrap();
+
+    let link_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&link_dir).unwrap();
+    let link_path = link_dir.join("jbgit");
+    std::os::unix::fs::symlink(&real_v1, &link_path).unwrap();
+
+    let v2_src = dir.path().join("jbgit-v2");
+    std::fs::write(&v2_src, b"v2").unwrap();
+    atomic_swap_file(&v2_src, &link_path).unwrap();
+
+    assert!(std::fs::symlink_metadata(&link_path)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read(&real_v1).unwrap(), b"v2");
+    assert_eq!(std::fs::read(&link_path).unwrap(), b"v2");
+}
+
+#[test]
+fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let v1_zip = dir.path().join("v1.zip");
+    write_zip(
+        &v1_zip,
+        &[
+            ("foo-1.0/app.exe", b"app-v1"),
+            ("foo-1.0/old-plugin.dll", b"old-dll"),
+        ],
+    );
+
+    let app_dir = dir.path().join("yezi-apps").join("owner-foo");
+    install_portable_zip_into_with_policy(
+        &v1_zip,
+        "Foo",
+        "owner/foo",
+        &app_dir,
+        DEFAULT_EXTRACT_LIMITS,
+        ShortcutPolicy::Never,
+    )
+    .unwrap();
+    assert!(app_dir.join(YEZI_MANIFEST_FILE).is_file());
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v1");
+
+    // 用户自建配置与数据文件
+    std::fs::create_dir_all(app_dir.join("data")).unwrap();
+    std::fs::write(app_dir.join("config.yaml"), b"my-yaml").unwrap();
+    std::fs::write(app_dir.join("data").join("state.db"), b"my-db").unwrap();
+
+    let v2_zip = dir.path().join("v2.zip");
+    write_zip(
+        &v2_zip,
+        &[
+            ("foo-2.0/app.exe", b"app-v2"),
+            ("foo-2.0/new-plugin.dll", b"new-dll"),
+        ],
+    );
+    install_portable_zip_into_with_policy(
+        &v2_zip,
+        "Foo",
+        "owner/foo",
+        &app_dir,
+        DEFAULT_EXTRACT_LIMITS,
+        ShortcutPolicy::Never,
+    )
+    .unwrap();
+
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
+    assert_eq!(
+        std::fs::read(app_dir.join("new-plugin.dll")).unwrap(),
+        b"new-dll"
+    );
+    assert!(
+        !app_dir.join("old-plugin.dll").exists(),
+        "obsolete v1 tracked file must be removed"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("config.yaml")).unwrap(),
+        b"my-yaml"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join("data").join("state.db")).unwrap(),
+        b"my-db"
+    );
+}
+
+#[test]
+fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let multi_zip = dir.path().join("multi.zip");
+    write_zip(
+        &multi_zip,
+        &[("bin/foo.exe", b"foo"), ("lib/a.dll", b"dll")],
+    );
+    let multi_dir = dir.path().join("multi-out");
+    install_portable_zip_into_with_policy(
+        &multi_zip,
+        "Multi",
+        "owner/multi",
+        &multi_dir,
+        DEFAULT_EXTRACT_LIMITS,
+        ShortcutPolicy::Never,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(multi_dir.join("bin").join("foo.exe")).unwrap(),
+        b"foo"
+    );
+    assert_eq!(
+        std::fs::read(multi_dir.join("lib").join("a.dll")).unwrap(),
+        b"dll"
+    );
+
+    // .app bundle 顶层不得被剥离成 Contents/
+    let app_zip = dir.path().join("mac.app.zip");
+    write_zip(&app_zip, &[("Cool.app/Contents/Info.plist", b"<plist/>")]);
+    let app_out = dir.path().join("mac-out");
+    install_portable_zip_into_with_policy(
+        &app_zip,
+        "Cool",
+        "owner/cool",
+        &app_out,
+        DEFAULT_EXTRACT_LIMITS,
+        ShortcutPolicy::Never,
+    )
+    .unwrap();
+    assert!(app_out
+        .join("Cool.app")
+        .join("Contents")
+        .join("Info.plist")
+        .is_file());
+}

@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 9;
+const CURRENT_USER_VERSION: i64 = 10;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -63,6 +63,7 @@ impl Database {
                 version_source TEXT NOT NULL DEFAULT 'auto',
                 installed_at INTEGER NOT NULL,
                 install_method TEXT NOT NULL,
+                install_scope TEXT NOT NULL DEFAULT '',
                 install_path TEXT NOT NULL,
                 asset_name TEXT NOT NULL,
                 asset_sha256 TEXT NOT NULL,
@@ -459,6 +460,11 @@ impl Database {
             "ALTER TABLE installed_apps ADD COLUMN version_source TEXT NOT NULL DEFAULT 'auto'",
         )?;
         self.ensure_column(
+            "installed_apps",
+            "install_scope",
+            "ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
             "app_details",
             "is_private",
             "ALTER TABLE app_details ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
@@ -494,6 +500,7 @@ impl Database {
                 6 => self.migrate_v6_to_v7()?,
                 7 => self.migrate_v7_to_v8()?,
                 8 => self.migrate_v8_to_v9()?,
+                9 => self.migrate_v9_to_v10()?,
                 other => {
                     return Err(rusqlite::Error::SqliteFailure(
                         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -616,6 +623,15 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    /// v9 → v10：`installed_apps` 增加 `install_scope` 归属域列（默认空串，向后兼容存量记录）。
+    fn migrate_v9_to_v10(&self) -> Result<()> {
+        self.ensure_column(
+            "installed_apps",
+            "install_scope",
+            "ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT ''",
+        )
     }
 
     /// v6 → v7：校正老版本误回写的 `catalog_apps` 与 `custom_apps` 平台历史错账（如 `Maccy` 被写成 `["windows"]`），

@@ -100,21 +100,38 @@ async function simulateDemoDownload(
   }
 }
 
-/** 任意可解析卡片（精选、本地库、广场、趋势或合法坐标）都可安装。 */
+/** 任意可解析卡片（精选、本地库、广场、趋势或合法坐标）都可安装；更新场景保留原安装路径与作用域。 */
 export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const appId = argStr(a, 'appId');
   const hit = resolveAnyAppSummary(appId);
   if (!hit) throw new Error(`demo: unknown app "${appId}"`);
+  const mode = argStr(a, 'mode');
+  const assetArg = argStr(a, 'assetName');
+  const customInstallDir = argStr(a, 'customInstallDir');
+  const existing = demoStore().installed.find((i) => i.app_id.toLowerCase() === hit.id.toLowerCase());
+  const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
   const assetName =
-    typeof a['assetName'] === 'string' && a['assetName']
-      ? String(a['assetName'])
-      : `${hit.repo}-${hit.latest_version}-windows-x64.msi`;
+    assetArg || (isUpdate && existing ? existing.asset_name : `${hit.repo}-${hit.latest_version}-windows-x64.msi`);
   await simulateDemoDownload(hit.id, assetName, true);
-  const installed: InstalledApp = {
-    ...summaryToInstalled(hit),
-    installed_at: Math.floor(Date.now() / 1000),
-    asset_name: assetName,
-  };
+  const now = Math.floor(Date.now() / 1000);
+  const base = summaryToInstalled(hit);
+  const installed: InstalledApp =
+    isUpdate && existing
+      ? {
+          ...base,
+          installed_at: now,
+          install_method: existing.install_method,
+          install_path: existing.install_path,
+          ...(existing.install_scope !== undefined ? { install_scope: existing.install_scope } : {}),
+          ...(existing.uninstall_command !== undefined ? { uninstall_command: existing.uninstall_command } : {}),
+          asset_name: assetName,
+        }
+      : {
+          ...base,
+          installed_at: now,
+          ...(customInstallDir ? { install_path: customInstallDir } : {}),
+          asset_name: assetName,
+        };
   setInstalled([...withoutApp(hit.id), installed]);
   return installed;
 }

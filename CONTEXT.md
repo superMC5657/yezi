@@ -21,13 +21,13 @@
 | **托管源提供者** | `ForgeProvider` | 统一源代码托管抽象层，原生支持 GitHub、Codeberg、Gitea、GitLab 等开源代码源。详见 ADR-0006。 | 仓库源、平台接口 |
 | **校验清单** | `Checksum Manifest` | Release 附带的 `checksums.txt` / `SHA256SUMS`，记录官方预期 SHA-256 哈希值。 | 哈希表、签名文件 |
 | **加速镜像节点** | `MirrorNode` | 代理文件下载的反代节点（如 `gh-proxy.com`），支持设置页切换、测速与透明重写安装包下载 URL；镜像节点自身直连，不消耗系统代理流量。 | 代理源、加速线路、CDN |
-| **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径与卸载入口。 | 本地应用、已装软件 |
+| **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径、安装作用域（`InstallScope`：`yezi_portable` / `external_inplace` / `system_installer` / `macos_app` / `node_pm`）与卸载入口。详见 ADR-0035。 | 本地应用、已装软件 |
 | **我的应用** | `My Apps` (`installed`) | 侧栏「管理」组下的一级视图，合并展示已安装应用与可用更新（含全部 / 更新 / 锁定筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
 | **条件请求缓存** | `ETag Cache` | 存储于本地 SQLite `api_etag_cache` 中的 HTTP 304 缓存机制，通过 `If-None-Match` 实现零配额消耗更新检测；覆盖清单、详情、`releases/latest`、画像同步、趋势 enrich、在线搜索与 Star 列表，按最近检查时间 LRU 限行。 | 本地缓存、HTTP缓存 |
 | **清单同步** | `Manifest Catalog Sync` | 客户端从独立开源收录仓库增量拉取精选元数据的机制，跟随系统代理；官方默认源首跳失败时经加速镜像节点重试并严格校验，详见 ADR-0007、ADR-0009 与 ADR-0025。 | 清单下载、列表更新 |
 | **缓存生存时效** | `Cache TTL` | 客户端本地持久化详情的有效周期（过期后触发带 ETag 的条件重新验证，挡位以后端归一化为准）。仅约束详情浏览：非资产面（搜索/趋势/平台推导/图标/首页）默认自动拉取，资产面（我的应用、收藏）仅手动触发网络。 | 缓存过期时间、过期策略 |
 | **应用内仅下载** | `Download-Only` | 宿主不可安装的资产经应用内通道下载落盘、不调用安装器的模式，复用安装通道的镜像改写、SHA-256 校验与进度事件，落盘后可一键定位文件。 | 浏览器下载、直链下载 |
-| **便携版应用** | `Portable App` | 免安装 ZIP/二进制 tarball/单文件二进制（`portable_binary`，仅 Linux/macOS 无后缀可执行文件，复制时去除平台架构后缀并置可执行位），解压或复制至 AppData（仅本平台可装），ZIP/tarball 自动创建桌面快捷方式，三种形态均提供卸载清理。 | 绿色软件、免安装版 |
+| **便携版应用** | `Portable App` | 免安装 ZIP/tarball、macOS `.app`、Linux `.AppImage` 与单文件二进制（`portable_binary`，含 Linux/macOS 裸可执行文件及经平台/CUI PE 双阶段确认的独立 Windows `.exe`）；YeZi 自管便携目录以 `.yezi-manifest.json` 追踪安装清单并在升级时保留用户配置与数据，同时支持快捷方式策略与干净卸载；外部独立目录或共享 `bin` 内既有便携程序支持原位原子更新，详见 ADR-0004、ADR-0035。 | 绿色软件、免安装版 |
 | **品牌图标** | `Brand Icon` | 白底圆角卡片上一笔画成的绿色新芽，只有一套配色，由 `scripts/gen-app-icon.mjs` 生成母版并烘焙全平台图标，详见 ADR-0032。 | 软件LOGO、系统图标、双模图标 |
 | **协议深层链接** | `Deep Linking` | 系统级 `yezi://` URL Scheme，支持外部一键呼起客户端直达详情、安装、搜索、开发者主页、广场、指定视图或可分享应用合集（`yezi://collection`，仅预览且需显式勾选确认安装）。 | 外部协议、跳转链接 |
 | **版本控制规则** | `Update Rule` | 持久化于本地 SQLite 的应用更新策略，支持跳过指定版本、永久锁定版本（不检测更新）与隐藏特定仓库（移出主列表但保留规则管理入口）；不含策略的规则自动删除。 | 忽略更新、锁定版本 |
@@ -92,7 +92,7 @@
    - 应用详情与构建资产通过 `ForgeProvider` 直连各代码源官方 API 获取，不设中心化聚合后端。
    - 后端 `CatalogService`（`src-tauri/src/github/catalog_service.rs`）统一持有远端精选目录（`catalog_apps`）与本地收录 overlay（`custom_apps`）：目录覆盖与本地库变更在其内部完成 SQLite 事务、内存索引刷新、`is_cataloged` 回填、图标槽收录标记与已收录富卡清理，并负责检索、坐标解析、列表投影及在 `AppSummary` / `AppDetail` 上权威盖章 `source` 与 `is_cataloged`。
    - 仓储层（`src-tauri/src/repositories/`）承载应用详情决议（`detail_service.rs`：完整详情、平台轻量回填与轻量 Release 的唯一编排点，内含 `Cache TTL`、ETag 条件请求、多源 `ForgeProvider` 拉取与 `Checksum Manifest` 填充）、详情同事务落盘（`DetailRepository`，`detail_repo.rs`）与单仓富卡批量水合及远端载荷写透（`CardHydrator`，`card_hydrator.rs`）；命令层只做参数校验与返回映射。
-   - 已纳管应用生命周期（盘点自愈、启动路径、`update_results` 判定快照对齐）收口于 `src-tauri/src/installer/managed.rs`；OAuth 手动登出与 401 失效共用 `oauth::revoke_oauth_session` 单一清理入口。
+   - 全量安装、原位更新、卸载与受控下载生命周期收口于单一业务组件 `src-tauri/src/installer/`（`InstallEngine`、`plan`、`inplace`、`portable`、`pe_sniff`、`platform`、`download`、`uninstall`、`managed`、`node_pm`），`src-tauri/src/commands/installer_*.rs` 仅作薄 IPC 包装；外部包管理器路径在更新前零网络拦截，OAuth 手动登出与 401 失效共用 `oauth::revoke_oauth_session` 单一清理入口（详见 ADR-0035）。
    - 本地 SQLite (`yezi.db`) 维护 TTL 与 HTTP ETag 304 条件请求缓存（ADR-0007）；趋势榜、Star 列表与在线搜索的 SQLite 列表快照仅存有序 id 索引，未收录应用的卡片与平台由 `repo_card_cache` 跨重启承接（表结构以 `db/schema.rs::init_schema` 为准）；账号私有快照与凭据相关 ETag 随登出或 401 失效经 `oauth::revoke_oauth_session` 清除（ADR-0026、ADR-0027）。
    - 网络层运行期动态读取操作系统代理（Windows 注册表 / GNOME / macOS），按代理签名复用并热重建连接池，传输失败时自动重探（ADR-0025）；下载加速镜像仅重写资产下载 URL（官方默认清单为唯一非安装包回退例外），校验清单 `checksums.txt` 绝不经镜像。
    - 本地状态（已安装记录、设置、主机速率、令牌 `host_tokens`、更新规则、关注、仓库信号与足迹）均保存在本地 SQLite，令牌威胁模型见 ADR-0020；文档不记具体实现数值与阈值，以配置和源码常量为准。

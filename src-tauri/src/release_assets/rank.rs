@@ -183,8 +183,9 @@ pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetH
     let repo_key = alnum_lower(repo);
     if a.kind == "portable_binary"
         && !repo_key.is_empty()
-        && alnum_lower(&crate::installer::executor::portable::clean_portable_binary_name(&a.name))
-            == repo_key
+        && alnum_lower(&crate::installer::portable::clean_portable_binary_name(
+            &a.name,
+        )) == repo_key
     {
         score += SCORE_ASSET_NAME_MATCHES_REPO;
     }

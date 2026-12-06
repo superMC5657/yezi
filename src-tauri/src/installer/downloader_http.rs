@@ -221,7 +221,7 @@ pub struct DownloadRequest<'a> {
 }
 
 async fn download_with_app_handle(
-    app_handle: &tauri::AppHandle,
+    app_handle: Option<&tauri::AppHandle>,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(PathBuf, String), String> {
@@ -231,16 +231,18 @@ async fn download_with_app_handle(
         req,
         cancel_rx.as_mut(),
         |downloaded, total, speed, status, msg| {
-            DownloadProgressPayload {
-                task_id: task_id.to_string(),
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-                speed_bytes_per_sec: speed,
-                state: status.to_string(),
-                message: msg,
-                file_name: Some(asset_name.to_string()),
+            if let Some(handle) = app_handle {
+                DownloadProgressPayload {
+                    task_id: task_id.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                    speed_bytes_per_sec: speed,
+                    state: status.to_string(),
+                    message: msg,
+                    file_name: Some(asset_name.to_string()),
+                }
+                .emit(handle);
             }
-            .emit(app_handle);
         },
     )
     .await
@@ -251,7 +253,7 @@ pub async fn download_with_progress(
     app_handle: &tauri::AppHandle,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_app_handle(app_handle, req, None).await
+    download_with_app_handle(Some(app_handle), req, None).await
 }
 
 /// 支持协同取消的下载通道（供命令层登记句柄后调用）。
@@ -260,7 +262,16 @@ pub async fn download_with_progress_cancellable(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_app_handle(app_handle, req, Some(cancel_rx)).await
+    download_with_app_handle(Some(app_handle), req, Some(cancel_rx)).await
+}
+
+/// 支持可选 `AppHandle` 的下载入口（供 `InstallEngine` 与无窗口集成测试共用）。
+pub(crate) async fn download_with_progress_opt(
+    app_handle: Option<&tauri::AppHandle>,
+    req: DownloadRequest<'_>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(PathBuf, String), String> {
+    download_with_app_handle(app_handle, req, cancel_rx).await
 }
 
 #[cfg(test)]

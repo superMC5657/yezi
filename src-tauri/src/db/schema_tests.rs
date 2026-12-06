@@ -354,3 +354,46 @@ fn migrate_v8_to_v9_creates_launchpad_discussion_cache() {
     assert_eq!(st.upvote_count, 5);
     assert_eq!(st.viewer_has_upvoted, Some(true));
 }
+
+#[test]
+fn migrate_v9_to_v10_adds_install_scope_without_losing_rows() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE installed_apps (
+            app_id TEXT PRIMARY KEY,
+            app_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            version_source TEXT NOT NULL DEFAULT 'auto',
+            installed_at INTEGER NOT NULL,
+            install_method TEXT NOT NULL,
+            install_path TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            asset_sha256 TEXT NOT NULL,
+            uninstall_command TEXT
+        );
+        INSERT INTO installed_apps VALUES (
+            'owner/jbgit', 'jbgit', '1.0.0', 'auto', 1700000000,
+            'system_import', 'D:\bin\jbgit.exe', 'system_detected', 'system_verified', NULL
+        );
+        PRAGMA user_version = 9;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+
+    let existing = db.get_installed_app("owner/jbgit").unwrap().unwrap();
+    assert_eq!(existing.install_scope, "");
+    assert_eq!(existing.install_path, r"D:\bin\jbgit.exe");
+
+    let mut updated = existing;
+    updated.install_scope = "external_inplace".to_string();
+    updated.version = "2.0.0".to_string();
+    db.save_installed_app(&updated).unwrap();
+
+    let reloaded = db.get_installed_app("owner/jbgit").unwrap().unwrap();
+    assert_eq!(reloaded.install_scope, "external_inplace");
+    assert_eq!(reloaded.version, "2.0.0");
+}

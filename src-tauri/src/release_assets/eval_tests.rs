@@ -833,3 +833,31 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
     assert_eq!(detail.releases[0].name, "Inkscape-1.4-x86_64.AppImage");
     assert_eq!(detail.core.platforms, vec!["linux"]);
 }
+
+#[test]
+fn windows_standalone_exe_disambiguation_across_stage1_and_stage2() {
+    let raw = mk_raw(&[
+        ("jbgit-windows-amd64.exe", 12_000_000),
+        ("jbgit-setup-amd64.exe", 15_000_000),
+        ("jbgit-linux-amd64", 11_000_000),
+        ("jbgit-darwin-arm64", 11_000_000),
+        ("tool-portable.exe", 8_000_000),
+    ]);
+    let res = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "jbgit",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(
+        find_asset(&res, "jbgit-windows-amd64.exe").kind,
+        "portable_binary"
+    );
+    assert_eq!(find_asset(&res, "jbgit-windows-amd64.exe").os, "windows");
+    assert_eq!(find_asset(&res, "jbgit-setup-amd64.exe").kind, "setup_exe");
+    assert_eq!(
+        find_asset(&res, "tool-portable.exe").kind,
+        "portable_binary"
+    );
+}

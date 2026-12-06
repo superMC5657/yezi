@@ -24,7 +24,7 @@ fn expand_custom_scan_env_for_check(raw: &str) -> String {
     out
 }
 
-fn is_drive_or_root_path(path_str: &str) -> bool {
+pub(crate) fn is_drive_or_root_path(path_str: &str) -> bool {
     let s = path_str.trim();
     if s == "/" || s == "\\" {
         return true;
@@ -41,7 +41,7 @@ fn is_drive_or_root_path(path_str: &str) -> bool {
     false
 }
 
-fn is_protected_system_scan_dir(path_str: &str) -> bool {
+pub(crate) fn is_protected_system_scan_dir(path_str: &str) -> bool {
     let trimmed = path_str.trim();
     let lower_raw = trimmed.to_ascii_lowercase();
     if lower_raw == "%windir%"

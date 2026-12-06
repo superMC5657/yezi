@@ -91,6 +91,16 @@ export interface AppDetailViewModel extends AppDetail {
 
 export type InstalledVersionSource = 'auto' | 'probed' | 'manual';
 
+export type InstallMode = 'install' | 'update';
+
+export type InstallScope =
+  | 'yezi_portable'
+  | 'external_inplace'
+  | 'system_installer'
+  | 'macos_app'
+  | 'node_pm'
+  | '';
+
 export interface InstalledApp {
   app_id: string;
   app_name: string;
@@ -99,6 +109,7 @@ export interface InstalledApp {
   installed_at: number;
   install_method: string;
   install_path: string;
+  install_scope?: InstallScope;
   asset_name: string;
   asset_sha256: string;
   uninstall_command?: string;
