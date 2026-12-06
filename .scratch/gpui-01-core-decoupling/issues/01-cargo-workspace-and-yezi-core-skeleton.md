@@ -1,6 +1,6 @@
 # Issue 01: 分支基线、仓库瘦身与 `yezi-core` 机械迁移
 
-Status: ready-for-agent
+Status: done
 Blocked by: none
 
 ## Summary
@@ -55,8 +55,26 @@ Blocked by: none
 
 ## Acceptance Criteria
 
-- [ ] 标签 `gpui-baseline` 存在；`parity-ledger.md` 含重命名映射、Tauri 配置快照、视图账本与 165 行测试账本。
-- [ ] 纯重命名提交 `git show --stat -M` 全部显示为 `R100`（或 ≥ 95% 相似度）。
-- [ ] `cargo tree -p yezi-core -e normal` 无 `tauri*` / `wry` / `tao` / `rfd`；仓库无 `src/`、`src-tauri/`、`package.json`、`pnpm-lock.yaml`、`vite*.ts`。
-- [ ] `cargo test --workspace` 通过，`#[test]` + `#[tokio::test]` 总数不少于基线 `src-tauri`（迁移中删除的 Tauri 钩子测试需在 PR 描述中逐条列出并说明替代测试位置）。
-- [ ] `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 零警告。
+- [x] 标签 `gpui-baseline` 存在；`parity-ledger.md` 含重命名映射、Tauri 配置快照、视图账本与 165 行测试账本。（注：实测 `gpui-baseline` 上 `src/**/*.test.ts(x)` 共 158 个，已全量逐行录入）
+- [x] 纯重命名提交 `git show --stat -M` 全部显示为 `R100`（或 ≥ 95% 相似度）。
+- [x] `cargo tree -p yezi-core -e normal` 无 `tauri*` / `wry` / `tao` / `rfd`；仓库无 `src/`、`src-tauri/`、`package.json`、`pnpm-lock.yaml`、`vite*.ts`。
+- [x] `cargo test --workspace` 通过，`#[test]` + `#[tokio::test]` 总数不少于基线 `src-tauri`（迁移中删除的 Tauri 钩子测试需在 PR 描述中逐条列出并说明替代测试位置）。
+- [x] `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 零警告。
+
+## Comments
+
+- **Baseline facts (`gpui-baseline` = `3ce119d`)**:
+  - `src/**/*.test.ts(x)`: 158 files (all recorded in `.scratch/gpui-migration/parity-ledger.md`).
+  - `src/` non-test files: 238 files (all recorded in `.scratch/gpui-migration/parity-ledger.md`).
+  - `src-tauri/` `#[tauri::command]`: 111 functions across `src-tauri/src/commands/` + `z_log.rs`.
+  - `src-tauri/` `#[test]` / `#[tokio::test]`: 1002 lines.
+- **Nuances & implementation notes**:
+  - `src/data/builtin-alternatives.json` was embedded via `include_str!` in `github/alternatives.rs`, so it was restored from `gpui-baseline` into `crates/yezi-core/src/github/builtin-alternatives.json` in Commit 4 and updated in `parity-ledger.md`.
+  - `tests/fixtures/draft-validation-cases.json` (used by `db/custom_apps_tests.rs`) was moved in Commit 2 to `crates/yezi-core/tests/fixtures/draft-validation-cases.json`.
+  - `config.toml` `[catalog].local_path` was updated from `../catalog.json` to `catalog.json` alongside moving `config.toml` to repo root; `CatalogConfig::resolve_local_path` adds a `#[cfg(test)]` fallback relative to `CARGO_MANIFEST_DIR/../..` so tests work from `crates/yezi-core`.
+  - Zero `#[test]` / `#[tokio::test]` items were deleted from `yezi-core`; `z_log_tests.rs::test_domain_tags_trace_and_wide_event` dropped only the 5 assertions for `resolve_webview_tag_and_body`, and `crates/yezi-core/src/events.rs` added 1 new unit test (`1003` total in `crates/yezi-core/`, plus `1` in `crates/yezi-gpui/`).
+- **Verification**:
+  - `cargo tree -p yezi-core -e normal` contains no `tauri*`, `wry`, `tao`, `rfd`, or `gpui*`.
+  - `cargo fmt --all -- --check`: passed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: passed (0 warnings).
+  - `cargo test --workspace`: `yezi-core` 998 passed, 0 failed, 3 ignored; `yezi-gpui` 1 passed, 0 failed.

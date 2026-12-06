@@ -1,7 +1,6 @@
 //! 统一图标补探与流式调度（只做探测与调度，不触 DB/fs）。
 
 use futures_util::StreamExt;
-use tauri::{AppHandle, Emitter};
 
 /// 单个图标补探任务（`id` 为小写 `owner/repo`）。
 #[derive(Debug, Clone)]
@@ -99,9 +98,9 @@ pub fn icon_ready_payload(
     }
 }
 
-/// 发送 `yezi://icon-ready` 事件。
-pub fn emit_icon_ready(handle: &AppHandle, payload: &IconReadyPayload) {
-    let _ = handle.emit("yezi://icon-ready", payload);
+/// 发送 `CoreEvent::IconReady` 事件。
+pub fn emit_icon_ready(hub: &crate::events::EventHub, payload: &IconReadyPayload) {
+    hub.emit(crate::events::CoreEvent::IconReady(payload.clone()));
 }
 
 /// L2 探测：SimpleIcons 品牌库（免鉴权），超时取配置或回退 8s。
@@ -181,15 +180,16 @@ pub(crate) fn scaled_total_timeout(
 
 /// 并发流式补探任务图标，命中后交由 `emit` 回调持久化并推送事件；
 /// 开探前检查 `should_stop` 实现世代协作取消。
-pub async fn fetch_icons_stream<F, Fut>(
-    handle: AppHandle,
+pub async fn fetch_icons_stream<C, F, Fut>(
+    ctx: C,
     jobs: Vec<IconFetchJob>,
     token: Option<String>,
     cfg: crate::config::IconFetchConfig,
     emit: F,
     should_stop: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 ) where
-    F: Fn(AppHandle, IconFetchJob, String, i32, String) -> Fut + Clone + Send + 'static,
+    C: Clone + Send + 'static,
+    F: Fn(C, IconFetchJob, String, i32, String) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     if jobs.is_empty() {
@@ -212,7 +212,7 @@ pub async fn fetch_icons_stream<F, Fut>(
     let jobs_len = jobs.len();
     let timeout_each = crate::config::api_timeout_or(std::time::Duration::from_secs(10));
     let batch = futures_util::stream::iter(jobs.into_iter().map(|job| {
-        let handle = handle.clone();
+        let ctx = ctx.clone();
         let icon_client = icon_client.clone();
         let api_client = api_client.clone();
         let slow_headers = slow_headers.clone();
@@ -232,7 +232,7 @@ pub async fn fetch_icons_stream<F, Fut>(
             )
             .await
             {
-                emit(handle, job, url, level, "live".to_string()).await;
+                emit(ctx, job, url, level, "live".to_string()).await;
             }
         }
     }))

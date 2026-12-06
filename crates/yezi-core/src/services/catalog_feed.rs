@@ -1,6 +1,5 @@
 use crate::models::AppSummary;
 use crate::AppState;
-use tauri::State;
 
 /// 目录卡片摘要（复用 `AppSummary` 形状，前端按 `AppSummary` 解析）。
 pub type CatalogItemSummary = AppSummary;
@@ -123,11 +122,7 @@ pub fn build_affinity_profile_summary(
 }
 
 /// 精选页冷启动：整体替换兴趣分类（仅接受 10 个标准分类 key）。
-#[tauri::command]
-pub fn save_interest_seeds(
-    state: State<'_, AppState>,
-    categories: Vec<String>,
-) -> crate::AppResult<()> {
+pub fn save_interest_seeds(state: &AppState, categories: Vec<String>) -> crate::AppResult<()> {
     let normalized = normalize_interest_categories(&categories)?;
     state.db()?.replace_interest_seeds(&normalized)?;
     Ok(())
@@ -135,9 +130,8 @@ pub fn save_interest_seeds(
 
 /// 精选页「不感兴趣」（`scope = "app"`，`target` 为应用标识）或「少推这类」（`scope = "category"`，`target` 为分类 key）。
 /// 「少推这类」从某张卡片发起时附带 `appId`，该卡片同时记一条应用级反馈。
-#[tauri::command(rename_all = "camelCase")]
 pub fn dismiss_featured(
-    state: State<'_, AppState>,
+    state: &AppState,
     target: String,
     scope: String,
     app_id: Option<String>,
@@ -178,8 +172,7 @@ fn record_featured_dismissal(
 }
 
 /// 清空全部推荐负反馈，返回删除条数。
-#[tauri::command]
-pub fn clear_feed_feedback(state: State<'_, AppState>) -> crate::AppResult<usize> {
+pub fn clear_feed_feedback(state: &AppState) -> crate::AppResult<usize> {
     Ok(state.db()?.clear_feed_feedback()?)
 }
 
@@ -215,18 +208,14 @@ pub(crate) fn load_affinity_profile(
     Some((sources.any(), profile))
 }
 
-#[tauri::command]
-pub fn get_affinity_profile_summary(
-    state: State<'_, AppState>,
-) -> crate::AppResult<AffinityProfileSummary> {
+pub fn get_affinity_profile_summary(state: &AppState) -> crate::AppResult<AffinityProfileSummary> {
     let db = state.db()?;
     build_affinity_profile_summary(&db, &state.catalog, crate::now_secs())
 }
 
 /// 立即同步推荐画像：拉取登录账号的 Star / Fork / 自有仓库写入 `user_repo_signals`（ETag 条件请求）。
-#[tauri::command]
-pub async fn sync_affinity_signals(state: State<'_, AppState>) -> crate::AppResult<usize> {
-    let token = crate::commands::resolve_active_github_token(&state)
+pub async fn sync_affinity_signals(state: &AppState) -> crate::AppResult<usize> {
+    let token = crate::services::resolve_active_github_token(state)
         .ok_or_else(|| "请先在「设置」中登录 GitHub 账号".to_string())?;
     let count =
         crate::github::CatalogService::sync_github_affinity_signals_bg(&state.db, &token, None)
@@ -236,16 +225,15 @@ pub async fn sync_affinity_signals(state: State<'_, AppState>) -> crate::AppResu
 }
 
 /// 类别页分页（合并远端目录与本地收录，支持按 `allowed_ids` 预过滤）。
-#[tauri::command(rename_all = "camelCase")]
 pub fn get_category_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     category: String,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeedPage> {
     let cat_clean = category.trim().to_lowercase();
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(&state)?;
+    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
 
     let filtered: Vec<AppSummary> = state.catalog.merged_summaries_filtered(|item| {
         crate::github::catalog_service::category_matches(item, &cat_clean)
@@ -263,9 +251,8 @@ pub fn get_category_apps(
 }
 
 /// 最新入库应用分页（按 `added_at DESC → stars DESC → id ASC` 排序，支持天数窗口与 `allowed_ids` 预过滤）。
-#[tauri::command(rename_all = "camelCase")]
 pub fn get_latest_catalog_apps(
-    state: State<'_, AppState>,
+    state: &AppState,
     since_days: Option<u32>,
     min_days: Option<u32>,
     max_days: Option<u32>,
@@ -273,7 +260,7 @@ pub fn get_latest_catalog_apps(
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeedPage> {
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(&state)?;
+    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
     let effective_max = max_days.or(since_days);
     let in_window: Vec<AppSummary> = state.catalog.merged_summaries_filtered(|item| {
         !hidden_ids.contains(&item.id)

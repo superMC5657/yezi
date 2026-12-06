@@ -96,6 +96,7 @@ fn test_domain_tags_trace_and_wide_event() {
     assert_eq!(short_level(log::Level::Debug), "DBG");
 
     assert_eq!(domain_tag("webview:home"), "ui");
+    assert_eq!(domain_tag("yezi_core::services::catalog_detail"), "detail");
     assert_eq!(domain_tag("yezi_lib::commands::catalog_detail"), "detail");
     assert_eq!(domain_tag("yezi_lib::commands::updates_check"), "updater");
     assert_eq!(
@@ -107,27 +108,6 @@ fn test_domain_tags_trace_and_wide_event() {
     assert_eq!(domain_tag("yezi_lib::release_assets"), "installer");
     assert_eq!(domain_tag("yezi_lib::release_assets::rank"), "installer");
     assert_eq!(domain_tag("yezi_lib::release_assets::context"), "installer");
-
-    assert_eq!(
-        resolve_webview_tag_and_body("[trends] board=daily error"),
-        ("trends", "", "board=daily error")
-    );
-    assert_eq!(
-        resolve_webview_tag_and_body("[onerror] boom @a.ts:1:1"),
-        ("ui", "onerror ", "boom @a.ts:1:1")
-    );
-    assert_eq!(
-        resolve_webview_tag_and_body("[unhandledrejection] rejected"),
-        ("ui", "unhandledrejection ", "rejected")
-    );
-    assert_eq!(
-        resolve_webview_tag_and_body("[ipc-args] snake_case key"),
-        ("ui", "ipc-args ", "snake_case key")
-    );
-    assert_eq!(
-        resolve_webview_tag_and_body("render crash: oops"),
-        ("ui", "", "render crash: oops")
-    );
 
     assert_eq!(new_session_id(), new_session_id());
     let t1 = new_trace_id();

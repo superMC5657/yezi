@@ -222,7 +222,7 @@ pub(crate) async fn fetch_trends_text(
     } else {
         let is_api = is_github_api_host(&host);
         let token = if is_api {
-            crate::commands::resolve_active_github_token(state)
+            crate::services::resolve_active_github_token(state)
         } else {
             None
         };
