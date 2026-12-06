@@ -1,6 +1,6 @@
 # Issue 06: 主窗口壳层：自定义标题栏、侧边栏与应用卡片/列表
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02, 03, 04, 05
 
 ## Summary
@@ -51,7 +51,20 @@ Blocked by: 02, 03, 04, 05
 
 ## Acceptance Criteria
 
-- [ ] 启动 `yezi-gpui` 可见完整 Linear D4 壳层：顶栏、侧栏 9 项导航 + 6 平台芯片 + 账号胶囊、右侧主内容区与右下角 Toast 层。
-- [ ] 在侧栏切换任意视图、折叠/展开侧栏、多选/清空/一键重置平台芯片、切换深浅色与中英文，所有角标与视觉即时响应且无卡顿。
-- [ ] `Ctrl/Cmd+K` 正确聚焦搜索框、展示历史下拉、防抖触发搜索并在非 `home` 视图自动跳回 `home` 搜索态；`Escape` 正确失焦。
-- [ ] GPUI headless 测试验证：`FeaturedCardGrid` 在 1200 / 800 / 799 / 440 / 439 px 容器宽度下分别切出 4 / 4 / 2 / 2 / 1 列；`AppRowList` 400 行只渲染可见行；侧栏角标遵循 `hide_zero`；搜索框提交后 `AppStore` 状态正确切换；卡片点击派发 `OpenModal::AppDetail`。
+- [x] 启动 `yezi-gpui` 可见完整 Linear D4 壳层：顶栏、侧栏 9 项导航 + 6 平台芯片 + 账号胶囊、右侧主内容区与右下角 Toast 层。
+- [x] 在侧栏切换任意视图、折叠/展开侧栏、多选/清空/一键重置平台芯片、切换深浅色与中英文，所有角标与视觉即时响应且无卡顿。
+- [x] `Ctrl/Cmd+K` 正确聚焦搜索框、展示历史下拉、防抖触发搜索并在非 `home` 视图自动跳回 `home` 搜索态；`Escape` 正确失焦。
+- [x] GPUI headless 测试验证：`FeaturedCardGrid` 在 1200 / 800 / 799 / 440 / 439 px 容器宽度下分别切出 4 / 4 / 2 / 2 / 1 列；`AppRowList` 400 行只渲染可见行；侧栏角标遵循 `hide_zero`；搜索框提交后 `AppStore` 状态正确切换；卡片点击派发 `OpenModal::AppDetail`。
+
+## Comments
+
+### 实施与验证摘要
+
+- `crates/yezi-gpui/src/shell/{mod.rs, titlebar.rs, sidebar.rs, main_shell.rs}`：
+  - `TitleBar`：40px 无边框标题栏，含 macOS 交通灯占位、Windows/Linux 原生最小化/最大化-还原/关闭控制、拖拽与双击缩放区、侧栏折叠开关、`BrandSprout` 品牌标志；中部 Linear `Cmd/Ctrl+K` 搜索框基于 `gpui-component` `InputState`，含弹窗焦点陷阱让位、`Escape` 收起下拉并失焦、250ms 防抖清空旧在线残留并路由至 `ViewType::Home` 搜索态、IME `is_composing()` 回车拦截、历史浮层（点击回填、单条删除、清空全部）；右侧语言 (`zh-CN`/`en-US`) 与主题 (`light`/`dark`) 快捷切换。
+  - `Sidebar`：220px 展开 / 56px 折叠（图标 + tooltip），严格遍历 `VIEW_TYPES` 渲染发现/管理/平台三分组，`pending`/`installed`/`favorites` 角标遵循 `hide_zero`，平台栏含「全部」高亮重置与 3×2 六平台动态计数芯片，底部固定设置入口与 `AccountCapsule`（支持 `CachedAvatar` 与过期态，点击跳转 `settings` + `ViewFocus::SettingsAccount`）。
+  - `MainShellView`：组装 `TitleBar`、`Sidebar`、`ViewShell`（挂载 `ViewRouter`）、`ToastLayer` 与可观察/可替换的 `ModalHost` 占位插槽。
+- `crates/yezi-gpui/src/components/app_card.rs`：实现 `AppCard`（`CompactRow` 与 `FeaturedCard` 双变体）、`InstallActionButton`、单列虚拟化 `AppRowList`（`uniform_list`，4px 间距，最大宽 `1600px`）及基于容器实际测量宽度的 `FeaturedCardGrid`（`>=800` 4 列、`440..799` 2 列、`<440` 1 列及 `Pair` 2/1 列）。
+- `crates/yezi-gpui/src/views/{mod.rs, view_shell.rs}`：实现 `ViewRouter` 集中路由与 `ViewShell` 每 `ViewType` 滚动记忆（`Home` 搜索态进入归零且不覆盖精选滚动位置）。
+- `crates/yezi-gpui/src/{window.rs, main.rs}`：`init_components` 注册标题栏快捷键，`open_main_window` 将 `MainShellView` 挂载入 `gpui_component::Root`。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全通过。
