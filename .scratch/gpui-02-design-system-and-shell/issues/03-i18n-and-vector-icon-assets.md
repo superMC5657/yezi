@@ -1,6 +1,6 @@
 # Issue 03: 双语国际化（`crates/yezi-gpui/locales/*.json`）与单色矢量 SVG 资产体系
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -38,7 +38,18 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试验证 `zh-CN.json` 与 `en-US.json` 可无错解析、键集合 100% 镜像一致、`t_args` 插值正确、且无违反 `docs/count-display.md` 的括号计数文案。
-- [ ] 静态守卫测试：`crates/yezi-gpui/src` 中所有字面量翻译键（`t(..., "key")` / `t_args(..., "key", ..)`）均存在于两份 JSON。
-- [ ] 单元测试遍历 `YeziIcon::ALL` 所有变体，确认每个变体在 `YeziAssets::load()` 中均返回非空合法 SVG 字节。
-- [ ] `cargo test -p yezi-gpui` 全部通过。
+- [x] 单元测试验证 `zh-CN.json` 与 `en-US.json` 可无错解析、键集合 100% 镜像一致、`t_args` 插值正确、且无违反 `docs/count-display.md` 的括号计数文案。
+- [x] 静态守卫测试：`crates/yezi-gpui/src` 中所有字面量翻译键（`t(..., "key")` / `t_args(..., "key", ..)`）均存在于两份 JSON。
+- [x] 单元测试遍历 `YeziIcon::ALL` 所有变体，确认每个变体在 `YeziAssets::load()` 中均返回非空合法 SVG 字节。
+- [x] `cargo test -p yezi-gpui` 全部通过。
+
+## Comments
+
+- Implemented `crates/yezi-gpui/src/i18n.rs`:
+  - Compile-time embedded `crates/yezi-gpui/locales/zh-CN.json` and `en-US.json` (1,161 flattened keys each, zero extra Cargo dependencies) indexed via `LazyLock`.
+  - Added `Locale` (`ZhCn` / `EnUs`, `"zh-CN"` / `"en-US"` conversions, GPUI `Global` registration), `t(locale, key)` (English fallback then raw key with debug `log::warn!`), `t_args(locale, key, args)` (single-pass `{{var}}` interpolation + `_one` / `_other` plural suffix fallback), `get_app_description(&AppSummary, locale)`, and `get_core_description(&AppCore, locale)`.
+  - Added unit & static guard tests: JSON parse & 100% key parity, `docs/count-display.md` parenthesized count copy guard (`arch` whitelisted), `t` / `t_args` / fallback / pluralization, `Locale` GPUI Global test, and source scanner checking all literal `t(..., "key")` / `t_args(..., "key", ...)` keys in `crates/yezi-gpui/src`.
+- Implemented `crates/yezi-gpui/src/assets.rs` and `crates/yezi-gpui/assets/icons/**`:
+  - Added `YeziAssets` (`gpui::AssetSource`) backed by compile-time `include_bytes!` for all YeZi icons (`icons/brand/yezi-sprout.svg` from `packaging/icons/source/app-icon-small.svg`, 10 `icons/platforms/*.svg` from `gpui-baseline:src/components/icons/PlatformIcons.tsx`, all `lucide-react` 1.5px stroke icons from `gpui-baseline:src/`, shell/window controls, plus `gpui-component` default `IconName` SVGs).
+  - Added strongly-typed `YeziIcon` (`YeziIcon::ALL`, `Into<SharedString>`, `gpui_component::IconNamed`, `RenderOnce`, `for_platform`, `for_forge`), registered `YeziAssets` and `Locale` in `crates/yezi-gpui/src/main.rs`, and added Lucide ISC / Feather MIT attribution in `NOTICE`.
+  - Updated `.scratch/gpui-migration/parity-ledger.md` rows for i18n/icon modules and `src/i18n.test.ts`.

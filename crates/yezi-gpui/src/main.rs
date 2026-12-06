@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod app_runtime;
+pub mod assets;
+pub mod i18n;
 pub mod theme;
 pub mod window;
 
@@ -31,30 +33,33 @@ fn main() -> ExitCode {
         }
     };
 
-    gpui_platform::application().run(move |cx| {
-        window::init_components(cx);
-        app_runtime::YeziGlobal::init(cx, core, tokio);
-        theme::init(cx);
-        app_runtime::spawn_core_event_pump(cx).detach();
+    gpui_platform::application()
+        .with_assets(assets::YeziAssets)
+        .run(move |cx| {
+            window::init_components(cx);
+            i18n::Locale::init(cx, i18n::Locale::default());
+            app_runtime::YeziGlobal::init(cx, core, tokio);
+            theme::init(cx);
+            app_runtime::spawn_core_event_pump(cx).detach();
 
-        cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        match window::open_main_window(cx) {
-            Ok(handle) => theme::attach_window(&handle, cx),
-            Err(err) => {
-                app_runtime::show_fatal_startup_error(
-                    "YeZi Window Error",
-                    &format!("Failed to open main window: {err}"),
-                );
-                cx.quit();
+            match window::open_main_window(cx) {
+                Ok(handle) => theme::attach_window(&handle, cx),
+                Err(err) => {
+                    app_runtime::show_fatal_startup_error(
+                        "YeZi Window Error",
+                        &format!("Failed to open main window: {err}"),
+                    );
+                    cx.quit();
+                }
             }
-        }
-    });
+        });
 
     ExitCode::SUCCESS
 }
