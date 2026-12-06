@@ -131,13 +131,17 @@ pub async fn install_app(
     .await?;
 
     // 4. 通知前端进入不可取消的安装/解压阶段，并调用原生安装器或解压便携版
-    crate::models::DownloadProgressPayload::emit_state(
-        hub,
-        &app_id,
-        "installing",
-        Some("正在安装...".to_string()),
-        Some(asset.name.clone()),
-    );
+    let installing_payload = crate::models::DownloadProgressPayload {
+        task_id: app_id.clone(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        speed_bytes_per_sec: 0,
+        state: "installing".to_string(),
+        message: Some("正在安装...".to_string()),
+        file_name: Some(asset.name.clone()),
+    };
+    state.downloads.record_progress(&installing_payload);
+    installing_payload.emit(hub);
     let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
     let effective_portable_dir = custom_install_dir.or(custom_portable_dir);
     // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。

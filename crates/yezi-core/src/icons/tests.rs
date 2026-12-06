@@ -4,13 +4,13 @@ use crate::db::{AppIconCycle, Database};
 /// 单坐标确认图标解析，经生产批量路径（`plan_pending_icons` → 磁盘阶段 → 自愈回写）。
 fn resolve_confirmed_icon_from_db(
     db: &Database,
+    icons_dir: &std::path::Path,
     app_id: &str,
     owner: &str,
     repo: &str,
 ) -> Option<String> {
-    let icons_dir = crate::get_app_data_dir().join("icons");
     let jobs = plan_pending_icons(db, &[PendingIcon::confirmed(app_id, owner, repo)]);
-    materialize_icons_inline(db, &icons_dir, &jobs)
+    materialize_icons_inline(db, icons_dir, &jobs)
         .pop()
         .flatten()
 }
@@ -290,13 +290,15 @@ fn test_load_split_cached_bytes_self_heals_empty_cache_file_and_meta() {
 
 #[tokio::test]
 async fn test_resolve_confirmed_icon_from_db_scenarios() {
+    let dir = tempfile::tempdir().unwrap();
+    let icons_dir = dir.path().join("icons");
     let db = Database::open_in_memory().unwrap();
     let app_id = "testowner/testrepo";
     let owner = "testowner";
     let repo = "testrepo";
 
     assert_eq!(
-        resolve_confirmed_icon_from_db(&db, app_id, owner, repo),
+        resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, owner, repo),
         None
     );
 
@@ -311,7 +313,7 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
     };
     db.upsert_icon_cycle(&empty_cycle).unwrap();
     assert_eq!(
-        resolve_confirmed_icon_from_db(&db, app_id, owner, repo),
+        resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, owner, repo),
         None
     );
 
@@ -326,11 +328,10 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
     };
     db.upsert_icon_cycle(&cycle_missing_file).unwrap();
     assert_eq!(
-        resolve_confirmed_icon_from_db(&db, app_id, owner, repo),
+        resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, owner, repo),
         Some("https://example.com/icon.png".to_string())
     );
 
-    let icons_dir = crate::get_app_data_dir().join("icons");
     let _ = std::fs::create_dir_all(&icons_dir);
     let test_filename = "testowner_testrepo_l1.png";
     let test_file_path = icons_dir.join(test_filename);
@@ -348,13 +349,18 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
     };
     db.upsert_icon_cycle(&cycle_valid).unwrap();
 
-    let resolved = resolve_confirmed_icon_from_db(&db, app_id, owner, repo);
+    let resolved = resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, owner, repo);
     assert!(resolved.is_some());
     let uri = resolved.unwrap();
     assert!(uri.starts_with("data:image/png;base64,"));
 
-    let resolved_case =
-        resolve_confirmed_icon_from_db(&db, "TestOwner/TestRepo", "TestOwner", "TestRepo");
+    let resolved_case = resolve_confirmed_icon_from_db(
+        &db,
+        &icons_dir,
+        "TestOwner/TestRepo",
+        "TestOwner",
+        "TestRepo",
+    );
     assert_eq!(resolved_case, Some(uri));
 
     let _ = std::fs::remove_file(&test_file_path);
@@ -362,6 +368,8 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
 
 #[test]
 fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let icons_dir = dir.path().join("icons");
     let db = Database::open_in_memory().unwrap();
     let cycle = AppIconCycle {
         app_id: "fallbackowner/fallbackrepo".to_string(),
@@ -376,6 +384,7 @@ fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
     assert_eq!(
         resolve_confirmed_icon_from_db(
             &db,
+            &icons_dir,
             "fallbackowner/fallbackrepo",
             "fallbackowner",
             "fallbackrepo"
@@ -395,13 +404,12 @@ fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
     };
     db.upsert_icon_cycle(&l4_no_file).unwrap();
     assert_eq!(
-        resolve_confirmed_icon_from_db(&db, app_id, "m2owner", "m2repo"),
+        resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, "m2owner", "m2repo"),
         None
     );
 
     let l4_url = "https://example.com/m2_on_disk_l4.png";
     let fname = hash_icon_filename(l4_url, "png");
-    let icons_dir = crate::get_app_data_dir().join("icons");
     let _ = std::fs::create_dir_all(&icons_dir);
     let disk_path = icons_dir.join(&fname);
     std::fs::write(&disk_path, b"\x89PNG\r\n\x1a\n12345678").unwrap();
@@ -415,7 +423,7 @@ fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
         ..Default::default()
     };
     db.upsert_icon_cycle(&l4_on_disk).unwrap();
-    let resolved_l4 = resolve_confirmed_icon_from_db(&db, app_id, "m2owner", "m2repo");
+    let resolved_l4 = resolve_confirmed_icon_from_db(&db, &icons_dir, app_id, "m2owner", "m2repo");
     assert!(resolved_l4
         .as_deref()
         .is_some_and(|s| s.starts_with("data:image/png;base64,")));

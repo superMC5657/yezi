@@ -198,14 +198,22 @@ pub(crate) fn spawn_icon_fetch_lane(
     let cfg = crate::config::get_project_config().limits.icon_fetch;
     let should_stop: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
         std::sync::Arc::new(move || lane.current() != gen);
-    tokio::spawn(super::fetch_icons_stream(
+    let signals = crate::runtime::RuntimeSignals::current();
+    let fut = super::fetch_icons_stream(
         (db, hub.clone()),
         jobs,
         token,
         cfg,
         emit_stream_hit,
         Some(should_stop),
-    ));
+    );
+    tokio::spawn(async move {
+        if let Some(sig) = signals {
+            sig.scope(fut).await;
+        } else {
+            fut.await;
+        }
+    });
 }
 
 /// Star 列表补图：新查询推进世代（本页无需补图也推进，令上一查询的流停下），续拉页沿用。

@@ -276,6 +276,30 @@ pub struct DownloadProgressPayload {
     pub file_name: Option<String>,
 }
 
+/// 下载任务状态快照（供 `DownloadRegistry::snapshot` 与 `CoreRuntime::resync_snapshot` 重建状态）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadTask {
+    pub task_id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub state: String,
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    pub updated_at: i64,
+}
+
+impl DownloadTask {
+    /// 任务是否已进入终态（`verified` / `completed_unverified` / `cancelled` / `error` / `tampered`）。
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "verified" | "completed_unverified" | "cancelled" | "error" | "tampered"
+        )
+    }
+}
+
 impl DownloadProgressPayload {
     pub fn emit(&self, hub: &crate::events::EventHub) {
         hub.emit(crate::events::CoreEvent::DownloadProgress(self.clone()));

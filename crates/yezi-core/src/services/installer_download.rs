@@ -94,19 +94,24 @@ pub(crate) async fn download_asset_with_fallback(
         app_id,
         asset,
         |msg| {
-            DownloadProgressPayload::emit_state(
-                hub,
-                app_id,
-                "downloading",
-                Some(msg.to_string()),
-                Some(asset.name.clone()),
-            );
+            let payload = DownloadProgressPayload {
+                task_id: app_id.to_string(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                speed_bytes_per_sec: 0,
+                state: "downloading".to_string(),
+                message: Some(msg.to_string()),
+                file_name: Some(asset.name.clone()),
+            };
+            state.downloads.record_progress(&payload);
+            payload.emit(hub);
         },
         |url, bypass_hosts| {
             let cancel_rx = cancel_rx.clone();
             async move {
-                crate::installer::download_with_progress_cancellable(
+                crate::installer::download_with_progress_tracked(
                     hub,
+                    &state.downloads,
                     crate::installer::DownloadRequest {
                         task_id: app_id,
                         download_url: &url,

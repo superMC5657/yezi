@@ -18,8 +18,9 @@ pub fn get_favorite_entries(state: &AppState) -> crate::AppResult<Vec<FavoriteEn
 pub fn toggle_favorite(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&app_id);
-    let db = state.db()?;
-    Ok(db.toggle_favorite(&app_id, flag)?)
+    let added = state.db()?.toggle_favorite(&app_id, flag)?;
+    state.notify_affinity_updated();
+    Ok(added)
 }
 
 pub fn record_search_query(state: &AppState, query: String) -> crate::AppResult<()> {
@@ -77,14 +78,20 @@ pub async fn get_recently_viewed_apps(
 pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&id);
-    let db = state.db()?;
-    Ok(db.watch_app(&id, flag)?)
+    let changed = state.db()?.watch_app(&id, flag)?;
+    if changed {
+        state.notify_affinity_updated();
+    }
+    Ok(changed)
 }
 
 pub fn unwatch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
-    let db = state.db()?;
-    Ok(db.unwatch_app(&id)?)
+    let changed = state.db()?.unwatch_app(&id)?;
+    if changed {
+        state.notify_affinity_updated();
+    }
+    Ok(changed)
 }
 
 pub fn get_watched_apps(state: &AppState) -> crate::AppResult<Vec<WatchedApp>> {
@@ -176,7 +183,7 @@ pub(crate) fn import_user_data_inner(
         }
     }
     if result.favorites_added > 0 || result.watched_added > 0 {
-        crate::notify_affinity_updated();
+        state.notify_affinity_updated();
     }
     let mut ev = crate::z_log::WideEvent::new("app", "userdata import ok");
     ev.field("favorites", result.favorites_added)

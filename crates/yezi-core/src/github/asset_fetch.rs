@@ -233,9 +233,14 @@ impl AssetJob<'_> {
     }
 }
 
-/// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为应用数据目录。
-pub async fn fetch_or_cache_asset_url_inner(db: &SharedDb, url: &str, app_id: &str) -> String {
-    fetch_or_cache_asset_url_with(&crate::get_app_data_dir(), Some(db), url, app_id).await
+/// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为实例应用数据目录。
+pub async fn fetch_or_cache_asset_url_inner(
+    data_dir: &std::path::Path,
+    db: &SharedDb,
+    url: &str,
+    app_id: &str,
+) -> String {
+    fetch_or_cache_asset_url_with(data_dir, Some(db), url, app_id).await
 }
 
 /// 下载网关（缓存根可注入，测试用）：根目录下已有 `yezi.db` 时本次调用只打开一次并全程复用。

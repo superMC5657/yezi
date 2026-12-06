@@ -166,12 +166,10 @@ pub(crate) async fn resolve_icons_offloaded(
         return vec![None; jobs.len()];
     }
     let len = jobs.len();
-    let (icons, heals) = tokio::task::spawn_blocking(move || {
-        let icons_dir = crate::get_app_data_dir().join("icons");
-        materialize_icons(&icons_dir, &jobs)
-    })
-    .await
-    .unwrap_or_else(|_| (vec![None; len], Vec::new()));
+    let icons_dir = state.icons_dir();
+    let (icons, heals) = tokio::task::spawn_blocking(move || materialize_icons(&icons_dir, &jobs))
+        .await
+        .unwrap_or_else(|_| (vec![None; len], Vec::new()));
     if !heals.is_empty() {
         if let Ok(db) = state.db() {
             apply_icon_cache_heals(&db, &heals);

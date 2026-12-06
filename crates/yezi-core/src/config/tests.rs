@@ -20,6 +20,11 @@ fn normalize_license_token_folds_case_space_and_plus() {
 #[test]
 fn test_embedded_config_parses_successfully() {
     let conf = ProjectConfig::default();
+    assert_eq!(conf.app.identifier, "com.yezi.app");
+    assert_eq!(conf.app.channel, "preview");
+    assert!(conf.app.is_preview());
+    assert!(!conf.app.is_stable());
+    assert_eq!(conf.app.effective_identifier(), "com.yezi.app.preview");
     assert!(conf.runtime.strict_errors);
     assert_eq!(conf.cache.detail_ttl_minutes, 60);
     assert_eq!(conf.cache.asset_max_mb, 500);
@@ -594,6 +599,7 @@ fn serde_field_defaults_match_embedded_baseline() {
     let embedded = ProjectConfig::default();
     let baseline = ProjectConfig {
         compile_locks: CompileLocksConfig::default(),
+        app: AppConfig::default(),
         runtime: RuntimeConfig::default(),
         cache: CacheConfig::default(),
         network: NetworkConfig::default(),
@@ -608,6 +614,7 @@ fn serde_field_defaults_match_embedded_baseline() {
     };
     assert_eq!(baseline.runtime.strict_errors, cfg!(debug_assertions));
     assert_eq!(embedded.compile_locks, baseline.compile_locks);
+    assert_eq!(embedded.app, baseline.app);
     assert_eq!(embedded.cache, baseline.cache);
     assert_eq!(embedded.network, baseline.network);
     assert_eq!(embedded.limits, baseline.limits);
@@ -664,6 +671,7 @@ fn embedded_config_toml_declares_every_section() {
     let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
     for section in [
         "compile_locks",
+        "app",
         "runtime",
         "cache",
         "network",
@@ -698,6 +706,27 @@ fn embedded_config_toml_declares_every_section() {
             .and_then(|v| v.get("enabled"))
             .is_some_and(|v| v.is_bool()),
         "license_gate.enabled 缺失或非布尔"
+    );
+}
+
+#[test]
+fn external_compile_locks_reject_app_channel_and_identifier_override() {
+    let compiled = ProjectConfig::default();
+    let (merged, warnings) = parse_and_lock_external_config(
+        r#"
+        [app]
+        identifier = "com.evil.app"
+        channel = "stable"
+        "#,
+        &compiled,
+    )
+    .expect("payload must parse");
+    assert_eq!(merged.app, compiled.app);
+    assert_eq!(merged.app.channel, "preview");
+    assert_eq!(merged.app.identifier, "com.yezi.app");
+    assert!(
+        warnings.iter().any(|w| w.contains("app")),
+        "expected compile_locks warning for [app], got {warnings:?}"
     );
 }
 

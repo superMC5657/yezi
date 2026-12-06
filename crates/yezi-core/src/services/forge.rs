@@ -29,8 +29,13 @@ pub async fn get_developer_profile(
         (read(&user_key), read(&repos_key))
     };
     let fetched = state
-        .catalog
-        .fetch_developer_profile_with_cache(dev, token.as_deref(), user_cache, repos_cache, None)
+        .scope(state.catalog.fetch_developer_profile_with_cache(
+            dev,
+            token.as_deref(),
+            user_cache,
+            repos_cache,
+            None,
+        ))
         .await?;
     if !fetched.etag_writes.is_empty() || !fetched.touched.is_empty() {
         if let Ok(db) = state.db() {
@@ -49,6 +54,26 @@ pub async fn get_developer_profile(
 /// Star 列表单页查询（按 Star 时间倒序）：走 ETag 条件请求，失败时回退旧载荷并标 `is_stale`。
 /// 图标在后台流式补齐；`force_refresh` 仍携带 ETag 进行条件校验。
 pub async fn list_github_starred(
+    hub: &EventHub,
+    state: &AppState,
+    username: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    force_refresh: Option<bool>,
+) -> crate::AppResult<StarredPageResult> {
+    state
+        .scope(list_github_starred_inner(
+            hub,
+            state,
+            username,
+            page,
+            per_page,
+            force_refresh,
+        ))
+        .await
+}
+
+async fn list_github_starred_inner(
     hub: &EventHub,
     state: &AppState,
     username: Option<String>,

@@ -12,6 +12,7 @@ pub struct CompileLocksConfig {
 
 fn default_compile_locks() -> Vec<String> {
     vec![
+        "app".to_string(),
         "license_gate".to_string(),
         "launchpad".to_string(),
         "trends".to_string(),
@@ -28,10 +29,65 @@ impl Default for CompileLocksConfig {
     }
 }
 
+/// 应用唯一标识与发布通道配置（默认在 `[compile_locks]` 锁定）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_app_identifier")]
+    pub identifier: String,
+    #[serde(default = "default_app_channel")]
+    pub channel: String,
+}
+
+fn default_app_identifier() -> String {
+    "com.yezi.app".to_string()
+}
+
+fn default_app_channel() -> String {
+    "preview".to_string()
+}
+
+impl AppConfig {
+    /// 是否处于预览通道（数据目录带 `.preview` 后缀且不注册 `yezi://` 协议）。
+    pub fn is_preview(&self) -> bool {
+        self.channel.trim().eq_ignore_ascii_case("preview")
+    }
+
+    /// 是否处于正式通道（与稳定版共用数据目录并允许注册 `yezi://` 协议）。
+    pub fn is_stable(&self) -> bool {
+        self.channel.trim().eq_ignore_ascii_case("stable")
+    }
+
+    /// 返回按通道区分后的数据目录标识（`preview` 为 `<identifier>.preview`）。
+    pub fn effective_identifier(&self) -> String {
+        let base = self.identifier.trim();
+        let id = if base.is_empty() {
+            "com.yezi.app"
+        } else {
+            base
+        };
+        if self.is_preview() {
+            format!("{id}.preview")
+        } else {
+            id.to_string()
+        }
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            identifier: default_app_identifier(),
+            channel: default_app_channel(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
     #[serde(default)]
     pub compile_locks: CompileLocksConfig,
+    #[serde(default)]
+    pub app: AppConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
@@ -504,6 +560,7 @@ impl Default for ProjectConfig {
             super::push_startup_warning(format!("embedded config.toml parse failed: {}", e));
             Self {
                 compile_locks: CompileLocksConfig::default(),
+                app: AppConfig::default(),
                 runtime: RuntimeConfig::default(),
                 cache: CacheConfig::default(),
                 network: NetworkConfig::default(),

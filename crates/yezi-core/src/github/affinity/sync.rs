@@ -51,19 +51,28 @@ impl CatalogService {
         should_sync_affinity_on_startup(last, now_secs)
     }
 
-    /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 `yezi://affinity-updated`。
-    pub fn spawn_github_affinity_sync(db: Arc<Mutex<Database>>, token: String) {
+    /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 [`crate::events::CoreEvent::AffinityUpdated`]。
+    pub(crate) fn spawn_github_affinity_sync(
+        db: Arc<Mutex<Database>>,
+        hub: Arc<crate::events::EventHub>,
+        signals: crate::runtime::RuntimeSignals,
+        token: String,
+    ) {
         let clean = token.trim().to_string();
         if clean.is_empty() {
             return;
         }
         tokio::spawn(async move {
-            if Self::sync_github_affinity_signals_bg(&db, &clean, None)
-                .await
-                .is_ok()
-            {
-                crate::notify_affinity_updated();
-            }
+            signals
+                .scope(async move {
+                    if Self::sync_github_affinity_signals_bg(&db, &clean, None)
+                        .await
+                        .is_ok()
+                    {
+                        hub.emit(crate::events::CoreEvent::AffinityUpdated);
+                    }
+                })
+                .await;
         });
     }
 

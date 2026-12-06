@@ -9,9 +9,10 @@ pub mod version_probe;
 #[cfg(test)]
 mod tests;
 
+pub use crate::models::DownloadTask;
 pub use downloader_http::{
-    download_with_progress, download_with_progress_cancellable, DownloadRegistry, DownloadRequest,
-    DOWNLOAD_CANCELLED_MARKER,
+    download_with_progress, download_with_progress_cancellable, download_with_progress_tracked,
+    DownloadRegistry, DownloadRequest, DOWNLOAD_CANCELLED_MARKER,
 };
 pub use executor::parse_uninstaller_command;
 pub use paths::{

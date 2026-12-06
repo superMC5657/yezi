@@ -215,7 +215,7 @@ pub(crate) fn save_setting_inner(
     } else if key == "active_mirror" {
         sync_active_mirror(state, &value);
     } else if key == "enable_local_affinity" || key == "enable_github_affinity" {
-        crate::notify_affinity_updated();
+        state.notify_affinity_updated();
     }
 
     Ok(true)

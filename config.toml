@@ -4,12 +4,18 @@
 # 编译期锁定清单（本段自身恒取编译期嵌入值，外部 config.toml 无法修改）：
 # 支持整段名（如 "launchpad"）、点分字段路径（如 "catalog.submit_issue_url"、"limits.icon_fetch.pool"）或 "*" 锁定全部。
 locked = [
+  "app",
   "license_gate",
   "launchpad",
   "trends",
   "site",
   "catalog.submit_issue_url",
 ]
+
+[app]
+# 应用唯一标识与发布通道（默认由 [compile_locks] 锁定，preview 通道使用独立数据目录并跳过协议注册）
+identifier = "com.yezi.app"
+channel = "preview"
 
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用

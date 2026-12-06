@@ -15,7 +15,7 @@ pub(crate) use license_gate::normalize_license_token;
 pub use license_gate::DEFAULT_LICENSE_ALLOWLIST;
 pub(crate) use schema::embedded_catalog_json;
 pub use schema::{
-    CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
+    AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
     RuntimeConfig, SiteConfig, TrendsConfig, ONLINE_SEARCH_PER_PAGE_MAX,
     ONLINE_SEARCH_PER_PAGE_MIN,
@@ -57,7 +57,9 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
     {
         candidates.push(dir.join("config.toml"));
     }
-    candidates.push(crate::resolve_default_app_data_dir().join("config.toml"));
+    candidates.push(
+        crate::runtime::resolve_platform_app_data_dir(&AppConfig::default()).join("config.toml"),
+    );
     candidates
 }
 

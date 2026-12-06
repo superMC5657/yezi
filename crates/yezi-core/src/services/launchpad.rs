@@ -23,14 +23,23 @@ pub async fn get_launchpad_feed(
     state: &AppState,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<LaunchpadFeedResponse> {
-    let feed = crate::launchpad::feed::load_feed(state, force_refresh.unwrap_or(false)).await?;
+    let feed = state
+        .scope(crate::launchpad::feed::load_feed(
+            state,
+            force_refresh.unwrap_or(false),
+        ))
+        .await?;
     let token = state.active_github_token();
-    crate::icons::spawn_launchpad_icon_stream(
-        std::sync::Arc::clone(&state.db),
-        hub,
-        feed.missing_icons,
-        token,
-    );
+    state
+        .scope(async {
+            crate::icons::spawn_launchpad_icon_stream(
+                std::sync::Arc::clone(&state.db),
+                hub,
+                feed.missing_icons,
+                token,
+            );
+        })
+        .await;
     Ok(feed.response)
 }
 
@@ -41,20 +50,21 @@ pub async fn sync_launchpad_discussions(
 ) -> crate::AppResult<Vec<LaunchpadPulseItem>> {
     let cfg = &crate::config::get_project_config().launchpad;
     let token = state.active_github_token();
-    let items = crate::launchpad::pulse::sync_discussions(
-        &state.db,
-        &state.catalog,
-        &crate::shared_http_client(),
-        crate::github::GITHUB_API_BASE,
-        cfg.default_source_url.trim(),
-        token.as_deref(),
-        force_refresh.unwrap_or(false),
-    )
-    .await
-    .inspect_err(|e| {
-        let reason = crate::log_support::short_reason(e);
-        log::warn!(target: "launchpad", "discussion pulse sync failed: {}", reason);
-    })?;
+    let items = state
+        .scope(crate::launchpad::pulse::sync_discussions(
+            &state.db,
+            &state.catalog,
+            &crate::shared_http_client(),
+            crate::github::GITHUB_API_BASE,
+            cfg.default_source_url.trim(),
+            token.as_deref(),
+            force_refresh.unwrap_or(false),
+        ))
+        .await
+        .inspect_err(|e| {
+            let reason = crate::log_support::short_reason(e);
+            log::warn!(target: "launchpad", "discussion pulse sync failed: {}", reason);
+        })?;
     Ok(items)
 }
 
@@ -67,13 +77,13 @@ pub async fn get_launchpad_discussion(
     force_refresh: Option<bool>,
 ) -> crate::AppResult<LaunchpadDiscussionDetail> {
     let force = force_refresh.unwrap_or(false);
-    discussions(state)
-        .get(
+    state
+        .scope(discussions(state).get(
             &discussion_repo,
             discussion_number,
             cursor.as_deref(),
             force,
-        )
+        ))
         .await
         .map_err(Into::into)
 }
@@ -88,8 +98,14 @@ pub async fn add_launchpad_comment(
     reply_to_id: Option<String>,
 ) -> crate::AppResult<LaunchpadDiscussionComment> {
     let (id, reply) = (discussion_id.as_deref(), reply_to_id.as_deref());
-    discussions(state)
-        .add_comment(&discussion_repo, discussion_number, id, &body, reply)
+    state
+        .scope(discussions(state).add_comment(
+            &discussion_repo,
+            discussion_number,
+            id,
+            &body,
+            reply,
+        ))
         .await
         .map_err(Into::into)
 }
@@ -103,13 +119,13 @@ pub async fn toggle_launchpad_upvote(
     currently_upvoted: bool,
 ) -> crate::AppResult<LaunchpadUpvoteResult> {
     let subject = subject_id.as_deref();
-    discussions(state)
-        .toggle_upvote(
+    state
+        .scope(discussions(state).toggle_upvote(
             &discussion_repo,
             discussion_number,
             subject,
             currently_upvoted,
-        )
+        ))
         .await
         .map_err(Into::into)
 }
@@ -123,8 +139,13 @@ pub async fn toggle_launchpad_comment_upvote(
     currently_upvoted: bool,
 ) -> crate::AppResult<LaunchpadUpvoteResult> {
     let (id, upvoted) = (comment_id.as_str(), currently_upvoted);
-    discussions(state)
-        .toggle_comment_upvote(&discussion_repo, discussion_number, id, upvoted)
+    state
+        .scope(discussions(state).toggle_comment_upvote(
+            &discussion_repo,
+            discussion_number,
+            id,
+            upvoted,
+        ))
         .await
         .map_err(Into::into)
 }
@@ -139,14 +160,14 @@ pub async fn toggle_launchpad_reaction(
     currently_reacted: bool,
 ) -> crate::AppResult<Vec<LaunchpadReactionGroup>> {
     let (subject, reacted) = (subject_id.as_str(), currently_reacted);
-    discussions(state)
-        .toggle_reaction(
+    state
+        .scope(discussions(state).toggle_reaction(
             &discussion_repo,
             discussion_number,
             subject,
             &content,
             reacted,
-        )
+        ))
         .await
         .map_err(Into::into)
 }
@@ -158,7 +179,10 @@ pub async fn preflight_launchpad_submission(
     custom_icon_url: Option<String>,
 ) -> crate::AppResult<LaunchpadPreflightResult> {
     let icon = custom_icon_url.as_deref();
-    crate::launchpad::preflight::preflight_submission(state, &repo_url, icon)
+    state
+        .scope(crate::launchpad::preflight::preflight_submission(
+            state, &repo_url, icon,
+        ))
         .await
         .map_err(Into::into)
 }
