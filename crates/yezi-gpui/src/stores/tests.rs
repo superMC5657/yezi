@@ -1,0 +1,1291 @@
+//! `stores` 全域单元测试与 GPUI headless 集成测试。
+
+use super::*;
+use crate::app_runtime::{
+    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_rx,
+    YeziGlobal,
+};
+use crate::i18n::Locale;
+use crate::theme::{self, NoticeTone};
+use gpui::TestAppContext;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use yezi_core::db::CustomAppEntry;
+use yezi_core::events::{CoreEvent, EventHub, UpdateCheckFinished, UpdateCheckProgress};
+use yezi_core::forge::canonical_lookup_id;
+use yezi_core::github::models::CatalogItem;
+use yezi_core::icons::{IconFetchCtx, IconReadyPayload};
+use yezi_core::models::{
+    AppCore, AppSummary, DownloadProgressPayload, HostQuotaEvent, InstalledApp, UpdateItem,
+    UpdateRule, VersionSource, WatchUpdatedPayload,
+};
+use yezi_core::oauth::OAuthUser;
+use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+
+fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
+    let mut parts = id.splitn(2, '/');
+    let owner = parts.next().unwrap_or("acme").to_string();
+    let repo = parts.next().unwrap_or(id).to_string();
+    AppSummary {
+        core: AppCore {
+            id: id.to_string(),
+            name: repo.clone(),
+            description_en: Some(format!("{repo} english desc")),
+            owner,
+            repo,
+            icon: String::new(),
+            icon_bg: String::new(),
+            description: format!("{id} description"),
+            stars: 42,
+            forks: 5,
+            license: "MIT".to_string(),
+            latest_version: "v1.0.0".to_string(),
+            category: "dev".to_string(),
+            category_name: "开发工具".to_string(),
+            is_verified: false,
+            forge: Some("github".to_string()),
+            forge_host: Some("github.com".to_string()),
+            homepage: Some("https://example.com".to_string()),
+            platforms: platforms.iter().map(|s| (*s).to_string()).collect(),
+            is_cataloged: Some(true),
+            source: None,
+            status: None,
+            added_at: None,
+            alternatives: Vec::new(),
+        },
+    }
+}
+
+fn make_installed(id: &str, method: &str) -> InstalledApp {
+    InstalledApp {
+        app_id: id.to_string(),
+        app_name: id.to_string(),
+        version: "v1.0.0".to_string(),
+        version_source: VersionSource::Auto,
+        installed_at: 1_700_000_000,
+        install_method: method.to_string(),
+        install_path: "C:\\apps\\test".to_string(),
+        asset_name: "app.zip".to_string(),
+        asset_sha256: "abc".to_string(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    }
+}
+
+fn make_update(id: &str) -> UpdateItem {
+    UpdateItem {
+        app_id: id.to_string(),
+        app_name: id.to_string(),
+        current_version: "v1.0.0".to_string(),
+        latest_version: "v2.0.0".to_string(),
+        changelog: "notes".to_string(),
+        icon: None,
+        icon_bg: None,
+    }
+}
+
+fn make_custom_entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> CustomAppEntry {
+    let mut parts = id.splitn(2, '/');
+    let owner = parts.next().unwrap_or("acme").to_string();
+    let repo = parts.next().unwrap_or(id).to_string();
+    CustomAppEntry {
+        id: id.to_string(),
+        item: CatalogItem {
+            id: id.to_string(),
+            name: repo.clone(),
+            owner,
+            repo,
+            icon: String::new(),
+            icon_bg: String::new(),
+            description: "custom desc".to_string(),
+            description_en: None,
+            category: "dev".to_string(),
+            category_name: "开发工具".to_string(),
+            aliases: Vec::new(),
+            alternatives: Vec::new(),
+            default_version: "v1.0.0".to_string(),
+            added_at: None,
+            license: "MIT".to_string(),
+            stars: 10,
+            forks: 1,
+            is_verified: false,
+            homepage: Some("https://example.com".to_string()),
+            install_dirs: Vec::new(),
+            search_subdirs: Vec::new(),
+            publishers: Vec::new(),
+            platforms: platforms.iter().map(|s| (*s).to_string()).collect(),
+            identifiers: HashMap::new(),
+        },
+        status: status.to_string(),
+        pr_url: None,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+        archived,
+    }
+}
+
+fn make_test_core(dir: &std::path::Path) -> (Arc<tokio::runtime::Runtime>, Arc<CoreRuntime>) {
+    let tokio = build_tokio_runtime().unwrap();
+    let mut opts = BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(dir.to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = bootstrap_core(&tokio, opts).unwrap();
+    (tokio, core)
+}
+
+#[test]
+fn platform_filter_empty_set_and_json_persistence_parity() {
+    assert_eq!(PLATFORM_IDS.len(), 6);
+    assert_eq!(parse_selected_platforms_json(None), PlatformId::all_set());
+    assert_eq!(
+        parse_selected_platforms_json(Some("")),
+        PlatformId::all_set()
+    );
+    assert_eq!(
+        parse_selected_platforms_json(Some("{bad-json")),
+        PlatformId::all_set()
+    );
+    assert_eq!(
+        parse_selected_platforms_json(Some(r#""just-a-string""#)),
+        PlatformId::all_set()
+    );
+
+    // 合法空数组 `[]` 保持为空集，不回退全选
+    assert!(parse_selected_platforms_json(Some("[]")).is_empty());
+    // 仅含未知平台名的合法数组也保持为空集
+    assert!(parse_selected_platforms_json(Some(r#"["amigaos"]"#)).is_empty());
+    assert_eq!(
+        parse_selected_platforms_json(Some(r#"["WINDOWS","amigaos","Ios"]"#)),
+        BTreeSet::from([PlatformId::Windows, PlatformId::Ios])
+    );
+
+    // 逐个取消勾选全部 6 平台可达到合法空集合 `∅`
+    let mut current = PlatformId::all_set();
+    for id in PLATFORM_IDS {
+        current = toggle_platform_set(&current, id);
+    }
+    assert!(current.is_empty());
+    assert_eq!(serialize_selected_platforms_json(&current), "[]");
+
+    // 任意平台下 `∅` 均不匹配，哪怕是未确认的 loading 行也不穿透
+    let resolved_other = HashSet::from(["acme/other".to_string()]);
+    assert!(!match_platform_set(&["windows".into()], &current));
+    assert!(!match_platform_set(&[], &current));
+    assert!(!match_platform_set_with_loading(
+        Some("acme/loading"),
+        &[],
+        &current,
+        &resolved_other
+    ));
+    assert!(!match_platform_set_with_loading(
+        Some("acme/other"),
+        &[],
+        &current,
+        &resolved_other
+    ));
+}
+
+#[test]
+fn platform_load_state_three_states_and_loading_filter_rules() {
+    let resolved_other = HashSet::from(["acme/other".to_string()]);
+    assert_eq!(
+        platform_load_state(Some("acme/win"), &["windows".into()], &resolved_other),
+        PlatformLoadState::Known
+    );
+    assert_eq!(
+        platform_load_state(Some("acme/loading"), &[], &resolved_other),
+        PlatformLoadState::Loading
+    );
+    assert_eq!(
+        platform_load_state(Some("Acme/Other"), &[], &resolved_other),
+        PlatformLoadState::ConfirmedOther
+    );
+
+    // 非空平台选集下：loading 行恒放行，已确认 other 仅匹配 Other 桶
+    let win_only = BTreeSet::from([PlatformId::Windows]);
+    assert!(match_platform_set_with_loading(
+        Some("acme/loading"),
+        &[],
+        &win_only,
+        &resolved_other
+    ));
+    assert!(!match_platform_set_with_loading(
+        Some("acme/other"),
+        &[],
+        &win_only,
+        &resolved_other
+    ));
+    let other_only = BTreeSet::from([PlatformId::Other]);
+    assert!(match_platform_set_with_loading(
+        Some("acme/other"),
+        &[],
+        &other_only,
+        &resolved_other
+    ));
+
+    // `select_platform_counts`：loading 行不计入 `other` 桶，已确认 other 计入
+    let apps = vec![
+        make_summary("acme/win", &["windows", "linux"]),
+        make_summary("acme/loading", &[]),
+        make_summary("acme/other", &[]),
+    ];
+    let counts = select_platform_counts(&apps, &resolved_other);
+    assert_eq!(counts.windows, 1);
+    assert_eq!(counts.linux, 1);
+    assert_eq!(counts.other, 1);
+}
+
+#[test]
+fn search_query_never_trims_full_catalog_favorites_or_installed_counts() {
+    let mut catalog = CatalogStore::new();
+    let vlc = make_summary("VideoLAN/VLC", &["windows", "linux"]);
+    let tool = make_summary("acme/tool", &["windows"]);
+    let mac = make_summary("acme/mac-app", &["macos"]);
+    catalog.set_full_catalog_apps(vec![vlc.clone(), tool.clone(), mac.clone()]);
+
+    // 模拟顶栏搜索 "vlc"：仅更新 `search_local_apps` 与 `search_query`
+    catalog.set_search_query("vlc");
+    catalog.set_search_local_apps(vec![vlc]);
+
+    assert_eq!(catalog.full_merged_catalog_apps.len(), 3);
+    assert_eq!(catalog.search_merged_apps().len(), 1);
+    assert_eq!(catalog.search_merged_apps()[0].core.id, "VideoLAN/VLC");
+
+    // 收藏计数基于全量合并目录（+ 未收录水合池），不受顶栏搜索词裁剪
+    let favorites = BTreeSet::from([
+        canonical_lookup_id("videolan/vlc"),
+        canonical_lookup_id("ACME/MAC-APP"),
+        canonical_lookup_id("uncataloged/extra"),
+    ]);
+    let extra = vec![make_summary("uncataloged/extra", &["linux"])];
+    let all_platforms = PlatformId::all_set();
+    let resolved_other = HashSet::new();
+
+    assert_eq!(
+        sidebar_favorites_count(
+            &favorites,
+            &catalog.full_merged_catalog_apps,
+            &extra,
+            &all_platforms,
+            &resolved_other
+        ),
+        3
+    );
+
+    let linux_only = BTreeSet::from([PlatformId::Linux]);
+    assert_eq!(
+        sidebar_favorites_count(
+            &favorites,
+            &catalog.full_merged_catalog_apps,
+            &extra,
+            &linux_only,
+            &resolved_other
+        ),
+        2
+    );
+}
+
+#[test]
+fn sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_chain() {
+    let catalog = vec![make_summary("Acme/InCatalog", &["windows"])];
+    let apps_by_id = build_apps_by_id(&catalog);
+
+    // 隐藏目录项不在 `full_merged_catalog_apps`，经 `get_cached_app_details_batch` 缓存水合恢复真实平台
+    let mut cached_details = HashMap::new();
+    cached_details.insert(
+        canonical_lookup_id("acme/hidden-from-catalog"),
+        make_summary("acme/hidden-from-catalog", &["macos"]),
+    );
+
+    let installed = vec![
+        make_installed("acme/incatalog", "portable_zip"),
+        make_installed("acme/hidden-from-catalog", "dmg"),
+        make_installed("acme/frozen", "msi"),
+        make_installed("acme/hidden-rule", "msi"),
+        make_installed("acme/uncataloged-linux", "deb"),
+    ];
+
+    let updates = vec![
+        make_update("Acme/InCatalog"),
+        make_update("acme/hidden-from-catalog"),
+        make_update("ACME/FROZEN"),
+        make_update("acme/hidden-rule"),
+        make_update("acme/uncataloged-linux"),
+        // 无对应已装行的孤立更新项不计入
+        make_update("acme/orphan"),
+    ];
+
+    let rules = vec![
+        UpdateRule {
+            app_id: "acme/frozen".to_string(),
+            skipped_version: None,
+            is_frozen: true,
+            is_hidden: false,
+            updated_at: 1,
+        },
+        UpdateRule {
+            app_id: "acme/hidden-rule".to_string(),
+            skipped_version: None,
+            is_frozen: false,
+            is_hidden: true,
+            updated_at: 1,
+        },
+    ];
+
+    let all_platforms = PlatformId::all_set();
+    let resolved_other = HashSet::new();
+    // 全部平台下：InCatalog + hidden-from-catalog + uncataloged-linux = 3（排除 frozen & hidden-rule & orphan）
+    assert_eq!(
+        sidebar_updates_count(
+            &installed,
+            &updates,
+            &rules,
+            &apps_by_id,
+            &cached_details,
+            &all_platforms,
+            &resolved_other,
+            PlatformId::Windows
+        ),
+        3
+    );
+
+    // 仅选 Windows：仅 InCatalog（`deb` 回退 Linux，`hidden-from-catalog` 回退 macOS）
+    let win_only = BTreeSet::from([PlatformId::Windows]);
+    assert_eq!(
+        sidebar_updates_count(
+            &installed,
+            &updates,
+            &rules,
+            &apps_by_id,
+            &cached_details,
+            &win_only,
+            &resolved_other,
+            PlatformId::Windows
+        ),
+        1
+    );
+
+    // 仅选 macOS：仅 `hidden-from-catalog`（来自 cached_details，不回退宿主 Windows）
+    let mac_only = BTreeSet::from([PlatformId::Macos]);
+    assert_eq!(
+        sidebar_updates_count(
+            &installed,
+            &updates,
+            &rules,
+            &apps_by_id,
+            &cached_details,
+            &mac_only,
+            &resolved_other,
+            PlatformId::Windows
+        ),
+        1
+    );
+
+    // 空平台集合 `∅`：任何未收录/隐藏已装应用均不穿透，严格为 0
+    let empty = BTreeSet::new();
+    assert_eq!(
+        sidebar_updates_count(
+            &installed,
+            &updates,
+            &rules,
+            &apps_by_id,
+            &cached_details,
+            &empty,
+            &resolved_other,
+            PlatformId::Windows
+        ),
+        0
+    );
+    assert!(select_platform_filtered_installed(
+        &installed,
+        &resolve_installed_platform_rows(
+            &installed,
+            &apps_by_id,
+            &cached_details,
+            PlatformId::Windows
+        ),
+        &empty,
+        &resolved_other
+    )
+    .is_empty());
+}
+
+#[test]
+fn sidebar_pending_count_equals_draft_plus_to_submit_plus_submitted() {
+    let entries = vec![
+        make_custom_entry("acme/draft-win", "draft", false, &["windows"]),
+        make_custom_entry("acme/collected-win", "collected", false, &["windows"]),
+        make_custom_entry(
+            "acme/legacy-collected-mac",
+            "local_collected",
+            false,
+            &["macos"],
+        ),
+        make_custom_entry("acme/submitted-linux", "submitted", false, &["linux"]),
+        make_custom_entry("acme/archived-win", "submitted", true, &["windows"]),
+    ];
+
+    let all = PlatformId::all_set();
+    let groups_all = select_pending_group_counts(&entries, &all);
+    assert_eq!(groups_all.draft, 1);
+    assert_eq!(groups_all.to_submit, 2);
+    assert_eq!(groups_all.submitted, 1);
+    assert_eq!(groups_all.archived, 1);
+    assert_eq!(
+        sidebar_pending_count(&entries, &all),
+        groups_all.draft + groups_all.to_submit + groups_all.submitted
+    );
+    assert_eq!(sidebar_pending_count(&entries, &all), 4);
+
+    let win = BTreeSet::from([PlatformId::Windows]);
+    let groups_win = select_pending_group_counts(&entries, &win);
+    assert_eq!(groups_win.draft, 1);
+    assert_eq!(groups_win.to_submit, 1);
+    assert_eq!(groups_win.submitted, 0);
+    assert_eq!(groups_win.archived, 1);
+    assert_eq!(sidebar_pending_count(&entries, &win), 2);
+
+    let empty = BTreeSet::new();
+    assert_eq!(sidebar_pending_count(&entries, &empty), 0);
+}
+
+#[test]
+fn catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation() {
+    let mut verified_remote = make_summary("acme/verified", &["windows"]);
+    verified_remote.core.is_verified = true;
+    let unverified_remote = make_summary("acme/unverified", &["linux"]);
+
+    let local_entries = [
+        make_custom_entry("acme/verified", "collected", false, &["windows"]),
+        make_custom_entry("acme/unverified", "submitted", false, &["linux"]),
+        make_custom_entry("acme/local-only", "collected", false, &["macos"]),
+        make_custom_entry("acme/archived", "collected", true, &["windows"]),
+    ];
+    let local_summaries: Vec<AppSummary> = local_entries
+        .iter()
+        .filter(|e| !e.archived && is_local_library_status(Some(e.status.as_str())))
+        .map(custom_entry_to_summary)
+        .collect();
+
+    let merged = select_merged_catalog_apps(
+        &[verified_remote, unverified_remote],
+        &local_summaries,
+        true,
+        None,
+    );
+    assert_eq!(merged.len(), 3);
+    // 蓝标优先：verified 不叠加 source=local
+    assert!(merged[0].core.is_verified);
+    assert_eq!(merged[0].core.source, None);
+    // 未验证远端行叠加本地 submitted 标记
+    assert_eq!(merged[1].core.source.as_deref(), Some("local"));
+    assert_eq!(merged[1].core.status.as_deref(), Some("submitted"));
+    // 本地新增行保留 added_at 与 source=local
+    assert_eq!(merged[2].core.id, "acme/local-only");
+    assert_eq!(merged[2].core.source.as_deref(), Some("local"));
+    assert_eq!(merged[2].core.added_at.as_deref(), Some("2023-11-14"));
+
+    // 搜索词过滤本地补位行
+    let searched = select_merged_catalog_apps(&[], &local_summaries, true, Some("local-only"));
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].core.id, "acme/local-only");
+
+    // 非 GitHub Forge 不与同名 GitHub 碰撞
+    let catalog_ids = build_catalog_id_set(&[make_summary("foo/bar", &["windows"])]);
+    let mut codeberg_row = make_summary("codeberg:foo/bar", &["linux"]);
+    codeberg_row.core.forge = Some("codeberg".to_string());
+    codeberg_row.core.is_cataloged = None;
+    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &[]);
+    assert_eq!(annotated.core.is_cataloged, Some(false));
+}
+
+#[test]
+fn navigation_and_view_platform_counts_slot_reset_on_switch() {
+    let mut nav = NavigationStore::new();
+    assert_eq!(nav.current_view, ViewType::Home);
+    assert_eq!(VIEW_TYPES.len(), 9);
+    assert!(!nav.navigate_str("trens"));
+    assert_eq!(nav.current_view, ViewType::Home);
+    assert!(nav.navigate_str("updates"));
+    assert_eq!(nav.current_view, ViewType::Installed);
+    assert_eq!(nav.consume_view_focus(), Some(ViewFocus::Updates));
+
+    nav.save_scroll_offset(ViewType::Trends, 320.0);
+    assert_eq!(nav.scroll_offset(ViewType::Trends, false), 320.0);
+    nav.save_scroll_offset(ViewType::Home, 240.0);
+    assert_eq!(nav.scroll_offset(ViewType::Home, true), 0.0);
+    assert_eq!(nav.scroll_offset(ViewType::Home, false), 240.0);
+
+    let mut pf = PlatformFilterStore::new();
+    let custom_counts = PlatformCounts {
+        macos: 7,
+        ..Default::default()
+    };
+    pf.report_view_counts(ViewType::Latest, ViewType::Latest, Some(custom_counts));
+    let catalog_counts = PlatformCounts {
+        windows: 99,
+        ..Default::default()
+    };
+    assert_eq!(
+        pf.effective_sidebar_counts(ViewType::Latest, catalog_counts, None),
+        custom_counts
+    );
+
+    // 切换视图自动清空槽位并回落全库分布
+    pf.clear_view_counts_on_switch();
+    assert!(pf.view_platform_counts.is_none());
+    assert_eq!(
+        pf.effective_sidebar_counts(ViewType::Home, catalog_counts, None),
+        catalog_counts
+    );
+}
+
+#[gpui::test]
+async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    // 写入一条已装记录与 cached_updates 供 `UpdateCheckFinished` 整表替换验证
+    {
+        let db = core.state.db().unwrap();
+        db.save_installed_app(&make_installed("acme/final-update", "portable_zip"))
+            .unwrap();
+        db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            app_id: "acme/final-update".to_string(),
+            app_name: "Final Update".to_string(),
+            installed_version: "v1.0.0".to_string(),
+            latest_version: "v3.0.0".to_string(),
+            has_update: true,
+            changelog: "final".to_string(),
+            icon: None,
+            icon_bg: None,
+            checked_at: 1_700_000_000,
+        })
+        .unwrap();
+    }
+
+    let seen_app_events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_app_events);
+
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        let pump = spawn_core_event_pump(cx);
+        let store = AppStore::init(cx);
+        cx.subscribe(&store, move |_, ev: &AppEvent, _| {
+            seen_clone.lock().unwrap().push(ev.event_name());
+        })
+        .detach();
+        (store, pump)
+    });
+
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    // 创建真实本地图标文件用于 IconReady 校验
+    let icon_path = dir.path().join("ready.png");
+    std::fs::write(&icon_path, b"png").unwrap();
+
+    // 1. 触发全量 10 类 CoreEvent
+    core.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
+        host: "github.com".to_string(),
+        rate_limit_remaining: Some(4200),
+        rate_limit_limit: Some(5000),
+        rate_limit_reset: Some(1_700_000_999),
+    }));
+    core.events
+        .emit(CoreEvent::WatchUpdated(WatchUpdatedPayload {
+            app_id: "acme/watched".to_string(),
+            version: "v2.1.0".to_string(),
+        }));
+    core.events.emit(CoreEvent::OAuthExpired);
+    core.events.emit(CoreEvent::AffinityUpdated);
+    core.events.emit(CoreEvent::CatalogSynced);
+    core.events.emit(CoreEvent::IconReady(IconReadyPayload {
+        id: "acme/icon-app".to_string(),
+        path: icon_path.clone(),
+        level: 2,
+        via: "live".to_string(),
+        context: IconFetchCtx::Search {
+            search_id: "s1".to_string(),
+            gen: 1,
+        },
+    }));
+    core.events
+        .emit(CoreEvent::DownloadProgress(DownloadProgressPayload {
+            task_id: "acme/dl-app".to_string(),
+            downloaded_bytes: 512,
+            total_bytes: 1024,
+            speed_bytes_per_sec: 256,
+            state: "downloading".to_string(),
+            message: None,
+            file_name: Some("dl.zip".to_string()),
+        }));
+    core.events
+        .emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+            checked: 1,
+            total: 3,
+            app_id: "acme/checking".to_string(),
+            app_name: "Checking".to_string(),
+        }));
+    core.events
+        .emit(CoreEvent::UpdateItemFound(make_update("acme/found-live")));
+
+    // 校验 UpdateCheckFinished 前中间态保留流式进度与增量项
+    for _ in 0..30 {
+        cx.run_until_parked();
+        let done = cx.read(|cx| {
+            let s = store.read(cx);
+            s.library.is_checking_updates
+                && s.library.host_quotas.contains_key("github.com")
+                && s.downloads.get("acme/dl-app").is_some()
+                && s.library
+                    .updates
+                    .iter()
+                    .any(|u| u.app_id == "acme/found-live")
+        });
+        if done {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert_eq!(
+            s.library
+                .host_quotas
+                .get("github.com")
+                .and_then(|q| q.rate_limit_remaining),
+            Some(4200)
+        );
+        assert_eq!(s.library.watch_notifications.len(), 1);
+        assert!(s.library.is_checking_updates);
+        assert_eq!(
+            s.downloads.get("acme/dl-app").map(|t| (
+                t.downloaded_bytes,
+                t.speed_bytes_per_sec,
+                t.status
+            )),
+            Some((512, 256, DownloadTaskStatus::Downloading))
+        );
+        let icon_store = s.icon_store().unwrap();
+        assert_eq!(
+            icon_store.read(cx).resolved_path("acme/icon-app"),
+            Some(&icon_path)
+        );
+    });
+
+    // 发出 UpdateCheckFinished：清空进度并以 get_cached_updates 整体替换
+    core.events
+        .emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+            total_checked: 3,
+            total_found: 1,
+        }));
+    for _ in 0..20 {
+        cx.run_until_parked();
+        let finished = cx.read(|cx| !store.read(cx).library.is_checking_updates);
+        if finished {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert!(!s.library.is_checking_updates);
+        assert!(s.library.update_check_progress.is_none());
+        assert_eq!(s.library.updates.len(), 1);
+        assert_eq!(s.library.updates[0].app_id, "acme/final-update");
+    });
+
+    // 2. 分发全部 8 类 AppEvent 并验证订阅者完整收到
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.toggle_platform(PlatformId::Macos, cx);
+            assert!(!s
+                .platform_filter
+                .selected_platforms
+                .contains(&PlatformId::Macos));
+
+            s.trigger_app_event(
+                AppEvent::CustomAppsChanged {
+                    app_id: Some("acme/optimistic".to_string()),
+                },
+                cx,
+            );
+            s.trigger_app_event(AppEvent::DataImported, cx);
+            s.trigger_app_event(AppEvent::OAuthChanged, cx);
+            s.trigger_app_event(AppEvent::detail_cache_invalidate("acme/detail"), cx);
+            s.trigger_app_event(AppEvent::toast("hello toast", NoticeTone::Success), cx);
+            s.trigger_app_event(AppEvent::ResetPlatformFilter, cx);
+            s.trigger_app_event(AppEvent::CatalogSynced, cx);
+            s.trigger_app_event(AppEvent::AffinityUpdated, cx);
+
+            assert_eq!(s.platform_filter.selected_platforms, PlatformId::all_set());
+            assert!(s.library.custom_ids().contains("acme/optimistic"));
+        });
+    });
+    cx.run_until_parked();
+
+    let events = seen_app_events.lock().unwrap().clone();
+    for expected in [
+        "yezi:custom-apps-changed",
+        "yezi:data-imported",
+        "yezi:oauth-changed",
+        "yezi:detail-cache-invalidate",
+        "yezi:toast",
+        "yezi:reset-platform-filter",
+        "yezi:catalog-synced",
+        "yezi:affinity-updated",
+    ] {
+        assert!(
+            events.contains(&expected),
+            "missing AppEvent {expected} in {events:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    // 在 DownloadRegistry 写入一个终态（verified）和一个进行中（downloading）任务
+    let (_g_live, _rx_live) = core.state.downloads.register("acme/live");
+    core.state
+        .downloads
+        .record_progress(&DownloadProgressPayload {
+            task_id: "acme/live".to_string(),
+            downloaded_bytes: 300,
+            total_bytes: 1000,
+            speed_bytes_per_sec: 120,
+            state: "downloading".to_string(),
+            message: None,
+            file_name: Some("live.zip".to_string()),
+        });
+
+    let (g_done, _rx_done) = core.state.downloads.register("acme/done");
+    core.state
+        .downloads
+        .record_progress(&DownloadProgressPayload {
+            task_id: "acme/done".to_string(),
+            downloaded_bytes: 2048,
+            total_bytes: 2048,
+            speed_bytes_per_sec: 0,
+            state: "verified".to_string(),
+            message: Some("verified".to_string()),
+            file_name: Some("done.exe".to_string()),
+        });
+    drop(g_done);
+
+    {
+        let db = core.state.db().unwrap();
+        yezi_core::oauth::save_oauth_user_snapshot(
+            &db,
+            &OAuthUser {
+                login: "octocat".to_string(),
+                avatar_url: String::new(),
+                has_list_scope: true,
+                has_org_scope: false,
+                is_expired: false,
+            },
+        );
+    }
+
+    let small_hub = EventHub::new(2);
+    let rx = small_hub.subscribe();
+
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        let pump = spawn_core_event_pump_with_rx(rx, Arc::clone(&core), cx);
+        (store, pump)
+    });
+
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    // 溢出容量 2（淘汰前两条 OAuthExpired，保留后两条非吊销事件），制造真实 RecvError::Lagged
+    small_hub.emit(CoreEvent::OAuthExpired);
+    small_hub.emit(CoreEvent::OAuthExpired);
+    small_hub.emit(CoreEvent::CatalogSynced);
+    small_hub.emit(CoreEvent::AffinityUpdated);
+
+    for _ in 0..30 {
+        cx.run_until_parked();
+        let ready = cx.read(|cx| {
+            let s = store.read(cx);
+            s.downloads.get("acme/done").is_some() && s.downloads.get("acme/live").is_some()
+        });
+        if ready {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    cx.read(|cx| {
+        let s = store.read(cx);
+        let done = s
+            .downloads
+            .get("acme/done")
+            .expect("terminal download kept");
+        assert_eq!(done.status, DownloadTaskStatus::Completed);
+        assert_eq!(done.verified, Some(true));
+        let live = s.downloads.get("acme/live").expect("active download kept");
+        assert_eq!(live.status, DownloadTaskStatus::Downloading);
+        assert_eq!(
+            s.library.oauth_user.as_ref().map(|u| u.login.as_str()),
+            Some("octocat")
+        );
+    });
+}
+
+#[gpui::test]
+async fn platform_filter_persists_to_ui_prefs_and_restores_across_restart(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 第一次启动：切换平台选择至 `{Windows, Linux}`，然后关闭至空集 `∅` 验证持久化
+    {
+        let (tokio, core) = make_test_core(dir.path());
+        let store = cx.update(|cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::ZhCn);
+            YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                assert_eq!(s.platform_filter.selected_platforms, PlatformId::all_set());
+                s.set_selected_platforms(
+                    BTreeSet::from([PlatformId::Windows, PlatformId::Linux]),
+                    cx,
+                );
+            });
+        });
+
+        let saved = core
+            .settings()
+            .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
+            .unwrap();
+        assert_eq!(saved.as_deref(), Some(r#"["windows","linux"]"#));
+    }
+
+    // 第二次启动（新 CoreRuntime + 新 AppStore）：从同一 SQLite 恢复 `["windows","linux"]`
+    {
+        let (tokio, core) = make_test_core(dir.path());
+        let store = cx.update(|cx| {
+            YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+            AppStore::init(cx)
+        });
+        cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert_eq!(
+                s.platform_filter.selected_platforms,
+                BTreeSet::from([PlatformId::Windows, PlatformId::Linux])
+            );
+        });
+
+        // 写空集 `[]` 并验证再次重启仍恢复空集 `∅`（不回退全选）
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                s.set_selected_platforms(BTreeSet::new(), cx);
+            });
+        });
+    }
+
+    {
+        let (tokio, core) = make_test_core(dir.path());
+        let store = cx.update(|cx| {
+            YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+            AppStore::init(cx)
+        });
+        cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+        cx.read(|cx| {
+            assert!(store.read(cx).platform_filter.selected_platforms.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_recents(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    // 先写入一条最近浏览记录，验证随后收录与隐藏时自动重标
+    let seed_app = "microsoft/powertoys";
+    {
+        let db = core.state.db().unwrap();
+        db.record_app_view("acme/custom-demo").unwrap();
+    }
+
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    // 插入一个自定义草稿并收为本地库成员，应自动刷新 `custom_app_entries` 与 `full_merged_catalog_apps`
+    let item = CatalogItem {
+        id: "acme/custom-demo".to_string(),
+        name: "Custom Demo".to_string(),
+        owner: "acme".to_string(),
+        repo: "custom-demo".to_string(),
+        icon: String::new(),
+        icon_bg: String::new(),
+        description: "custom demo".to_string(),
+        description_en: None,
+        category: "dev".to_string(),
+        category_name: "开发工具".to_string(),
+        aliases: Vec::new(),
+        alternatives: Vec::new(),
+        default_version: "v1.0.0".to_string(),
+        added_at: None,
+        license: "MIT".to_string(),
+        stars: 1,
+        forks: 0,
+        is_verified: false,
+        homepage: Some("https://example.com".to_string()),
+        install_dirs: Vec::new(),
+        search_subdirs: Vec::new(),
+        publishers: Vec::new(),
+        platforms: vec!["windows".to_string()],
+        identifiers: HashMap::new(),
+    };
+
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.save_custom_app(item, cx);
+        });
+    });
+
+    for _ in 0..40 {
+        cx.run_until_parked();
+        let saved = cx.read(|cx| {
+            store
+                .read(cx)
+                .library
+                .custom_app_entries
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|e| e.id == "acme/custom-demo"))
+        });
+        if saved {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.collect_local_app("acme/custom-demo", cx);
+        });
+    });
+
+    for _ in 0..40 {
+        cx.run_until_parked();
+        let collected = cx.read(|cx| {
+            store.read(cx).full_merged_catalog_apps().iter().any(|a| {
+                a.core.id == "acme/custom-demo" && a.core.source.as_deref() == Some("local")
+            })
+        });
+        if collected {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    // 隐藏一个内置目录应用，验证 `full_catalog_apps` 自动剔除该项
+    let had_seed = cx.read(|cx| {
+        store
+            .read(cx)
+            .catalog
+            .full_catalog_apps
+            .iter()
+            .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
+    });
+    if had_seed {
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                s.set_app_hidden(seed_app, true, true, cx);
+            });
+        });
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let hidden_removed = cx.read(|cx| {
+                !store
+                    .read(cx)
+                    .catalog
+                    .full_catalog_apps
+                    .iter()
+                    .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
+            });
+            if hidden_removed {
+                break;
+            }
+            cx.executor().timer(Duration::from_millis(5)).await;
+        }
+        cx.read(|cx| {
+            assert!(!store
+                .read(cx)
+                .catalog
+                .full_catalog_apps
+                .iter()
+                .any(|a| canonical_lookup_id(&a.core.id) == seed_app));
+        });
+    }
+}
+
+#[gpui::test]
+async fn lazy_backfill_platforms_confirms_cached_empty_as_other(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    // 在 repo_card_cache 写入一条已确认无平台（空平台）的缓存，保证 get_platforms_lite 零网络返回空平台
+    {
+        let db = core.state.db().unwrap();
+        let mut summary = make_summary("acme/empty-uncataloged", &[]);
+        summary.core.is_cataloged = Some(false);
+        db.upsert_repo_card(&yezi_core::db::RepoCardUpsert {
+            summary,
+            confirmed_other: true,
+            is_private: Some(false),
+        })
+        .unwrap();
+    }
+
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    let mut row = make_summary("acme/empty-uncataloged", &[]);
+    row.core.is_cataloged = Some(false);
+
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.set_online_apps(vec![row.clone()], cx);
+            s.lazy_backfill_platforms(&[row], false, cx);
+        });
+    });
+
+    for _ in 0..40 {
+        cx.run_until_parked();
+        let confirmed = cx.read(|cx| {
+            store
+                .read(cx)
+                .platform_filter
+                .resolved_other_ids
+                .contains("acme/empty-uncataloged")
+        });
+        if confirmed {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(5)).await;
+    }
+
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert!(s
+            .platform_filter
+            .resolved_other_ids
+            .contains("acme/empty-uncataloged"));
+        assert_eq!(
+            s.platform_filter
+                .platform_load_state(Some("acme/empty-uncataloged"), &[]),
+            PlatformLoadState::ConfirmedOther
+        );
+    });
+}
+
+#[test]
+fn download_store_terminal_states_and_active_protection() {
+    let mut ds = DownloadStore::new();
+    ds.begin_task(
+        "acme/active",
+        DownloadTaskMode::Install,
+        Some("active.exe"),
+        None,
+        DownloadTaskMeta::default(),
+    );
+    assert_eq!(ds.active_count(), 1);
+    ds.dismiss_task("acme/active");
+    assert!(
+        ds.get("acme/active").is_some(),
+        "active task must not be dismissed"
+    );
+    ds.clear_finished();
+    assert!(
+        ds.get("acme/active").is_some(),
+        "active task must not be cleared"
+    );
+
+    ds.apply_resync_snapshot(
+        &[
+            yezi_core::models::DownloadTask {
+                task_id: "acme/unverified".to_string(),
+                downloaded_bytes: 100,
+                total_bytes: 100,
+                speed_bytes_per_sec: 0,
+                state: "completed_unverified".to_string(),
+                message: None,
+                file_name: Some("a.zip".to_string()),
+                updated_at: 10,
+            },
+            yezi_core::models::DownloadTask {
+                task_id: "acme/tampered".to_string(),
+                downloaded_bytes: 100,
+                total_bytes: 100,
+                speed_bytes_per_sec: 0,
+                state: "tampered".to_string(),
+                message: Some("hash mismatch".to_string()),
+                file_name: None,
+                updated_at: 11,
+            },
+            yezi_core::models::DownloadTask {
+                task_id: "acme/cancelled".to_string(),
+                downloaded_bytes: 50,
+                total_bytes: 100,
+                speed_bytes_per_sec: 0,
+                state: "cancelled".to_string(),
+                message: None,
+                file_name: None,
+                updated_at: 12,
+            },
+        ],
+        |_| DownloadTaskMeta::default(),
+    );
+
+    let unverified = ds.get("acme/unverified").unwrap();
+    assert_eq!(unverified.status, DownloadTaskStatus::Completed);
+    assert_eq!(unverified.verified, Some(false));
+    assert_eq!(
+        ds.get("acme/tampered").unwrap().status,
+        DownloadTaskStatus::Error
+    );
+    assert_eq!(
+        ds.get("acme/cancelled").unwrap().status,
+        DownloadTaskStatus::Cancelled
+    );
+
+    ds.clear_finished();
+    assert_eq!(ds.tasks().len(), 1);
+    assert!(ds.get("acme/active").is_some());
+}
+
+#[test]
+fn recent_views_mask_and_app_settings_parsing() {
+    let mut mask = RecentViewsMask::default();
+    let recents = vec![
+        yezi_core::services::RecentlyViewedApp {
+            summary: make_summary("acme/old", &["windows"]),
+            viewed_at: 100,
+        },
+        yezi_core::services::RecentlyViewedApp {
+            summary: make_summary("acme/reopened", &["linux"]),
+            viewed_at: 100,
+        },
+    ];
+    mask.mark_cleared(&recents, 200);
+    assert!(mask.filter_items(recents.clone()).is_empty());
+    assert!(mask.unmask_app("ACME/REOPENED", 300_000));
+
+    let roundtrip = RecentViewsMask::from_json(Some(&mask.to_json()));
+    let kept = roundtrip.filter_items(recents);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].summary.core.id, "acme/reopened");
+
+    let mut raw_settings = HashMap::new();
+    raw_settings.insert("theme".to_string(), "dark".to_string());
+    raw_settings.insert("language".to_string(), "en-US".to_string());
+    raw_settings.insert("detail_cache_ttl_minutes".to_string(), "0".to_string());
+    raw_settings.insert("show_custom".to_string(), "false".to_string());
+    let parsed = AppSettings::from_persisted(&raw_settings);
+    assert_eq!(parsed.theme, theme::ThemePreference::Dark);
+    assert_eq!(parsed.language, Locale::EnUs);
+    assert_eq!(parsed.detail_cache_ttl_minutes, 0);
+    assert!(!parsed.show_custom);
+}
+
+#[gpui::test]
+async fn app_store_home_search_counts_and_toggle_favorite_failure_keeps_state(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            // 隔离校验：搜索仅更新 search_local_apps + online_apps，不裁剪全量目录
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/one", &["windows"]),
+                make_summary("acme/two", &["macos"]),
+                make_summary("acme/three", &["linux"]),
+            ]);
+            s.set_search_query("one", cx);
+            s.set_search_local_apps(vec![make_summary("acme/one", &["windows"])], cx);
+            s.set_online_apps(
+                vec![
+                    make_summary("acme/one", &["windows"]),
+                    make_summary("acme/online-lin", &["linux"]),
+                ],
+                cx,
+            );
+
+            assert_eq!(s.full_merged_catalog_apps().len(), 3);
+            // Home 搜索态侧栏平台计数按去重合并的搜索结果统计
+            let home_search_counts = s.sidebar_platform_counts();
+            assert_eq!(home_search_counts.windows, 1);
+            assert_eq!(home_search_counts.linux, 1);
+            assert_eq!(home_search_counts.macos, 0);
+
+            // 切出 Home 自动回落全库计数
+            s.navigate(ViewType::Installed, cx);
+            let fallback_counts = s.sidebar_platform_counts();
+            assert_eq!(fallback_counts.windows, 1);
+            assert_eq!(fallback_counts.macos, 1);
+            assert_eq!(fallback_counts.linux, 1);
+
+            // 合法收藏切换持久化并更新 favorite_ids；非法 ID 拒绝且不写入
+            s.toggle_favorite("acme/one", false, cx);
+            assert!(s.library.favorite_ids.contains("acme/one"));
+            s.toggle_favorite("not a valid id", false, cx);
+            assert!(!s.library.favorite_ids.contains("not a valid id"));
+        });
+    });
+}

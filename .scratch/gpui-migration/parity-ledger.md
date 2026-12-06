@@ -78,36 +78,36 @@
 | 2 | `src/App.tsx` | Group 2 Issue 01 / 06 | `crates/yezi-gpui/src/app.rs` | `3ce119d` | todo |
 | 3 | `src/main.tsx` | Group 2 Issue 01 | `crates/yezi-gpui/src/main.rs` | `3ce119d` | todo |
 | 4 | `src/vite-env.d.ts` | 不迁移 | Vite 构建声明，纯 Rust 无对应物 | `3ce119d` | retired |
-| 5 | `src/types/index.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/models.rs` + `crates/yezi-gpui/src/stores/` | `3ce119d` | todo |
+| 5 | `src/types/index.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/models.rs` + `crates/yezi-gpui/src/stores/{navigation,library_store,download_store}.rs` | `3ce119d` | done |
 | 6 | `src/i18n.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs` | `3ce119d` | done |
 | 7 | `src/locales/en-US.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/en-US.json` | `3ce119d` | done |
 | 8 | `src/locales/zh-CN.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/zh-CN.json` | `3ce119d` | done |
-| 9 | `src/useAppSettings.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/settings_store.rs` | `3ce119d` | todo |
+| 9 | `src/useAppSettings.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs`（`AppSettings`）+ `app_store.rs` | `3ce119d` | done |
 | 10 | `src/useToasts.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`ToastStore`） | `3ce119d` | done |
-| 11 | `src/app/AppContext.tsx` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` | `3ce119d` | todo |
+| 11 | `src/app/AppContext.tsx` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs`（`AppStore`） | `3ce119d` | done |
 | 12 | `src/app/InstallConfirmDialog.tsx` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/install_confirm.rs` | `3ce119d` | todo |
 | 13 | `src/app/favoritesUncataloged.ts` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/uncataloged.rs` | `3ce119d` | todo |
-| 14 | `src/app/selectors.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | todo |
-| 15 | `src/app/selectorsCatalog.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors_catalog.rs` | `3ce119d` | todo |
-| 16 | `src/app/selectorsPlatform.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors_platform.rs` | `3ce119d` | todo |
-| 17 | `src/app/hooks/mountCtx.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` | `3ce119d` | todo |
-| 18 | `src/app/hooks/useAppSubscriptions.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/event_bridge.rs` | `3ce119d` | todo |
-| 19 | `src/app/hooks/useCatalogLists.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs` | `3ce119d` | todo |
+| 14 | `src/app/selectors.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | done |
+| 15 | `src/app/selectorsCatalog.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | done |
+| 16 | `src/app/selectorsPlatform.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | done |
+| 17 | `src/app/hooks/mountCtx.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs`（`CoreEventSubscription` 与 `WeakEntity` 生命周期） | `3ce119d` | done |
+| 18 | `src/app/hooks/useAppSubscriptions.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` + `app_event.rs` | `3ce119d` | done |
+| 19 | `src/app/hooks/useCatalogLists.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs` | `3ce119d` | done |
 | 20 | `src/app/hooks/useCustomApps.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/` | `3ce119d` | todo |
 | 21 | `src/app/hooks/useCustomScanDirs.ts` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/` | `3ce119d` | todo |
 | 22 | `src/app/hooks/useDeepLink.ts` | Group 5 Issue 06 | `crates/yezi-gpui/src/deep_link.rs` | `3ce119d` | todo |
 | 23 | `src/app/hooks/useDetailCacheSync.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` | `3ce119d` | todo |
-| 24 | `src/app/hooks/useDownloadTasks.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/download_store.rs` | `3ce119d` | todo |
+| 24 | `src/app/hooks/useDownloadTasks.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/download_store.rs` | `3ce119d` | done |
 | 25 | `src/app/hooks/useInstallState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/install_store.rs` | `3ce119d` | todo |
 | 26 | `src/app/hooks/useMoveInToDraft.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/` | `3ce119d` | todo |
 | 27 | `src/app/hooks/useMyAppsState.ts` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/` | `3ce119d` | todo |
-| 28 | `src/app/hooks/usePlatformBackfill.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs` | `3ce119d` | todo |
-| 29 | `src/app/hooks/usePlatformFilter.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/filter_store.rs` | `3ce119d` | todo |
-| 30 | `src/app/hooks/useReportPlatformCounts.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/selectors_platform.rs` | `3ce119d` | todo |
+| 28 | `src/app/hooks/usePlatformBackfill.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
+| 29 | `src/app/hooks/usePlatformFilter.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` | `3ce119d` | done |
+| 30 | `src/app/hooks/useReportPlatformCounts.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
 | 31 | `src/app/hooks/useSearchState.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
-| 32 | `src/app/hooks/useUpdatesState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/update_store.rs` | `3ce119d` | todo |
-| 33 | `src/app/hooks/useViewScrollMemory.ts` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/scroll_memory.rs` | `3ce119d` | todo |
-| 34 | `src/app/hooks/useWatchState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/watch_store.rs` | `3ce119d` | todo |
+| 32 | `src/app/hooks/useUpdatesState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
+| 33 | `src/app/hooks/useViewScrollMemory.ts` | Group 2 Issue 06 | `crates/yezi-gpui/src/stores/navigation.rs`（`NavigationStore::scroll_offsets`）+ `shell/` | `3ce119d` | todo |
+| 34 | `src/app/hooks/useWatchState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
 | 35 | `src/components/AffinityPrivacyRow.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | todo |
 | 36 | `src/components/AppCard.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/primitives/app_card.rs` | `3ce119d` | todo |
 | 37 | `src/components/AppDetailModal/AssetList.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/asset_list.rs` | `3ce119d` | todo |
@@ -159,7 +159,7 @@
 | 83 | `src/components/moveInState.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/move_in.rs` | `3ce119d` | todo |
 | 84 | `src/components/useFeedbackState.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`FeedbackState`） | `3ce119d` | done |
 | 85 | `src/components/useModalA11y.ts` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | todo |
-| 86 | `src/config/projectConfig.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/config/mod.rs`（直接读取 `config.toml`） | `3ce119d` | todo |
+| 86 | `src/config/projectConfig.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/config/mod.rs`（直接读取 `config.toml`） | `3ce119d` | done |
 | 87 | `src/data/builtin-alternatives.json` | Group 1 Issue 01 | 迁入 `crates/yezi-core/src/github/builtin-alternatives.json`（由 `alternatives.rs` 嵌入） | `3ce119d` | done |
 | 88 | `src/demo/alternatives.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
 | 89 | `src/demo/demoState.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
@@ -179,11 +179,11 @@
 | 103 | `src/lib/lazyNamed.ts` | 不迁移 | React `lazy()` 包装，纯 Rust 无对应物 | `3ce119d` | retired |
 | 104 | `src/lib/motion.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/motion.rs` | `3ce119d` | todo |
 | 105 | `src/lib/pendingPrefs.ts` | Group 1 Issue 03 / Group 4 Issue 03 | `crates/yezi-core/src/db/settings.rs`（`ui_prefs`） | `3ce119d` | todo |
-| 106 | `src/lib/platformFilter.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-gpui/src/stores/filter_store.rs` + `ui_prefs` | `3ce119d` | todo |
+| 106 | `src/lib/platformFilter.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `ui_prefs` | `3ce119d` | done |
 | 107 | `src/lib/serializedKeyWriter.ts` | Group 2 Issue 05 | Rust 串行任务/Mutex 替代 | `3ce119d` | todo |
 | 108 | `src/lib/utf8.ts` | 不迁移 | Rust 原生 UTF-8 字符串切片 | `3ce119d` | retired |
 | 109 | `src/lib/z-log.ts` | Group 1 Issue 04 | `crates/yezi-core/src/z_log.rs`（不再经过 WebView 转发） | `3ce119d` | todo |
-| 110 | `src/services/api.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-core/src/services/`（进程内直接调用） | `3ce119d` | todo |
+| 110 | `src/services/api.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-core/src/services/facades.rs`（进程内直接调用） | `3ce119d` | done |
 | 111 | `src/services/api/catalog.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`CatalogFacade` / `DetailFacade` / `CustomAppsFacade` / `TrendsFacade`） | `3ce119d` | done |
 | 112 | `src/services/api/client.ts` | 不迁移 | Tauri JSON-IPC 客户端已消除 | `3ce119d` | retired |
 | 113 | `src/services/api/installer.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`InstallerFacade` / `UpdatesFacade` / `ScannerFacade`） | `3ce119d` | done |
@@ -196,8 +196,8 @@
 | 120 | `src/services/feed.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs` | `3ce119d` | todo |
 | 121 | `src/services/iconStore.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/stores/icon_store.rs`（`IconStore`） | `3ce119d` | done |
 | 122 | `src/services/iconTone.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/icon_tone.rs` | `3ce119d` | todo |
-| 123 | `src/services/normalizeId.ts` | Group 2 Issue 05 | `crates/yezi-core/src/repositories/` / `stores/` | `3ce119d` | todo |
-| 124 | `src/services/recentViewsMask.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-gpui/src/stores/recent_views.rs`（`ui_prefs`） | `3ce119d` | todo |
+| 123 | `src/services/normalizeId.ts` | Group 2 Issue 05 | `crates/yezi-core/src/forge/coord.rs`（`canonical_lookup_id`）+ `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | done |
+| 124 | `src/services/recentViewsMask.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs`（`RecentViewsMask` + `ui_prefs`） | `3ce119d` | done |
 | 125 | `src/services/repoEnrichCache.ts` | Group 2 Issue 05 / Group 3 Issue 04 | `crates/yezi-gpui/src/stores/repo_enrich_cache.rs` | `3ce119d` | todo |
 | 126 | `src/services/search/onlineRows.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
 | 127 | `src/services/search/searchListCache.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
@@ -321,30 +321,30 @@
 |---|---|---|---|
 | 1 | `src/App.deepLinkInstallGuard.test.tsx` | Group 5 Issue 01 + Issue 06（`InstallConfirmDialog` 深链门禁测试） | todo |
 | 2 | `src/App.ignoreUpdate.test.tsx` | Group 4 Issue 01 + Group 5 Issue 04（忽略更新状态联动测试） | todo |
-| 3 | `src/App.platformFilter.test.tsx` | Group 2 Issue 05（`AppStore` 平台筛选测试） | todo |
-| 4 | `src/App.platformGuard.test.tsx` | Group 2 Issue 05（平台切换/重置守卫测试） | todo |
+| 3 | `src/App.platformFilter.test.tsx` | Group 2 Issue 05（`stores::tests::platform_filter_empty_set_and_json_persistence_parity` & `platform_filter_persists_to_ui_prefs_and_restores_across_restart`） | done |
+| 4 | `src/App.platformGuard.test.tsx` | Group 2 Issue 05（`stores::tests::platform_filter_empty_set_and_json_persistence_parity`） | done |
 | 5 | `src/App.searchPlatformCounts.test.tsx` | Group 3 Issue 02（搜索结果平台计数测试） | todo |
 | 6 | `src/App.settings.test.tsx` | Group 4 Issue 04（设置持久化与回滚测试） | todo |
 | 7 | `src/App.starredMoveIn.test.tsx` | Group 4 Issue 02 + Issue 03（Starred 移入 Pending 草稿测试） | todo |
 | 8 | `src/App.toasts.test.tsx` | Group 2 Issue 04（`components::feedback::tests::toast_store_enforces_timeouts_dedupe_and_manual_dismiss`） | done |
-| 9 | `src/App.toggleFavoriteFailure.test.tsx` | Group 2 Issue 05（收藏失败回滚与提示测试） | todo |
+| 9 | `src/App.toggleFavoriteFailure.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_home_search_counts_and_toggle_favorite_failure_keeps_state`） | done |
 | 10 | `src/App.watchNotifications.test.tsx` | Group 2 Issue 05 + Group 4 Issue 02（关注仓库新版本通知测试） | todo |
 | 11 | `src/app/favoritesUncataloged.test.ts` | Group 4 Issue 02（未收录收藏合并测试） | todo |
-| 12 | `src/app/hooks/useAppSubscriptions.test.tsx` | Group 2 Issue 05（`CoreEvent` 订阅桥接与 Lagged 重拉测试） | todo |
+| 12 | `src/app/hooks/useAppSubscriptions.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` & `lagged_core_event_pump_preserves_terminal_downloads_in_app_store`） | done |
 | 13 | `src/app/hooks/useCustomApps.test.tsx` | Group 4 Issue 03（自定义应用列表状态测试） | todo |
 | 14 | `src/app/hooks/useDeepLink.test.tsx` | Group 5 Issue 06（7 路由深链分发测试） | todo |
 | 15 | `src/app/hooks/useDetailCacheSync.test.tsx` | Group 2 Issue 05（详情更新写穿缓存测试） | todo |
 | 16 | `src/app/hooks/useInstallState.test.tsx` | Group 2 Issue 05（安装状态与下载进度聚合测试） | todo |
 | 17 | `src/app/hooks/useMyAppsState.test.tsx` | Group 4 Issue 01（我的应用状态与 Tab 计数测试） | todo |
-| 18 | `src/app/hooks/usePlatformBackfill.test.tsx` | Group 2 Issue 05（在线搜索/Starred 平台标签回填测试） | todo |
-| 19 | `src/app/hooks/useReportPlatformCounts.test.tsx` | Group 2 Issue 05（`selectors_platform` 计数上报测试） | todo |
+| 18 | `src/app/hooks/usePlatformBackfill.test.tsx` | Group 2 Issue 05（`stores::tests::lazy_backfill_platforms_confirms_cached_empty_as_other`） | done |
+| 19 | `src/app/hooks/useReportPlatformCounts.test.tsx` | Group 2 Issue 05（`stores::tests::navigation_and_view_platform_counts_slot_reset_on_switch`） | done |
 | 20 | `src/app/hooks/useSearchState.test.tsx` | Group 3 Issue 02（搜索防抖、本地+在线双阶段测试） | todo |
-| 21 | `src/app/hooks/useUpdatesState.test.tsx` | Group 2 Issue 05（更新检查进度与状态测试） | todo |
+| 21 | `src/app/hooks/useUpdatesState.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` & `sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_chain`） | done |
 | 22 | `src/app/hooks/useViewScrollMemory.test.tsx` | Group 2 Issue 06（视图滚动位置记忆测试） | todo |
 | 23 | `src/app/hooks/useWatchState.test.tsx` | Group 2 Issue 05（Watch 列表与刷新测试） | todo |
 | 24 | `src/app/navigation.test.ts` | Group 2 Issue 06（侧边栏 9 视图导航路由测试） | todo |
-| 25 | `src/app/selectors.localBadge.test.tsx` | Group 2 Issue 05（本地已装角标归属口径测试） | todo |
-| 26 | `src/app/selectors.platformCounts.test.tsx` | Group 2 Issue 05（双维平台计数测试） | todo |
+| 25 | `src/app/selectors.localBadge.test.tsx` | Group 2 Issue 05（`stores::tests::catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation`） | done |
+| 26 | `src/app/selectors.platformCounts.test.tsx` | Group 2 Issue 05（`stores::tests::search_query_never_trims_full_catalog_favorites_or_installed_counts`, `sidebar_pending_count_equals_draft_plus_to_submit_plus_submitted`, `app_store_home_search_counts_and_toggle_favorite_failure_keeps_state`） | done |
 | 27 | `src/components/AffinityPrivacyRow.test.tsx` | Group 3 Issue 01（推荐隐私开关行测试） | todo |
 | 28 | `src/components/AppCard.a11y.test.tsx` | Group 2 Issue 06（`AppCard` 交互与无障碍/焦点测试） | todo |
 | 29 | `src/components/AppCard.movein.test.tsx` | Group 2 Issue 06 + Group 4 Issue 03（卡片移入按钮状态测试） | todo |
@@ -393,8 +393,8 @@
 | 72 | `src/demo/mockImportGraph.test.ts` | 失效原因：Demo mock（Vite demo import 图校验已删除） | todo |
 | 73 | `src/demo/seed.test.ts` | 失效原因：Demo mock（Live Demo 种子数据测试已删除） | todo |
 | 74 | `src/i18n.test.ts` | Group 2 Issue 03（`crates/yezi-gpui/src/i18n.rs::tests`） | done |
-| 75 | `src/lib/platformFilter.lifecycle.test.ts` | Group 2 Issue 05（平台筛选与 `ui_prefs` 生命周期测试） | todo |
-| 76 | `src/lib/platformFilter.test.ts` | Group 2 Issue 05（平台筛选归一化与序列化测试） | todo |
+| 75 | `src/lib/platformFilter.lifecycle.test.ts` | Group 2 Issue 05（`stores::tests::platform_load_state_three_states_and_loading_filter_rules` & `lazy_backfill_platforms_confirms_cached_empty_as_other`） | done |
+| 76 | `src/lib/platformFilter.test.ts` | Group 2 Issue 05（`stores::tests::platform_filter_empty_set_and_json_persistence_parity`） | done |
 | 77 | `src/lib/serializedKeyWriter.test.ts` | Group 2 Issue 05（串行持久化写入保序测试） | todo |
 | 78 | `src/lib/z-log.test.ts` | 失效原因：WebView/JSON-IPC（WebView console 转发 `z-log.ts` 已取消）；Rust 独立日志测试在 Group 1 Issue 04 | todo |
 | 79 | `src/services/api/catalog.allowlist.test.ts` | 失效原因：JSON-IPC（前端 IPC 参数白名单测试）；Rust `services::catalog_*` 强类型签名替代 | todo |
@@ -413,8 +413,8 @@
 | 92 | `src/services/iconStore.patch-red.test.ts` | Group 2 Issue 04（`IconStore` 增量 patch 回归测试） | todo |
 | 93 | `src/services/iconStore.url-keys.test.ts` | Group 2 Issue 04（`stores::icon_store::tests::is_local_image_path_rejects_remote_http_and_data_uris`） | done |
 | 94 | `src/services/iconTone.test.ts` | Group 2 Issue 04（图标明暗度/反色计算测试） | todo |
-| 95 | `src/services/normalizeId.test.ts` | Group 2 Issue 05（应用 ID 规范化测试） | todo |
-| 96 | `src/services/recentViewsMask.test.ts` | Group 2 Issue 05（最近浏览屏蔽列表掩码测试） | todo |
+| 95 | `src/services/normalizeId.test.ts` | Group 2 Issue 05（`yezi_core::forge::tests` + `stores::tests::catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation`） | done |
+| 96 | `src/services/recentViewsMask.test.ts` | Group 2 Issue 05（`stores::tests::recent_views_mask_and_app_settings_parsing`） | done |
 | 97 | `src/services/repoEnrichCache.test.ts` | Group 2 Issue 05（跨页面仓库富化缓存测试） | todo |
 | 98 | `src/services/search/searchListCache.patch.test.ts` | Group 3 Issue 02（搜索列表缓存增量更新测试） | todo |
 | 99 | `src/services/starred/starredCache.test.ts` | Group 4 Issue 02（Starred L2 缓存读写测试） | todo |
@@ -433,7 +433,7 @@
 | 112 | `src/styles/gridBreakpoints.test.ts` | Group 2 Issue 06（响应式网格断点测试） | todo |
 | 113 | `src/styles/modalLayers.test.ts` | Group 5 Issue 01（弹窗 z-index/层级栈测试） | todo |
 | 114 | `src/styles/tokens.parity.test.ts` | Group 2 Issue 02（`theme::tests::light_palette_matches_baseline_tokens_css` & `dark_palette_matches_baseline_tokens_css`） | done |
-| 115 | `src/useAppSettings.test.tsx` | Group 2 Issue 05（全局设置加载与持久化测试） | todo |
+| 115 | `src/useAppSettings.test.tsx` | Group 2 Issue 05（`stores::tests::recent_views_mask_and_app_settings_parsing`） | done |
 | 116 | `src/utils/appHelper.assets.test.ts` | Group 2 Issue 05（资产匹配与格式辅助测试） | todo |
 | 117 | `src/utils/appHelper.homepage.test.ts` | Group 2 Issue 05（主页 URL 提取与规范化测试） | todo |
 | 118 | `src/utils/browserLockdown.test.ts` | 失效原因：WebView（浏览器右键/F5/DevTools 屏蔽测试，GPUI 无浏览器壳） | todo |
