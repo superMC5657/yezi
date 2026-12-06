@@ -8,13 +8,13 @@ use std::sync::OnceLock;
 
 use super::models::CatalogItem;
 
-const BUILTIN_ALTERNATIVES_JSON: &str = include_str!("../../../src/data/builtin-alternatives.json");
+const BUILTIN_ALTERNATIVES_JSON: &str = include_str!("builtin-alternatives.json");
 
 fn builtin_map() -> &'static HashMap<String, Vec<String>> {
     static MAP: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
     MAP.get_or_init(|| {
         serde_json::from_str::<HashMap<String, Vec<String>>>(BUILTIN_ALTERNATIVES_JSON)
-            .expect("src/data/builtin-alternatives.json 必须为合法的 JSON 字典")
+            .expect("builtin-alternatives.json 必须为合法的 JSON 字典")
             .into_iter()
             .map(|(k, v)| (k.trim().to_ascii_lowercase(), v))
             .collect()

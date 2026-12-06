@@ -277,15 +277,12 @@ pub struct DownloadProgressPayload {
 }
 
 impl DownloadProgressPayload {
-    pub const EVENT_NAME: &str = "yezi://download-progress";
-
-    pub fn emit(&self, app_handle: &tauri::AppHandle) {
-        use tauri::Emitter;
-        let _ = app_handle.emit(Self::EVENT_NAME, self);
+    pub fn emit(&self, hub: &crate::events::EventHub) {
+        hub.emit(crate::events::CoreEvent::DownloadProgress(self.clone()));
     }
 
     pub fn emit_state(
-        app_handle: &tauri::AppHandle,
+        hub: &crate::events::EventHub,
         task_id: &str,
         state: &str,
         message: Option<String>,
@@ -300,7 +297,7 @@ impl DownloadProgressPayload {
             message,
             file_name,
         }
-        .emit(app_handle);
+        .emit(hub);
     }
 }
 

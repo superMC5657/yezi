@@ -13,3 +13,9 @@ By submitting a pull request, patch, or other contribution to this repository, y
 3. You grant the project maintainer (`superMC`) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, redistribute, and sublicense your contribution under alternative licenses, including commercial licenses.
 
 This ensures the project stays open source under `GPL-3.0-only` while allowing the maintainer to sustain development through commercial licensing.
+
+## Development
+
+- Workspace layout: `crates/yezi-core` (UI-free core library) and `crates/yezi-gpui` (native GPUI desktop client, binary `yezi`).
+- Shared configuration and seed catalog live at the repository root (`config.toml`, `catalog.json`).
+- Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` before submitting changes.

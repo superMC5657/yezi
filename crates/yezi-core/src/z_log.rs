@@ -1,7 +1,6 @@
-//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 LogDir（dev 模式附加 Stdout 与 Webview）。
+//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 LogDir（Issue 04 补齐独立滚动日志器）。
 
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
 
 /// 日志保留天数。
 pub const KEEP_DAYS: u64 = 14;
@@ -24,49 +23,38 @@ pub fn short_level(level: log::Level) -> &'static str {
     }
 }
 
-/// 将 Webview 前端消息中的已知子标签提取为规范 `(domain_tag, prefix, body)`，
-/// 消除 `[LVL][ui] [trends] ...` / `[LVL][ui] [onerror] ...` 重复方括号前缀。
-pub fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &str) {
-    if let Some(rest) = msg.strip_prefix("[trends] ") {
-        return ("trends", "", rest);
-    }
-    for (bracketed, plain) in [
-        ("[onerror] ", "onerror "),
-        ("[unhandledrejection] ", "unhandledrejection "),
-        ("[ipc-args] ", "ipc-args "),
-        ("[demo-mock] ", "demo-mock "),
-    ] {
-        if let Some(rest) = msg.strip_prefix(bracketed) {
-            return ("ui", plain, rest);
-        }
-    }
-    ("ui", "", msg)
-}
-
-/// 将 Rust 模块路径与 Webview 目标统一映射为紧凑领域标签。
+/// 将 Rust 模块路径统一映射为紧凑领域标签。
 pub fn domain_tag(target: &str) -> &str {
     if target.starts_with("webview") {
         return "ui";
     }
     let stripped = target
-        .strip_prefix("yezi_lib::")
+        .strip_prefix("yezi_core::")
+        .or_else(|| target.strip_prefix("yezi_lib::"))
         .or_else(|| target.strip_prefix("yezi::"))
         .unwrap_or(target);
 
     match stripped {
         "app" | "z_log" | "config" | "db::schema" | "lib" | "" | "commands::history"
-        | "commands::system" => "app",
+        | "commands::system" | "services::history" | "services::system" => "app",
         "catalog"
         | "commands::catalog_sync"
         | "commands::catalog_custom"
+        | "services::catalog_sync"
+        | "services::catalog_custom"
         | "github::catalog_service"
         | "db::custom_apps" => "catalog",
-        "launchpad" | "commands::launchpad" | "db::launchpad" | "github::discussions" => {
-            "launchpad"
+        "launchpad"
+        | "commands::launchpad"
+        | "services::launchpad"
+        | "db::launchpad"
+        | "github::discussions" => "launchpad",
+        "search" | "commands::catalog_search" | "services::catalog_search" | "github::search" => {
+            "search"
         }
-        "search" | "commands::catalog_search" | "github::search" => "search",
         "detail"
         | "commands::catalog_detail"
+        | "services::catalog_detail"
         | "github::detail_fetch"
         | "github::readme_fetch"
         | "github::release_fetch"
@@ -76,17 +64,21 @@ pub fn domain_tag(target: &str) -> &str {
         "trends" => "trends",
         "download"
         | "commands::installer_download"
+        | "services::installer_download"
         | "installer::downloader_http"
         | "installer::downloader_progress" => "download",
         "installer"
         | "commands::installer_install"
         | "commands::installer_uninstall"
         | "commands::installer_query"
+        | "services::installer_install"
+        | "services::installer_uninstall"
+        | "services::installer_query"
         | "release_assets" => "installer",
-        "updater" | "commands::updates_check" => "updater",
-        "scanner" | "commands::scanner" => "scanner",
-        "oauth" | "commands::oauth" => "oauth",
-        "network" | "commands::network" | "mirror" => "network",
+        "updater" | "commands::updates_check" | "services::updates_check" => "updater",
+        "scanner" | "commands::scanner" | "services::scanner" => "scanner",
+        "oauth" | "commands::oauth" | "services::oauth" => "oauth",
+        "network" | "commands::network" | "services::network" | "mirror" => "network",
         "ui" => "ui",
         other => {
             if other.starts_with("forge::") {
@@ -111,66 +103,6 @@ pub fn domain_tag(target: &str) -> &str {
 /// 运行时是否处于诊断模式（Dev 默认 Debug，或 Release 通过 `YEZI_LOG=debug` 开启）。
 pub fn is_dev_mode() -> bool {
     log::log_enabled!(log::Level::Debug)
-}
-
-/// 初始化日志插件（写盘前统一经 `redact` 脱敏，Release 仅写 LogDir，Dev 附加 Stdout 与 Webview）。
-pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
-
-    let logging = &crate::config::get_project_config().logging;
-    let max_file_size = (logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
-    let keep_count = logging.rotation_keep_count.max(1);
-
-    let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-    let builder = Builder::default()
-        .max_file_size(max_file_size)
-        .rotation_strategy(RotationStrategy::KeepSome(keep_count))
-        .timezone_strategy(TimezoneStrategy::UseLocal)
-        .format(move |out, message, record| {
-            let now = time::OffsetDateTime::now_local()
-                .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-            let clean = redact(&message.to_string());
-            let (tag, prefix, body) = if record.target().starts_with("webview") {
-                resolve_webview_tag_and_body(&clean)
-            } else {
-                (domain_tag(record.target()), "", clean.as_str())
-            };
-            out.finish(format_args!(
-                "[{}][{}][{}] {}{}",
-                now.format(&format).unwrap_or_default(),
-                short_level(record.level()),
-                tag,
-                prefix,
-                body
-            ))
-        })
-        .level_for("reqwest", log::LevelFilter::Warn)
-        .level_for("hyper", log::LevelFilter::Warn)
-        .level_for("tao", log::LevelFilter::Warn)
-        .level_for("wry", log::LevelFilter::Warn)
-        .level_for("h2", log::LevelFilter::Warn)
-        .level_for("rustls", log::LevelFilter::Warn)
-        .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
-        .level_for("tauri_plugin_log", log::LevelFilter::Warn);
-
-    #[cfg(debug_assertions)]
-    {
-        builder
-            .level(resolve_level(log::LevelFilter::Debug))
-            .targets([
-                Target::new(TargetKind::Stdout),
-                Target::new(TargetKind::LogDir { file_name: None }),
-                Target::new(TargetKind::Webview),
-            ])
-            .build()
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        builder
-            .level(resolve_level(log::LevelFilter::Info))
-            .targets([Target::new(TargetKind::LogDir { file_name: None })])
-            .build()
-    }
 }
 
 /// 会话 ID：进程级 `OnceLock` 生成一次，仅用于启动横幅。
@@ -631,17 +563,6 @@ pub fn install_panic_hook() {
     });
 }
 
-/// 获取 LogDir 路径（前端设置页 / 问题反馈用）。
-#[tauri::command]
-pub fn zlog_get_dir(app: AppHandle) -> crate::AppResult<String> {
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
-    let _ = std::fs::create_dir_all(&dir);
-    Ok(dir.to_string_lossy().to_string())
-}
-
 fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, String> {
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -697,31 +618,10 @@ fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, Strin
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 导出日志包：弹出系统保存文件对话框（默认目录指向 `LogDir`），把 `LogDir` 内日志脱敏打成 zip 并返回文件路径；取消时返回 `None`。
-#[tauri::command]
-pub async fn zlog_export_bundle(app: AppHandle) -> crate::AppResult<Option<String>> {
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
-    std::fs::create_dir_all(&log_dir)?;
-    let stamp = crate::now_secs();
-    let default_name = format!("yezi-logs-{}.zip", stamp);
-
-    let res = tokio::task::spawn_blocking(move || {
-        let picked = rfd::FileDialog::new()
-            .set_directory(&log_dir)
-            .set_file_name(&default_name)
-            .add_filter("ZIP", &["zip"])
-            .save_file();
-        let Some(out_path) = picked else {
-            return Ok(None);
-        };
-        write_log_bundle_zip(&log_dir, &out_path).map(Some)
-    })
-    .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?;
-    Ok(res?)
+/// 将 `log_dir` 内日志脱敏打包到 `out_path`（目标路径由 UI 层文件对话框提供）。
+pub fn export_log_bundle(log_dir: &Path, out_path: &Path) -> crate::AppResult<String> {
+    std::fs::create_dir_all(log_dir)?;
+    write_log_bundle_zip(log_dir, out_path).map_err(crate::AppError::new)
 }
 
 #[cfg(test)]

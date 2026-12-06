@@ -1,12 +1,12 @@
-# CI: 前端与跨平台 Rust 门禁（同轨运行与产物单源复用）
-# 触发: main 分支 push、PR 与手动调度
+# CI: 跨平台 Rust 工作区门禁
+# 触发: main / gpui 分支 push、PR 与手动调度
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, gpui]
   pull_request:
-    branches: [main]
+    branches: [main, gpui]
   workflow_dispatch:
 
 concurrency:
@@ -17,41 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # Job 1: 前端质量检查与打包，上传 dist/ 作为单源产物
-  quality:
-    name: Frontend Quality & Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Frontend Check (lint + typecheck + test)
-        run: pnpm check
-
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Upload frontend dist
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-dist
-          path: dist
-          if-no-files-found: error
-          compression-level: 1
-
-  # Job 2: 跨平台 Rust 门禁免装前端环境，直接复用 frontend-dist
   rust:
     name: Rust Gate (${{ matrix.os }})
-    needs: [quality]
     strategy:
       fail-fast: false
       matrix:
@@ -68,8 +35,8 @@ jobs:
           Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
           Add-MpPreference -ExclusionPath "$HOME\.cargo" -ErrorAction SilentlyContinue
 
-      # Tauri v2 Linux 系统依赖（剔除推荐包加速安装，换源规避 Azure 节点限速）
-      - name: Install Tauri Linux system dependencies
+      # 基础 Linux 构建依赖（GPUI 图形依赖在 Group 2 Issue 01 补齐）
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list || true
@@ -77,30 +44,21 @@ jobs:
             sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           fi
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file patchelf libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      # 下载前端单源产物供 tauri build.rs / generate_context 校验
-      - name: Download frontend dist
-        uses: actions/download-artifact@v8
-        with:
-          name: frontend-dist
-          path: dist
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       # 代码格式检查单平台运行即可，避免 Windows/macOS 重复执行
       - name: Rust Format
         if: runner.os == 'Linux'
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        run: cargo fmt --all -- --check
 
       - name: Rust Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Cargo tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --workspace

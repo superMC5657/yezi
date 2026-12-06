@@ -1,6 +1,5 @@
 use crate::models::SyncCatalogResult;
 use crate::AppState;
-use tauri::State;
 
 /// 每日自动同步边界小时（UTC）：06:00 UTC（北京时间 14:00），错开上游每日构建窗口。
 pub const CATALOG_SYNC_RESET_UTC_HOUR: u8 = 6;
@@ -77,17 +76,15 @@ fn record_catalog_sync_cycle(db: &crate::db::Database, url: &str, cycle_day: &st
 }
 
 /// 收录清单同步：`force=Some(true)` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
-#[tauri::command]
 pub async fn sync_catalog(
-    state: State<'_, AppState>,
+    state: &AppState,
     force: Option<bool>,
 ) -> crate::AppResult<SyncCatalogResult> {
-    run_sync_catalog(&state, force.unwrap_or(false)).await
+    run_sync_catalog(state, force.unwrap_or(false)).await
 }
 
-/// 消费并清零启动后台清单同步待刷新标记（供前端订阅就绪后补齐订阅前已完成的更新通知）。
-#[tauri::command]
-pub fn consume_startup_catalog_synced(state: State<'_, AppState>) -> bool {
+/// 消费并清零启动后台清单同步待刷新标记（供 UI 订阅就绪后补齐订阅前已完成的更新通知）。
+pub fn consume_startup_catalog_synced(state: &AppState) -> bool {
     state
         .startup_catalog_synced
         .swap(false, std::sync::atomic::Ordering::AcqRel)

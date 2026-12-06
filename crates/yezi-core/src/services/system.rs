@@ -1,6 +1,5 @@
 use crate::models::DeepLinkAction;
 
-#[tauri::command]
 pub fn handle_deep_link(url: String) -> crate::AppResult<DeepLinkAction> {
     crate::deeplink::DeepLinkParser::parse(&url).ok_or_else(|| {
         // 失败 warn：只记首行短原因，不记完整 query / token。
@@ -28,7 +27,6 @@ where
 static CLI_DEEP_LINK_SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
     std::sync::OnceLock::new();
 
-#[tauri::command]
 pub fn get_cli_deep_link() -> Option<String> {
     let slot = CLI_DEEP_LINK_SLOT
         .get_or_init(|| std::sync::Mutex::new(find_cli_deep_link_in_args(std::env::args())));
@@ -174,7 +172,6 @@ pub fn open_desktop_path(path: &std::path::Path, select_file: bool) -> Result<bo
     }
 }
 
-#[tauri::command]
 pub fn open_url(url: String) -> crate::AppResult<bool> {
     Ok(open_external_url(&url)?)
 }

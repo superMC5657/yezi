@@ -88,7 +88,7 @@ fn test_resolve_icon_coord_variants_and_acceptance() {
     for c in cases {
         assert_eq!(
             resolve_icon_coord(c).is_ok(),
-            crate::commands::require_app_id(c).is_ok(),
+            crate::services::require_app_id(c).is_ok(),
             "acceptance diverged for {c}"
         );
     }

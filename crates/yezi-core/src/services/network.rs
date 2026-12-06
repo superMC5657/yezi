@@ -1,6 +1,5 @@
 use crate::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::State;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyTestResult {
@@ -9,7 +8,6 @@ pub struct ProxyTestResult {
     pub message: String,
 }
 
-#[tauri::command(rename_all = "camelCase")]
 pub async fn test_proxy(proxy_url: Option<String>) -> crate::AppResult<ProxyTestResult> {
     let (success, latency_ms, message, status, tested_url) =
         crate::mirror::MirrorManager::test_proxy_latency(proxy_url.as_deref()).await;
@@ -44,8 +42,7 @@ pub async fn test_proxy(proxy_url: Option<String>) -> crate::AppResult<ProxyTest
     })
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn switch_mirror(state: State<'_, AppState>, mirror_id: String) -> crate::AppResult<bool> {
+pub fn switch_mirror(state: &AppState, mirror_id: String) -> crate::AppResult<bool> {
     // 自定义镜像准入校验前置（https 强制 + 域名校验）：拒绝理由直达前端；
     // set_active_mirror 内部再校验一次兜底其它调用方。
     crate::mirror::validate_custom_proxy(&mirror_id)?;

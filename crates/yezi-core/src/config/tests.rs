@@ -36,7 +36,7 @@ fn test_embedded_config_parses_successfully() {
     assert_eq!(conf.limits.icon_fetch.pool, 5);
     assert_eq!(conf.limits.icon_fetch.total_timeout_secs, 15);
     assert!(!conf.oauth.default_client_id.is_empty());
-    assert_eq!(conf.catalog.local_path, "../catalog.json");
+    assert_eq!(conf.catalog.local_path, "catalog.json");
     assert!(!conf.catalog.default_source_url.is_empty());
     assert!(!conf.catalog.submit_issue_url.is_empty());
     assert_eq!(conf.logging.keep_days, 14);
@@ -62,7 +62,7 @@ fn external_relative_local_path_is_rebased_to_config_dir() {
     catalog.rebase_local_path(dir.path());
     assert_eq!(
         std::path::Path::new(&catalog.local_path),
-        dir.path().join("../catalog.json"),
+        dir.path().join("catalog.json"),
         "相对 local_path 应锚定到 config.toml 所在目录"
     );
 
@@ -640,7 +640,7 @@ fn serde_field_defaults_match_embedded_baseline() {
     );
     assert_eq!(
         embedded.catalog.submit_issue_url,
-        crate::commands::catalog_custom::CATALOG_REPO_ISSUES_URL
+        crate::services::catalog_custom::CATALOG_REPO_ISSUES_URL
     );
     assert_eq!(embedded.logging.keep_days, crate::z_log::KEEP_DAYS);
     assert_eq!(
