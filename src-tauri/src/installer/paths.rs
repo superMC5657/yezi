@@ -151,6 +151,51 @@ pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
     default_portable_base_dir().join(sanitize_dir_name(app_id))
 }
 
+/// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
+pub fn resolve_owned_portable_dirs(
+    app_id: &str,
+    custom_portable_dir: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(base) = custom_portable_dir {
+        let trimmed = base.trim();
+        if !trimmed.is_empty() {
+            dirs.push(dirs_or_fallback_with_base(app_id, Some(trimmed)));
+        }
+    }
+    let default_dir = dirs_or_fallback(app_id);
+    if !dirs.contains(&default_dir) {
+        dirs.push(default_dir);
+    }
+    dirs
+}
+
+/// 校验候选目录是否位于 YeZi 自建的隔离便携目录内（规范化后逐级路径比较）。
+pub fn is_owned_portable_dir(candidate: &std::path::Path, owned_dir: &std::path::Path) -> bool {
+    let Ok(canon_candidate) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(canon_owned) = std::fs::canonicalize(owned_dir) else {
+        return false;
+    };
+    if canon_candidate.starts_with(&canon_owned) {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        let cand = canon_candidate.to_string_lossy().to_lowercase();
+        let mut owned = canon_owned.to_string_lossy().to_lowercase();
+        while owned.ends_with('\\') || owned.ends_with('/') {
+            owned.pop();
+        }
+        if cand == owned {
+            return true;
+        }
+        cand.starts_with(&owned) && cand[owned.len()..].starts_with(['\\', '/'])
+    } else {
+        false
+    }
+}
+
 /// 当前用户桌面目录（`%USERPROFILE%\Desktop`，缺失时回退公共桌面）。
 #[cfg(target_os = "windows")]
 pub fn user_desktop_dir() -> PathBuf {
@@ -635,7 +680,7 @@ fn candidate_matches_install_path(cand: &RegUninstallCandidate, install_path: &s
     }
 
     // 3. UninstallString 主可执行文件父目录
-    let (uninst_exe, _) = super::executor::parse_uninstaller_command(&cand.uninstall_string);
+    let (uninst_exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
     if let Some(norm_exe) = normalize_win_path(&uninst_exe) {
         if let Some(uninst_dir) = parent_dir_of_norm(&norm_exe) {
             if dirs_overlap_strictly(&install_dir, &uninst_dir) {

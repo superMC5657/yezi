@@ -97,6 +97,8 @@ describe('useInstallState：安装流', () => {
       await rendered.result.current.handleInstallApp('acme/atlas');
     });
 
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'install');
+
     expect(rendered.result.current.installedApps).toHaveLength(1);
     expect(rendered.result.current.installedApps[0].app_name).toBe('Atlas');
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_success'), 'success');
@@ -117,6 +119,8 @@ describe('useInstallState：安装流', () => {
     await act(async () => {
       await rendered.result.current.handleInstallApp('acme/atlas');
     });
+
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'install');
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -391,7 +395,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
 
     await expect(outcomePromise).resolves.toBe('installed');
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', undefined, undefined, true);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', undefined, undefined, true, 'install');
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
   });
 
@@ -623,6 +627,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await act(async () => {
         await rendered.result.current.handleUpdateApp('Acme/Atlas');
       });
+      expect(mocks.installApp).toHaveBeenCalledWith('Acme/Atlas', undefined, undefined, undefined, 'update');
       expect(events).toContainEqual(['Acme/Atlas', 'acme/atlas']);
     } finally {
       window.removeEventListener('yezi:detail-cache-invalidate', listener);

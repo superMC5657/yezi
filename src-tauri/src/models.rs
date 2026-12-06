@@ -241,6 +241,8 @@ pub struct InstalledApp {
     pub version_source: VersionSource,
     pub installed_at: i64,
     pub install_method: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install_scope: String,
     pub install_path: String,
     pub asset_name: String,
     pub asset_sha256: String,

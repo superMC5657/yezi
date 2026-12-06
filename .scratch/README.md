@@ -1,6 +1,6 @@
 # YeZi Feature Specs & Issue Tracker 目录索引
 
-> 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **44 个特性与治理专题**及其演进取舍。
+> 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **45 个特性与治理专题**及其演进取舍。
 
 ---
 
@@ -61,7 +61,8 @@
 | **#41** | Phase 9: 全仓审计与纳管重塑 | [`041-code-review-2026-11-25`](./041-code-review-2026-11-25/spec.md) | 11-25 全仓 Swarm 审计与六轨并行修复（39 项发现 + 7 项测试缺口） | 2026-11-25 | `555a09e` | ADR-0004, 0015, 0025, 0027 | 12 / 12 Resolved |
 | **#42** | Phase 9: 全仓审计与纳管重塑 | [`042-custom-scan-paths-and-node-pm`](./042-custom-scan-paths-and-node-pm/spec.md) | 自定义本地扫描路径、内置便携回扫与 Node 全局包管理器纳管 | 2026-12-01 | `b315d97` | ADR-0004, 0028, 0033 | 6 / 6 已落地（工单仍标 `ready-for-agent`） |
 | **#43** | Phase 9: 全仓审计与纳管重塑 | [`043-developer-profile-redesign`](./043-developer-profile-redesign/spec.md) | 开发者主页二级视图重设计、GitHub 关注与账号权限分化 | 2026-12-04 | `ab2b0be` | ADR-0008, 0020 | 5 / 5 Resolved |
-| **#44** | Phase 10: 下载管理 | [`044-my-apps-downloads-tab-and-cancel`](./044-my-apps-downloads-tab-and-cancel/spec.md) | 「我的应用」下载分页与「应用详情」协同取消下载 | 2026-12-05 | `dc3088d` | ADR-0001, 0004, 0010, 0022 | 5 / 5 Resolved |
+| **#44** | Phase 10: 下载管理与统一安装引擎 | [`044-my-apps-downloads-tab-and-cancel`](./044-my-apps-downloads-tab-and-cancel/spec.md) | 「我的应用」下载分页与「应用详情」协同取消下载 | 2026-12-05 | `dc3088d` | ADR-0001, 0004, 0010, 0022 | 5 / 5 Resolved |
+| **#45** | Phase 10: 下载管理与统一安装引擎 | [`045-unified-installer-update-engine`](./045-unified-installer-update-engine/spec.md) | 统一跨平台安装与原位更新引擎（`src-tauri/src/installer/`） | 2026-12-06 | — | ADR-0004, 0028, 0033, 0035 | 7 / 7 已落地（工单仍标 `ready-for-agent`） |
 
 ---
 
@@ -257,15 +258,19 @@
 
 ---
 
-### Phase 10: 下载管理（2026-12-05）
+### Phase 10: 下载管理与统一安装引擎（2026-12-05 ~ 2026-12-07）
 
 #### #44 · `044-my-apps-downloads-tab-and-cancel`
 - **定位**：「我的应用」下载分页与「应用详情」协同取消下载（5 / 5 Resolved，`dc3088d`）。
 - **交付**：后端在 `AppState` 新增按规范 `app_id` 索引的 `DownloadRegistry` 与 `cancel_download` IPC，通过 `tokio::select!` + `watch::Receiver<bool>` 实现建连与流式落盘协同取消、清理 `.tmp` 文件并禁止取消触发镜像回退，移除整包总超时截断（保留建连与分片空闲超时）并在进入安装执行前发射 `state = "installing"` 边界事件；前端将 `downloadTasks` 与单订阅 `yezi://download-progress` 提升至 `useDownloadTasks` / `useInstallState`，在「我的应用」落地第 4 个筛选签「下载」（含 `DownloadTaskRow` 与 `<CountBadge>` 同源计数）并在「应用详情」提供「取消下载」按钮及 Demo / i18n 全量对齐。
 
+#### #45 · `045-unified-installer-update-engine`
+- **定位**：统一跨平台安装与原位更新引擎（7 / 7 已落地，[ADR-0035](../docs/adr/0035-unified-installer-and-inplace-update-engine.md)；注：`.scratch/045-unified-installer-update-engine/issues/` 下 7 个工单文件仍保留 `ready-for-agent`、`spec.md` 状态仍标 `Ready for Implementation`）。
+- **交付**：将安装、原位更新、卸载、选包与平台适配器全量收口为单一高内聚组件 `src-tauri/src/installer/`（`engine.rs`、`plan.rs`、`inplace.rs`、`portable.rs`、`pe_sniff.rs`、`platform/{windows,macos,linux}.rs`、`uninstall.rs`），`commands/installer_*.rs` 退化为纯薄 IPC 壳；引入 `InstallMode`、`InstallScope`（SQLite Schema v10）与 `InstallLockRegistry`；落地 Windows `.exe` 双阶段分类与纯字节 PE/安装器签名嗅探、按既有布局的更新资产亲和与 Fail-Closed 拦截、Scoop/Homebrew/Flatpak/Snap/Nix 外部包管理器零网络保护、共享/专属目录安全护栏、`.yezi-manifest.json` 便携用户数据保留与外部专属目录账本式回滚，以及对 ADR-0004（Windows `PortableBinary`、Linux `rpm -U` / `AppImage` 托管原位、macOS `DMG` 降级与 `.app` 原位替换）的四项显式修订。
+
 ---
 
-## 未单拆 `.scratch/` 专题的直接架构演进（2026-11-23 ~ 2026-12-05）
+## 未单拆 `.scratch/` 专题的直接架构演进（2026-11-23 ~ 2026-12-07）
 
 部分高内聚决策或全仓治理直接随代码与 ADR 落地，未单建 `.scratch/<NNN>-<slug>/` 目录，在此按提交时序补充索引以保持全貌连贯：
 
@@ -289,6 +294,7 @@
 - **`#09 icon-fix` → `#15` / `#24`**：早期 `{owner}_{repo}.png` 命名与回退逻辑演进为基于 URL 哈希的磁盘缓存、`app_icon_cycles` 与动态系统代理资产收敛（[ADR-0015](../docs/adr/0015-unified-icon-fetch-and-search-alignment.md)、[ADR-0025](../docs/adr/0025-dynamic-system-proxy-and-asset-cache-convergence.md)）。
 - **`#20 feature-local-affinity-recommendation` → `#21` + `#23` + ADR-0031**：早期单源推荐与静态榜单被双源融合画像（[ADR-0024](../docs/adr/0024-affinity-scoring-v2-and-shelf-sampling.md)）、可解释精选货架（[ADR-0023](../docs/adr/0023-featured-page-explainable-local-recommendation.md)）与关键词优先相似度/按访问轮换（[ADR-0031](../docs/adr/0031-keyword-first-similarity-and-visit-seed-rotation.md)）取代，并移除前端重复打分器。
 - **`#25 richcard-cache-and-pipeline-convergence` → `#26` + `#36` + `#40`**：列表快照与富卡数据从早期复合信封拆分为「瘦 ID 列表索引」+ 独立 `repo_card_cache`（[ADR-0027](../docs/adr/0027-isolated-repo-card-cache-and-slim-id-list-indexes.md)），并收敛至 `CardHydrator` 与 `repoEnrichCache`。
+- **`#01` 早期分散式安装器（ADR-0004 部分执行条款）→ `#45 unified-installer-update-engine`（[ADR-0035](../docs/adr/0035-unified-installer-and-inplace-update-engine.md)）**：`commands/installer_*.rs` 与分散的 `executor_*.rs` 收口为 `src-tauri/src/installer/`；修订 Windows `PortableBinary`、Linux `rpm -U` / `AppImage` 托管原位及 macOS `DMG` 降级与 `.app` 原位替换规范。
 
 ### 2. 明确裁撤、退役或不做的功能取舍
 - **令牌加密存储（`#12` Issue 09 → [ADR-0020](../docs/adr/0020-token-plaintext-risk-acceptance.md)）**：放弃引入 OS 级 DPAPI / Keyring，接受本地 SQLite 明文存储并在导出备份时排除令牌。

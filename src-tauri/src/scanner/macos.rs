@@ -131,7 +131,7 @@ impl super::AppScanner {
 
 /// 读取 `Info.plist`：XML 直接解析，二进制 plist（`bplist00`）先经 `plutil` 转 XML。
 #[cfg(target_os = "macos")]
-fn read_info_plist(path: &std::path::Path) -> Option<MacBundleMeta> {
+pub(crate) fn read_info_plist(path: &std::path::Path) -> Option<MacBundleMeta> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.starts_with(b"bplist00") {
         let out = std::process::Command::new("/usr/bin/plutil")
