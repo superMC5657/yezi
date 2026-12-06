@@ -161,6 +161,23 @@ pub fn export_backup_file(out_path: &std::path::Path, content: String) -> crate:
     write_export_json(out_path, &content).map_err(crate::AppError::new)
 }
 
+/// 组装并导出用户数据备份 JSON 至 `out_path`（仅含收藏、关注、白名单设置与未归档自维护条目；
+/// 显式排除 `github_token` 等凭据与独立 `ui_prefs` 键空间）。
+pub fn export_backup_to(
+    state: &AppState,
+    out_path: &std::path::Path,
+) -> crate::AppResult<std::path::PathBuf> {
+    if out_path.as_os_str().is_empty() || out_path.to_string_lossy().trim().is_empty() {
+        return Err(crate::AppError::invalid_input("导出文件路径为空"));
+    }
+    let json = {
+        let db = state.db()?;
+        crate::userdata::build_user_data_backup(&db)?
+    };
+    write_export_json(out_path, &json).map_err(crate::AppError::new)?;
+    Ok(out_path.to_path_buf())
+}
+
 // 手动跨设备同步（导入侧；导出由 UI 经 getters 组装）
 
 /// 合并式导入用户数据：只增不删；

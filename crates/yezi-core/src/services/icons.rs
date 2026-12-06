@@ -1,12 +1,12 @@
-use crate::icons::IconCycleResult;
+use crate::icons::{IconCycleResult, IconHit};
 use crate::AppState;
 
-/// 获取并缓存远程图标为 M2 `data:` URI。
+/// 获取并缓存远程图标，返回本地缓存绝对路径与级别元数据。
 pub async fn get_or_fetch_icon(
     state: &AppState,
     app_id: Option<String>,
     remote_url: String,
-) -> crate::AppResult<String> {
+) -> crate::AppResult<IconHit> {
     crate::icons::get_or_fetch_icon(state, app_id, remote_url).await
 }
 

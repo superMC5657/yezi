@@ -1,6 +1,7 @@
-//! 通用图片磁盘缓存下载网关，命中或落盘后返回 `data:` URI，失败时回退原地址。
+//! 通用图片磁盘缓存下载网关，命中或落盘后返回本地磁盘绝对路径。
 
 use crate::icons::is_valid_image;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// 磁盘缓存有效期（秒）：30 天，命中且未过期直接复用。
@@ -113,8 +114,8 @@ fn touch_path(path: &std::path::Path) {
 /// 共享数据库句柄（生产为 `AppState.db`）。
 pub(crate) type SharedDb = Arc<Mutex<crate::db::Database>>;
 
-/// 同一缓存键的并发下载单飞表（结果为 `data:` URI 或原地址）。
-static ASSET_FLIGHTS: LazyLock<crate::icons::Flights<String>> =
+/// 同一缓存键的并发下载单飞表（结果为本地缓存文件路径或错误）。
+static ASSET_FLIGHTS: LazyLock<crate::icons::Flights<Result<PathBuf, String>>> =
     LazyLock::new(crate::icons::Flights::new);
 
 /// 运行期配额节流：每 32 次落盘或累计 64 MiB 新增字节触发一次后台淘汰
@@ -160,20 +161,20 @@ enum ConditionalResult {
     Fresh(DownloadedAsset),
 }
 
-/// 已落盘图片转可渲染 `data:` URI（读取经魔数校验；文件缺失/损坏返回 `None`）。
-fn read_cached_asset_data_uri(path: &std::path::Path) -> Option<String> {
-    crate::icons::read_valid_image_file(path).map(|bytes| crate::icons::bytes_to_data_uri(&bytes))
+/// 校验已落盘文件为有效图片（魔数校验；文件缺失/损坏返回 `None`）。
+fn valid_cached_asset_path(path: &Path) -> Option<PathBuf> {
+    crate::icons::read_valid_image_file(path).map(|_| path.to_path_buf())
 }
 
-/// 共享新鲜命中确认：文件新鲜且可读即 touch 并返回 `data:` URI，否则 `None`
+/// 共享新鲜命中确认：文件新鲜且可读即 touch 并返回本地路径，否则 `None`
 /// （损坏文件落空后走重新下载）。与 `find_cached_file`（按 stem 找文件）区分：本函数只做新鲜度门控。
-fn find_cached(path: &std::path::Path) -> Option<String> {
+fn find_cached(path: &Path) -> Option<PathBuf> {
     if !is_file_fresh(path) {
         return None;
     }
-    let uri = read_cached_asset_data_uri(path)?;
-    touch_path(path);
-    Some(uri)
+    let valid = valid_cached_asset_path(path)?;
+    touch_path(&valid);
+    Some(valid)
 }
 
 /// 阻塞文件 IO 卸到阻塞线程池；任务 panic 视为 `None`。
@@ -187,7 +188,7 @@ where
 
 /// 单次获取的上下文：缓存根、可选数据库与规范化坐标。
 struct AssetJob<'a> {
-    root: &'a std::path::Path,
+    root: &'a Path,
     db: Option<&'a SharedDb>,
     trimmed: &'a str,
     normalized: &'a str,
@@ -210,60 +211,68 @@ impl AssetJob<'_> {
         }
     }
 
-    /// 新鲜命中（阻塞线程池读盘 + touch）。
-    async fn fresh_hit(&self, path: &std::path::Path) -> Option<String> {
+    /// 新鲜命中（阻塞线程池读盘校验 + touch）。
+    async fn fresh_hit(&self, path: &Path) -> Option<PathBuf> {
         let path = path.to_path_buf();
         blocking(move || find_cached(&path)).await.flatten()
     }
 
-    /// 旧盘文件兜底：可读即返回 `data:` URI（可选先 touch 续期），否则回退原地址。
-    async fn cached_or_original(&self, path: Option<std::path::PathBuf>, touch: bool) -> String {
+    /// 旧盘文件兜底：可读即返回本地路径（可选先 touch 续期），否则返回错误。
+    async fn cached_or_err(
+        &self,
+        path: Option<PathBuf>,
+        touch: bool,
+        reason: String,
+    ) -> Result<PathBuf, String> {
         let read = match path {
             Some(p) => blocking(move || {
                 if touch {
                     touch_path(&p);
                 }
-                read_cached_asset_data_uri(&p)
+                valid_cached_asset_path(&p)
             })
             .await
             .flatten(),
             None => None,
         };
-        read.unwrap_or_else(|| self.trimmed.to_string())
+        read.ok_or(reason)
     }
 }
 
 /// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为实例应用数据目录。
-pub async fn fetch_or_cache_asset_url_inner(
-    data_dir: &std::path::Path,
+pub async fn fetch_or_cache_asset_inner(
+    data_dir: &Path,
     db: &SharedDb,
     url: &str,
     app_id: &str,
-) -> String {
-    fetch_or_cache_asset_url_with(data_dir, Some(db), url, app_id).await
+) -> crate::AppResult<PathBuf> {
+    fetch_or_cache_asset_with(data_dir, Some(db), url, app_id).await
 }
 
 /// 下载网关（缓存根可注入，测试用）：根目录下已有 `yezi.db` 时本次调用只打开一次并全程复用。
 #[cfg(test)]
-pub(crate) async fn fetch_or_cache_asset_url_in(
-    root: &std::path::Path,
+pub(crate) async fn fetch_or_cache_asset_in(
+    root: &Path,
     url: &str,
     app_id: &str,
-) -> String {
+) -> crate::AppResult<PathBuf> {
     let db = open_asset_db(root).map(|d| Arc::new(Mutex::new(d)));
-    fetch_or_cache_asset_url_with(root, db.as_ref(), url, app_id).await
+    fetch_or_cache_asset_with(root, db.as_ref(), url, app_id).await
 }
 
-/// 下载网关内核：`data:` URI 或原地址。
-pub(crate) async fn fetch_or_cache_asset_url_with(
-    root: &std::path::Path,
+/// 下载网关内核：返回本地缓存绝对路径或错误。
+pub(crate) async fn fetch_or_cache_asset_with(
+    root: &Path,
     db: Option<&SharedDb>,
     url: &str,
     app_id: &str,
-) -> String {
+) -> crate::AppResult<PathBuf> {
     let trimmed = url.trim();
     if !should_cache_asset(trimmed) {
-        return trimmed.to_string();
+        return Err(crate::AppError::invalid_input(format!(
+            "资产地址不支持本地缓存: {}",
+            trimmed
+        )));
     }
     let normalized = normalize_asset_url(trimmed);
     let stem = cache_stem(&normalized);
@@ -282,10 +291,11 @@ pub(crate) async fn fetch_or_cache_asset_url_with(
         .get_or_init(|| fetch_asset_inner(&job))
         .await
         .clone()
+        .map_err(crate::AppError::from)
 }
 
 /// 单次获取内核：命中复用、过期条件请求、未命中下载落盘。
-async fn fetch_asset_inner(job: &AssetJob<'_>) -> String {
+async fn fetch_asset_inner(job: &AssetJob<'_>) -> Result<PathBuf, String> {
     let dir = shard_dir(job.root, job.stem);
     let existing = {
         let dir = dir.clone();
@@ -302,7 +312,7 @@ async fn fetch_asset_inner(job: &AssetJob<'_>) -> String {
         if rec.expires_at > now {
             if let Some(hit) = job.fresh_hit(&path).await {
                 job.touch_app(&rec.hash);
-                return hit;
+                return Ok(hit);
             }
         }
         if has_validators(&rec) {
@@ -318,44 +328,57 @@ async fn fetch_asset_inner(job: &AssetJob<'_>) -> String {
                     job.with_db(|d| {
                         let _ = d.refresh_asset_revalidated(&rec.hash, new_expires);
                     });
-                    return job.cached_or_original(Some(path), true).await;
+                    return job
+                        .cached_or_err(Some(path), true, "缓存资产文件已缺失".to_string())
+                        .await;
                 }
                 Ok(ConditionalResult::Fresh(fresh)) => {
                     return store_fresh_asset(job, &dir, existing, fresh).await;
                 }
-                Err(_reason) => {
-                    // 离线/上游失败：过期旧文件仍优于裸连远端。
-                    return job.cached_or_original(Some(path), false).await;
+                Err(reason) => {
+                    // 离线/上游失败：过期旧文件仍优于报错。
+                    return job.cached_or_err(Some(path), false, reason).await;
                 }
             }
         } else if let Some(hit) = job.fresh_hit(&path).await {
             job.touch_app(&rec.hash);
-            return hit;
+            return Ok(hit);
         }
     } else if let Some(path) = existing.as_deref() {
         if let Some(hit) = job.fresh_hit(path).await {
-            return hit;
+            return Ok(hit);
         }
     }
     let fetched = match fetch_remote_asset(job.normalized, None, None).await {
         Ok(ConditionalResult::Fresh(fresh)) => fresh,
-        Ok(ConditionalResult::NotModified) | Err(_) => {
-            return job.cached_or_original(existing, false).await;
+        Ok(ConditionalResult::NotModified) => {
+            return job
+                .cached_or_err(existing, false, "未修改且无本地缓存文件".to_string())
+                .await;
+        }
+        Err(reason) => {
+            return job.cached_or_err(existing, false, reason).await;
         }
     };
     store_fresh_asset(job, &dir, existing, fetched).await
 }
 
-/// 新字节校验落盘并同步数据库记录，返回 `data:` URI（落盘失败仍以内存字节渲染）。
-/// 编码与文件写入在阻塞线程池执行，DB 只在落盘后短锁写入一次。
+/// 新字节校验落盘并同步数据库记录，返回本地文件路径。
+/// 文件写入在阻塞线程池执行，DB 只在落盘后短锁写入一次。
 async fn store_fresh_asset(
     job: &AssetJob<'_>,
-    dir: &std::path::Path,
-    existing: Option<std::path::PathBuf>,
+    dir: &Path,
+    existing: Option<PathBuf>,
     fresh: DownloadedAsset,
-) -> String {
+) -> Result<PathBuf, String> {
     if !is_valid_image(&fresh.bytes) {
-        return job.cached_or_original(existing, false).await;
+        return job
+            .cached_or_err(
+                existing,
+                false,
+                format!("响应内容不是有效图片格式 ({})", job.trimmed),
+            )
+            .await;
     }
     let ext = resolve_asset_ext(&fresh);
     let final_path = dir.join(format!("{}.{}", job.stem, ext));
@@ -371,26 +394,23 @@ async fn store_fresh_asset(
         let root = job.root.to_path_buf();
         let stem = job.stem.to_string();
         let bytes = fresh.bytes;
+        let final_buf = final_path.clone();
         blocking(move || {
-            let data_uri = crate::icons::bytes_to_data_uri(&bytes);
-            let ok = persist_asset_bytes(&root, &bytes, &final_path, &stem).is_ok();
-            if ok {
-                if let Some(old) = existing {
-                    if old != final_path {
-                        let _ = std::fs::remove_file(&old);
-                    }
+            persist_asset_bytes(&root, &bytes, &final_buf, &stem)?;
+            if let Some(old) = existing {
+                if old != final_buf {
+                    let _ = std::fs::remove_file(&old);
                 }
             }
-            (data_uri, ok)
+            Ok::<_, String>(final_buf)
         })
         .await
     };
-    let Some((data_uri, ok)) = persisted else {
-        return job.trimmed.to_string();
+    let saved_path = match persisted {
+        Some(Ok(path)) => path,
+        Some(Err(e)) => return Err(e),
+        None => return Err("资产写盘任务失败".to_string()),
     };
-    if !ok {
-        return data_uri;
-    }
     let expires_at = crate::now_secs() + ASSET_TTL_SECS as i64;
     job.with_db(|d| {
         if let Ok(saved) = d.save_asset(
@@ -411,7 +431,7 @@ async fn store_fresh_asset(
             spawn_asset_quota_prune(Arc::clone(db), job.root.join("cache").join("assets"));
         }
     }
-    data_uri
+    Ok(saved_path)
 }
 
 /// 后台配额淘汰：递归扫描在 DB 锁外完成，仅淘汰阶段短暂持锁。
@@ -587,20 +607,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_returns_data_uri_on_store_and_cache_hit() {
+    async fn fetch_returns_local_path_on_store_and_cache_hit() {
         let root = tempfile::tempdir().unwrap();
         let server = serve_images().await;
         let png = format!("{}/demo.png", server.base);
         let gif = format!("{}/demo.gif", server.base);
 
-        let first = fetch_or_cache_asset_url_in(root.path(), &png, "o/r").await;
-        assert!(first.starts_with("data:image/png;base64,"), "{first}");
-        let gif_uri = fetch_or_cache_asset_url_in(root.path(), &gif, "o/r").await;
-        assert!(gif_uri.starts_with("data:image/gif;base64,"), "{gif_uri}");
+        let first = fetch_or_cache_asset_in(root.path(), &png, "o/r")
+            .await
+            .unwrap();
+        assert!(first.is_file(), "{:?}", first);
+        assert_eq!(first.extension().and_then(|e| e.to_str()), Some("png"));
+        let gif_path = fetch_or_cache_asset_in(root.path(), &gif, "o/r")
+            .await
+            .unwrap();
+        assert!(gif_path.is_file(), "{:?}", gif_path);
+        assert_eq!(gif_path.extension().and_then(|e| e.to_str()), Some("gif"));
         let after_store = server.hits();
 
-        // 30 天内二次命中：读盘返回同一 data: URI，零网络。
-        let second = fetch_or_cache_asset_url_in(root.path(), &png, "o/r").await;
+        // 30 天内二次命中：读盘校验并返回同一本地路径，零网络。
+        let second = fetch_or_cache_asset_in(root.path(), &png, "o/r")
+            .await
+            .unwrap();
         assert_eq!(second, first);
         assert_eq!(server.hits(), after_store);
     }
@@ -612,8 +640,10 @@ mod tests {
         let png = format!("{}/shared.png", server.base);
         let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
 
-        let first = fetch_or_cache_asset_url_with(root.path(), Some(&db), &png, "o/r").await;
-        assert!(first.starts_with("data:image/png;base64,"), "{first}");
+        let first = fetch_or_cache_asset_with(root.path(), Some(&db), &png, "o/r")
+            .await
+            .unwrap();
+        assert!(first.is_file(), "{:?}", first);
         let rec = db
             .lock()
             .unwrap()
@@ -623,7 +653,9 @@ mod tests {
         assert_eq!(rec.content_type, "image/png");
         let after_store = server.hits();
 
-        let second = fetch_or_cache_asset_url_with(root.path(), Some(&db), &png, "o/r").await;
+        let second = fetch_or_cache_asset_with(root.path(), Some(&db), &png, "o/r")
+            .await
+            .unwrap();
         assert_eq!(second, first);
         assert_eq!(server.hits(), after_store);
         let touched = db.lock().unwrap().get_asset(&png).unwrap().unwrap();
@@ -642,10 +674,9 @@ mod tests {
         })
         .await;
         let url = format!("{}/user-attachments/assets/abc", server.base);
-        assert_eq!(
-            fetch_or_cache_asset_url_in(root.path(), &url, "").await,
-            url
-        );
+        assert!(fetch_or_cache_asset_in(root.path(), &url, "")
+            .await
+            .is_err());
         let reqs = server.requests();
         assert_eq!(reqs.len(), 1, "no HEAD preflight");
         assert!(reqs[0].starts_with("GET "), "{}", reqs[0]);
@@ -657,10 +688,13 @@ mod tests {
         let server = serve_images().await;
         let png = format!("{}/flight.png", server.base);
         let (a, b) = tokio::join!(
-            fetch_or_cache_asset_url_in(root.path(), &png, ""),
-            fetch_or_cache_asset_url_in(root.path(), &png, "")
+            fetch_or_cache_asset_in(root.path(), &png, ""),
+            fetch_or_cache_asset_in(root.path(), &png, "")
         );
+        let a = a.unwrap();
+        let b = b.unwrap();
         assert_eq!(a, b);
+        assert!(a.is_file());
         assert_eq!(server.hits(), 1);
         // 单飞完成后摘键：再次加入得到全新的未初始化单元。
         let key = format!("{}|{}", root.path().to_string_lossy(), cache_stem(&png));
@@ -668,18 +702,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_and_failed_urls_fall_back_to_original() {
+    async fn dynamic_and_failed_urls_return_error() {
         let root = tempfile::tempdir().unwrap();
         let badge = "https://img.shields.io/badge/x-y-green";
-        assert_eq!(
-            fetch_or_cache_asset_url_in(root.path(), badge, "").await,
-            badge
-        );
+        assert!(fetch_or_cache_asset_in(root.path(), badge, "")
+            .await
+            .is_err());
         let dead = format!("http://{}/gone.png", crate::test_support::dead_addr());
-        assert_eq!(
-            fetch_or_cache_asset_url_in(root.path(), &dead, "").await,
-            dead
-        );
+        assert!(fetch_or_cache_asset_in(root.path(), &dead, "")
+            .await
+            .is_err());
     }
 
     #[test]

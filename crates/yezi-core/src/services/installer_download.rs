@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadAssetResult {
-    pub file_path: String,
+    pub file_path: std::path::PathBuf,
     pub file_name: String,
-    pub dir: String,
+    pub dir: std::path::PathBuf,
     pub sha256: String,
     pub verified: bool,
 }
@@ -250,11 +250,11 @@ pub async fn download_asset(
     let dir = prep
         .dest_path
         .parent()
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|p| p.to_path_buf())
         .unwrap_or_default();
 
     Ok(DownloadAssetResult {
-        file_path: prep.dest_path.to_string_lossy().to_string(),
+        file_path: prep.dest_path,
         file_name,
         dir,
         sha256: prep.actual_sha256,
@@ -269,27 +269,19 @@ pub fn cancel_download(state: &AppState, app_id: String) -> crate::AppResult<boo
 }
 
 /// 在系统文件管理器中选中已下载的文件（Windows 资源管理器 /select，macOS 访达 -R，Linux 打开父目录）。
-pub fn show_file_in_folder(path: String) -> crate::AppResult<bool> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(crate::AppError::new("文件路径为空"));
+pub fn show_file_in_folder(path: &std::path::Path) -> crate::AppResult<bool> {
+    if path.as_os_str().is_empty() || path.to_string_lossy().trim().is_empty() {
+        return Err(crate::AppError::invalid_input("文件路径为空"));
     }
-    Ok(super::system::open_desktop_path(
-        std::path::Path::new(trimmed),
-        true,
-    )?)
+    Ok(super::system::open_desktop_path(path, true)?)
 }
 
 /// 直接打开目录（若传入文件路径则打开其父目录）。
-pub fn open_folder(path: String) -> crate::AppResult<bool> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(crate::AppError::new("目录路径为空"));
+pub fn open_folder(path: &std::path::Path) -> crate::AppResult<bool> {
+    if path.as_os_str().is_empty() || path.to_string_lossy().trim().is_empty() {
+        return Err(crate::AppError::invalid_input("目录路径为空"));
     }
-    Ok(super::system::open_desktop_path(
-        std::path::Path::new(trimmed),
-        false,
-    )?)
+    Ok(super::system::open_desktop_path(path, false)?)
 }
 
 #[cfg(test)]

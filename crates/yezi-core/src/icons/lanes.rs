@@ -7,6 +7,7 @@
 use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;
 use crate::events::EventHub;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -87,17 +88,14 @@ pub(super) fn merge_stream_hit(
     }
 }
 
-/// 流式命中落库与发射（世代来源可注入）：落库前与发射前各检查一次世代，
-/// 落库与发射之间世代被推进时仍只写库不发射。
-pub(crate) fn record_stream_hit_with(
+/// 仅做 DB 阶段世代校验与合并，返回待缓存并通知的 `(selected_url, level)`。
+pub(super) fn stage_stream_hit_with(
     db: &Mutex<Database>,
     job: &IconFetchJob,
     url: &str,
     level: i32,
-    via: &str,
     current_gen: &dyn Fn() -> u64,
-    sink: &dyn IconEventSink,
-) {
+) -> Option<(String, i32)> {
     let (_, expected_gen) = IconLane::of(&job.ctx);
     let mut emit_target: Option<(String, i32)> = Some((url.to_string(), level));
     if let Ok(db) = db.lock() {
@@ -143,46 +141,101 @@ pub(crate) fn record_stream_hit_with(
         };
     }
     if current_gen() != expected_gen {
-        return;
+        return None;
     }
-    if let Some((selected_url, selected_level)) = emit_target {
+    emit_target
+}
+
+/// 流式命中落库与发射（世代来源可注入）：落库前与发射前各检查一次世代，
+/// 落库与发射之间世代被推进时仍只写库不发射；同步单测用推导本地路径占位。
+#[cfg(test)]
+pub(crate) fn record_stream_hit_with(
+    db: &Mutex<Database>,
+    job: &IconFetchJob,
+    url: &str,
+    level: i32,
+    via: &str,
+    current_gen: &dyn Fn() -> u64,
+    sink: &dyn IconEventSink,
+) {
+    if let Some((selected_url, selected_level)) =
+        stage_stream_hit_with(db, job, url, level, current_gen)
+    {
+        let ext = super::infer_ext_from_url(&selected_url).unwrap_or("png");
+        let fname = super::hash_icon_filename(&selected_url, ext);
         sink.icon_ready(&super::icon_ready_payload(
             job,
-            &selected_url,
+            PathBuf::from(fname),
             selected_level,
             via,
         ));
     }
 }
 
-/// 流式命中落库与发射：世代取自任务上下文所属通道。
-pub(crate) fn record_stream_hit(
+/// 解析或下载选中图标到本地磁盘目录并回写 `cache_file`，返回本地绝对路径。
+async fn resolve_local_icon_path(
     db: &Mutex<Database>,
-    job: &IconFetchJob,
-    url: &str,
-    level: i32,
-    via: &str,
-    sink: &dyn IconEventSink,
-) {
-    let (lane, _) = IconLane::of(&job.ctx);
-    record_stream_hit_with(db, job, url, level, via, &|| lane.current(), sink);
+    icons_dir: &Path,
+    job_id: &str,
+    selected_url: &str,
+    selected_level: i32,
+) -> Option<PathBuf> {
+    let dir = super::cache::ensure_icons_dir(icons_dir);
+    let url_owned = selected_url.to_string();
+    let dir_clone = dir.clone();
+    if let Ok(Some((path, fname))) =
+        tokio::task::spawn_blocking(move || super::find_cached_icon_by_url(&dir_clone, &url_owned))
+            .await
+    {
+        if let Ok(guard) = db.lock() {
+            let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &fname);
+        }
+        return Some(path);
+    }
+
+    let client = super::cache::new_configured_icon_client();
+    let fname = super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await?;
+    if let Ok(guard) = db.lock() {
+        let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &fname);
+    }
+    Some(dir.join(fname))
 }
 
-/// `fetch_icons_stream` 命中回调（生产 adapter：直接持库与事件总线）。
+/// `fetch_icons_stream` 命中回调（生产 adapter：落库 → 落盘 → 发射本地路径 `IconReadyPayload`）。
 async fn emit_stream_hit(
-    (db, hub): (Arc<Mutex<Database>>, EventHub),
+    (db, hub, icons_dir): (Arc<Mutex<Database>>, EventHub, PathBuf),
     job: IconFetchJob,
     url: String,
     level: i32,
     via: String,
 ) {
-    record_stream_hit(&db, &job, &url, level, &via, &hub);
+    let (lane, expected_gen) = IconLane::of(&job.ctx);
+    let Some((selected_url, selected_level)) =
+        stage_stream_hit_with(&db, &job, &url, level, &|| lane.current())
+    else {
+        return;
+    };
+    let Some(local_path) =
+        resolve_local_icon_path(&db, &icons_dir, &job.id, &selected_url, selected_level).await
+    else {
+        return;
+    };
+    if lane.current() != expected_gen {
+        return;
+    }
+    hub.icon_ready(&super::icon_ready_payload(
+        &job,
+        local_path,
+        selected_level,
+        &via,
+    ));
 }
 
 /// 按上下文所属通道后台派发补图流：通道世代被推进后，未开探的任务即止。
 pub(crate) fn spawn_icon_fetch_lane(
     db: Arc<Mutex<Database>>,
     hub: &EventHub,
+    icons_dir: PathBuf,
     ctx: IconFetchCtx,
     coords: Vec<RepoCoord>,
     token: Option<String>,
@@ -200,7 +253,7 @@ pub(crate) fn spawn_icon_fetch_lane(
         std::sync::Arc::new(move || lane.current() != gen);
     let signals = crate::runtime::RuntimeSignals::current();
     let fut = super::fetch_icons_stream(
-        (db, hub.clone()),
+        (db, hub.clone(), icons_dir),
         jobs,
         token,
         cfg,
@@ -220,6 +273,7 @@ pub(crate) fn spawn_icon_fetch_lane(
 pub(crate) fn spawn_starred_icon_stream(
     db: Arc<Mutex<Database>>,
     hub: &EventHub,
+    icons_dir: PathBuf,
     coords: Vec<RepoCoord>,
     token: Option<String>,
     new_query: bool,
@@ -229,16 +283,31 @@ pub(crate) fn spawn_starred_icon_stream(
     } else {
         IconLane::Starred.current()
     };
-    spawn_icon_fetch_lane(db, hub, IconFetchCtx::Starred { gen }, coords, token);
+    spawn_icon_fetch_lane(
+        db,
+        hub,
+        icons_dir,
+        IconFetchCtx::Starred { gen },
+        coords,
+        token,
+    );
 }
 
 /// 广场补图：每次刷新推进世代（无缺图也推进，令上一轮在途补图停发）。
 pub(crate) fn spawn_launchpad_icon_stream(
     db: Arc<Mutex<Database>>,
     hub: &EventHub,
+    icons_dir: PathBuf,
     coords: Vec<RepoCoord>,
     token: Option<String>,
 ) {
     let gen = IconLane::Launchpad.advance();
-    spawn_icon_fetch_lane(db, hub, IconFetchCtx::Launchpad { gen }, coords, token);
+    spawn_icon_fetch_lane(
+        db,
+        hub,
+        icons_dir,
+        IconFetchCtx::Launchpad { gen },
+        coords,
+        token,
+    );
 }

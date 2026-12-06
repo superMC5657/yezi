@@ -354,3 +354,18 @@ fn migrate_v8_to_v9_creates_launchpad_discussion_cache() {
     assert_eq!(st.upvote_count, 5);
     assert_eq!(st.viewer_has_upvoted, Some(true));
 }
+
+#[test]
+fn migrate_v9_to_v10_creates_ui_prefs() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA user_version = 9;").unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    db.set_ui_pref("ui.filter.platforms", r#"["windows"]"#)
+        .unwrap();
+    assert_eq!(
+        db.get_ui_pref("ui.filter.platforms").unwrap().as_deref(),
+        Some(r#"["windows"]"#)
+    );
+}

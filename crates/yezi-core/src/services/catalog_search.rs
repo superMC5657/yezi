@@ -53,6 +53,7 @@ fn spawn_search_icon_stream(
     crate::icons::spawn_icon_fetch_lane(
         std::sync::Arc::clone(&state.db),
         hub,
+        state.icons_dir(),
         IconFetchCtx::Search {
             search_id: search_id.to_string(),
             gen,
@@ -639,7 +640,7 @@ pub async fn enrich_trend_repos(
     hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
-    board: Option<String>,
+    board: Option<crate::trends::models::TrendBoardId>,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     state
@@ -657,12 +658,12 @@ async fn enrich_trend_repos_inner(
     hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
-    board: Option<String>,
+    board: Option<crate::trends::models::TrendBoardId>,
     force_refresh: Option<bool>,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     let is_force = force_refresh.unwrap_or(false);
     let enrich_start = std::time::Instant::now();
-    let board_name = board.unwrap_or_default().trim().to_lowercase();
+    let board_name = board.map(|b| b.as_str().to_string()).unwrap_or_default();
     let current_gen = IconLane::Trend.advance();
     let slots = enrich_targets(repos);
     let requested = slots.len();
@@ -769,6 +770,7 @@ async fn enrich_trend_repos_inner(
     crate::icons::spawn_icon_fetch_lane(
         std::sync::Arc::clone(&state.db),
         hub,
+        state.icons_dir(),
         IconFetchCtx::Trend {
             board: board_name.clone(),
             gen: current_gen,
