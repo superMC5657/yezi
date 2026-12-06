@@ -4,26 +4,26 @@
 /// 主窗口标签。
 pub const MAIN_WINDOW_LABEL: &str = "main";
 /// 界面缩放的受管设置键（默认值与白名单见 `services/settings.rs`）。
-#[allow(dead_code)]
-const UI_SCALE_KEY: &str = "ui_scale";
+pub const UI_SCALE_KEY: &str = "ui_scale";
 
 /// 上次关闭时主窗口逻辑尺寸的设置键，值形如 `1400x900`；不在受管设置白名单内，UI 不可见。
-#[allow(dead_code)]
-const SAVED_SIZE_KEY: &str = "window_size";
+pub const SAVED_SIZE_KEY: &str = "window_size";
 
 /// 主窗口默认逻辑宽度。
 pub const DEFAULT_WIDTH: f64 = 1280.0;
+/// 主窗口默认逻辑高度。
+pub const DEFAULT_HEIGHT: f64 = 860.0;
 /// 主窗口最小逻辑宽高。
 pub const MIN_WIDTH: f64 = 1120.0;
 pub const MIN_HEIGHT: f64 = 720.0;
-/// 卡片网格切到一行 4 张所需的内容区宽度（CSS px），与前端 `@container content (max-width: 799px)` 一致（`src/utils/windowSize.parity.test.ts` 校验）。
+/// 卡片网格切到一行 4 张所需的内容区宽度（逻辑 px）。
 pub const FOUR_COLUMN_CONTENT_WIDTH: f64 = 800.0;
-/// 内容区以外占用的宽度（侧栏、内容区左右内边距、滚动条，CSS px），实测约 273，留出余量。
+/// 内容区以外占用的宽度（侧栏、内容区左右内边距、滚动条，逻辑 px），实测约 273，留出余量。
 pub const CHROME_WIDTH: f64 = 300.0;
 /// 窗口最多占屏幕可用宽度的比例。
 pub const MAX_WORK_AREA_RATIO: f64 = 0.9;
 
-/// 界面缩放倍数，与前端 `appZoomFactor` 同口径（`src/utils/windowSize.parity.test.ts` 校验）：非法值按 100% 处理。
+/// 界面缩放倍数：非法值按 100% 处理。
 pub fn ui_zoom_factor(ui_scale: Option<&str>) -> f64 {
     match ui_scale.map(str::trim) {
         Some("110") => 1.1,
@@ -65,6 +65,65 @@ pub fn restored_size(saved: (f64, f64), work_area: (f64, f64)) -> (f64, f64) {
         clamp(saved.0, MIN_WIDTH, work_area.0),
         clamp(saved.1, MIN_HEIGHT, work_area.1),
     )
+}
+
+/// 计算启动时主窗口逻辑尺寸：优先恢复合法的 `window_size` 记录并夹紧到 `[MIN, work_area]`；
+/// 无有效记录时按 `ui_scale` 放宽默认宽度以容纳 4 列卡片，高度取 `DEFAULT_HEIGHT`（并适配工作区）。
+pub fn compute_startup_window_size(db: &crate::db::Database, work_area: (f64, f64)) -> (f64, f64) {
+    let valid_work_area = work_area.0.is_finite()
+        && work_area.1.is_finite()
+        && work_area.0 > 0.0
+        && work_area.1 > 0.0;
+
+    if let Some(saved) = db
+        .get_setting(SAVED_SIZE_KEY)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_saved_size)
+    {
+        return if valid_work_area {
+            restored_size(saved, work_area)
+        } else {
+            (
+                saved.0.max(MIN_WIDTH).round(),
+                saved.1.max(MIN_HEIGHT).round(),
+            )
+        };
+    }
+
+    let ui_scale = db.get_setting(UI_SCALE_KEY).ok().flatten();
+    let zoom = ui_zoom_factor(ui_scale.as_deref());
+    let width = if valid_work_area {
+        startup_width(zoom, work_area.0).unwrap_or(DEFAULT_WIDTH)
+    } else {
+        DEFAULT_WIDTH
+    };
+    if valid_work_area {
+        restored_size((width, DEFAULT_HEIGHT), work_area)
+    } else {
+        (width, DEFAULT_HEIGHT)
+    }
+}
+
+/// 关闭前持久化主窗口逻辑尺寸；最大化、最小化或无效尺寸时不写入，保留上一次常规尺寸。
+pub fn persist_window_size(
+    db: &crate::db::Database,
+    logical_size: (f64, f64),
+    is_maximized: bool,
+    is_minimized: bool,
+) {
+    if is_maximized || is_minimized {
+        return;
+    }
+    let (w, h) = logical_size;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let value = format_saved_size(w, h);
+    if let Err(e) = db.set_setting(SAVED_SIZE_KEY, &value) {
+        log::warn!(target: "app", "save window size failed: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +207,84 @@ mod tests {
         assert_eq!(
             restored_size((1400.0, 900.0), (1024.0, 700.0)),
             (MIN_WIDTH, MIN_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn compute_startup_window_size_uses_defaults_and_ui_scale_when_unsaved() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+
+        db.set_setting(UI_SCALE_KEY, "125").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (1375.0, DEFAULT_HEIGHT)
+        );
+
+        db.set_setting(UI_SCALE_KEY, "150").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1600.0, 900.0)),
+            (1440.0, DEFAULT_HEIGHT)
+        );
+
+        // 无效保存值回退默认 / ui_scale 逻辑，不崩溃。
+        db.set_setting(SAVED_SIZE_KEY, "invalid").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (1650.0, DEFAULT_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn compute_startup_window_size_restores_and_clamps_saved_size() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        db.set_setting(UI_SCALE_KEY, "150").unwrap();
+        db.set_setting(SAVED_SIZE_KEY, "1420x910").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (1420.0, 910.0)
+        );
+
+        // 保存尺寸超出当前屏幕工作区时被夹紧到工作区大小。
+        db.set_setting(SAVED_SIZE_KEY, "2400x1400").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1536.0, 824.0)),
+            (1536.0, 824.0)
+        );
+
+        // 低于最小尺寸时夹紧到 MIN_WIDTH x MIN_HEIGHT。
+        db.set_setting(SAVED_SIZE_KEY, "800x500").unwrap();
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn persist_window_size_skips_maximized_minimized_and_invalid_sizes() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+
+        persist_window_size(&db, (1400.4, 899.6), false, false);
+        assert_eq!(
+            db.get_setting(SAVED_SIZE_KEY).unwrap().as_deref(),
+            Some("1400x900")
+        );
+        assert_eq!(
+            compute_startup_window_size(&db, (1920.0, 1040.0)),
+            (1400.0, 900.0)
+        );
+
+        // 最大化 / 最小化不得覆盖既有的常规窗口尺寸。
+        persist_window_size(&db, (1920.0, 1040.0), true, false);
+        persist_window_size(&db, (200.0, 100.0), false, true);
+        persist_window_size(&db, (0.0, 900.0), false, false);
+        persist_window_size(&db, (f64::NAN, 900.0), false, false);
+        assert_eq!(
+            db.get_setting(SAVED_SIZE_KEY).unwrap().as_deref(),
+            Some("1400x900")
         );
     }
 }

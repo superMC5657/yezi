@@ -83,10 +83,12 @@ pub struct BootstrapOptions {
     pub background_tasks: bool,
     /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
     pub register_protocol: bool,
+    /// 是否在引导第一步初始化全局独立滚动日志器（测试进程多次 bootstrap 时可置 `false` 跳过）。
+    pub init_logger: bool,
 }
 
 impl BootstrapOptions {
-    /// 构造默认引导选项：`background_tasks = true`，`register_protocol` 仅在 `stable` 通道启用。
+    /// 构造默认引导选项：`background_tasks = true`，`init_logger = true`，`register_protocol` 仅在 `stable` 通道启用。
     pub fn new(tokio: tokio::runtime::Handle) -> Self {
         let cfg = crate::config::get_project_config();
         Self {
@@ -95,6 +97,7 @@ impl BootstrapOptions {
             tokio,
             background_tasks: true,
             register_protocol: cfg.app.is_stable(),
+            init_logger: true,
         }
     }
 }
@@ -205,6 +208,28 @@ pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
     resolve_app_data_dir_with_env(opts, app, env_dir.as_deref())
 }
 
+pub(crate) fn resolve_log_dir_with_env(
+    opts: &BootstrapOptions,
+    data_dir: &std::path::Path,
+    app: &AppConfig,
+    yezi_data_dir: Option<&OsStr>,
+) -> PathBuf {
+    if let Some(ref explicit) = opts.log_dir {
+        if !explicit.as_os_str().is_empty() {
+            return explicit.clone();
+        }
+    }
+    let data_overridden = opts
+        .data_dir
+        .as_ref()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+        || yezi_data_dir.is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    if data_overridden {
+        return data_dir.join("logs");
+    }
+    z_log::resolve_default_log_dir(&app.effective_identifier())
+}
+
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与通道名。
 pub struct CoreRuntime {
     pub state: Arc<AppState>,
@@ -213,6 +238,7 @@ pub struct CoreRuntime {
     pub channel: String,
     signals: RuntimeSignals,
     protocol_registered: bool,
+    _logger_guard: Option<z_log::LoggerGuard>,
 }
 
 impl CoreRuntime {
@@ -222,11 +248,9 @@ impl CoreRuntime {
 
         let cfg = crate::config::get_project_config();
         let channel = cfg.app.channel.clone();
-        let data_dir = resolve_app_data_dir(&opts);
-        let log_dir = opts
-            .log_dir
-            .clone()
-            .unwrap_or_else(|| data_dir.join("logs"));
+        let env_dir = std::env::var_os("YEZI_DATA_DIR");
+        let data_dir = resolve_app_data_dir_with_env(&opts, &cfg.app, env_dir.as_deref());
+        let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &cfg.app, env_dir.as_deref());
         let cache_dir = data_dir.join("cache");
         let paths = RuntimePaths {
             data_dir: data_dir.clone(),
@@ -234,6 +258,15 @@ impl CoreRuntime {
             cache_dir: cache_dir.clone(),
         };
 
+        let logger_guard = if opts.init_logger {
+            match z_log::init_standalone(&log_dir) {
+                Ok(guard) => Some(guard),
+                Err(z_log::LogInitError::AlreadyInitialized)
+                | Err(z_log::LogInitError::Io { .. }) => None,
+            }
+        } else {
+            None
+        };
         z_log::prune(&log_dir);
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
@@ -434,6 +467,7 @@ impl CoreRuntime {
             channel,
             signals,
             protocol_registered,
+            _logger_guard: logger_guard,
         }))
     }
 
@@ -522,6 +556,7 @@ mod tests {
         let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.to_path_buf());
         opts.background_tasks = background_tasks;
+        opts.init_logger = false;
         opts
     }
 
@@ -830,6 +865,7 @@ mod tests {
 
         let mut env_opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         env_opts.background_tasks = false;
+        env_opts.init_logger = false;
         assert_eq!(resolve_app_data_dir(&env_opts), override_dir.path());
 
         let rt_env = CoreRuntime::bootstrap(env_opts).unwrap();
@@ -854,5 +890,42 @@ mod tests {
             .err()
             .expect("strict_errors=true must return Err when db open fails");
         assert!(matches!(err, BootstrapError::DatabaseOpen { .. }));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_resolves_log_dir_and_prunes_stale_logs_in_step_one() {
+        let default_opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        let app = &crate::config::get_project_config().app;
+        let resolved_default =
+            resolve_log_dir_with_env(&default_opts, std::path::Path::new("unused"), app, None);
+        assert_eq!(
+            resolved_default,
+            z_log::resolve_default_log_dir(&app.effective_identifier())
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let stale_log = log_dir.join("stale.log");
+        std::fs::write(&stale_log, b"stale").unwrap();
+        let old_time =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 24 * 3600);
+        let f = std::fs::File::options()
+            .write(true)
+            .open(&stale_log)
+            .unwrap();
+        f.set_modified(old_time).unwrap();
+        drop(f);
+
+        let fresh_log = log_dir.join("fresh.log");
+        std::fs::write(&fresh_log, b"fresh").unwrap();
+
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        assert_eq!(z_log::log_dir(&rt.paths), log_dir);
+        assert!(
+            !stale_log.exists(),
+            "bootstrap step 1 must prune expired logs"
+        );
+        assert!(fresh_log.exists(), "fresh logs must remain");
     }
 }

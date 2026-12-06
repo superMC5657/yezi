@@ -1,6 +1,362 @@
-//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 LogDir（Issue 04 补齐独立滚动日志器）。
+//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 LogDir（dev 模式附加 Stdout）。
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// 活动日志文件名。
+pub const ACTIVE_LOG_FILE_NAME: &str = "yezi.log";
+/// 默认降噪为 `Warn` 的第三方日志 target 前缀。
+pub const NOISY_TARGETS: [&str; 9] = [
+    "reqwest",
+    "hyper",
+    "h2",
+    "rustls",
+    "gpui",
+    "blade",
+    "wgpu",
+    "naga",
+    "cosmic_text",
+];
+
+static LOGGER_INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// 独立日志初始化错误。
+#[derive(Debug, thiserror::Error)]
+pub enum LogInitError {
+    #[error("logger already initialized")]
+    AlreadyInitialized,
+    #[error("failed to initialize log path '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug)]
+struct LoggerInner {
+    log_dir: PathBuf,
+    active_path: PathBuf,
+    file: Option<std::fs::File>,
+    current_bytes: u64,
+    max_single_file_bytes: u64,
+    rotation_keep_count: usize,
+}
+
+/// 独立日志器生命周期守卫：持有落盘状态并在释放时刷新缓冲。
+#[derive(Debug)]
+pub struct LoggerGuard {
+    inner: Arc<Mutex<LoggerInner>>,
+}
+
+impl LoggerGuard {
+    /// 立即刷新当前活动日志文件。
+    pub fn flush(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(ref mut file) = guard.file {
+                let _ = file.flush();
+            }
+        }
+    }
+}
+
+impl Drop for LoggerGuard {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+struct StandaloneLogger {
+    level: log::LevelFilter,
+    inner: Arc<Mutex<LoggerInner>>,
+    stdout_in_debug: bool,
+}
+
+fn is_noisy_target(target: &str) -> bool {
+    NOISY_TARGETS.iter().any(|prefix| {
+        target == *prefix
+            || target.strip_prefix(prefix).is_some_and(|rest| {
+                rest.starts_with("::") || rest.starts_with('_') || rest.starts_with('-')
+            })
+    })
+}
+
+fn format_record_line(level: log::Level, target: &str, message: &str) -> String {
+    let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let ts = now.format(&format).unwrap_or_default();
+    let clean = redact(message);
+    let tag = domain_tag(target);
+    format!("[{}][{}][{}] {}", ts, short_level(level), tag, clean)
+}
+
+fn rotate_locked(inner: &mut LoggerInner) {
+    if let Some(mut file) = inner.file.take() {
+        let _ = file.flush();
+        drop(file);
+    }
+
+    let keep_count = inner.rotation_keep_count.max(1);
+    if let Ok(entries) = std::fs::read_dir(&inner.log_dir) {
+        let prefix = format!("{}.", ACTIVE_LOG_FILE_NAME);
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Some(idx_str) = name.strip_prefix(&prefix) {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    if idx >= keep_count {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    for i in (1..keep_count).rev() {
+        let src = inner
+            .log_dir
+            .join(format!("{}.{}", ACTIVE_LOG_FILE_NAME, i));
+        let dst = inner
+            .log_dir
+            .join(format!("{}.{}", ACTIVE_LOG_FILE_NAME, i + 1));
+        if src.is_file() {
+            let _ = std::fs::rename(&src, &dst);
+        }
+    }
+
+    if inner.active_path.is_file() {
+        let first_archive = inner.log_dir.join(format!("{}.1", ACTIVE_LOG_FILE_NAME));
+        let _ = std::fs::rename(&inner.active_path, &first_archive);
+    }
+
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&inner.active_path)
+    {
+        inner.file = Some(file);
+        inner.current_bytes = 0;
+    }
+}
+
+impl StandaloneLogger {
+    fn new_with_limits(
+        log_dir: &Path,
+        level: log::LevelFilter,
+        max_single_file_bytes: u64,
+        rotation_keep_count: usize,
+        stdout_in_debug: bool,
+    ) -> Result<(Self, LoggerGuard), LogInitError> {
+        std::fs::create_dir_all(log_dir).map_err(|source| LogInitError::Io {
+            path: log_dir.to_path_buf(),
+            source,
+        })?;
+        let active_path = log_dir.join(ACTIVE_LOG_FILE_NAME);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&active_path)
+            .map_err(|source| LogInitError::Io {
+                path: active_path.clone(),
+                source,
+            })?;
+        let current_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let inner = Arc::new(Mutex::new(LoggerInner {
+            log_dir: log_dir.to_path_buf(),
+            active_path,
+            file: Some(file),
+            current_bytes,
+            max_single_file_bytes: max_single_file_bytes.max(1),
+            rotation_keep_count: rotation_keep_count.max(1),
+        }));
+        let guard = LoggerGuard {
+            inner: Arc::clone(&inner),
+        };
+        Ok((
+            Self {
+                level,
+                inner,
+                stdout_in_debug,
+            },
+            guard,
+        ))
+    }
+
+    fn write_formatted(&self, level: log::Level, target: &str, message: &str) {
+        let formatted = format_record_line(level, target, message);
+        if self.stdout_in_debug {
+            let _ = writeln!(std::io::stdout(), "{}", formatted);
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            let payload_len = (formatted.len() + 1) as u64;
+            if guard.current_bytes > 0
+                && guard.current_bytes.saturating_add(payload_len) > guard.max_single_file_bytes
+            {
+                rotate_locked(&mut guard);
+            }
+            if let Some(ref mut file) = guard.file {
+                if writeln!(file, "{}", formatted).is_ok() {
+                    guard.current_bytes = guard.current_bytes.saturating_add(payload_len);
+                }
+            }
+        }
+    }
+}
+
+impl log::Log for StandaloneLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        let effective = if is_noisy_target(metadata.target()) {
+            self.level.min(log::LevelFilter::Warn)
+        } else {
+            self.level
+        };
+        metadata.level() <= effective
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let msg = record.args().to_string();
+        self.write_formatted(record.level(), record.target(), &msg);
+    }
+
+    fn flush(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(ref mut file) = guard.file {
+                let _ = file.flush();
+            }
+        }
+    }
+}
+
+pub(crate) fn resolve_default_log_dir_for_os(
+    os: &str,
+    identifier: &str,
+    local_app_data: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+    user_profile: Option<&str>,
+) -> PathBuf {
+    let trimmed = identifier.trim();
+    let id = if trimmed.is_empty() {
+        crate::config::get_project_config()
+            .app
+            .effective_identifier()
+    } else {
+        trimmed.to_string()
+    };
+
+    match os {
+        "windows" => {
+            if let Some(local) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+                return PathBuf::from(local).join(&id).join("logs");
+            }
+            if let Some(profile) = user_profile.map(str::trim).filter(|s| !s.is_empty()) {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join(&id)
+                    .join("logs");
+            }
+        }
+        "macos" => {
+            if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+                return PathBuf::from(h).join("Library").join("Logs").join(&id);
+            }
+        }
+        "linux" => {
+            if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+                return PathBuf::from(xdg).join(&id).join("logs");
+            }
+            if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+                return PathBuf::from(h)
+                    .join(".local")
+                    .join("share")
+                    .join(&id)
+                    .join("logs");
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(h) = home
+        .or(user_profile)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(h).join(format!(".{}", id)).join("logs");
+    }
+    std::env::temp_dir().join(id).join("logs")
+}
+
+/// 按应用标识解析平台默认日志目录（与 Tauri `app_log_dir` 口径一致）：
+/// - Windows：`%LOCALAPPDATA%\<id>\logs`
+/// - macOS：`~/Library/Logs/<id>`
+/// - Linux：`$XDG_DATA_HOME/<id>/logs` 或 `~/.local/share/<id>/logs`
+///
+/// 传入空串时回退当前配置通道标识（`preview` 为 `com.yezi.app.preview`）。
+pub fn resolve_default_log_dir(identifier: &str) -> PathBuf {
+    let local_app_data = std::env::var("LOCALAPPDATA").ok();
+    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let user_profile = std::env::var("USERPROFILE").ok();
+    resolve_default_log_dir_for_os(
+        std::env::consts::OS,
+        identifier,
+        local_app_data.as_deref(),
+        xdg_data_home.as_deref(),
+        home.as_deref(),
+        user_profile.as_deref(),
+    )
+}
+
+/// 初始化独立滚动日志器并注册为全局 `log` 后端。
+/// 重复初始化返回 `Err(LogInitError::AlreadyInitialized)`，不 panic。
+pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
+    if LOGGER_INITIALIZED.load(Ordering::Acquire) {
+        return Err(LogInitError::AlreadyInitialized);
+    }
+
+    let logging = &crate::config::get_project_config().logging;
+    let max_single_file_bytes = logging
+        .max_single_file_mb
+        .max(1)
+        .saturating_mul(1024 * 1024);
+    let rotation_keep_count = logging.rotation_keep_count.max(1);
+    let default_level = if cfg!(debug_assertions) {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    let level = resolve_level(default_level);
+
+    let (logger, guard) = StandaloneLogger::new_with_limits(
+        log_dir,
+        level,
+        max_single_file_bytes,
+        rotation_keep_count,
+        cfg!(debug_assertions),
+    )?;
+
+    match log::set_boxed_logger(Box::new(logger)) {
+        Ok(()) => {
+            LOGGER_INITIALIZED.store(true, Ordering::Release);
+            log::set_max_level(level);
+            Ok(guard)
+        }
+        Err(_) => Err(LogInitError::AlreadyInitialized),
+    }
+}
+
+/// 返回运行时日志目录并确保目录存在。
+pub fn log_dir(paths: &crate::runtime::RuntimePaths) -> PathBuf {
+    let _ = std::fs::create_dir_all(&paths.log_dir);
+    paths.log_dir.clone()
+}
 
 /// 日志保留天数。
 pub const KEEP_DAYS: u64 = 14;
@@ -31,6 +387,7 @@ pub fn domain_tag(target: &str) -> &str {
     let stripped = target
         .strip_prefix("yezi_core::")
         .or_else(|| target.strip_prefix("yezi_lib::"))
+        .or_else(|| target.strip_prefix("yezi_gpui::"))
         .or_else(|| target.strip_prefix("yezi::"))
         .unwrap_or(target);
 
@@ -249,7 +606,7 @@ impl WideEvent {
     }
 }
 
-/// 启动横幅上下文（在 `.plugin(z_log::init())` 之后的 `setup()` 中统一打印）。
+/// 启动横幅上下文（在 `init_standalone` 之后的 `CoreRuntime::bootstrap` 中打印）。
 pub struct StartupBanner<'a> {
     pub config_source: &'a str,
     pub proxy: &'a str,
@@ -276,16 +633,24 @@ pub fn parse_level_str(s: &str) -> Option<log::LevelFilter> {
     }
 }
 
-/// 双 cfg 分支共用：环境覆盖解析。
-pub fn resolve_level(default: log::LevelFilter) -> log::LevelFilter {
-    for key in ["YEZI_LOG", "RUST_LOG"] {
-        if let Ok(v) = std::env::var(key) {
-            if let Some(lv) = parse_level_str(&v) {
-                return lv;
-            }
+pub(crate) fn resolve_level_from(
+    default: log::LevelFilter,
+    yezi_log: Option<&str>,
+    rust_log: Option<&str>,
+) -> log::LevelFilter {
+    for raw in [yezi_log, rust_log].into_iter().flatten() {
+        if let Some(lv) = parse_level_str(raw) {
+            return lv;
         }
     }
     default
+}
+
+/// 双 cfg 分支共用：环境覆盖解析。
+pub fn resolve_level(default: log::LevelFilter) -> log::LevelFilter {
+    let yezi = std::env::var("YEZI_LOG").ok();
+    let rust = std::env::var("RUST_LOG").ok();
+    resolve_level_from(default, yezi.as_deref(), rust.as_deref())
 }
 
 /// 记录新会话启动横幅（包含版本、会话 ID、平台与运行环境摘要）。
@@ -474,6 +839,25 @@ fn redact_emails(s: &str) -> String {
     out
 }
 
+/// 识别允许清理和打包的日志文件（`*.log`、`*.log.bak` 与轮转切片 `*.log.<N>`）。
+fn is_log_file_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name.ends_with(".log") || name.ends_with(".log.bak") {
+        return true;
+    }
+    if let Some((_, suffix)) = name.rsplit_once(".log.") {
+        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    path.extension()
+        .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
+        .unwrap_or(false)
+}
+
 /// 清理过期 / 超量日志：删除超过 `logging.keep_days` 的文件，总量超限时按 mtime 最旧先删。
 pub fn prune(log_dir: &Path) {
     let logging = &crate::config::get_project_config().logging;
@@ -493,18 +877,8 @@ fn prune_log_dir(log_dir: &Path, keep_days: u64, max_total_bytes: u64) {
         if !path.is_file() {
             continue;
         }
-        // 只碰 *.log 与 *.log.bak：其他文件（含 .zip 导出包、.txt、业务 DB）一律不动。
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let is_log = name.ends_with(".log")
-            || name.ends_with(".log.bak")
-            || path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
-                .unwrap_or(false);
-        if !is_log {
+        // 只碰日志文件（含轮转切片与 .log.bak）：其他文件（含 .zip 导出包、.txt、业务 DB）一律不动。
+        if !is_log_file_path(&path) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
@@ -563,7 +937,7 @@ pub fn install_panic_hook() {
     });
 }
 
-fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, String> {
+fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<PathBuf, String> {
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -587,41 +961,35 @@ fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, Strin
         if name.is_empty() || name.ends_with(".zip") {
             continue;
         }
-        // 只打包 *.log 与 *.log.bak，避免把业务 DB / 其他杂物打进 bundle。
-        let name_lower = name.to_lowercase();
-        let is_log = name_lower.ends_with(".log")
-            || name_lower.ends_with(".log.bak")
-            || path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
-                .unwrap_or(false);
-        if !is_log {
+        // 只打包 *.log、*.log.bak 与轮转切片 *.log.<N>，避免把业务 DB / 其他杂物打进 bundle。
+        if !is_log_file_path(&path) {
             continue;
         }
         let data = std::fs::read(&path).map_err(|e| e.to_string())?;
         zip.start_file(name, options).map_err(|e| e.to_string())?;
-        use std::io::Write as _;
         // 导出前脱敏：文本按 lossy 解码后过 redact，禁 token / code / 邮箱原文出包。
         let clean = redact(&String::from_utf8_lossy(&data));
         zip.write_all(clean.as_bytes()).map_err(|e| e.to_string())?;
     }
+    let identifier = crate::config::get_project_config()
+        .app
+        .effective_identifier();
     let readme = format!(
-        "YeZi log bundle\nidentifier=com.yezi.app\nkeep_days={}\nmax_total_bytes={}\n",
-        KEEP_DAYS, MAX_TOTAL_BYTES
+        "YeZi log bundle\nidentifier={}\nkeep_days={}\nmax_total_bytes={}\n",
+        identifier, KEEP_DAYS, MAX_TOTAL_BYTES
     );
     zip.start_file("README.txt", options)
         .map_err(|e| e.to_string())?;
-    use std::io::Write as _;
     zip.write_all(readme.as_bytes())
         .map_err(|e| e.to_string())?;
     zip.finish().map_err(|e| e.to_string())?;
-    Ok(out_path.to_string_lossy().to_string())
+    Ok(out_path.to_path_buf())
 }
 
-/// 将 `log_dir` 内日志脱敏打包到 `out_path`（目标路径由 UI 层文件对话框提供）。
-pub fn export_log_bundle(log_dir: &Path, out_path: &Path) -> crate::AppResult<String> {
+/// 将 `log_dir` 内日志脱敏打包到 `dest`（目标路径由 UI 层文件对话框提供）。
+pub fn export_log_bundle(log_dir: &Path, dest: &Path) -> crate::AppResult<PathBuf> {
     std::fs::create_dir_all(log_dir)?;
-    write_log_bundle_zip(log_dir, out_path).map_err(crate::AppError::new)
+    write_log_bundle_zip(log_dir, dest).map_err(crate::AppError::new)
 }
 
 #[cfg(test)]

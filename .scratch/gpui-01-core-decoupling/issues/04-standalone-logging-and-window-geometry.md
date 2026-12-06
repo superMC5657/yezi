@@ -1,6 +1,6 @@
 # Issue 04: 独立滚动日志（`z_log`）与窗口几何（`window_size`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## Summary
@@ -35,6 +35,16 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] `z_log_tests.rs` 覆盖：行格式、`redact`、超单文件上限轮转且切片数不超上限、`prune` 天数/总量清理、`export_log_bundle` 产出 zip 且内容已脱敏、重复 init 不 panic。
-- [ ] `window_size` 基线单测通过，新增 `compute_startup_window_size` / `persist_window_size` 单测（含最大化不落盘、保存值超出工作区时被夹紧）。
-- [ ] `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- [x] `z_log_tests.rs` 覆盖：行格式、`redact`、超单文件上限轮转且切片数不超上限、`prune` 天数/总量清理、`export_log_bundle` 产出 zip 且内容已脱敏、重复 init 不 panic。
+- [x] `window_size` 基线单测通过，新增 `compute_startup_window_size` / `persist_window_size` 单测（含最大化不落盘、保存值超出工作区时被夹紧）。
+- [x] `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## Comments
+
+- Implemented standalone rolling logger in `crates/yezi-core/src/z_log.rs`:
+  - Added `resolve_default_log_dir(identifier)` matching OS conventions (`%LOCALAPPDATA%\<id>\logs`, `~/Library/Logs/<id>`, `$XDG_DATA_HOME/<id>/logs` / `~/.local/share/<id>/logs`), falling back to `effective_identifier()` (`com.yezi.app.preview` on preview).
+  - Added `init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError>` backed by `log` (`std` feature enabled in `crates/yezi-core/Cargo.toml`) using `config::get_project_config().logging`, `[YYYY-MM-DD HH:MM:SS][LVL][tag] body` formatting, `redact`, `domain_tag`, noisy target `Warn` filtering (`reqwest`, `hyper`, `h2`, `rustls`, `gpui`, `blade`, `wgpu`, `naga`, `cosmic_text`), `YEZI_LOG`/`RUST_LOG` override, stdout output in `debug_assertions`, atomic rotation `yezi.log -> yezi.log.1 .. .N`, and safe `Err(LogInitError::AlreadyInitialized)` on re-init.
+  - Added `log_dir(&RuntimePaths) -> PathBuf` and updated `export_log_bundle(log_dir: &Path, dest: &Path) -> AppResult<PathBuf>` and `prune` to include rotated `yezi.log.<N>` slices while redacting bundle contents.
+- Wired `install_panic_hook`, `init_standalone`, and `prune` into `CoreRuntime::bootstrap` step 1 in `crates/yezi-core/src/runtime.rs` (with `BootstrapOptions::init_logger` allowing test processes to skip duplicate global logger registration).
+- Completed framework-independent geometry orchestration in `crates/yezi-core/src/window_size.rs` (`DEFAULT_HEIGHT = 860.0`, `pub const SAVED_SIZE_KEY`, `compute_startup_window_size`, `persist_window_size`).
+- Added unit tests in `crates/yezi-core/src/z_log_tests.rs`, `crates/yezi-core/src/window_size.rs`, and `crates/yezi-core/src/runtime.rs`, and verified `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (1019 passed, 0 failed, 3 ignored in `yezi-core`; 1 passed in `yezi-gpui`).

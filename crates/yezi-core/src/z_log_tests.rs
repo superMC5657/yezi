@@ -59,6 +59,19 @@ fn test_level_override_parse() {
     assert_eq!(parse_level_str("warn"), Some(log::LevelFilter::Warn));
     assert_eq!(parse_level_str("off"), Some(log::LevelFilter::Off));
     assert_eq!(parse_level_str("nonsense"), None);
+    // YEZI_LOG 优先于 RUST_LOG，非法值回退下一级或默认。
+    assert_eq!(
+        resolve_level_from(log::LevelFilter::Info, Some("warn"), Some("debug")),
+        log::LevelFilter::Warn
+    );
+    assert_eq!(
+        resolve_level_from(log::LevelFilter::Info, Some("bogus"), Some("error")),
+        log::LevelFilter::Error
+    );
+    assert_eq!(
+        resolve_level_from(log::LevelFilter::Info, None, None),
+        log::LevelFilter::Info
+    );
     // resolve 在任何环境下不 panic 且恒为合法级别。
     let lv = resolve_level(log::LevelFilter::Info);
     assert!(matches!(
@@ -188,7 +201,7 @@ fn test_write_log_bundle_zip_redacts_logs() {
     std::fs::write(log_dir.join("ignored.json"), b"{\"skip\":true}").unwrap();
 
     let written = write_log_bundle_zip(&log_dir, &out_zip).unwrap();
-    assert_eq!(written, out_zip.to_string_lossy());
+    assert_eq!(written, out_zip);
 
     let file = std::fs::File::open(&out_zip).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -215,4 +228,306 @@ fn set_mtime(path: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
     // 尝试通过 `std::fs::File::set_modified`（Rust 1.75+ 稳定）
     let f = std::fs::File::options().write(true).open(path)?;
     f.set_modified(t)
+}
+
+#[test]
+fn test_resolve_default_log_dir_matches_os_and_channel() {
+    let win = resolve_default_log_dir_for_os(
+        "windows",
+        "com.yezi.app.preview",
+        Some(r"C:\Users\alice\AppData\Local"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        win,
+        PathBuf::from(r"C:\Users\alice\AppData\Local")
+            .join("com.yezi.app.preview")
+            .join("logs")
+    );
+
+    let mac = resolve_default_log_dir_for_os(
+        "macos",
+        "com.yezi.app.preview",
+        None,
+        None,
+        Some("/Users/alice"),
+        None,
+    );
+    assert_eq!(
+        mac,
+        PathBuf::from("/Users/alice/Library/Logs/com.yezi.app.preview")
+    );
+
+    let linux_xdg = resolve_default_log_dir_for_os(
+        "linux",
+        "com.yezi.app.preview",
+        None,
+        Some("/var/xdg"),
+        Some("/home/alice"),
+        None,
+    );
+    assert_eq!(
+        linux_xdg,
+        PathBuf::from("/var/xdg/com.yezi.app.preview/logs")
+    );
+
+    let linux_home = resolve_default_log_dir_for_os(
+        "linux",
+        "com.yezi.app.preview",
+        None,
+        None,
+        Some("/home/alice"),
+        None,
+    );
+    assert_eq!(
+        linux_home,
+        PathBuf::from("/home/alice/.local/share/com.yezi.app.preview/logs")
+    );
+
+    // 空标识回退到当前配置通道的有效标识（默认 preview -> com.yezi.app.preview）。
+    let empty_fallback = resolve_default_log_dir("");
+    let expected_id = crate::config::get_project_config()
+        .app
+        .effective_identifier();
+    assert!(
+        empty_fallback.to_string_lossy().contains(&expected_id),
+        "expected {expected_id} in {}",
+        empty_fallback.display()
+    );
+}
+
+#[test]
+fn test_standalone_line_format_and_redact() {
+    let line = format_record_line(
+        log::Level::Info,
+        "yezi_core::services::catalog_sync",
+        "sync ok Bearer tok_secret user@example.com code=abc123",
+    );
+    // 验证 `[YYYY-MM-DD HH:MM:SS][LVL][tag] body`
+    assert!(line.starts_with('['));
+    let ts_end = line.find(']').unwrap();
+    let ts = &line[1..ts_end];
+    assert_eq!(ts.len(), 19, "timestamp must be YYYY-MM-DD HH:MM:SS: {ts}");
+    assert_eq!(&ts[4..5], "-");
+    assert_eq!(&ts[7..8], "-");
+    assert_eq!(&ts[10..11], " ");
+    assert_eq!(&ts[13..14], ":");
+    assert_eq!(&ts[16..17], ":");
+    assert!(line[ts_end + 1..].starts_with("[INF][catalog] "));
+    assert!(line.contains("Bearer ***"));
+    assert!(line.contains("***@***"));
+    assert!(!line.contains("tok_secret"));
+    assert!(!line.contains("user@example.com"));
+    assert!(!line.contains("abc123"));
+}
+
+#[test]
+fn test_noisy_targets_filtered_to_warn() {
+    use log::Log as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (logger, _guard) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Debug, 1024, 2, false)
+            .unwrap();
+
+    for target in [
+        "reqwest",
+        "reqwest::connect",
+        "hyper",
+        "hyper_util::client",
+        "h2",
+        "rustls",
+        "gpui",
+        "gpui::platform",
+        "blade",
+        "blade_graphics::hal",
+        "wgpu",
+        "wgpu_core::device",
+        "naga",
+        "cosmic_text",
+    ] {
+        let info_meta = log::Metadata::builder()
+            .level(log::Level::Info)
+            .target(target)
+            .build();
+        let warn_meta = log::Metadata::builder()
+            .level(log::Level::Warn)
+            .target(target)
+            .build();
+        assert!(
+            !logger.enabled(&info_meta),
+            "{target} Info should be filtered"
+        );
+        assert!(logger.enabled(&warn_meta), "{target} Warn should pass");
+    }
+
+    let app_dbg = log::Metadata::builder()
+        .level(log::Level::Debug)
+        .target("yezi_core::services::catalog_sync")
+        .build();
+    assert!(logger.enabled(&app_dbg));
+
+    let (info_logger, _g2) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Info, 1024, 2, false)
+            .unwrap();
+    assert!(!info_logger.enabled(&app_dbg));
+}
+
+#[test]
+fn test_rotation_at_single_file_limit_and_keep_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let (logger, guard) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Info, 220, 3, false)
+            .unwrap();
+
+    for i in 0..18 {
+        logger.write_formatted(
+            log::Level::Info,
+            "yezi_core::services::catalog_sync",
+            &format!("entry-{i:02} payload-padding-to-exceed-limit"),
+        );
+    }
+    guard.flush();
+
+    let active = dir.path().join("yezi.log");
+    assert!(active.is_file());
+    assert!(active.metadata().unwrap().len() <= 220);
+
+    for idx in 1..=3 {
+        let slice = dir.path().join(format!("yezi.log.{idx}"));
+        assert!(slice.is_file(), "expected slice yezi.log.{idx}");
+        assert!(slice.metadata().unwrap().len() <= 220);
+    }
+    assert!(
+        !dir.path().join("yezi.log.4").exists(),
+        "archived slice count must not exceed rotation_keep_count=3"
+    );
+
+    let newest_body = std::fs::read_to_string(&active).unwrap();
+    let slice1_body = std::fs::read_to_string(dir.path().join("yezi.log.1")).unwrap();
+    let slice3_body = std::fs::read_to_string(dir.path().join("yezi.log.3")).unwrap();
+    assert!(newest_body.contains("entry-17"));
+    assert_ne!(slice1_body, slice3_body);
+}
+
+#[test]
+fn test_prune_total_bytes_and_rotated_slices() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now();
+    let payload = "x".repeat(120);
+
+    let s3 = dir.path().join("yezi.log.3");
+    let s2 = dir.path().join("yezi.log.2");
+    let s1 = dir.path().join("yezi.log.1");
+    let active = dir.path().join("yezi.log");
+    let keep_zip = dir.path().join("keep.zip");
+    let keep_json = dir.path().join("notes.json");
+
+    for (p, age_secs) in [(&s3, 400u64), (&s2, 300), (&s1, 200), (&active, 100)] {
+        std::fs::write(p, &payload).unwrap();
+        let _ = set_mtime(p, now - std::time::Duration::from_secs(age_secs));
+    }
+    std::fs::write(&keep_zip, b"zip-bytes").unwrap();
+    std::fs::write(&keep_json, b"{}").unwrap();
+
+    // 4 个文件共 480B，限制 250B：最旧的 .3 与 .2 被删除，.1 与 yezi.log 保留。
+    prune_log_dir(dir.path(), KEEP_DAYS, 250);
+    assert!(!s3.exists());
+    assert!(!s2.exists());
+    assert!(s1.exists());
+    assert!(active.exists());
+    assert!(keep_zip.exists());
+    assert!(keep_json.exists());
+}
+
+#[test]
+fn test_log_dir_and_export_log_bundle_includes_rotated_and_redacts() {
+    use std::io::Read as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::runtime::RuntimePaths {
+        data_dir: dir.path().to_path_buf(),
+        log_dir: dir.path().join("nested").join("logs"),
+        cache_dir: dir.path().join("cache"),
+    };
+    let resolved = log_dir(&paths);
+    assert_eq!(resolved, paths.log_dir);
+    assert!(resolved.is_dir());
+
+    std::fs::write(
+        resolved.join("yezi.log"),
+        b"[2026-01-01 00:00:00][INF][oauth] token secret_tok\n",
+    )
+    .unwrap();
+    std::fs::write(
+        resolved.join("yezi.log.1"),
+        b"[2026-01-01 00:00:00][INF][app] mail alice@example.com code=c123\n",
+    )
+    .unwrap();
+    std::fs::write(resolved.join("ignored.json"), b"{\"skip\":true}").unwrap();
+
+    let dest = dir.path().join("out").join("bundle.zip");
+    let out = export_log_bundle(&resolved, &dest).unwrap();
+    assert_eq!(out, dest);
+
+    let file = std::fs::File::open(&dest).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    assert!(archive.by_name("ignored.json").is_err());
+
+    let mut active_txt = String::new();
+    archive
+        .by_name("yezi.log")
+        .unwrap()
+        .read_to_string(&mut active_txt)
+        .unwrap();
+    assert!(active_txt.contains("token ***"));
+    assert!(!active_txt.contains("secret_tok"));
+
+    let mut rotated_txt = String::new();
+    archive
+        .by_name("yezi.log.1")
+        .unwrap()
+        .read_to_string(&mut rotated_txt)
+        .unwrap();
+    assert!(rotated_txt.contains("***@***"));
+    assert!(!rotated_txt.contains("alice@example.com"));
+    assert!(!rotated_txt.contains("c123"));
+}
+
+#[test]
+fn test_init_standalone_writes_and_reinit_returns_err() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+
+    let guard = init_standalone(dir1.path()).unwrap();
+    log::info!(
+        target: "yezi_core::services::catalog_sync",
+        "sync ok Bearer tok_live alice@example.com"
+    );
+    log::info!(target: "reqwest::connect", "noisy reqwest info");
+    log::warn!(target: "gpui", "gpui warn visible");
+    guard.flush();
+
+    let body = std::fs::read_to_string(dir1.path().join("yezi.log")).unwrap();
+    assert!(body.contains("[INF][catalog] sync ok Bearer *** ***@***"));
+    assert!(!body.contains("tok_live"));
+    assert!(!body.contains("alice@example.com"));
+    assert!(!body.contains("noisy reqwest info"));
+    assert!(body.contains("[WRN][gpui] gpui warn visible"));
+
+    let err = init_standalone(dir2.path()).unwrap_err();
+    assert!(matches!(err, LogInitError::AlreadyInitialized));
+    assert!(!dir2.path().join("yezi.log").exists());
+
+    // 重复初始化后 CoreRuntime::bootstrap(init_logger=true) 亦安全通过，不 panic。
+    let rt_dir = tempfile::tempdir().unwrap();
+    let tokio_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut opts = crate::runtime::BootstrapOptions::new(tokio_rt.handle().clone());
+    opts.data_dir = Some(rt_dir.path().to_path_buf());
+    opts.background_tasks = false;
+    assert!(crate::runtime::CoreRuntime::bootstrap(opts).is_ok());
 }
