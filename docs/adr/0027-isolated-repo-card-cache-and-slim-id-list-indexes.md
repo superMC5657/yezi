@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-11-15
 - 关联：ADR-0003（SQLite 持久化与 ETag 缓存）、ADR-0007（可配 TTL 缓存）、ADR-0010（规范应用标识）、ADR-0014（趋势榜 L2；本 ADR 修订其 §1、§5、§8 的信封与写盘口径）、ADR-0015（统一图标获取；本 ADR 修订其 §4）、ADR-0017（本地自维护 overlay）、ADR-0019（资产面手动缓存）、ADR-0026（本 ADR 修订其 §2.3–§2.5）
-- 落地计划：`.scratch/unified-repo-card-and-index-caches/`
+- 落地计划：`.scratch/026-unified-repo-card-and-index-caches/`
 - 实现：`src-tauri/src/db/repo_cards.rs`、`src-tauri/src/db/cache.rs`、`src-tauri/src/db/schema.rs`、`src-tauri/src/oauth/mod.rs`、`src-tauri/src/lib.rs`、`src-tauri/src/commands/catalog_search.rs`、`src-tauri/src/commands/catalog_detail.rs`、`src-tauri/src/commands/forge.rs`、`src-tauri/src/commands/trends_cache.rs`、`src-tauri/src/repositories/detail_repo.rs`、`src-tauri/src/repositories/detail_service.rs`、`src-tauri/src/repositories/card_hydrator.rs`、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/icons/lanes.rs`、`src-tauri/src/launchpad/feed.rs`、`src/services/repoEnrichCache.ts`、`src/services/trends/enrich.ts`、`src/services/trends/cache.ts`、`src/services/trends/board.ts`、`src/services/search/searchListCache.ts`、`src/services/starred/starredCache.ts`、`src/app/hooks/useSearchState.ts`、`src/views/FavoritesView/useStarredFeed.ts`
 
 ## 1. 背景
