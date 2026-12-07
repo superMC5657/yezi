@@ -197,8 +197,19 @@ impl Render for ViewShell {
                     .track_scroll(&self.scroll_handle)
                     .px(px(24.0))
                     .py(px(20.0))
-                    .on_scroll(cx.listener(|this, _, _, _| {
+                    .on_scroll(cx.listener(|this, _, _, cx| {
                         this.memory.clear_pending_restore();
+                        let current = (-f32::from(this.scroll_handle.offset().y)).max(0.0);
+                        let max_scroll = (-f32::from(this.scroll_handle.max_offset().y)).max(0.0);
+                        if max_scroll > 0.0 && (max_scroll - current) <= 320.0 {
+                            let view = this.app_store.read(cx).current_view();
+                            this.app_store.update(cx, |s, cx| {
+                                s.trigger_app_event(
+                                    crate::stores::AppEvent::ViewNearBottom { view },
+                                    cx,
+                                );
+                            });
+                        }
                     }))
                     .child(
                         div()

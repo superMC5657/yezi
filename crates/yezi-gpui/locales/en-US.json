@@ -536,6 +536,7 @@
     "reset_device_filter": "Reset Filter",
     "hero_title": "Picked for you today",
     "hero_title_editorial": "Today's picks",
+    "refresh_batch": "Refresh",
     "ready_open": "Open",
     "feed_loading": "Loading…",
     "recent": "Continue browsing",
@@ -752,7 +753,10 @@
     "empty_title": "No Ranked Apps",
     "empty_desc": "No projects match current platform.",
     "reset_device_filter": "Reset Filter",
-    "no_desc": "No description"
+    "no_desc": "No description",
+    "stale_notice": "Showing cached trending snapshot",
+    "all_languages": "All languages",
+    "all_categories": "All categories"
   },
   "favorites": {
     "tab_local": "Favorites",
@@ -1201,6 +1205,8 @@
     "search_online_btn": "Search",
     "online_no_results": "No online apps found, kept local results",
     "online_failed": "Online search unavailable, kept local results",
+    "rate_limited": "GitHub search rate limit reached. Sign in to raise your quota",
+    "login_to_boost": "Sign in to GitHub",
     "alternative_to": "Alt to {{target}}"
   },
   "share_badge": {

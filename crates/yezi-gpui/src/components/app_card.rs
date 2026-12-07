@@ -579,6 +579,7 @@ impl AppCard {
         self.platform_loading =
             is_summary_platform_loading(&self.app, &s.platform_filter.resolved_other_ids);
         self.is_custom_existing = s.library.custom_ids().contains(&canon);
+        self.is_moving_in = s.library.moved_in_ids.contains(&canon);
         self.app_store = Some(store);
         self
     }
@@ -966,9 +967,17 @@ impl RenderOnce for AppCard {
         .on_open_detail(move |id, window, cx| detail_for_install(id, window, cx));
         if let Some(cb) = self.on_quick_install.clone() {
             install_btn = install_btn.on_quick_install(move |id, window, cx| cb(id, window, cx));
+        } else if let Some(store) = self.app_store.clone() {
+            install_btn = install_btn.on_quick_install(move |id, _, cx| {
+                store.update(cx, |s, cx| s.quick_install(id, cx));
+            });
         }
         if let Some(cb) = self.on_launch.clone() {
             install_btn = install_btn.on_launch(move |id, window, cx| cb(id, window, cx));
+        } else if let Some(store) = self.app_store.clone() {
+            install_btn = install_btn.on_launch(move |id, _, cx| {
+                store.update(cx, |s, cx| s.launch_app(id, cx));
+            });
         }
 
         let move_in_btn = show_move_in.then(|| {

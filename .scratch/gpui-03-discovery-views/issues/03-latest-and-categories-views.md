@@ -1,6 +1,6 @@
 # Issue 03: 最新入库（`LatestView`）与分类浏览（`CategoriesView`）视图
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -37,9 +37,14 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试与 GPUI headless 测试覆盖：
-  - 最新入库在 7d/30d/90d 与任意平台子集下，标题 `CountBadge` === `res.total`，`selected_platforms = ∅` 时向后端传 `Some(vec![])` 且渲染 `FilterEmptyState`；
-  - 分类大厅卡片显示 `N 款可用` 时，点入子页首帧标题 `CountBadge` 即显示 `N`（不截断为每页 20）；
+- [x] 单元测试与 GPUI headless 测试覆盖：
+  - 最新入库在 7d/30d/90d 与任意平台子集下，标题 `CountBadge` === `res.total`，`selected_platforms = ∅` 时向后端传 `Some(vec![])` 且渲染 `FilterEmptyState`；（`allowed_ids_passes_empty_vec_when_no_platform_selected`、`latest_view_title_badge_matches_backend_total_and_clears_sidebar_on_leave`）
+  - 分类大厅卡片显示 `N 款可用` 时，点入子页首帧标题 `CountBadge` 即显示 `N`（不截断为每页 20）；（`categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back`）
   - 离开最新入库或退出子分类后，侧栏平台分布计数恢复为全库分布。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui` 全部通过。
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/{latest.rs, categories.rs}` 实现 `LatestView`（7d/30d/90d、`allowed_ids` 预过滤分页、`matched_ids` 分布上报、双空态与滚动+按钮分页）与 `CategoriesView`（10 分类大厅与单分类子页）。
+- 本次提交中分类大厅采用 4+4+2 三行布局，同分类重入刷新与离页回落大厅状态留待后续复审打磨。
