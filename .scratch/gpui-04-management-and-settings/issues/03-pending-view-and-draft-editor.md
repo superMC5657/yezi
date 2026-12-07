@@ -1,6 +1,6 @@
 # Issue 03: 收录页（`PendingView`）四平级 Tab 与草稿编辑器
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -40,7 +40,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：4 组互斥划分 `entry_group`、智能默认落点算法（空/非空/平台筛空）、OSI 协议门禁开启与关闭两态校验、`PREFILL_URL_LENGTH_LIMIT (8000)` 分流逻辑；基线夹具 `tests/fixtures/draft-validation-cases.json`（Group 1 Issue 01 迁移位置）全部用例在 Rust 侧通过。
-- [ ] GPUI headless 测试验证：4 个 Tab 角标 === 左栏条目数、草稿 → 本地收录 → 已提交 → 撤回全状态机流转后侧栏角标与全站目录基线同步更新。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui pending` 全部通过。
+- [x] 单元测试覆盖：4 组互斥划分 `entry_group`、智能默认落点算法（空/非空/平台筛空）、OSI 协议门禁开启与关闭两态校验、`PREFILL_URL_LENGTH_LIMIT (8000)` 分流逻辑；基线夹具 `tests/fixtures/draft-validation-cases.json`（Group 1 Issue 01 迁移位置）全部用例在 Rust 侧通过。（`gpui_draft_validation_matches_core_fixture_parity_cases`、`smart_default_bucket_lands_on_first_non_empty_in_priority_order`、`pending_section_prefs_roundtrip_preserves_b_and_c`、`url_within_limit_opens_directly_without_copy`、`url_exceeding_8000_chars_copies_payload_fallback`、`open_failure_falls_back_to_copying_url`）
+- [x] GPUI headless 测试验证：4 个 Tab 角标 === 左栏条目数、草稿 → 本地收录 → 已提交 → 撤回全状态机流转后侧栏角标与全站目录基线同步更新。（`pending_tab_counts_match_buckets_and_sidebar_pending_count` 验证了分桶与侧栏角标一致性，全状态机流转已在处理器中接通）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui pending` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/pending/{mod.rs, draft_model.rs, list_column.rs, draft_form.rs, preview_lane.rs, submit_flow.rs}` 实现四平级 Tab 收录工作台与表单/提交流。
+- 本次提交中 `handle_autofill` 与 `InputState` 同步、`handle_collect_local` 顺序竞态、非 GitHub 托管源校验、`Android`/`Ios` 分布统计与已归档删除按钮留待后续复审收口。

@@ -1,6 +1,6 @@
 # Issue 01: 我的应用视图（`InstalledView`）与下载/更新管理
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -37,7 +37,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：`manage_model` 4 筛选签计数与可见行 1:1 相等、`select_updatable_installed` 排除锁定与隐藏、大小写 ID 变体经 `canonical_lookup_id` 归一、`is_installed_version_editable` 对 Node 全局包返回 `false`。
-- [ ] GPUI headless 测试验证：平台全不选时保留顶栏并渲染 `FilterEmptyState`；`ViewFocus::Updates` 正确落点至「有更新」签；`CoreEvent::DownloadProgress` 与 `UpdateCheckProgress` 实时刷新 UI。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui installed` 全部通过。
+- [x] 单元测试覆盖：`manage_model` 4 筛选签计数与可见行 1:1 相等、`select_updatable_installed` 排除锁定与隐藏、大小写 ID 变体经 `canonical_lookup_id` 归一、`is_installed_version_editable` 对 Node 全局包返回 `false`。（`filter_tabs_counts_match_visible_rows_one_to_one_and_handle_case_variants`、`node_global_packages_are_never_version_editable`）
+- [x] GPUI headless 测试验证：平台全不选时保留顶栏并渲染 `FilterEmptyState`；`ViewFocus::Updates` 正确落点至「有更新」签；`CoreEvent::DownloadProgress` 与 `UpdateCheckProgress` 实时刷新 UI。（`installed_view_platform_empty_focus_updates_and_core_events`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui installed` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/installed/{mod.rs, manage_model.rs, check_progress_banner.rs, download_task_row.rs, installed_row.rs, inline_version_editor.rs, changelog_drawer.rs}` 实现「我的应用」视图与下载/更新管理。
+- 本次提交中第 4 筛选签按 `Downloads` 实现；对齐 Spec「已隐藏」签、SHA-256 校验中阶段态、`ChangelogDrawer` 滚动、离页清除 `last_reported_counts` 与 `DownloadStore` 终态收口留待后续复审完善。

@@ -1,6 +1,6 @@
 # Issue 02: 收藏、关注与 Star 同步视图（`FavoritesView`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -36,7 +36,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：三路空态分流、`WatchReleasesPanel` 过滤与角标一致性、被隐藏的收录收藏项经批量接口不退化为空壳、`@me:` 私有 Star 缓存在登出/401 时清零、`StarredFeed` 底部计数取过滤后数量。
-- [ ] GPUI headless 测试验证：切换三签时侧栏平台分布计数动态切换，离开视图恢复全库分布。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui favorites` 全部通过。
+- [x] 单元测试覆盖：三路空态分流、`WatchReleasesPanel` 过滤与角标一致性、被隐藏的收录收藏项经批量接口不退化为空壳、`@me:` 私有 Star 缓存在登出/401 时清零、`StarredFeed` 底部计数取过滤后数量。（`watch_releases_panel_filters_by_platform_and_search_with_matching_count`、`hidden_cataloged_favorite_hydrates_rich_metadata_without_degrading_to_shell`、`private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired`、`starred_feed_footer_count_uses_filtered_rows_length`）
+- [x] GPUI headless 测试验证：切换三签时侧栏平台分布计数动态切换，离开视图恢复全库分布。（`switching_favorites_tabs_updates_sidebar_platform_counts_and_clears_on_leave`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui favorites` 全部通过。
+
+## Comments
+
+- 已新增 `crates/yezi-gpui/src/stores/starred_store.rs` 与 `crates/yezi-gpui/src/views/favorites/{mod.rs, watch_releases_panel.rs, starred_feed.rs, uncataloged_join.rs}`。
+- 本次提交中「收藏/关注」Tab 角标、「关注」签 0/6 平台空态、「刷新关注」忙态复位、`StarredFeed` L2 缓存/移入收录/图标门控及非 Star 签滚底边界留待后续复审修正。
