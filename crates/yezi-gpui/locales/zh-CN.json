@@ -536,6 +536,7 @@
     "reset_device_filter": "重置筛选",
     "hero_title": "今日为你",
     "hero_title_editorial": "今日精选",
+    "refresh_batch": "换一批",
     "ready_open": "打开",
     "feed_loading": "正在加载…",
     "recent": "继续查看",
@@ -752,7 +753,10 @@
     "empty_title": "暂无上榜应用",
     "empty_desc": "当前平台下暂无应用。",
     "reset_device_filter": "重置筛选",
-    "no_desc": "暂无简介"
+    "no_desc": "暂无简介",
+    "stale_notice": "当前为离线缓存榜单快照",
+    "all_languages": "全部语言",
+    "all_categories": "全部分类"
   },
   "favorites": {
     "tab_local": "收藏",
@@ -1201,6 +1205,8 @@
     "search_online_btn": "在线搜索",
     "online_no_results": "未找到在线应用，已保留本地结果",
     "online_failed": "在线搜索暂不可用，已保留本地结果",
+    "rate_limited": "GitHub 搜索请求已达频率限制，登录后可提升配额",
+    "login_to_boost": "登录 GitHub 提升配额",
     "alternative_to": "可替代 {{target}}"
   },
   "share_badge": {
