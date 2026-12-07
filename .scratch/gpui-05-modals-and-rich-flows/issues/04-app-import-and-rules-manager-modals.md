@@ -1,6 +1,6 @@
 # Issue 04: 存量应用导入弹窗（`AppImportModal`）与版本规则管理弹窗（`RulesManagerModal`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -33,7 +33,12 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：扫描结果默认仅勾选 `high` 置信度条目、切换 `alternative_sources` 正确更新生成 `ImportAppRequest` 的 `install_path`/`install_method`/`package_name`、规则管理 5 个 Tab 筛选与数量闭合。
-- [ ] 验证 `RulesManagerModal` 变更规则时仅触发弹窗页脚 `InlineNotice`（零全局 Toast 写入），且取消隐藏同步刷新 `CatalogStore.full_catalog_apps`。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui modals` 通过。
+- [x] 单元测试覆盖：扫描结果默认仅勾选 `high` 置信度条目、切换 `alternative_sources` 正确更新生成 `ImportAppRequest` 的 `install_path`/`install_method`/`package_name`、规则管理 5 个 Tab 筛选与数量闭合。（`app_import_defaults_to_high_confidence_and_switches_alternative_sources`、`rules_five_tab_filtering_and_counts_close`）
+- [x] 验证 `RulesManagerModal` 变更规则时仅触发弹窗页脚 `InlineNotice`（零全局 Toast 写入），且取消隐藏同步刷新 `CatalogStore.full_catalog_apps`。（`rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_catalog`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui modals` 通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/modals/{app_import.rs, rules_manager.rs}` 实现存量扫描导入与 5 签规则管理弹窗。
+- 本次提交中 `AppImportModal` 的 `catalog_version` 展示、目录跳转方式、`remote_url_hint` 及 `RulesManagerModal` 异步完成前关闭时机留待后续复审收口。

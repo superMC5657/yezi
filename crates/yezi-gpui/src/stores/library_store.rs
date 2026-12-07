@@ -242,6 +242,30 @@ impl LibraryStore {
         self.install_load_error = None;
     }
 
+    pub fn is_installed(&self, app_id: &str) -> bool {
+        let key = canonical_lookup_id(app_id);
+        !key.is_empty()
+            && self
+                .installed_apps
+                .iter()
+                .any(|a| canonical_lookup_id(&a.app_id) == key)
+    }
+
+    pub fn is_custom_or_moved_in(&self, app_id: &str) -> bool {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return false;
+        }
+        if self.moved_in_ids.contains(&key) {
+            return true;
+        }
+        self.custom_app_entries
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|e| canonical_lookup_id(&e.id) == key && !e.archived)
+    }
+
     pub fn set_favorites_from_raw(&mut self, raw_ids: &[String]) {
         self.favorite_ids = raw_ids
             .iter()

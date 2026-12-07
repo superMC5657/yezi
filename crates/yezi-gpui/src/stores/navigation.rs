@@ -139,6 +139,7 @@ pub enum OpenModal {
     },
     CollectionPreview {
         title: Option<String>,
+        note: Option<String>,
         app_ids: Vec<String>,
     },
     CollectionShare {

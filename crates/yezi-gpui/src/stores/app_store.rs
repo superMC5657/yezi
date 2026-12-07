@@ -150,6 +150,10 @@ impl AppStore {
                 entity
             }
         });
+        if crate::stores::AssetImageCache::try_global(cx).is_none() {
+            let cache = cx.new(|_| crate::stores::AssetImageCache::new());
+            crate::stores::AssetImageCache::install_global(cx, cache);
+        }
 
         let mut store = Self {
             catalog: CatalogStore::new(),
@@ -759,6 +763,96 @@ impl AppStore {
         closed
     }
 
+    pub fn replace_or_open_app_detail(
+        &mut self,
+        app_id: String,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(OpenModal::AppDetail {
+            app_id: existing_id,
+            force_refresh: existing_force,
+        }) = self.navigation.modal_stack.last_mut()
+        {
+            *existing_id = app_id;
+            *existing_force = force_refresh;
+            cx.notify();
+            return;
+        }
+        self.open_modal(
+            OpenModal::AppDetail {
+                app_id,
+                force_refresh,
+            },
+            cx,
+        );
+    }
+
+    pub fn has_blocking_modal(&self) -> bool {
+        self.navigation
+            .modal_stack
+            .iter()
+            .any(|m| matches!(m, OpenModal::InstallConfirm(_)))
+    }
+
+    pub fn remove_install_confirm_modal(&mut self, cx: &mut Context<Self>) -> bool {
+        let before = self.navigation.modal_stack.len();
+        if let Some(pos) = self
+            .navigation
+            .modal_stack
+            .iter()
+            .rposition(|m| matches!(m, OpenModal::InstallConfirm(_)))
+        {
+            self.navigation.modal_stack.remove(pos);
+        }
+        let changed = self.navigation.modal_stack.len() != before;
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// 取消安全门禁确认弹窗并清理挂起状态。
+    pub fn cancel_install_confirm(
+        &mut self,
+        request: &InstallConfirmRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_install_confirm_modal(cx);
+        if matches!(request.kind, InstallConfirmKind::UnverifiedAsset { .. }) {
+            self.downloads.dismiss_task(&request.app_id);
+        }
+        cx.notify();
+    }
+
+    /// 确认安全门禁弹窗，按请求类型继续安装或以 `allow_unverified = true` 重试。
+    pub fn confirm_install_from_gate(
+        &mut self,
+        request: &InstallConfirmRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_install_confirm_modal(cx);
+        match &request.kind {
+            InstallConfirmKind::DeepLink => {
+                self.quick_install(&request.app_id, cx);
+            }
+            InstallConfirmKind::UnverifiedAsset {
+                asset_name,
+                custom_install_dir,
+                is_update,
+            } => {
+                self.install_app_with_options(
+                    &request.app_id,
+                    asset_name.clone(),
+                    custom_install_dir.clone(),
+                    *is_update,
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub fn save_scroll_offset(&mut self, view: ViewType, offset: f32) {
         self.navigation.save_scroll_offset(view, offset);
     }
@@ -966,6 +1060,45 @@ impl AppStore {
         if self.catalog.recent_views_mask.unmask_app(app_id, now_ms) {
             self.persist_recent_views_mask(cx);
         }
+    }
+
+    /// 详情拉取落定后写透 `CatalogStore`、`PlatformFilterStore`、`LibraryStore` 与 `IconStore`。
+    pub fn apply_detail_write_through(
+        &mut self,
+        detail: &yezi_core::models::AppDetail,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(&detail.core.id);
+        if key.is_empty() {
+            return;
+        }
+        self.catalog.patch_detail_summary(detail);
+        if let Some(hydrated) = self.library.installed_hydrated_by_id.get_mut(&key) {
+            hydrated.core = detail.core.clone();
+        }
+        if !detail.core.platforms.is_empty() {
+            self.platform_filter
+                .clear_resolved_other_for_patched([key.clone()]);
+        } else if detail.is_stale != Some(true) {
+            self.platform_filter
+                .confirm_other_ids(std::slice::from_ref(&key));
+        }
+        if let Some(icon_store) = &self.icon_store {
+            let raw_icon = detail.core.icon.trim();
+            if !raw_icon.is_empty() {
+                let path = PathBuf::from(raw_icon);
+                if is_local_image_path(&path) {
+                    icon_store.update(cx, |s, cx| {
+                        s.admit_icon_hit(AdmitIconHitArgs::local(&key, path), cx);
+                    });
+                } else if is_remote_http_url(raw_icon) {
+                    icon_store.update(cx, |s, cx| {
+                        s.admit_icon_hit(AdmitIconHitArgs::remote(&key, raw_icon), cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// 同步重拉权威目录 `full_catalog_apps` 与 `custom_app_entries`，并重标最近浏览行。
@@ -1210,6 +1343,19 @@ impl AppStore {
 
     /// 快捷安装应用：执行 `install_app(..., allow_unverified=false)`，遇未校验资产时派发 `InstallConfirm` 安全门禁弹窗。
     pub fn quick_install(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        self.install_app_with_options(app_id, None, None, false, false, cx);
+    }
+
+    /// 通用安装/升级入口（支持指定资产、便携自定义目录、更新模式与未校验放行），保留完整门禁重试上下文。
+    pub fn install_app_with_options(
+        &mut self,
+        app_id: &str,
+        asset_name: Option<String>,
+        custom_install_dir: Option<PathBuf>,
+        is_update: bool,
+        allow_unverified: bool,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if key.is_empty() || self.library.installing_app_ids.contains(&key) {
             return;
@@ -1217,12 +1363,134 @@ impl AppStore {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
         };
-        let app_name = self
-            .catalog
-            .find_by_id(app_id)
-            .map(|a| a.core.name.clone())
-            .unwrap_or_else(|| app_id.to_string());
+        let app_name = self.installed_display_name(app_id);
+        let meta = self.resolve_download_meta(&key, app_id);
+        let mode = if is_update {
+            crate::stores::DownloadTaskMode::Update
+        } else {
+            crate::stores::DownloadTaskMode::Install
+        };
+        self.downloads.begin_task(
+            app_id,
+            mode,
+            asset_name.as_deref(),
+            custom_install_dir.clone(),
+            meta,
+        );
         self.library.installing_app_ids.insert(key.clone());
+        cx.notify();
+
+        let id_owned = app_id.to_string();
+        let asset_for_core = asset_name.clone();
+        let dir_for_core = custom_install_dir.clone();
+        spawn_core(
+            cx,
+            async move {
+                let res = core
+                    .installer()
+                    .install_app(
+                        &id_owned,
+                        asset_for_core.as_deref(),
+                        dir_for_core.as_deref(),
+                        allow_unverified,
+                    )
+                    .await;
+                let installed = if res.is_ok() {
+                    core.installer().get_installed_apps().await.ok()
+                } else {
+                    None
+                };
+                let cached = if res.is_ok() && is_update {
+                    core.updates().get_cached_updates().ok()
+                } else {
+                    None
+                };
+                (id_owned, key, app_name, res, installed, cached)
+            },
+            move |this, (raw_id, key, name, res, installed_opt, cached_opt), cx| {
+                this.library.installing_app_ids.remove(&key);
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(_) => {
+                        if let Some(apps) = installed_opt {
+                            this.library.set_installed_apps(apps);
+                            this.hydrate_missing_installed_platforms(cx);
+                        }
+                        if is_update {
+                            if let Some(cached) = cached_opt {
+                                this.library.updates = cached;
+                            } else {
+                                this.library.remove_updates_for(&raw_id);
+                            }
+                            cx.emit(AppEvent::detail_cache_invalidate(raw_id));
+                        }
+                        let toast_key = if is_update {
+                            "toast.update_success"
+                        } else {
+                            "toast.install_success"
+                        };
+                        let msg = t_args(locale, toast_key, &[("name", name.as_str())]);
+                        this.push_toast_internal(msg, NoticeTone::Success, cx);
+                    }
+                    Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name: returned_asset }) => {
+                        let preserved_asset = (!returned_asset.is_empty())
+                            .then_some(returned_asset)
+                            .or(asset_name);
+                        this.open_modal(
+                            OpenModal::InstallConfirm(InstallConfirmRequest {
+                                app_id,
+                                kind: InstallConfirmKind::UnverifiedAsset {
+                                    asset_name: preserved_asset,
+                                    custom_install_dir,
+                                    is_update,
+                                },
+                            }),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.downloads.mark_error(&raw_id, err.to_string());
+                        let toast_key = if is_update {
+                            "toast.update_failed"
+                        } else {
+                            "toast.install_failed"
+                        };
+                        let msg = t_args(
+                            locale,
+                            toast_key,
+                            &[("error", err.to_string().as_str())],
+                        );
+                        this.push_toast_internal(msg, NoticeTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    /// 仅下载指定构建资产到本地下载目录（不执行安装），与 `DownloadStore` 双向同步进度。
+    pub fn download_asset_only(
+        &mut self,
+        app_id: &str,
+        asset_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let meta = self.resolve_download_meta(&key, app_id);
+        self.downloads.begin_task(
+            app_id,
+            crate::stores::DownloadTaskMode::DownloadOnly,
+            asset_name.as_deref(),
+            None,
+            meta,
+        );
         cx.notify();
 
         let id_owned = app_id.to_string();
@@ -1231,50 +1499,17 @@ impl AppStore {
             async move {
                 let res = core
                     .installer()
-                    .install_app(&id_owned, None, None, false)
+                    .download_asset(&id_owned, asset_name.as_deref())
                     .await;
-                let installed = if res.is_ok() {
-                    core.installer().get_installed_apps().await.ok()
-                } else {
-                    None
-                };
-                (id_owned, key, app_name, res, installed)
+                (id_owned, res)
             },
-            move |this, (raw_id, key, name, res, installed_opt), cx| {
-                this.library.installing_app_ids.remove(&key);
+            |this, (raw_id, res), cx| {
                 match res {
-                    Ok(_) => {
-                        if let Some(apps) = installed_opt {
-                            this.library.set_installed_apps(apps);
-                            this.hydrate_missing_installed_platforms(cx);
-                        }
-                        let locale = Locale::current(cx);
-                        let msg =
-                            t_args(locale, "toast.install_success", &[("name", name.as_str())]);
-                        this.push_toast_internal(msg, NoticeTone::Success, cx);
-                    }
-                    Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name }) => {
-                        this.open_modal(
-                            OpenModal::InstallConfirm(InstallConfirmRequest {
-                                app_id,
-                                kind: InstallConfirmKind::UnverifiedAsset {
-                                    asset_name: (!asset_name.is_empty()).then_some(asset_name),
-                                    custom_install_dir: None,
-                                    is_update: false,
-                                },
-                            }),
-                            cx,
-                        );
+                    Ok(dl) => {
+                        this.downloads.mark_completed(&raw_id, &dl);
                     }
                     Err(err) => {
-                        let _ = raw_id;
-                        let locale = Locale::current(cx);
-                        let msg = t_args(
-                            locale,
-                            "toast.install_failed",
-                            &[("error", err.to_string().as_str())],
-                        );
-                        this.push_toast_internal(msg, NoticeTone::Error, cx);
+                        this.downloads.mark_error(&raw_id, err.to_string());
                     }
                 }
                 cx.notify();
@@ -1612,7 +1847,9 @@ impl AppStore {
                         cx.emit(AppEvent::CatalogSynced);
                     }
                     Err(err) => {
-                        this.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                        if !silent_toast {
+                            this.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -2325,7 +2562,9 @@ impl AppStore {
                 cx.notify();
             }
             Err(err) => {
-                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                if !silent_toast {
+                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                }
             }
         }
     }
@@ -2359,7 +2598,9 @@ impl AppStore {
                 cx.notify();
             }
             Err(err) => {
-                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                if !silent_toast {
+                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                }
             }
         }
     }

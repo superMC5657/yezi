@@ -36,13 +36,69 @@ pub enum DeepLinkAction {
 pub struct DeepLinkParser;
 
 /// 深链整体长度上限：外部输入直达的解析面，畸形超长 URL 直接拒绝。
-const MAX_DEEPLINK_LEN: usize = 2048;
+pub const MAX_DEEPLINK_LEN: usize = 2048;
 /// 合集深链单次最大允许包含的应用数量。
 pub const MAX_COLLECTION_APPS: usize = 30;
 /// 合集标题最大 Unicode 字符数。
 pub const MAX_COLLECTION_TITLE_CHARS: usize = 60;
 /// 合集备注最大 Unicode 字符数。
 pub const MAX_COLLECTION_NOTE_CHARS: usize = 140;
+
+/// 构建 `yezi://collection?...` 深链的返回结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltCollectionDeepLink {
+    pub url: String,
+    pub length: usize,
+    pub exceeds_max_len: bool,
+    pub app_ids: Vec<String>,
+}
+
+/// 将标题、可选备注与应用 ID 列表编码为 `yezi://collection?...` 分享深链（与 [`DeepLinkParser::parse`] 严格对称）。
+pub fn build_collection_deeplink<'a>(
+    title: &str,
+    note: Option<&str>,
+    app_ids: impl IntoIterator<Item = &'a str>,
+) -> BuiltCollectionDeepLink {
+    let clean_ids = normalize_collection_app_ids(app_ids);
+    if clean_ids.is_empty() {
+        return BuiltCollectionDeepLink {
+            url: String::new(),
+            length: 0,
+            exceeds_max_len: false,
+            app_ids: Vec::new(),
+        };
+    }
+
+    let encoded_ids: Vec<String> = clean_ids
+        .iter()
+        .map(|id| {
+            urlencoding::encode(id)
+                .replace("%2F", "/")
+                .replace("%3A", ":")
+        })
+        .collect();
+    let mut params = vec![format!("ids={}", encoded_ids.join(","))];
+
+    let clean_title = sanitize_collection_text(title, MAX_COLLECTION_TITLE_CHARS);
+    if !clean_title.is_empty() {
+        params.push(format!("title={}", urlencoding::encode(&clean_title)));
+    }
+    if let Some(raw_note) = note {
+        let clean_note = sanitize_collection_text(raw_note, MAX_COLLECTION_NOTE_CHARS);
+        if !clean_note.is_empty() {
+            params.push(format!("note={}", urlencoding::encode(&clean_note)));
+        }
+    }
+
+    let url = format!("yezi://collection?{}", params.join("&"));
+    let length = url.len();
+    BuiltCollectionDeepLink {
+        url,
+        length,
+        exceeds_max_len: length > MAX_DEEPLINK_LEN,
+        app_ids: clean_ids,
+    }
+}
 
 /// 载荷解码 + 防御性过滤：解码失败回退原串（既有语义不变）；入参含 `%00` 或解码结果含
 /// NUL 控制字符视为畸形输入返回 None（%00 注入面，正常 id/查询串不含 NUL）。
@@ -710,5 +766,48 @@ mod tests {
                 app_ids: vec!["a/b".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn build_collection_deeplink_enforces_limits_and_roundtrips() {
+        // 空列表返回空链接
+        let empty = build_collection_deeplink("Empty", Some("note"), std::iter::empty());
+        assert!(empty.url.is_empty());
+        assert_eq!(empty.length, 0);
+        assert!(!empty.exceeds_max_len);
+
+        // 超过 30 个截断且去重保序，标题 60 / 备注 140 截断且与 DeepLinkParser::parse 无损往返
+        let many: Vec<String> = (0..40).map(|i| format!("Acme/Tool-{i}")).collect();
+        let mut inputs: Vec<&str> = many.iter().map(String::as_str).collect();
+        inputs.insert(1, "acme/tool-0"); // 重复条目应去重
+        let long_title = "T".repeat(80);
+        let long_note = "N".repeat(160);
+
+        let built = build_collection_deeplink(&long_title, Some(&long_note), inputs);
+        assert_eq!(built.app_ids.len(), MAX_COLLECTION_APPS);
+        assert_eq!(built.app_ids[0], "acme/tool-0");
+        assert!(!built.exceeds_max_len);
+
+        let parsed = DeepLinkParser::parse(&built.url).expect("roundtrip must parse");
+        assert_eq!(
+            parsed,
+            DeepLinkAction::Collection {
+                title: "T".repeat(MAX_COLLECTION_TITLE_CHARS),
+                note: Some("N".repeat(MAX_COLLECTION_NOTE_CHARS)),
+                app_ids: built.app_ids.clone(),
+            }
+        );
+
+        // 超长英文+Unicode 标题编码超过 2048 字节时标记 exceeds_max_len
+        let huge_ids: Vec<String> = (0..30)
+            .map(|i| format!("very-long-owner-name-{i}/very-long-repository-package-{i}"))
+            .collect();
+        let over = build_collection_deeplink(
+            &"中".repeat(60),
+            Some(&"文".repeat(140)),
+            huge_ids.iter().map(String::as_str),
+        );
+        assert!(over.length > MAX_DEEPLINK_LEN);
+        assert!(over.exceeds_max_len);
     }
 }
