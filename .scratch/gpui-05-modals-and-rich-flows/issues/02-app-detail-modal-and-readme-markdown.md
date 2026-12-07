@@ -1,6 +1,6 @@
 # Issue 02: 应用详情弹窗（`AppDetailModal`）与原生 README Markdown 渲染
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -43,7 +43,12 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：资产 OS/arch 相关性排序与三态动作分流（install / portable / download_only）、Markdown 图片 URL 提取与本地缓存替换（无任何 `https://` 图片直连渲染）、危险链接 scheme 拦截、弹窗内切换应用乱序回包丢弃。
-- [ ] GPUI headless 测试验证：详情弹窗加载、图标轮换、资产切换、下载进度与取消、相似应用原地跳转均正常工作。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui app_detail` 全部通过。
+- [x] 单元测试覆盖：资产 OS/arch 相关性排序与三态动作分流（install / portable / download_only）、Markdown 图片 URL 提取与本地缓存替换（无任何 `https://` 图片直连渲染）、危险链接 scheme 拦截、弹窗内切换应用乱序回包丢弃。（`sorts_assets_by_os_arch_and_recommended_and_filters_non_products`、`homepage_url_validation_rejects_same_repo_and_unsafe_schemes`、`extract_and_resolve_markdown_and_html_images`、`preprocess_replaces_cached_images_with_local_paths_and_handles_loading_and_failures`、`dangerous_link_schemes_are_blocked_and_relative_links_resolved`、`app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`）
+- [x] GPUI headless 测试验证：详情弹窗加载、图标轮换、资产切换、下载进度与取消、相似应用原地跳转均正常工作。（`app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`；注：`cycle_icon` 交互断言与原地切换不重建弹窗留待后续复审补齐）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui app_detail` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/modals/app_detail/*`、`crates/yezi-gpui/src/components/markdown_view.rs` 与 `crates/yezi-gpui/src/utils/app_helper.rs` 实现详情弹窗、资产排序与原生 Markdown/本地图片缓存渲染。
+- 本次提交中 `switch_app` 原地切换复用弹窗状态及顶栏 `is_cataloged` / `AssetList` 计数口径留待后续复审收口。

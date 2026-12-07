@@ -16,10 +16,11 @@ use yezi_core::window_size::{
     MIN_WIDTH,
 };
 
-/// 初始化 `gpui-component` 全局组件体系与标题栏快捷键。
+/// 初始化 `gpui-component` 全局组件体系与标题栏/弹窗快捷键。
 pub fn init_components(cx: &mut App) {
     gpui_component::init(cx);
     init_keybindings(cx);
+    crate::modals::init_keybindings(cx);
 }
 
 /// 读取主显示器可用工作区逻辑尺寸（排除任务栏/Dock）；无可用显示器时回退默认尺寸。

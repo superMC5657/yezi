@@ -1,6 +1,6 @@
 # Feature Spec (Group 5): 弹窗体系、富文本渲染与跨视图交互流（Modals & Rich Flows）
 
-> 状态：Planned
+> 状态：Implemented（6 个 Issue 全部弹窗、Markdown 渲染、单实例与 7 路由深链已落地；部分焦点循环、异步调度及 Windows 注册表手测待后续收口）
 > 隶属路线图：[`.scratch/gpui-migration/map.md`](../gpui-migration/map.md)
 > 前置依赖：Group 2（[`.scratch/gpui-02-design-system-and-shell/spec.md`](../gpui-02-design-system-and-shell/spec.md)），并向 Group 3 / Group 4 预留回调提供最终实现
 > 关联契约：`CONTEXT.md`（应用详情、构建资产、应用内仅下载、便携版应用、SHA-256 完整性校验、存量应用管理、相似开源项目、协议深层链接、广场讨论）、`docs/count-display.md`、`docs/notifications.md`、ADR-0004/0015/0025/0028/0029/0030/0033。

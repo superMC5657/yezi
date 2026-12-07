@@ -1,6 +1,6 @@
 # Issue 01: `ModalHost` 弹窗堆栈、焦点陷阱与 `InstallConfirmDialog` 安全门禁
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -33,6 +33,11 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试与 GPUI headless 测试覆盖：多层弹窗压栈与 `Esc` 逐层出栈、弹窗打开期间 `Ctrl/Cmd+K` 不聚焦顶栏搜索框、`InstallConfirmDialog` 两种门禁态的取消与带上下文确认回调。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui modals` 通过。
+- [x] 单元测试与 GPUI headless 测试覆盖：多层弹窗压栈与 `Esc` 逐层出栈、弹窗打开期间 `Ctrl/Cmd+K` 不聚焦顶栏搜索框、`InstallConfirmDialog` 两种门禁态的取消与带上下文确认回调。（`modal_stack_pushes_layers_and_distinguishes_blocking_gates`、`modal_host_pops_layered_modals_on_escape_and_blocks_ctrl_k`、`install_confirm_dialog_handles_deeplink_and_unverified_gates_with_context`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui modals` 通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/modals/{mod.rs, modal_host.rs, modal_shell.rs, install_confirm.rs}` 实现弹窗堆栈托管、`ModalShell` 与 `InstallConfirmDialog`。
+- 本次提交中 `ModalHost` 背景滚轮拦截、`Tab`/`Shift+Tab` 焦点循环与 `ModalShell` 动态滚体 ID / Footer 占位冲突留待后续复审完善。

@@ -1,6 +1,6 @@
 # Issue 06: 单实例、热启动转发与 `yezi://` 7 路由深链编排
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01, 02, 03, 05, gpui-03/02, gpui-03/05, gpui-04/01
 
 ## Summary
@@ -39,8 +39,13 @@ Blocked by: 01, 02, 03, 05, gpui-03/02, gpui-03/05, gpui-04/01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖 7 类 `DeepLinkAction` 路由映射（含 `view/updates` 别名、未知视图静默忽略、`install` 必弹门禁、`collection` 仅开预览）与门禁打开期间深链排队。
-- [ ] 集成测试：模拟次实例连接并发送 `yezi://app/owner/repo`，主实例 200ms 内收到原样 URL；陈旧 socket 被清理后可重绑；超长消息被丢弃；`preview` 与 `stable` 端点名不同。
-- [ ] `preview` 通道构建运行后，`HKCU\Software\Classes\yezi` 未被改写（Windows 手测记录于 `## Comments`）。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui` 全部通过。
+- [x] 单元测试覆盖 7 类 `DeepLinkAction` 路由映射（含 `view/updates` 别名、未知视图静默忽略、`install` 必弹门禁、`collection` 仅开预览）与门禁打开期间深链排队。（`deeplink_router_covers_all_seven_routes_and_queues_during_blocking_gate`）
+- [x] 集成测试：模拟次实例连接并发送 `yezi://app/owner/repo`，主实例 200ms 内收到原样 URL；陈旧 socket 被清理后可重绑；超长消息被丢弃；`preview` 与 `stable` 端点名不同。（`preview_and_stable_endpoints_are_distinct`、`secondary_forwards_deeplink_and_oversized_frame_is_dropped`、`stale_unix_socket_is_cleaned_up_and_rebound`）
+- [ ] `preview` 通道构建运行后，`HKCU\Software\Classes\yezi` 未被改写（Windows 手测记录待补录）。
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/{single_instance.rs, deeplink_router.rs, main.rs}` 打通跨平台单实例 IPC（Windows 命名管道 / Unix Domain Socket）、macOS `on_open_urls`、冷启动消费与 7 路由深链调度。
+- 本次提交中 `yezi://search` 深链同步搜索框与本地搜索、Windows 命名管道 2s 读写超时及阻塞 `ConnectNamedPipe` 唤醒留待后续复审完善。

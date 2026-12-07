@@ -3,14 +3,21 @@
 pub mod app_runtime;
 pub mod assets;
 pub mod components;
+pub mod deeplink_router;
 pub mod i18n;
+pub mod modals;
 pub mod shell;
+pub mod single_instance;
 pub mod stores;
 pub mod theme;
+pub mod utils;
 pub mod views;
 pub mod window;
 
+use deeplink_router::DeepLinkRouter;
+use single_instance::{AcquireOutcome, IpcEvent};
 use std::process::ExitCode;
+use std::sync::Arc;
 use yezi_core::runtime::BootstrapOptions;
 
 fn main() -> ExitCode {
@@ -26,6 +33,23 @@ fn main() -> ExitCode {
     };
 
     let opts = BootstrapOptions::new(tokio.handle().clone());
+    let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);
+    let cli_arg_link = single_instance::find_cli_deep_link_arg();
+
+    // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
+    let (_single_instance_guard, ipc_tx, mut ipc_rx) =
+        match single_instance::acquire_or_forward(&data_dir, cli_arg_link.as_deref()) {
+            Ok(AcquireOutcome::ForwardedToExisting) => {
+                return ExitCode::SUCCESS;
+            }
+            Ok(AcquireOutcome::Primary { guard, rx, tx }) => (Some(guard), Some(tx), Some(rx)),
+            Err(err) => {
+                log::warn!("Single-instance lock unavailable, continuing without IPC: {err}");
+                let (tx, rx) = ::tokio::sync::mpsc::unbounded_channel();
+                (None, Some(tx), Some(rx))
+            }
+        };
+
     let core = match app_runtime::bootstrap_core(&tokio, opts) {
         Ok(core) => core,
         Err(err) => {
@@ -37,34 +61,71 @@ fn main() -> ExitCode {
         }
     };
 
-    gpui_platform::application()
-        .with_assets(assets::YeziAssets)
-        .run(move |cx| {
-            window::init_components(cx);
-            i18n::Locale::init(cx, i18n::Locale::default());
-            app_runtime::YeziGlobal::init(cx, core, tokio);
-            theme::init(cx);
-            app_runtime::spawn_core_event_pump(cx).detach();
-            stores::AppStore::init(cx);
-
-            cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-
-            match window::open_main_window(cx) {
-                Ok(handle) => theme::attach_window(&handle, cx),
-                Err(err) => {
-                    app_runtime::show_fatal_startup_error(
-                        "YeZi Window Error",
-                        &format!("Failed to open main window: {err}"),
-                    );
-                    cx.quit();
+    let app = gpui_platform::application().with_assets(assets::YeziAssets);
+    if let Some(tx_urls) = ipc_tx {
+        app.on_open_urls(move |urls| {
+            for url in urls {
+                if !url.trim().is_empty() {
+                    let _ = tx_urls.send(IpcEvent::DeepLink(url));
                 }
             }
         });
+    }
+
+    let core_for_run = Arc::clone(&core);
+    app.run(move |cx| {
+        window::init_components(cx);
+        i18n::Locale::init(cx, i18n::Locale::default());
+        app_runtime::YeziGlobal::init(cx, core, tokio);
+        theme::init(cx);
+        app_runtime::spawn_core_event_pump(cx).detach();
+        let app_store = stores::AppStore::init(cx);
+        let router = DeepLinkRouter::init(cx, app_store);
+
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        match window::open_main_window(cx) {
+            Ok(handle) => {
+                theme::attach_window(&handle, cx);
+
+                // 主窗口就绪后一次性消费冷启动 CLI 深链
+                if let Some(cli_url) = core_for_run.system().get_cli_deep_link() {
+                    router.update(cx, |r, cx| r.dispatch_raw_url(&cli_url, cx));
+                }
+
+                // 消费后续热启动 IPC / macOS on_open_urls 事件并激活主窗口
+                if let Some(mut rx) = ipc_rx.take() {
+                    let router_ipc = router.clone();
+                    cx.spawn(async move |cx| {
+                        while let Some(ev) = rx.recv().await {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                window.activate_window();
+                                cx.activate(true);
+                            });
+                            if let IpcEvent::DeepLink(raw_url) = ev {
+                                router_ipc.update(cx, |r, cx| {
+                                    r.dispatch_raw_url(&raw_url, cx);
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
+            Err(err) => {
+                app_runtime::show_fatal_startup_error(
+                    "YeZi Window Error",
+                    &format!("Failed to open main window: {err}"),
+                );
+                cx.quit();
+            }
+        }
+    });
 
     ExitCode::SUCCESS
 }

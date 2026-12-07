@@ -1,6 +1,6 @@
 # Issue 03: 开发者主页弹窗（`DeveloperProfileModal`）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -31,7 +31,12 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：`partition_developer_repos`、`compute_language_breakdown`、`filter_and_sort_other_repos`、`is_followable_account_type`、`repos_truncated` 提示判定。
-- [ ] GPUI headless 测试验证：离线降级横幅渲染、点击仓库卡片正确切入 `AppDetailModal`。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui developer_profile` 全部通过。
+- [x] 单元测试覆盖：`partition_developer_repos`、`compute_language_breakdown`、`filter_and_sort_other_repos`、`is_followable_account_type`、`repos_truncated` 提示判定。（`partition_developer_repos_sorts_cataloged_by_stars_desc_then_name`、`filter_and_sort_other_repos_handles_forks_query_language_and_sort`、`compute_language_breakdown_caps_segments_and_excludes_forks`、`account_type_followability_and_truncation_detection`）
+- [x] GPUI headless 测试验证：离线降级横幅渲染、点击仓库卡片正确切入 `AppDetailModal`。（`developer_profile_modal_offline_state_filter_and_open_detail`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui developer_profile` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/modals/developer_profile/{mod.rs, model.rs, profile_header.rs, repos_list.rs}` 实现开发者主页弹窗与领域模型。
+- 本次提交中「排除归档 (`is_archived`)」过滤项及防叠开第二个详情弹窗细节留待后续复审补齐。

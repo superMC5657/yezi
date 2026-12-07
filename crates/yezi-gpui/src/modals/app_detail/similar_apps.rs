@@ -1,0 +1,199 @@
+//! `AppDetailModal` 底部零网络「相似开源项目」栏（ADR-0030）：可解释理由徽章 + 原地切换对比。
+
+use crate::components::{
+    localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge, StarTag, StatusTag,
+};
+use crate::i18n::{t, t_args, Locale};
+use crate::modals::app_detail::AppDetailModal;
+use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, PlatformId};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::utils::app_helper::platform_icon;
+use gpui::{
+    div, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _,
+};
+use gpui_component::{h_flex, v_flex, Icon};
+use std::path::PathBuf;
+use yezi_core::github::affinity::Reason;
+use yezi_core::services::SimilarAppItem;
+
+pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<String> {
+    if let Some(Reason::Owner { owner }) = reasons.iter().find(|r| matches!(r, Reason::Owner { .. }))
+    {
+        return Some(t_args(
+            locale,
+            "detail.similar.reason_owner",
+            &[("owner", owner.as_str())],
+        ));
+    }
+    if let Some(Reason::Keywords { tokens }) =
+        reasons.iter().find(|r| matches!(r, Reason::Keywords { .. }))
+    {
+        if !tokens.is_empty() {
+            let joined = tokens.iter().take(2).cloned().collect::<Vec<_>>().join(" / ");
+            return Some(t_args(
+                locale,
+                "detail.similar.reason_keywords",
+                &[("tokens", joined.as_str())],
+            ));
+        }
+    }
+    if let Some(Reason::Category { category }) =
+        reasons.iter().find(|r| matches!(r, Reason::Category { .. }))
+    {
+        if !category.trim().is_empty() {
+            let cat_label = localized_category_label(category, category, locale);
+            return Some(t_args(
+                locale,
+                "detail.similar.reason_category",
+                &[("category", cat_label.as_str())],
+            ));
+        }
+    }
+    None
+}
+
+pub fn render_similar_apps(
+    items: &[SimilarAppItem],
+    app_store: &Entity<AppStore>,
+    cx: &mut Context<AppDetailModal>,
+) -> AnyElement {
+    if items.is_empty() {
+        return div().into_any_element();
+    }
+
+    let locale = Locale::current(cx);
+    let theme = YeziTheme::global(cx);
+    let palette = &theme.palette;
+    let icon_store = app_store.read(cx).icon_store();
+
+    let cards: Vec<AnyElement> = items
+        .iter()
+        .enumerate()
+        .map(|(ix, entry)| {
+            let app = &entry.app.core;
+            let app_id = app.id.clone();
+            let reason_label = pick_similar_reason_label(&entry.reasons, locale);
+
+            let mut frame = AppIconFrame::new(app.name.clone())
+                .id(("detail-similar-icon", ix))
+                .app_id(app.id.clone())
+                .size(AppIconFrameSize::Sm);
+            if let Some(store) = &icon_store {
+                frame = frame.icon_store(store.clone());
+            }
+            let raw_icon = app.icon.trim();
+            if is_remote_http_url(raw_icon) {
+                frame = frame.remote_url_hint(raw_icon.to_string());
+            } else {
+                let p = PathBuf::from(raw_icon);
+                if is_local_image_path(&p) {
+                    frame = frame.local_path(Some(p));
+                }
+            }
+
+            let plat_icons: Vec<AnyElement> = app
+                .platforms
+                .iter()
+                .take(4)
+                .filter_map(|p| PlatformId::parse(p))
+                .map(|pid| {
+                    Icon::new(platform_icon(pid))
+                        .size(px(11.0))
+                        .text_color(palette.text_tertiary)
+                        .into_any_element()
+                })
+                .collect();
+
+            v_flex()
+                .id(("detail-similar-card", ix))
+                .flex_1()
+                .min_w(px(155.0))
+                .p(px(10.0))
+                .gap(px(8.0))
+                .rounded(theme.radii.md)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.card_bg_subtle)
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(palette.bg_hover)
+                        .border_color(palette.border_highlight)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_app(app_id.clone(), false, window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(frame)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(palette.text_primary)
+                                        .text_size(theme.typography.sm)
+                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                        .child(app.name.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(StarTag::new(app.stars))
+                                        .when(!plat_icons.is_empty(), |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(3.0))
+                                                    .children(plat_icons),
+                                            )
+                                        }),
+                                ),
+                        ),
+                )
+                .when_some(reason_label, |col, reason| {
+                    col.child(StatusTag::new(reason))
+                })
+                .into_any_element()
+        })
+        .collect();
+
+    v_flex()
+        .w_full()
+        .pt(px(14.0))
+        .gap(px(10.0))
+        .border_t_1()
+        .border_color(palette.border_subtle)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_color(palette.text_primary)
+                        .text_size(theme.typography.md)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .child(t(locale, "detail.similar.title")),
+                )
+                .child(CountBadge::new(items.len())),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(8.0))
+                .children(cards),
+        )
+        .into_any_element()
+}
+
+#[allow(dead_code)]
+fn _keep_app_import(_cx: &App) {}
