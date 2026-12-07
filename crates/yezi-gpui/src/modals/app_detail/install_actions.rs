@@ -51,8 +51,7 @@ pub fn render_install_actions(
     let completed_download_path: Option<PathBuf> = active_task
         .as_ref()
         .filter(|t| {
-            t.mode == DownloadTaskMode::DownloadOnly
-                && t.status == DownloadTaskStatus::Completed
+            t.mode == DownloadTaskMode::DownloadOnly && t.status == DownloadTaskStatus::Completed
         })
         .and_then(|t| t.file_path.clone());
 
@@ -149,15 +148,13 @@ pub fn render_install_actions(
                         .items_center()
                         .gap(px(8.0))
                         .flex_wrap()
-                        .child(
-                            StatusTag::new(status_text).tone(if is_installed {
-                                NoticeTone::Success
-                            } else if primary_asset.is_none() && !is_loading {
-                                NoticeTone::Warning
-                            } else {
-                                NoticeTone::Info
-                            }),
-                        )
+                        .child(StatusTag::new(status_text).tone(if is_installed {
+                            NoticeTone::Success
+                        } else if primary_asset.is_none() && !is_loading {
+                            NoticeTone::Warning
+                        } else {
+                            NoticeTone::Info
+                        }))
                         .when_some(primary_asset.map(|a| a.name.clone()), |row, name| {
                             row.child(
                                 div()
@@ -169,26 +166,29 @@ pub fn render_install_actions(
                                     .child(name),
                             )
                         })
-                        .when(action_kind == AssetActionKind::Portable && !is_installed, |row| {
-                            let dir_label: String = portable_dir
-                                .map(|p| p.to_string_lossy().to_string())
-                                .unwrap_or_else(|| t(locale, "settings.browse").to_string());
-                            row.child(
-                                Button::new("detail-pick-portable-dir")
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
-                                    .label(SharedString::from(dir_label))
-                                    .tooltip(SharedString::from(t(
-                                        locale,
-                                        "settings.select_portable_dir",
-                                    )))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pick_portable_dir(cx);
-                                    })),
-                            )
-                        }),
+                        .when(
+                            action_kind == AssetActionKind::Portable && !is_installed,
+                            |row| {
+                                let dir_label: String = portable_dir
+                                    .map(|p| p.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| t(locale, "settings.browse").to_string());
+                                row.child(
+                                    Button::new("detail-pick-portable-dir")
+                                        .secondary()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
+                                        .label(SharedString::from(dir_label))
+                                        .tooltip(SharedString::from(t(
+                                            locale,
+                                            "settings.select_portable_dir",
+                                        )))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pick_portable_dir(cx);
+                                        })),
+                                )
+                            },
+                        ),
                 )
                 .child(
                     h_flex()
@@ -207,10 +207,8 @@ pub fn render_install_actions(
                                     )))
                                     .on_click(move |_, _, cx| {
                                         if let Some(global) = YeziGlobal::try_global(cx) {
-                                            let _ = global
-                                                .core
-                                                .installer()
-                                                .show_file_in_folder(&path);
+                                            let _ =
+                                                global.core.installer().show_file_in_folder(&path);
                                         }
                                     }),
                             )
@@ -321,30 +319,27 @@ pub fn render_install_actions(
                                     .small()
                                     .disabled(is_busy || !has_asset)
                                     .label(primary_label)
-                                    .on_click(move |_, _, cx| {
-                                        match action_kind {
-                                            AssetActionKind::DownloadOnly => {
-                                                store_install.update(cx, |s, cx| {
-                                                    s.download_asset_only(
-                                                        &app_id_install,
-                                                        selected_for_install.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                            AssetActionKind::Install
-                                            | AssetActionKind::Portable => {
-                                                store_install.update(cx, |s, cx| {
-                                                    s.install_app_with_options(
-                                                        &app_id_install,
-                                                        selected_for_install.clone(),
-                                                        custom_dir_for_install.clone(),
-                                                        false,
-                                                        false,
-                                                        cx,
-                                                    );
-                                                });
-                                            }
+                                    .on_click(move |_, _, cx| match action_kind {
+                                        AssetActionKind::DownloadOnly => {
+                                            store_install.update(cx, |s, cx| {
+                                                s.download_asset_only(
+                                                    &app_id_install,
+                                                    selected_for_install.clone(),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        AssetActionKind::Install | AssetActionKind::Portable => {
+                                            store_install.update(cx, |s, cx| {
+                                                s.install_app_with_options(
+                                                    &app_id_install,
+                                                    selected_for_install.clone(),
+                                                    custom_dir_for_install.clone(),
+                                                    false,
+                                                    false,
+                                                    cx,
+                                                );
+                                            });
                                         }
                                     }),
                             )
@@ -389,11 +384,7 @@ pub fn render_install_actions(
                                     .child(format!("{pct:.0}% · {size_text}")),
                             )
                             .when(!speed_text.is_empty(), |r| {
-                                r.child(
-                                    div()
-                                        .text_color(palette.text_tertiary)
-                                        .child(speed_text),
-                                )
+                                r.child(div().text_color(palette.text_tertiary).child(speed_text))
                             }),
                     )
                     .child(

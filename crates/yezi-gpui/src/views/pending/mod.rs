@@ -16,9 +16,7 @@ use crate::components::{
     SegmentedOption, SegmentedSize, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{
-    AppEvent, AppStore, PendingBucket, PlatformCounts, ViewType,
-};
+use crate::stores::{AppEvent, AppStore, PendingBucket, PlatformCounts, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use draft_form::PendingDraftForm;
 use draft_model::{
@@ -75,7 +73,10 @@ impl PendingView {
             cx.notify();
         });
         let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
-            if matches!(event, AppEvent::CustomAppsChanged { .. } | AppEvent::DataImported) {
+            if matches!(
+                event,
+                AppEvent::CustomAppsChanged { .. } | AppEvent::DataImported
+            ) {
                 this.submit_notice = None;
                 this.sync_route_and_counts(cx);
                 cx.notify();
@@ -147,7 +148,12 @@ impl PendingView {
         }
     }
 
-    fn select_bucket(&mut self, bucket: PendingBucket, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_bucket(
+        &mut self,
+        bucket: PendingBucket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.active_bucket == bucket {
             return;
         }
@@ -330,14 +336,15 @@ impl PendingView {
                     )
                     .child(match self.active_bucket {
                         PendingBucket::ToSubmit => {
-                            StatusTag::new(t(locale, "pending.groups.to_submit")).tone(NoticeTone::Info)
+                            StatusTag::new(t(locale, "pending.groups.to_submit"))
+                                .tone(NoticeTone::Info)
                         }
                         PendingBucket::Submitted => {
-                            StatusTag::new(t(locale, "pending.submitted_badge")).tone(NoticeTone::Info)
+                            StatusTag::new(t(locale, "pending.submitted_badge"))
+                                .tone(NoticeTone::Info)
                         }
-                        _ => {
-                            StatusTag::new(t(locale, "pending.archived_badge")).tone(NoticeTone::Success)
-                        }
+                        _ => StatusTag::new(t(locale, "pending.archived_badge"))
+                            .tone(NoticeTone::Success),
                     }),
             )
             .when_some(self.submit_notice.clone(), |this, (tone, msg)| {
@@ -366,24 +373,21 @@ impl PendingView {
                                 .child(t(locale, "pending.submit_title").to_string()),
                         )
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Button::new("pending-submit-issue-btn")
-                                        .primary()
-                                        .small()
-                                        .disabled(self.submitting_issue)
-                                        .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
-                                        .label(if self.submitting_issue {
-                                            t(locale, "pending.pr.submitting")
-                                        } else {
-                                            t(locale, "pending.pr.submit_pr")
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.handle_submit_issue(id_for_submit.clone(), cx);
-                                        })),
-                                ),
+                            h_flex().items_center().gap(px(8.0)).child(
+                                Button::new("pending-submit-issue-btn")
+                                    .primary()
+                                    .small()
+                                    .disabled(self.submitting_issue)
+                                    .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
+                                    .label(if self.submitting_issue {
+                                        t(locale, "pending.pr.submitting")
+                                    } else {
+                                        t(locale, "pending.pr.submit_pr")
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.handle_submit_issue(id_for_submit.clone(), cx);
+                                    })),
+                            ),
                         )
                         .child(
                             h_flex()
@@ -605,18 +609,16 @@ impl Render for PendingView {
                     .icon(YeziIcon::FilePlus)
                     .title(t(locale, empty_key));
                 if self.active_bucket == PendingBucket::Draft {
-                    empty = empty
-                        .description(t(locale, "pending.empty_desc"))
-                        .action(
-                            Button::new("pending-empty-new-draft")
-                                .primary()
-                                .small()
-                                .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
-                                .label(t(locale, "pending.new_draft"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_new_draft(window, cx);
-                                })),
-                        );
+                    empty = empty.description(t(locale, "pending.empty_desc")).action(
+                        Button::new("pending-empty-new-draft")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
+                            .label(t(locale, "pending.new_draft"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_new_draft(window, cx);
+                            })),
+                    );
                 }
                 empty.into_any_element()
             }
@@ -779,7 +781,10 @@ mod tests {
             assert_eq!(buckets.to_submit.len(), buckets.filtered_counts.to_submit);
             assert_eq!(buckets.submitted.len(), buckets.filtered_counts.submitted);
             assert_eq!(buckets.archived.len(), buckets.filtered_counts.archived);
-            assert_eq!(buckets.filtered_counts.unarchived_total(), s.sidebar_pending_count());
+            assert_eq!(
+                buckets.filtered_counts.unarchived_total(),
+                s.sidebar_pending_count()
+            );
         });
     }
 }

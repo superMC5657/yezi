@@ -87,7 +87,11 @@ pub fn render_asset_list(
     let palette = &theme.palette;
     let os = host_os();
     let arch = host_arch();
-    let primary_name = sorted.primary.as_ref().map(|a| a.name.as_str()).unwrap_or("");
+    let primary_name = sorted
+        .primary
+        .as_ref()
+        .map(|a| a.name.as_str())
+        .unwrap_or("");
     let can_toggle = sorted.all_sorted.len() > sorted.visible.len() || show_all_assets;
 
     let rows: Vec<AnyElement> = sorted
@@ -180,9 +184,7 @@ pub fn render_asset_list(
                                     )
                                 })
                                 .when(has_sha, |row| {
-                                    row.child(
-                                        StatusTag::new("SHA-256").tone(NoticeTone::Success),
-                                    )
+                                    row.child(StatusTag::new("SHA-256").tone(NoticeTone::Success))
                                 })
                                 .child(StatusTag::new(kind_badge)),
                         )

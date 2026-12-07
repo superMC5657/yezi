@@ -180,7 +180,10 @@ pub fn merge_hydrated_uncataloged_rows(
             continue;
         }
         let detail_opt = detail_rows.get(idx).and_then(|o| o.as_ref());
-        let repo_opt = repo_cards.get(idx).and_then(|o| o.as_ref()).map(|c| &c.summary);
+        let repo_opt = repo_cards
+            .get(idx)
+            .and_then(|o| o.as_ref())
+            .map(|c| &c.summary);
         let is_cataloged = record_cataloged
             .get(&key)
             .copied()
@@ -197,7 +200,9 @@ pub fn merge_hydrated_uncataloged_rows(
                 if merged.core.icon.trim().is_empty() && !r.core.icon.trim().is_empty() {
                     merged.core.icon = r.core.icon.clone();
                 }
-                if merged.core.description.trim().is_empty() && !r.core.description.trim().is_empty() {
+                if merged.core.description.trim().is_empty()
+                    && !r.core.description.trim().is_empty()
+                {
                     merged.core.description = r.core.description.clone();
                 }
                 if merged.core.stars == 0 && r.core.stars > 0 {
@@ -299,7 +304,9 @@ mod tests {
         opts.init_logger = false;
         let rt = CoreRuntime::bootstrap(opts).unwrap();
 
-        rt.updates().set_app_hidden("acme/hidden-tool", true).unwrap();
+        rt.updates()
+            .set_app_hidden("acme/hidden-tool", true)
+            .unwrap();
         rt.social().toggle_favorite("acme/hidden-tool").unwrap();
 
         // Full catalog apps returned by `search_apps("")` excludes hidden items:

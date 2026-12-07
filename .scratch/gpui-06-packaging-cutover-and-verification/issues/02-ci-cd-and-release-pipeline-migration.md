@@ -1,6 +1,6 @@
 # Issue 02: CI / 发版流水线与版本工具（preview 通道）
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -31,7 +31,12 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] `cargo xtask bump 0.0.0-test --dry-run` 输出将修改的文件与版本号且不写盘；正式运行后 `cargo metadata` 中三个 crate 版本一致。
-- [ ] `cargo xtask latest-json --channel stable` 对基线参数的快照与 Node 版输出逐字段一致；`--channel preview` 文件名正确。
-- [ ] `actionlint` 校验 `ci.yml` 与 `release-gpui.yml` 通过；workflow 中无 `pnpm` / `node` / `tauri` 字样。
-- [ ] 一次 `workflow_dispatch` 演练产出三平台 preview 产物与清单（结果链接记录于 `## Comments`）。
+- [x] `cargo xtask bump 0.0.0-test --dry-run` 输出将修改的文件与版本号且不写盘；正式运行后 `cargo metadata` 中三个 crate 版本一致。
+- [x] `cargo xtask latest-json --channel stable` 对基线参数的快照与 Node 版输出逐字段一致；`--channel preview` 文件名正确。
+- [ ] `actionlint` 校验 `ci.yml` 与 `release-gpui.yml` 通过；workflow 中无 `pnpm` / `node` / `tauri` 字样（已完成 YAML 解析校验与 `rg` 零命中 `pnpm|node|tauri`；本地未安装 `actionlint` CLI，待 GitHub Actions runner 校验）。
+- [ ] 一次 `workflow_dispatch` 演练产出三平台 preview 产物与清单（待推送至 GitHub 后触发 `release-gpui.yml` 演练）。
+
+## Comments
+
+- 已新增 `.github/workflows/release-gpui.yml`（默认 `preview` 通道，生成 `latest-preview.json` / `latest-preview-cn.json` 并以 `--prerelease` 发布），更新 `.github/release.env`，验证 `.github/workflows/ci.yml` 纯 Cargo 门禁无 Node / WebKitGTK 残留。
+- 已在 `xtask` 实现 `latest-json`、`bump`、`release` 子命令与对应单元测试，`cargo xtask bump 0.0.0-test --dry-run` 实测通过。

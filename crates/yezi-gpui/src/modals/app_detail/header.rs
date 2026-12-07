@@ -7,7 +7,9 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
-use crate::stores::{is_local_image_path, is_remote_http_url, OpenModal, PlatformId, ViewFocus, ViewType};
+use crate::stores::{
+    is_local_image_path, is_remote_http_url, OpenModal, PlatformId, ViewFocus, ViewType,
+};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{
     build_app_repo_url, format_cached_time_hhmm, format_homepage_display, platform_icon,
@@ -168,7 +170,10 @@ pub fn render_detail_header(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.border_color(palette.border_highlight).bg(palette.bg_hover))
+                    .hover(|s| {
+                        s.border_color(palette.border_highlight)
+                            .bg(palette.bg_hover)
+                    })
                     .tooltip(move |window, cx| {
                         Tooltip::new(level_badge_tip.clone()).build(window, cx)
                     })
@@ -426,11 +431,13 @@ pub fn render_detail_header(
                                         YeziIcon::Star
                                     })
                                     .size(px(14.0))
-                                    .text_color(if is_favorite {
-                                        palette.status_warning
-                                    } else {
-                                        palette.text_secondary
-                                    }),
+                                    .text_color(
+                                        if is_favorite {
+                                            palette.status_warning
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ),
                                 )
                                 .tooltip(fav_tip)
                                 .on_click(move |_, _, cx| {
@@ -451,11 +458,13 @@ pub fn render_detail_header(
                                         YeziIcon::Eye
                                     })
                                     .size(px(14.0))
-                                    .text_color(if is_watched {
-                                        palette.brand_primary
-                                    } else {
-                                        palette.text_secondary
-                                    }),
+                                    .text_color(
+                                        if is_watched {
+                                            palette.brand_primary
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ),
                                 )
                                 .tooltip(watch_tip)
                                 .on_click(move |_, _, cx| {
@@ -477,11 +486,13 @@ pub fn render_detail_header(
                                         YeziIcon::Sparkles
                                     })
                                     .size(px(14.0))
-                                    .text_color(if is_starred {
-                                        palette.brand_primary
-                                    } else {
-                                        palette.text_secondary
-                                    }),
+                                    .text_color(
+                                        if is_starred {
+                                            palette.brand_primary
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                    ),
                                 )
                                 .tooltip(star_tip)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -494,7 +505,10 @@ pub fn render_detail_header(
                                                 cx,
                                             );
                                             s.emit_toast(
-                                                t(Locale::current(cx), "detail.star.login_required"),
+                                                t(
+                                                    Locale::current(cx),
+                                                    "detail.star.login_required",
+                                                ),
                                                 NoticeTone::Info,
                                                 cx,
                                             );
@@ -523,11 +537,13 @@ pub fn render_detail_header(
                                             YeziIcon::Inbox
                                         })
                                         .size(px(14.0))
-                                        .text_color(if is_moved_in {
-                                            palette.brand_primary
-                                        } else {
-                                            palette.text_secondary
-                                        }),
+                                        .text_color(
+                                            if is_moved_in {
+                                                palette.brand_primary
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                        ),
                                     )
                                     .tooltip(move_tip)
                                     .on_click(move |_, _, cx| {
@@ -581,9 +597,10 @@ pub fn render_detail_header(
                 .when(snap.forks > 0, |row| {
                     row.child(StatusTag::new(format!("Forks {}", snap.forks)))
                 })
-                .when(!snap.license.trim().is_empty() && snap.license != "...", |row| {
-                    row.child(StatusTag::new(snap.license.clone()))
-                })
+                .when(
+                    !snap.license.trim().is_empty() && snap.license != "...",
+                    |row| row.child(StatusTag::new(snap.license.clone())),
+                )
                 .when(!display_category.trim().is_empty(), |row| {
                     row.child(StatusTag::new(display_category))
                 })

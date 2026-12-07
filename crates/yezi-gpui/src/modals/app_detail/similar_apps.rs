@@ -19,7 +19,8 @@ use yezi_core::github::affinity::Reason;
 use yezi_core::services::SimilarAppItem;
 
 pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<String> {
-    if let Some(Reason::Owner { owner }) = reasons.iter().find(|r| matches!(r, Reason::Owner { .. }))
+    if let Some(Reason::Owner { owner }) =
+        reasons.iter().find(|r| matches!(r, Reason::Owner { .. }))
     {
         return Some(t_args(
             locale,
@@ -27,11 +28,17 @@ pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<S
             &[("owner", owner.as_str())],
         ));
     }
-    if let Some(Reason::Keywords { tokens }) =
-        reasons.iter().find(|r| matches!(r, Reason::Keywords { .. }))
+    if let Some(Reason::Keywords { tokens }) = reasons
+        .iter()
+        .find(|r| matches!(r, Reason::Keywords { .. }))
     {
         if !tokens.is_empty() {
-            let joined = tokens.iter().take(2).cloned().collect::<Vec<_>>().join(" / ");
+            let joined = tokens
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" / ");
             return Some(t_args(
                 locale,
                 "detail.similar.reason_keywords",
@@ -39,8 +46,9 @@ pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<S
             ));
         }
     }
-    if let Some(Reason::Category { category }) =
-        reasons.iter().find(|r| matches!(r, Reason::Category { .. }))
+    if let Some(Reason::Category { category }) = reasons
+        .iter()
+        .find(|r| matches!(r, Reason::Category { .. }))
     {
         if !category.trim().is_empty() {
             let cat_label = localized_category_label(category, category, locale);
@@ -185,13 +193,7 @@ pub fn render_similar_apps(
                 )
                 .child(CountBadge::new(items.len())),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap(px(8.0))
-                .children(cards),
-        )
+        .child(h_flex().w_full().flex_wrap().gap(px(8.0)).children(cards))
         .into_any_element()
 }
 

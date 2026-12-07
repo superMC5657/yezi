@@ -9,8 +9,7 @@ use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AsyncApp, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _,
-    Window,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -105,8 +104,11 @@ impl StorageSection {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
                     let _ = this.update(cx, |this, cx| {
-                        let mut dirs: Vec<PathBuf> =
-                            this.scan_dirs.iter().map(|d| PathBuf::from(&d.path)).collect();
+                        let mut dirs: Vec<PathBuf> = this
+                            .scan_dirs
+                            .iter()
+                            .map(|d| PathBuf::from(&d.path))
+                            .collect();
                         if !dirs.iter().any(|p| p == &dir) {
                             dirs.push(dir);
                         }
@@ -160,7 +162,10 @@ impl StorageSection {
             return;
         }
         if let Some(global) = YeziGlobal::try_global(cx) {
-            let _ = global.core.installer().open_folder(std::path::Path::new(trimmed));
+            let _ = global
+                .core
+                .installer()
+                .open_folder(std::path::Path::new(trimmed));
         }
     }
 }
@@ -175,70 +180,69 @@ impl Render for StorageSection {
         let palette = &theme.palette;
         let settings = self.app_store.read(cx).library.settings.clone();
 
-        let render_dir_row =
-            |id_prefix: &str,
-             label_key: &str,
-             value: String,
-             setting_key: &'static str,
-             cx: &mut Context<Self>| {
-                let val_for_open = value.clone();
-                let has_val = !value.trim().is_empty();
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .py(px(6.0))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, label_key).to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(if has_val { value } else { "—".to_string() }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .when(has_val, |this| {
-                                this.child(
-                                    Button::new(SharedString::from(format!("{id_prefix}-open")))
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
-                                        .label(t(locale, "settings.open_dir"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            Self::open_dir(val_for_open.clone(), cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new(SharedString::from(format!("{id_prefix}-browse")))
-                                    .secondary()
+        let render_dir_row = |id_prefix: &str,
+                              label_key: &str,
+                              value: String,
+                              setting_key: &'static str,
+                              cx: &mut Context<Self>| {
+            let val_for_open = value.clone();
+            let has_val = !value.trim().is_empty();
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(12.0))
+                .py(px(6.0))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.sm)
+                                .text_color(palette.text_primary)
+                                .child(t(locale, label_key).to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.xs)
+                                .text_color(palette.text_tertiary)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(if has_val { value } else { "—".to_string() }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .when(has_val, |this| {
+                            this.child(
+                                Button::new(SharedString::from(format!("{id_prefix}-open")))
+                                    .ghost()
                                     .xsmall()
                                     .compact()
-                                    .label(t(locale, "settings.browse"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pick_setting_dir(setting_key, cx);
+                                    .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
+                                    .label(t(locale, "settings.open_dir"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        Self::open_dir(val_for_open.clone(), cx);
                                     })),
-                            ),
-                    )
-            };
+                            )
+                        })
+                        .child(
+                            Button::new(SharedString::from(format!("{id_prefix}-browse")))
+                                .secondary()
+                                .xsmall()
+                                .compact()
+                                .label(t(locale, "settings.browse"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_setting_dir(setting_key, cx);
+                                })),
+                        ),
+                )
+        };
 
         v_flex()
             .id("settings-section-storage")

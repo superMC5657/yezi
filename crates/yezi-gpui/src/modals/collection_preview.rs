@@ -156,8 +156,8 @@ impl CollectionPreviewModal {
             .filter(|a| !store.library.is_installed(&a.core.id))
             .map(|a| canonical_lookup_id(&a.core.id))
             .collect();
-        let all_selected = !uninstalled.is_empty()
-            && uninstalled.iter().all(|id| self.selected_ids.contains(id));
+        let all_selected =
+            !uninstalled.is_empty() && uninstalled.iter().all(|id| self.selected_ids.contains(id));
         if all_selected {
             self.selected_ids.clear();
         } else {
@@ -502,7 +502,10 @@ impl Render for CollectionPreviewModal {
                                         })
                                         .when(!platforms.is_empty(), |r| {
                                             r.child(
-                                                h_flex().items_center().gap(px(4.0)).children(platforms),
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .children(platforms),
                                             )
                                         })
                                         .when(!supports_host && !installed, |r| {
@@ -526,23 +529,27 @@ impl Render for CollectionPreviewModal {
                                 }),
                         )
                         .child(
-                            div().flex_shrink_0().when(is_installing || installed, |slot| {
-                                slot.child(
-                                    StatusTag::new(t(
-                                        locale,
-                                        if is_installing {
-                                            "collection.preview.installing_tag"
-                                        } else {
-                                            "collection.preview.installed_tag"
-                                        },
-                                    ))
-                                    .tone(if is_installing {
-                                        NoticeTone::Info
-                                    } else {
-                                        NoticeTone::Success
-                                    }),
-                                )
-                            }),
+                            div()
+                                .flex_shrink_0()
+                                .when(is_installing || installed, |slot| {
+                                    slot.child(
+                                        StatusTag::new(t(
+                                            locale,
+                                            if is_installing {
+                                                "collection.preview.installing_tag"
+                                            } else {
+                                                "collection.preview.installed_tag"
+                                            },
+                                        ))
+                                        .tone(
+                                            if is_installing {
+                                                NoticeTone::Info
+                                            } else {
+                                                NoticeTone::Success
+                                            },
+                                        ),
+                                    )
+                                }),
                         )
                         .into_any_element()
                 })
@@ -587,7 +594,9 @@ impl Render for CollectionPreviewModal {
                                 },
                             )))
                             .disabled(
-                                self.is_loading || uninstalled_count == 0 || self.is_batch_installing,
+                                self.is_loading
+                                    || uninstalled_count == 0
+                                    || self.is_batch_installing,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_select_uninstalled(cx);

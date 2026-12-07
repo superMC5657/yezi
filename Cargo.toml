@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/yezi-core", "crates/yezi-gpui"]
+members = ["crates/yezi-core", "crates/yezi-gpui", "xtask"]
 default-members = ["crates/yezi-gpui"]
 
 [workspace.package]

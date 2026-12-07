@@ -1,7 +1,10 @@
 //! `AppDetailModal` README 区块：多语言变体切换（`get_readme_variants`）、骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
 
 use crate::assets::YeziIcon;
-use crate::components::{skeleton_box, MarkdownRepoContext, MarkdownView, SegmentedControl, SegmentedOption, SegmentedSize, SegmentedVariant};
+use crate::components::{
+    skeleton_box, MarkdownRepoContext, MarkdownView, SegmentedControl, SegmentedOption,
+    SegmentedSize, SegmentedVariant,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::AssetImageCache;
@@ -89,7 +92,11 @@ pub fn render_readme_section(
                             .size(px(15.0))
                             .text_color(NoticeTone::Warning.colors(palette).icon),
                     )
-                    .child(t_args(locale, "detail.readme.load_failed", &[("error", err)])),
+                    .child(t_args(
+                        locale,
+                        "detail.readme.load_failed",
+                        &[("error", err)],
+                    )),
             )
             .child(
                 Button::new("detail-readme-retry")
@@ -104,8 +111,12 @@ pub fn render_readme_section(
             .into_any_element();
     }
 
-    let has_zh = variants.iter().any(|v| v.lang.eq_ignore_ascii_case("zh-CN"));
-    let has_en = variants.iter().any(|v| v.lang.eq_ignore_ascii_case("en-US"));
+    let has_zh = variants
+        .iter()
+        .any(|v| v.lang.eq_ignore_ascii_case("zh-CN"));
+    let has_en = variants
+        .iter()
+        .any(|v| v.lang.eq_ignore_ascii_case("en-US"));
     let show_switcher = has_zh && has_en;
 
     let active_md = pick_active_readme_markdown(readme_markdown, variants, active_lang);
@@ -114,7 +125,9 @@ pub fn render_readme_section(
     let repo_ctx = MarkdownRepoContext::new(
         snap.owner.clone(),
         snap.repo.clone(),
-        snap.forge_host.clone().unwrap_or_else(|| "github.com".into()),
+        snap.forge_host
+            .clone()
+            .unwrap_or_else(|| "github.com".into()),
         Some(snap.id.clone()),
     );
 
@@ -204,8 +217,9 @@ pub fn render_readme_section(
                 .child(snap.description.clone())
                 .into_any_element()
         } else {
-            let mut md_view = MarkdownView::new("detail-readme-markdown-view", active_md.to_string())
-                .repo_context(repo_ctx);
+            let mut md_view =
+                MarkdownView::new("detail-readme-markdown-view", active_md.to_string())
+                    .repo_context(repo_ctx);
             if let Some(cache) = asset_cache {
                 md_view = md_view.asset_cache(cache);
             }

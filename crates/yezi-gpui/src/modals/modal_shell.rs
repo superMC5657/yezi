@@ -223,52 +223,49 @@ impl RenderOnce for ModalShell {
                         .child(header),
                 )
             })
-            .when(
-                !has_custom_header && has_default_header,
-                |this| {
-                    let pad = self.padding.unwrap_or(px(18.0));
-                    this.child(
-                        h_flex()
-                            .w_full()
-                            .flex_shrink_0()
-                            .px(pad)
-                            .py(px(14.0))
-                            .gap(px(12.0))
-                            .items_center()
-                            .justify_between()
-                            .border_b_1()
-                            .border_color(palette.border_subtle)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .when_some(self.title, |col, title| {
-                                        col.child(
-                                            div()
-                                                .truncate()
-                                                .text_color(palette.text_primary)
-                                                .text_size(theme.typography.lg)
-                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                .line_height(relative(1.3))
-                                                .child(title),
-                                        )
-                                    })
-                                    .when_some(self.subtitle, |col, sub| {
-                                        col.child(
-                                            div()
-                                                .text_color(palette.text_secondary)
-                                                .text_size(theme.typography.sm)
-                                                .line_height(relative(1.4))
-                                                .child(sub),
-                                        )
-                                    }),
-                            )
-                            .when_some(self.header_extra, |row, extra| row.child(extra))
-                            .when_some(close_btn, |row, btn| row.child(btn)),
-                    )
-                },
-            )
+            .when(!has_custom_header && has_default_header, |this| {
+                let pad = self.padding.unwrap_or(px(18.0));
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(pad)
+                        .py(px(14.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(palette.border_subtle)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .when_some(self.title, |col, title| {
+                                    col.child(
+                                        div()
+                                            .truncate()
+                                            .text_color(palette.text_primary)
+                                            .text_size(theme.typography.lg)
+                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                            .line_height(relative(1.3))
+                                            .child(title),
+                                    )
+                                })
+                                .when_some(self.subtitle, |col, sub| {
+                                    col.child(
+                                        div()
+                                            .text_color(palette.text_secondary)
+                                            .text_size(theme.typography.sm)
+                                            .line_height(relative(1.4))
+                                            .child(sub),
+                                    )
+                                }),
+                        )
+                        .when_some(self.header_extra, |row, extra| row.child(extra))
+                        .when_some(close_btn, |row, btn| row.child(btn)),
+                )
+            })
             .when_some(self.body, |this, body| {
                 if self.scrollable_body {
                     let pad = self.padding.unwrap_or(px(18.0));

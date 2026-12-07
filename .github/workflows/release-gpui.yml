@@ -1,0 +1,307 @@
+# CD: Pure-Rust GPUI three-platform build, signing, and dual-manifest release (preview channel by default)
+#
+# Repository secrets:
+#   TAURI_SIGNING_PRIVATE_KEY          = minisign encrypted private key (base64)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD = minisign private key password
+#   RELEASES_PAT                       = GitHub PAT with write access to RELEASES_REPO
+name: Release GPUI
+
+on:
+  push:
+    tags: ['gpui-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g., gpui-v0.2.4), required for manual dispatch'
+        required: true
+        default: ''
+      channel:
+        description: 'Manifest channel (preview or stable)'
+        required: false
+        default: 'preview'
+        type: choice
+        options:
+          - preview
+          - stable
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            target: windows
+            bundles: nsis
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            target: linux
+            bundles: deb,appimage
+          - os: macos-latest
+            platform: macos
+            target: macos
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Optimize Windows Defender for Rust builds
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath "$HOME\.cargo" -ErrorAction SilentlyContinue
+
+      - name: Ensure NSIS on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y
+          }
+
+      - name: Install Linux GPUI and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list || true
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            file \
+            patchelf \
+            desktop-file-utils \
+            libfuse2 \
+            curl
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Add macOS Rust targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build and sign bundles via xtask
+        run: cargo xtask bundle --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGETOOL: /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          set -e
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            EXE=$(ls target/release/bundle/nsis/*.exe 2>/dev/null | head -1)
+            if [ -z "$EXE" ] || [ ! -f "$EXE.sig" ]; then
+              echo "::error::Missing Windows NSIS installer or signature"
+              exit 1
+            fi
+            BASE=$(basename "$EXE")
+            SAFE="${BASE// /.}"
+            mkdir -p artifacts/windows-x86_64
+            cp "$EXE" "artifacts/windows-x86_64/$SAFE"
+            cp "$EXE.sig" "artifacts/windows-x86_64/$SAFE.sig"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            mkdir -p artifacts/darwin-aarch64 artifacts/darwin-x86_64 artifacts/dmg
+            collect_macos_arch() {
+              local rust_target="$1"
+              local out_target="$2"
+              local tar_file dmg_file
+              tar_file=$(ls "target/$rust_target/release/bundle/macos/"*.app.tar.gz 2>/dev/null | head -1 || true)
+              dmg_file=$(ls "target/$rust_target/release/bundle/dmg/"*.dmg 2>/dev/null | head -1 || true)
+              if [ -z "$tar_file" ] || [ ! -f "$tar_file.sig" ] || [ -z "$dmg_file" ]; then
+                echo "::error::Missing macOS artifacts for $out_target"
+                exit 1
+              fi
+              cp "$tar_file" "artifacts/$out_target/$(basename "$tar_file")"
+              cp "$tar_file.sig" "artifacts/$out_target/$(basename "$tar_file").sig"
+              cp "$dmg_file" "artifacts/dmg/$(basename "$dmg_file")"
+            }
+            collect_macos_arch "aarch64-apple-darwin" "darwin-aarch64"
+            collect_macos_arch "x86_64-apple-darwin" "darwin-x86_64"
+          else
+            APPIMAGE=$(ls target/release/bundle/appimage/*.AppImage 2>/dev/null | head -1)
+            DEB=$(ls target/release/bundle/deb/*.deb 2>/dev/null | head -1)
+            if [ -z "$APPIMAGE" ] || [ -z "$DEB" ] || [ ! -f "$APPIMAGE.sig" ] || [ ! -f "$DEB.sig" ]; then
+              echo "::error::Missing Linux AppImage/deb or signature files"
+              exit 1
+            fi
+            mkdir -p artifacts/linux-x86_64 artifacts/linux-x86_64-deb
+            cp "$APPIMAGE" artifacts/linux-x86_64/
+            cp "$APPIMAGE.sig" artifacts/linux-x86_64/
+            cp "$DEB" artifacts/linux-x86_64-deb/
+            cp "$DEB.sig" artifacts/linux-x86_64-deb/
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: artifacts
+          if-no-files-found: error
+          compression-level: 1
+
+  publish:
+    name: Publish Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Load config & validate tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+        run: |
+          set -e
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid tag '$TAG' (expected gpui-vX.Y.Z)"
+            exit 1
+          fi
+          if [ ! -f .github/release.env ]; then
+            echo "::error::Missing .github/release.env"
+            exit 1
+          fi
+          source .github/release.env
+          if [ -z "${APP_NAME:-}" ] || [ -z "${RELEASES_REPO:-}" ]; then
+            echo "::error::.github/release.env must define APP_NAME and RELEASES_REPO"
+            exit 1
+          fi
+          CHANNEL="${INPUT_CHANNEL:-${GPUI_DEFAULT_CHANNEL:-preview}}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+          echo "RELEASES_REPO=$RELEASES_REPO" >> "$GITHUB_ENV"
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+
+      - name: Generate dual manifests via xtask
+        shell: bash
+        run: |
+          set -e
+          first_basename() {
+            local p
+            p=$(ls "$@" 2>/dev/null | head -1 || true)
+            [ -n "$p" ] && basename "$p" || true
+          }
+          EXE=$(first_basename artifacts/windows-x86_64/*.exe)
+          APPIMAGE=$(first_basename artifacts/linux-x86_64/*.AppImage)
+          DEB=$(first_basename artifacts/linux-x86_64-deb/*.deb)
+          DARWIN_ARM=$(first_basename artifacts/darwin-aarch64/*.app.tar.gz)
+          DARWIN_X64=$(first_basename artifacts/darwin-x86_64/*.app.tar.gz)
+          DMG_ARM=$(first_basename artifacts/dmg/*aarch64*.dmg)
+          DMG_X64=$(first_basename artifacts/dmg/*x64*.dmg artifacts/dmg/*x86_64*.dmg)
+          if [ -z "$EXE" ] || [ -z "$APPIMAGE" ] || [ -z "$DEB" ] || [ -z "$DARWIN_ARM" ] || [ -z "$DARWIN_X64" ] || [ -z "$DMG_ARM" ] || [ -z "$DMG_X64" ]; then
+            echo "::error::Incomplete artifacts: win=$EXE, appimage=$APPIMAGE, deb=$DEB, arm=$DARWIN_ARM, x64=$DARWIN_X64, dmg_arm=$DMG_ARM, dmg_x64=$DMG_X64"
+            exit 1
+          fi
+
+          ASSETS_JSON=$(jq -cn \
+            --arg exe "$EXE" \
+            --arg deb "$DEB" \
+            --arg appimage "$APPIMAGE" \
+            --arg darm "$DARWIN_ARM" \
+            --arg dx64 "$DARWIN_X64" \
+            '[
+              {target: "windows-x86_64", file: $exe},
+              {target: "linux-x86_64-deb", file: $deb},
+              {target: "linux-x86_64-appimage", dir: "linux-x86_64", file: $appimage},
+              {target: "linux-x86_64", file: $appimage},
+              {target: "darwin-aarch64", file: $darm},
+              {target: "darwin-x86_64", file: $dx64}
+            ]')
+
+          DOWNLOADS_JSON=$(jq -cn \
+            --arg exe "$EXE" \
+            --arg appimage "$APPIMAGE" \
+            --arg deb "$DEB" \
+            --arg dmg_arm "$DMG_ARM" \
+            --arg dmg_x64 "$DMG_X64" \
+            '[
+              {platform: "windows", arch: "x64", kind: "exe", dir: "windows-x86_64", file: $exe},
+              {platform: "linux", arch: "x64", kind: "appimage", dir: "linux-x86_64", file: $appimage},
+              {platform: "linux", arch: "x64", kind: "deb", dir: "linux-x86_64-deb", file: $deb},
+              {platform: "macos", arch: "arm64", kind: "dmg", dir: "dmg", file: $dmg_arm},
+              {platform: "macos", arch: "x64", kind: "dmg", dir: "dmg", file: $dmg_x64}
+            ]')
+
+          cargo xtask latest-json \
+            --name "$APP_NAME" \
+            --repo "$RELEASES_REPO" \
+            --tag "$TAG" \
+            --assets "$ASSETS_JSON" \
+            --downloads "$DOWNLOADS_JSON" \
+            --dir artifacts \
+            --extended \
+            --channel "$CHANNEL"
+
+      - name: Publish to Release Repo
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PAT }}
+        run: |
+          set -e
+          NOTES="$APP_NAME $TAG ($CHANNEL channel) packages and dual manifests."
+          cd artifacts
+          FILES=()
+          while IFS= read -r -d '' f; do FILES+=("$f"); done < <(find . -type f -print0)
+
+          if [ "$CHANNEL" = "stable" ]; then
+            LATEST_FLAG="--latest"
+          else
+            LATEST_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG ($LATEST_FLAG)..."
+            gh release upload "$TAG" "${FILES[@]}" --clobber --repo "$RELEASES_REPO"
+            gh release edit "$TAG" \
+              --repo "$RELEASES_REPO" \
+              --title "$APP_NAME $TAG" \
+              --notes "$NOTES" \
+              "$LATEST_FLAG"
+          else
+            echo "Creating release $TAG ($LATEST_FLAG)..."
+            gh release create "$TAG" "${FILES[@]}" \
+              --repo "$RELEASES_REPO" \
+              --title "$APP_NAME $TAG" \
+              --notes "$NOTES" \
+              "$LATEST_FLAG"
+          fi

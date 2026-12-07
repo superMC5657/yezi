@@ -10,10 +10,10 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::pending::draft_model::{
-    csv_to_list, expected_canonical_id, format_identifiers_text, list_to_csv, make_blank_draft_item,
-    parse_identifiers_text, parse_pending_section_prefs, serialize_pending_section_prefs,
-    validate_for_draft, validate_for_submit, PendingSectionPrefs, ValidationErrors,
-    PENDING_SECTIONS_PREF_KEY, PRESET_CATEGORIES, SUPPORTED_PLATFORM_CHOICES,
+    csv_to_list, expected_canonical_id, format_identifiers_text, list_to_csv,
+    make_blank_draft_item, parse_identifiers_text, parse_pending_section_prefs,
+    serialize_pending_section_prefs, validate_for_draft, validate_for_submit, PendingSectionPrefs,
+    ValidationErrors, PENDING_SECTIONS_PREF_KEY, PRESET_CATEGORIES, SUPPORTED_PLATFORM_CHOICES,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
@@ -72,16 +72,21 @@ impl PendingDraftForm {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = Locale::current(cx);
         let section_prefs = YeziGlobal::try_global(cx)
-            .and_then(|g| g.core.settings().ui_prefs_get(PENDING_SECTIONS_PREF_KEY).ok().flatten())
+            .and_then(|g| {
+                g.core
+                    .settings()
+                    .ui_prefs_get(PENDING_SECTIONS_PREF_KEY)
+                    .ok()
+                    .flatten()
+            })
             .map(|raw| parse_pending_section_prefs(Some(raw.as_str())))
             .unwrap_or_default();
 
         let allowlist = get_license_allowlist();
         let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
 
-        let forge_host_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("gitea.example.com")
-        });
+        let forge_host_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("gitea.example.com"));
         let owner_input = cx.new(|cx| InputState::new(window, cx).placeholder("owner"));
         let repo_input = cx.new(|cx| InputState::new(window, cx).placeholder("repo"));
         let name_input = cx.new(|cx| {
@@ -93,11 +98,11 @@ impl PendingDraftForm {
         let description_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.description"))
         });
-        let license_input = cx.new(|cx| InputState::new(window, cx).placeholder("MIT / Apache-2.0"));
+        let license_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("MIT / Apache-2.0"));
         let homepage_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://..."));
 
-        let default_version_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("v1.0.0"));
+        let default_version_input = cx.new(|cx| InputState::new(window, cx).placeholder("v1.0.0"));
         let description_en_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t(locale, "pending.placeholders.description_en"))
@@ -215,37 +220,45 @@ impl PendingDraftForm {
             .update(cx, |i, cx| i.set_value(item.repo.clone(), window, cx));
         self.name_input
             .update(cx, |i, cx| i.set_value(item.name.clone(), window, cx));
-        self.category_name_input
-            .update(cx, |i, cx| i.set_value(item.category_name.clone(), window, cx));
-        self.description_input
-            .update(cx, |i, cx| i.set_value(item.description.clone(), window, cx));
+        self.category_name_input.update(cx, |i, cx| {
+            i.set_value(item.category_name.clone(), window, cx)
+        });
+        self.description_input.update(cx, |i, cx| {
+            i.set_value(item.description.clone(), window, cx)
+        });
         self.license_input
             .update(cx, |i, cx| i.set_value(item.license.clone(), window, cx));
         self.homepage_input.update(cx, |i, cx| {
             i.set_value(item.homepage.clone().unwrap_or_default(), window, cx)
         });
 
-        self.default_version_input
-            .update(cx, |i, cx| i.set_value(item.default_version.clone(), window, cx));
+        self.default_version_input.update(cx, |i, cx| {
+            i.set_value(item.default_version.clone(), window, cx)
+        });
         self.description_en_input.update(cx, |i, cx| {
             i.set_value(item.description_en.clone().unwrap_or_default(), window, cx)
         });
         self.icon_input
             .update(cx, |i, cx| i.set_value(item.icon.clone(), window, cx));
-        self.aliases_input
-            .update(cx, |i, cx| i.set_value(list_to_csv(&item.aliases), window, cx));
-        self.alternatives_input
-            .update(cx, |i, cx| i.set_value(list_to_csv(&item.alternatives), window, cx));
-        self.publishers_input
-            .update(cx, |i, cx| i.set_value(list_to_csv(&item.publishers), window, cx));
+        self.aliases_input.update(cx, |i, cx| {
+            i.set_value(list_to_csv(&item.aliases), window, cx)
+        });
+        self.alternatives_input.update(cx, |i, cx| {
+            i.set_value(list_to_csv(&item.alternatives), window, cx)
+        });
+        self.publishers_input.update(cx, |i, cx| {
+            i.set_value(list_to_csv(&item.publishers), window, cx)
+        });
 
         let idents = format_identifiers_text(&item.identifiers);
         self.identifiers_input
             .update(cx, |i, cx| i.set_value(idents, window, cx));
-        self.install_dirs_input
-            .update(cx, |i, cx| i.set_value(list_to_csv(&item.install_dirs), window, cx));
-        self.search_subdirs_input
-            .update(cx, |i, cx| i.set_value(list_to_csv(&item.search_subdirs), window, cx));
+        self.install_dirs_input.update(cx, |i, cx| {
+            i.set_value(list_to_csv(&item.install_dirs), window, cx)
+        });
+        self.search_subdirs_input.update(cx, |i, cx| {
+            i.set_value(list_to_csv(&item.search_subdirs), window, cx)
+        });
 
         cx.notify();
     }
@@ -259,7 +272,11 @@ impl PendingDraftForm {
         self.editing_item.repo = repo.clone();
         self.editing_item.id = expected_canonical_id(
             self.forge,
-            if host.is_empty() { None } else { Some(host.as_str()) },
+            if host.is_empty() {
+                None
+            } else {
+                Some(host.as_str())
+            },
             &owner,
             &repo,
         );
@@ -270,16 +287,24 @@ impl PendingDraftForm {
         let hp = self.homepage_input.read(cx).value().trim().to_string();
         self.editing_item.homepage = if hp.is_empty() { None } else { Some(hp) };
 
-        self.editing_item.default_version =
-            self.default_version_input.read(cx).value().trim().to_string();
-        let den = self.description_en_input.read(cx).value().trim().to_string();
+        self.editing_item.default_version = self
+            .default_version_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let den = self
+            .description_en_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         self.editing_item.description_en = if den.is_empty() { None } else { Some(den) };
         self.editing_item.icon = self.icon_input.read(cx).value().trim().to_string();
         self.editing_item.aliases = csv_to_list(self.aliases_input.read(cx).value().as_ref());
         self.editing_item.alternatives =
             csv_to_list(self.alternatives_input.read(cx).value().as_ref());
-        self.editing_item.publishers =
-            csv_to_list(self.publishers_input.read(cx).value().as_ref());
+        self.editing_item.publishers = csv_to_list(self.publishers_input.read(cx).value().as_ref());
 
         self.editing_item.identifiers =
             parse_identifiers_text(self.identifiers_input.read(cx).value().as_ref());
@@ -397,7 +422,11 @@ impl PendingDraftForm {
                         let msg = err.to_string();
                         this.banner = Some((
                             NoticeTone::Error,
-                            t_args(locale, "pending.autofill_failed", &[("error", msg.as_str())]),
+                            t_args(
+                                locale,
+                                "pending.autofill_failed",
+                                &[("error", msg.as_str())],
+                            ),
                         ));
                     }
                 }
@@ -478,7 +507,12 @@ impl PendingDraftForm {
         });
     }
 
-    fn render_field_label(label: impl Into<SharedString>, error: Option<&str>, theme: &YeziTheme, locale: Locale) -> AnyElement {
+    fn render_field_label(
+        label: impl Into<SharedString>,
+        error: Option<&str>,
+        theme: &YeziTheme,
+        locale: Locale,
+    ) -> AnyElement {
         let palette = &theme.palette;
         h_flex()
             .w_full()
@@ -512,7 +546,9 @@ impl Render for PendingDraftForm {
         let current_lic = self.editing_item.license.trim().to_string();
         let license_status: Option<(NoticeTone, String)> = if current_lic.is_empty() {
             None
-        } else if !self.allowlist.enabled || is_allowed_license(&current_lic, &self.allowlist.allowed) {
+        } else if !self.allowlist.enabled
+            || is_allowed_license(&current_lic, &self.allowlist.allowed)
+        {
             Some((NoticeTone::Success, format!("SPDX OK: {current_lic}")))
         } else {
             Some((
@@ -557,38 +593,35 @@ impl Render for PendingDraftForm {
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .children(
-                                        [
-                                            (ForgeType::GitHub, "GitHub"),
-                                            (ForgeType::Codeberg, "Codeberg"),
-                                            (ForgeType::Gitea, "Gitea"),
-                                            (ForgeType::GitLab, "GitLab"),
-                                        ]
-                                        .into_iter()
-                                        .map(|(f, label)| {
-                                            let active = self.forge == f;
-                                            let btn = Button::new(SharedString::from(format!(
-                                                "forge-{}",
-                                                f.as_str()
-                                            )))
-                                            .xsmall()
-                                            .compact()
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.forge = f;
-                                                this.sync_fields_from_inputs(cx);
-                                                cx.notify();
-                                            }));
-                                            if active {
-                                                btn.primary()
-                                            } else {
-                                                btn.secondary()
-                                            }
-                                        }),
-                                    ),
+                                h_flex().items_center().gap(px(6.0)).children(
+                                    [
+                                        (ForgeType::GitHub, "GitHub"),
+                                        (ForgeType::Codeberg, "Codeberg"),
+                                        (ForgeType::Gitea, "Gitea"),
+                                        (ForgeType::GitLab, "GitLab"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(f, label)| {
+                                        let active = self.forge == f;
+                                        let btn = Button::new(SharedString::from(format!(
+                                            "forge-{}",
+                                            f.as_str()
+                                        )))
+                                        .xsmall()
+                                        .compact()
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.forge = f;
+                                            this.sync_fields_from_inputs(cx);
+                                            cx.notify();
+                                        }));
+                                        if active {
+                                            btn.primary()
+                                        } else {
+                                            btn.secondary()
+                                        }
+                                    }),
+                                ),
                             )
                             .child(
                                 Button::new("pending-autofill-repo")
@@ -680,34 +713,32 @@ impl Render for PendingDraftForm {
                                 theme,
                                 locale,
                             ))
-                            .child(
-                                h_flex().w_full().flex_wrap().gap(px(6.0)).children(
-                                    PRESET_CATEGORIES.iter().map(|(cat_id, name_key)| {
-                                        let active = self.editing_item.category == *cat_id;
-                                        let id_owned = (*cat_id).to_string();
-                                        let name_val = t(locale, name_key).to_string();
-                                        let btn = Button::new(SharedString::from(format!(
-                                            "pending-cat-{cat_id}"
-                                        )))
-                                        .xsmall()
-                                        .compact()
-                                        .label(name_val.clone())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.editing_item.category = id_owned.clone();
-                                            this.editing_item.category_name = name_val.clone();
-                                            this.category_name_input.update(cx, |i, cx| {
-                                                i.set_value(name_val.clone(), window, cx);
-                                            });
-                                            cx.notify();
-                                        }));
-                                        if active {
-                                            btn.primary()
-                                        } else {
-                                            btn.secondary()
-                                        }
-                                    }),
-                                ),
-                            ),
+                            .child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(
+                                PRESET_CATEGORIES.iter().map(|(cat_id, name_key)| {
+                                    let active = self.editing_item.category == *cat_id;
+                                    let id_owned = (*cat_id).to_string();
+                                    let name_val = t(locale, name_key).to_string();
+                                    let btn = Button::new(SharedString::from(format!(
+                                        "pending-cat-{cat_id}"
+                                    )))
+                                    .xsmall()
+                                    .compact()
+                                    .label(name_val.clone())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.editing_item.category = id_owned.clone();
+                                        this.editing_item.category_name = name_val.clone();
+                                        this.category_name_input.update(cx, |i, cx| {
+                                            i.set_value(name_val.clone(), window, cx);
+                                        });
+                                        cx.notify();
+                                    }));
+                                    if active {
+                                        btn.primary()
+                                    } else {
+                                        btn.secondary()
+                                    }
+                                }),
+                            )),
                     )
                     .child(
                         v_flex()
@@ -763,32 +794,30 @@ impl Render for PendingDraftForm {
                                 theme,
                                 locale,
                             ))
-                            .child(
-                                h_flex().gap(px(6.0)).children(
-                                    SUPPORTED_PLATFORM_CHOICES.iter().map(|(pid, label)| {
-                                        let active = self
-                                            .editing_item
-                                            .platforms
-                                            .iter()
-                                            .any(|p| p.eq_ignore_ascii_case(pid));
-                                        let p_owned = (*pid).to_string();
-                                        let btn = Button::new(SharedString::from(format!(
-                                            "pending-plat-{pid}"
-                                        )))
-                                        .xsmall()
-                                        .compact()
-                                        .label(*label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_platform(&p_owned, cx);
-                                        }));
-                                        if active {
-                                            btn.primary()
-                                        } else {
-                                            btn.secondary()
-                                        }
-                                    }),
-                                ),
-                            ),
+                            .child(h_flex().gap(px(6.0)).children(
+                                SUPPORTED_PLATFORM_CHOICES.iter().map(|(pid, label)| {
+                                    let active = self
+                                        .editing_item
+                                        .platforms
+                                        .iter()
+                                        .any(|p| p.eq_ignore_ascii_case(pid));
+                                    let p_owned = (*pid).to_string();
+                                    let btn = Button::new(SharedString::from(format!(
+                                        "pending-plat-{pid}"
+                                    )))
+                                    .xsmall()
+                                    .compact()
+                                    .label(*label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_platform(&p_owned, cx);
+                                    }));
+                                    if active {
+                                        btn.primary()
+                                    } else {
+                                        btn.secondary()
+                                    }
+                                }),
+                            )),
                     ),
             )
             // Section B: Expandable supplemental

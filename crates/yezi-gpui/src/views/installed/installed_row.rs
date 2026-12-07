@@ -2,13 +2,9 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{
-    AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag,
-};
+use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{
-    is_local_image_path, is_remote_http_url, AppStore, OpenModal,
-};
+use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::changelog_drawer::render_changelog_drawer;
 use crate::views::installed::inline_version_editor::InlineVersionEditor;

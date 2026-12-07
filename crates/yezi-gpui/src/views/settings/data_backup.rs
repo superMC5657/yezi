@@ -277,11 +277,7 @@ impl DataBackupSection {
             return;
         };
         let dir = log_dir(&global.core.paths);
-        if let Err(err) = global
-            .core
-            .installer()
-            .open_folder(&dir)
-        {
+        if let Err(err) = global.core.installer().open_folder(&dir) {
             let msg = err.to_string();
             self.notice = Some((
                 NoticeTone::Error,
@@ -396,7 +392,9 @@ impl Render for DataBackupSection {
                                 div()
                                     .text_size(theme.typography.sm)
                                     .text_color(palette.text_primary)
-                                    .child(t(locale, "settings.export_and_backup_title").to_string()),
+                                    .child(
+                                        t(locale, "settings.export_and_backup_title").to_string(),
+                                    ),
                             )
                             .child(
                                 h_flex()

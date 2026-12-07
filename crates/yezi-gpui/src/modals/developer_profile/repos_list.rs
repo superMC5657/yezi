@@ -53,7 +53,12 @@ pub fn render_cataloged_apps_grid(
             if let Some(store) = &icon_store {
                 frame = frame.icon_store(store.clone());
             }
-            if let Some(icon) = repo.icon.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(icon) = repo
+                .icon
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if is_remote_http_url(icon) {
                     frame = frame.remote_url_hint(icon.to_string());
                 } else {
@@ -204,7 +209,8 @@ pub fn render_public_repos_list(
         .map(|(ix, repo)| {
             let repo_id = repo.id.clone();
             let repo_url = repo.html_url.clone();
-            let pushed_label = format_relative_push_time(repo.pushed_at.as_deref(), locale, now_secs);
+            let pushed_label =
+                format_relative_push_time(repo.pushed_at.as_deref(), locale, now_secs);
             let lang_dot = language_color(repo.language.as_deref());
 
             h_flex()
@@ -284,7 +290,8 @@ pub fn render_public_repos_list(
                                                     div()
                                                         .size(px(8.0))
                                                         .rounded_full()
-                                                        .bg(lang_dot.unwrap_or(palette.text_tertiary)),
+                                                        .bg(lang_dot
+                                                            .unwrap_or(palette.text_tertiary)),
                                                 )
                                                 .child(lang.to_string()),
                                         )
@@ -365,10 +372,7 @@ pub fn render_public_repos_list(
                         )
                         .child(CountBadge::new(visible.len()))
                         .when_some(filter_opts.language_filter.clone(), |row, lf| {
-                            row.child(
-                                StatusTag::new(lf)
-                                    .tone(NoticeTone::Info),
-                            )
+                            row.child(StatusTag::new(lf).tone(NoticeTone::Info))
                         }),
                 )
                 .child(
@@ -377,11 +381,9 @@ pub fn render_public_repos_list(
                         .gap(px(8.0))
                         .flex_wrap()
                         .child(
-                            div().w(px(190.0)).child(
-                                Input::new(search_input)
-                                    .small()
-                                    .cleanable(true),
-                            ),
+                            div()
+                                .w(px(190.0))
+                                .child(Input::new(search_input).small().cleanable(true)),
                         )
                         .when(has_forks, |row| {
                             let active = filter_opts.include_forks;
@@ -452,7 +454,11 @@ pub fn render_public_repos_list(
                 )
                 .into_any_element()
         } else {
-            v_flex().w_full().gap(px(6.0)).children(rows).into_any_element()
+            v_flex()
+                .w_full()
+                .gap(px(6.0))
+                .children(rows)
+                .into_any_element()
         })
         .when(truncated, |col| {
             let count_str = total_fetched_count.to_string();

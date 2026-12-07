@@ -102,7 +102,9 @@ impl Render for UpdatesRulesSection {
                                 div()
                                     .text_size(theme.typography.xs)
                                     .text_color(palette.text_tertiary)
-                                    .child(t(locale, "settings.launch_on_startup_desc").to_string()),
+                                    .child(
+                                        t(locale, "settings.launch_on_startup_desc").to_string(),
+                                    ),
                             ),
                     )
                     .child({
@@ -122,7 +124,11 @@ impl Render for UpdatesRulesSection {
                                     cx,
                                 );
                             }));
-                        if enabled { btn.primary() } else { btn.secondary() }
+                        if enabled {
+                            btn.primary()
+                        } else {
+                            btn.secondary()
+                        }
                     }),
             )
             // Auto update check frequency
@@ -140,28 +146,29 @@ impl Render for UpdatesRulesSection {
                             .child(t(locale, "settings.update_frequency").to_string()),
                     )
                     .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .children(
-                                [
-                                    (UpdateFrequency::Startup, "settings.freq_startup", "startup"),
-                                    (UpdateFrequency::Manual, "settings.freq_manual", "manual"),
-                                ]
-                                .into_iter()
-                                .map(|(freq, label_key, raw)| {
-                                    let active = settings.update_frequency == freq;
-                                    let btn = Button::new(SharedString::from(format!(
-                                        "upd-freq-{raw}"
-                                    )))
-                                    .xsmall()
-                                    .compact()
-                                    .label(t(locale, label_key))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save("update_frequency", raw, cx);
-                                    }));
-                                    if active { btn.primary() } else { btn.secondary() }
-                                }),
-                            ),
+                        h_flex().gap(px(6.0)).children(
+                            [
+                                (UpdateFrequency::Startup, "settings.freq_startup", "startup"),
+                                (UpdateFrequency::Manual, "settings.freq_manual", "manual"),
+                            ]
+                            .into_iter()
+                            .map(|(freq, label_key, raw)| {
+                                let active = settings.update_frequency == freq;
+                                let btn =
+                                    Button::new(SharedString::from(format!("upd-freq-{raw}")))
+                                        .xsmall()
+                                        .compact()
+                                        .label(t(locale, label_key))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.save("update_frequency", raw, cx);
+                                        }));
+                                if active {
+                                    btn.primary()
+                                } else {
+                                    btn.secondary()
+                                }
+                            }),
+                        ),
                     ),
             )
             // Embedded client self-update row
@@ -188,28 +195,33 @@ impl Render for UpdatesRulesSection {
                             .child(t(locale, "settings.watch_notify_frequency").to_string()),
                     )
                     .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .children(
-                                [
-                                    (WatchNotifyFrequency::Startup, "settings.watch_startup", "startup"),
-                                    (WatchNotifyFrequency::Daily, "settings.watch_daily", "daily"),
-                                ]
-                                .into_iter()
-                                .map(|(freq, label_key, raw)| {
-                                    let active = settings.watch_notify_frequency == freq;
-                                    let btn = Button::new(SharedString::from(format!(
-                                        "watch-freq-{raw}"
-                                    )))
-                                    .xsmall()
-                                    .compact()
-                                    .label(t(locale, label_key))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save("watch_notify_frequency", raw, cx);
-                                    }));
-                                    if active { btn.primary() } else { btn.secondary() }
-                                }),
-                            ),
+                        h_flex().gap(px(6.0)).children(
+                            [
+                                (
+                                    WatchNotifyFrequency::Startup,
+                                    "settings.watch_startup",
+                                    "startup",
+                                ),
+                                (WatchNotifyFrequency::Daily, "settings.watch_daily", "daily"),
+                            ]
+                            .into_iter()
+                            .map(|(freq, label_key, raw)| {
+                                let active = settings.watch_notify_frequency == freq;
+                                let btn =
+                                    Button::new(SharedString::from(format!("watch-freq-{raw}")))
+                                        .xsmall()
+                                        .compact()
+                                        .label(t(locale, label_key))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.save("watch_notify_frequency", raw, cx);
+                                        }));
+                                if active {
+                                    btn.primary()
+                                } else {
+                                    btn.secondary()
+                                }
+                            }),
+                        ),
                     ),
             )
             // Version & hidden rules modal entry

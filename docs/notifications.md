@@ -4,15 +4,15 @@
 
 | 形态 | 适用场景 | 组件 / 入口 | 字体与色彩规则 |
 | :--- | :--- | :--- | :--- |
-| **A. 全局 Toast** | 跨视图/后台推送、弹窗关闭后汇报、跳离应用回流（OAuth）、安装/更新/卸载终态 | `notifyToast` / [Toast.tsx](../src/components/Toast.tsx) | 正文固定 `--text-primary`，左侧 20px 语义图标徽章着色 |
-| **B. 行内反馈** | 留在当前设置行、表单或弹窗页脚的原地操作结果 | `<InlineNotice>` + `useFeedbackState` | 图标与文字使用对应语义色（`info` 正文用 `--text-secondary` 配 `--brand-primary` 图标） |
-| **C. 状态横幅** | 页面或卡片内的持续性降级/告警，或需附带修复按钮（重试/刷新/重授权） | `<StatusBanner>` | 语义底色 + 细描边 + 语义文字，右侧可挂操作按钮 |
+| **A. 全局 Toast** | 跨视图/后台推送、弹窗关闭后汇报、跳离应用回流（OAuth）、安装/更新/卸载终态 | `ToastStore` / `ToastLayer`（[feedback.rs](../crates/yezi-gpui/src/components/feedback.rs)） | 正文固定 `text_primary`，左侧 20px 语义图标徽章着色 |
+| **B. 行内反馈** | 留在当前设置行、表单或弹窗页脚的原地操作结果 | `InlineNotice` + `FeedbackState`（[feedback.rs](../crates/yezi-gpui/src/components/feedback.rs)） | 图标与文字使用对应语义色（`info` 正文用 `text_secondary` 配 `brand_primary` 图标） |
+| **C. 状态横幅** | 页面或卡片内的持续性降级/告警，或需附带修复按钮（重试/刷新/重授权） | `StatusBanner`（[feedback.rs](../crates/yezi-gpui/src/components/feedback.rs)） | 语义底色 + 细描边 + 语义文字，右侧可挂操作按钮 |
 | **D. 控件自身态** | 结果直接体现在触发控件自身（已复制、二次确认、进度条、收藏/关注高亮） | 按钮态、`InlineConfirmButton`、进度条 | 不额外追加文字反馈或 Toast |
-| **E. 阻塞门禁弹窗** | 外部 `yezi://` 安装授权、缺少 SHA-256 校验清单的安全确认 | `InstallConfirmDialog` | 仅用于安全边界决策，禁止用于普通报错 |
+| **E. 阻塞门禁弹窗** | 外部 `yezi://` 安装授权、缺少 SHA-256 校验清单的安全确认 | `InstallConfirmDialog`（[install_confirm.rs](../crates/yezi-gpui/src/modals/install_confirm.rs)） | 仅用于安全边界决策，禁止用于普通报错 |
 
 ## 统一语义等级与生命周期
 
-全站只允许四档 `NoticeTone`（定义于 [src/types/index.ts](../src/types/index.ts)），颜色 100% 取自 [src/styles/tokens.css](../src/styles/tokens.css)：
+全站只允许四档 `NoticeTone`（定义于 [palette.rs](../crates/yezi-gpui/src/theme/palette.rs)），颜色 100% 取自 `YeziTheme::global(cx).palette`：
 
 | `NoticeTone` | 适用语义 | 图标与主色 | 底色 Token | 自动消失时长 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -36,4 +36,4 @@
 
 ## 检查
 
-`src/components/notifications.test.tsx` 验证共享反馈原语行为并扫描通知相关模块与样式，防止硬编码状态色值回流。
+[feedback.rs](../crates/yezi-gpui/src/components/feedback.rs) 与 [theme/tests.rs](../crates/yezi-gpui/src/theme/tests.rs) 中的 `static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_table` 验证共享反馈原语行为并扫描全部源码，防止硬编码状态色值回流。

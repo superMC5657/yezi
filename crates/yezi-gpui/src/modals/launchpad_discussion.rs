@@ -101,16 +101,18 @@ impl LaunchpadDiscussionModal {
     ) -> Self {
         let locale = Locale::current(cx);
         let composer_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(locale, "launchpad.comment_placeholder"))
+            InputState::new(window, cx).placeholder(t(locale, "launchpad.comment_placeholder"))
         });
-        let sub_input =
-            cx.subscribe_in(&composer_input, window, |this, st, ev: &InputEvent, _, cx| {
+        let sub_input = cx.subscribe_in(
+            &composer_input,
+            window,
+            |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.draft_text = st.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            },
+        );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
         let mut subs = vec![sub_input, sub_store];
         if let Some(cache) = AssetImageCache::try_global(cx) {
@@ -785,10 +787,9 @@ impl LaunchpadDiscussionModal {
                         h_flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(
-                                CachedAvatar::new(login.clone(), px(22.0))
-                                    .maybe_src_url((!avatar_url.is_empty()).then_some(avatar_url.as_str())),
-                            )
+                            .child(CachedAvatar::new(login.clone(), px(22.0)).maybe_src_url(
+                                (!avatar_url.is_empty()).then_some(avatar_url.as_str()),
+                            ))
                             .child(
                                 Button::new(SharedString::from(format!(
                                     "lp-cmt-author-{}",
@@ -798,9 +799,11 @@ impl LaunchpadDiscussionModal {
                                 .xsmall()
                                 .compact()
                                 .label(SharedString::from(format!("@{login}")))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_developer(login_open.clone(), cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_developer(login_open.clone(), cx);
+                                    },
+                                )),
                             )
                             .when(!comment.author_association.is_empty(), |r| {
                                 r.child(StatusTag::new(comment.author_association.clone()))
@@ -835,31 +838,28 @@ impl LaunchpadDiscussionModal {
                     )
                     .when(can_write && !locked, |row| {
                         row.child(
-                            Button::new(SharedString::from(format!(
-                                "lp-cmt-reply-{}",
-                                comment.id
-                            )))
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::Reply).size(px(12.0)))
-                            .label(SharedString::from(t(locale, "launchpad.reply")))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.reply_to = Some(ReplyTarget {
-                                    thread_id: thread_owned.clone(),
-                                    target_login: reply_login.clone(),
-                                });
-                                if is_reply && !reply_login.is_empty() {
-                                    let prefix = format!("@{reply_login} ");
-                                    if this.draft_text.trim().is_empty() {
-                                        this.draft_text = prefix.clone();
-                                        this.composer_input.update(cx, |st, cx| {
-                                            st.set_value(prefix, window, cx);
-                                        });
+                            Button::new(SharedString::from(format!("lp-cmt-reply-{}", comment.id)))
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .icon(Icon::new(YeziIcon::Reply).size(px(12.0)))
+                                .label(SharedString::from(t(locale, "launchpad.reply")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.reply_to = Some(ReplyTarget {
+                                        thread_id: thread_owned.clone(),
+                                        target_login: reply_login.clone(),
+                                    });
+                                    if is_reply && !reply_login.is_empty() {
+                                        let prefix = format!("@{reply_login} ");
+                                        if this.draft_text.trim().is_empty() {
+                                            this.draft_text = prefix.clone();
+                                            this.composer_input.update(cx, |st, cx| {
+                                                st.set_value(prefix, window, cx);
+                                            });
+                                        }
                                     }
-                                }
-                                cx.notify();
-                            })),
+                                    cx.notify();
+                                })),
                         )
                     })
                     .child(reactions_strip),
@@ -961,10 +961,7 @@ impl Render for LaunchpadDiscussionModal {
                                 .secondary()
                                 .xsmall()
                                 .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                .label(SharedString::from(t(
-                                    locale,
-                                    "launchpad.open_on_github",
-                                )))
+                                .label(SharedString::from(t(locale, "launchpad.open_on_github")))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_external_url(&url, cx);
                                 })),
@@ -1040,23 +1037,17 @@ impl Render for LaunchpadDiscussionModal {
                 .gap(px(16.0))
                 .when(readonly_anon, |col| {
                     col.child(
-                        StatusBanner::new(
-                            NoticeTone::Info,
-                            t(locale, "launchpad.login_bar"),
-                        )
-                        .action(
-                            Button::new("lp-disc-login-cta")
-                                .primary()
-                                .xsmall()
-                                .icon(Icon::new(YeziIcon::LogIn).size(px(12.0)))
-                                .label(SharedString::from(t(
-                                    locale,
-                                    "launchpad.go_login",
-                                )))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_account_settings(cx);
-                                })),
-                        ),
+                        StatusBanner::new(NoticeTone::Info, t(locale, "launchpad.login_bar"))
+                            .action(
+                                Button::new("lp-disc-login-cta")
+                                    .primary()
+                                    .xsmall()
+                                    .icon(Icon::new(YeziIcon::LogIn).size(px(12.0)))
+                                    .label(SharedString::from(t(locale, "launchpad.go_login")))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_account_settings(cx);
+                                    })),
+                            ),
                     )
                 })
                 .child(
@@ -1175,10 +1166,7 @@ impl Render for LaunchpadDiscussionModal {
                                 Button::new("lp-disc-cancel-reply")
                                     .ghost()
                                     .xsmall()
-                                    .label(SharedString::from(t(
-                                        locale,
-                                        "launchpad.cancel_reply",
-                                    )))
+                                    .label(SharedString::from(t(locale, "launchpad.cancel_reply")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.reply_to = None;
                                         cx.notify();

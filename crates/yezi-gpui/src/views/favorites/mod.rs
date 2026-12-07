@@ -308,11 +308,7 @@ impl FavoritesView {
         }
         let (fav_pool, watch_pool) = self.build_pools(cx);
         let starred_counts = self.starred_feed.read(cx).platform_counts(cx);
-        let resolved_other = &self
-            .app_store
-            .read(cx)
-            .platform_filter
-            .resolved_other_ids;
+        let resolved_other = &self.app_store.read(cx).platform_filter.resolved_other_ids;
         let next = compute_tab_platform_counts(
             self.active_tab,
             &fav_pool,
@@ -434,7 +430,7 @@ impl Render for FavoritesView {
                                     });
                                 }),
                         )
-                    .into_any_element()
+                        .into_any_element()
                 } else if has_query {
                     FilterEmptyState::new(
                         "fav-clear-search",
@@ -507,7 +503,7 @@ impl Render for FavoritesView {
                                         });
                                     }),
                             )
-                        .into_any_element(),
+                            .into_any_element(),
                     );
                 } else if has_query && visible_watch_notifications.is_empty() {
                     children.push(
@@ -540,7 +536,11 @@ impl Render for FavoritesView {
                         .into_any_element(),
                     );
                 }
-                v_flex().w_full().gap(px(16.0)).children(children).into_any_element()
+                v_flex()
+                    .w_full()
+                    .gap(px(16.0))
+                    .children(children)
+                    .into_any_element()
             }
             FavoritesTab::Starred => self.starred_feed.clone().into_any_element(),
         };
@@ -577,7 +577,8 @@ impl Render for FavoritesView {
                             .items_center()
                             .gap(px(8.0))
                             .when(
-                                matches!(self.active_tab, FavoritesTab::Local) && share_items_present,
+                                matches!(self.active_tab, FavoritesTab::Local)
+                                    && share_items_present,
                                 |this| {
                                     this.child(
                                         Button::new("fav-share-collection")
@@ -586,7 +587,10 @@ impl Render for FavoritesView {
                                             .compact()
                                             .icon(Icon::new(YeziIcon::Share2).size(px(13.0)))
                                             .label(t(locale, "favorites.share_collection"))
-                                            .tooltip(t(locale, "favorites.share_collection_tooltip"))
+                                            .tooltip(t(
+                                                locale,
+                                                "favorites.share_collection_tooltip",
+                                            ))
                                             .on_click({
                                                 let fav_ids_share: Vec<String> = fav_pool
                                                     .iter()
@@ -631,9 +635,9 @@ impl Render for FavoritesView {
                             })
                             .when(!matches!(self.active_tab, FavoritesTab::Starred), |this| {
                                 this.child(
-                                    div()
-                                        .w(px(220.0))
-                                        .child(Input::new(&self.search_input).xsmall().cleanable(true)),
+                                    div().w(px(220.0)).child(
+                                        Input::new(&self.search_input).xsmall().cleanable(true),
+                                    ),
                                 )
                             }),
                     ),
@@ -647,7 +651,7 @@ mod tests {
     use super::*;
     use crate::stores::NavigationStore;
     use gpui::TestAppContext;
-use yezi_core::models::{AppCore, AppSummary};
+    use yezi_core::models::{AppCore, AppSummary};
 
     fn dummy_summary(id: &str, name: &str, platforms: &[&str]) -> AppSummary {
         AppSummary {

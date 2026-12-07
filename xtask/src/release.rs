@@ -1,0 +1,257 @@
+use crate::workspace::{
+    active_channel, repo_root, run_capture, run_checked, workspace_version, ReleaseChannel,
+};
+use anyhow::{bail, Context, Result};
+use clap::Args;
+use serde::Deserialize;
+use std::path::Path;
+use std::process::Command;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Args)]
+pub struct ReleaseArgs {
+    /// Preflight branch, working tree, tag availability, and CI status without pushing a tag.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Override branch check (defaults to `gpui` for preview, `main` for stable).
+    #[arg(long)]
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRunListItem {
+    #[serde(rename = "databaseId")]
+    database_id: u64,
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRunView {
+    status: String,
+    conclusion: Option<String>,
+}
+
+pub fn run(args: ReleaseArgs) -> Result<()> {
+    let root = repo_root()?;
+    let channel = active_channel(&root)?;
+    let version = workspace_version(&root)?;
+    let tag = format!("{}{}", channel.tag_prefix(), version);
+
+    ensure_gh_authenticated(&root)?;
+    let repo = resolve_github_repo(&root)?;
+
+    let expected_branch = args.branch.as_deref().unwrap_or(match channel {
+        ReleaseChannel::Preview => "gpui",
+        ReleaseChannel::Stable => "main",
+    });
+    let current_branch = run_capture(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"]),
+        "git rev-parse --abbrev-ref HEAD",
+    )?;
+    if current_branch != expected_branch {
+        bail!(
+            "release for {} channel must run from branch '{expected_branch}', current is '{current_branch}'",
+            channel.as_str()
+        );
+    }
+
+    let status = run_capture(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["status", "--porcelain"]),
+        "git status --porcelain",
+    )?;
+    if !status.is_empty() {
+        bail!("working tree has uncommitted changes; commit or stash before releasing:\n{status}");
+    }
+
+    let unpushed = run_capture(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["log", "@{u}..HEAD", "--oneline"]),
+        "git log @{u}..HEAD",
+    )
+    .unwrap_or_default();
+    if !unpushed.is_empty() {
+        if args.dry_run {
+            println!("[dry-run] Unpushed local commits:\n{unpushed}");
+        } else {
+            println!("Pushing local commits to origin/{current_branch}...");
+            run_checked(
+                Command::new("git")
+                    .current_dir(&root)
+                    .args(["push", "origin", &current_branch]),
+                "git push",
+            )?;
+        }
+    }
+
+    let remote_tag = run_capture(
+        Command::new("git").current_dir(&root).args([
+            "ls-remote",
+            "--tags",
+            "origin",
+            &format!("refs/tags/{tag}"),
+        ]),
+        "git ls-remote",
+    )
+    .unwrap_or_default();
+    if !remote_tag.is_empty() {
+        bail!("remote tag '{tag}' already exists; run `cargo xtask bump --patch` first");
+    }
+
+    let head_sha = run_capture(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["rev-parse", "HEAD"]),
+        "git rev-parse HEAD",
+    )?;
+
+    println!("==================================================");
+    println!(
+        "Target tag:    {tag}{}",
+        if args.dry_run { "  [DRY-RUN]" } else { "" }
+    );
+    println!(
+        "Target commit: {} ({repo})",
+        &head_sha[..8.min(head_sha.len())]
+    );
+    println!("Channel:       {}", channel.as_str());
+    println!("==================================================");
+
+    let (run_id, run_url) = wait_for_ci_run(&root, &repo, &head_sha)?;
+    println!("CI run: {run_url}");
+
+    let conclusion = poll_ci_completion(&root, &repo, run_id)?;
+    if conclusion != "success" {
+        bail!("CI gate failed (conclusion={conclusion}); aborting release without tagging. See {run_url}");
+    }
+    println!("CI gate passed (success).");
+
+    if args.dry_run {
+        println!("[dry-run] Preflight passed. No tag created or pushed.");
+        return Ok(());
+    }
+
+    println!("Creating tag {tag}...");
+    run_checked(
+        Command::new("git").current_dir(&root).args([
+            "tag",
+            "-f",
+            "-a",
+            &tag,
+            "-m",
+            &format!("Release {tag}"),
+        ]),
+        "git tag",
+    )?;
+    println!("Pushing tag {tag} to origin...");
+    run_checked(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["push", "origin", &tag]),
+        "git push tag",
+    )?;
+
+    println!("Released {tag} -> https://github.com/{repo}/actions");
+    Ok(())
+}
+
+fn ensure_gh_authenticated(root: &Path) -> Result<()> {
+    run_capture(
+        Command::new("gh").current_dir(root).arg("--version"),
+        "gh --version",
+    )
+    .context("GitHub CLI (`gh`) is required")?;
+    run_capture(
+        Command::new("gh")
+            .current_dir(root)
+            .args(["auth", "status"]),
+        "gh auth status",
+    )
+    .context("GitHub CLI is not authenticated; run `gh auth login`")?;
+    Ok(())
+}
+
+fn resolve_github_repo(root: &Path) -> Result<String> {
+    let remote = run_capture(
+        Command::new("git")
+            .current_dir(root)
+            .args(["remote", "get-url", "origin"]),
+        "git remote get-url origin",
+    )?;
+    parse_github_repo_from_remote(&remote)
+        .with_context(|| format!("could not extract owner/repo from origin URL '{remote}'"))
+}
+
+pub fn parse_github_repo_from_remote(remote: &str) -> Option<String> {
+    let trimmed = remote.trim().trim_end_matches(".git");
+    if let Some(idx) = trimmed.find("github.com") {
+        let rest = &trimmed[idx + "github.com".len()..];
+        let cleaned = rest.trim_start_matches([':', '/']);
+        let mut parts = cleaned.split('/');
+        if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+            if !owner.is_empty() && !repo.is_empty() {
+                return Some(format!("{owner}/{repo}"));
+            }
+        }
+    }
+    None
+}
+
+fn wait_for_ci_run(root: &Path, repo: &str, head_sha: &str) -> Result<(u64, String)> {
+    let start = Instant::now();
+    let timeout = Duration::from_secs(90);
+    while start.elapsed() < timeout {
+        if let Ok(json_str) = run_capture(
+            Command::new("gh").current_dir(root).args([
+                "run",
+                "list",
+                "--repo",
+                repo,
+                "--commit",
+                head_sha,
+                "--workflow",
+                "ci.yml",
+                "--json",
+                "databaseId,url",
+            ]),
+            "gh run list",
+        ) {
+            if let Ok(items) = serde_json::from_str::<Vec<GhRunListItem>>(&json_str) {
+                if let Some(first) = items.into_iter().next() {
+                    return Ok((first.database_id, first.url));
+                }
+            }
+        }
+        sleep(Duration::from_secs(3));
+    }
+    bail!("no ci.yml workflow run found for commit {head_sha}");
+}
+
+fn poll_ci_completion(root: &Path, repo: &str, run_id: u64) -> Result<String> {
+    loop {
+        if let Ok(json_str) = run_capture(
+            Command::new("gh").current_dir(root).args([
+                "run",
+                "view",
+                &run_id.to_string(),
+                "--repo",
+                repo,
+                "--json",
+                "status,conclusion",
+            ]),
+            "gh run view",
+        ) {
+            if let Ok(view) = serde_json::from_str::<GhRunView>(&json_str) {
+                if view.status == "completed" {
+                    return Ok(view.conclusion.unwrap_or_else(|| "unknown".to_string()));
+                }
+            }
+        }
+        sleep(Duration::from_secs(5));
+    }
+}

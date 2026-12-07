@@ -23,13 +23,13 @@ use crate::stores::platform_filter::{
 };
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
-use crate::stores::starred_store::StarredSessionStore;
 use crate::stores::selectors::{
     build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
     select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
     select_platform_filtered_updates, sidebar_favorites_count, sidebar_pending_count,
     sidebar_updates_count, PendingGroupCounts,
 };
+use crate::stores::starred_store::StarredSessionStore;
 use crate::theme::{set_font_scale, set_theme_preference, set_ui_scale, NoticeTone, YeziTheme};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1432,7 +1432,10 @@ impl AppStore {
                         let msg = t_args(locale, toast_key, &[("name", name.as_str())]);
                         this.push_toast_internal(msg, NoticeTone::Success, cx);
                     }
-                    Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name: returned_asset }) => {
+                    Err(yezi_core::AppError::UnverifiedChecksum {
+                        app_id,
+                        asset_name: returned_asset,
+                    }) => {
                         let preserved_asset = (!returned_asset.is_empty())
                             .then_some(returned_asset)
                             .or(asset_name);
@@ -1455,11 +1458,7 @@ impl AppStore {
                         } else {
                             "toast.install_failed"
                         };
-                        let msg = t_args(
-                            locale,
-                            toast_key,
-                            &[("error", err.to_string().as_str())],
-                        );
+                        let msg = t_args(locale, toast_key, &[("error", err.to_string().as_str())]);
                         this.push_toast_internal(msg, NoticeTone::Error, cx);
                     }
                 }
@@ -1919,15 +1918,15 @@ impl AppStore {
             }
             Err(err) => {
                 let locale = Locale::current(cx);
-                    let msg = t_args(
-                        locale,
-                        "toast.watch_failed",
-                        &[("error", err.to_string().as_str())],
-                    );
-                    self.push_toast_internal(msg, NoticeTone::Error, cx);
-                }
+                let msg = t_args(
+                    locale,
+                    "toast.watch_failed",
+                    &[("error", err.to_string().as_str())],
+                );
+                self.push_toast_internal(msg, NoticeTone::Error, cx);
             }
         }
+    }
 
     // ── 我的应用：更新检查、下载取消、卸载/纳管、版本探测与规则变更 ─────────────────
 
@@ -2038,8 +2037,13 @@ impl AppStore {
         };
         let app_name = self.installed_display_name(app_id);
         let meta = self.resolve_download_meta(&key, app_id);
-        self.downloads
-            .begin_task(app_id, crate::stores::DownloadTaskMode::Update, None, None, meta);
+        self.downloads.begin_task(
+            app_id,
+            crate::stores::DownloadTaskMode::Update,
+            None,
+            None,
+            meta,
+        );
         self.library.installing_app_ids.insert(key.clone());
         cx.notify();
 
@@ -2047,7 +2051,10 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let res = core.installer().install_app(&id_owned, None, None, false).await;
+                let res = core
+                    .installer()
+                    .install_app(&id_owned, None, None, false)
+                    .await;
                 let installed = if res.is_ok() {
                     core.installer().get_installed_apps().await.ok()
                 } else {
@@ -2157,9 +2164,18 @@ impl AppStore {
                 }
                 let installed = core.installer().get_installed_apps().await.ok();
                 let cached = core.updates().get_cached_updates().ok();
-                (targets, success_count, fail_count, unverified, installed, cached)
+                (
+                    targets,
+                    success_count,
+                    fail_count,
+                    unverified,
+                    installed,
+                    cached,
+                )
             },
-            move |this, (targets, ok_count, fail_count, unverified, installed_opt, cached_opt), cx| {
+            move |this,
+                  (targets, ok_count, fail_count, unverified, installed_opt, cached_opt),
+                  cx| {
                 if this.batch_update_seq != seq {
                     return;
                 }
@@ -2180,7 +2196,11 @@ impl AppStore {
                 if fail_count == 0 {
                     let count_str = ok_count.to_string();
                     this.push_toast_internal(
-                        t_args(locale, "toast.batch_update_success", &[("count", &count_str)]),
+                        t_args(
+                            locale,
+                            "toast.batch_update_success",
+                            &[("count", &count_str)],
+                        ),
                         NoticeTone::Success,
                         cx,
                     );
@@ -2329,7 +2349,11 @@ impl AppStore {
                             this.library.remove_updates_for(&raw_id);
                         }
                         this.push_toast_internal(
-                            t_args(locale, "toast.uninstall_success", &[("name", name.as_str())]),
+                            t_args(
+                                locale,
+                                "toast.uninstall_success",
+                                &[("name", name.as_str())],
+                            ),
                             NoticeTone::Success,
                             cx,
                         );
@@ -2376,7 +2400,11 @@ impl AppStore {
                     .retain(|a| canonical_lookup_id(&a.app_id) != key);
                 self.library.remove_updates_for(app_id);
                 self.push_toast_internal(
-                    t_args(locale, "toast.unmanage_success", &[("name", app_name.as_str())]),
+                    t_args(
+                        locale,
+                        "toast.unmanage_success",
+                        &[("name", app_name.as_str())],
+                    ),
                     NoticeTone::Success,
                     cx,
                 );
@@ -2457,12 +2485,7 @@ impl AppStore {
         .detach();
     }
 
-    pub fn set_app_version(
-        &mut self,
-        app_id: &str,
-        version: &str,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_app_version(&mut self, app_id: &str, version: &str, cx: &mut Context<Self>) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
         };
@@ -2472,7 +2495,10 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let res = core.installer().set_app_version(&id_owned, &ver_owned).await;
+                let res = core
+                    .installer()
+                    .set_app_version(&id_owned, &ver_owned)
+                    .await;
                 let installed = if res.is_ok() {
                     core.installer().get_installed_apps().await.ok()
                 } else {
@@ -2590,7 +2616,11 @@ impl AppStore {
                 }
                 if !silent_toast {
                     let msg = match version {
-                        Some(v) => t_args(locale, "toast.skip_version", &[("id", app_id), ("version", v)]),
+                        Some(v) => t_args(
+                            locale,
+                            "toast.skip_version",
+                            &[("id", app_id), ("version", v)],
+                        ),
                         None => t_args(locale, "toast.restore_rules", &[("id", app_id)]),
                     };
                     self.push_toast_internal(msg, NoticeTone::Success, cx);
@@ -2683,7 +2713,11 @@ impl AppStore {
             let msg = err.to_string();
             let locale = Locale::current(cx);
             self.push_toast_internal(
-                t_args(locale, "settings.persist_failed", &[("error", msg.as_str())]),
+                t_args(
+                    locale,
+                    "settings.persist_failed",
+                    &[("error", msg.as_str())],
+                ),
                 NoticeTone::Error,
                 cx,
             );

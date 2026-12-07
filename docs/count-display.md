@@ -9,7 +9,7 @@
 
 ## A. 数量角标
 
-实现：[src/components/CountBadge.tsx](../src/components/CountBadge.tsx)，样式 [components-count-badge.css](../src/styles/components-count-badge.css)。
+实现：[count_badge.rs](../crates/yezi-gpui/src/components/count_badge.rs)（`CountBadge` 与 `CountLabel`）。
 
 外观（唯一一套，不分尺寸）：
 
@@ -84,10 +84,10 @@ tab / 分段选项用 `<CountLabel icon label count active />`，它负责图标
 
 ## 不属于数量的标记
 
-- **状态标签**（已归档、本地收录、已提交、已锁定）：文字型标记，用 `.status-tag`（[components-status-tag.css](../src/styles/components-status-tag.css)），外观与数量角标同族但不承载数字
+- **状态标签**（已归档、本地收录、已提交、已锁定）：文字型标记，使用 [status_tag.rs](../crates/yezi-gpui/src/components/status_tag.rs) 中的 `StatusTag`，外观与数量角标同族但不承载数字
 - **平台筛选芯片内计数**（侧边栏平台栅格中图标下方的小号数字）：芯片本身就是标签，数字作为芯片的第二行注脚，不另加角标
 - **版本号、进度（`3 / 12`）、星数增量（`+120`）**：属于数据值，按各自组件展示
 
 ## 检查
 
-`src/components/countDisplay.test.ts` 扫描 i18n 文案与视图源码：拦截括号包裹的单个插值、JSX 中手写的括号计数，以及各视图私有的计数类名。
+[components/mod.rs](../crates/yezi-gpui/src/components/mod.rs) 中的 `static_guard_count_display_forbids_custom_count_badges_and_parenthesized_counts` 与 [i18n.rs](../crates/yezi-gpui/src/i18n.rs) 中的 `locales_have_no_parenthesized_count_placeholders` 扫描 i18n 文案与 Rust 视图源码：拦截括号包裹的单个插值、源码中手写的括号计数，以及各视图私有的计数命名。

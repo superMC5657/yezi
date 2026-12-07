@@ -385,8 +385,7 @@ mod tests {
     #[test]
     fn node_global_packages_are_never_version_editable() {
         for pm in ["npm", "pnpm", "yarn", "bun", "NPM"] {
-            let empty_ver =
-                sample_installed("acme/cli", "cli", "", VersionSource::Manual, pm, 100);
+            let empty_ver = sample_installed("acme/cli", "cli", "", VersionSource::Manual, pm, 100);
             assert!(
                 !is_installed_version_editable(&empty_ver),
                 "{pm} must not be editable even when version is empty"
@@ -430,7 +429,14 @@ mod tests {
     #[test]
     fn filter_tabs_counts_match_visible_rows_one_to_one_and_handle_case_variants() {
         let installed = vec![
-            sample_installed("Acme/Alpha", "Alpha", "1.0", VersionSource::Auto, "msi", 300),
+            sample_installed(
+                "Acme/Alpha",
+                "Alpha",
+                "1.0",
+                VersionSource::Auto,
+                "msi",
+                300,
+            ),
             sample_installed(
                 "acme/beta",
                 "Beta",

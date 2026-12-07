@@ -231,20 +231,25 @@ impl RulesManagerModal {
             InputState::new(window, cx).placeholder(t(locale, "rules.search_placeholder"))
         });
         let custom_id_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "rules.form_custom_input_placeholder"))
+            InputState::new(window, cx)
+                .placeholder(t(locale, "rules.form_custom_input_placeholder"))
         });
         let skip_version_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "rules.form_skip_version_placeholder"))
+            InputState::new(window, cx)
+                .placeholder(t(locale, "rules.form_skip_version_placeholder"))
         });
         let notice = cx.new(|_| FeedbackState::new());
 
-        let sub_search =
-            cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.filter_query = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            },
+        );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
         let sub_notice = cx.observe(&notice, |_, _, cx| cx.notify());
 
@@ -306,7 +311,11 @@ impl RulesManagerModal {
         let locale = Locale::current(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.show_error_notice(
-                t_args(locale, "rules.notice_save_failed", &[("error", "core unavailable")]),
+                t_args(
+                    locale,
+                    "rules.notice_save_failed",
+                    &[("error", "core unavailable")],
+                ),
                 cx,
             );
             return false;
@@ -355,7 +364,11 @@ impl RulesManagerModal {
         let locale = Locale::current(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.show_error_notice(
-                t_args(locale, "rules.notice_save_failed", &[("error", "core unavailable")]),
+                t_args(
+                    locale,
+                    "rules.notice_save_failed",
+                    &[("error", "core unavailable")],
+                ),
                 cx,
             );
             return false;
@@ -403,7 +416,11 @@ impl RulesManagerModal {
         let locale = Locale::current(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.show_error_notice(
-                t_args(locale, "rules.notice_save_failed", &[("error", "core unavailable")]),
+                t_args(
+                    locale,
+                    "rules.notice_save_failed",
+                    &[("error", "core unavailable")],
+                ),
                 cx,
             );
             return;
@@ -467,7 +484,11 @@ impl RulesManagerModal {
         let locale = Locale::current(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.show_error_notice(
-                t_args(locale, "rules.notice_save_failed", &[("error", "core unavailable")]),
+                t_args(
+                    locale,
+                    "rules.notice_save_failed",
+                    &[("error", "core unavailable")],
+                ),
                 cx,
             );
             return;
@@ -532,9 +553,13 @@ impl RulesManagerModal {
                 self.set_rule_hidden(&target, true, cx);
             }
             ManualRuleType::Skip => {
-                let already_frozen = self.app_store.read(cx).library.update_rules.iter().any(|r| {
-                    r.is_frozen && canonical_lookup_id(&r.app_id) == target_key
-                });
+                let already_frozen = self
+                    .app_store
+                    .read(cx)
+                    .library
+                    .update_rules
+                    .iter()
+                    .any(|r| r.is_frozen && canonical_lookup_id(&r.app_id) == target_key);
                 if already_frozen {
                     self.show_error_notice(
                         t_args(
@@ -681,10 +706,9 @@ impl Render for RulesManagerModal {
                 .take(12)
                 .enumerate()
                 .map(|(ix, inst)| {
-                    let active = self
-                        .selected_installed_id
-                        .as_deref()
-                        .is_some_and(|s| canonical_lookup_id(s) == canonical_lookup_id(&inst.app_id));
+                    let active = self.selected_installed_id.as_deref().is_some_and(|s| {
+                        canonical_lookup_id(s) == canonical_lookup_id(&inst.app_id)
+                    });
                     let aid = inst.app_id.clone();
                     let label = if inst.version.trim().is_empty() {
                         inst.app_name.clone()
@@ -889,19 +913,21 @@ impl Render for RulesManagerModal {
                 )
                 .size(SegmentedSize::Compact),
             )
-            .child(div().w(px(200.0)).child(Input::new(&self.search_input).small()));
+            .child(
+                div()
+                    .w(px(200.0))
+                    .child(Input::new(&self.search_input).small()),
+            );
 
         let list_body = if filtered_rules.is_empty() && filtered_watches.is_empty() {
-            let mut empty = EmptyState::new()
-                .icon(YeziIcon::ShieldAlert)
-                .title(t(
-                    locale,
-                    if total_count == 0 {
-                        "rules.empty_no_rules"
-                    } else {
-                        "rules.empty_filtered"
-                    },
-                ));
+            let mut empty = EmptyState::new().icon(YeziIcon::ShieldAlert).title(t(
+                locale,
+                if total_count == 0 {
+                    "rules.empty_no_rules"
+                } else {
+                    "rules.empty_filtered"
+                },
+            ));
             if total_count == 0 && !self.is_add_open {
                 empty = empty.action(
                     Button::new("rules-empty-add")
@@ -920,15 +946,13 @@ impl Render for RulesManagerModal {
             for (ix, (rule, identity)) in filtered_rules.into_iter().enumerate() {
                 let app_id = rule.app_id.clone();
                 let pending_update = updates_by_id.get(&canonical_lookup_id(&app_id)).cloned();
-                let skip_badge = rule.skipped_version.as_deref().map(|v| {
-                    t_args(locale, "rules.badge_skipped", &[("version", v)])
-                });
+                let skip_badge = rule
+                    .skipped_version
+                    .as_deref()
+                    .map(|v| t_args(locale, "rules.badge_skipped", &[("version", v)]));
                 let date_str = format_rule_timestamp(rule.updated_at, locale);
-                let effective_label = t_args(
-                    locale,
-                    "rules.effective_at",
-                    &[("date", date_str.as_str())],
-                );
+                let effective_label =
+                    t_args(locale, "rules.effective_at", &[("date", date_str.as_str())]);
 
                 let id_skip = app_id.clone();
                 let id_clear_skip = app_id.clone();
@@ -1167,7 +1191,11 @@ impl Render for RulesManagerModal {
                 );
             }
 
-            v_flex().w_full().gap(px(8.0)).children(rows).into_any_element()
+            v_flex()
+                .w_full()
+                .gap(px(8.0))
+                .children(rows)
+                .into_any_element()
         };
 
         let body = v_flex()
@@ -1189,11 +1217,12 @@ impl Render for RulesManagerModal {
             .justify_between()
             .gap(px(12.0))
             .child(
-                div().flex_1().min_w_0().when_some(notice_entry, |slot, fb| {
-                    slot.child(
-                        InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Sm),
-                    )
-                }),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(notice_entry, |slot, fb| {
+                        slot.child(InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Sm))
+                    }),
             )
             .child(
                 Button::new("rules-done-btn")
@@ -1252,14 +1281,8 @@ mod tests {
         let installed = HashMap::new();
         let catalog = HashMap::new();
 
-        let all = filter_rules_and_watches(
-            &rules,
-            &watches,
-            RulesTab::All,
-            "",
-            &installed,
-            &catalog,
-        );
+        let all =
+            filter_rules_and_watches(&rules, &watches, RulesTab::All, "", &installed, &catalog);
         let counts = &all.counts;
         assert_eq!(counts.all, 5);
         assert_eq!(counts.skipped, 2);
@@ -1279,36 +1302,18 @@ mod tests {
         assert_eq!(skip.rules.len(), counts.skipped);
         assert!(skip.watches.is_empty());
 
-        let frz = filter_rules_and_watches(
-            &rules,
-            &watches,
-            RulesTab::Frozen,
-            "",
-            &installed,
-            &catalog,
-        );
+        let frz =
+            filter_rules_and_watches(&rules, &watches, RulesTab::Frozen, "", &installed, &catalog);
         assert_eq!(frz.rules.len(), counts.frozen);
         assert!(frz.watches.is_empty());
 
-        let hid = filter_rules_and_watches(
-            &rules,
-            &watches,
-            RulesTab::Hidden,
-            "",
-            &installed,
-            &catalog,
-        );
+        let hid =
+            filter_rules_and_watches(&rules, &watches, RulesTab::Hidden, "", &installed, &catalog);
         assert_eq!(hid.rules.len(), counts.hidden);
         assert!(hid.watches.is_empty());
 
-        let wat = filter_rules_and_watches(
-            &rules,
-            &watches,
-            RulesTab::Watch,
-            "",
-            &installed,
-            &catalog,
-        );
+        let wat =
+            filter_rules_and_watches(&rules, &watches, RulesTab::Watch, "", &installed, &catalog);
         assert!(wat.rules.is_empty());
         assert_eq!(wat.watches.len(), counts.watch);
     }

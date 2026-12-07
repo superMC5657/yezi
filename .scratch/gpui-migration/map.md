@@ -97,3 +97,18 @@ yezi/
 - **WebView 本地存储（不迁移，首启回落默认值）**：`yezi:platform-filter:v2`、`yezi.trends.opts`、`yezi.starred.opts`、`yezi_recent_views_mask`、`yezi:pending.sectionPrefs` → 改存 SQLite `ui_prefs`（Group 1 Issue 03 提供 API）。
 - **系统能力**：无边框自定义标题栏与窗口尺寸记忆、`yezi://` 7 路由深链（冷启动 CLI 参数 + Windows 运行期协议注册）、系统代理实时感知与多池隔离、原生文件/目录选择（GPUI `prompt_for_paths` / `prompt_for_new_path`）、开机自启（Windows Run 键；其他平台与基线一致为空操作）、14d/25MB 滚动脱敏日志与打包导出、双清单 minisign 客户端自更新。
 - **新增能力（基线 Tauri 版不具备）**：单实例与热启动深链转发、macOS `on_open_urls` 深链接收（Group 5 Issue 06）。
+
+---
+
+## 6. Group 6 实测基准与回归签收记录
+
+- **Release 体积与启动基准（Windows x64，`gpui` 分支 `0.2.4`，`[profile.release]` `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`）**：
+  - `target/release/yezi.exe`：`49,644,032` bytes（`47.34 MiB`）
+  - `target/release/bundle/nsis/YeZi_0.2.4_x64-setup.exe`：`12,161,231` bytes（`11.60 MiB`，**达标** ADR-0001 `<= 15 MB`）
+  - 冷启动至 Win32 `WaitForInputIdle`：`289 ms`（`0.29 s`，**达标** ADR-0001 `<= 1.8 s`）
+  - 常驻工作集内存（`YEZI_DATA_DIR` 隔离环境）：初启空闲 `91.82 MiB`、2.6s 后台预热后 `126.17 MiB`（**未达标** `<= 80 MB`，超出 `11.82–46.17 MiB`；主因为 GPUI DirectX/Direct2D GPU 表面与字体/SVG 光栅缓存、Tokio 多线程运行时及内嵌 `catalog.json`/SQLite 缓冲区）
+  - macOS / Linux 实机体积、冷启动、RSS 与 400 行滚动帧率待对应 CI / 平台机器实测补录。
+- **治理与升级桥验证**：
+  - `ADR-0035` 已发布并取代 `ADR-0001`；`CONTEXT.md`、`AGENTS.md`、`README*.md`、`CONTRIBUTING.md`、`docs/{count-display,notifications,logging}.md` 已同步为 `gpui` 分支现状（零死链）。
+  - `parity-ledger.md` 视图账本（238 项）与测试账本（158 项）零 `todo` 行；已记录 `3ce119d..main`（`045-unified-installer-update-engine`）前端差异。
+  - Tauri v0.2.4 脱敏数据库夹具（`crates/yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.db`）经 `crates/yezi-core/tests/tauri_upgrade_bridge.rs` 验证全部领域数据可读、`ui_prefs` 幂等建表兼容；`[app].channel` 保持 `"preview"`，待维护者执行 Issue 03 实机升级桥验证后决定是否切换 `stable`。

@@ -1,6 +1,6 @@
 # Issue 04: `ADR-0035`、文档收敛与全量回归/性能门禁
 
-Status: ready-for-agent
+Status: done
 Blocked by: 02
 
 ## Summary
@@ -34,7 +34,14 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] ADR-0035 创建，ADR-0001 状态更新；`CONTEXT.md` / `AGENTS.md` / `README*.md` / `docs/*.md` 无指向已删除路径（`src/`、`src-tauri/`、`scripts/*.mjs`、`package.json`）的死链（`rg` 校验）。
-- [ ] `parity-ledger.md` 零 `todo` 行。
-- [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿。
-- [ ] 性能实测数据与冒烟签收结果记录于 `.scratch/gpui-migration/map.md`。
+- [x] ADR-0035 创建，ADR-0001 状态更新；`CONTEXT.md` / `AGENTS.md` / `README*.md` / `docs/*.md` 无指向已删除路径（`src/`、`src-tauri/`、`scripts/*.mjs`、`package.json`）的死链（`rg` 校验）。
+- [x] `parity-ledger.md` 零 `todo` 行。
+- [x] `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿。
+- [x] 性能实测数据与冒烟签收结果记录于 `.scratch/gpui-migration/map.md`。
+
+## Comments
+
+- 已创建 `docs/adr/0035-gpui-native-frontend-architecture.md` 并将 `docs/adr/0001-tauri2-and-react-fluent-architecture.md` 状态更新为 `Superseded by ADR-0035`。
+- 已同步更新 `CONTEXT.md`、`AGENTS.md`、`README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`docs/count-display.md`、`docs/notifications.md`、`docs/logging.md`，并经 `rg` 校验零死链。
+- 已清零 `.scratch/gpui-migration/parity-ledger.md` 全部 `todo` 行，并补充 §7 记录 `3ce119d..main`（`045-unified-installer-update-engine`）前端差异。
+- Windows Release 实测基准（`yezi.exe` 47.34 MiB、`YeZi_0.2.4_x64-setup.exe` 11.60 MiB、冷启 289 ms、WorkingSet RSS 91.82–126.17 MiB）已记录至 `.scratch/gpui-migration/map.md`。

@@ -43,10 +43,7 @@ pub fn format_quota_line(quota: &HostQuotaEvent, locale: Locale) -> Option<Strin
     let base = t_args(
         locale,
         "settings.quota_remaining",
-        &[
-            ("remaining", rem_s.as_str()),
-            ("limit", lim_s.as_str()),
-        ],
+        &[("remaining", rem_s.as_str()), ("limit", lim_s.as_str())],
     );
     if let Some(reset_ts) = quota.rate_limit_reset {
         let now_s = SystemTime::now()
@@ -58,7 +55,11 @@ pub fn format_quota_line(quota: &HostQuotaEvent, locale: Locale) -> Option<Strin
             t(locale, "settings.quota_reset_soon").to_string()
         } else {
             let m_str = diff_mins.to_string();
-            t_args(locale, "settings.quota_reset_in", &[("minutes", m_str.as_str())])
+            t_args(
+                locale,
+                "settings.quota_reset_in",
+                &[("minutes", m_str.as_str())],
+            )
         };
         Some(format!("{base} · {suffix}"))
     } else {
@@ -439,7 +440,8 @@ impl Render for OAuthAccountCard {
                             })
                             .when(oauth_user.is_none(), |this| {
                                 let starting = matches!(self.flow, DeviceFlowState::Starting);
-                                let auth_active = matches!(self.flow, DeviceFlowState::Authorizing { .. });
+                                let auth_active =
+                                    matches!(self.flow, DeviceFlowState::Authorizing { .. });
                                 this.when(!auth_active, |b| {
                                     b.child(
                                         Button::new("oauth-login-btn")
@@ -553,15 +555,12 @@ impl Render for OAuthAccountCard {
                 |this, msg| this.child(InlineNotice::new(NoticeTone::Error, msg)),
             )
             // Expired / missing scope banners
-            .when_some(
-                oauth_user.as_ref().filter(|u| u.is_expired),
-                |this, _| {
-                    this.child(InlineNotice::new(
-                        NoticeTone::Warning,
-                        t(locale, "oauth.token_expired_desc"),
-                    ))
-                },
-            )
+            .when_some(oauth_user.as_ref().filter(|u| u.is_expired), |this, _| {
+                this.child(InlineNotice::new(
+                    NoticeTone::Warning,
+                    t(locale, "oauth.token_expired_desc"),
+                ))
+            })
             .when_some(
                 oauth_user
                     .as_ref()
@@ -614,7 +613,10 @@ mod tests {
         });
         let g1 = card.read_with(cx, |c, _| c.active_poll_gen());
         assert_eq!(g1, g0 + 1);
-        assert_eq!(card.read_with(cx, |c, _| c.flow_state().clone()), DeviceFlowState::Idle);
+        assert_eq!(
+            card.read_with(cx, |c, _| c.flow_state().clone()),
+            DeviceFlowState::Idle
+        );
     }
 
     #[test]

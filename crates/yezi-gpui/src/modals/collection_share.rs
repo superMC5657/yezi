@@ -14,10 +14,9 @@ use crate::utils::collection_share::{
     COLLECTION_WARN_DEEPLINK_LEN,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -64,8 +63,7 @@ impl Focusable for CollectionShareModal {
 }
 
 fn build_candidate_pool(store: &AppStore, seed_ids: &[String]) -> Vec<CandidateItem> {
-    let mut by_id: std::collections::HashMap<String, AppSummary> =
-        std::collections::HashMap::new();
+    let mut by_id: std::collections::HashMap<String, AppSummary> = std::collections::HashMap::new();
     for app in store.full_merged_catalog_apps() {
         by_id.insert(canonical_lookup_id(&app.core.id), app.clone());
     }
@@ -154,8 +152,8 @@ impl CollectionShareModal {
 
         let title_init = default_title.clone();
         let title_input = cx.new(|cx| {
-            let mut st =
-                InputState::new(window, cx).placeholder(t(locale, "collection.share.title_placeholder"));
+            let mut st = InputState::new(window, cx)
+                .placeholder(t(locale, "collection.share.title_placeholder"));
             st.set_value(title_init, window, cx);
             st
         });
@@ -168,27 +166,36 @@ impl CollectionShareModal {
         });
         let feedback = cx.new(|_| FeedbackState::new());
 
-        let sub_title =
-            cx.subscribe_in(&title_input, window, |this, state, ev: &InputEvent, _, cx| {
+        let sub_title = cx.subscribe_in(
+            &title_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.title_text = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
-        let sub_note =
-            cx.subscribe_in(&note_input, window, |this, state, ev: &InputEvent, _, cx| {
+            },
+        );
+        let sub_note = cx.subscribe_in(
+            &note_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.note_text = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
-        let sub_search =
-            cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
+            },
+        );
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.search_query = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            },
+        );
         let sub_fb = cx.observe(&feedback, |_, _, cx| cx.notify());
 
         Self {
@@ -294,7 +301,8 @@ impl Render for CollectionShareModal {
         let palette = &theme.palette;
 
         let selected_apps = self.selected_apps();
-        let selected_ids_vec: Vec<&str> = selected_apps.iter().map(|a| a.core.id.as_str()).collect();
+        let selected_ids_vec: Vec<&str> =
+            selected_apps.iter().map(|a| a.core.id.as_str()).collect();
         let deep_link = encode_collection_deeplink(
             &self.title_text,
             Some(self.note_text.as_str()),
@@ -621,10 +629,7 @@ impl Render for CollectionShareModal {
                                     .child(t_args(
                                         locale,
                                         "collection.share.length_counter",
-                                        &[
-                                            ("length", len_s.as_str()),
-                                            ("max", max_len_s.as_str()),
-                                        ],
+                                        &[("length", len_s.as_str()), ("max", max_len_s.as_str())],
                                     )),
                             ),
                     )
@@ -690,11 +695,13 @@ impl Render for CollectionShareModal {
                             .secondary()
                             .small()
                             .icon(
-                                Icon::new(if self.copied_kind == Some(CopiedCollectionKind::Markdown) {
-                                    YeziIcon::Check
-                                } else {
-                                    YeziIcon::Copy
-                                })
+                                Icon::new(
+                                    if self.copied_kind == Some(CopiedCollectionKind::Markdown) {
+                                        YeziIcon::Check
+                                    } else {
+                                        YeziIcon::Copy
+                                    },
+                                )
                                 .size(px(13.0)),
                             )
                             .label(SharedString::from(t(
@@ -711,11 +718,13 @@ impl Render for CollectionShareModal {
                             .primary()
                             .small()
                             .icon(
-                                Icon::new(if self.copied_kind == Some(CopiedCollectionKind::DeepLink) {
-                                    YeziIcon::Check
-                                } else {
-                                    YeziIcon::Link2
-                                })
+                                Icon::new(
+                                    if self.copied_kind == Some(CopiedCollectionKind::DeepLink) {
+                                        YeziIcon::Check
+                                    } else {
+                                        YeziIcon::Link2
+                                    },
+                                )
                                 .size(px(13.0)),
                             )
                             .label(SharedString::from(t(

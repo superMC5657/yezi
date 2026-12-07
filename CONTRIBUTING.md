@@ -16,6 +16,7 @@ This ensures the project stays open source under `GPL-3.0-only` while allowing t
 
 ## Development
 
-- Workspace layout: `crates/yezi-core` (UI-free core library) and `crates/yezi-gpui` (native GPUI desktop client, binary `yezi`).
+- Workspace layout: `crates/yezi-core` (UI-free core library), `crates/yezi-gpui` (native GPUI desktop client, binary `yezi`), and `xtask` (pure-Rust packaging and release tooling).
 - Shared configuration and seed catalog live at the repository root (`config.toml`, `catalog.json`).
 - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` before submitting changes.
+- Use `cargo xtask bundle` to build platform installers/archives and `cargo xtask icons` to regenerate icons from `packaging/icons/source/`.

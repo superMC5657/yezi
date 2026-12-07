@@ -47,7 +47,11 @@ impl IpcEndpoint {
 /// 根据 `[app].identifier`、`[app].channel` 与用户标识计算 Windows 命名管道名称（确保 `preview` 与 `stable` 严格隔离）。
 pub fn windows_pipe_name_for(identifier: &str, channel: &str, user_key: &str) -> String {
     let base = identifier.trim();
-    let id = if base.is_empty() { "com.yezi.app" } else { base };
+    let id = if base.is_empty() {
+        "com.yezi.app"
+    } else {
+        base
+    };
     let effective_id = if channel.trim().eq_ignore_ascii_case("preview") {
         format!("{id}.preview")
     } else {
@@ -207,9 +211,7 @@ fn read_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<IpcEvent>> 
     reader.read_exact(&mut len_buf)?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_IPC_PAYLOAD_LEN {
-        log::warn!(
-            "Dropping oversized IPC message ({len} bytes > max {MAX_IPC_PAYLOAD_LEN})"
-        );
+        log::warn!("Dropping oversized IPC message ({len} bytes > max {MAX_IPC_PAYLOAD_LEN})");
         return Ok(None);
     }
     if len == 0 {
@@ -528,9 +530,7 @@ fn acquire_or_forward_windows_pipe(
 
 #[cfg(target_os = "windows")]
 fn forward_frame_windows_pipe(pipe_name: &str, raw_frame: &[u8]) -> std::io::Result<bool> {
-    use windows_sys::Win32::Foundation::{
-        GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE,
-    };
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
         OPEN_EXISTING,
@@ -649,7 +649,8 @@ mod tests {
     #[test]
     fn secondary_forwards_deeplink_and_oversized_frame_is_dropped() {
         let ep = test_endpoint("fwd");
-        let AcquireOutcome::Primary { .. } = (match acquire_or_forward_at(ep.clone(), None).unwrap() {
+        let AcquireOutcome::Primary { .. } = (match acquire_or_forward_at(ep.clone(), None).unwrap()
+        {
             AcquireOutcome::Primary { guard, mut rx, .. } => {
                 // 1. 模拟次实例通过同一端点转发 yezi://app/owner/repo
                 let second = acquire_or_forward_at(ep.clone(), Some("yezi://app/owner/repo"))
@@ -671,8 +672,7 @@ mod tests {
 
                 // 2. 超长消息帧应被服务端安全丢弃（不推送到 rx，且正常连接仍可用）
                 let too_big = vec![b'a'; MAX_IPC_PAYLOAD_LEN + 100];
-                let mut oversized_frame =
-                    Vec::with_capacity(4 + too_big.len());
+                let mut oversized_frame = Vec::with_capacity(4 + too_big.len());
                 oversized_frame.extend_from_slice(&(too_big.len() as u32).to_be_bytes());
                 oversized_frame.extend_from_slice(&too_big);
                 let _ = forward_raw_bytes_at(&ep, &oversized_frame);
@@ -703,9 +703,11 @@ mod tests {
         }
         assert!(sock.exists());
 
-        let outcome =
-            acquire_or_forward_at(IpcEndpoint::UnixSocket(sock.clone()), Some("yezi://app/a/b"))
-                .unwrap();
+        let outcome = acquire_or_forward_at(
+            IpcEndpoint::UnixSocket(sock.clone()),
+            Some("yezi://app/a/b"),
+        )
+        .unwrap();
         assert!(matches!(outcome, AcquireOutcome::Primary { .. }));
     }
 }

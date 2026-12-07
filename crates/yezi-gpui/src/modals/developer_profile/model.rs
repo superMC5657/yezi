@@ -174,7 +174,10 @@ pub fn filter_and_sort_other_repos(
         DeveloperRepoSort::Stars => b
             .stars
             .cmp(&a.stars)
-            .then_with(|| parse_iso_epoch_secs(b.pushed_at.as_deref()).cmp(&parse_iso_epoch_secs(a.pushed_at.as_deref())))
+            .then_with(|| {
+                parse_iso_epoch_secs(b.pushed_at.as_deref())
+                    .cmp(&parse_iso_epoch_secs(a.pushed_at.as_deref()))
+            })
             .then_with(|| a.name.cmp(&b.name)),
         DeveloperRepoSort::Updated => parse_iso_epoch_secs(b.pushed_at.as_deref())
             .cmp(&parse_iso_epoch_secs(a.pushed_at.as_deref()))
@@ -196,7 +199,12 @@ pub fn compute_language_breakdown(
         if repo.is_fork {
             continue;
         }
-        let Some(raw) = repo.language.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw) = repo
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let key = raw.to_ascii_lowercase();
@@ -310,7 +318,11 @@ pub const fn account_role_i18n_key(account_type: GitHubAccountType) -> Option<&'
 }
 
 /// 判定公开仓库列表是否达到截断上限（`repos_truncated == true` 或 `public_repos > repos.len()`）。
-pub fn is_repos_list_truncated(repos_truncated: bool, public_repos: u64, fetched_len: usize) -> bool {
+pub fn is_repos_list_truncated(
+    repos_truncated: bool,
+    public_repos: u64,
+    fetched_len: usize,
+) -> bool {
     repos_truncated || public_repos > fetched_len as u64
 }
 
@@ -393,7 +405,10 @@ mod tests {
             },
         );
         assert_eq!(
-            default_updated.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            default_updated
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["newer", "starred"]
         );
 
@@ -407,7 +422,10 @@ mod tests {
             },
         );
         assert_eq!(
-            with_forks.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            with_forks
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["forked-lib", "starred", "newer"]
         );
 

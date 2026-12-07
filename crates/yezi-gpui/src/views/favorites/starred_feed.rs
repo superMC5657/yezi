@@ -91,8 +91,10 @@ impl StarredFeed {
             st
         });
 
-        let sub_input = cx.subscribe_in(&username_input, window, |this, state, ev: &InputEvent, _, cx| {
-            match ev {
+        let sub_input = cx.subscribe_in(
+            &username_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     this.input_text = state.read(cx).value().to_string();
                     cx.notify();
@@ -101,34 +103,30 @@ impl StarredFeed {
                     this.handle_query(cx);
                 }
                 _ => {}
-            }
-        });
+            },
+        );
 
-        let sub_events = cx.subscribe(&app_store, |this, store, ev: &AppEvent, cx| {
-            match ev {
-                AppEvent::OAuthChanged => {
-                    let current_login = store
-                        .read(cx)
-                        .library
-                        .oauth_user
-                        .as_ref()
-                        .map(|u| u.login.to_ascii_lowercase());
-                    if let Some(ref qk) = this.query_key {
-                        if is_private_starred_key(qk) {
-                            let expected = current_login
-                                .as_deref()
-                                .map(crate::stores::self_query_key);
-                            if expected.as_deref() != Some(qk.as_str()) {
-                                this.clear_active_private_view(cx);
-                            }
+        let sub_events = cx.subscribe(&app_store, |this, store, ev: &AppEvent, cx| match ev {
+            AppEvent::OAuthChanged => {
+                let current_login = store
+                    .read(cx)
+                    .library
+                    .oauth_user
+                    .as_ref()
+                    .map(|u| u.login.to_ascii_lowercase());
+                if let Some(ref qk) = this.query_key {
+                    if is_private_starred_key(qk) {
+                        let expected = current_login.as_deref().map(crate::stores::self_query_key);
+                        if expected.as_deref() != Some(qk.as_str()) {
+                            this.clear_active_private_view(cx);
                         }
                     }
                 }
-                AppEvent::ViewNearBottom { view } if *view == ViewType::Favorites => {
-                    this.handle_load_more(cx);
-                }
-                _ => {}
             }
+            AppEvent::ViewNearBottom { view } if *view == ViewType::Favorites => {
+                this.handle_load_more(cx);
+            }
+            _ => {}
         });
 
         let sub_store = cx.observe(&app_store, |this, store, cx| {
@@ -140,9 +138,7 @@ impl StarredFeed {
                 .map(|u| u.login.to_ascii_lowercase());
             if let Some(ref qk) = this.query_key {
                 if is_private_starred_key(qk) {
-                    let expected = current_login
-                        .as_deref()
-                        .map(crate::stores::self_query_key);
+                    let expected = current_login.as_deref().map(crate::stores::self_query_key);
                     if expected.as_deref() != Some(qk.as_str()) {
                         this.clear_active_private_view(cx);
                     }
@@ -249,9 +245,9 @@ impl StarredFeed {
             {
                 return;
             }
-            let restored = self
-                .app_store
-                .update(cx, |s, _| s.starred_session.restore_query(&target.key, now_millis()));
+            let restored = self.app_store.update(cx, |s, _| {
+                s.starred_session.restore_query(&target.key, now_millis())
+            });
             if let Some(hit) = restored {
                 self.active_target = Some(hit.memory.target.clone());
                 self.query_key = Some(hit.memory.target.key.clone());
@@ -464,7 +460,8 @@ impl StarredFeed {
                             let Some(env) = StarredCacheEnvelope::parse(&entry.payload_json) else {
                                 return (None, Vec::new(), false);
                             };
-                            let elapsed_ms = now_millis().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
+                            let elapsed_ms =
+                                now_millis().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
                             let is_fresh = elapsed_ms < STARRED_L2_TTL_MS;
                             let all_ids: Vec<String> = env
                                 .pages
@@ -1044,7 +1041,10 @@ mod tests {
             let s = store.read(cx);
             assert_eq!(s.starred_session.private_memory_count(), 0);
             assert_eq!(s.starred_session.private_page_count(), 0);
-            assert!(s.starred_session.get_query_memory("user:torvalds").is_some());
+            assert!(s
+                .starred_session
+                .get_query_memory("user:torvalds")
+                .is_some());
         });
 
         // 2. Switching account also clears old `@me:` private cache

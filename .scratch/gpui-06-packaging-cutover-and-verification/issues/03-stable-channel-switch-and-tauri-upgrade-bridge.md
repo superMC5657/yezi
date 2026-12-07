@@ -26,6 +26,12 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] Tauri 时期数据库夹具在 `stable` bootstrap 下全部领域数据可读（自动化测试）。
+- [x] Tauri 时期数据库夹具在 `stable` bootstrap 下全部领域数据可读（自动化测试）。
 - [ ] Windows / macOS / Linux 升级桥手测结果逐项记录于 `## Comments`（含 Tauri 版本号、GPUI 版本号、参数、截图或日志片段）。
 - [ ] 维护者在 `## Comments` 明确记录「切换 / 暂不切换」决定；若切换，`config.toml` 与 `release-gpui.yml` 已更新。
+
+## Comments
+
+- 已新增脱敏 Tauri v0.2.4 数据库夹具 `crates/yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.{sql,db}`（严格对齐 `main:src-tauri/src/db/schema.rs` `user_version = 10`）与集成测试 `crates/yezi-core/tests/tauri_upgrade_bridge.rs`，验证已装应用、收藏（含未收录）、关注与通知、草稿/本地收录/已提交、设置、OAuth 会话、更新规则全部可读，且 `ui_prefs` 幂等建表兼容。
+- 经核对 `main` 与 `gpui` 的 `schema.rs` 差异：双方均维持 `CURRENT_USER_VERSION = 10`，`main` 的 `installed_apps.install_scope` 与 `gpui` 的 `ui_prefs` 互不冲突，双向启动兼容。
+- `[app].channel` 保持 `"preview"`，等待维护者实机验证升级桥并决定是否切换 `"stable"`。

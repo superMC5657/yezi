@@ -10,9 +10,9 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::manage_model::format_bytes;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, AnyElement, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -61,7 +61,11 @@ pub fn render_download_task_row(
                 speed_mb
             )
         } else if task.downloaded_bytes > 0 {
-            format!("{} · {:.1} MB/s", format_bytes(task.downloaded_bytes), speed_mb)
+            format!(
+                "{} · {:.1} MB/s",
+                format_bytes(task.downloaded_bytes),
+                speed_mb
+            )
         } else {
             task.message
                 .clone()

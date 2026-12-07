@@ -526,7 +526,10 @@ impl AppDetailModal {
             cx,
             async move {
                 let _ = core.social().record_app_view(&id_owned);
-                let detail = core.detail().get_app_details(&id_owned, force_refresh).await?;
+                let detail = core
+                    .detail()
+                    .get_app_details(&id_owned, force_refresh)
+                    .await?;
                 Ok::<_, yezi_core::AppError>(detail)
             },
             move |this, res, cx| {
@@ -732,12 +735,7 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        let asset_section = render_asset_list(
-            &snap.id,
-            &sorted_assets,
-            self.show_all_assets,
-            cx,
-        );
+        let asset_section = render_asset_list(&snap.id, &sorted_assets, self.show_all_assets, cx);
 
         let readme_md = self
             .detail

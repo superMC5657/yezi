@@ -86,8 +86,13 @@ const NON_PRODUCT_SUFFIXES: &[&str] = &[
     ".md",
 ];
 
-const NON_PRODUCT_NAME_HINTS: &[&str] =
-    &["checksum", "checksums", "sha256sums", "sha512sums", "md5sums"];
+const NON_PRODUCT_NAME_HINTS: &[&str] = &[
+    "checksum",
+    "checksums",
+    "sha256sums",
+    "sha512sums",
+    "md5sums",
+];
 
 /// 判断 Release 资产是否为真实产物（排除签名、校验和与元数据文件）。
 pub fn is_product_asset_name(name: &str) -> bool {
@@ -250,10 +255,10 @@ pub fn score_asset_relevance(
 
     let name_lower = asset.name.to_ascii_lowercase();
     let repo_lower = repo_name.unwrap_or("").to_ascii_lowercase();
-    if COMPANION_PHRASES
-        .iter()
-        .any(|tok| contains_asset_word(&name_lower, tok) && (repo_lower.is_empty() || !contains_asset_word(&repo_lower, tok)))
-    {
+    if COMPANION_PHRASES.iter().any(|tok| {
+        contains_asset_word(&name_lower, tok)
+            && (repo_lower.is_empty() || !contains_asset_word(&repo_lower, tok))
+    }) {
         score -= 8;
     }
     if HEAVY_OR_ALT_VARIANTS
@@ -306,9 +311,15 @@ pub fn resolve_external_homepage_url(homepage: Option<&str>, repo_url: &str) -> 
     if raw.is_empty() || raw.chars().any(char::is_whitespace) {
         return None;
     }
-    let normalized = if raw.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+    let normalized = if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
         format!("https://{}", &raw[8..])
-    } else if raw.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+    } else if raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
         format!("http://{}", &raw[7..])
     } else {
         return None;
@@ -435,9 +446,27 @@ mod tests {
         assert!(is_product_asset_name("app-x64.msi"));
 
         let list = vec![
-            asset("app-linux-x64.AppImage", "linux", "x86_64", "appimage", false),
-            asset("app-win-x64-helper.exe", "windows", "x86_64", "setup_exe", false),
-            asset("app-win-x64.zip", "windows", "x86_64", "portable_zip", false),
+            asset(
+                "app-linux-x64.AppImage",
+                "linux",
+                "x86_64",
+                "appimage",
+                false,
+            ),
+            asset(
+                "app-win-x64-helper.exe",
+                "windows",
+                "x86_64",
+                "setup_exe",
+                false,
+            ),
+            asset(
+                "app-win-x64.zip",
+                "windows",
+                "x86_64",
+                "portable_zip",
+                false,
+            ),
             asset("app-win-x64.msi", "windows", "x86_64", "msi", true),
             asset("app-android.apk", "android", "aarch64", "apk", false),
         ];
@@ -447,15 +476,30 @@ mod tests {
         assert_eq!(sorted[1].name, "app-win-x64.zip");
         assert_eq!(sorted[2].name, "app-win-x64-helper.exe");
 
-        assert_eq!(classify_asset_action(&sorted[0], "windows"), AssetActionKind::Install);
-        assert_eq!(classify_asset_action(&sorted[1], "windows"), AssetActionKind::Portable);
         assert_eq!(
-            classify_asset_action(&asset("app-android.apk", "android", "aarch64", "apk", false), "windows"),
+            classify_asset_action(&sorted[0], "windows"),
+            AssetActionKind::Install
+        );
+        assert_eq!(
+            classify_asset_action(&sorted[1], "windows"),
+            AssetActionKind::Portable
+        );
+        assert_eq!(
+            classify_asset_action(
+                &asset("app-android.apk", "android", "aarch64", "apk", false),
+                "windows"
+            ),
             AssetActionKind::DownloadOnly
         );
         assert_eq!(
             classify_asset_action(
-                &asset("app-linux-x64.AppImage", "linux", "x86_64", "appimage", false),
+                &asset(
+                    "app-linux-x64.AppImage",
+                    "linux",
+                    "x86_64",
+                    "appimage",
+                    false
+                ),
                 "windows"
             ),
             AssetActionKind::DownloadOnly
@@ -466,13 +510,25 @@ mod tests {
     fn homepage_url_validation_rejects_same_repo_and_unsafe_schemes() {
         let repo = build_app_repo_url(Some("github.com"), "Acme", "Demo");
         assert_eq!(repo, "https://github.com/Acme/Demo");
-        assert_eq!(resolve_external_homepage_url(Some("https://github.com/acme/demo"), &repo), None);
-        assert_eq!(resolve_external_homepage_url(Some("javascript:alert(1)"), &repo), None);
-        assert_eq!(resolve_external_homepage_url(Some("https://user:pass@acme.dev"), &repo), None);
+        assert_eq!(
+            resolve_external_homepage_url(Some("https://github.com/acme/demo"), &repo),
+            None
+        );
+        assert_eq!(
+            resolve_external_homepage_url(Some("javascript:alert(1)"), &repo),
+            None
+        );
+        assert_eq!(
+            resolve_external_homepage_url(Some("https://user:pass@acme.dev"), &repo),
+            None
+        );
         assert_eq!(
             resolve_external_homepage_url(Some("HTTPS://www.acme.dev/docs/"), &repo).as_deref(),
             Some("https://www.acme.dev/docs/")
         );
-        assert_eq!(format_homepage_display("https://www.acme.dev/docs/"), "acme.dev/docs");
+        assert_eq!(
+            format_homepage_display("https://www.acme.dev/docs/"),
+            "acme.dev/docs"
+        );
     }
 }

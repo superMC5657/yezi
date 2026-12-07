@@ -45,12 +45,16 @@ impl InlineVersionEditor {
             st
         });
 
-        let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                let val = state.read(cx).value().to_string();
-                this.commit(&val, window, cx);
-            }
-        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let val = state.read(cx).value().to_string();
+                    this.commit(&val, window, cx);
+                }
+            },
+        );
 
         input.update(cx, |s, cx| {
             s.focus_handle(cx).focus(window, cx);
@@ -89,7 +93,10 @@ impl InlineVersionEditor {
         let on_cancel_btn = Rc::clone(&self.on_cancel);
 
         h_flex()
-            .id(SharedString::from(format!("inline-ver-editor-{}", self.app_id)))
+            .id(SharedString::from(format!(
+                "inline-ver-editor-{}",
+                self.app_id
+            )))
             .items_center()
             .gap(px(4.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -103,7 +110,11 @@ impl InlineVersionEditor {
                     .ghost()
                     .xsmall()
                     .compact()
-                    .icon(Icon::new(YeziIcon::Check).size(px(12.0)).text_color(palette.status_success))
+                    .icon(
+                        Icon::new(YeziIcon::Check)
+                            .size(px(12.0))
+                            .text_color(palette.status_success),
+                    )
                     .tooltip(t(locale, "installed.save_version_tooltip"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -121,7 +132,11 @@ impl InlineVersionEditor {
                     .ghost()
                     .xsmall()
                     .compact()
-                    .icon(Icon::new(YeziIcon::X).size(px(12.0)).text_color(palette.text_secondary))
+                    .icon(
+                        Icon::new(YeziIcon::X)
+                            .size(px(12.0))
+                            .text_color(palette.text_secondary),
+                    )
                     .tooltip(t(locale, "common.cancel"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();

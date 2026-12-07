@@ -66,7 +66,8 @@ pub fn render_profile_header(
     let show_follow = is_followable_account_type(profile.account_type);
     let is_org = profile.account_type == GitHubAccountType::Organization;
     let follow_interactive = follow.is_logged_in && !is_offline && !follow.missing_org_scope;
-    let follow_disabled = follow.checking || follow.pending || (follow.is_logged_in && !follow_interactive);
+    let follow_disabled =
+        follow.checking || follow.pending || (follow.is_logged_in && !follow_interactive);
 
     let follow_tip: SharedString = if !follow.is_logged_in {
         t(locale, "developer_profile.follow_login_hint").into()
@@ -111,8 +112,10 @@ pub fn render_profile_header(
                 .items_start()
                 .gap(px(16.0))
                 .child(
-                    CachedAvatar::new(profile.login.clone(), px(68.0))
-                        .maybe_src_url((!profile.avatar_url.trim().is_empty()).then_some(profile.avatar_url.as_str())),
+                    CachedAvatar::new(profile.login.clone(), px(68.0)).maybe_src_url(
+                        (!profile.avatar_url.trim().is_empty())
+                            .then_some(profile.avatar_url.as_str()),
+                    ),
                 )
                 .child(
                     v_flex()
@@ -164,7 +167,8 @@ pub fn render_profile_header(
                                                 .disabled(follow_disabled)
                                                 .icon(
                                                     Icon::new(
-                                                        if follow_interactive && follow.is_following {
+                                                        if follow_interactive && follow.is_following
+                                                        {
                                                             YeziIcon::UserCheck
                                                         } else {
                                                             YeziIcon::UserPlus
@@ -177,11 +181,13 @@ pub fn render_profile_header(
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.handle_follow_click(cx);
                                                 }));
-                                            row.child(if follow_interactive && !follow.is_following {
-                                                btn.primary()
-                                            } else {
-                                                btn.secondary()
-                                            })
+                                            row.child(
+                                                if follow_interactive && !follow.is_following {
+                                                    btn.primary()
+                                                } else {
+                                                    btn.secondary()
+                                                },
+                                            )
                                         })
                                         .when(!github_url.trim().is_empty(), |row| {
                                             let url = github_url.clone();
@@ -246,7 +252,9 @@ pub fn render_profile_header(
                                             h_flex()
                                                 .items_center()
                                                 .gap(px(4.0))
-                                                .child(Icon::new(YeziIcon::Building2).size(px(12.0)))
+                                                .child(
+                                                    Icon::new(YeziIcon::Building2).size(px(12.0)),
+                                                )
                                                 .child(company.to_string()),
                                         )
                                     },
@@ -410,7 +418,13 @@ pub fn render_profile_header(
                             .gap(px(1.0))
                             .children(bar_segments),
                     )
-                    .child(h_flex().w_full().flex_wrap().gap(px(8.0)).children(legend_items)),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .children(legend_items),
+                    ),
             )
         })
         .into_any_element()

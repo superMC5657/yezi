@@ -20,13 +20,11 @@ use std::sync::{Arc, LazyLock};
 use yezi_core::github::CatalogService;
 
 static MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"!\[([^\]]*)\]\((\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?\)"#)
-        .expect("valid MD_IMG_RE")
+    Regex::new(r#"!\[([^\]]*)\]\((\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?\)"#).expect("valid MD_IMG_RE")
 });
 
-static HTML_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<img\b([^>]*?)>"#).expect("valid HTML_IMG_RE")
-});
+static HTML_IMG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<img\b([^>]*?)>"#).expect("valid HTML_IMG_RE"));
 
 static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
@@ -39,8 +37,7 @@ static HTML_ALT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static MD_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(\[[^\]]+\]\()(\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?(\))"#)
-        .expect("valid MD_LINK_RE")
+    Regex::new(r#"(\[[^\]]+\]\()(\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?(\))"#).expect("valid MD_LINK_RE")
 });
 
 static ALERT_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -135,8 +132,7 @@ pub fn validate_safe_external_url(
     raw: &str,
     repo_ctx: Option<&MarkdownRepoContext>,
 ) -> Option<String> {
-    let trimmed = strip_edge_control_and_ws(raw)
-        .trim_matches(|c| c == '<' || c == '>');
+    let trimmed = strip_edge_control_and_ws(raw).trim_matches(|c| c == '<' || c == '>');
     if trimmed.is_empty() || has_control_chars(trimmed) || trimmed.chars().any(char::is_whitespace)
     {
         return None;
@@ -194,9 +190,13 @@ pub fn validate_safe_external_url(
     }
     let host = ctx.clean_host();
     if host.eq_ignore_ascii_case("gitlab.com") || host.contains("gitlab") {
-        Some(format!("https://{host}/{owner}/{repo}/-/blob/HEAD/{clean_rel}"))
+        Some(format!(
+            "https://{host}/{owner}/{repo}/-/blob/HEAD/{clean_rel}"
+        ))
     } else {
-        Some(format!("https://{host}/{owner}/{repo}/blob/HEAD/{clean_rel}"))
+        Some(format!(
+            "https://{host}/{owner}/{repo}/blob/HEAD/{clean_rel}"
+        ))
     }
 }
 
@@ -251,9 +251,13 @@ pub fn resolve_markdown_image_url(
         return None;
     }
     if host.contains("gitlab") {
-        Some(format!("https://{host}/{owner}/{repo}/-/raw/HEAD/{clean_path}"))
+        Some(format!(
+            "https://{host}/{owner}/{repo}/-/raw/HEAD/{clean_path}"
+        ))
     } else {
-        Some(format!("https://{host}/{owner}/{repo}/raw/HEAD/{clean_path}"))
+        Some(format!(
+            "https://{host}/{owner}/{repo}/raw/HEAD/{clean_path}"
+        ))
     }
 }
 
@@ -356,7 +360,11 @@ fn format_image_replacement(
         }
         CachedImageState::Failed => {
             if clean_alt.is_empty() {
-                let msg = t_args(locale, "detail.readme.image_load_failed", &[("name", "image")]);
+                let msg = t_args(
+                    locale,
+                    "detail.readme.image_load_failed",
+                    &[("name", "image")],
+                );
                 format!("*[{msg}]*")
             } else {
                 format!("[{clean_alt}]")
@@ -610,7 +618,8 @@ impl RenderOnce for MarkdownView {
                 ImageSource::Custom(Arc::new(|_, _| None))
             })
             .on_link_click(move |href: &SharedString, _: &ClickEvent, window, cx| {
-                if let Some(safe) = validate_safe_external_url(href.as_ref(), ctx_for_links.as_ref())
+                if let Some(safe) =
+                    validate_safe_external_url(href.as_ref(), ctx_for_links.as_ref())
                 {
                     if let Some(opener) = &custom_opener {
                         opener(&safe, window, cx);
@@ -673,13 +682,17 @@ mod tests {
 
         let cached_url = "https://raw.githubusercontent.com/acme/demo/HEAD/logo.png";
         assert_eq!(prepared.local_images.get(cached_url), Some(&cached_file));
-        assert!(prepared.markdown.contains(&format!("![Cached]({cached_url})")));
+        assert!(prepared
+            .markdown
+            .contains(&format!("![Cached]({cached_url})")));
         assert_eq!(
             prepared.urls_to_fetch,
             vec!["https://example.com/pending.png".to_string()]
         );
         // 绝无任何未缓存远端图片 URL 残留在将交给 TextView 的 Markdown 中
-        assert!(!prepared.markdown.contains("https://example.com/pending.png"));
+        assert!(!prepared
+            .markdown
+            .contains("https://example.com/pending.png"));
         assert!(!prepared.markdown.contains("https://example.com/broken.png"));
         assert!(prepared.markdown.contains("[Broken]"));
     }

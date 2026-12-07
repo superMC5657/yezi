@@ -78,8 +78,7 @@ pub fn render_pending_preview_lane(
         .map(ToString::to_string)
         .unwrap_or_else(|| t(locale, "pending.preview.empty_homepage").to_string());
 
-    let mut icon = AppIconFrame::new(item.name.clone())
-        .size(AppIconFrameSize::Lg);
+    let mut icon = AppIconFrame::new(item.name.clone()).size(AppIconFrameSize::Lg);
     if is_remote_http_url(&item.icon) {
         icon = icon.remote_url_hint(item.icon.clone());
     }
