@@ -1,50 +1,25 @@
 //! 应用主窗口壳层 [`MainShellView`]：组装 `TitleBar`、`Sidebar`、`ViewShell`（含 `ViewRouter`）、
 //! `ToastLayer` 与可插拔 `ModalHost` 插槽。
 
-use crate::assets::YeziIcon;
 use crate::components::ToastLayer;
-use crate::i18n::{t, Locale};
+use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar};
 use crate::stores::{AppStore, OpenModal};
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Group 5 弹窗宿主插槽回调类型。
 pub type ModalHostRenderer =
     Rc<dyn Fn(&[OpenModal], &Entity<AppStore>, &mut Window, &mut App) -> AnyElement>;
-
-fn modal_summary_label(modal: &OpenModal) -> String {
-    match modal {
-        OpenModal::AppDetail { app_id, .. } => format!("AppDetail: {app_id}"),
-        OpenModal::DeveloperProfile { login } => format!("DeveloperProfile: {login}"),
-        OpenModal::AppImport => "AppImport".to_string(),
-        OpenModal::RulesManager => "RulesManager".to_string(),
-        OpenModal::LaunchpadDiscussion {
-            discussion_repo,
-            discussion_number,
-            ..
-        } => format!("LaunchpadDiscussion: {discussion_repo}#{discussion_number}"),
-        OpenModal::LaunchpadSubmit => "LaunchpadSubmit".to_string(),
-        OpenModal::ShareBadge { app_id } => format!("ShareBadge: {app_id}"),
-        OpenModal::CollectionPreview { app_ids, .. } => {
-            format!("CollectionPreview · {}", app_ids.len())
-        }
-        OpenModal::CollectionShare { app_ids } => {
-            format!("CollectionShare · {}", app_ids.len())
-        }
-        OpenModal::InstallConfirm(req) => format!("InstallConfirm: {}", req.app_id),
-    }
-}
 
 /// 主窗口根壳层视图。
 pub struct MainShellView {
@@ -53,6 +28,7 @@ pub struct MainShellView {
     sidebar: Entity<Sidebar>,
     view_shell: Entity<ViewShell>,
     view_router: Rc<RefCell<ViewRouter>>,
+    modal_host: Entity<ModalHost>,
     modal_host_renderer: Option<ModalHostRenderer>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -96,12 +72,14 @@ impl MainShellView {
                 cx,
             )
         });
+        let modal_host = cx.new(|cx| ModalHost::new(app_store.clone(), window, cx));
 
         let sub_store = cx.observe(&app_store, |this, _, cx| {
             this.view_shell.update(cx, |_, cx| cx.notify());
             cx.notify();
         });
         let sub_sidebar = cx.observe(&sidebar, |_, _, cx| cx.notify());
+        let sub_modal = cx.observe(&modal_host, |_, _, cx| cx.notify());
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -112,9 +90,10 @@ impl MainShellView {
             sidebar,
             view_shell,
             view_router,
+            modal_host,
             modal_host_renderer: None,
             focus_handle,
-            _subscriptions: vec![sub_store, sub_sidebar],
+            _subscriptions: vec![sub_store, sub_sidebar, sub_modal],
         }
     }
 
@@ -132,6 +111,14 @@ impl MainShellView {
 
     pub fn view_shell(&self) -> &Entity<ViewShell> {
         &self.view_shell
+    }
+
+    pub fn modal_host(&self) -> &Entity<ModalHost> {
+        &self.modal_host
+    }
+
+    pub fn has_open_modal(&self, cx: &App) -> bool {
+        self.app_store.read(cx).navigation.has_open_modal()
     }
 
     /// 注册视图路由构建器（供 Group 3 / 4 接入具体页面时调用）。
@@ -169,79 +156,7 @@ impl MainShellView {
         if let Some(renderer) = &self.modal_host_renderer {
             return Some(renderer(&stack, &self.app_store, window, cx));
         }
-
-        let top = stack.last()?;
-        let locale = Locale::current(cx);
-        let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let summary: SharedString = modal_summary_label(top).into();
-        let close_label: SharedString = t(locale, "titlebar.close").into();
-        let store_backdrop = self.app_store.clone();
-        let store_btn = self.app_store.clone();
-
-        Some(
-            div()
-                .id("yezi-modal-host-slot")
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(palette.overlay_bg)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, _, cx| {
-                    store_backdrop.update(cx, |s, cx| {
-                        s.close_top_modal(cx);
-                    });
-                })
-                .child(
-                    v_flex()
-                        .id("yezi-modal-host-placeholder-card")
-                        .w(px(420.0))
-                        .p(px(18.0))
-                        .gap(px(12.0))
-                        .rounded(theme.radii.lg)
-                        .border_1()
-                        .border_color(palette.border_default)
-                        .bg(palette.bg_card)
-                        .shadow_lg()
-                        .on_click(|_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(palette.text_primary)
-                                        .text_size(theme.typography.md)
-                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                        .child(summary),
-                                )
-                                .child(
-                                    Button::new("yezi-modal-placeholder-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(YeziIcon::X).size(px(13.0)))
-                                        .tooltip(close_label)
-                                        .on_click(move |_, _, cx| {
-                                            store_btn.update(cx, |s, cx| {
-                                                s.close_top_modal(cx);
-                                            });
-                                        }),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
+        Some(self.modal_host.clone().into_any_element())
     }
 }
 
@@ -256,6 +171,9 @@ impl Render for MainShellView {
             .id("yezi-main-shell")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if this.has_open_modal(cx) {
+                    return;
+                }
                 this.titlebar.update(cx, |tb, cx| {
                     tb.focus_search(window, cx);
                 });
@@ -273,18 +191,20 @@ impl Render for MainShellView {
                     .child(self.sidebar.clone())
                     .child(self.view_shell.clone()),
             )
+            // 弹窗托管层位于主内容上方、`ToastLayer` 下方（GPUI 后子元素绘制在最前）
+            .when_some(modal_overlay, |this, modal| this.child(modal))
             .when_some(toast_store, |this, store| {
                 this.child(ToastLayer::new(store))
             })
-            .when_some(modal_overlay, |this, modal| this.child(modal))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Locale;
     use crate::theme;
-    use gpui::{size, TestAppContext, VisualTestContext};
+    use gpui::{px, size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
     #[gpui::test]

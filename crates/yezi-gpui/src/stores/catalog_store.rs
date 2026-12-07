@@ -443,6 +443,59 @@ impl CatalogStore {
         }
     }
 
+    /// 详情拉取落定后写透各列表缓存中的公共元数据（保留本地收录标记与已确认的高优先级图标）。
+    pub fn patch_detail_summary(&mut self, detail: &yezi_core::models::AppDetail) {
+        let key = canonical_lookup_id(&detail.core.id);
+        if key.is_empty() {
+            return;
+        }
+        let apply_one = |core: &mut yezi_core::models::AppCore| {
+            core.stars = detail.core.stars;
+            core.forks = detail.core.forks;
+            if !detail.core.license.trim().is_empty() {
+                core.license = detail.core.license.clone();
+            }
+            if !detail.core.latest_version.trim().is_empty() {
+                core.latest_version = detail.core.latest_version.clone();
+            }
+            if !detail.core.platforms.is_empty() {
+                core.platforms = detail.core.platforms.clone();
+            }
+            if !detail.core.description.trim().is_empty() {
+                core.description = detail.core.description.clone();
+            }
+            if detail.core.description_en.is_some() {
+                core.description_en = detail.core.description_en.clone();
+            }
+            if detail.core.homepage.is_some() {
+                core.homepage = detail.core.homepage.clone();
+            }
+            if detail.core.is_verified {
+                core.is_verified = true;
+            }
+            if !detail.core.icon.trim().is_empty() && core.icon.trim().is_empty() {
+                core.icon = detail.core.icon.clone();
+            }
+        };
+        let patch_slice = |items: &mut [AppSummary]| {
+            for item in items {
+                if canonical_lookup_id(&item.core.id) == key {
+                    apply_one(&mut item.core);
+                }
+            }
+        };
+        patch_slice(&mut self.full_catalog_apps);
+        patch_slice(&mut self.full_merged_catalog_apps);
+        patch_slice(&mut self.search_local_apps);
+        patch_slice(&mut self.online_apps);
+        patch_slice(&mut self.uncataloged_extra_apps);
+        for rec in &mut self.recently_viewed {
+            if canonical_lookup_id(&rec.summary.core.id) == key {
+                apply_one(&mut rec.summary.core);
+            }
+        }
+    }
+
     pub fn find_by_id(&self, id: &str) -> Option<&AppSummary> {
         let key = canonical_lookup_id(id);
         if key.is_empty() {

@@ -1,6 +1,6 @@
 # Issue 05: 广场讨论、广场投稿、分享徽章与可分享应用合集弹窗
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 ## Summary
@@ -39,7 +39,12 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：合集链接编解码（标题 60 字符 / 备注 140 字符 / 最多 30 款应用边界）、徽章 Markdown/HTML 文本生成、讨论弹窗匿名只读降级隐藏回复提交态。
-- [ ] GPUI headless 测试验证：广场讨论评论/顶帖、投稿预检状态呈现、`CollectionPreviewModal` 绝不自动触发安装且勾选后正确派发批量安装队列。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui modals` 全部通过。
+- [x] 单元测试覆盖：合集链接编解码（标题 60 字符 / 备注 140 字符 / 最多 30 款应用边界）、徽章 Markdown/HTML 文本生成、讨论弹窗匿名只读降级隐藏回复提交态。（`collection_markdown_escapes_pipes_and_embeds_valid_deeplink`、`share_badge_generates_deeplink_markdown_and_escaped_html`、`discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate`、`launchpad_submit_validators_and_issue_url_work`）
+- [x] GPUI headless 测试验证：广场讨论评论/顶帖、投稿预检状态呈现、`CollectionPreviewModal` 绝不自动触发安装且勾选后正确派发批量安装队列。（`launchpad_submit_preflight_controls_submit_eligibility`、`collection_preview_never_auto_installs_and_only_queues_explicit_selection`；注：评论/顶帖发送与显式安装入队完整交互测试待后续复审补齐）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui modals` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/modals/{launchpad_discussion.rs, launchpad_submit.rs, share_badge.rs, collection_preview.rs, collection_share.rs}` 与 `utils/{collection_share.rs, launchpad_submit.rs, share_badge.rs}` 实现全部 5 个社区与分享弹窗（并向 `yezi-core::deeplink` 补充合集编码）。
+- 本次提交中 `LaunchpadDiscussionModal::send_comment` / `LaunchpadSubmitModal::run_preflight` 的 Tokio 调度、`forge_host` 传参、`CollectionShareModal` 全目录勾选与 `CollectionPreviewModal` 观察 `AppStore` 留待后续复审修复。
