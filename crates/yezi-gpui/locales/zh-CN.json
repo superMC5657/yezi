@@ -113,7 +113,27 @@
     "catalog_sync_failed": "同步失败: {{error}}",
     "catalog_save_btn": "保存源",
     "catalog_confirm_switch": "确认切换",
-    "catalog_warn_custom": "⚠️ 自定义源将替换官方收录清单，请确保来源安全。"
+    "catalog_warn_custom": "⚠️ 自定义源将替换官方收录清单，请确保来源安全。",
+    "launch_on_startup": "开机自动启动",
+    "launch_on_startup_desc": "登录系统后自动启动 YeZi",
+    "detail_cache_ttl": "详情缓存保鲜期",
+    "detail_cache_ttl_realtime": "实时校验",
+    "detail_cache_ttl_10m": "10 分钟",
+    "detail_cache_ttl_1h": "1 小时",
+    "detail_cache_ttl_6h": "6 小时",
+    "detail_cache_ttl_24h": "24 小时",
+    "mirror_preset_direct": "直连",
+    "mirror_preset_ghproxy": "默认加速",
+    "open_dir": "打开目录",
+    "quota_title": "API 速率配额",
+    "quota_remaining": "剩余 {{remaining}} / {{limit}}",
+    "quota_reset_in": "{{minutes}} 分钟后重置",
+    "quota_reset_soon": "即将重置",
+    "backup_excludes_token_hint": "不包含 GitHub 访问令牌（github_token）与界面临时偏好",
+    "log_dir_label": "日志目录",
+    "select_backup_export": "导出用户数据备份",
+    "select_apps_export": "导出应用列表",
+    "select_logs_export": "导出脱敏诊断日志"
   },
   "oauth": {
     "title": "GitHub 账号",
@@ -187,7 +207,9 @@
     "ready_toast": "新版本 {{version}} 已就绪，重启生效",
     "check_failed": "检查客户端更新失败: {{error}}",
     "download_failed": "下载更新失败: {{error}}",
-    "open_releases_page": "前往发布页下载"
+    "open_releases_page": "前往发布页下载",
+    "channel_label": "通道：{{channel}}",
+    "manual_install_deb": "已保存安装包至 {{path}}，请手动安装"
   },
   "app": {
     "get": "获取",
@@ -414,7 +436,14 @@
     },
     "duplicated_hint": "已复制为新草稿模板",
     "duplicate_conflict_hint": "已存在相同 ID：{{id}}",
-    "revert_failed": "退回草稿失败：{{id}}：{{error}}"
+    "revert_failed": "退回草稿失败：{{id}}：{{error}}",
+    "autofill_from_repo": "从仓库自动补全",
+    "autofilling_repo": "补全中…",
+    "autofill_failed": "自动补全失败：{{error}}",
+    "autofill_ok": "已从仓库补全基本信息",
+    "field_forge": "托管源",
+    "field_forge_host": "自托管域名（可选）",
+    "field_alternatives": "开源平替关键词（逗号分隔）"
   },
   "installed": {
     "rules": "规则",
@@ -528,7 +557,11 @@
     "skip_version": "跳过此版本",
     "skip_version_tooltip": "不再提示这个版本，后续新版本仍会提醒",
     "share_collection": "分享清单",
-    "share_collection_tooltip": "生成合集深链或 Markdown 推荐清单"
+    "share_collection_tooltip": "生成合集深链或 Markdown 推荐清单",
+    "download_status_tampered": "已拦截篡改文件",
+    "download_verified_badge": "SHA-256 已校验",
+    "download_unverified_badge": "未校验",
+    "open_folder_failed": "打开目录失败：{{error}}"
   },
   "featured": {
     "empty_title": "暂无收录应用",
@@ -797,7 +830,11 @@
     "starred_filter_empty_desc": "当前设备平台筛选下暂无匹配仓库，可重置筛选或继续加载更多。",
     "reset_device_filter": "重置筛选",
     "share_collection": "分享清单",
-    "share_collection_tooltip": "生成合集深链或 Markdown 推荐清单"
+    "share_collection_tooltip": "生成合集深链或 Markdown 推荐清单",
+    "refresh_watched": "刷新关注",
+    "refreshing_watched": "正在检查…",
+    "refresh_watched_failed": "刷新关注失败：{{error}}",
+    "watch_update_btn": "更新"
   },
   "rules": {
     "dismissed_at": "确认于: {{date}}",

@@ -1,6 +1,6 @@
 # Feature Spec (Group 4): 管理域视图与设置中心迁移（Management & Settings）
 
-> 状态：Planned
+> 状态：Implemented（4 个 Issue 主视图与单测已落地；部分筛选签、角标同步、草稿表单联动与设置页进度/锚点细节待后续复审收口）
 > 隶属路线图：[`.scratch/gpui-migration/map.md`](../gpui-migration/map.md)
 > 前置依赖：Group 2（[`.scratch/gpui-02-design-system-and-shell/spec.md`](../gpui-02-design-system-and-shell/spec.md)），其中 `SettingsView` 的客户端自更新行同时依赖 `gpui-01/05`
 > 关联契约：`CONTEXT.md`（我的应用、收录页/草稿/本地库/转正、设置中心 6 分组、OAuth Device Flow、主机配额指示器、本地隐私数据看板、自定义扫描路径、Node 全局包、Star 列表快照缓存）、`docs/count-display.md`、`docs/notifications.md`、ADR-0008/0017/0018/0019/0020/0022/0024/0026/0027/0033/0034。
