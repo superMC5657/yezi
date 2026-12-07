@@ -4,7 +4,7 @@
 - 日期：2026-11-16
 - 关联：ADR-0006（多托管源 `ForgeProvider`）、ADR-0009（独立生态清单仓库）、ADR-0010（规范应用标识）、ADR-0018（开源协议门禁）、ADR-0020（OAuth 令牌边界）、ADR-0025（动态系统代理与资产缓存收敛；本 ADR 受控扩展其镜像回退范围）、ADR-0027（单仓富卡独立缓存表）
 - 修订：§2.2 的置顶边界已调整为允许 Launchpad 顶部 `Spotlight` 赞助位接入经审核的开发者向商业赞助与广告，仍与 `catalog_apps` / 推荐算法物理隔离且保持客户端零埋点。
-- 落地计划：`.scratch/feature-launchpad/`、`.scratch/feature-launchpad-preflight-and-badges/`
+- 落地计划：`.scratch/029-feature-launchpad/`、`.scratch/037-feature-launchpad-preflight-and-badges/`
 - 实现：`src-tauri/src/launchpad/`、`src-tauri/src/commands/launchpad.rs`、`src-tauri/src/github/discussions.rs`、`src-tauri/src/db/launchpad.rs`、`src-tauri/src/forge/http.rs`（共享无令牌清单传输）、`src-tauri/src/icons/lanes.rs`（广场补图世代通道）、`src-tauri/src/deeplink.rs`、`src-tauri/config.toml`、`src/views/LaunchpadView.tsx`、`src/views/LaunchpadView/`、`src/components/ShareBadgeModal.tsx`、`src/services/api/launchpad.ts`、`src/demo/handlers/launchpad.ts`；独立数据仓：`superMC5657/yezi-launchpad`（本地 `z:\web_workplace\yezi-launchpad`）
 
 ## 1. 背景
