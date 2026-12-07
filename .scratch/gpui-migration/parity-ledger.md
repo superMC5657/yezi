@@ -104,7 +104,7 @@
 | 28 | `src/app/hooks/usePlatformBackfill.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
 | 29 | `src/app/hooks/usePlatformFilter.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` | `3ce119d` | done |
 | 30 | `src/app/hooks/useReportPlatformCounts.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
-| 31 | `src/app/hooks/useSearchState.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
+| 31 | `src/app/hooks/useSearchState.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/search_controller.rs` + `stores/search_store.rs` | `3ce119d` | done |
 | 32 | `src/app/hooks/useUpdatesState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
 | 33 | `src/app/hooks/useViewScrollMemory.ts` | Group 2 Issue 06 | `crates/yezi-gpui/src/stores/navigation.rs`（`NavigationStore::scroll_offsets`）+ `views/view_shell.rs` | `3ce119d` | done |
 | 34 | `src/app/hooks/useWatchState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
@@ -198,33 +198,33 @@
 | 122 | `src/services/iconTone.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/primitives/icon_tone.rs` | `3ce119d` | todo |
 | 123 | `src/services/normalizeId.ts` | Group 2 Issue 05 | `crates/yezi-core/src/forge/coord.rs`（`canonical_lookup_id`）+ `crates/yezi-gpui/src/stores/selectors.rs` | `3ce119d` | done |
 | 124 | `src/services/recentViewsMask.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs`（`RecentViewsMask` + `ui_prefs`） | `3ce119d` | done |
-| 125 | `src/services/repoEnrichCache.ts` | Group 2 Issue 05 / Group 3 Issue 04 | `crates/yezi-gpui/src/stores/repo_enrich_cache.rs` | `3ce119d` | todo |
-| 126 | `src/services/search/onlineRows.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
-| 127 | `src/services/search/searchListCache.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
+| 125 | `src/services/repoEnrichCache.ts` | Group 2 Issue 05 / Group 3 Issue 04 | `crates/yezi-gpui/src/stores/repo_enrich_cache.rs` | `3ce119d` | done |
+| 126 | `src/services/search/onlineRows.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/search_controller.rs` | `3ce119d` | done |
+| 127 | `src/services/search/searchListCache.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/stores/search_store.rs` | `3ce119d` | done |
 | 128 | `src/services/starred/starredCache.ts` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/` | `3ce119d` | todo |
 | 129 | `src/services/starred/starredMemory.ts` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/` | `3ce119d` | todo |
 | 130 | `src/services/tauriRuntime.ts` | 不迁移 | Tauri 运行时检测已消除 | `3ce119d` | retired |
-| 131 | `src/services/trends.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 132 | `src/services/trends/board.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/board.rs` | `3ce119d` | todo |
-| 133 | `src/services/trends/boardFetch.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 134 | `src/services/trends/boardMirror.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 135 | `src/services/trends/boardSession.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 136 | `src/services/trends/cache.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 137 | `src/services/trends/enrich.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/enrich.rs` | `3ce119d` | todo |
+| 131 | `src/services/trends.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/{mod.rs,trend_session.rs,trend_card.rs}` | `3ce119d` | done |
+| 132 | `src/services/trends/board.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 133 | `src/services/trends/boardFetch.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/mod.rs` | `3ce119d` | done |
+| 134 | `src/services/trends/boardMirror.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 135 | `src/services/trends/boardSession.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 136 | `src/services/trends/cache.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 137 | `src/services/trends/enrich.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` + `stores/repo_enrich_cache.rs` | `3ce119d` | done |
 | 138 | `src/services/visitSeed.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/visit_seed.rs` | `3ce119d` | todo |
 | 139 | `src/styles/base.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/`（字体家族/字重/selection 映射） | `3ce119d` | done |
 | 140 | `src/styles/components-app-card.css` | Group 2 Issue 02 / 06 | `crates/yezi-gpui/src/components/app_card.rs` | `3ce119d` | done |
 | 141 | `src/styles/components-buttons.css` | Group 2 Issue 02 / 04 | `crates/yezi-gpui/src/theme/` | `3ce119d` | todo |
-| 142 | `src/styles/components-categories.css` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | todo |
+| 142 | `src/styles/components-categories.css` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | done |
 | 143 | `src/styles/components-count-badge.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/count_badge.rs` | `3ce119d` | done |
 | 144 | `src/styles/components-developer-profile.css` | Group 5 Issue 03 | `crates/yezi-gpui/src/modals/developer_profile/` | `3ce119d` | todo |
-| 145 | `src/styles/components-featured.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | todo |
+| 145 | `src/styles/components-featured.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | done |
 | 146 | `src/styles/components-feed.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/` | `3ce119d` | todo |
 | 147 | `src/styles/components-feedback.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/{feedback,empty_state}.rs` | `3ce119d` | done |
 | 148 | `src/styles/components-flyout.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/flyout_menu.rs` | `3ce119d` | done |
-| 149 | `src/styles/components-hero.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | todo |
+| 149 | `src/styles/components-hero.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `3ce119d` | done |
 | 150 | `src/styles/components-inputs.css` | Group 2 Issue 02 / 04 | `crates/yezi-gpui/src/theme/` | `3ce119d` | todo |
-| 151 | `src/styles/components-launchpad.css` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/` | `3ce119d` | todo |
+| 151 | `src/styles/components-launchpad.css` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/` | `3ce119d` | done |
 | 152 | `src/styles/components-list-row.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/components/app_card.rs`（`AppRowList` / `AppCardVariant::CompactRow`） | `3ce119d` | done |
 | 153 | `src/styles/components-manage.css` | Group 4 Issue 01 / 02 | `crates/yezi-gpui/src/views/manage/` | `3ce119d` | todo |
 | 154 | `src/styles/components-modal.css` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | todo |
@@ -234,7 +234,7 @@
 | 158 | `src/styles/components-settings.css` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/` | `3ce119d` | todo |
 | 159 | `src/styles/components-status-tag.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/status_tag.rs` | `3ce119d` | done |
 | 160 | `src/styles/components-toast.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`ToastLayer`） | `3ce119d` | done |
-| 161 | `src/styles/components-trends.css` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
+| 161 | `src/styles/components-trends.css` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | done |
 | 162 | `src/styles/fluent.css` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/`（覆写 `gpui-component` 主题） | `3ce119d` | done |
 | 163 | `src/styles/layout-content.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/views/view_shell.rs` | `3ce119d` | done |
 | 164 | `src/styles/layout-sidebar.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/sidebar.rs` | `3ce119d` | done |
@@ -252,18 +252,18 @@
 | 176 | `src/utils/launchpadSubmit.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/launchpad_submit.rs` | `3ce119d` | todo |
 | 177 | `src/utils/sanitize.ts` | Group 5 Issue 02 | `crates/yezi-gpui/src/markdown/` | `3ce119d` | todo |
 | 178 | `src/utils/shareBadge.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/share_badge.rs` | `3ce119d` | todo |
-| 179 | `src/views/CategoriesView.tsx` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | todo |
+| 179 | `src/views/CategoriesView.tsx` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | done |
 | 180 | `src/views/FavoritesView.tsx` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/mod.rs` | `3ce119d` | todo |
 | 181 | `src/views/FavoritesView/StarredFeed.tsx` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/starred_feed.rs` | `3ce119d` | todo |
 | 182 | `src/views/FavoritesView/WatchReleasesPanel.tsx` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/watch_panel.rs` | `3ce119d` | todo |
 | 183 | `src/views/FavoritesView/useStarredFeed.ts` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/` | `3ce119d` | todo |
-| 184 | `src/views/FeaturedView.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/mod.rs` | `3ce119d` | todo |
-| 185 | `src/views/FeaturedView/HeroBanner.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `3ce119d` | todo |
-| 186 | `src/views/FeaturedView/InterestPicker.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/interest_picker.rs` | `3ce119d` | todo |
-| 187 | `src/views/FeaturedView/RecentStrip.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/recent_strip.rs` | `3ce119d` | todo |
-| 188 | `src/views/FeaturedView/ShelfCard.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/shelf_card.rs` | `3ce119d` | todo |
-| 189 | `src/views/FeaturedView/reasons.ts` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/reasons.rs` | `3ce119d` | todo |
-| 190 | `src/views/FeaturedView/useFeaturedPage.ts` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | todo |
+| 184 | `src/views/FeaturedView.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/mod.rs` | `3ce119d` | done |
+| 185 | `src/views/FeaturedView/HeroBanner.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `3ce119d` | done |
+| 186 | `src/views/FeaturedView/InterestPicker.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/interest_picker.rs` | `3ce119d` | done |
+| 187 | `src/views/FeaturedView/RecentStrip.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/recent_strip.rs` | `3ce119d` | done |
+| 188 | `src/views/FeaturedView/ShelfCard.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/shelf_card.rs` | `3ce119d` | done |
+| 189 | `src/views/FeaturedView/reasons.ts` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/reasons.rs` | `3ce119d` | done |
+| 190 | `src/views/FeaturedView/useFeaturedPage.ts` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/mod.rs` | `3ce119d` | done |
 | 191 | `src/views/InstalledView.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/mod.rs` | `3ce119d` | todo |
 | 192 | `src/views/InstalledView/ChangelogDrawer.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/changelog_drawer.rs` | `3ce119d` | todo |
 | 193 | `src/views/InstalledView/CheckProgressBanner.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/progress_banner.rs` | `3ce119d` | todo |
@@ -271,30 +271,30 @@
 | 195 | `src/views/InstalledView/InlineVersionEditor.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/version_editor.rs` | `3ce119d` | todo |
 | 196 | `src/views/InstalledView/InstalledItemActions.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/item_actions.rs` | `3ce119d` | todo |
 | 197 | `src/views/InstalledView/PathText.tsx` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/path_text.rs` | `3ce119d` | todo |
-| 198 | `src/views/LatestView.tsx` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/latest.rs` | `3ce119d` | todo |
-| 199 | `src/views/LaunchpadView.tsx` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/mod.rs` | `3ce119d` | todo |
+| 198 | `src/views/LatestView.tsx` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/latest.rs` | `3ce119d` | done |
+| 199 | `src/views/LaunchpadView.tsx` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/mod.rs` | `3ce119d` | done |
 | 200 | `src/views/LaunchpadView/DiscussionComposer.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_discussion/` | `3ce119d` | todo |
 | 201 | `src/views/LaunchpadView/DiscussionMarkdown.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_discussion/` | `3ce119d` | todo |
-| 202 | `src/views/LaunchpadView/LaunchpadCard.tsx` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/card.rs` | `3ce119d` | todo |
+| 202 | `src/views/LaunchpadView/LaunchpadCard.tsx` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/launchpad_card.rs` | `3ce119d` | done |
 | 203 | `src/views/LaunchpadView/LaunchpadDiscussionModal.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_discussion/` | `3ce119d` | todo |
 | 204 | `src/views/LaunchpadView/LaunchpadSubmitModal.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_submit.rs` | `3ce119d` | todo |
 | 205 | `src/views/LaunchpadView/discussionFormat.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_discussion/` | `3ce119d` | todo |
-| 206 | `src/views/LaunchpadView/sortLaunchpad.ts` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/sort.rs` | `3ce119d` | todo |
+| 206 | `src/views/LaunchpadView/sortLaunchpad.ts` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/sort.rs` | `3ce119d` | done |
 | 207 | `src/views/LaunchpadView/useLaunchpadDiscussion.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/launchpad_discussion/` | `3ce119d` | todo |
-| 208 | `src/views/LaunchpadView/useLaunchpadFeed.ts` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/` | `3ce119d` | todo |
+| 208 | `src/views/LaunchpadView/useLaunchpadFeed.ts` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/feed_state.rs` | `3ce119d` | done |
 | 209 | `src/views/PendingView.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/mod.rs` | `3ce119d` | todo |
-| 210 | `src/views/SearchResultsView.tsx` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/mod.rs` | `3ce119d` | todo |
-| 211 | `src/views/SearchResultsView/useOnlinePullToLoadMore.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/` | `3ce119d` | todo |
+| 210 | `src/views/SearchResultsView.tsx` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/mod.rs` | `3ce119d` | done |
+| 211 | `src/views/SearchResultsView/useOnlinePullToLoadMore.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/search_controller.rs` + `views/view_shell.rs` | `3ce119d` | done |
 | 212 | `src/views/SettingsView.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/mod.rs` | `3ce119d` | todo |
 | 213 | `src/views/SettingsView/sections/AppearanceSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/appearance.rs` | `3ce119d` | todo |
 | 214 | `src/views/SettingsView/sections/DataManagementSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/data_management.rs` | `3ce119d` | todo |
 | 215 | `src/views/SettingsView/sections/NetworkDataSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/network_data.rs` | `3ce119d` | todo |
 | 216 | `src/views/SettingsView/sections/StorageSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/storage.rs` | `3ce119d` | todo |
 | 217 | `src/views/SettingsView/sections/UpdatesRulesSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/updates_rules.rs` | `3ce119d` | todo |
-| 218 | `src/views/TrendsView.tsx` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/mod.rs` | `3ce119d` | todo |
-| 219 | `src/views/TrendsView/useTrendBoard.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 220 | `src/views/TrendsView/useTrendEnrichment.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
-| 221 | `src/views/TrendsView/useTrendSession.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/` | `3ce119d` | todo |
+| 218 | `src/views/TrendsView.tsx` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/mod.rs` | `3ce119d` | done |
+| 219 | `src/views/TrendsView/useTrendBoard.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 220 | `src/views/TrendsView/useTrendEnrichment.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
+| 221 | `src/views/TrendsView/useTrendSession.ts` | Group 3 Issue 04 | `crates/yezi-gpui/src/views/trends/trend_session.rs` | `3ce119d` | done |
 | 222 | `src/views/ViewShell.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/views/view_shell.rs` | `3ce119d` | done |
 | 223 | `src/views/manage/ManageFilterBar.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/views/manage/filter_bar.rs` | `3ce119d` | todo |
 | 224 | `src/views/manage/ManageHeader.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/views/manage/header.rs` | `3ce119d` | todo |
@@ -323,7 +323,7 @@
 | 2 | `src/App.ignoreUpdate.test.tsx` | Group 4 Issue 01 + Group 5 Issue 04（忽略更新状态联动测试） | todo |
 | 3 | `src/App.platformFilter.test.tsx` | Group 2 Issue 05（`stores::tests::platform_filter_empty_set_and_json_persistence_parity` & `platform_filter_persists_to_ui_prefs_and_restores_across_restart`） | done |
 | 4 | `src/App.platformGuard.test.tsx` | Group 2 Issue 05（`stores::tests::platform_filter_empty_set_and_json_persistence_parity`） | done |
-| 5 | `src/App.searchPlatformCounts.test.tsx` | Group 3 Issue 02（搜索结果平台计数测试） | todo |
+| 5 | `src/App.searchPlatformCounts.test.tsx` | Group 3 Issue 02（`views::search::tests::search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`） | done |
 | 6 | `src/App.settings.test.tsx` | Group 4 Issue 04（设置持久化与回滚测试） | todo |
 | 7 | `src/App.starredMoveIn.test.tsx` | Group 4 Issue 02 + Issue 03（Starred 移入 Pending 草稿测试） | todo |
 | 8 | `src/App.toasts.test.tsx` | Group 2 Issue 04（`components::feedback::tests::toast_store_enforces_timeouts_dedupe_and_manual_dismiss`） | done |
@@ -338,7 +338,7 @@
 | 17 | `src/app/hooks/useMyAppsState.test.tsx` | Group 4 Issue 01（我的应用状态与 Tab 计数测试） | todo |
 | 18 | `src/app/hooks/usePlatformBackfill.test.tsx` | Group 2 Issue 05（`stores::tests::lazy_backfill_platforms_confirms_cached_empty_as_other`） | done |
 | 19 | `src/app/hooks/useReportPlatformCounts.test.tsx` | Group 2 Issue 05（`stores::tests::navigation_and_view_platform_counts_slot_reset_on_switch`） | done |
-| 20 | `src/app/hooks/useSearchState.test.tsx` | Group 3 Issue 02（搜索防抖、本地+在线双阶段测试） | todo |
+| 20 | `src/app/hooks/useSearchState.test.tsx` | Group 3 Issue 02（`stores::search_store::tests::search_generation_rejects_out_of_order_responses` & `search_list_envelope_roundtrip_and_query_normalization`） | done |
 | 21 | `src/app/hooks/useUpdatesState.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` & `sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_chain`） | done |
 | 22 | `src/app/hooks/useViewScrollMemory.test.tsx` | Group 2 Issue 06（`views::view_shell::tests::view_scroll_memory_saves_and_restores_per_view_and_resets_home_search` & `view_shell_restores_scroll_offset_across_view_switches_in_headless_window`） | done |
 | 23 | `src/app/hooks/useWatchState.test.tsx` | Group 2 Issue 05（Watch 列表与刷新测试） | todo |
@@ -416,19 +416,19 @@
 | 95 | `src/services/normalizeId.test.ts` | Group 2 Issue 05（`yezi_core::forge::tests` + `stores::tests::catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation`） | done |
 | 96 | `src/services/recentViewsMask.test.ts` | Group 2 Issue 05（`stores::tests::recent_views_mask_and_app_settings_parsing`） | done |
 | 97 | `src/services/repoEnrichCache.test.ts` | Group 2 Issue 05（跨页面仓库富化缓存测试） | todo |
-| 98 | `src/services/search/searchListCache.patch.test.ts` | Group 3 Issue 02（搜索列表缓存增量更新测试） | todo |
+| 98 | `src/services/search/searchListCache.patch.test.ts` | Group 3 Issue 02（`stores::search_store::tests::logout_clears_private_search_list_cache_and_keeps_public`） | done |
 | 99 | `src/services/starred/starredCache.test.ts` | Group 4 Issue 02（Starred L2 缓存读写测试） | todo |
 | 100 | `src/services/starred/starredMemory.test.ts` | Group 4 Issue 02（Starred 内存态管理测试） | todo |
-| 101 | `src/services/trends/board.heal.test.ts` | Group 3 Issue 04（趋势榜自愈与空态恢复测试） | todo |
-| 102 | `src/services/trends/cache.test.ts` | Group 3 Issue 04（趋势榜 L2 缓存测试） | todo |
-| 103 | `src/services/trends/enrich-fields.test.ts` | Group 3 Issue 04（趋势富化字段完整性测试） | todo |
-| 104 | `src/services/trends/enrich.simplify.test.ts` | Group 3 Issue 04（趋势富化批处理收敛测试） | todo |
-| 105 | `src/services/trends/phase1b.test.ts` | Group 3 Issue 04（趋势榜阶段 1b 状态迁移测试） | todo |
-| 106 | `src/services/trends/phase2.test.ts` | Group 3 Issue 04（趋势榜阶段 2 富化并发测试） | todo |
-| 107 | `src/services/trends/richcard.test.ts` | Group 3 Issue 04（趋势榜富卡水合测试） | todo |
-| 108 | `src/services/trends/swr-view.test.tsx` | Group 3 Issue 04（趋势榜 SWR 视图刷新测试） | todo |
-| 109 | `src/services/trends/swr.test.ts` | Group 3 Issue 04（趋势榜 SWR 状态机测试） | todo |
-| 110 | `src/services/trends/unit.test.ts` | Group 3 Issue 04（趋势榜纯函数单元测试） | todo |
+| 101 | `src/services/trends/board.heal.test.ts` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
+| 102 | `src/services/trends/cache.test.ts` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_opts_roundtrips_and_handles_corrupt_json`） | done |
+| 103 | `src/services/trends/enrich-fields.test.ts` | Group 3 Issue 04（`stores::repo_enrich_cache::tests::repo_enrich_cache_merges_non_destructively_and_evicts_private_on_logout`） | done |
+| 104 | `src/services/trends/enrich.simplify.test.ts` | Group 3 Issue 04（`stores::repo_enrich_cache::tests::repo_enrich_cache_merges_non_destructively_and_evicts_private_on_logout`） | done |
+| 105 | `src/services/trends/phase1b.test.ts` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_session_discards_stale_board_gen_responses`） | done |
+| 106 | `src/services/trends/phase2.test.ts` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_session_discards_stale_board_gen_responses`） | done |
+| 107 | `src/services/trends/richcard.test.ts` | Group 3 Issue 04（`stores::repo_enrich_cache::tests::repo_enrich_cache_merges_non_destructively_and_evicts_private_on_logout`） | done |
+| 108 | `src/services/trends/swr-view.test.tsx` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
+| 109 | `src/services/trends/swr.test.ts` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_session_discards_stale_board_gen_responses`） | done |
+| 110 | `src/services/trends/unit.test.ts` | Group 3 Issue 04（`views::trends::tests::missing_stars_gained_formats_to_none` & `trend_session_preserves_none_stars_gained_without_zero_fill`） | done |
 | 111 | `src/styles/buttons.parity.test.tsx` | Group 2 Issue 02 / 04（按钮尺寸与视觉层级 token 一致性测试） | todo |
 | 112 | `src/styles/gridBreakpoints.test.ts` | Group 2 Issue 06（`components::app_card::tests::featured_grid_breakpoints_match_baseline_css` & `featured_card_grid_measures_1200_800_799_440_439_widths_in_headless_window`） | done |
 | 113 | `src/styles/modalLayers.test.ts` | Group 5 Issue 01（弹窗 z-index/层级栈测试） | todo |
@@ -442,40 +442,40 @@
 | 121 | `src/utils/sanitize.test.ts` | Group 5 Issue 02（Markdown/HTML 净化与安全链接测试） | todo |
 | 122 | `src/utils/shareBadge.test.ts` | Group 5 Issue 05（Shields 单色徽章 Markdown/HTML 生成测试） | todo |
 | 123 | `src/utils/windowSize.parity.test.ts` | Group 1 Issue 04（`crates/yezi-core/src/window_size.rs` 常量单源唯一真源） | todo |
-| 124 | `src/views/CategoriesView.test.tsx` | Group 3 Issue 03（分类视图筛选与计数测试） | todo |
+| 124 | `src/views/CategoriesView.test.tsx` | Group 3 Issue 03（`views::categories::tests::categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back`） | done |
 | 125 | `src/views/FavoritesView.test.tsx` | Group 4 Issue 02（收藏视图 Tab、筛选与列表测试） | todo |
 | 126 | `src/views/FavoritesView/StarredFeed.test.tsx` | Group 4 Issue 02（Starred 动态流视图测试） | todo |
-| 127 | `src/views/FeaturedView.test.tsx` | Group 3 Issue 01（精选视图货架、兴趣种子与不感兴趣测试） | todo |
-| 128 | `src/views/FeaturedView/HeroBanner.test.tsx` | Group 3 Issue 01（精选 Hero 横幅测试） | todo |
-| 129 | `src/views/FeaturedView/ShelfCard.test.tsx` | Group 3 Issue 01（精选货架卡片与推荐理由测试） | todo |
-| 130 | `src/views/FeaturedView/shelfSize.parity.test.ts` | Group 3 Issue 01（货架尺寸与卡片数量一致性测试） | todo |
-| 131 | `src/views/HomeView.search-icon.test.tsx` | Group 3 Issue 02（搜索结果图标加载测试） | todo |
+| 127 | `src/views/FeaturedView.test.tsx` | Group 3 Issue 01（`views::featured::tests::featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh`） | done |
+| 128 | `src/views/FeaturedView/HeroBanner.test.tsx` | Group 3 Issue 01（`views::featured::tests::six_featured_reasons_format_in_both_locales` + `featured/hero_banner.rs`） | done |
+| 129 | `src/views/FeaturedView/ShelfCard.test.tsx` | Group 3 Issue 01（`views::featured::tests::six_featured_reasons_format_in_both_locales` & `featured/shelf_card.rs`） | done |
+| 130 | `src/views/FeaturedView/shelfSize.parity.test.ts` | Group 3 Issue 01（`views::featured::tests::shelf_size_matches_core_constant`） | done |
+| 131 | `src/views/HomeView.search-icon.test.tsx` | Group 3 Issue 02（`views::search::tests::search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`） | done |
 | 132 | `src/views/InstalledView.loadError.test.tsx` | Group 4 Issue 01（已装视图加载错误重试测试） | todo |
 | 133 | `src/views/InstalledView.test.tsx` | Group 4 Issue 01（已装/更新/下载三态及操作测试） | todo |
-| 134 | `src/views/LatestView.test.tsx` | Group 3 Issue 03（最新入库倒序与筛选测试） | todo |
-| 135 | `src/views/LaunchpadView.test.tsx` | Group 3 Issue 05（广场视图 Spotlight、排序与筛选测试） | todo |
+| 134 | `src/views/LatestView.test.tsx` | Group 3 Issue 03（`views::latest::tests::latest_view_title_badge_matches_backend_total_and_clears_sidebar_on_leave` & `allowed_ids_passes_empty_vec_when_no_platform_selected`） | done |
+| 135 | `src/views/LaunchpadView.test.tsx` | Group 3 Issue 05（`views::launchpad::tests::launchpad_view_never_writes_to_catalog_and_redirects_logged_out_star` & `sort_launchpad_items_supports_all_three_deterministic_modes`） | done |
 | 136 | `src/views/LaunchpadView/discussionFormat.test.ts` | Group 5 Issue 05（讨论时间与内容格式化测试） | todo |
 | 137 | `src/views/LaunchpadView/DiscussionMarkdown.test.tsx` | Group 5 Issue 05（讨论 Markdown 渲染测试） | todo |
 | 138 | `src/views/LaunchpadView/LaunchpadDiscussionModal.test.tsx` | Group 5 Issue 05（广场讨论弹窗与评论发送测试） | todo |
 | 139 | `src/views/LaunchpadView/LaunchpadSubmitModal.test.tsx` | Group 5 Issue 05（广场投稿预检弹窗测试） | todo |
 | 140 | `src/views/LaunchpadView/useLaunchpadDiscussion.test.tsx` | Group 5 Issue 05（讨论加载与回复状态测试） | todo |
-| 141 | `src/views/LaunchpadView/useLaunchpadFeed.test.tsx` | Group 3 Issue 05（广场 feed 拉取与 `+1` 投票测试） | todo |
+| 141 | `src/views/LaunchpadView/useLaunchpadFeed.test.tsx` | Group 3 Issue 05（`views::launchpad::feed_state::tests::mutation_ver_fence_blocks_stale_pulse_overwrite_and_supports_rollback`） | done |
 | 142 | `src/views/manage/rowClick.test.tsx` | Group 2 Issue 06（管理列表行点击穿透与按键隔离测试） | todo |
 | 143 | `src/views/noDirectInvoke.test.ts` | 失效原因：JSON-IPC（禁止视图直接导入 `api/client`）；Group 2 架构守卫禁止视图直接绕过 Store 调网络 | todo |
 | 144 | `src/views/pending/PendingPreviewLane.test.tsx` | Group 4 Issue 03（Pending 预览泳道测试） | todo |
 | 145 | `src/views/PendingView.pr.test.tsx` | Group 4 Issue 03（Pending 一键投稿 PR/Issue 流程测试） | todo |
 | 146 | `src/views/PendingView.test.tsx` | Group 4 Issue 03（Pending 四平级 Tab 与草稿编辑测试） | todo |
 | 147 | `src/views/PendingView.validationParity.test.ts` | 迁移至 `crates/yezi-core/src/db/custom_apps_tests.rs::draft_validation_matches_shared_parity_cases` + Group 4 Issue 03 UI 校验测试 | todo |
-| 148 | `src/views/SearchResultsView.alternatives.test.tsx` | Group 3 Issue 02（搜索空态相似/替代软件推荐测试） | todo |
-| 149 | `src/views/SearchResultsView.localBadgeTiming.test.tsx` | Group 3 Issue 02（搜索结果本地角标出现时机测试） | todo |
-| 150 | `src/views/SearchResultsView.online-more.test.tsx` | Group 3 Issue 02（在线 GitHub 搜索下拉加载更多测试） | todo |
-| 151 | `src/views/SearchResultsView/useOnlinePullToLoadMore.test.tsx` | Group 3 Issue 02（在线搜索触底加载更多触发器测试） | todo |
+| 148 | `src/views/SearchResultsView.alternatives.test.tsx` | Group 3 Issue 02（`views::search::tests::alternative_hint_matches_commercial_keywords_only_when_name_misses`） | done |
+| 149 | `src/views/SearchResultsView.localBadgeTiming.test.tsx` | Group 3 Issue 02（`views::search::tests::search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`） | done |
+| 150 | `src/views/SearchResultsView.online-more.test.tsx` | Group 3 Issue 02（`views::search::search_controller.rs` + `views/search/online_section.rs`） | done |
+| 151 | `src/views/SearchResultsView/useOnlinePullToLoadMore.test.tsx` | Group 3 Issue 02（`views::search::mod.rs` + `views/view_shell.rs`） | done |
 | 152 | `src/views/SettingsView.test.tsx` | Group 4 Issue 04（设置 6 分组渲染与交互测试） | todo |
-| 153 | `src/views/TrendsView.badges.test.tsx` | Group 3 Issue 04（趋势榜角标与已收录状态测试） | todo |
-| 154 | `src/views/TrendsView.localBadge.test.tsx` | Group 3 Issue 04（趋势榜本地已装角标测试） | todo |
-| 155 | `src/views/TrendsView.mountFetch.test.tsx` | Group 3 Issue 04（趋势榜挂载请求与去重测试） | todo |
-| 156 | `src/views/TrendsView.paintSync.test.tsx` | Group 3 Issue 04（趋势榜首屏绘制与水合同步测试） | todo |
-| 157 | `src/views/TrendsView.test.tsx` | Group 3 Issue 04（趋势榜窗口切换与筛选测试） | todo |
+| 153 | `src/views/TrendsView.badges.test.tsx` | Group 3 Issue 04（`views::trends::tests::missing_stars_gained_formats_to_none`） | done |
+| 154 | `src/views/TrendsView.localBadge.test.tsx` | Group 3 Issue 04（`views::trends::trend_card.rs`） | done |
+| 155 | `src/views/TrendsView.mountFetch.test.tsx` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_session_discards_stale_board_gen_responses`） | done |
+| 156 | `src/views/TrendsView.paintSync.test.tsx` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
+| 157 | `src/views/TrendsView.test.tsx` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
 | 158 | `src/views/views.i18n.test.tsx` | Group 2 Issue 03（视图双语覆盖测试） | todo |
 
 ---

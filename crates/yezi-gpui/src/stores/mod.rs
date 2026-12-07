@@ -8,6 +8,8 @@ pub mod icon_store;
 pub mod library_store;
 pub mod navigation;
 pub mod platform_filter;
+pub mod repo_enrich_cache;
+pub mod search_store;
 pub mod selectors;
 
 #[cfg(test)]
@@ -37,6 +39,15 @@ pub use platform_filter::{
     toggle_platform_set, PlatformCounts, PlatformFilterStore, PlatformId, PlatformLiteTarget,
     PlatformLoadState, LITE_BATCH_SIZE, LITE_TARGET_CAP, LOADING_SETTLE_MS, PLATFORM_IDS,
     UI_PREF_PLATFORM_FILTER_KEY,
+};
+pub use repo_enrich_cache::{
+    fill_missing_from_prev, strip_catalog_annotations, RepoEnrichCache,
+    REPO_ENRICH_CACHE_MAX_ENTRIES, REPO_ENRICH_CACHE_TTL_MS,
+};
+pub use search_store::{
+    build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
+    SearchListCache, SearchListHit, SearchListIndexEnvelope, SearchStore, DEFAULT_ONLINE_PER_PAGE,
+    SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS, SEARCH_LIST_MAX_ENTRIES, SEARCH_LIST_TTL_MS,
 };
 pub use selectors::{
     annotate_is_cataloged, annotate_online_cataloged, build_apps_by_id, build_catalog_id_set,

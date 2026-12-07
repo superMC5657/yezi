@@ -1,5 +1,11 @@
 //! 主窗口视图路由注册表与 [`ViewShell`] 容器（Group 3 / 4 各视图实现后在此注册替换占位面板）。
 
+pub mod categories;
+pub mod featured;
+pub mod latest;
+pub mod launchpad;
+pub mod search;
+pub mod trends;
 pub mod view_shell;
 
 pub use view_shell::{ViewScrollMemory, ViewShell, CONTENT_MAX_WIDTH};
@@ -12,10 +18,11 @@ use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
 };
 use gpui_component::{h_flex, v_flex, Icon};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -81,6 +88,74 @@ pub struct ViewRouter {
 impl ViewRouter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 预注册 Group 3 六大发现与内容视图（精选、搜索结果、最新入库、分类、趋势榜、广场），均按首次访问惰性创建，确保 `Launchpad` 等按需视图不在启动阶段发起请求。
+    pub fn with_discovery_routes() -> Self {
+        let featured: Rc<RefCell<Option<Entity<featured::FeaturedView>>>> =
+            Rc::new(RefCell::new(None));
+        let search: Rc<RefCell<Option<Entity<search::SearchResultsView>>>> =
+            Rc::new(RefCell::new(None));
+        let latest: Rc<RefCell<Option<Entity<latest::LatestView>>>> = Rc::new(RefCell::new(None));
+        let categories: Rc<RefCell<Option<Entity<categories::CategoriesView>>>> =
+            Rc::new(RefCell::new(None));
+        let trends: Rc<RefCell<Option<Entity<trends::TrendsView>>>> = Rc::new(RefCell::new(None));
+        let launchpad: Rc<RefCell<Option<Entity<launchpad::LaunchpadView>>>> =
+            Rc::new(RefCell::new(None));
+
+        Self::new()
+            .with_route(ViewRoute::Featured, move |store, window, cx| {
+                let entity = featured
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| featured::FeaturedView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::HomeSearch, move |store, window, cx| {
+                let entity = search
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| search::SearchResultsView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Latest, move |store, window, cx| {
+                let entity = latest
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| latest::LatestView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Categories, move |store, window, cx| {
+                let entity = categories
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| categories::CategoriesView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Trends, move |store, _window, cx| {
+                let entity = trends
+                    .borrow_mut()
+                    .get_or_insert_with(|| cx.new(|cx| trends::TrendsView::new(store.clone(), cx)))
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Launchpad, move |store, _window, cx| {
+                let entity = launchpad
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| launchpad::LaunchpadView::new(store.clone(), cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
     }
 
     /// 注册或替换某个视图路由的渲染构建器（供 Group 3 / 4 接入）。

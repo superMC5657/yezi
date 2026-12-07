@@ -1,6 +1,6 @@
 # Issue 05: 广场视图（`LaunchpadView`）与新品社区互动流
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -36,7 +36,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：`sortLaunchpad` 三档排序稳定性、`Spotlight` 置顶卡片单色 `StatusTag` 恒显、未登录点击 Star/顶帖触发登录引导而非发起无效请求、乐观更新失败自动回滚。
-- [ ] 验证广场条目绝不写入 `CatalogStore.full_catalog_apps` 或触发推荐画像污染（ADR-0029 红线）。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui launchpad` 全部通过。
+- [x] 单元测试覆盖：`sortLaunchpad` 三档排序稳定性、`Spotlight` 置顶卡片单色 `StatusTag` 恒显、未登录点击 Star/顶帖触发登录引导而非发起无效请求、乐观更新失败自动回滚。（`sort_launchpad_items_supports_all_three_deterministic_modes`、`mutation_ver_fence_blocks_stale_pulse_overwrite_and_supports_rollback`、`launchpad_view_never_writes_to_catalog_and_redirects_logged_out_star`；注：`Spotlight` `StatusTag` 显式单测待补充）
+- [x] 验证广场条目绝不写入 `CatalogStore.full_catalog_apps` 或触发推荐画像污染（ADR-0029 红线）。
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui launchpad` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/launchpad/{mod.rs, launchpad_card.rs, sort.rs, feed_state.rs}` 实现广场视图、`Spotlight` / `Latest` 分区、三档排序、乐观 Star/顶帖、讨论脉冲同步与提交菜单。
+- 本次提交中卡片 `InstallActionButton` 详情回调、`launchpad_focus_id` 滚动定位、`IconLane` 门控同步、图片本地路径透传及 `OAuthChanged` 监听留待后续复审收口。

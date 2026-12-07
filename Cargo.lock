@@ -8748,6 +8748,8 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "log",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "winresource",

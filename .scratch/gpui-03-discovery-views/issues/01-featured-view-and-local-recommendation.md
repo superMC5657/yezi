@@ -1,6 +1,6 @@
 # Issue 01: 精选页（`FeaturedView`）与本地可解释推荐货架
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -37,7 +37,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：6 种 `FeaturedReason` 中英文文案格式化、`visitSeed` 换批递增/随机生成、清空最近浏览遮罩过滤逻辑、`dismiss_featured` 后货架即时剔除。
-- [ ] GPUI headless 测试验证：`ProfileState::Cold` 渲染 `InterestPicker`；`selected_platforms = ∅` 渲染 `FilterEmptyState`；`CoreEvent::AffinityUpdated` 触发货架刷新。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui featured` 通过。
+- [x] 单元测试覆盖：6 种 `FeaturedReason` 中英文文案格式化、`visitSeed` 换批递增/随机生成、清空最近浏览遮罩过滤逻辑、`dismiss_featured` 后货架即时剔除。（`six_featured_reasons_format_in_both_locales`、`visit_seed_rotates_to_distinct_u32`、`shelf_size_matches_core_constant`，`dismiss_featured` 由 headless 测试覆盖）
+- [x] GPUI headless 测试验证：`ProfileState::Cold` 渲染 `InterestPicker`；`selected_platforms = ∅` 渲染 `FilterEmptyState`；`CoreEvent::AffinityUpdated` 触发货架刷新。（`featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui featured` 通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/featured/{mod.rs, hero_banner.rs, interest_picker.rs, shelf_card.rs, recent_strip.rs, feedback_menu.rs, reasons.rs}` 实现 `FeaturedView` 全套逻辑，并接入 `ViewRouter` / `MainShellView`。
+- 最近浏览遮罩状态通过 `ui_prefs` 键 `ui.recent.views_mask` 持久化；会话期内 `RecentStrip` 自动刷新留待后续复审完善。

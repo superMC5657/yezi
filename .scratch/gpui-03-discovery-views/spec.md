@@ -1,6 +1,6 @@
 # Feature Spec (Group 3): 发现域六大核心视图迁移（Discovery Views）
 
-> 状态：Planned
+> 状态：Implemented（5 个 Issue 核心视图、Store、单测与 GPUI headless 测试已落地；部分在线翻页测试、趋势页/广场页交互与边界细节待后续复审收口）
 > 隶属路线图：[`.scratch/gpui-migration/map.md`](../gpui-migration/map.md)
 > 前置依赖：Group 2（[`.scratch/gpui-02-design-system-and-shell/spec.md`](../gpui-02-design-system-and-shell/spec.md)）
 > 关联契约：`CONTEXT.md`（双维目录筛选、精选货架与本地亲和度画像、最新入库、趋势榜、广场、开源平替元数据、单仓富卡派生缓存、搜索列表缓存）、`docs/count-display.md`、`docs/notifications.md`、ADR-0011/0014/0015/0021/0023/0024/0026/0027/0029/0030/0031。

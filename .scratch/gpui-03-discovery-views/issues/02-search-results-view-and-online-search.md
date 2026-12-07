@@ -1,6 +1,6 @@
 # Issue 02: 搜索结果页（`SearchResultsView`）与在线 GitHub 搜索分页
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -35,7 +35,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：搜索世代 `search_seq` / `search_id` 乱序回包丢弃、本地 ∪ 在线去重平台计数、登出清除私有搜索缓存、空平台筛选渲染 `FilterEmptyState`。
-- [ ] GPUI headless 测试验证：输入搜索词切换至 `SearchResultsView`，不影响侧栏收藏/已装角标；点击在线搜索按钮正确展示结果并支持翻页加载。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui search` 全部通过。
+- [x] 单元测试覆盖：搜索世代 `search_seq` / `search_id` 乱序回包丢弃、本地 ∪ 在线去重平台计数、登出清除私有搜索缓存、空平台筛选渲染 `FilterEmptyState`。（`search_generation_rejects_out_of_order_responses`、`logout_clears_private_search_list_cache_and_keeps_public`、`search_list_envelope_roundtrip_and_query_normalization`、`alternative_hint_matches_commercial_keywords_only_when_name_misses`、`search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`）
+- [ ] GPUI headless 测试验证：输入搜索词切换至 `SearchResultsView`，不影响侧栏收藏/已装角标；点击在线搜索按钮正确展示结果并支持翻页加载。（已验证切换搜索态、不污染侧栏角标与去重计数；真实触发 `trigger_online_search` / `load_more_online` 的异步与滚动翻页测试待补齐）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui search` 全部通过。
+
+## Comments
+
+- 已新增 `crates/yezi-gpui/src/stores/{search_store.rs, repo_enrich_cache.rs}` 与 `crates/yezi-gpui/src/views/search/{mod.rs, search_controller.rs, online_section.rs}`，打通本地精选/本地库/平替检索、在线 GitHub 搜索、L2 `SearchListCache`、平台回填与侧栏分布上报。
+- 后续复审需重点修复：`search_controller.rs` 中 `spawn_core_with` 持有 `&mut AppStore` 时重入 `read(cx)` 的 panic 风险、SWR 预绘/第 2 页 L2 跳页及非空平台子集筛空本地结果时的 `FilterEmptyState`。

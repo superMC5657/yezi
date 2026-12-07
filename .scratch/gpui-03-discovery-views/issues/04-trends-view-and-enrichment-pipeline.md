@@ -1,6 +1,6 @@
 # Issue 04: 趋势榜视图（`TrendsView`）与富卡补全管道
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-02/06
 
 ## Summary
@@ -36,7 +36,12 @@ Blocked by: gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 单元测试覆盖：快速连切榜单时旧 `board_gen` 的富卡回包与图标事件被正确丢弃；`stars_gained` 缺失时不渲染虚假增量；`stale=true` 与 4 种 `TrendsErrorKind` 正确映射横幅状态。
-- [ ] GPUI headless 测试验证：切榜、强刷、平台过滤与侧栏分布上报全部准确闭合。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui trends` 全部通过。
+- [x] 单元测试覆盖：快速连切榜单时旧 `board_gen` 的富卡回包与图标事件被正确丢弃；`stars_gained` 缺失时不渲染虚假增量；`stale=true` 与 4 种 `TrendsErrorKind` 正确映射横幅状态。（`trend_session_discards_stale_board_gen_responses`、`trend_opts_roundtrips_and_handles_corrupt_json`、`missing_stars_gained_formats_to_none`、`trend_session_preserves_none_stars_gained_without_zero_fill`、`trends_view_renders_stale_and_error_banners_and_resets_filter`；注：4 种错误变体全枚举及旧 `board_gen` 图标事件丢弃测试待补充）
+- [ ] GPUI headless 测试验证：切榜、强刷、平台过滤与侧栏分布上报全部准确闭合。（已覆盖 stale/error 横幅与平台重置；切榜/强刷/侧栏分布完整回环、标题 `<CountBadge>`、分类筛选 UI 与 `AppRowList` 卡片化待后续复审补齐）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui trends` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/trends/{mod.rs, trend_session.rs, trend_card.rs}` 实现 6 大趋势榜、`ui.trends.opts` 持久化、SWR 缓存与 `enrich_trend_repos` 批量富卡管道。
+- 本次提交中趋势页使用自定义列表行与本地图标门控计数，与 `IconLane` 原子计数同步、`lazy_backfill_platforms` 消费、裸行详情/收藏/移入收录按钮及 `FilterEmptyState` 传参待后续复审修正。

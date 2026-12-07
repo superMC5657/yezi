@@ -54,6 +54,8 @@ pub enum AppEvent {
     CatalogSynced,
     /// 本地/GitHub 推荐亲和度画像或偏好变更（替代 `yezi:affinity-updated`）。
     AffinityUpdated,
+    /// 主内容区滚动接近底部（距底 <= 320px），通知当前活动列表视图触发自动分页加载。
+    ViewNearBottom { view: super::navigation::ViewType },
 }
 
 impl AppEvent {
@@ -82,6 +84,7 @@ impl AppEvent {
             Self::ResetPlatformFilter => "yezi:reset-platform-filter",
             Self::CatalogSynced => "yezi:catalog-synced",
             Self::AffinityUpdated => "yezi:affinity-updated",
+            Self::ViewNearBottom { .. } => "yezi:view-near-bottom",
         }
     }
 }

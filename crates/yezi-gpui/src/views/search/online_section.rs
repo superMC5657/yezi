@@ -1,0 +1,309 @@
+//! 搜索结果页在线 GitHub 搜索分区渲染（触发按钮、限流提示、分页列表与加载更多）。
+
+use crate::assets::YeziIcon;
+use crate::components::{
+    skeleton_box, AppCard, AppCardVariant, CountBadge, FilterEmptyState, StatusBanner,
+};
+use crate::i18n::{t, t_args, Locale};
+use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::search::search_controller::{load_more_online, trigger_online_search};
+use gpui::{
+    div, prelude::FluentBuilder as _, px, AnyElement, App, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use yezi_core::models::AppSummary;
+
+pub struct OnlineSectionProps<'a> {
+    pub app_store: &'a Entity<AppStore>,
+    pub online_filtered_apps: &'a [AppSummary],
+    pub raw_online_count: usize,
+    pub is_searching_local: bool,
+    pub is_searching_online: bool,
+    pub online_search_performed: bool,
+    pub online_has_more: bool,
+    pub is_loading_online_more: bool,
+    pub online_error: Option<OnlineSearchErrorKind>,
+}
+
+pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElement {
+    let locale = Locale::current(cx);
+    let theme = YeziTheme::global(cx);
+    let palette = &theme.palette;
+
+    let visible_count = props.online_filtered_apps.len();
+    let store_trigger = props.app_store.clone();
+    let store_retry = props.app_store.clone();
+    let store_more = props.app_store.clone();
+    let store_reset = props.app_store.clone();
+    let store_login = props.app_store.clone();
+
+    let error_banner = props.online_error.map(|kind| {
+        let (tone, msg_key) = match kind {
+            OnlineSearchErrorKind::RateLimited => (NoticeTone::Warning, "search.rate_limited"),
+            OnlineSearchErrorKind::Network | OnlineSearchErrorKind::Unavailable => {
+                (NoticeTone::Error, "search.online_failed")
+            }
+        };
+        let mut banner =
+            StatusBanner::new(tone, t(locale, msg_key).to_string()).icon(YeziIcon::AlertTriangle);
+        if kind == OnlineSearchErrorKind::RateLimited {
+            banner = banner.action(
+                Button::new("search-rate-limit-login")
+                    .primary()
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::LogIn).size(px(12.0)))
+                    .label(t(locale, "search.login_to_boost").to_string())
+                    .on_click(move |_, _, cx| {
+                        store_login.update(cx, |s, cx| {
+                            s.navigate_with_focus(
+                                ViewType::Settings,
+                                Some(ViewFocus::SettingsAccount),
+                                cx,
+                            );
+                        });
+                    }),
+            );
+        }
+        let store_r = store_retry.clone();
+        banner.action(
+            Button::new("search-online-error-retry")
+                .secondary()
+                .xsmall()
+                .compact()
+                .label(t(locale, "search.retry_online").to_string())
+                .on_click(move |_, _, cx| {
+                    trigger_online_search(&store_r, true, cx);
+                }),
+        )
+    });
+
+    let cards: Vec<AnyElement> = props
+        .online_filtered_apps
+        .iter()
+        .enumerate()
+        .map(|(ix, app)| {
+            let store_move = props.app_store.clone();
+            AppCard::new(
+                SharedString::from(format!("search-online-{ix}-{}", app.core.id)),
+                app.clone(),
+            )
+            .variant(AppCardVariant::CompactRow)
+            .bind_app_store(props.app_store.clone(), cx)
+            .on_move_in(move |summary, _, cx| {
+                store_move.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
+            })
+            .into_any_element()
+        })
+        .collect();
+
+    let empty_or_trigger = (cards.is_empty() && !props.is_searching_online).then(|| {
+        if props.raw_online_count > 0 {
+            return FilterEmptyState::new(
+                "search-online-filter-reset",
+                t(locale, "featured.empty_title").to_string(),
+                t(locale, "featured.reset_device_filter").to_string(),
+                move |_, _, cx| {
+                    store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
+                },
+            )
+            .icon(YeziIcon::Globe)
+            .description(t(locale, "featured.empty_desc").to_string())
+            .into_any_element();
+        }
+
+        let prompt_text = if props.is_searching_local {
+            t(locale, "search.local_searching").to_string()
+        } else if props.online_search_performed {
+            t(locale, "search.online_empty").to_string()
+        } else {
+            t(locale, "search.online_prompt").to_string()
+        };
+
+        let btn_label = if props.online_search_performed {
+            t(locale, "search.retry_online").to_string()
+        } else {
+            t(locale, "search.search_online_btn").to_string()
+        };
+        let force_ref = props.online_search_performed;
+        let show_trigger = !props.is_searching_local;
+
+        v_flex()
+            .id("search-online-empty")
+            .w_full()
+            .items_center()
+            .justify_center()
+            .p(px(20.0))
+            .gap(px(10.0))
+            .rounded(theme.radii.lg)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.bg_card)
+            .child(
+                div()
+                    .text_color(palette.text_secondary)
+                    .text_size(theme.typography.base)
+                    .child(prompt_text),
+            )
+            .when(show_trigger, |this| {
+                let btn = Button::new("search-online-trigger")
+                    .small()
+                    .icon(Icon::new(YeziIcon::Globe).size(px(13.0)))
+                    .label(btn_label)
+                    .on_click(move |_, _, cx| {
+                        trigger_online_search(&store_trigger, force_ref, cx);
+                    });
+                let btn = if props.online_search_performed {
+                    btn.secondary()
+                } else {
+                    btn.primary()
+                };
+                this.child(btn)
+            })
+            .into_any_element()
+    });
+
+    let loading_skeleton = (props.is_searching_online || props.is_loading_online_more).then(|| {
+        v_flex()
+            .id("search-online-skeleton")
+            .w_full()
+            .gap(px(6.0))
+            .children((0..3).map(|i| {
+                h_flex()
+                    .key_context("skeleton")
+                    .w_full()
+                    .h(px(48.0))
+                    .px(px(12.0))
+                    .gap(px(10.0))
+                    .items_center()
+                    .rounded(theme.radii.lg)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_card)
+                    .child(skeleton_box(px(28.0).into(), px(28.0).into(), cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap(px(4.0))
+                            .child(skeleton_box(
+                                px(160.0 + (i as f32) * 24.0).into(),
+                                px(11.0).into(),
+                                cx,
+                            ))
+                            .child(skeleton_box(px(240.0).into(), px(9.0).into(), cx)),
+                    )
+            }))
+    });
+
+    let footer_controls = (!cards.is_empty()).then(|| {
+        if props.online_has_more {
+            let busy = props.is_searching_online || props.is_loading_online_more;
+            let status_hint = if busy {
+                t(locale, "search.online_loading_more").to_string()
+            } else {
+                t(locale, "search.online_armed_more").to_string()
+            };
+            let count_hint = t_args(
+                locale,
+                "search.online_armed_hint",
+                &[("count", &visible_count.to_string())],
+            );
+            let btn_label = if busy {
+                t(locale, "featured.feed_loading").to_string()
+            } else {
+                t(locale, "search.online_load_more").to_string()
+            };
+            v_flex()
+                .id("online-armed-boundary")
+                .w_full()
+                .items_center()
+                .gap(px(6.0))
+                .py(px(10.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_color(palette.text_secondary)
+                        .text_size(theme.typography.sm)
+                        .child(
+                            Icon::new(YeziIcon::ChevronsDown)
+                                .size(px(14.0))
+                                .text_color(palette.text_tertiary),
+                        )
+                        .child(div().child(status_hint))
+                        .child(
+                            Icon::new(YeziIcon::ChevronsDown)
+                                .size(px(14.0))
+                                .text_color(palette.text_tertiary),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(palette.text_tertiary)
+                        .text_size(theme.typography.xs)
+                        .child(count_hint),
+                )
+                .child(
+                    Button::new("search-online-load-more")
+                        .secondary()
+                        .small()
+                        .disabled(busy)
+                        .label(btn_label)
+                        .on_click(move |_, _, cx| {
+                            load_more_online(&store_more, cx);
+                        }),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("search-online-end")
+                .w_full()
+                .py(px(10.0))
+                .flex()
+                .justify_center()
+                .text_color(palette.text_tertiary)
+                .text_size(theme.typography.xs)
+                .child(t_args(
+                    locale,
+                    "search.online_end",
+                    &[("count", &visible_count.to_string())],
+                ))
+                .into_any_element()
+        }
+    });
+
+    v_flex()
+        .id("search-online-section")
+        .w_full()
+        .gap(px(10.0))
+        .pt(px(10.0))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Icon::new(YeziIcon::Globe)
+                        .size(px(15.0))
+                        .text_color(palette.text_primary),
+                )
+                .child(
+                    div()
+                        .text_color(palette.text_primary)
+                        .text_size(theme.typography.lg)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .child(t(locale, "search.online_results").to_string()),
+                )
+                .child(CountBadge::new(visible_count)),
+        )
+        .when_some(error_banner, |this, b| this.child(b))
+        .when(!cards.is_empty(), |this| {
+            this.child(v_flex().w_full().gap(px(4.0)).children(cards))
+        })
+        .when_some(empty_or_trigger, |this, el| this.child(el))
+        .when_some(loading_skeleton, |this, skel| this.child(skel))
+        .when_some(footer_controls, |this, footer| this.child(footer))
+        .into_any_element()
+}
