@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-11-16
 - 关联：ADR-0009（独立生态清单仓库）、ADR-0010（规范应用标识）、ADR-0022（「我的应用」合并已安装与更新视图）
-- 落地计划：`.scratch/local-app-matcher-v2/`
+- 落地计划：`.scratch/028-local-app-matcher-v2/`
 - 实现：`src-tauri/src/scanner/`（`registry.rs`、`executable.rs`、`macos.rs`、`display_icon.rs`、`lnk_target.rs`、`types.rs`、`matcher.rs`、`mod.rs`、`version.rs`）、`src-tauri/src/commands/installer_query.rs`、`src-tauri/src/commands/updates_check.rs`、`src/components/AppImportModal.tsx`、`src/demo/handlers/catalog.ts`
 
 ## 1. 背景

@@ -4,7 +4,7 @@
 - 日期：2026-11-14
 - 关联：ADR-0023（精选页推荐货架；本 ADR 修订其 §2.1、§2.4、§2.5、§2.6 的部分细则）、ADR-0031（修订本 ADR §2.4 的种子相似度与 §2.5 的货架采样种子）
 - 范围：后端（`affinity_text` 文本底座、`UserAffinityProfile` 打分、GitHub 画像同步时间戳、`app_details` 概要回退、`featured.rs` 货架组装、`dismiss_featured` 命令）；前端（`dismissFeatured` 附带 `appId`、演示站 mock、删除前端画像打分器）
-- 落地计划：`.scratch/affinity-algorithm-v2/`
+- 落地计划：`.scratch/023-affinity-algorithm-v2/`
 - 实现：`src-tauri/src/github/affinity_text.rs`、`src-tauri/src/github/affinity.rs`、`src-tauri/src/github/featured.rs`、`src-tauri/src/db/affinity.rs`、`src-tauri/src/commands/catalog_feed.rs`
 - 回归门禁：`src-tauri/src/github/affinity_eval_tests.rs`（加载仓库根目录 `catalog.json`）
 
