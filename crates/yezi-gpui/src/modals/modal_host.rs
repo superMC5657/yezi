@@ -208,8 +208,10 @@ impl ModalStack {
         }
 
         let prev_top = self.entries.last().map(|e| e.spec.clone());
-        let mut old_slots: Vec<Option<ModalEntry>> =
-            std::mem::take(&mut self.entries).into_iter().map(Some).collect();
+        let mut old_slots: Vec<Option<ModalEntry>> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(Some)
+            .collect();
         let mut next_entries = Vec::with_capacity(desired.len());
 
         for spec in desired {

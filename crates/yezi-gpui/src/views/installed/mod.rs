@@ -22,15 +22,17 @@ use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use check_progress_banner::render_check_progress_banner;
 use download_task_row::render_download_task_row;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Task, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use inline_version_editor::InlineVersionEditor;
-use installed_row::{render_installed_row, ConfirmActionKind, InstalledRowCallbacks, InstalledRowProps};
+use installed_row::{
+    render_installed_row, ConfirmActionKind, InstalledRowCallbacks, InstalledRowProps,
+};
 use manage_model::{
     build_catalog_lookup, build_rules_map, build_updates_map, compute_installed_stats,
     filter_and_sort_download_tasks, filter_and_sort_installed_apps, matches_installed_search,
@@ -65,15 +67,19 @@ impl InstalledView {
             InputState::new(window, cx).placeholder(t(locale, "installed.search_placeholder"))
         });
 
-        let sub_input = cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let next = state.read(cx).value().to_string();
-                if this.search_query != next {
-                    this.search_query = next;
-                    cx.notify();
+        let sub_input = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let next = state.read(cx).value().to_string();
+                    if this.search_query != next {
+                        this.search_query = next;
+                        cx.notify();
+                    }
                 }
-            }
-        });
+            },
+        );
 
         let sub_store = cx.observe(&app_store, |this, _, cx| {
             this.consume_updates_focus_if_pending(cx);
@@ -210,20 +216,17 @@ impl InstalledView {
         }
     }
 
-    fn trigger_confirm(
-        &mut self,
-        kind: ConfirmActionKind,
-        app_id: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn trigger_confirm(&mut self, kind: ConfirmActionKind, app_id: &str, cx: &mut Context<Self>) {
         self.pending_confirm = Some((kind, app_id.to_string()));
-        self.confirm_timer = Some(cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
-            let _ = this.update(cx, |v, cx| {
-                v.pending_confirm = None;
-                cx.notify();
-            });
-        }));
+        self.confirm_timer = Some(cx.spawn(
+            async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |v, cx| {
+                    v.pending_confirm = None;
+                    cx.notify();
+                });
+            },
+        ));
         cx.notify();
     }
 
@@ -237,15 +240,17 @@ impl InstalledView {
     fn mark_copied(&mut self, app_id: &str, cx: &mut Context<Self>) {
         self.copied_id = Some(app_id.to_string());
         let id_owned = app_id.to_string();
-        self.copy_timer = Some(cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            let _ = this.update(cx, |v, cx| {
-                if v.copied_id.as_deref() == Some(id_owned.as_str()) {
-                    v.copied_id = None;
-                    cx.notify();
-                }
-            });
-        }));
+        self.copy_timer = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.copied_id.as_deref() == Some(id_owned.as_str()) {
+                        v.copied_id = None;
+                        cx.notify();
+                    }
+                });
+            }),
+        );
         cx.notify();
     }
 
@@ -338,8 +343,7 @@ impl Render for InstalledView {
             select_updatable_installed(&filtered_installed, &rules_by_id, &updates_by_id);
         let has_updates = !updatable_targets.is_empty();
 
-        let visible_downloads =
-            filter_and_sort_download_tasks(&download_tasks, &self.search_query);
+        let visible_downloads = filter_and_sort_download_tasks(&download_tasks, &self.search_query);
         let has_finished_downloads = download_tasks.iter().any(|t| t.status.is_terminal());
         let visible_apps = filter_and_sort_installed_apps(
             &filtered_installed,
@@ -351,10 +355,10 @@ impl Render for InstalledView {
             self.sort_order,
         );
 
-        let is_platform_filtered_empty =
-            filtered_installed.is_empty() && total_installed_count > 0;
-        let show_filter_bar =
-            !filtered_installed.is_empty() || is_platform_filtered_empty || !download_tasks.is_empty();
+        let is_platform_filtered_empty = filtered_installed.is_empty() && total_installed_count > 0;
+        let show_filter_bar = !filtered_installed.is_empty()
+            || is_platform_filtered_empty
+            || !download_tasks.is_empty();
 
         let store_scan = self.app_store.clone();
         let store_rules = self.app_store.clone();
@@ -456,13 +460,7 @@ impl Render for InstalledView {
                         let icon = catalog_by_id
                             .get(&task.app_id)
                             .map(|s| s.core.icon.as_str());
-                        render_download_task_row(
-                            task,
-                            icon,
-                            self.app_store.clone(),
-                            locale,
-                            theme,
-                        )
+                        render_download_task_row(task, icon, self.app_store.clone(), locale, theme)
                     }))
                     .into_any_element()
             }
@@ -596,7 +594,8 @@ impl Render for InstalledView {
                             rule,
                             update,
                             is_changelog_open: update.is_some()
-                                && self.expanded_changelog_id.as_deref() == Some(app.app_id.as_str()),
+                                && self.expanded_changelog_id.as_deref()
+                                    == Some(app.app_id.as_str()),
                             is_copied: self.copied_id.as_deref() == Some(app.app_id.as_str()),
                             is_updating_row: installing_ids.contains(&key),
                             is_uninstalling: uninstalling_ids.contains(&key),
@@ -796,15 +795,9 @@ impl Render for InstalledView {
                             h_flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .w(px(220.0))
-                                        .child(
-                                            Input::new(&self.search_input)
-                                                .xsmall()
-                                                .cleanable(false),
-                                        ),
-                                )
+                                .child(div().w(px(220.0)).child(
+                                    Input::new(&self.search_input).xsmall().cleanable(false),
+                                ))
                                 .when(search_clear_btn_visible, |this| {
                                     this.child(
                                         Button::new("installed-search-clear")
@@ -830,7 +823,10 @@ impl Render for InstalledView {
                                                 .secondary()
                                                 .xsmall()
                                                 .compact()
-                                                .label(t(locale, "installed.downloads_clear_finished"))
+                                                .label(t(
+                                                    locale,
+                                                    "installed.downloads_clear_finished",
+                                                ))
                                                 .on_click(move |_, _, cx| {
                                                     store_clear.update(cx, |s, cx| {
                                                         s.clear_finished_downloads(cx);

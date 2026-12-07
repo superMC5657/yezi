@@ -10,8 +10,8 @@ use crate::modals::ModalShell;
 use crate::stores::{AppStore, InstallConfirmKind, InstallConfirmRequest};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, App, Context, Entity, FocusHandle,
-    Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, relative, App, Context, Entity, FocusHandle, Focusable,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};

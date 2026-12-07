@@ -108,6 +108,7 @@ GitHub 登录是可选的，通过 Device Flow 完成，用于提升 API 配额�
 ```sh
 cargo run               # 启动桌面端（yezi-gpui）
 cargo build --release   # 构建发布二进制
+cargo xtask bundle      # 打包对应平台安装包（NSIS / .app + .dmg / AppImage + .deb）
 ```
 
 运行测试与检查：
@@ -118,7 +119,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-工作区结构：`crates/yezi-core`（无 UI 领域核心与引擎）与 `crates/yezi-gpui`（原生 GPUI 桌面端）。架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。
+工作区结构：`crates/yezi-core`（无 UI 领域核心与引擎）、`crates/yezi-gpui`（原生 GPUI 桌面端）与 `xtask`（纯 Rust 打包与发版工具链）。架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。注：macOS `.app` / `.dmg` 产物未签名与未公证。
 
 ## 许可协议
 

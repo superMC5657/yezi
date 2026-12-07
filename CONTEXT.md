@@ -1,6 +1,6 @@
 # CONTEXT.md: YeZi 领域模型与核心契约
 
-本项目为 **YeZi**，一个基于 **Tauri 2 + Rust + React 19** 构建的轻量级跨平台开源应用商店（界面以 Linear 去彩单色为主，Fluent 仅指 `lucide-react` 矢量图标体系，不要求 Acrylic/品牌蓝）。
+本项目为 **YeZi**，一个基于 **Rust + GPUI** 构建的轻量级跨平台开源应用商店（Workspace 为 `crates/yezi-core` + `crates/yezi-gpui` + `xtask`；界面遵循 Linear 去彩单色设计体系，依托 `gpui` / `gpui-component` 与嵌入式单色矢量 SVG 图标，不要求 Acrylic/品牌蓝）。
 
 ---
 
@@ -16,7 +16,7 @@
 | **多端应用标识符** | `Platform Identifiers` | 按操作系统（Windows、Linux、macOS、Android、iOS）区分的原生进程/包名标识符映射字典，用于精准匹配管理与启动。 | 执行文件名、进程表 |
 | **双维目录筛选** | `Bi-dimensional Filter` | 设备平台（全部 + Windows/Android/macOS/Linux/iOS）与功能分类（10 类）交叉过滤机制；其中设备平台轴作用于全站视图（空选择 `[]` 渲染空筛选状态，侧栏平台芯片计数统计当前视图数据集的平台分布）。 | 标签过滤、分类切换 |
 | **应用概要** | `AppSummary` | 列表页展示的轻量级实体，包含 Star 数、协议、分类、图标、多端平台支持与最新版本信息。 | 应用简报、AppInfo |
-| **应用详情** | `AppDetail` | 弹窗呈现的完整元数据，包含对应 Release 的构建资产列表 (`releases`)、官方 README Markdown、分类与多端标识符等字段（以 `src-tauri/src/models.rs` 为准）。 | 详细信息、FullApp |
+| **应用详情** | `AppDetail` | 弹窗呈现的完整元数据，包含对应 Release 的构建资产列表 (`releases`)、官方 README Markdown、分类与多端标识符等字段（以 `crates/yezi-core/src/models.rs` 为准）。 | 详细信息、FullApp |
 | **构建资产** | `ReleaseAsset` | Release 附带的编译产物二进制包（安装包、便携包及 `.apk`/`.7z` 等仅下载格式），带有平台架构分类。 | 附件、下载包、安装文件 |
 | **托管源提供者** | `ForgeProvider` | 统一源代码托管抽象层，原生支持 GitHub、Codeberg、Gitea、GitLab 等开源代码源。详见 ADR-0006。 | 仓库源、平台接口 |
 | **校验清单** | `Checksum Manifest` | Release 附带的 `checksums.txt` / `SHA256SUMS`，记录官方预期 SHA-256 哈希值。 | 哈希表、签名文件 |
@@ -28,25 +28,25 @@
 | **缓存生存时效** | `Cache TTL` | 客户端本地持久化详情的有效周期（过期后触发带 ETag 的条件重新验证，挡位以后端归一化为准）。仅约束详情浏览：非资产面（搜索/趋势/平台推导/图标/首页）默认自动拉取，资产面（我的应用、收藏）仅手动触发网络。 | 缓存过期时间、过期策略 |
 | **应用内仅下载** | `Download-Only` | 宿主不可安装的资产经应用内通道下载落盘、不调用安装器的模式，复用安装通道的镜像改写、SHA-256 校验与进度事件，落盘后可一键定位文件。 | 浏览器下载、直链下载 |
 | **便携版应用** | `Portable App` | 免安装 ZIP/二进制 tarball/单文件二进制（`portable_binary`，仅 Linux/macOS 无后缀可执行文件，复制时去除平台架构后缀并置可执行位），解压或复制至 AppData（仅本平台可装），ZIP/tarball 自动创建桌面快捷方式，三种形态均提供卸载清理。 | 绿色软件、免安装版 |
-| **品牌图标** | `Brand Icon` | 白底圆角卡片上一笔画成的绿色新芽，只有一套配色，由 `scripts/gen-app-icon.mjs` 生成母版并烘焙全平台图标，详见 ADR-0032。 | 软件LOGO、系统图标、双模图标 |
+| **品牌图标** | `Brand Icon` | 白底圆角卡片上一笔画成的绿色新芽，只有一套配色，由 `cargo xtask icons` 从 `packaging/icons/source/` 烘焙全平台图标，详见 ADR-0032。 | 软件LOGO、系统图标、双模图标 |
 | **协议深层链接** | `Deep Linking` | 系统级 `yezi://` URL Scheme，支持外部一键呼起客户端直达详情、安装、搜索、开发者主页、广场、指定视图或可分享应用合集（`yezi://collection`，仅预览且需显式勾选确认安装）。 | 外部协议、跳转链接 |
 | **版本控制规则** | `Update Rule` | 持久化于本地 SQLite 的应用更新策略，支持跳过指定版本、永久锁定版本（不检测更新）与隐藏特定仓库（移出主列表但保留规则管理入口）；不含策略的规则自动删除。 | 忽略更新、锁定版本 |
 | **SHA-256 完整性校验** | `Checksum Verification` | 下载后强制 SHA-256 流式校验，与官方 `Checksum Manifest` 比对（详见 ADR-0004）。 | Authenticode、证书校验、安全验签 |
 | **存量应用管理** | `External App Management` | 多源扫描操作系统已安装软件、内置便携目录、自定义扫描目录与零子进程发现的 Node 全局包，经倒排索引与边界打分匹配并归并多来源候选，用户核对后一键纳入管理并接管桌面或包管理器全生命周期更新（ADR-0028、ADR-0033）。 | 软件扫描、外部导入、应用纳管 |
 | **自定义扫描路径** | `Custom Scan Paths` (`custom_scan_dirs`) | 用户添加的本地目录列表（至多 20 项，拒绝根目录、系统关键目录与网络路径），存量扫描按 Node 全局目录 / 单应用目录 / 多应用父目录 / 裸 CLI 目录四种摆放形态识别其中的应用；内置便携目录是独立扫描源，不计入其中（ADR-0033）。 | 自定义扫描目录、扫描范围、自定义路径 |
 | **Node 全局包** | `Node Global Package` | 由 npm / pnpm / yarn / bun 全局安装、经零子进程发现的包（`install_method` 为对应包管理器名）；纳管后由所属包管理器在其自身全局目录内升级与卸载，以终端启动其 CLI（ADR-0033）。 | npm 应用、全局 CLI、Node 包管理器应用 |
-| **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用 `lucide-react` 与单色矢量 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，整体遵循 D4 Linear 去彩单色规范。 | 功能Emoji、彩色贴图、图标库 |
-| **主机配额指示器** | `Host Quota Indicator` | 各托管平台 API 调用配额的监听机制：后端解析限流头并广播 `yezi://quota-updated`。 | 配额胶囊、限流状态 |
+| **单色矢量图标体系** | `Monochrome Vector Icon System` | 全站采用嵌入式单色矢量 SVG（`YeziAssets` / `YeziIcon`）配合动态着色及标准 GPUI 微动效，整体遵循 D4 Linear 去彩单色规范。 | 功能Emoji、彩色贴图、图标库 |
+| **主机配额指示器** | `Host Quota Indicator` | 各托管平台 API 调用配额的监听机制：后端解析限流头并广播 `CoreEvent::QuotaUpdated`。 | 配额胶囊、限流状态 |
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
 | **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
 | **设置中心分组** | `Settings Groups` | `SettingsView` 规范 6 组结构：外观 / 更新与规则 / 存储与安装 / 网络（含 `#settings-account`）/ 用户画像（含 `#settings-affinity`）/ 数据与备份。 | 设置页、选项卡 |
 | **OAuth Device Flow** | `OAuth Device Flow` | GitHub 登录设备码流程，Client ID 取自统一配置中枢 `config.toml`（支持设置覆盖）；含连续失败熔断与过期/拒绝独立状态。 | 网页登录、PAT 登录 |
-| **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `yezi://update-check-progress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
-| **统一配置中枢** | `Unified Project Config` | `src-tauri/config.toml` 作为超参、外部地址与日志配额的单一配置源 (SSOT)，前后端共享解析并经 `get_runtime_config` 同步运行期值；由 `[compile_locks].locked` 声明式控制编译期锁定段/路径（本段自身恒锁），其余参数支持外部 `config.toml` 校验覆写（ADR-0034）。 | 配置文件、硬编码常量 |
+| **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `CoreEvent::UpdateCheckProgress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
+| **统一配置中枢** | `Unified Project Config` | 仓库根 `config.toml` 作为超参、外部地址与日志配额的单一配置源 (SSOT)，由 `yezi-core` 统一解析并经 `SettingsFacade::get_runtime_config` 同步运行期值；由 `[compile_locks].locked` 声明式控制编译期锁定段/路径（本段自身恒锁），其余参数支持外部 `config.toml` 校验覆写（ADR-0034）。 | 配置文件、硬编码常量 |
 | **规范应用标识** | `Canonical App Id` | 全系统唯一应用标识，统一为小写 `owner/repo`（GitHub）、`forge:owner/repo` 或 `forge:host/owner/repo`；所有入站标识均须经 `canonical_app_id()` 归一化。详见 ADR-0010。 | 随机 UUID、应用别名 ID |
-| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`src-tauri/src/icons/fetch.rs`），供搜索、趋势、Star 列表与广场共用；只做探测与调度、不触 DB，命中通过 `yezi://icon-ready` 发射并由前端 `iconStore` 统一收口。 | 图标管道、补图核心 |
+| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`crates/yezi-core/src/icons/fetch.rs`），供搜索、趋势、Star 列表与广场共用；只做探测与调度、不触 DB，命中通过 `CoreEvent::IconReady` 发射并由前端 `IconStore` 统一收口。 | 图标管道、补图核心 |
 | **搜索列表缓存** | `Search List Cache` | 在线搜索与 Star 列表的分页有序 id 索引（前端内存 + 在线搜索 SQLite `search_list_cache`），与卡片数据分离存储、按 id 共享水合；登出时清除私有快照。见 ADR-0027。 | 搜索缓存、结果缓存 |
-| **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
+| **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `crates/yezi-gpui/src/stores/repo_enrich_cache.rs`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与本地路径/远端元数据，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
 | **Star 列表快照缓存** | `Starred Feed Cache` | 星标页「Star 同步」的 SQLite 瘦索引快照（`starred_feed_cache`），按页有序保存 id 并配合 `repo_card_cache` 批量水合；`@me:` 私有快照随登出清除。见 ADR-0027。 | Star 缓存、收藏快照 |
 | **收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；收录页分草稿 / 本地收录 / 提交 / 归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
 | **收录页** | `Pending` (`pending`) | 侧栏「发现」组下的独立视图（侧栏与页头显示「收录」），整理收录草稿、本地收录并提交 Issue。「收录」一词另有两处用法须区分：卡片上的「收录」按钮即**移入收录**（把未收录应用存为收录草稿，`moveInToDraft`），「已收录/未收录」是卡片收录态；文档与注释中视图写作「收录页」、操作写作「移入收录」。 | 待收录、草稿箱页 |
@@ -62,7 +62,7 @@
 | **确认图标** | `Confirmed Icon` | `app_icon_cycles` 表与本地 `icons/` 磁盘缓存已落定的可直显图标；列表挂起或重挂时经批量查询本地零网络回填（M2），失效时按 SWR 回退旧盘文件。 | 落定图标、本地回填 |
 | **收录时间** | `added_at` | 精选收录库与本地库条目正式收录的入库日期（ISO `YYYY-MM-DD`），本地库条目以创建时间投影回填。 | 入库时间、收录日期 |
 | **最新入库** | `New Arrivals` (`latest`) | 侧栏「发现」组下的独立一级视图，按 `added_at` 倒序（同批按 `stars` 降序）展示精选与本地库应用；支持时间窗切换，后端按当前平台筛选预过滤并分页。详见 ADR-0021。 | 最新收录、新增应用、新货上架 |
-| **本地亲和度画像** | `User Affinity Profile` | 纯客户端聚合的开源偏好画像（`src-tauri/src/github/affinity.rs`），综合本地互动、安装/浏览/搜索历史、兴趣种子、推荐负反馈与 GitHub 仓库信号，输出分类/作者/词袋权重及推荐种子以驱动精选页货架与 Feed 重排（见 ADR-0024）。 | 云端画像、用户推荐模型 |
+| **本地亲和度画像** | `User Affinity Profile` | 纯客户端聚合的开源偏好画像（`crates/yezi-core/src/github/affinity/`），综合本地互动、安装/浏览/搜索历史、兴趣种子、推荐负反馈与 GitHub 仓库信号，输出分类/作者/词袋权重及推荐种子以驱动精选页货架与 Feed 重排（见 ADR-0024）。 | 云端画像、用户推荐模型 |
 | **推荐货架** | `Featured Shelf` | 精选页由后端一次组装的推荐区块（今日为你 / 因为你 X 了 Y / 分类为你挑选 / 探索新领域 / 本月新入库），整页不重复且排除已安装/已收藏/已关注应用，按访问种子宽幅抖动并在分类内抽样轮换（见 ADR-0023、ADR-0024、ADR-0031）。 | 推荐位、推荐栏 |
 | **推荐理由** | `Recommendation Reason` | 推荐条目附带的可解释来源（种子、分类、作者、关键词、新入库、探索），与推荐打分同源计算得出。 | 推荐原因、推荐标签 |
 | **推荐种子** | `Seed` | 画像中命中精选收录库且用户与之有显式关系的应用，作为「因为你 X 了 Y」货架的锚点。 | 源应用、锚点应用 |
@@ -84,24 +84,24 @@
 ## 二、架构核心边界与原则 (Architectural Invariants)
 
 1. **D1 精选库纯粹开源 (Strictly FLOSS Catalog)**:
-   - 精选收录库（`yezi-catalog`）、分类、趋势、搜索与本地推荐仅收录和分发托管于主流开源平台且拥有 OSI 认证开源协议的软件，严禁混入闭源软件或商业推广；开源协议门禁经 `src-tauri/config.toml [license_gate]` 可配（关闭仅放行本地草稿提交并记录审计日志，见 ADR-0018）。
-   - 广场（Launchpad）的普通上架流仅面向符合 OSI 协议与可安装门槛的开源新品；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `.status-tag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
+   - 精选收录库（`yezi-catalog`）、分类、趋势、搜索与本地推荐仅收录和分发托管于主流开源平台且拥有 OSI 认证开源协议的软件，严禁混入闭源软件或商业推广；开源协议门禁经 `config.toml [license_gate]` 可配（关闭仅放行本地草稿提交并记录审计日志，见 ADR-0018）。
+   - 广场（Launchpad）的普通上架流仅面向符合 OSI 协议与可安装门槛的开源新品；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `StatusTag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
 2. **D2 零服务器成本与解耦清单同步 (Serverless Direct API & Decoupled Manifest Sync)**:
    - 客户端从 `superMC5657/yezi-catalog` 增量同步精选应用元数据，本地内置 `catalog.json` 作种子与离线兜底（ADR-0009）。
-   - 广场清单仅在进入广场视图或广场深链时按需拉取（经 `src-tauri/src/forge/http.rs` 与精选目录共用的无令牌清单传输：ETag 条件请求，官方源首跳失败可经镜像校验重试），清单快照与讨论脉冲落在隔离缓存表（`launchpad_feed_cache` / `launchpad_discussion_cache`），永不写入 `catalog_apps` / `custom_apps`；讨论区已登录走 GraphQL，未登录走匿名 REST 只读降级（ADR-0029）。
+   - 广场清单仅在进入广场视图或广场深链时按需拉取（经 `crates/yezi-core/src/forge/http.rs` 与精选目录共用的无令牌清单传输：ETag 条件请求，官方源首跳失败可经镜像校验重试），清单快照与讨论脉冲落在隔离缓存表（`launchpad_feed_cache` / `launchpad_discussion_cache`），永不写入 `catalog_apps` / `custom_apps`；讨论区已登录走 GraphQL，未登录走匿名 REST 只读降级（ADR-0029）。
    - 应用详情与构建资产通过 `ForgeProvider` 直连各代码源官方 API 获取，不设中心化聚合后端。
-   - 后端 `CatalogService`（`src-tauri/src/github/catalog_service.rs`）统一持有远端精选目录（`catalog_apps`）与本地收录 overlay（`custom_apps`）：目录覆盖与本地库变更在其内部完成 SQLite 事务、内存索引刷新、`is_cataloged` 回填、图标槽收录标记与已收录富卡清理，并负责检索、坐标解析、列表投影及在 `AppSummary` / `AppDetail` 上权威盖章 `source` 与 `is_cataloged`。
-   - 仓储层（`src-tauri/src/repositories/`）承载应用详情决议（`detail_service.rs`：完整详情、平台轻量回填与轻量 Release 的唯一编排点，内含 `Cache TTL`、ETag 条件请求、多源 `ForgeProvider` 拉取与 `Checksum Manifest` 填充）、详情同事务落盘（`DetailRepository`，`detail_repo.rs`）与单仓富卡批量水合及远端载荷写透（`CardHydrator`，`card_hydrator.rs`）；命令层只做参数校验与返回映射。
-   - 已纳管应用生命周期（盘点自愈、启动路径、`update_results` 判定快照对齐）收口于 `src-tauri/src/installer/managed.rs`；OAuth 手动登出与 401 失效共用 `oauth::revoke_oauth_session` 单一清理入口。
+   - 后端 `CatalogService`（`crates/yezi-core/src/github/catalog_service/`）统一持有远端精选目录（`catalog_apps`）与本地收录 overlay（`custom_apps`）：目录覆盖与本地库变更在其内部完成 SQLite 事务、内存索引刷新、`is_cataloged` 回填、图标槽收录标记与已收录富卡清理，并负责检索、坐标解析、列表投影及在 `AppSummary` / `AppDetail` 上权威盖章 `source` 与 `is_cataloged`。
+   - 仓储层（`crates/yezi-core/src/repositories/`）承载应用详情决议（`detail_service.rs`：完整详情、平台轻量回填与轻量 Release 的唯一编排点，内含 `Cache TTL`、ETag 条件请求、多源 `ForgeProvider` 拉取与 `Checksum Manifest` 填充）、详情同事务落盘（`DetailRepository`，`detail_repo.rs`）与单仓富卡批量水合及远端载荷写透（`CardHydrator`，`card_hydrator.rs`）；服务门面（`crates/yezi-core/src/services/facades.rs`）只做强类型参数映射与领域编排。
+   - 已纳管应用生命周期（盘点自愈、启动路径、`update_results` 判定快照对齐）收口于 `crates/yezi-core/src/installer/managed.rs`；OAuth 手动登出与 401 失效共用 `oauth::revoke_oauth_session` 单一清理入口。
    - 本地 SQLite (`yezi.db`) 维护 TTL 与 HTTP ETag 304 条件请求缓存（ADR-0007）；趋势榜、Star 列表与在线搜索的 SQLite 列表快照仅存有序 id 索引，未收录应用的卡片与平台由 `repo_card_cache` 跨重启承接（表结构以 `db/schema.rs::init_schema` 为准）；账号私有快照与凭据相关 ETag 随登出或 401 失效经 `oauth::revoke_oauth_session` 清除（ADR-0026、ADR-0027）。
    - 网络层运行期动态读取操作系统代理（Windows 注册表 / GNOME / macOS），按代理签名复用并热重建连接池，传输失败时自动重探（ADR-0025）；下载加速镜像仅重写资产下载 URL（官方默认清单为唯一非安装包回退例外），校验清单 `checksums.txt` 绝不经镜像。
-   - 本地状态（已安装记录、设置、主机速率、令牌 `host_tokens`、更新规则、关注、仓库信号与足迹）均保存在本地 SQLite，令牌威胁模型见 ADR-0020；文档不记具体实现数值与阈值，以配置和源码常量为准。
-   - 后端命令注册表以 `src-tauri/src/lib.rs` 为准；前端统一通过 CMD 表与 `tauriInvoke` 派发，视图层禁止直调 `invoke`，请求键命名遵守 `AGENTS.md`。
+   - 本地状态（已安装记录、设置、界面偏好 `ui_prefs`、主机速率、令牌 `host_tokens`、更新规则、关注、仓库信号与足迹）均保存在本地 SQLite，令牌威胁模型见 ADR-0020；文档不记具体实现数值与阈值，以配置和源码常量为准。
+   - `yezi-gpui` 经 `CoreRuntime` 门面与强类型 `CoreEvent` 事件总线与 `yezi-core` 进程内直接通信，界面视图层禁止直接引入 `reqwest` 或绕过 `AppStore` 发起网络调用。
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
-   - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
+   - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）；客户端自更新包强制校验 minisign 签名（`yezi_core::self_update::verify`）。
 4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
-   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）。
-   - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
+   - 界面遵循 Linear 去彩单色体系，以 `crates/yezi-gpui/src/theme/palette.rs` 为色值唯一真源（黑白灰画布、hairline 边框、系统级深浅色自适应）；功能操作与状态统一采用嵌入式单色矢量 SVG（`YeziAssets` / `YeziIcon`）配合 GPUI 动效与状态指示原点。
+   - 仅星级收藏、榜单排名、本地收录徽标（`VerifiedBadgeVariant::Local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `StatusTag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:
    - API 请求、图标/CDN 下载、清单同步、安装包下载与趋势直连使用物理隔离的 `reqwest::Client` 池；图标/CDN 池、清单池与趋势直连池绝不携带认证 Token（ADR-0012）；清单池由精选目录与广场共用（`forge/http.rs::manifest_client`）。
@@ -113,9 +113,9 @@
 8. **D8 首包验图与跳过 (First-Bytes Verify & Skip)**:
    - 图标探测先 HEAD 判类型与长度（404/410 立即短路），再 Range 拉取头部字节校验图像魔数与最小体积以过滤 LFS 指针；下载命中本地 SHA-256 时零网络跳过，force 模式跳过 DB 缓存读取。
 9. **D9 趋势与首页 (Trending & Home)**:
-   - 趋势抓榜由 Rust 后端 `get_trend_board`（`src-tauri/src/trends/`）统一执行抓源、解析、429 单次重试、排序与 SQLite `trend_board_cache` 读写（doforce 走直连优先、失败经系统代理回退并截断响应体积；前端只保留轻量 L1 内存缓存），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
+   - 趋势抓榜由 Rust 核心 `get_trend_board`（`crates/yezi-core/src/trends/`）统一执行抓源、解析、429 单次重试、排序与 SQLite `trend_board_cache` 读写（doforce 走直连优先、失败经系统代理回退并截断响应体积；UI 侧只保留轻量会话态），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
    - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
-    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `src-tauri/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `yezi://icon-ready` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
-    - 前端图标写入收口于 `src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `yezi://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以 `data:` 渲染，失败直接回退首字母徽章或透明占位，不回落 WebView 直连（ADR-0025）。
-    - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测。
+    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `crates/yezi-core/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `CoreEvent::IconReady` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
+    - 前端图标写入收口于 `crates/yezi-gpui/src/stores/icon_store.rs`（`AppStore` 单一订阅 `CoreEvent::IconReady` 后按通道门控并扇出列表与镜像）；未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以本地绝对路径渲染（`IconStore` / `AssetImageCache`），失败直接回退首字母徽章或透明占位，严禁客户端直接发起远端图片请求（ADR-0025）。
+    - `SearchStore` 与 `RepoEnrichCache` 协同维护有序分页 id 索引与共享富卡池（持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsert_from_detail` 单点合入）；详情页走全层级（L1–L4）图标探测。

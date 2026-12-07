@@ -3,9 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, StatusTag};
 use crate::i18n::{t, Locale};
-use crate::stores::{
-    is_local_image_path, is_remote_http_url, AppStore, OpenModal,
-};
+use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
@@ -170,8 +168,7 @@ pub fn render_watch_releases_panel(
                                             .child(display_name),
                                     )
                                     .child(
-                                        StatusTag::new(n.version.clone())
-                                            .tone(NoticeTone::Success),
+                                        StatusTag::new(n.version.clone()).tone(NoticeTone::Success),
                                     ),
                             )
                             .child(
@@ -209,18 +206,20 @@ pub fn render_watch_releases_panel(
                                         .xsmall()
                                         .compact()
                                         .label(t(locale, "favorites.watch_view"))
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            store_detail_btn.update(cx, |s, cx| {
-                                                s.open_modal(
-                                                    OpenModal::AppDetail {
-                                                        app_id: detail_btn_id.clone(),
-                                                        force_refresh: false,
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                store_detail_btn.update(cx, |s, cx| {
+                                                    s.open_modal(
+                                                        OpenModal::AppDetail {
+                                                            app_id: detail_btn_id.clone(),
+                                                            force_refresh: false,
+                                                        },
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
                                     )
                                     .child(
                                         Button::new(SharedString::from(format!(
@@ -231,12 +230,14 @@ pub fn render_watch_releases_panel(
                                         .xsmall()
                                         .compact()
                                         .label(t(locale, "favorites.dismiss_watch"))
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            store_dismiss.update(cx, |s, cx| {
-                                                s.dismiss_watch_notification(&dismiss_id, cx);
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                store_dismiss.update(cx, |s, cx| {
+                                                    s.dismiss_watch_notification(&dismiss_id, cx);
+                                                });
+                                            },
+                                        ),
                                     ),
                             )
                     })),

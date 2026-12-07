@@ -1,6 +1,6 @@
 # Feature Spec (Group 6): xtask 三平台打包、发版流水线、通道切换与全量回归
 
-> 状态：Planned
+> 状态：Implemented（Issue 01/02/04 已完成；Issue 03 数据库夹具自动化验证已通过，stable 通道切换待维护者决策与三平台 CI/实机手测）
 > 隶属路线图：[`.scratch/gpui-migration/map.md`](../gpui-migration/map.md)
 > 前置依赖：Group 3、Group 4、Group 5 全部完成
 > 关联契约：`CONTEXT.md`、`AGENTS.md`、`docs/adr/0001`（将被 `ADR-0035` 取代）、ADR-0032（品牌图标）、ADR-0034（统一配置中枢）、`parity-ledger.md` 中的「Tauri 配置快照」、`gpui-baseline:.github/workflows/release-tauri.yml`、`gpui-baseline:scripts/*.mjs`。

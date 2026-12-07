@@ -5,7 +5,9 @@
 use crate::components::InlineNotice;
 use crate::i18n::{t, Locale};
 use crate::stores::AppStore;
-use crate::theme::{FontScale, NoticeTone, ThemePreference, UiScale, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{
+    FontScale, NoticeTone, ThemePreference, UiScale, YeziTheme, FONT_WEIGHT_SEMIBOLD,
+};
 use gpui::{
     div, prelude::FluentBuilder as _, px, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window,
@@ -94,7 +96,11 @@ impl Render for AppearanceSection {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_setting("theme", raw, cx);
                 }));
-            if active { btn.primary() } else { btn.secondary() }
+            if active {
+                btn.primary()
+            } else {
+                btn.secondary()
+            }
         };
 
         let lang_btn = |id: &str, label: &'static str, target: Locale, raw: &'static str| {
@@ -106,7 +112,11 @@ impl Render for AppearanceSection {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_setting("language", raw, cx);
                 }));
-            if active { btn.primary() } else { btn.secondary() }
+            if active {
+                btn.primary()
+            } else {
+                btn.secondary()
+            }
         };
 
         let scale_btn = |id: &str, label: &'static str, target: UiScale, raw: &'static str| {
@@ -118,7 +128,11 @@ impl Render for AppearanceSection {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_setting("ui_scale", raw, cx);
                 }));
-            if active { btn.primary() } else { btn.secondary() }
+            if active {
+                btn.primary()
+            } else {
+                btn.secondary()
+            }
         };
 
         let font_btn = |id: &str, label_key: &str, target: FontScale, raw: &'static str| {
@@ -130,7 +144,11 @@ impl Render for AppearanceSection {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_setting("font_size", raw, cx);
                 }));
-            if active { btn.primary() } else { btn.secondary() }
+            if active {
+                btn.primary()
+            } else {
+                btn.secondary()
+            }
         };
 
         v_flex()
@@ -157,9 +175,24 @@ impl Render for AppearanceSection {
                 t(locale, "settings.theme_mode").to_string(),
                 h_flex()
                     .gap(px(6.0))
-                    .child(theme_btn("theme-light", "settings.theme_light", ThemePreference::Light, "light"))
-                    .child(theme_btn("theme-dark", "settings.theme_dark", ThemePreference::Dark, "dark"))
-                    .child(theme_btn("theme-system", "settings.theme_system", ThemePreference::System, "system")),
+                    .child(theme_btn(
+                        "theme-light",
+                        "settings.theme_light",
+                        ThemePreference::Light,
+                        "light",
+                    ))
+                    .child(theme_btn(
+                        "theme-dark",
+                        "settings.theme_dark",
+                        ThemePreference::Dark,
+                        "dark",
+                    ))
+                    .child(theme_btn(
+                        "theme-system",
+                        "settings.theme_system",
+                        ThemePreference::System,
+                        "system",
+                    )),
                 theme,
             ))
             .child(Self::render_setting_row(
@@ -184,9 +217,24 @@ impl Render for AppearanceSection {
                 t(locale, "settings.font_size").to_string(),
                 h_flex()
                     .gap(px(6.0))
-                    .child(font_btn("font-small", "settings.font_size_compact", FontScale::Small, "small"))
-                    .child(font_btn("font-standard", "settings.font_size_standard", FontScale::Standard, "standard"))
-                    .child(font_btn("font-large", "settings.font_size_comfortable", FontScale::Large, "large")),
+                    .child(font_btn(
+                        "font-small",
+                        "settings.font_size_compact",
+                        FontScale::Small,
+                        "small",
+                    ))
+                    .child(font_btn(
+                        "font-standard",
+                        "settings.font_size_standard",
+                        FontScale::Standard,
+                        "standard",
+                    ))
+                    .child(font_btn(
+                        "font-large",
+                        "settings.font_size_comfortable",
+                        FontScale::Large,
+                        "large",
+                    )),
                 theme,
             ))
     }

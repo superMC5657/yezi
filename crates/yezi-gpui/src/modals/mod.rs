@@ -21,7 +21,9 @@ pub use developer_profile::DeveloperProfileModal;
 pub use install_confirm::InstallConfirmDialog;
 pub use launchpad_discussion::LaunchpadDiscussionModal;
 pub use launchpad_submit::LaunchpadSubmitModal;
-pub use modal_host::{init_keybindings, ModalEntry, ModalHost, ModalKind, ModalStack, ModalViewInstance};
+pub use modal_host::{
+    init_keybindings, ModalEntry, ModalHost, ModalKind, ModalStack, ModalViewInstance,
+};
 pub use modal_shell::{ModalLayer, ModalShell};
 pub use rules_manager::RulesManagerModal;
 pub use share_badge::ShareBadgeModal;
@@ -299,7 +301,10 @@ mod tests {
         vcx.update(|window, cx| {
             dialog.update(cx, |d, cx| d.trigger_cancel(window, cx));
         });
-        assert_eq!(cancelled_reqs.borrow().as_slice(), std::slice::from_ref(&dl_req));
+        assert_eq!(
+            cancelled_reqs.borrow().as_slice(),
+            std::slice::from_ref(&dl_req)
+        );
         assert!(confirmed_reqs.borrow().is_empty());
 
         vcx.update(|window, cx| {
@@ -372,9 +377,7 @@ mod tests {
         let st = store.clone();
         let handle = cx.update(|cx| {
             cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| {
-                    AppDetailModal::new(st, "acme/alpha".to_string(), false, cx)
-                });
+                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".to_string(), false, cx));
                 modal_entity = Some(m.clone());
                 cx.new(|cx| Root::new(m, window, cx))
             })

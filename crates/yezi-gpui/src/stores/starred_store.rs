@@ -4,9 +4,7 @@
 //! - 登出、401 失效或切换账号时立即清空所有 `@me:` 私有内存缓存及关联卡片；
 //! - 持久化选项改存 SQLite `ui_prefs`（`ui.starred.opts`）。
 
-use crate::stores::search_store::{
-    SearchListCache, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
-};
+use crate::stores::search_store::{SearchListCache, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use yezi_core::db::UI_PREF_STARRED_OPTS;
@@ -175,7 +173,10 @@ impl StarredTarget {
 }
 
 pub fn self_query_key(login: &str) -> String {
-    format!("{PRIVATE_QUERY_PREFIX}{}", login.trim().to_ascii_lowercase())
+    format!(
+        "{PRIVATE_QUERY_PREFIX}{}",
+        login.trim().to_ascii_lowercase()
+    )
 }
 
 pub fn is_private_starred_key(key: &str) -> bool {
@@ -273,7 +274,14 @@ impl StarredSessionStore {
         self.last_query_key = Some(key);
     }
 
-    pub fn write_page(&mut self, query_key: &str, page: u32, rows: &[AppSummary], has_more: bool, now_ms: u64) {
+    pub fn write_page(
+        &mut self,
+        query_key: &str,
+        page: u32,
+        rows: &[AppSummary],
+        has_more: bool,
+        now_ms: u64,
+    ) {
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
             let key = canonical_lookup_id(&row.core.id);
@@ -293,7 +301,12 @@ impl StarredSessionStore {
         );
     }
 
-    pub fn read_page(&mut self, query_key: &str, page: u32, now_ms: u64) -> Option<(Vec<AppSummary>, bool, bool)> {
+    pub fn read_page(
+        &mut self,
+        query_key: &str,
+        page: u32,
+        now_ms: u64,
+    ) -> Option<(Vec<AppSummary>, bool, bool)> {
         let cache_key = Self::page_cache_key(query_key, page);
         let entry = self.page_cache.get(&cache_key)?.clone();
         let elapsed = now_ms.checked_sub(entry.at_ms)?;

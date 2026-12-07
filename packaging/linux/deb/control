@@ -1,0 +1,10 @@
+Package: ye-zi
+Version: @VERSION@
+Architecture: amd64
+Maintainer: superMC
+Priority: optional
+Section: utils
+Installed-Size: @INSTALLED_SIZE@
+Depends: libxkbcommon0, libxkbcommon-x11-0, libxcb1, libx11-6, libx11-xcb1, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6, libssl3
+Description: Cross-platform open-source app store
+ YeZi is a lightweight cross-platform open-source app store built with Rust and GPUI.

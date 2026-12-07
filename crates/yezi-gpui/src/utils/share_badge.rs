@@ -70,7 +70,9 @@ pub fn build_shields_badge_url(id: &str, style: ShareBadgeStyle) -> String {
     });
     match style {
         ShareBadgeStyle::Light => {
-            format!("https://img.shields.io/badge/YeZi-{message}-f4f4f5?style=flat&labelColor=111111")
+            format!(
+                "https://img.shields.io/badge/YeZi-{message}-f4f4f5?style=flat&labelColor=111111"
+            )
         }
         ShareBadgeStyle::Dark => {
             format!("https://img.shields.io/badge/YeZi-{message}-111111?style=flat&labelColor=111111&logoColor=ffffff")
@@ -166,7 +168,9 @@ mod tests {
         assert!(dark
             .shields_badge_url
             .contains("acme%2Fmy__app--cli-111111?"));
-        assert!(dark.markdown_snippet.starts_with("[![Get My App & <Demo> on YeZi]("));
+        assert!(dark
+            .markdown_snippet
+            .starts_with("[![Get My App & <Demo> on YeZi]("));
         assert!(dark.markdown_snippet.contains(&dark.landing_url));
         assert!(dark
             .html_snippet

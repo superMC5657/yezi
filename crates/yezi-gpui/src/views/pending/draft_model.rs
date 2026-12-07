@@ -104,7 +104,12 @@ impl ValidationErrors {
     }
 }
 
-pub fn expected_canonical_id(forge: ForgeType, forge_host: Option<&str>, owner: &str, repo: &str) -> String {
+pub fn expected_canonical_id(
+    forge: ForgeType,
+    forge_host: Option<&str>,
+    owner: &str,
+    repo: &str,
+) -> String {
     let owner_clean = owner.trim();
     let repo_clean = repo.trim();
     if owner_clean.is_empty() || repo_clean.is_empty() {
@@ -566,7 +571,10 @@ mod tests {
 
         let selected: BTreeSet<PlatformId> = [PlatformId::Windows].into_iter().collect();
         let buckets = partition_pending_entries(&[e], &selected);
-        assert_eq!(pick_default_pending_bucket(&buckets), PendingBucket::ToSubmit);
+        assert_eq!(
+            pick_default_pending_bucket(&buckets),
+            PendingBucket::ToSubmit
+        );
     }
 
     #[test]

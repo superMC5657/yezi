@@ -49,7 +49,9 @@ pub fn active_candidate_of(
     selected_idx: Option<usize>,
 ) -> (Vec<MatchedSourceCandidate>, usize, MatchedSourceCandidate) {
     let candidates = candidates_of(item);
-    let idx = selected_idx.filter(|&i| i < candidates.length_safe()).unwrap_or(0);
+    let idx = selected_idx
+        .filter(|&i| i < candidates.length_safe())
+        .unwrap_or(0);
     let active = candidates[idx].clone();
     (candidates, idx, active)
 }
@@ -625,7 +627,9 @@ impl Render for AppImportModal {
                                     .icon(Icon::new(YeziIcon::FolderPlus).size(px(12.0)))
                                     .label(SharedString::from(t(locale, "custom_scan_dirs.add")))
                                     .disabled(
-                                        self.is_loading || self.is_saving_paths || self.is_importing,
+                                        self.is_loading
+                                            || self.is_saving_paths
+                                            || self.is_importing,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pick_add_custom_dir(cx);
@@ -633,86 +637,104 @@ impl Render for AppImportModal {
                             ),
                     ),
             )
-            .when(self.is_scope_expanded || self.path_error.is_some(), |this| {
-                this.child(
-                    v_flex()
-                        .w_full()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.xs)
-                                .text_color(palette.text_tertiary)
-                                .child(t(locale, "import_modal.scan_scope_builtin")),
-                        )
-                        .when_some(self.path_error.clone(), |col, err| {
-                            col.child(
-                                InlineNotice::new(NoticeTone::Error, err)
-                                    .size(InlineNoticeSize::Xs),
+            .when(
+                self.is_scope_expanded || self.path_error.is_some(),
+                |this| {
+                    this.child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .child(t(locale, "import_modal.scan_scope_builtin")),
                             )
-                        })
-                        .when(!self.custom_dirs.is_empty(), |col| {
-                            let chips: Vec<AnyElement> = self
-                                .custom_dirs
-                                .iter()
-                                .enumerate()
-                                .map(|(ix, entry)| {
-                                    let path = entry.path.clone();
-                                    h_flex()
-                                        .id(("import-custom-dir-chip", ix))
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .px(px(8.0))
-                                        .py(px(2.0))
-                                        .rounded(theme.radii.xs)
-                                        .border_1()
-                                        .border_color(palette.border_subtle)
-                                        .text_size(theme.typography.xs)
-                                        .text_color(palette.text_secondary)
-                                        .child(
-                                            div()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .child(path.clone()),
-                                        )
-                                        .when(!entry.exists, |chip| {
-                                            chip.child(
-                                                div().text_color(palette.text_tertiary).child(
-                                                    format!(
-                                                        "· {}",
-                                                        t(locale, "custom_scan_dirs.missing")
-                                                    ),
-                                                ),
+                            .when_some(self.path_error.clone(), |col, err| {
+                                col.child(
+                                    InlineNotice::new(NoticeTone::Error, err)
+                                        .size(InlineNoticeSize::Xs),
+                                )
+                            })
+                            .when(!self.custom_dirs.is_empty(), |col| {
+                                let chips: Vec<AnyElement> = self
+                                    .custom_dirs
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(ix, entry)| {
+                                        let path = entry.path.clone();
+                                        h_flex()
+                                            .id(("import-custom-dir-chip", ix))
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(theme.radii.xs)
+                                            .border_1()
+                                            .border_color(palette.border_subtle)
+                                            .text_size(theme.typography.xs)
+                                            .text_color(palette.text_secondary)
+                                            .child(
+                                                div()
+                                                    .font_family(theme.mono_font_family.clone())
+                                                    .child(path.clone()),
                                             )
-                                        })
-                                        .child(
-                                            Button::new(("import-rm-dir", ix))
-                                                .ghost()
-                                                .xsmall()
-                                                .compact()
-                                                .icon(Icon::new(YeziIcon::Trash2).size(px(11.0)))
-                                                .disabled(self.is_saving_paths || self.is_loading)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.remove_custom_dir(&path, cx);
-                                                })),
-                                        )
-                                        .into_any_element()
-                                })
-                                .collect();
-                            col.child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(chips))
-                        }),
-                )
-            });
+                                            .when(!entry.exists, |chip| {
+                                                chip.child(
+                                                    div().text_color(palette.text_tertiary).child(
+                                                        format!(
+                                                            "· {}",
+                                                            t(locale, "custom_scan_dirs.missing")
+                                                        ),
+                                                    ),
+                                                )
+                                            })
+                                            .child(
+                                                Button::new(("import-rm-dir", ix))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .compact()
+                                                    .icon(
+                                                        Icon::new(YeziIcon::Trash2).size(px(11.0)),
+                                                    )
+                                                    .disabled(
+                                                        self.is_saving_paths || self.is_loading,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.remove_custom_dir(&path, cx);
+                                                        },
+                                                    )),
+                                            )
+                                            .into_any_element()
+                                    })
+                                    .collect();
+                                col.child(
+                                    h_flex().w_full().flex_wrap().gap(px(6.0)).children(chips),
+                                )
+                            }),
+                    )
+                },
+            );
 
         let show_toolbar = !self.is_loading && self.error.is_none() && !self.matches.is_empty();
         let all_selected =
             !self.matches.is_empty() && self.selected_ids.len() == self.matches.len();
-        let high_count = self.matches.iter().filter(|m| is_high_confidence(m)).count();
+        let high_count = self
+            .matches
+            .iter()
+            .filter(|m| is_high_confidence(m))
+            .count();
 
         let total_s = self.matches.len().to_string();
         let selected_s = self.selected_ids.len().to_string();
         let summary_text = t_args(
             locale,
             "import_modal.summary",
-            &[("total", total_s.as_str()), ("selected", selected_s.as_str())],
+            &[
+                ("total", total_s.as_str()),
+                ("selected", selected_s.as_str()),
+            ],
         );
 
         let batch_toolbar = if show_toolbar {
@@ -817,8 +839,11 @@ impl Render for AppImportModal {
                         active_candidate_of(item, selected_src);
 
                     let rate_s = format!("{}", (active.confidence * 100.0).round() as i64);
-                    let rate_label =
-                        t_args(locale, "import_modal.match_rate", &[("rate", rate_s.as_str())]);
+                    let rate_label = t_args(
+                        locale,
+                        "import_modal.match_rate",
+                        &[("rate", rate_s.as_str())],
+                    );
                     let tier_tone = match active.confidence_tier {
                         ConfidenceTier::High => NoticeTone::Success,
                         ConfidenceTier::Medium => NoticeTone::Info,
@@ -985,17 +1010,20 @@ impl Render for AppImportModal {
                                                     .children(pills),
                                             )
                                         })
-                                        .when(active.confidence_tier == ConfidenceTier::Low, |row| {
-                                            row.child(
-                                                div()
-                                                    .text_size(theme.typography.xs)
-                                                    .text_color(palette.status_warning)
-                                                    .child(t(
-                                                        locale,
-                                                        "import_modal.low_confidence_hint",
-                                                    )),
-                                            )
-                                        }),
+                                        .when(
+                                            active.confidence_tier == ConfidenceTier::Low,
+                                            |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(theme.typography.xs)
+                                                        .text_color(palette.status_warning)
+                                                        .child(t(
+                                                            locale,
+                                                            "import_modal.low_confidence_hint",
+                                                        )),
+                                                )
+                                            },
+                                        ),
                                 )
                                 .when(
                                     detected_name.is_some()
@@ -1079,7 +1107,11 @@ impl Render for AppImportModal {
                 })
                 .collect();
 
-            v_flex().w_full().gap(px(10.0)).children(rows).into_any_element()
+            v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .children(rows)
+                .into_any_element()
         };
 
         let body = v_flex()
@@ -1340,7 +1372,10 @@ mod tests {
                     build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
                 assert_eq!(reqs2[0].install_method.as_deref(), Some("portable_zip"));
                 assert_eq!(reqs2[0].package_name, None);
-                assert_eq!(reqs2[0].install_path.as_deref(), Some("D:/Portable/cli.exe"));
+                assert_eq!(
+                    reqs2[0].install_path.as_deref(),
+                    Some("D:/Portable/cli.exe")
+                );
             });
         });
     }

@@ -17,8 +17,8 @@ use crate::utils::share_badge::{
 };
 use gpui::{
     div, img, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+    Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -107,17 +107,13 @@ impl ShareBadgeModal {
         }
     }
 
-    pub fn copy_snippet(
-        &mut self,
-        snippet_key: SnippetKey,
-        value: &str,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn copy_snippet(&mut self, snippet_key: SnippetKey, value: &str, cx: &mut Context<Self>) {
         let locale = Locale::current(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
         self.copied_kind = Some(snippet_key);
-        self.feedback
-            .update(cx, |f, cx| f.show_success(t(locale, "share_badge.copied"), cx));
+        self.feedback.update(cx, |f, cx| {
+            f.show_success(t(locale, "share_badge.copied"), cx)
+        });
         cx.notify();
     }
 
@@ -447,9 +443,14 @@ impl Render for ShareBadgeModal {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .child(div().flex_1().min_w_0().when_some(feedback_entry, |slot, fb| {
-                slot.child(InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Xs))
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(feedback_entry, |slot, fb| {
+                        slot.child(InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Xs))
+                    }),
+            )
             .child(
                 Button::new("share-badge-done-btn")
                     .secondary()
@@ -502,7 +503,15 @@ mod tests {
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
 
-        let toast_before = cx.update(|cx| store.read(cx).toast_store().unwrap().read(cx).toasts().len());
+        let toast_before = cx.update(|cx| {
+            store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len()
+        });
         vcx.update(|_window, cx| {
             modal.update(cx, |m, cx| {
                 m.copy_snippet(SnippetKey::Markdown, "[![YeZi](https://img.shields.io/badge/YeZi-acme%2Fdemo-111111)](https://yezi-web.pages.dev)", cx);
@@ -510,7 +519,15 @@ mod tests {
                 assert!(m.feedback.read(cx).text().is_some());
             });
         });
-        let toast_after = cx.update(|cx| store.read(cx).toast_store().unwrap().read(cx).toasts().len());
+        let toast_after = cx.update(|cx| {
+            store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len()
+        });
         assert_eq!(toast_after, toast_before);
     }
 }

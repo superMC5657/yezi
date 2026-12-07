@@ -12,9 +12,9 @@ use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::settings::oauth_account_card::OAuthAccountCard;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -51,7 +51,11 @@ pub fn matches_network_search(query: &str, locale: Locale) -> bool {
 }
 
 /// 镜像测速延迟分级（`< 400ms` 绿、`>= 400ms` 橙、不可达 红）。
-pub fn grade_mirror_latency(success: bool, latency_ms: u32, locale: Locale) -> (NoticeTone, String) {
+pub fn grade_mirror_latency(
+    success: bool,
+    latency_ms: u32,
+    locale: Locale,
+) -> (NoticeTone, String) {
     if !success {
         return (
             NoticeTone::Error,
@@ -61,7 +65,10 @@ pub fn grade_mirror_latency(success: bool, latency_ms: u32, locale: Locale) -> (
     if latency_ms < 400 {
         (
             NoticeTone::Success,
-            format!("{} ({latency_ms} ms)", t(locale, "settings.test_latency_ok")),
+            format!(
+                "{} ({latency_ms} ms)",
+                t(locale, "settings.test_latency_ok")
+            ),
         )
     } else {
         (
@@ -111,8 +118,8 @@ impl NetworkAccountSection {
         };
 
         let proxy_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx)
-                .placeholder(t(locale, "settings.proxy_placeholder"));
+            let mut st =
+                InputState::new(window, cx).placeholder(t(locale, "settings.proxy_placeholder"));
             st.set_value(initial_mirror, window, cx);
             st
         });
@@ -137,7 +144,12 @@ impl NetworkAccountSection {
         }
     }
 
-    pub fn set_account_highlighted(&mut self, highlighted: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_account_highlighted(
+        &mut self,
+        highlighted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.highlighted_account = highlighted;
         if highlighted {
             window.focus(&self.account_focus, cx);
@@ -145,7 +157,12 @@ impl NetworkAccountSection {
         cx.notify();
     }
 
-    fn apply_mirror(&mut self, mirror_value: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn apply_mirror(
+        &mut self,
+        mirror_value: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let trimmed = mirror_value.trim().to_string();
         if let Some(win) = window {
             self.proxy_input
@@ -203,8 +220,11 @@ impl NetworkAccountSection {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(report) => {
-                        this.mirror_notice =
-                            Some(grade_mirror_latency(report.success, report.latency_ms, locale));
+                        this.mirror_notice = Some(grade_mirror_latency(
+                            report.success,
+                            report.latency_ms,
+                            locale,
+                        ));
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -400,28 +420,34 @@ impl Render for NetworkAccountSection {
                             .text_color(palette.text_primary)
                             .child(t(locale, "settings.detail_cache_ttl").to_string()),
                     )
-                    .child(h_flex().gap(px(6.0)).children(DETAIL_CACHE_TTL_OPTIONS.iter().map(
-                        |(mins, label_key)| {
-                            let active = settings.detail_cache_ttl_minutes == *mins;
-                            let val_str = mins.to_string();
-                            let btn = Button::new(SharedString::from(format!("ttl-{mins}")))
-                                .xsmall()
-                                .compact()
-                                .label(t(locale, label_key))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.app_store.update(cx, |s, cx| {
-                                        let _ = s.save_setting(
-                                            "detail_cache_ttl_minutes",
-                                            &val_str,
-                                            None,
-                                            cx,
-                                        );
-                                    });
-                                    cx.notify();
-                                }));
-                            if active { btn.primary() } else { btn.secondary() }
-                        },
-                    ))),
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .children(DETAIL_CACHE_TTL_OPTIONS.iter().map(|(mins, label_key)| {
+                                let active = settings.detail_cache_ttl_minutes == *mins;
+                                let val_str = mins.to_string();
+                                let btn = Button::new(SharedString::from(format!("ttl-{mins}")))
+                                    .xsmall()
+                                    .compact()
+                                    .label(t(locale, label_key))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.app_store.update(cx, |s, cx| {
+                                            let _ = s.save_setting(
+                                                "detail_cache_ttl_minutes",
+                                                &val_str,
+                                                None,
+                                                cx,
+                                            );
+                                        });
+                                        cx.notify();
+                                    }));
+                                if active {
+                                    btn.primary()
+                                } else {
+                                    btn.secondary()
+                                }
+                            })),
+                    ),
             )
             // Catalog source URL + Sync now
             .child(
@@ -464,7 +490,11 @@ impl Render for NetworkAccountSection {
                             .w_full()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().flex_1().child(Input::new(&self.catalog_url_input).small()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.catalog_url_input).small()),
+                            )
                             .child(
                                 Button::new("settings-save-catalog-source")
                                     .secondary()
@@ -504,12 +534,15 @@ impl Render for NetworkAccountSection {
                                     })),
                             ),
                     )
-                    .when(is_custom_catalog || self.pending_custom_catalog_confirm, |this| {
-                        this.child(InlineNotice::new(
-                            NoticeTone::Warning,
-                            t(locale, "settings.catalog_warn_custom"),
-                        ))
-                    })
+                    .when(
+                        is_custom_catalog || self.pending_custom_catalog_confirm,
+                        |this| {
+                            this.child(InlineNotice::new(
+                                NoticeTone::Warning,
+                                t(locale, "settings.catalog_warn_custom"),
+                            ))
+                        },
+                    )
                     .when_some(self.catalog_notice.clone(), |this, (tone, msg)| {
                         this.child(InlineNotice::new(tone, msg))
                     }),
