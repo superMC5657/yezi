@@ -113,7 +113,27 @@
     "catalog_sync_failed": "Sync failed: {{error}}",
     "catalog_save_btn": "Save Source",
     "catalog_confirm_switch": "Confirm Switch",
-    "catalog_warn_custom": "⚠️ Custom source replaces official catalog. Ensure the source is secure."
+    "catalog_warn_custom": "⚠️ Custom source replaces official catalog. Ensure the source is secure.",
+    "launch_on_startup": "Launch on Startup",
+    "launch_on_startup_desc": "Automatically start YeZi after signing in",
+    "detail_cache_ttl": "Detail Cache TTL",
+    "detail_cache_ttl_realtime": "Always Fresh",
+    "detail_cache_ttl_10m": "10 min",
+    "detail_cache_ttl_1h": "1 hour",
+    "detail_cache_ttl_6h": "6 hours",
+    "detail_cache_ttl_24h": "24 hours",
+    "mirror_preset_direct": "Direct",
+    "mirror_preset_ghproxy": "Default Mirror",
+    "open_dir": "Open Folder",
+    "quota_title": "API Rate Quotas",
+    "quota_remaining": "{{remaining}} / {{limit}} left",
+    "quota_reset_in": "Resets in {{minutes}} min",
+    "quota_reset_soon": "Resets soon",
+    "backup_excludes_token_hint": "Excludes GitHub access tokens (github_token) and transient UI preferences",
+    "log_dir_label": "Log Directory",
+    "select_backup_export": "Export User Data Backup",
+    "select_apps_export": "Export Installed Apps",
+    "select_logs_export": "Export Diagnostic Logs"
   },
   "oauth": {
     "title": "GitHub Account",
@@ -187,7 +207,9 @@
     "ready_toast": "Version {{version}} ready, restart to apply",
     "check_failed": "Failed to check for client updates: {{error}}",
     "download_failed": "Failed to download update: {{error}}",
-    "open_releases_page": "Open releases page"
+    "open_releases_page": "Open releases page",
+    "channel_label": "Channel: {{channel}}",
+    "manual_install_deb": "Package saved to {{path}}, please install manually"
   },
   "app": {
     "get": "Get",
@@ -414,7 +436,14 @@
     },
     "duplicated_hint": "Duplicated as new draft template",
     "duplicate_conflict_hint": "ID already exists: {{id}}",
-    "revert_failed": "Failed to revert to draft: {{id}}: {{error}}"
+    "revert_failed": "Failed to revert to draft: {{id}}: {{error}}",
+    "autofill_from_repo": "Auto-fill from Repo",
+    "autofilling_repo": "Fetching…",
+    "autofill_failed": "Failed to auto-fill from repo: {{error}}",
+    "autofill_ok": "Auto-filled basic info from repository",
+    "field_forge": "Host",
+    "field_forge_host": "Self-hosted domain (optional)",
+    "field_alternatives": "Alternative to (comma separated)"
   },
   "installed": {
     "rules": "Rules",
@@ -528,7 +557,11 @@
     "skip_version": "Skip this version",
     "skip_version_tooltip": "Stop prompting for this version; later releases still notify",
     "share_collection": "Share List",
-    "share_collection_tooltip": "Generate a collection deep link or Markdown list"
+    "share_collection_tooltip": "Generate a collection deep link or Markdown list",
+    "download_status_tampered": "Tampered file blocked",
+    "download_verified_badge": "SHA-256 Verified",
+    "download_unverified_badge": "Unverified",
+    "open_folder_failed": "Failed to open folder: {{error}}"
   },
   "featured": {
     "empty_title": "No Cataloged Apps",
@@ -797,7 +830,11 @@
     "starred_filter_empty_desc": "No starred repositories match the current platform filter.",
     "reset_device_filter": "Reset Filter",
     "share_collection": "Share List",
-    "share_collection_tooltip": "Generate a collection deep link or Markdown list"
+    "share_collection_tooltip": "Generate a collection deep link or Markdown list",
+    "refresh_watched": "Refresh Watched",
+    "refreshing_watched": "Checking…",
+    "refresh_watched_failed": "Failed to refresh watched: {{error}}",
+    "watch_update_btn": "Update"
   },
   "rules": {
     "dismissed_at": "Seen on: {{date}}",

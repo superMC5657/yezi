@@ -1,0 +1,133 @@
+//! 行内版本编辑器（`InlineVersionEditor`）。
+
+use crate::assets::YeziIcon;
+use crate::i18n::{t, Locale};
+use crate::theme::YeziTheme;
+use gpui::{
+    div, px, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{h_flex, Icon, Sizable as _};
+use std::rc::Rc;
+
+type SaveVersionCb = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+type CancelVersionCb = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 标题行内嵌版本编辑器（支持 Enter 保存、Esc/取消按钮退出）。
+pub struct InlineVersionEditor {
+    app_id: String,
+    initial_version: String,
+    input: Entity<InputState>,
+    on_save: SaveVersionCb,
+    on_cancel: CancelVersionCb,
+    _sub: Subscription,
+}
+
+impl InlineVersionEditor {
+    pub fn new(
+        app_id: String,
+        initial_version: String,
+        on_save: impl Fn(&str, &str, &mut Window, &mut App) + 'static,
+        on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let locale = Locale::current(cx);
+        let init_clone = initial_version.clone();
+        let input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx)
+                .placeholder(t(locale, "installed.version_input_placeholder"));
+            if !init_clone.is_empty() {
+                st.set_value(init_clone, window, cx);
+            }
+            st
+        });
+
+        let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                let val = state.read(cx).value().to_string();
+                this.commit(&val, window, cx);
+            }
+        });
+
+        input.update(cx, |s, cx| {
+            s.focus_handle(cx).focus(window, cx);
+        });
+
+        Self {
+            app_id,
+            initial_version,
+            input,
+            on_save: Rc::new(on_save),
+            on_cancel: Rc::new(on_cancel),
+            _sub: sub,
+        }
+    }
+
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    fn commit(&self, raw: &str, window: &mut Window, cx: &mut App) {
+        let trimmed = raw.trim();
+        if trimmed == self.initial_version.trim() {
+            (self.on_cancel)(window, cx);
+            return;
+        }
+        (self.on_save)(&self.app_id, trimmed, window, cx);
+    }
+
+    pub fn render_inline(&self, locale: Locale, theme: &YeziTheme, _cx: &App) -> gpui::AnyElement {
+        let palette = &theme.palette;
+        let input_entity = self.input.clone();
+        let app_id = self.app_id.clone();
+        let initial = self.initial_version.clone();
+        let on_save = Rc::clone(&self.on_save);
+        let on_cancel_save = Rc::clone(&self.on_cancel);
+        let on_cancel_btn = Rc::clone(&self.on_cancel);
+
+        h_flex()
+            .id(SharedString::from(format!("inline-ver-editor-{}", self.app_id)))
+            .items_center()
+            .gap(px(4.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(128.0))
+                    .child(Input::new(&self.input).xsmall().cleanable(false)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("ver-save-{}", self.app_id)))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::Check).size(px(12.0)).text_color(palette.status_success))
+                    .tooltip(t(locale, "installed.save_version_tooltip"))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let val = input_entity.read(cx).value().to_string();
+                        let trimmed = val.trim();
+                        if trimmed == initial.trim() {
+                            on_cancel_save(window, cx);
+                        } else {
+                            on_save(&app_id, trimmed, window, cx);
+                        }
+                    }),
+            )
+            .child(
+                Button::new(SharedString::from(format!("ver-cancel-{}", self.app_id)))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::X).size(px(12.0)).text_color(palette.text_secondary))
+                    .tooltip(t(locale, "common.cancel"))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_cancel_btn(window, cx);
+                    }),
+            )
+            .into_any_element()
+    }
+}

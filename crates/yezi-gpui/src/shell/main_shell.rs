@@ -60,7 +60,7 @@ pub struct MainShellView {
 
 impl MainShellView {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_router(app_store, ViewRouter::with_discovery_routes(), window, cx)
+        Self::with_router(app_store, ViewRouter::with_all_routes(), window, cx)
     }
 
     pub fn with_router(

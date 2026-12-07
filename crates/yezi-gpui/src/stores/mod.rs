@@ -11,6 +11,7 @@ pub mod platform_filter;
 pub mod repo_enrich_cache;
 pub mod search_store;
 pub mod selectors;
+pub mod starred_store;
 
 #[cfg(test)]
 mod tests;
@@ -59,4 +60,10 @@ pub use selectors::{
     select_platform_filtered_installed, select_platform_filtered_updates, sidebar_favorites_count,
     sidebar_pending_count, sidebar_updates_count, InstalledPlatformRow, PendingBucket,
     PendingGroupCounts,
+};
+pub use starred_store::{
+    is_private_starred_key, self_query_key, StarredCacheEnvelope, StarredOpts, StarredPageIds,
+    StarredQueryMemory, StarredRestoredQuery, StarredSessionStore, StarredTarget,
+    STARRED_L2_MAX_BYTES, STARRED_L2_MAX_PERSISTED_PAGES, STARRED_L2_MAX_PERSISTED_ROWS,
+    STARRED_L2_TTL_MS, STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
 };

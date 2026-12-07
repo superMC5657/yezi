@@ -1,0 +1,756 @@
+//! 星标视图（`FavoritesView`）：
+//! 聚合「收藏」「关注」「Star 同步」三页签，统一页内搜索、`UncatalogedJoin` 水合、
+//! `WatchReleasesPanel` 新版本提醒面板、`StarredFeed` 会话流，
+//! 以及随当前激活页签实时切换的侧边栏平台分布汇报。
+
+pub mod starred_feed;
+pub mod uncataloged_join;
+pub mod watch_releases_panel;
+
+use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::assets::YeziIcon;
+use crate::components::{
+    AppCard, AppCardVariant, EmptyState, FeaturedCardGrid, FilterEmptyState, SegmentedControl,
+    SegmentedOption, SegmentedSize, StatusBanner,
+};
+use crate::i18n::{t, t_args, Locale};
+use crate::stores::{
+    build_apps_by_id, match_platform_set_with_loading, select_platform_counts, AppEvent, AppStore,
+    OpenModal, PlatformCounts, ViewType,
+};
+use crate::theme::{NoticeTone, YeziTheme};
+use gpui::{
+    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use starred_feed::StarredFeed;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use uncataloged_join::{
+    find_missing_uncataloged_ids, hydrate_uncataloged_union, make_favorite_placeholder_summary,
+};
+use watch_releases_panel::{filter_visible_watch_notifications, render_watch_releases_panel};
+use yezi_core::forge::canonical_lookup_id;
+use yezi_core::models::AppSummary;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FavoritesTab {
+    Local,
+    Watched,
+    Starred,
+}
+
+impl FavoritesTab {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Watched => "watched",
+            Self::Starred => "starred",
+        }
+    }
+
+    pub fn parse_tab(value: &str) -> Self {
+        match value.trim() {
+            "watched" => Self::Watched,
+            "starred" => Self::Starred,
+            _ => Self::Local,
+        }
+    }
+}
+
+/// 按收藏/关注 ID 列表与目录/未收录水合池组装完整应用摘要（兜底创建占位卡）。
+pub fn build_favorite_pool_apps(
+    ids: &[String],
+    catalog_apps: &[AppSummary],
+    extra_apps: &[AppSummary],
+) -> Vec<AppSummary> {
+    let mut by_id = build_apps_by_id(catalog_apps);
+    for extra in extra_apps {
+        let key = canonical_lookup_id(&extra.core.id);
+        if !key.is_empty() {
+            by_id.entry(key).or_insert_with(|| extra.clone());
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw_id in ids {
+        let key = canonical_lookup_id(raw_id);
+        if key.is_empty() || !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(found) = by_id.get(&key) {
+            out.push(found.clone());
+        } else {
+            out.push(make_favorite_placeholder_summary(raw_id, false));
+        }
+    }
+    out
+}
+
+pub fn matches_favorites_search(app: &AppSummary, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let id = app.core.id.to_lowercase();
+    let name = app.core.name.to_lowercase();
+    let owner = app.core.owner.to_lowercase();
+    let repo = app.core.repo.to_lowercase();
+    let desc = app.core.description.to_lowercase();
+    let desc_en = app
+        .core
+        .description_en
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase();
+    id.contains(&q)
+        || name.contains(&q)
+        || owner.contains(&q)
+        || repo.contains(&q)
+        || desc.contains(&q)
+        || desc_en.contains(&q)
+}
+
+/// 计算当前星标视图各子页签应向侧边栏汇报的平台统计。
+pub fn compute_tab_platform_counts(
+    tab: FavoritesTab,
+    fav_pool: &[AppSummary],
+    watch_pool: &[AppSummary],
+    starred_counts: Option<PlatformCounts>,
+    resolved_other_ids: &HashSet<String>,
+) -> Option<PlatformCounts> {
+    match tab {
+        FavoritesTab::Local => Some(select_platform_counts(fav_pool, resolved_other_ids)),
+        FavoritesTab::Watched => Some(select_platform_counts(watch_pool, resolved_other_ids)),
+        FavoritesTab::Starred => starred_counts,
+    }
+}
+
+pub struct FavoritesView {
+    app_store: Entity<AppStore>,
+    starred_feed: Entity<StarredFeed>,
+    active_tab: FavoritesTab,
+    search_query: String,
+    search_input: Entity<InputState>,
+    watch_refresh_error: Option<String>,
+    hydrated_sig: String,
+    refreshing_watched: bool,
+    last_reported_counts: Option<PlatformCounts>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FavoritesView {
+    pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let locale = Locale::current(cx);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(locale, "favorites.search_placeholder"))
+        });
+        let starred_feed = cx.new(|cx| StarredFeed::new(app_store.clone(), window, cx));
+
+        let sub_input = cx.subscribe(&search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let next = state.read(cx).value().to_string();
+                if this.search_query != next {
+                    this.search_query = next;
+                    cx.notify();
+                }
+            }
+        });
+        let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
+            AppEvent::ResetPlatformFilter => {
+                if !this.search_query.is_empty() {
+                    this.search_query.clear();
+                }
+                cx.notify();
+            }
+            AppEvent::DataImported | AppEvent::CustomAppsChanged { .. } => {
+                this.hydrated_sig.clear();
+                cx.notify();
+            }
+            AppEvent::CatalogSynced => {
+                this.refreshing_watched = false;
+                cx.notify();
+            }
+            _ => {}
+        });
+        let sub_store = cx.observe(&app_store, |this, _, cx| {
+            this.sync_route_and_hydration(cx);
+            cx.notify();
+        });
+        let sub_starred = cx.observe(&starred_feed, |this, _, cx| {
+            this.sync_platform_counts(cx);
+            cx.notify();
+        });
+
+        let mut view = Self {
+            app_store,
+            starred_feed,
+            active_tab: FavoritesTab::Local,
+            search_query: String::new(),
+            search_input,
+            watch_refresh_error: None,
+            hydrated_sig: String::new(),
+            refreshing_watched: false,
+            last_reported_counts: None,
+            _subscriptions: vec![sub_input, sub_events, sub_store, sub_starred],
+        };
+        view.sync_route_and_hydration(cx);
+        view
+    }
+
+    pub fn active_tab(&self) -> FavoritesTab {
+        self.active_tab
+    }
+
+    pub fn set_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            self.sync_platform_counts(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.search_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn build_pools(&self, cx: &App) -> (Vec<AppSummary>, Vec<AppSummary>) {
+        let store = self.app_store.read(cx);
+        let fav_ids: Vec<String> = store.library.favorite_ids.iter().cloned().collect();
+        let watch_ids: Vec<String> = store.library.watched_ids.iter().cloned().collect();
+        let fav_pool = build_favorite_pool_apps(
+            &fav_ids,
+            &store.catalog.full_merged_catalog_apps,
+            &store.catalog.uncataloged_extra_apps,
+        );
+        let watch_pool = build_favorite_pool_apps(
+            &watch_ids,
+            &store.catalog.full_merged_catalog_apps,
+            &store.catalog.uncataloged_extra_apps,
+        );
+        (fav_pool, watch_pool)
+    }
+
+    fn sync_route_and_hydration(&mut self, cx: &mut Context<Self>) {
+        let current_view = self.app_store.read(cx).navigation.current_view;
+        if current_view != ViewType::Favorites {
+            if self.last_reported_counts.is_some() {
+                self.last_reported_counts = None;
+                self.app_store.update(cx, |s, cx| {
+                    s.report_view_platform_counts(ViewType::Favorites, None, cx);
+                });
+            }
+            return;
+        }
+
+        self.maybe_hydrate_uncataloged(cx);
+        self.sync_platform_counts(cx);
+    }
+
+    fn maybe_hydrate_uncataloged(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let (fav_ids, watch_ids, catalog_apps) = {
+            let store = self.app_store.read(cx);
+            (
+                store.library.favorite_ids.clone(),
+                store.library.watched_ids.clone(),
+                store.catalog.full_merged_catalog_apps.clone(),
+            )
+        };
+        let missing_ids = find_missing_uncataloged_ids(&fav_ids, &watch_ids, &catalog_apps);
+        let mut sorted_missing = missing_ids.clone();
+        sorted_missing.sort();
+        let sig = format!("{}:{}", catalog_apps.len(), sorted_missing.join(","));
+        if self.hydrated_sig == sig {
+            return;
+        }
+        self.hydrated_sig = sig;
+        if missing_ids.is_empty() {
+            return;
+        }
+
+        spawn_core(
+            cx,
+            async move { hydrate_uncataloged_union(&core, missing_ids, catalog_apps).await },
+            |this, rows, cx| {
+                this.app_store.update(cx, |s, cx| {
+                    let mut by_id: HashMap<String, AppSummary> = HashMap::new();
+                    for item in s.catalog.uncataloged_extra_apps.iter().cloned() {
+                        by_id.insert(canonical_lookup_id(&item.core.id), item);
+                    }
+                    for row in rows {
+                        by_id.insert(canonical_lookup_id(&row.core.id), row);
+                    }
+                    s.set_uncataloged_extra_apps(by_id.into_values().collect(), cx);
+                });
+                this.sync_platform_counts(cx);
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    fn sync_platform_counts(&mut self, cx: &mut Context<Self>) {
+        if self.app_store.read(cx).navigation.current_view != ViewType::Favorites {
+            return;
+        }
+        let (fav_pool, watch_pool) = self.build_pools(cx);
+        let starred_counts = self.starred_feed.read(cx).platform_counts(cx);
+        let resolved_other = &self
+            .app_store
+            .read(cx)
+            .platform_filter
+            .resolved_other_ids;
+        let next = compute_tab_platform_counts(
+            self.active_tab,
+            &fav_pool,
+            &watch_pool,
+            starred_counts,
+            resolved_other,
+        );
+        if self.last_reported_counts != next {
+            self.last_reported_counts = next;
+            self.app_store.update(cx, |s, cx| {
+                s.report_view_platform_counts(ViewType::Favorites, next, cx);
+            });
+        }
+    }
+
+    fn render_card_grid(&self, apps: &[AppSummary], prefix: &str, cx: &App) -> AnyElement {
+        let cards: Vec<AnyElement> = apps
+            .iter()
+            .enumerate()
+            .map(|(ix, app)| {
+                AppCard::new(
+                    SharedString::from(format!("{prefix}-{ix}-{}", app.core.id)),
+                    app.clone(),
+                )
+                .variant(AppCardVariant::FeaturedCard)
+                .bind_app_store(self.app_store.clone(), cx)
+                .into_any_element()
+            })
+            .collect();
+        FeaturedCardGrid::new(SharedString::from(format!("{prefix}-grid")), cards)
+            .into_any_element()
+    }
+}
+
+impl Render for FavoritesView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+
+        let (fav_pool, watch_pool) = self.build_pools(cx);
+        let store = self.app_store.read(cx);
+        let selected_platforms = store.platform_filter.selected_platforms.clone();
+        let resolved_other_ids = store.platform_filter.resolved_other_ids.clone();
+        let watch_notifications = store.library.watch_notifications.clone();
+        let watch_refreshing = store.is_refreshing_watched || self.refreshing_watched;
+        let installed_ids = store.library.installed_id_set();
+
+        let filter_pool = |pool: &[AppSummary]| -> Vec<AppSummary> {
+            pool.iter()
+                .filter(|app| {
+                    matches_favorites_search(app, &self.search_query)
+                        && match_platform_set_with_loading(
+                            Some(app.core.id.as_str()),
+                            &app.core.platforms,
+                            &selected_platforms,
+                            &resolved_other_ids,
+                        )
+                })
+                .cloned()
+                .collect()
+        };
+
+        let visible_favs = filter_pool(&fav_pool);
+        let visible_watched = filter_pool(&watch_pool);
+        let visible_watch_notifications = filter_visible_watch_notifications(
+            &watch_notifications,
+            &watch_pool,
+            &visible_watched,
+            &self.search_query,
+        );
+        let starred_count_hint = {
+            let feed = self.starred_feed.read(cx);
+            feed.platform_counts(cx)
+                .map(|_| feed.filtered_rows(cx).len())
+        };
+
+        let tabs = vec![
+            SegmentedOption::new("local", t(locale, "favorites.tab_local")).count(fav_pool.len()),
+            SegmentedOption::new("watched", t(locale, "favorites.tab_watched"))
+                .count(watch_pool.len()),
+            {
+                let opt = SegmentedOption::new("starred", t(locale, "favorites.tab_starred"));
+                if let Some(count) = starred_count_hint {
+                    opt.count(count)
+                } else {
+                    opt
+                }
+            },
+        ];
+
+        let has_query = !self.search_query.trim().is_empty();
+        let has_platform_filter = !selected_platforms.is_empty();
+        let store_share = self.app_store.clone();
+        let store_refresh = self.app_store.clone();
+        let store_explore_fav = self.app_store.clone();
+        let store_explore_watch = self.app_store.clone();
+        let store_reset_fav = self.app_store.clone();
+        let store_reset_watch = self.app_store.clone();
+        let share_items_present = !fav_pool.is_empty();
+
+        let body: AnyElement = match self.active_tab {
+            FavoritesTab::Local => {
+                if !visible_favs.is_empty() {
+                    self.render_card_grid(&visible_favs, "fav-card", cx)
+                } else if fav_pool.is_empty() {
+                    EmptyState::new()
+                        .icon(YeziIcon::Star)
+                        .title(t(locale, "favorites.empty_fav_title"))
+                        .description(t(locale, "favorites.empty_fav_desc"))
+                        .action(
+                            Button::new("fav-explore-home")
+                                .primary()
+                                .small()
+                                .label(t(locale, "nav.items.home"))
+                                .on_click(move |_, _, cx| {
+                                    store_explore_fav.update(cx, |s, cx| {
+                                        s.navigate(ViewType::Home, cx);
+                                    });
+                                }),
+                        )
+                    .into_any_element()
+                } else if has_query {
+                    FilterEmptyState::new(
+                        "fav-clear-search",
+                        t(locale, "favorites.no_match_fav"),
+                        t(locale, "favorites.clear_search"),
+                        cx.listener(|this, _, window, cx| {
+                            this.clear_search(window, cx);
+                        }),
+                    )
+                    .icon(YeziIcon::Search)
+                    .description(t(locale, "favorites.no_match_fav_desc"))
+                    .into_any_element()
+                } else {
+                    FilterEmptyState::new(
+                        "fav-reset-platform",
+                        t(locale, "favorites.fav_filter_empty_title"),
+                        t(locale, "favorites.reset_device_filter"),
+                        move |_, _, cx| {
+                            store_reset_fav.update(cx, |s, cx| {
+                                s.reset_platform_filter(cx);
+                            });
+                        },
+                    )
+                    .icon(YeziIcon::Star)
+                    .description(t(locale, "favorites.filter_empty_desc"))
+                    .into_any_element()
+                }
+            }
+            FavoritesTab::Watched => {
+                let mut children: Vec<AnyElement> = Vec::new();
+                if let Some(err) = self.watch_refresh_error.clone() {
+                    children.push(
+                        StatusBanner::new(
+                            NoticeTone::Error,
+                            t_args(
+                                locale,
+                                "favorites.refresh_watched_failed",
+                                &[("error", err.as_str())],
+                            ),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                if let Some(panel) = render_watch_releases_panel(
+                    &visible_watch_notifications,
+                    &watch_pool,
+                    &installed_ids,
+                    self.app_store.clone(),
+                    locale,
+                    theme,
+                ) {
+                    children.push(panel);
+                }
+                if !visible_watched.is_empty() {
+                    children.push(self.render_card_grid(&visible_watched, "watch-card", cx));
+                } else if watch_pool.is_empty() && visible_watch_notifications.is_empty() {
+                    children.push(
+                        EmptyState::new()
+                            .icon(YeziIcon::BellRing)
+                            .title(t(locale, "favorites.empty_watch_title"))
+                            .description(t(locale, "favorites.empty_watch_desc"))
+                            .action(
+                                Button::new("watch-explore-home")
+                                    .primary()
+                                    .small()
+                                    .label(t(locale, "nav.items.home"))
+                                    .on_click(move |_, _, cx| {
+                                        store_explore_watch.update(cx, |s, cx| {
+                                            s.navigate(ViewType::Home, cx);
+                                        });
+                                    }),
+                            )
+                        .into_any_element(),
+                    );
+                } else if has_query && visible_watch_notifications.is_empty() {
+                    children.push(
+                        FilterEmptyState::new(
+                            "watch-clear-search",
+                            t(locale, "favorites.no_match_watch"),
+                            t(locale, "favorites.clear_search"),
+                            cx.listener(|this, _, window, cx| {
+                                this.clear_search(window, cx);
+                            }),
+                        )
+                        .icon(YeziIcon::Search)
+                        .description(t(locale, "favorites.no_match_watch_desc"))
+                        .into_any_element(),
+                    );
+                } else if has_platform_filter && visible_watch_notifications.is_empty() {
+                    children.push(
+                        FilterEmptyState::new(
+                            "watch-reset-platform",
+                            t(locale, "favorites.watch_filter_empty_title"),
+                            t(locale, "favorites.reset_device_filter"),
+                            move |_, _, cx| {
+                                store_reset_watch.update(cx, |s, cx| {
+                                    s.reset_platform_filter(cx);
+                                });
+                            },
+                        )
+                        .icon(YeziIcon::BellRing)
+                        .description(t(locale, "favorites.filter_empty_desc"))
+                        .into_any_element(),
+                    );
+                }
+                v_flex().w_full().gap(px(16.0)).children(children).into_any_element()
+            }
+            FavoritesTab::Starred => self.starred_feed.clone().into_any_element(),
+        };
+
+        v_flex()
+            .id("favorites-view")
+            .w_full()
+            .px(px(24.0))
+            .py(px(20.0))
+            .gap(px(16.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(12.0))
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
+                    .child(
+                        SegmentedControl::new(
+                            "favorites-tabs",
+                            self.active_tab.as_str(),
+                            tabs,
+                            cx.listener(|this, key: &&str, _, cx| {
+                                this.set_tab(FavoritesTab::parse_tab(key), cx);
+                            }),
+                        )
+                        .size(SegmentedSize::Compact),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(
+                                matches!(self.active_tab, FavoritesTab::Local) && share_items_present,
+                                |this| {
+                                    this.child(
+                                        Button::new("fav-share-collection")
+                                            .secondary()
+                                            .xsmall()
+                                            .compact()
+                                            .icon(Icon::new(YeziIcon::Share2).size(px(13.0)))
+                                            .label(t(locale, "favorites.share_collection"))
+                                            .tooltip(t(locale, "favorites.share_collection_tooltip"))
+                                            .on_click({
+                                                let fav_ids_share: Vec<String> = fav_pool
+                                                    .iter()
+                                                    .map(|a| a.core.id.clone())
+                                                    .collect();
+                                                move |_, _, cx| {
+                                                    let ids = fav_ids_share.clone();
+                                                    store_share.update(cx, |s, cx| {
+                                                        s.open_modal(
+                                                            OpenModal::CollectionShare {
+                                                                app_ids: ids,
+                                                            },
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                },
+                            )
+                            .when(matches!(self.active_tab, FavoritesTab::Watched), |this| {
+                                this.child(
+                                    Button::new("fav-refresh-watched")
+                                        .secondary()
+                                        .xsmall()
+                                        .compact()
+                                        .disabled(watch_refreshing)
+                                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
+                                        .label(if watch_refreshing {
+                                            t(locale, "favorites.refreshing_watched")
+                                        } else {
+                                            t(locale, "favorites.refresh_watched")
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.refreshing_watched = true;
+                                            cx.notify();
+                                            store_refresh.update(cx, |s, cx| {
+                                                s.refresh_watched_updates(cx);
+                                            });
+                                        })),
+                                )
+                            })
+                            .when(!matches!(self.active_tab, FavoritesTab::Starred), |this| {
+                                this.child(
+                                    div()
+                                        .w(px(220.0))
+                                        .child(Input::new(&self.search_input).xsmall().cleanable(true)),
+                                )
+                            }),
+                    ),
+            )
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stores::NavigationStore;
+    use gpui::TestAppContext;
+use yezi_core::models::{AppCore, AppSummary};
+
+    fn dummy_summary(id: &str, name: &str, platforms: &[&str]) -> AppSummary {
+        AppSummary {
+            core: AppCore {
+                id: id.to_string(),
+                name: name.to_string(),
+                description_en: Some(String::new()),
+                owner: "acme".to_string(),
+                repo: name.to_lowercase(),
+                icon: String::new(),
+                icon_bg: crate::theme::DEFAULT_ICON_BG.to_string(),
+                description: format!("Desc {name}"),
+                stars: 10,
+                forks: 0,
+                license: "MIT".to_string(),
+                latest_version: "1.0.0".to_string(),
+                is_verified: false,
+                forge: None,
+                forge_host: None,
+                homepage: None,
+                platforms: platforms.iter().map(|s| (*s).to_string()).collect(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_cataloged: Some(true),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn switching_favorites_tabs_updates_sidebar_platform_counts_and_clears_on_leave(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.new(|cx| AppStore::new(cx));
+        store.update(cx, |s, cx| {
+            s.catalog.full_merged_catalog_apps = vec![
+                dummy_summary("org/fav-win", "FavWin", &["windows"]),
+                dummy_summary("org/watch-mac", "WatchMac", &["macos"]),
+            ];
+            s.library.favorite_ids.insert("org/fav-win".to_string());
+            s.library.watched_ids.insert("org/watch-mac".to_string());
+            s.navigation = NavigationStore::new();
+            s.navigation.current_view = ViewType::Favorites;
+            cx.notify();
+        });
+
+        let (fav_pool, watch_pool) = store.read_with(cx, |s, _| {
+            let favs: Vec<String> = s.library.favorite_ids.iter().cloned().collect();
+            let watched: Vec<String> = s.library.watched_ids.iter().cloned().collect();
+            (
+                build_favorite_pool_apps(&favs, &s.catalog.full_merged_catalog_apps, &[]),
+                build_favorite_pool_apps(&watched, &s.catalog.full_merged_catalog_apps, &[]),
+            )
+        });
+
+        let local_counts = compute_tab_platform_counts(
+            FavoritesTab::Local,
+            &fav_pool,
+            &watch_pool,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(local_counts.windows, 1);
+        assert_eq!(local_counts.macos, 0);
+
+        let watched_counts = compute_tab_platform_counts(
+            FavoritesTab::Watched,
+            &fav_pool,
+            &watch_pool,
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(watched_counts.windows, 0);
+        assert_eq!(watched_counts.macos, 1);
+
+        let starred_empty = compute_tab_platform_counts(
+            FavoritesTab::Starred,
+            &fav_pool,
+            &watch_pool,
+            None,
+            &HashSet::new(),
+        );
+        assert_eq!(starred_empty, None);
+
+        store.update(cx, |s, cx| {
+            s.report_view_platform_counts(ViewType::Favorites, Some(local_counts), cx);
+        });
+        assert_eq!(
+            store.read_with(cx, |s, _| s.platform_filter.view_platform_counts),
+            Some((ViewType::Favorites, local_counts))
+        );
+
+        store.update(cx, |s, cx| {
+            s.navigate(ViewType::Home, cx);
+        });
+        assert_eq!(
+            store.read_with(cx, |s, _| s.platform_filter.view_platform_counts),
+            None
+        );
+    }
+}

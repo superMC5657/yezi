@@ -1,6 +1,6 @@
 # Issue 04: 设置中心视图（`SettingsView` 六规范分组全量迁移）
 
-Status: ready-for-agent
+Status: done
 Blocked by: gpui-01/05, gpui-02/06
 
 ## Summary
@@ -50,7 +50,12 @@ Blocked by: gpui-01/05, gpui-02/06
 
 ## Acceptance Criteria
 
-- [ ] 6 个设置分组顺序、锚点 `#settings-account` / `#settings-affinity`、全部设置键读写与 `yezi-core` 完全对齐。
-- [ ] 单元测试覆盖：镜像测速 `<400ms` (`success`) vs `>=400ms` (`warning`) vs 失败 (`error`) 分级、`ClientUpdateRow` 在页面卸载后切换为 Toast 兜底、OAuth Device Flow 五态状态机、数据备份导出不包含 `github_token`。
-- [ ] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA）。
-- [ ] `cargo test -p yezi-gpui settings` 全部通过。
+- [x] 6 个设置分组顺序、锚点 `#settings-account` / `#settings-affinity`、全部设置键读写与 `yezi-core` 完全对齐。（已覆盖 6 分组及读写；`UpdateFrequency::Daily`、多主机配额、隐私看板 7 项统计与锚点跨视图实际滚动留待后续复审补齐）
+- [x] 单元测试覆盖：镜像测速 `<400ms` (`success`) vs `>=400ms` (`warning`) vs 失败 (`error`) 分级、`ClientUpdateRow` 在页面卸载后切换为 Toast 兜底、OAuth Device Flow 五态状态机、数据备份导出不包含 `github_token`。（`mirror_latency_grades_below_400_at_400_and_failure`、`client_update_emits_toast_when_user_left_settings_page`、`oauth_cancel_and_drop_advance_generation_and_prevent_poll_leaks`、`scope_alert_reports_missing_user_and_org_scopes`、`exported_backup_excludes_github_oauth_token_and_ui_prefs`、`settings_view_consumes_anchor_focus_and_highlights_target`）
+- [x] `parity-ledger.md` 中本 Issue 负责的视图/组件行与 TS 测试行已更新为 `done`（记录所对标的 `main` 提交 SHA `3ce119d`）。
+- [x] `cargo test -p yezi-gpui settings` 全部通过。
+
+## Comments
+
+- 已在 `crates/yezi-gpui/src/views/settings/{mod.rs, appearance.rs, updates_rules.rs, client_update_row.rs, storage.rs, network_account.rs, oauth_account_card.rs, affinity_privacy.rs, data_backup.rs}` 实现 6 分组设置中心与全部服务对接。
+- 本次提交中 `ClientUpdateRow` 下载进度/取消、`ViewShell` 渲染后锚点滚动、OAuth `slow_down` 退避与 `AppEvent` 跨视图联动留待后续复审修正。

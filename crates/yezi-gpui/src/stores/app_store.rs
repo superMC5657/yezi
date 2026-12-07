@@ -23,6 +23,7 @@ use crate::stores::platform_filter::{
 };
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
+use crate::stores::starred_store::StarredSessionStore;
 use crate::stores::selectors::{
     build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
     select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
@@ -64,6 +65,7 @@ struct StartupSyncSnapshot {
     installed_apps: Vec<InstalledApp>,
     recent_views: Vec<RecentlyViewedApp>,
     oauth_user: Option<OAuthUser>,
+    host_quotas: Vec<yezi_core::models::HostQuotaEvent>,
     startup_catalog_synced: bool,
 }
 
@@ -114,6 +116,7 @@ pub struct AppStore {
     pub navigation: crate::stores::navigation::NavigationStore,
     pub search: SearchStore,
     pub enrich_cache: RepoEnrichCache,
+    pub starred_session: StarredSessionStore,
     toast_store: Option<Entity<ToastStore>>,
     icon_store: Option<Entity<IconStore>>,
     core_subs: Vec<CoreEventSubscription>,
@@ -122,6 +125,8 @@ pub struct AppStore {
     catalog_load_seq: u64,
     custom_reload_seq: u64,
     installed_hydrate_seq: u64,
+    batch_update_seq: u64,
+    pub is_refreshing_watched: bool,
 }
 
 impl EventEmitter<AppEvent> for AppStore {}
@@ -154,6 +159,7 @@ impl AppStore {
             navigation: crate::stores::navigation::NavigationStore::new(),
             search: SearchStore::new(),
             enrich_cache: RepoEnrichCache::new(),
+            starred_session: StarredSessionStore::new(),
             toast_store,
             icon_store,
             core_subs: Vec::new(),
@@ -162,6 +168,8 @@ impl AppStore {
             catalog_load_seq: 0,
             custom_reload_seq: 0,
             installed_hydrate_seq: 0,
+            batch_update_seq: 0,
+            is_refreshing_watched: false,
         };
 
         if let Some(global) = YeziGlobal::try_global(cx) {
@@ -307,6 +315,12 @@ impl AppStore {
                     oauth_facade.get_oauth_user(),
                 );
                 let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
+                let host_quotas = core
+                    .state
+                    .db()
+                    .ok()
+                    .and_then(|db| db.list_host_quotas().ok())
+                    .unwrap_or_default();
 
                 StartupSyncSnapshot {
                     settings,
@@ -321,6 +335,7 @@ impl AppStore {
                     installed_apps: installed_res.unwrap_or_default(),
                     recent_views: recent_res.unwrap_or_default(),
                     oauth_user: oauth_res.ok().flatten(),
+                    host_quotas,
                     startup_catalog_synced,
                 }
             },
@@ -340,6 +355,11 @@ impl AppStore {
                 this.library.set_installed_apps(snap.installed_apps);
                 this.catalog.set_recently_viewed(snap.recent_views);
                 this.library.oauth_user = snap.oauth_user;
+                this.starred_session
+                    .note_login(this.library.oauth_user.as_ref().map(|u| u.login.as_str()));
+                if !snap.host_quotas.is_empty() {
+                    this.library.replace_host_quotas(snap.host_quotas);
+                }
                 let catalog_ref = &this.catalog;
                 let library_ref = &this.library;
                 this.downloads
@@ -570,6 +590,8 @@ impl AppStore {
                             self.search
                                 .list_cache
                                 .patch_icon(&result.target_id, &path_str);
+                            self.starred_session
+                                .patch_icon(&result.target_id, &path_str);
                         }
                     }
                 }
@@ -616,6 +638,8 @@ impl AppStore {
         self.library
             .replace_host_quotas(snapshot.host_quotas.clone());
         self.library.oauth_user = snapshot.oauth_user.clone();
+        self.starred_session
+            .note_login(self.library.oauth_user.as_ref().map(|u| u.login.as_str()));
         cx.notify();
     }
 
@@ -908,6 +932,7 @@ impl AppStore {
 
     pub fn clear_private_search_cache(&mut self) {
         self.search.clear_private_cache(&mut self.enrich_cache);
+        self.starred_session.forget_private_queries();
     }
 
     pub fn set_online_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
@@ -1127,6 +1152,8 @@ impl AppStore {
             async move { core.oauth().get_oauth_user().await },
             |this, res, cx| {
                 this.library.oauth_user = res.ok().flatten();
+                this.starred_session
+                    .note_login(this.library.oauth_user.as_ref().map(|u| u.login.as_str()));
                 if this.library.oauth_user.is_none() {
                     this.clear_private_search_cache();
                 }
@@ -1655,14 +1682,797 @@ impl AppStore {
             }
             Err(err) => {
                 let locale = Locale::current(cx);
-                let msg = t_args(
-                    locale,
-                    "toast.watch_failed",
-                    &[("error", err.to_string().as_str())],
-                );
-                self.push_toast_internal(msg, NoticeTone::Error, cx);
+                    let msg = t_args(
+                        locale,
+                        "toast.watch_failed",
+                        &[("error", err.to_string().as_str())],
+                    );
+                    self.push_toast_internal(msg, NoticeTone::Error, cx);
+                }
             }
         }
+
+    // ── 我的应用：更新检查、下载取消、卸载/纳管、版本探测与规则变更 ─────────────────
+
+    fn installed_display_name(&self, app_id: &str) -> String {
+        let key = canonical_lookup_id(app_id);
+        self.catalog
+            .full_merged_catalog_apps
+            .iter()
+            .find(|a| canonical_lookup_id(&a.core.id) == key)
+            .map(|a| a.core.name.clone())
+            .or_else(|| {
+                self.library
+                    .installed_apps
+                    .iter()
+                    .find(|i| canonical_lookup_id(&i.app_id) == key)
+                    .map(|i| i.app_name.clone())
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| app_id.to_string())
+    }
+
+    /// 联网检查全部已装应用更新，并同步重读本地已装列表；完成 Toast 严格使用当前平台+非锁定+非隐藏口径。
+    pub fn check_for_updates_and_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.library.is_checking_updates {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        self.library.is_checking_updates = true;
+        self.library.update_check_progress = Some(yezi_core::events::UpdateCheckProgress {
+            checked: 0,
+            total: 0,
+            app_id: String::new(),
+            app_name: String::new(),
+        });
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                let installer = core.installer();
+                let updates = core.updates();
+                let (installed_res, check_res) = tokio::join!(
+                    installer.get_installed_apps(),
+                    updates.check_for_updates(true),
+                );
+                let cached = updates.get_cached_updates().ok();
+                let rules = updates.get_update_rules().ok();
+                (installed_res, check_res, cached, rules)
+            },
+            |this, (installed_res, check_res, cached_opt, rules_opt), cx| {
+                this.library.is_checking_updates = false;
+                this.library.update_check_progress = None;
+                if let Ok(apps) = installed_res {
+                    this.library.set_installed_apps(apps);
+                    this.hydrate_missing_installed_platforms(cx);
+                }
+                if let Some(rules) = rules_opt {
+                    this.library.update_rules = rules;
+                }
+                let locale = Locale::current(cx);
+                match check_res {
+                    Ok(fresh) => {
+                        this.library.updates = cached_opt.unwrap_or(fresh);
+                        let visible_count = this.sidebar_updates_count();
+                        if visible_count == 0 {
+                            this.push_toast_internal(
+                                t(locale, "toast.all_latest"),
+                                NoticeTone::Success,
+                                cx,
+                            );
+                        } else {
+                            let count_str = visible_count.to_string();
+                            this.push_toast_internal(
+                                t_args(locale, "toast.updates_found", &[("count", &count_str)]),
+                                NoticeTone::Info,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.check_failed",
+                                &[("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    /// 单个已装应用执行升级（复用 `InstallConfirm` 无校验资产门禁）。
+    pub fn apply_update(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() || self.library.installing_app_ids.contains(&key) {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let app_name = self.installed_display_name(app_id);
+        let meta = self.resolve_download_meta(&key, app_id);
+        self.downloads
+            .begin_task(app_id, crate::stores::DownloadTaskMode::Update, None, None, meta);
+        self.library.installing_app_ids.insert(key.clone());
+        cx.notify();
+
+        let id_owned = app_id.to_string();
+        spawn_core(
+            cx,
+            async move {
+                let res = core.installer().install_app(&id_owned, None, None, false).await;
+                let installed = if res.is_ok() {
+                    core.installer().get_installed_apps().await.ok()
+                } else {
+                    None
+                };
+                let cached = core.updates().get_cached_updates().ok();
+                (id_owned, key, app_name, res, installed, cached)
+            },
+            move |this, (raw_id, key, name, res, installed_opt, cached_opt), cx| {
+                this.library.installing_app_ids.remove(&key);
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(_) => {
+                        if let Some(apps) = installed_opt {
+                            this.library.set_installed_apps(apps);
+                            this.hydrate_missing_installed_platforms(cx);
+                        }
+                        if let Some(cached) = cached_opt {
+                            this.library.updates = cached;
+                        } else {
+                            this.library.remove_updates_for(&raw_id);
+                        }
+                        cx.emit(AppEvent::detail_cache_invalidate(raw_id));
+                        this.push_toast_internal(
+                            t_args(locale, "toast.update_success", &[("name", name.as_str())]),
+                            NoticeTone::Success,
+                            cx,
+                        );
+                    }
+                    Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name }) => {
+                        this.open_modal(
+                            OpenModal::InstallConfirm(InstallConfirmRequest {
+                                app_id,
+                                kind: InstallConfirmKind::UnverifiedAsset {
+                                    asset_name: (!asset_name.is_empty()).then_some(asset_name),
+                                    custom_install_dir: None,
+                                    is_update: true,
+                                },
+                            }),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.update_failed",
+                                &[("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    /// 批量更新给定可更新列表（排除已锁定/已隐藏/跨平台项）。
+    pub fn batch_update_all(&mut self, targets: Vec<UpdateItem>, cx: &mut Context<Self>) {
+        if self.library.is_updating_all || targets.is_empty() {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        self.batch_update_seq = self.batch_update_seq.wrapping_add(1);
+        let seq = self.batch_update_seq;
+        self.library.is_updating_all = true;
+        for u in &targets {
+            let k = canonical_lookup_id(&u.app_id);
+            let meta = self.resolve_download_meta(&k, &u.app_id);
+            self.downloads.begin_task(
+                &u.app_id,
+                crate::stores::DownloadTaskMode::Update,
+                None,
+                None,
+                meta,
+            );
+            if !k.is_empty() {
+                self.library.installing_app_ids.insert(k);
+            }
+        }
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                let mut success_count = 0usize;
+                let mut fail_count = 0usize;
+                let mut unverified: Vec<(String, String)> = Vec::new();
+                for item in &targets {
+                    match core
+                        .installer()
+                        .install_app(&item.app_id, None, None, false)
+                        .await
+                    {
+                        Ok(_) => success_count += 1,
+                        Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name }) => {
+                            unverified.push((app_id, asset_name));
+                            fail_count += 1;
+                        }
+                        Err(_) => fail_count += 1,
+                    }
+                }
+                let installed = core.installer().get_installed_apps().await.ok();
+                let cached = core.updates().get_cached_updates().ok();
+                (targets, success_count, fail_count, unverified, installed, cached)
+            },
+            move |this, (targets, ok_count, fail_count, unverified, installed_opt, cached_opt), cx| {
+                if this.batch_update_seq != seq {
+                    return;
+                }
+                this.library.is_updating_all = false;
+                for u in &targets {
+                    this.library
+                        .installing_app_ids
+                        .remove(&canonical_lookup_id(&u.app_id));
+                }
+                if let Some(apps) = installed_opt {
+                    this.library.set_installed_apps(apps);
+                    this.hydrate_missing_installed_platforms(cx);
+                }
+                if let Some(cached) = cached_opt {
+                    this.library.updates = cached;
+                }
+                let locale = Locale::current(cx);
+                if fail_count == 0 {
+                    let count_str = ok_count.to_string();
+                    this.push_toast_internal(
+                        t_args(locale, "toast.batch_update_success", &[("count", &count_str)]),
+                        NoticeTone::Success,
+                        cx,
+                    );
+                } else {
+                    let s = ok_count.to_string();
+                    let f = fail_count.to_string();
+                    this.push_toast_internal(
+                        t_args(
+                            locale,
+                            "toast.batch_update_partial",
+                            &[("success", &s), ("fail", &f)],
+                        ),
+                        NoticeTone::Warning,
+                        cx,
+                    );
+                    if let Some((app_id, asset_name)) = unverified.into_iter().next() {
+                        this.open_modal(
+                            OpenModal::InstallConfirm(InstallConfirmRequest {
+                                app_id,
+                                kind: InstallConfirmKind::UnverifiedAsset {
+                                    asset_name: (!asset_name.is_empty()).then_some(asset_name),
+                                    custom_install_dir: None,
+                                    is_update: true,
+                                },
+                            }),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn cancel_download(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        self.downloads.set_cancelling(app_id, true);
+        cx.notify();
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            if let Err(err) = global.core.installer().cancel_download(app_id) {
+                self.downloads.set_cancelling(app_id, false);
+                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn dismiss_download_task(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        self.downloads.dismiss_task(app_id);
+        cx.notify();
+    }
+
+    pub fn clear_finished_downloads(&mut self, cx: &mut Context<Self>) {
+        self.downloads.clear_finished();
+        cx.notify();
+    }
+
+    pub fn retry_download_task(
+        &mut self,
+        task: crate::stores::DownloadTaskItem,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let asset_name = (!task.asset_name.trim().is_empty()).then(|| task.asset_name.clone());
+        let raw_id = task.raw_app_id.clone();
+        let meta = crate::stores::DownloadTaskMeta {
+            app_name: task.app_name.clone(),
+            icon: task.icon.clone(),
+            icon_bg: task.icon_bg.clone(),
+        };
+        match task.mode {
+            crate::stores::DownloadTaskMode::DownloadOnly => {
+                self.downloads.begin_task(
+                    &raw_id,
+                    crate::stores::DownloadTaskMode::DownloadOnly,
+                    asset_name.as_deref(),
+                    None,
+                    meta,
+                );
+                cx.notify();
+                spawn_core(
+                    cx,
+                    async move {
+                        core.installer()
+                            .download_asset(&raw_id, asset_name.as_deref())
+                            .await
+                    },
+                    move |this, res, cx| {
+                        match res {
+                            Ok(dl) => this.downloads.mark_completed(&task.raw_app_id, &dl),
+                            Err(err) => {
+                                this.downloads.mark_error(&task.raw_app_id, err.to_string());
+                            }
+                        }
+                        cx.notify();
+                    },
+                )
+                .detach();
+            }
+            crate::stores::DownloadTaskMode::Update => self.apply_update(&raw_id, cx),
+            crate::stores::DownloadTaskMode::Install => self.quick_install(&raw_id, cx),
+        }
+    }
+
+    pub fn uninstall_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() || self.library.uninstalling_app_ids.contains(&key) {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let app_name = self.installed_display_name(app_id);
+        self.library.uninstalling_app_ids.insert(key.clone());
+        cx.notify();
+        let id_owned = app_id.to_string();
+        spawn_core(
+            cx,
+            async move {
+                let res = core.installer().uninstall_app(&id_owned).await;
+                let installed = if res.is_ok() {
+                    core.installer().get_installed_apps().await.ok()
+                } else {
+                    None
+                };
+                let cached = core.updates().get_cached_updates().ok();
+                (id_owned, key, app_name, res, installed, cached)
+            },
+            |this, (raw_id, key, name, res, installed_opt, cached_opt), cx| {
+                this.library.uninstalling_app_ids.remove(&key);
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(true) => {
+                        if let Some(apps) = installed_opt {
+                            this.library.set_installed_apps(apps);
+                        } else {
+                            this.library
+                                .installed_apps
+                                .retain(|a| canonical_lookup_id(&a.app_id) != key);
+                        }
+                        if let Some(cached) = cached_opt {
+                            this.library.updates = cached;
+                        } else {
+                            this.library.remove_updates_for(&raw_id);
+                        }
+                        this.push_toast_internal(
+                            t_args(locale, "toast.uninstall_success", &[("name", name.as_str())]),
+                            NoticeTone::Success,
+                            cx,
+                        );
+                    }
+                    Ok(false) => {
+                        this.push_toast_internal(
+                            t(locale, "toast.uninstall_cancelled"),
+                            NoticeTone::Info,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.uninstall_failed",
+                                &[("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn unmanage_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let app_name = self.installed_display_name(app_id);
+        let locale = Locale::current(cx);
+        match global.core.installer().unmanage_app(app_id) {
+            Ok(_) => {
+                self.library
+                    .installed_apps
+                    .retain(|a| canonical_lookup_id(&a.app_id) != key);
+                self.library.remove_updates_for(app_id);
+                self.push_toast_internal(
+                    t_args(locale, "toast.unmanage_success", &[("name", app_name.as_str())]),
+                    NoticeTone::Success,
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.push_toast_internal(
+                    t_args(
+                        locale,
+                        "toast.uninstall_failed",
+                        &[("error", err.to_string().as_str())],
+                    ),
+                    NoticeTone::Error,
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub fn probe_app_version(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let app_name = self.installed_display_name(app_id);
+        let id_owned = app_id.to_string();
+        let key = canonical_lookup_id(app_id);
+        spawn_core(
+            cx,
+            async move {
+                let res = core.installer().probe_app_version(&id_owned).await;
+                let installed = if res.is_ok() {
+                    core.installer().get_installed_apps().await.ok()
+                } else {
+                    None
+                };
+                let updates = if res.is_ok() {
+                    core.updates().check_for_updates(false).await.ok()
+                } else {
+                    None
+                };
+                (key, app_name, res, installed, updates)
+            },
+            |this, (_key, name, res, installed_opt, updates_opt), cx| {
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(ver) => {
+                        if let Some(apps) = installed_opt {
+                            this.library.set_installed_apps(apps);
+                        }
+                        if let Some(updates) = updates_opt {
+                            this.library.updates = updates;
+                        }
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.probe_version_success",
+                                &[("name", name.as_str()), ("version", ver.as_str())],
+                            ),
+                            NoticeTone::Success,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.probe_version_failed",
+                                &[("name", name.as_str()), ("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn set_app_version(
+        &mut self,
+        app_id: &str,
+        version: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        let app_name = self.installed_display_name(app_id);
+        let id_owned = app_id.to_string();
+        let ver_owned = version.to_string();
+        spawn_core(
+            cx,
+            async move {
+                let res = core.installer().set_app_version(&id_owned, &ver_owned).await;
+                let installed = if res.is_ok() {
+                    core.installer().get_installed_apps().await.ok()
+                } else {
+                    None
+                };
+                let updates = if res.is_ok() {
+                    core.updates().check_for_updates(false).await.ok()
+                } else {
+                    None
+                };
+                (app_name, res, installed, updates)
+            },
+            |this, (name, res, installed_opt, updates_opt), cx| {
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(saved) => {
+                        if let Some(apps) = installed_opt {
+                            this.library.set_installed_apps(apps);
+                        }
+                        if let Some(updates) = updates_opt {
+                            this.library.updates = updates;
+                        }
+                        let msg = if saved.trim().is_empty() {
+                            t_args(
+                                locale,
+                                "toast.clear_version_success",
+                                &[("name", name.as_str())],
+                            )
+                        } else {
+                            t_args(
+                                locale,
+                                "toast.set_version_success",
+                                &[("name", name.as_str()), ("version", saved.as_str())],
+                            )
+                        };
+                        this.push_toast_internal(msg, NoticeTone::Success, cx);
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "toast.set_version_failed",
+                                &[("name", name.as_str()), ("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn set_app_frozen(
+        &mut self,
+        app_id: &str,
+        is_frozen: bool,
+        silent_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let locale = Locale::current(cx);
+        match global.core.updates().set_app_frozen(app_id, is_frozen) {
+            Ok(_) => {
+                if let Ok(rules) = global.core.updates().get_update_rules() {
+                    self.library.update_rules = rules;
+                }
+                if let Ok(cached) = global.core.updates().get_cached_updates() {
+                    self.library.updates = cached;
+                }
+                if !silent_toast {
+                    let key = if is_frozen {
+                        "toast.rule_locked"
+                    } else {
+                        "toast.rule_unlocked"
+                    };
+                    self.push_toast_internal(
+                        t_args(locale, key, &[("id", app_id)]),
+                        NoticeTone::Success,
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+            }
+        }
+    }
+
+    pub fn set_app_skip_version(
+        &mut self,
+        app_id: &str,
+        version: Option<&str>,
+        silent_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let locale = Locale::current(cx);
+        match global.core.updates().set_app_skip_version(app_id, version) {
+            Ok(_) => {
+                if let Ok(rules) = global.core.updates().get_update_rules() {
+                    self.library.update_rules = rules;
+                }
+                if let Ok(cached) = global.core.updates().get_cached_updates() {
+                    self.library.updates = cached;
+                }
+                if !silent_toast {
+                    let msg = match version {
+                        Some(v) => t_args(locale, "toast.skip_version", &[("id", app_id), ("version", v)]),
+                        None => t_args(locale, "toast.restore_rules", &[("id", app_id)]),
+                    };
+                    self.push_toast_internal(msg, NoticeTone::Success, cx);
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+            }
+        }
+    }
+
+    // ── 收藏 / 关注：未收录批量水合、提醒确认与刷新 ──────────────────────────
+
+    pub fn dismiss_watch_notification(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let key = canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return;
+        }
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            if let Err(err) = global.core.social().dismiss_watch_notification(app_id) {
+                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                return;
+            }
+            if let Ok(dismissed) = global.core.social().get_dismissed_watch_notifications() {
+                self.library.dismissed_watches = dismissed;
+            }
+        }
+        self.library
+            .watch_notifications
+            .retain(|n| canonical_lookup_id(&n.app_id) != key);
+        cx.notify();
+    }
+
+    pub fn refresh_watched_updates(&mut self, cx: &mut Context<Self>) {
+        if self.is_refreshing_watched {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        self.is_refreshing_watched = true;
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move { core.social().check_watched_updates(true).await },
+            |this, res, cx| {
+                this.is_refreshing_watched = false;
+                let locale = Locale::current(cx);
+                match res {
+                    Ok(pending) => {
+                        this.library.merge_watch_notifications(pending);
+                    }
+                    Err(err) => {
+                        this.push_toast_internal(
+                            t_args(
+                                locale,
+                                "favorites.refresh_watched_failed",
+                                &[("error", err.to_string().as_str())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    // ── 设置持久化（失败原地回滚并反馈） ──────────────────────────────────────
+
+    /// 持久化单个设置项并即时应用全局外观/语言/缩放/目录开关；失败时回滚原值并提示。
+    pub fn save_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: Option<&mut gpui::Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return Err("CoreRuntime unavailable".to_string());
+        };
+        let core = Arc::clone(&global.core);
+        if let Err(err) = core.settings().save_setting(key, value) {
+            let msg = err.to_string();
+            let locale = Locale::current(cx);
+            self.push_toast_internal(
+                t_args(locale, "settings.persist_failed", &[("error", msg.as_str())]),
+                NoticeTone::Error,
+                cx,
+            );
+            return Err(msg);
+        }
+        if let Ok(map) = core.settings().get_settings() {
+            self.library.apply_persisted_settings(&map);
+        }
+        self.catalog
+            .set_show_custom(self.library.settings.show_custom);
+        Locale::set(cx, self.library.settings.language);
+        if YeziTheme::try_global(cx).is_some() {
+            match window {
+                Some(win) => {
+                    set_theme_preference(self.library.settings.theme, Some(win), cx);
+                    set_ui_scale(self.library.settings.ui_scale, Some(win), cx);
+                    set_font_scale(self.library.settings.font_scale, Some(win), cx);
+                }
+                None => {
+                    set_theme_preference(self.library.settings.theme, None, cx);
+                    set_ui_scale(self.library.settings.ui_scale, None, cx);
+                    set_font_scale(self.library.settings.font_scale, None, cx);
+                }
+            }
+        }
+        if key == "enable_local_affinity" || key == "enable_github_affinity" {
+            cx.emit(AppEvent::AffinityUpdated);
+        }
+        cx.notify();
+        Ok(())
     }
 
     // ── 派生选择器（委托 `selectors.rs`，全站同源闭合） ────────────────────────

@@ -1,10 +1,14 @@
 //! 主窗口视图路由注册表与 [`ViewShell`] 容器（Group 3 / 4 各视图实现后在此注册替换占位面板）。
 
 pub mod categories;
+pub mod favorites;
 pub mod featured;
+pub mod installed;
 pub mod latest;
 pub mod launchpad;
+pub mod pending;
 pub mod search;
+pub mod settings;
 pub mod trends;
 pub mod view_shell;
 
@@ -88,6 +92,56 @@ pub struct ViewRouter {
 impl ViewRouter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 预注册全量主窗口视图（Group 3 六大发现/内容视图 + Group 4 四大管理/设置视图），均按首次访问惰性创建。
+    pub fn with_all_routes() -> Self {
+        let installed: Rc<RefCell<Option<Entity<installed::InstalledView>>>> =
+            Rc::new(RefCell::new(None));
+        let favorites: Rc<RefCell<Option<Entity<favorites::FavoritesView>>>> =
+            Rc::new(RefCell::new(None));
+        let pending: Rc<RefCell<Option<Entity<pending::PendingView>>>> =
+            Rc::new(RefCell::new(None));
+        let settings: Rc<RefCell<Option<Entity<settings::SettingsView>>>> =
+            Rc::new(RefCell::new(None));
+
+        Self::with_discovery_routes()
+            .with_route(ViewRoute::Installed, move |store, window, cx| {
+                let entity = installed
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| installed::InstalledView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Favorites, move |store, window, cx| {
+                let entity = favorites
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| favorites::FavoritesView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Pending, move |store, window, cx| {
+                let entity = pending
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| pending::PendingView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Settings, move |store, window, cx| {
+                let entity = settings
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| settings::SettingsView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
     }
 
     /// 预注册 Group 3 六大发现与内容视图（精选、搜索结果、最新入库、分类、趋势榜、广场），均按首次访问惰性创建，确保 `Launchpad` 等按需视图不在启动阶段发起请求。
