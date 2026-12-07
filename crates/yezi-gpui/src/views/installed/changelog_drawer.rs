@@ -41,7 +41,10 @@ pub fn render_changelog_drawer(
     };
 
     v_flex()
-        .id(SharedString::from(format!("changelog-drawer-{}", update.app_id)))
+        .id(SharedString::from(format!(
+            "changelog-drawer-{}",
+            update.app_id
+        )))
         .w_full()
         .gap(px(8.0))
         .px(px(16.0))
@@ -63,23 +66,26 @@ pub fn render_changelog_drawer(
                         .child(header_title),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("changelog-detail-{}", update.app_id)))
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::ExternalLink).size(px(11.0)))
-                        .label(t(locale, "installed.open_app_detail"))
-                        .on_click(move |_, _, cx| {
-                            app_store.update(cx, |s, cx| {
-                                s.open_modal(
-                                    OpenModal::AppDetail {
-                                        app_id: app_id.clone(),
-                                        force_refresh: false,
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
+                    Button::new(SharedString::from(format!(
+                        "changelog-detail-{}",
+                        update.app_id
+                    )))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(11.0)))
+                    .label(t(locale, "installed.open_app_detail"))
+                    .on_click(move |_, _, cx| {
+                        app_store.update(cx, |s, cx| {
+                            s.open_modal(
+                                OpenModal::AppDetail {
+                                    app_id: app_id.clone(),
+                                    force_refresh: false,
+                                },
+                                cx,
+                            );
+                        });
+                    }),
                 ),
         )
         .when(lines.is_empty(), |this| {
@@ -91,19 +97,15 @@ pub fn render_changelog_drawer(
             )
         })
         .when(!lines.is_empty(), |this| {
-            this.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.0))
-                    .max_h(px(220.0))
-                    .children(lines.into_iter().map(|line| {
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .line_height(relative(1.45))
-                            .child(line)
-                    })),
-            )
+            this.child(v_flex().w_full().gap(px(4.0)).max_h(px(220.0)).children(
+                lines.into_iter().map(|line| {
+                    div()
+                        .text_size(theme.typography.sm)
+                        .text_color(palette.text_primary)
+                        .line_height(relative(1.45))
+                        .child(line)
+                }),
+            ))
         })
         .into_any_element()
 }

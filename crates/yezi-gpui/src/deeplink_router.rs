@@ -5,9 +5,7 @@
 //! - 守住安全边界：`install` 必压入 `InstallConfirmKind::DeepLink`，`collection` 仅开预览，未知视图静默忽略。
 
 use crate::app_runtime::YeziGlobal;
-use crate::stores::{
-    AppStore, InstallConfirmKind, InstallConfirmRequest, OpenModal, ViewType,
-};
+use crate::stores::{AppStore, InstallConfirmKind, InstallConfirmRequest, OpenModal, ViewType};
 use crate::theme::NoticeTone;
 use gpui::{App, AppContext as _, Context, Entity, Global};
 use std::collections::VecDeque;
@@ -42,8 +40,7 @@ impl DeepLinkRouter {
     }
 
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<GlobalDeepLinkRouter>()
-            .map(|g| g.0.clone())
+        cx.try_global::<GlobalDeepLinkRouter>().map(|g| g.0.clone())
     }
 
     pub fn queued_len(&self) -> usize {
@@ -196,7 +193,9 @@ mod tests {
 
         // 3. DeveloperProfile
         cx.update(|cx| {
-            router.update(cx, |r, cx| r.dispatch_raw_url("yezi://developer/octocat", cx));
+            router.update(cx, |r, cx| {
+                r.dispatch_raw_url("yezi://developer/octocat", cx)
+            });
             assert_eq!(
                 store.read(cx).navigation.top_modal(),
                 Some(&OpenModal::DeveloperProfile {
@@ -207,14 +206,31 @@ mod tests {
 
         // 4. OpenView (including `updates` alias) & unknown view silently ignored
         cx.update(|cx| {
-            let toast_before = store.read(cx).toast_store().unwrap().read(cx).toasts().len();
+            let toast_before = store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len();
             router.update(cx, |r, cx| r.dispatch_raw_url("yezi://view/updates", cx));
             assert_eq!(store.read(cx).current_view(), ViewType::Installed);
-            assert_eq!(store.read(cx).navigation.view_focus, Some(ViewFocus::Updates));
+            assert_eq!(
+                store.read(cx).navigation.view_focus,
+                Some(ViewFocus::Updates)
+            );
 
-            router.update(cx, |r, cx| r.dispatch_raw_url("yezi://view/doesnotexist", cx));
+            router.update(cx, |r, cx| {
+                r.dispatch_raw_url("yezi://view/doesnotexist", cx)
+            });
             assert_eq!(store.read(cx).current_view(), ViewType::Installed);
-            let toast_after = store.read(cx).toast_store().unwrap().read(cx).toasts().len();
+            let toast_after = store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len();
             assert_eq!(toast_after, toast_before);
         });
 
@@ -256,7 +272,9 @@ mod tests {
 
         // 7. InstallApp triggers blocking InstallConfirmDialog::DeepLink; new deep links queue until settled
         cx.update(|cx| {
-            router.update(cx, |r, cx| r.dispatch_raw_url("yezi://install/acme/target", cx));
+            router.update(cx, |r, cx| {
+                r.dispatch_raw_url("yezi://install/acme/target", cx)
+            });
             assert!(store.read(cx).has_blocking_modal());
             assert_eq!(
                 store.read(cx).navigation.top_modal(),
@@ -293,12 +311,33 @@ mod tests {
 
         // 8. Invalid URL pushes error Toast
         cx.update(|cx| {
-            let before = store.read(cx).toast_store().unwrap().read(cx).toasts().len();
-            router.update(cx, |r, cx| r.dispatch_raw_url("https://not-yezi.example", cx));
-            let after = store.read(cx).toast_store().unwrap().read(cx).toasts().len();
+            let before = store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len();
+            router.update(cx, |r, cx| {
+                r.dispatch_raw_url("https://not-yezi.example", cx)
+            });
+            let after = store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len();
             assert_eq!(after, before + 1);
             assert_eq!(
-                store.read(cx).toast_store().unwrap().read(cx).current().unwrap().tone,
+                store
+                    .read(cx)
+                    .toast_store()
+                    .unwrap()
+                    .read(cx)
+                    .current()
+                    .unwrap()
+                    .tone,
                 NoticeTone::Error
             );
         });

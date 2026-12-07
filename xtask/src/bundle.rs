@@ -1,0 +1,761 @@
+use crate::sign::{decode_secret_key, sign_file_with_key};
+use crate::workspace::{
+    active_channel, repo_root, run_checked, workspace_version, ReleaseChannel, BUNDLE_ID,
+    DEB_PACKAGE_NAME, HOMEPAGE, MAIN_BINARY_NAME, MANUFACTURER, PRODUCT_NAME,
+};
+use anyhow::{bail, Context, Result};
+use clap::{Args, ValueEnum};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BundleTarget {
+    Windows,
+    Macos,
+    Linux,
+}
+
+#[derive(Debug, Args)]
+pub struct BundleArgs {
+    /// Target platform to bundle (defaults to host OS).
+    #[arg(long, value_enum)]
+    pub target: Option<BundleTarget>,
+    /// Target architecture override (e.g., x64, aarch64, all).
+    #[arg(long)]
+    pub arch: Option<String>,
+    /// Comma-separated bundle kinds (e.g., nsis | app,dmg | deb,appimage).
+    #[arg(long)]
+    pub bundles: Option<String>,
+    /// Skip `cargo build --release` and reuse existing binary.
+    #[arg(long)]
+    pub no_build: bool,
+    /// Override path to the built `yezi` binary (implies --no-build when set).
+    #[arg(long)]
+    pub binary: Option<PathBuf>,
+    /// Sign produced updater artifacts with `TAURI_SIGNING_PRIVATE_KEY`.
+    #[arg(long)]
+    pub sign: bool,
+}
+
+pub fn run(args: BundleArgs) -> Result<()> {
+    let root = repo_root()?;
+    let version = workspace_version(&root)?;
+    let channel = active_channel(&root)?;
+
+    let target = match args.target {
+        Some(t) => t,
+        None => match std::env::consts::OS {
+            "windows" => BundleTarget::Windows,
+            "macos" => BundleTarget::Macos,
+            "linux" => BundleTarget::Linux,
+            other => bail!("unsupported host OS for default bundle target: {other}"),
+        },
+    };
+
+    let signing_key = if args.sign {
+        let raw_key = std::env::var("TAURI_SIGNING_PRIVATE_KEY")
+            .context("--sign requires TAURI_SIGNING_PRIVATE_KEY environment variable")?;
+        let pw = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").ok();
+        Some(decode_secret_key(&raw_key, pw.as_deref())?)
+    } else {
+        None
+    };
+
+    let produced = match target {
+        BundleTarget::Windows => bundle_windows(&root, &version, channel, &args)?,
+        BundleTarget::Macos => bundle_macos(&root, &version, channel, &args)?,
+        BundleTarget::Linux => bundle_linux(&root, &version, channel, &args)?,
+    };
+
+    if let Some(sk) = signing_key.as_ref() {
+        for artifact in &produced {
+            if artifact.signable {
+                let sig_b64 = sign_file_with_key(&artifact.path, sk)?;
+                let mut sig_os = artifact.path.as_os_str().to_os_string();
+                sig_os.push(".sig");
+                let sig_path = PathBuf::from(sig_os);
+                std::fs::write(&sig_path, sig_b64)
+                    .with_context(|| format!("write signature {}", sig_path.display()))?;
+                println!("Signed -> {}", sig_path.display());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct BundleArtifact {
+    pub path: PathBuf,
+    pub signable: bool,
+}
+
+fn bundle_windows(
+    root: &Path,
+    version: &str,
+    channel: ReleaseChannel,
+    args: &BundleArgs,
+) -> Result<Vec<BundleArtifact>> {
+    let binary_path = match &args.binary {
+        Some(p) => p.clone(),
+        None => {
+            if !args.no_build {
+                let mut cmd = Command::new("cargo");
+                cmd.current_dir(root)
+                    .args(["build", "--release", "-p", "yezi-gpui"]);
+                run_checked(&mut cmd, "cargo build --release -p yezi-gpui")?;
+            }
+            root.join("target").join("release").join("yezi.exe")
+        }
+    };
+    if !binary_path.is_file() {
+        bail!(
+            "Windows release binary not found: {}",
+            binary_path.display()
+        );
+    }
+
+    let makensis = find_makensis()?;
+    let nsis_dir = root
+        .join("target")
+        .join("release")
+        .join("bundle")
+        .join("nsis");
+    std::fs::create_dir_all(&nsis_dir)?;
+
+    let out_file = nsis_dir.join(format!("{PRODUCT_NAME}_{version}_x64-setup.exe"));
+    let win_pkg_dir = root.join("packaging").join("windows");
+    let nsi_script = win_pkg_dir.join("installer.nsi");
+    let icon_ico = root.join("packaging").join("icons").join("icon.ico");
+    let license_path = root.join("LICENSE");
+
+    let binary_size_kb = std::fs::metadata(&binary_path)?.len().div_ceil(1024).max(1);
+    let version_with_build = numeric_version_with_build(version);
+    let register_deeplink = if channel.is_stable() { "1" } else { "0" };
+
+    let mut cmd = Command::new(&makensis);
+    cmd.current_dir(&win_pkg_dir);
+    cmd.arg("/V3");
+    cmd.arg(format!("-DPACKAGING_WIN_DIR={}", win_pkg_dir.display()));
+    cmd.arg(format!("-DMANUFACTURER={MANUFACTURER}"));
+    cmd.arg(format!("-DPRODUCTNAME={PRODUCT_NAME}"));
+    cmd.arg(format!("-DVERSION={version}"));
+    cmd.arg(format!("-DVERSIONWITHBUILD={version_with_build}"));
+    cmd.arg(format!("-DHOMEPAGE={HOMEPAGE}"));
+    cmd.arg("-DINSTALLMODE=currentUser");
+    if license_path.is_file() {
+        cmd.arg(format!("-DLICENSE={}", license_path.display()));
+    }
+    cmd.arg(format!("-DINSTALLERICON={}", icon_ico.display()));
+    cmd.arg(format!("-DUNINSTALLERICON={}", icon_ico.display()));
+    cmd.arg(format!("-DMAINBINARYNAME={MAIN_BINARY_NAME}"));
+    cmd.arg(format!("-DMAINBINARYSRCPATH={}", binary_path.display()));
+    cmd.arg(format!("-DBUNDLEID={BUNDLE_ID}"));
+    cmd.arg(format!("-DCOPYRIGHT={}", crate::workspace::COPYRIGHT));
+    cmd.arg(format!("-DOUTFILE={}", out_file.display()));
+    cmd.arg("-DARCH=x64");
+    cmd.arg("-DALLOWDOWNGRADES=true");
+    cmd.arg("-DDISPLAYLANGUAGESELECTOR=false");
+    cmd.arg(format!("-DESTIMATEDSIZE={binary_size_kb}"));
+    cmd.arg("-DSTARTMENUFOLDER=");
+    cmd.arg(format!("-DREGISTER_DEEPLINK={register_deeplink}"));
+    cmd.arg(&nsi_script);
+
+    run_checked(&mut cmd, "makensis")?;
+    if !out_file.is_file() {
+        bail!("makensis did not produce {}", out_file.display());
+    }
+    println!("Built Windows NSIS installer -> {}", out_file.display());
+
+    Ok(vec![BundleArtifact {
+        path: out_file,
+        signable: true,
+    }])
+}
+
+fn bundle_macos(
+    root: &Path,
+    version: &str,
+    channel: ReleaseChannel,
+    args: &BundleArgs,
+) -> Result<Vec<BundleArtifact>> {
+    let arches: Vec<(&str, &str)> = match args.arch.as_deref().unwrap_or("all") {
+        "aarch64" | "arm64" => vec![("aarch64-apple-darwin", "aarch64")],
+        "x64" | "x86_64" => vec![("x86_64-apple-darwin", "x64")],
+        "all" => vec![
+            ("aarch64-apple-darwin", "aarch64"),
+            ("x86_64-apple-darwin", "x64"),
+        ],
+        other => bail!("unsupported macOS arch '{other}' (expected aarch64, x64, or all)"),
+    };
+
+    let want_kinds = parse_bundle_kinds(args.bundles.as_deref(), &["app", "dmg"]);
+    let want_app = want_kinds.iter().any(|k| k == "app");
+    let want_dmg = want_kinds.iter().any(|k| k == "dmg");
+
+    let mut artifacts = Vec::new();
+    let plist_template = std::fs::read_to_string(root.join("packaging/macos/Info.plist"))
+        .context("read packaging/macos/Info.plist")?;
+    let icns_path = root.join("packaging/icons/icon.icns");
+
+    for (rust_target, arch_tag) in arches {
+        let binary_path = match &args.binary {
+            Some(p) => p.clone(),
+            None => {
+                if !args.no_build {
+                    let mut cmd = Command::new("cargo");
+                    cmd.current_dir(root).args([
+                        "build",
+                        "--release",
+                        "--target",
+                        rust_target,
+                        "-p",
+                        "yezi-gpui",
+                    ]);
+                    run_checked(&mut cmd, &format!("cargo build --target {rust_target}"))?;
+                }
+                root.join("target")
+                    .join(rust_target)
+                    .join("release")
+                    .join(MAIN_BINARY_NAME)
+            }
+        };
+        if !binary_path.is_file() {
+            bail!("macOS release binary not found: {}", binary_path.display());
+        }
+
+        let bundle_base = root
+            .join("target")
+            .join(rust_target)
+            .join("release")
+            .join("bundle");
+        let macos_dir = bundle_base.join("macos");
+        let app_dir = macos_dir.join(format!("{PRODUCT_NAME}.app"));
+        assemble_macos_app_bundle(
+            &app_dir,
+            &binary_path,
+            &icns_path,
+            &plist_template,
+            version,
+            channel,
+        )?;
+
+        if want_app {
+            let tar_gz_path =
+                macos_dir.join(format!("{PRODUCT_NAME}_{version}_{arch_tag}.app.tar.gz"));
+            write_app_tar_gz(&app_dir, &tar_gz_path)?;
+            println!("Built macOS updater tarball -> {}", tar_gz_path.display());
+            artifacts.push(BundleArtifact {
+                path: tar_gz_path,
+                signable: true,
+            });
+        }
+
+        if want_dmg {
+            if std::env::consts::OS != "macos" {
+                bail!("building .dmg requires macOS `hdiutil`");
+            }
+            let dmg_dir = bundle_base.join("dmg");
+            std::fs::create_dir_all(&dmg_dir)?;
+            let dmg_path = dmg_dir.join(format!("{PRODUCT_NAME}_{version}_{arch_tag}.dmg"));
+            create_macos_dmg(&app_dir, &dmg_path)?;
+            println!("Built macOS DMG -> {}", dmg_path.display());
+            artifacts.push(BundleArtifact {
+                path: dmg_path,
+                signable: false,
+            });
+        }
+    }
+
+    Ok(artifacts)
+}
+
+pub fn render_macos_info_plist(template: &str, version: &str, channel: ReleaseChannel) -> String {
+    let short_version = version.split('-').next().unwrap_or(version);
+    let url_types = if channel.is_stable() {
+        format!(
+            "<key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{BUNDLE_ID}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n        <string>yezi</string>\n      </array>\n    </dict>\n  </array>"
+        )
+    } else {
+        String::new()
+    };
+
+    template
+        .replace("@PRODUCT_NAME@", PRODUCT_NAME)
+        .replace("@EXECUTABLE@", MAIN_BINARY_NAME)
+        .replace("@BUNDLE_ID@", BUNDLE_ID)
+        .replace("@SHORT_VERSION@", short_version)
+        .replace("@VERSION@", version)
+        .replace("@URL_TYPES@", &url_types)
+}
+
+pub fn assemble_macos_app_bundle(
+    app_dir: &Path,
+    binary_path: &Path,
+    icns_path: &Path,
+    plist_template: &str,
+    version: &str,
+    channel: ReleaseChannel,
+) -> Result<()> {
+    if app_dir.exists() {
+        std::fs::remove_dir_all(app_dir)?;
+    }
+    let contents = app_dir.join("Contents");
+    let macos_bin_dir = contents.join("MacOS");
+    let resources_dir = contents.join("Resources");
+    std::fs::create_dir_all(&macos_bin_dir)?;
+    std::fs::create_dir_all(&resources_dir)?;
+
+    let dst_bin = macos_bin_dir.join(MAIN_BINARY_NAME);
+    std::fs::copy(binary_path, &dst_bin)
+        .with_context(|| format!("copy binary to {}", dst_bin.display()))?;
+    set_executable(&dst_bin)?;
+
+    std::fs::copy(icns_path, resources_dir.join("icon.icns"))
+        .with_context(|| format!("copy icon.icns from {}", icns_path.display()))?;
+
+    let plist_rendered = render_macos_info_plist(plist_template, version, channel);
+    std::fs::write(contents.join("Info.plist"), plist_rendered)?;
+    Ok(())
+}
+
+pub fn write_app_tar_gz(app_dir: &Path, tar_gz_path: &Path) -> Result<()> {
+    if let Some(parent) = tar_gz_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(tar_gz_path)?;
+    let enc = GzEncoder::new(file, Compression::default());
+    let mut tar_builder = tar::Builder::new(enc);
+
+    let app_name = app_dir.file_name().context("missing .app directory name")?;
+    append_dir_recursive(
+        &mut tar_builder,
+        app_dir,
+        Path::new(app_name),
+        MAIN_BINARY_NAME,
+    )?;
+    let enc = tar_builder.into_inner()?;
+    enc.finish()?;
+    Ok(())
+}
+
+fn append_dir_recursive<W: Write>(
+    builder: &mut tar::Builder<W>,
+    src_dir: &Path,
+    tar_prefix: &Path,
+    exec_name: &str,
+) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(src_dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let rel = tar_prefix.join(&name);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_mode(0o755);
+            header.set_size(0);
+            builder.append_data(&mut header, &rel, std::io::empty())?;
+            append_dir_recursive(builder, &path, &rel, exec_name)?;
+        } else if meta.is_file() {
+            let mut f = std::fs::File::open(&path)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(meta.len());
+            let is_exec = name == exec_name || path.parent().is_some_and(|p| p.ends_with("MacOS"));
+            header.set_mode(if is_exec { 0o755 } else { 0o644 });
+            header.set_cksum();
+            builder.append_data(&mut header, &rel, &mut f)?;
+        }
+    }
+    Ok(())
+}
+
+fn create_macos_dmg(app_dir: &Path, dmg_path: &Path) -> Result<()> {
+    let staging = dmg_path
+        .parent()
+        .context("dmg parent")?
+        .join("_dmg_staging");
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    std::fs::create_dir_all(&staging)?;
+
+    let staged_app = staging.join(format!("{PRODUCT_NAME}.app"));
+    let mut ditto_cmd = Command::new("ditto");
+    ditto_cmd.arg(app_dir).arg(&staged_app);
+    run_checked(&mut ditto_cmd, "ditto .app into dmg staging")?;
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/Applications", staging.join("Applications"))?;
+
+    if dmg_path.exists() {
+        std::fs::remove_file(dmg_path)?;
+    }
+    let mut hdiutil = Command::new("hdiutil");
+    hdiutil
+        .args(["create", "-volname", PRODUCT_NAME, "-srcfolder"])
+        .arg(&staging)
+        .args(["-ov", "-format", "UDZO"])
+        .arg(dmg_path);
+    run_checked(&mut hdiutil, "hdiutil create")?;
+
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(())
+}
+
+fn bundle_linux(
+    root: &Path,
+    version: &str,
+    channel: ReleaseChannel,
+    args: &BundleArgs,
+) -> Result<Vec<BundleArtifact>> {
+    let binary_path = match &args.binary {
+        Some(p) => p.clone(),
+        None => {
+            if !args.no_build {
+                let mut cmd = Command::new("cargo");
+                cmd.current_dir(root)
+                    .args(["build", "--release", "-p", "yezi-gpui"]);
+                run_checked(&mut cmd, "cargo build --release -p yezi-gpui")?;
+            }
+            root.join("target").join("release").join(MAIN_BINARY_NAME)
+        }
+    };
+    if !binary_path.is_file() {
+        bail!("Linux release binary not found: {}", binary_path.display());
+    }
+
+    let want_kinds = parse_bundle_kinds(args.bundles.as_deref(), &["deb", "appimage"]);
+    let want_deb = want_kinds.iter().any(|k| k == "deb");
+    let want_appimage = want_kinds.iter().any(|k| k == "appimage");
+
+    let bundle_base = root.join("target").join("release").join("bundle");
+    let desktop_template = std::fs::read_to_string(root.join("packaging/linux/yezi.desktop"))
+        .context("read packaging/linux/yezi.desktop")?;
+    let desktop_content = render_linux_desktop(&desktop_template, channel);
+
+    let mut artifacts = Vec::new();
+
+    if want_deb {
+        let deb_dir = bundle_base.join("deb");
+        std::fs::create_dir_all(&deb_dir)?;
+        let deb_path = deb_dir.join(format!("{PRODUCT_NAME}_{version}_amd64.deb"));
+        build_linux_deb(root, &binary_path, &desktop_content, version, &deb_path)?;
+        println!("Built Linux .deb -> {}", deb_path.display());
+        artifacts.push(BundleArtifact {
+            path: deb_path,
+            signable: true,
+        });
+    }
+
+    if want_appimage {
+        let appimage_dir = bundle_base.join("appimage");
+        std::fs::create_dir_all(&appimage_dir)?;
+        let appdir = appimage_dir.join(format!("{PRODUCT_NAME}.AppDir"));
+        assemble_linux_appdir(root, &binary_path, &desktop_content, &appdir)?;
+
+        let appimage_path = appimage_dir.join(format!("{PRODUCT_NAME}_{version}_amd64.AppImage"));
+        let tool = find_appimagetool()?;
+        let mut cmd = Command::new(tool);
+        cmd.env("ARCH", "x86_64")
+            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+            .arg(&appdir)
+            .arg(&appimage_path);
+        run_checked(&mut cmd, "appimagetool")?;
+        if !appimage_path.is_file() {
+            bail!("appimagetool did not produce {}", appimage_path.display());
+        }
+        println!("Built Linux AppImage -> {}", appimage_path.display());
+        artifacts.push(BundleArtifact {
+            path: appimage_path,
+            signable: true,
+        });
+    }
+
+    Ok(artifacts)
+}
+
+pub fn render_linux_desktop(template: &str, channel: ReleaseChannel) -> String {
+    let mime = if channel.is_stable() {
+        "MimeType=x-scheme-handler/yezi;\n"
+    } else {
+        ""
+    };
+    template
+        .replace("@MIME_TYPE@\n", mime)
+        .replace("@MIME_TYPE@", mime.trim_end())
+}
+
+pub fn assemble_linux_appdir(
+    root: &Path,
+    binary_path: &Path,
+    desktop_content: &str,
+    appdir: &Path,
+) -> Result<()> {
+    if appdir.exists() {
+        std::fs::remove_dir_all(appdir)?;
+    }
+    let usr_bin = appdir.join("usr/bin");
+    let usr_apps = appdir.join("usr/share/applications");
+    std::fs::create_dir_all(&usr_bin)?;
+    std::fs::create_dir_all(&usr_apps)?;
+
+    let bin_dest = usr_bin.join(MAIN_BINARY_NAME);
+    std::fs::copy(binary_path, &bin_dest)?;
+    set_executable(&bin_dest)?;
+
+    std::fs::write(usr_apps.join("YeZi.desktop"), desktop_content)?;
+    std::fs::write(appdir.join("YeZi.desktop"), desktop_content)?;
+
+    copy_linux_hicolor_icons(root, &appdir.join("usr/share/icons/hicolor"))?;
+    let icon_src = root.join("packaging/icons/128x128@2x.png");
+    std::fs::copy(&icon_src, appdir.join("yezi.png"))?;
+    std::fs::copy(&icon_src, appdir.join(".DirIcon"))?;
+
+    let apprun = appdir.join("AppRun");
+    std::fs::write(
+        &apprun,
+        format!("#!/bin/sh\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/usr/bin/{MAIN_BINARY_NAME}\" \"$@\"\n"),
+    )?;
+    set_executable(&apprun)?;
+    Ok(())
+}
+
+/// Assemble a Debian `.deb` archive purely in Rust (`!<arch>\n` + `debian-binary` + `control.tar.gz` + `data.tar.gz`).
+pub fn build_linux_deb(
+    root: &Path,
+    binary_path: &Path,
+    desktop_content: &str,
+    version: &str,
+    deb_path: &Path,
+) -> Result<()> {
+    let bin_bytes = std::fs::read(binary_path)
+        .with_context(|| format!("read binary {}", binary_path.display()))?;
+    let control_tpl = std::fs::read_to_string(root.join("packaging/linux/deb/control"))
+        .context("read packaging/linux/deb/control")?;
+    let postinst = std::fs::read_to_string(root.join("packaging/linux/deb/postinst"))
+        .context("read packaging/linux/deb/postinst")?;
+    let prerm = std::fs::read_to_string(root.join("packaging/linux/deb/prerm"))
+        .context("read packaging/linux/deb/prerm")?;
+
+    let icon_entries: &[(&str, &str)] = &[
+        ("32x32/apps/yezi.png", "32x32.png"),
+        ("128x128/apps/yezi.png", "128x128.png"),
+        ("256x256@2/apps/yezi.png", "128x128@2x.png"),
+        ("512x512/apps/yezi.png", "icon.png"),
+    ];
+
+    let mut total_bytes = bin_bytes.len() as u64 + desktop_content.len() as u64;
+    let mut loaded_icons = Vec::with_capacity(icon_entries.len());
+    for &(rel_hicolor, src_name) in icon_entries {
+        let data = std::fs::read(root.join("packaging/icons").join(src_name))
+            .with_context(|| format!("read icon {src_name}"))?;
+        total_bytes += data.len() as u64;
+        loaded_icons.push((rel_hicolor, data));
+    }
+    let installed_kb = total_bytes.div_ceil(1024).max(1);
+
+    let deb_version = version.replace('-', "~");
+    let control = control_tpl
+        .replace("@VERSION@", &deb_version)
+        .replace("@INSTALLED_SIZE@", &installed_kb.to_string());
+    // Ensure control uses expected package name
+    if !control.contains(&format!("Package: {DEB_PACKAGE_NAME}")) {
+        bail!("control template must define Package: {DEB_PACKAGE_NAME}");
+    }
+
+    // Build data.tar.gz
+    let mut data_tar_gz = Vec::new();
+    {
+        let enc = GzEncoder::new(&mut data_tar_gz, Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        append_tar_bytes(
+            &mut tar,
+            &format!("usr/bin/{MAIN_BINARY_NAME}"),
+            &bin_bytes,
+            0o755,
+        )?;
+        append_tar_bytes(
+            &mut tar,
+            "usr/share/applications/YeZi.desktop",
+            desktop_content.as_bytes(),
+            0o644,
+        )?;
+        for (rel_hicolor, bytes) in &loaded_icons {
+            append_tar_bytes(
+                &mut tar,
+                &format!("usr/share/icons/hicolor/{rel_hicolor}"),
+                bytes,
+                0o644,
+            )?;
+        }
+        let enc = tar.into_inner()?;
+        enc.finish()?;
+    }
+
+    // Build control.tar.gz
+    let mut control_tar_gz = Vec::new();
+    {
+        let enc = GzEncoder::new(&mut control_tar_gz, Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        append_tar_bytes(&mut tar, "./control", control.as_bytes(), 0o644)?;
+        append_tar_bytes(&mut tar, "./postinst", postinst.as_bytes(), 0o755)?;
+        append_tar_bytes(&mut tar, "./prerm", prerm.as_bytes(), 0o755)?;
+        let enc = tar.into_inner()?;
+        enc.finish()?;
+    }
+
+    // Write Unix `ar` archive
+    if let Some(parent) = deb_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = std::fs::File::create(deb_path)?;
+    out.write_all(b"!<arch>\n")?;
+    write_ar_member(&mut out, "debian-binary", b"2.0\n")?;
+    write_ar_member(&mut out, "control.tar.gz", &control_tar_gz)?;
+    write_ar_member(&mut out, "data.tar.gz", &data_tar_gz)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn append_tar_bytes<W: Write>(
+    tar: &mut tar::Builder<W>,
+    path: &str,
+    data: &[u8],
+    mode: u32,
+) -> Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(data.len() as u64);
+    header.set_mode(mode);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_cksum();
+    tar.append_data(&mut header, path, data)?;
+    Ok(())
+}
+
+fn write_ar_member<W: Write>(out: &mut W, name: &str, data: &[u8]) -> Result<()> {
+    let header = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        name,
+        0,
+        0,
+        0,
+        "100644",
+        data.len()
+    );
+    assert_eq!(header.len(), 60);
+    out.write_all(header.as_bytes())?;
+    out.write_all(data)?;
+    if data.len() % 2 == 1 {
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn copy_linux_hicolor_icons(root: &Path, hicolor_dir: &Path) -> Result<()> {
+    let mappings = [
+        ("32x32/apps/yezi.png", "32x32.png"),
+        ("128x128/apps/yezi.png", "128x128.png"),
+        ("256x256@2/apps/yezi.png", "128x128@2x.png"),
+        ("512x512/apps/yezi.png", "icon.png"),
+    ];
+    for (rel, src) in mappings {
+        let dest = hicolor_dir.join(rel);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(root.join("packaging/icons").join(src), dest)?;
+    }
+    Ok(())
+}
+
+fn set_executable(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn parse_bundle_kinds(raw: Option<&str>, defaults: &[&str]) -> Vec<String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s
+            .split(',')
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect(),
+        None => defaults.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+pub fn numeric_version_with_build(version: &str) -> String {
+    let core = version.split('-').next().unwrap_or(version);
+    let mut parts: Vec<&str> = core.split('.').collect();
+    while parts.len() < 3 {
+        parts.push("0");
+    }
+    format!("{}.{}.{}.0", parts[0], parts[1], parts[2])
+}
+
+fn find_makensis() -> Result<PathBuf> {
+    if let Ok(explicit) = std::env::var("MAKENSIS_BIN") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if Command::new("makensis").arg("-VERSION").output().is_ok() {
+        return Ok(PathBuf::from("makensis"));
+    }
+    let mut candidates = vec![
+        PathBuf::from(r"C:\Program Files (x86)\NSIS\makensis.exe"),
+        PathBuf::from(r"C:\Program Files\NSIS\makensis.exe"),
+    ];
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("tauri")
+                .join("NSIS")
+                .join("Bin")
+                .join("makensis.exe"),
+        );
+    }
+    for c in candidates {
+        if c.is_file() {
+            return Ok(c);
+        }
+    }
+    bail!("makensis not found in PATH, Program Files, or %LOCALAPPDATA%\\tauri\\NSIS\\Bin");
+}
+
+fn find_appimagetool() -> Result<PathBuf> {
+    if let Ok(explicit) = std::env::var("APPIMAGETOOL") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    if Command::new("appimagetool")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        return Ok(PathBuf::from("appimagetool"));
+    }
+    let cache = PathBuf::from("/tmp/appimagetool");
+    if cache.is_file() {
+        return Ok(cache);
+    }
+    bail!("appimagetool not found in PATH or APPIMAGETOOL");
+}

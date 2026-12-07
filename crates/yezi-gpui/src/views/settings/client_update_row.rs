@@ -71,7 +71,11 @@ impl ClientUpdateRow {
         &self.stage
     }
 
-    fn is_row_on_settings(weak: &WeakEntity<Self>, app_store: &Entity<AppStore>, cx: &gpui::App) -> bool {
+    fn is_row_on_settings(
+        weak: &WeakEntity<Self>,
+        app_store: &Entity<AppStore>,
+        cx: &gpui::App,
+    ) -> bool {
         weak.upgrade().is_some() && app_store.read(cx).navigation.current_view == ViewType::Settings
     }
 
@@ -95,7 +99,11 @@ impl ClientUpdateRow {
             let res = handle
                 .spawn(async move { check_for_update().await })
                 .await
-                .unwrap_or_else(|e| Err(yezi_core::self_update::SelfUpdateError::ManifestFetch(e.to_string())));
+                .unwrap_or_else(|e| {
+                    Err(yezi_core::self_update::SelfUpdateError::ManifestFetch(
+                        e.to_string(),
+                    ))
+                });
 
             cx.update(|cx| {
                 let locale = Locale::current(cx);
@@ -113,7 +121,11 @@ impl ClientUpdateRow {
                                 false,
                                 &app_store,
                                 NoticeTone::Info,
-                                t_args(locale, "client_update.available", &[("version", ver.as_str())]),
+                                t_args(
+                                    locale,
+                                    "client_update.available",
+                                    &[("version", ver.as_str())],
+                                ),
                                 cx,
                             );
                         }
@@ -138,7 +150,11 @@ impl ClientUpdateRow {
                                 false,
                                 &app_store,
                                 NoticeTone::Error,
-                                t_args(locale, "client_update.check_failed", &[("error", msg.as_str())]),
+                                t_args(
+                                    locale,
+                                    "client_update.check_failed",
+                                    &[("error", msg.as_str())],
+                                ),
                                 cx,
                             );
                         }
@@ -159,7 +175,13 @@ impl ClientUpdateRow {
         let handle = global.tokio.handle().clone();
         let data_dir = global.core.paths.data_dir.clone();
         let download_dir = {
-            let s = self.app_store.read(cx).library.settings.download_dir.clone();
+            let s = self
+                .app_store
+                .read(cx)
+                .library
+                .settings
+                .download_dir
+                .clone();
             if s.trim().is_empty() {
                 None
             } else {
@@ -179,11 +201,16 @@ impl ClientUpdateRow {
             let upd_clone = update.clone();
             let dl_res = handle
                 .spawn(async move {
-                    let verified = download_and_verify(&upd_clone, &data_dir, Some(rx), |_| {}).await?;
+                    let verified =
+                        download_and_verify(&upd_clone, &data_dir, Some(rx), |_| {}).await?;
                     install_verified_update(&verified, download_dir.as_deref())
                 })
                 .await
-                .unwrap_or_else(|e| Err(yezi_core::self_update::SelfUpdateError::Download(e.to_string())));
+                .unwrap_or_else(|e| {
+                    Err(yezi_core::self_update::SelfUpdateError::Download(
+                        e.to_string(),
+                    ))
+                });
 
             cx.update(|cx| {
                 let locale = Locale::current(cx);
@@ -268,12 +295,14 @@ impl Render for ClientUpdateRow {
 
         let status_notice: Option<(NoticeTone, String)> = match &self.stage {
             ClientUpdateStage::Idle => None,
-            ClientUpdateStage::Checking => {
-                Some((NoticeTone::Info, t(locale, "client_update.checking").to_string()))
-            }
-            ClientUpdateStage::UpToDate => {
-                Some((NoticeTone::Success, t(locale, "client_update.latest").to_string()))
-            }
+            ClientUpdateStage::Checking => Some((
+                NoticeTone::Info,
+                t(locale, "client_update.checking").to_string(),
+            )),
+            ClientUpdateStage::UpToDate => Some((
+                NoticeTone::Success,
+                t(locale, "client_update.latest").to_string(),
+            )),
             ClientUpdateStage::Available => self.pending.as_ref().map(|u| {
                 (
                     NoticeTone::Info,
@@ -309,7 +338,11 @@ impl Render for ClientUpdateRow {
                 let p = path.display().to_string();
                 Some((
                     NoticeTone::Info,
-                    t_args(locale, "client_update.manual_install_deb", &[("path", p.as_str())]),
+                    t_args(
+                        locale,
+                        "client_update.manual_install_deb",
+                        &[("path", p.as_str())],
+                    ),
                 ))
             }
             ClientUpdateStage::Failed { message } => Some((
@@ -344,70 +377,81 @@ impl Render for ClientUpdateRow {
                                     .text_color(palette.text_primary)
                                     .child(t(locale, "client_update.title").to_string()),
                             )
-                            .child(
-                                StatusTag::new(t_args(
-                                    locale,
-                                    "client_update.current_version",
-                                    &[("version", cur_ver)],
-                                )),
-                            )
-                            .child(
-                                StatusTag::new(t_args(
-                                    locale,
-                                    "client_update.channel_label",
-                                    &[("channel", channel.as_str())],
-                                )),
-                            ),
+                            .child(StatusTag::new(t_args(
+                                locale,
+                                "client_update.current_version",
+                                &[("version", cur_ver)],
+                            )))
+                            .child(StatusTag::new(t_args(
+                                locale,
+                                "client_update.channel_label",
+                                &[("channel", channel.as_str())],
+                            ))),
                     )
                     .child(
                         h_flex()
                             .items_center()
                             .gap(px(6.0))
-                            .when_some(self.pending.as_ref().map(|u| u.version.clone()), |this, ver| {
-                                this.when(matches!(self.stage, ClientUpdateStage::Available), |b| {
-                                    b.child(
-                                        Button::new("client-update-download-btn")
+                            .when_some(
+                                self.pending.as_ref().map(|u| u.version.clone()),
+                                |this, ver| {
+                                    this.when(
+                                        matches!(self.stage, ClientUpdateStage::Available),
+                                        |b| {
+                                            b.child(
+                                                Button::new("client-update-download-btn")
+                                                    .primary()
+                                                    .xsmall()
+                                                    .compact()
+                                                    .label(t_args(
+                                                        locale,
+                                                        "client_update.download_and_install",
+                                                        &[("version", ver.as_str())],
+                                                    ))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.handle_download_and_install(cx);
+                                                    })),
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                            .when(
+                                matches!(self.stage, ClientUpdateStage::ReadyToRestart),
+                                |this| {
+                                    this.child(
+                                        Button::new("client-update-restart-btn")
                                             .primary()
                                             .xsmall()
                                             .compact()
-                                            .label(t_args(
-                                                locale,
-                                                "client_update.download_and_install",
-                                                &[("version", ver.as_str())],
-                                            ))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.handle_download_and_install(cx);
-                                            })),
+                                            .label(t(locale, "client_update.restart_btn"))
+                                            .on_click(|_, _, _| {
+                                                let _ = relaunch_current_app();
+                                            }),
                                     )
-                                })
-                            })
-                            .when(matches!(self.stage, ClientUpdateStage::ReadyToRestart), |this| {
-                                this.child(
-                                    Button::new("client-update-restart-btn")
-                                        .primary()
-                                        .xsmall()
-                                        .compact()
-                                        .label(t(locale, "client_update.restart_btn"))
-                                        .on_click(|_, _, _| {
-                                            let _ = relaunch_current_app();
-                                        }),
-                                )
-                            })
-                            .when(matches!(self.stage, ClientUpdateStage::Failed { .. }), |this| {
-                                this.child(
-                                    Button::new("client-update-releases-fallback")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                        .label(t(locale, "client_update.open_releases_page"))
-                                        .on_click(|_, _, cx| {
-                                            if let Some(g) = YeziGlobal::try_global(cx) {
-                                                let _ = g.core.system().open_url(&fallback_releases_url());
-                                            }
-                                        }),
-                                )
-                            })
+                                },
+                            )
+                            .when(
+                                matches!(self.stage, ClientUpdateStage::Failed { .. }),
+                                |this| {
+                                    this.child(
+                                        Button::new("client-update-releases-fallback")
+                                            .ghost()
+                                            .xsmall()
+                                            .compact()
+                                            .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                                            .label(t(locale, "client_update.open_releases_page"))
+                                            .on_click(|_, _, cx| {
+                                                if let Some(g) = YeziGlobal::try_global(cx) {
+                                                    let _ = g
+                                                        .core
+                                                        .system()
+                                                        .open_url(&fallback_releases_url());
+                                                }
+                                            }),
+                                    )
+                                },
+                            )
                             .child(
                                 Button::new("client-update-check-btn")
                                     .secondary()

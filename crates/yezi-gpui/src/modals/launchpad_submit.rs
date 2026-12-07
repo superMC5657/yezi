@@ -79,39 +79,48 @@ impl LaunchpadSubmitModal {
                 .placeholder(t(locale, "launchpad.wizard.custom_icon_placeholder"))
         });
 
-        let sub_repo =
-            cx.subscribe_in(&repo_input, window, |this, st, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.repo_text = st.read(cx).value().to_string();
-                    cx.notify();
-                }
-            });
-        let sub_name = cx.subscribe_in(&app_name_input, window, |this, st, ev: &InputEvent, _, cx| {
+        let sub_repo = cx.subscribe_in(&repo_input, window, |this, st, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
-                this.app_name_text = st.read(cx).value().to_string();
+                this.repo_text = st.read(cx).value().to_string();
                 cx.notify();
             }
         });
-        let sub_note =
-            cx.subscribe_in(&note_input, window, |this, st, ev: &InputEvent, _, cx| {
+        let sub_name = cx.subscribe_in(
+            &app_name_input,
+            window,
+            |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.note_text = st.read(cx).value().to_string();
+                    this.app_name_text = st.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
-        let sub_note_en =
-            cx.subscribe_in(&note_en_input, window, |this, st, ev: &InputEvent, _, cx| {
+            },
+        );
+        let sub_note = cx.subscribe_in(&note_input, window, |this, st, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.note_text = st.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let sub_note_en = cx.subscribe_in(
+            &note_en_input,
+            window,
+            |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.note_en_text = st.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
-        let sub_icon = cx.subscribe_in(&custom_icon_input, window, |this, st, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.custom_icon_text = st.read(cx).value().to_string();
-                cx.notify();
-            }
-        });
+            },
+        );
+        let sub_icon = cx.subscribe_in(
+            &custom_icon_input,
+            window,
+            |this, st, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.custom_icon_text = st.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
 
         Self {
             app_store,
@@ -149,7 +158,8 @@ impl LaunchpadSubmitModal {
         let locale = Locale::current(cx);
         let raw_repo = self.repo_text.trim().to_string();
         if raw_repo.is_empty() {
-            self.preflight_error = Some(t(locale, "launchpad.wizard.err_repo_required").to_string());
+            self.preflight_error =
+                Some(t(locale, "launchpad.wizard.err_repo_required").to_string());
             cx.notify();
             return;
         }
@@ -157,7 +167,8 @@ impl LaunchpadSubmitModal {
         let custom_icon = match icon_res {
             Ok(clean) => clean,
             Err(_) => {
-                self.preflight_error = Some(t(locale, "launchpad.wizard.err_custom_icon_https").to_string());
+                self.preflight_error =
+                    Some(t(locale, "launchpad.wizard.err_custom_icon_https").to_string());
                 cx.notify();
                 return;
             }
@@ -436,7 +447,13 @@ impl Render for LaunchpadSubmitModal {
                             .text_color(palette.text_secondary)
                             .child(t(locale, "launchpad.wizard.category_label")),
                     )
-                    .child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(category_pills)),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(category_pills),
+                    ),
             )
             .child(
                 v_flex()
@@ -460,7 +477,10 @@ impl Render for LaunchpadSubmitModal {
                                     } else {
                                         palette.text_tertiary
                                     })
-                                    .child(format!("{}/{}", note_val.length, MAKER_NOTE_MAX_LENGTH)),
+                                    .child(format!(
+                                        "{}/{}",
+                                        note_val.length, MAKER_NOTE_MAX_LENGTH
+                                    )),
                             ),
                     )
                     .child(Input::new(&self.note_input).small()),
@@ -483,7 +503,10 @@ impl Render for LaunchpadSubmitModal {
                                 div()
                                     .text_size(theme.typography.xs)
                                     .text_color(palette.text_tertiary)
-                                    .child(format!("{}/{}", note_en_val.length, MAKER_NOTE_MAX_LENGTH)),
+                                    .child(format!(
+                                        "{}/{}",
+                                        note_en_val.length, MAKER_NOTE_MAX_LENGTH
+                                    )),
                             ),
                     )
                     .child(Input::new(&self.note_en_input).small()),
@@ -535,7 +558,9 @@ impl Render for LaunchpadSubmitModal {
                             PreflightCheckStatus::Warn => {
                                 (YeziIcon::AlertTriangle, palette.status_warning)
                             }
-                            PreflightCheckStatus::Fail => (YeziIcon::XCircle, palette.status_danger),
+                            PreflightCheckStatus::Fail => {
+                                (YeziIcon::XCircle, palette.status_danger)
+                            }
                         };
                         h_flex()
                             .w_full()
@@ -655,7 +680,11 @@ impl Render for LaunchpadSubmitModal {
                             .child(t(locale, "launchpad.wizard.checks_empty"))
                             .into_any_element()
                     } else {
-                        v_flex().w_full().gap(px(6.0)).children(checks_list).into_any_element()
+                        v_flex()
+                            .w_full()
+                            .gap(px(6.0))
+                            .children(checks_list)
+                            .into_any_element()
                     }),
             )
             .child(
@@ -707,9 +736,7 @@ impl Render for LaunchpadSubmitModal {
             .justify_between()
             .gap(px(12.0))
             .child(div().flex_1().min_w_0().when_some(failed_msg, |slot, msg| {
-                slot.child(
-                    InlineNotice::new(NoticeTone::Error, msg).size(InlineNoticeSize::Xs),
-                )
+                slot.child(InlineNotice::new(NoticeTone::Error, msg).size(InlineNoticeSize::Xs))
             }))
             .child(
                 h_flex()

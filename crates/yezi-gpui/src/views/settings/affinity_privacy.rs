@@ -8,9 +8,9 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window,
+    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -73,7 +73,12 @@ impl AffinityPrivacySection {
         sec
     }
 
-    pub fn set_highlighted(&mut self, highlighted: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_highlighted(
+        &mut self,
+        highlighted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.highlighted = highlighted;
         if highlighted {
             window.focus(&self.affinity_focus, cx);
@@ -206,12 +211,36 @@ impl Render for AffinityPrivacySection {
 
         let stats_chips: Vec<String> = if let Some(ref sum) = self.summary {
             vec![
-                t_args(locale, "affinity_privacy.stat_favorites", &[("count", &sum.favorites_count.to_string())]),
-                t_args(locale, "affinity_privacy.stat_watched", &[("count", &sum.watched_count.to_string())]),
-                t_args(locale, "affinity_privacy.stat_installed", &[("count", &sum.installed_count.to_string())]),
-                t_args(locale, "affinity_privacy.stat_starred", &[("count", &sum.starred_repo_count.to_string())]),
-                t_args(locale, "affinity_privacy.stat_forked", &[("count", &sum.forked_repo_count.to_string())]),
-                t_args(locale, "affinity_privacy.stat_owned", &[("count", &sum.owned_repo_count.to_string())]),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_favorites",
+                    &[("count", &sum.favorites_count.to_string())],
+                ),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_watched",
+                    &[("count", &sum.watched_count.to_string())],
+                ),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_installed",
+                    &[("count", &sum.installed_count.to_string())],
+                ),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_starred",
+                    &[("count", &sum.starred_repo_count.to_string())],
+                ),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_forked",
+                    &[("count", &sum.forked_repo_count.to_string())],
+                ),
+                t_args(
+                    locale,
+                    "affinity_privacy.stat_owned",
+                    &[("count", &sum.owned_repo_count.to_string())],
+                ),
             ]
         } else {
             Vec::new()
@@ -248,9 +277,7 @@ impl Render for AffinityPrivacySection {
                                     .text_color(palette.text_primary)
                                     .child(t(locale, "settings.affinity_profile").to_string()),
                             )
-                            .child(
-                                StatusTag::new(t(locale, "affinity_privacy.local_badge")),
-                            ),
+                            .child(StatusTag::new(t(locale, "affinity_privacy.local_badge"))),
                     )
                     .child(
                         Button::new("affinity-sync-btn")
@@ -297,7 +324,11 @@ impl Render for AffinityPrivacySection {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_setting("enable_local_affinity", !enabled, cx);
                             }));
-                        if enabled { btn.primary() } else { btn.secondary() }
+                        if enabled {
+                            btn.primary()
+                        } else {
+                            btn.secondary()
+                        }
                     }),
             )
             .child(
@@ -325,7 +356,11 @@ impl Render for AffinityPrivacySection {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_setting("enable_github_affinity", !enabled, cx);
                             }));
-                        if enabled { btn.primary() } else { btn.secondary() }
+                        if enabled {
+                            btn.primary()
+                        } else {
+                            btn.secondary()
+                        }
                     }),
             )
             .when(!stats_chips.is_empty(), |this| {
@@ -334,32 +369,24 @@ impl Render for AffinityPrivacySection {
                         .w_full()
                         .flex_wrap()
                         .gap(px(6.0))
-                        .children(
-                            stats_chips
-                                .into_iter()
-                                .map(StatusTag::new),
-                        ),
+                        .children(stats_chips.into_iter().map(StatusTag::new)),
                 )
             })
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .pt(px(4.0))
-                    .child(
-                        Button::new("affinity-clear-feedback")
-                            .danger()
-                            .xsmall()
-                            .compact()
-                            .label(if confirming_clear {
-                                t(locale, "affinity_privacy.clear_feedback_confirm")
-                            } else {
-                                t(locale, "affinity_privacy.clear_feedback_btn")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.handle_clear_feedback(cx);
-                            })),
-                    ),
+                h_flex().w_full().justify_end().pt(px(4.0)).child(
+                    Button::new("affinity-clear-feedback")
+                        .danger()
+                        .xsmall()
+                        .compact()
+                        .label(if confirming_clear {
+                            t(locale, "affinity_privacy.clear_feedback_confirm")
+                        } else {
+                            t(locale, "affinity_privacy.clear_feedback_btn")
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.handle_clear_feedback(cx);
+                        })),
+                ),
             )
     }
 }

@@ -109,7 +109,11 @@ pub fn build_collection_markdown(
         };
         let license = {
             let l = escape_markdown_cell(&app.core.license, 40);
-            if l.is_empty() { "-".to_string() } else { l }
+            if l.is_empty() {
+                "-".to_string()
+            } else {
+                l
+            }
         };
         let raw_desc = if !is_zh {
             app.core
@@ -122,7 +126,11 @@ pub fn build_collection_markdown(
         };
         let desc = {
             let d = escape_markdown_cell(raw_desc, 500);
-            if d.is_empty() { "-".to_string() } else { d }
+            if d.is_empty() {
+                "-".to_string()
+            } else {
+                d
+            }
         };
         lines.push(format!("| {app_name} | {repo_cell} | {license} | {desc} |"));
     }

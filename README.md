@@ -108,6 +108,7 @@ Requires [Rust](https://rustup.rs/) (>= 1.77) and your platform's C++ / system b
 ```sh
 cargo run               # run the desktop app (yezi-gpui)
 cargo build --release   # build the release binary
+cargo xtask bundle      # package platform installer/archive (NSIS / .app + .dmg / AppImage + .deb)
 ```
 
 Run tests and checks:
@@ -118,7 +119,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Workspace layout: `crates/yezi-core` (UI-free domain & engine) and `crates/yezi-gpui` (native GPUI client). Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/).
+Workspace layout: `crates/yezi-core` (UI-free domain & engine), `crates/yezi-gpui` (native GPUI client), and `xtask` (pure-Rust packaging and release tooling). Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/). Note: macOS `.app` / `.dmg` bundles are distributed unsigned/unnotarized.
 
 ## License
 

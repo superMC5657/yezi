@@ -7,8 +7,14 @@ pub const PREFILL_URL_LENGTH_LIMIT: usize = 8000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitPrefillAction {
-    OpenUrl { url: String },
-    CopyPayloadFallback { payload_len: usize, url: String, payload: String },
+    OpenUrl {
+        url: String,
+    },
+    CopyPayloadFallback {
+        payload_len: usize,
+        url: String,
+        payload: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +126,10 @@ mod tests {
 
     #[test]
     fn url_within_limit_opens_directly_without_copy() {
-        let short_url = format!("https://github.com/superMC5657/yezi-catalog/issues/new?{}", "a".repeat(120));
+        let short_url = format!(
+            "https://github.com/superMC5657/yezi-catalog/issues/new?{}",
+            "a".repeat(120)
+        );
         let mut opened = None;
         let mut copied = None;
         let res = run_submit_prefill_with_effects(
@@ -143,7 +152,10 @@ mod tests {
 
     #[test]
     fn url_exceeding_8000_chars_copies_payload_fallback() {
-        let long_url = format!("https://github.com/org/repo/issues/new?body={}", "x".repeat(8050));
+        let long_url = format!(
+            "https://github.com/org/repo/issues/new?body={}",
+            "x".repeat(8050)
+        );
         let mut copied = None;
         let res = run_submit_prefill_with_effects(
             Locale::ZhCn,

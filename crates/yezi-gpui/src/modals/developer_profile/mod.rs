@@ -61,14 +61,19 @@ impl DeveloperProfileModal {
     ) -> Self {
         let locale = Locale::current(cx);
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "developer_profile.search_placeholder"))
+            InputState::new(window, cx)
+                .placeholder(t(locale, "developer_profile.search_placeholder"))
         });
-        let sub_input = cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.filter_opts.query = state.read(cx).value().to_string();
-                cx.notify();
-            }
-        });
+        let sub_input = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.filter_opts.query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
         let mut subs = vec![sub_input, sub_store];
         if let Some(cache) = AssetImageCache::try_global(cx) {
@@ -242,9 +247,7 @@ impl DeveloperProfileModal {
                         .unfollow_github_user(&target_login, is_org)
                         .await
                 } else {
-                    core.oauth()
-                        .follow_github_user(&target_login, is_org)
-                        .await
+                    core.oauth().follow_github_user(&target_login, is_org).await
                 }
             },
             move |this, res, cx| {
@@ -605,7 +608,12 @@ mod tests {
 
                 // Simulate clicking a cataloged repo card -> closes current modal and opens AppDetail
                 m.app_store.update(cx, |s, cx| {
-                    s.open_modal(OpenModal::DeveloperProfile { login: "alice".into() }, cx);
+                    s.open_modal(
+                        OpenModal::DeveloperProfile {
+                            login: "alice".into(),
+                        },
+                        cx,
+                    );
                 });
                 m.open_repo_detail("alice/yezi-app".to_string(), cx);
             });
