@@ -3,13 +3,14 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{InlineNotice, StatusTag};
-use crate::i18n::{t, Locale};
-use crate::stores::AppStore;
+use crate::components::{FeedbackState, InlineNotice, StatusTag};
+use crate::i18n::{t, t_args, Locale};
+use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AsyncApp, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -41,16 +42,29 @@ pub struct StorageSection {
     app_store: Entity<AppStore>,
     scan_dirs: Vec<CustomScanDirEntry>,
     loaded_dirs: bool,
-    notice: Option<(NoticeTone, String)>,
+    notice: Entity<FeedbackState>,
+    _subs: Vec<Subscription>,
 }
 
 impl StorageSection {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let notice = cx.new(|_| FeedbackState::new());
+        let subs = vec![
+            cx.observe(&notice, |_, _, cx| cx.notify()),
+            // 导入备份可能带入新的扫描目录与下载目录设置。
+            cx.subscribe(&app_store, |this, _, ev: &AppEvent, cx| {
+                if matches!(ev, AppEvent::DataImported) {
+                    this.reload_scan_dirs(cx);
+                    cx.notify();
+                }
+            }),
+        ];
         let mut sec = Self {
             app_store,
             scan_dirs: Vec::new(),
             loaded_dirs: false,
-            notice: None,
+            notice,
+            _subs: subs,
         };
         sec.reload_scan_dirs(cx);
         sec
@@ -78,10 +92,13 @@ impl StorageSection {
                 if let Some(dir) = paths.into_iter().next() {
                     let dir_str = dir.display().to_string();
                     let _ = this.update(cx, |this, cx| {
-                        this.notice = None;
-                        this.app_store.update(cx, |s, cx| {
-                            let _ = s.save_setting(setting_key, &dir_str, None, cx);
-                        });
+                        this.notice.update(cx, |n, cx| n.clear(cx));
+                        let res = this
+                            .app_store
+                            .update(cx, |s, cx| s.save_setting(setting_key, &dir_str, None, cx));
+                        if let Err(err) = res {
+                            this.show_error("settings.persist_failed", &err, cx);
+                        }
                         cx.notify();
                     });
                 }
@@ -137,7 +154,7 @@ impl StorageSection {
             return;
         };
         let core = Arc::clone(&global.core);
-        self.notice = None;
+        self.notice.update(cx, |n, cx| n.clear(cx));
         spawn_core(
             cx,
             async move { core.scanner().save_custom_scan_dirs(&dirs) },
@@ -147,7 +164,8 @@ impl StorageSection {
                         this.scan_dirs = entries;
                     }
                     Err(err) => {
-                        this.notice = Some((NoticeTone::Error, err.to_string()));
+                        this.notice
+                            .update(cx, |n, cx| n.show(err.to_string(), NoticeTone::Error, cx));
                     }
                 }
                 cx.notify();
@@ -156,16 +174,26 @@ impl StorageSection {
         .detach();
     }
 
-    fn open_dir(path: String, cx: &mut Context<Self>) {
+    fn show_error(&self, key: &str, err: &str, cx: &mut Context<Self>) {
+        let msg = t_args(Locale::current(cx), key, &[("error", err)]);
+        self.notice
+            .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
+    }
+
+    fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
         let trimmed = path.trim();
         if trimmed.is_empty() {
             return;
         }
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let _ = global
-                .core
-                .installer()
-                .open_folder(std::path::Path::new(trimmed));
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        if let Err(err) = global
+            .core
+            .installer()
+            .open_folder(std::path::Path::new(trimmed))
+        {
+            self.show_error("settings.open_dir_failed", &err.to_string(), cx);
         }
     }
 }
@@ -226,8 +254,8 @@ impl Render for StorageSection {
                                     .compact()
                                     .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
                                     .label(t(locale, "settings.open_dir"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        Self::open_dir(val_for_open.clone(), cx);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_dir(val_for_open.clone(), cx);
                                     })),
                             )
                         })
@@ -261,8 +289,8 @@ impl Render for StorageSection {
                     .text_color(palette.text_primary)
                     .child(t(locale, "settings.storage_paths").to_string()),
             )
-            .when_some(self.notice.clone(), |this, (tone, msg)| {
-                this.child(InlineNotice::new(tone, msg))
+            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                this.child(InlineNotice::new(entry.tone, entry.text))
             })
             .child(render_dir_row(
                 "dl-dir",

@@ -133,7 +133,11 @@
     "log_dir_label": "Log Directory",
     "select_backup_export": "Export User Data Backup",
     "select_apps_export": "Export Installed Apps",
-    "select_logs_export": "Export Diagnostic Logs"
+    "select_logs_export": "Export Diagnostic Logs",
+    "freq_daily": "Daily",
+    "open_dir_failed": "Failed to open folder: {{error}}",
+    "catalog_advanced": "Advanced catalog source",
+    "catalog_reset_default": "Restore official source"
   },
   "oauth": {
     "title": "GitHub Account",
@@ -209,7 +213,10 @@
     "download_failed": "Failed to download update: {{error}}",
     "open_releases_page": "Open releases page",
     "channel_label": "Channel: {{channel}}",
-    "manual_install_deb": "Package saved to {{path}}, please install manually"
+    "manual_install_deb": "Package saved to {{path}}, please install manually",
+    "cancel_btn": "Cancel download",
+    "cancelled": "Update download cancelled",
+    "relaunch_failed": "Failed to restart: {{error}}"
   },
   "app": {
     "get": "Get",
@@ -1121,7 +1128,16 @@
     "interest_seeds": "Interests: {{items}}",
     "clear_feedback_btn": "Clear feedback",
     "clear_feedback_confirm": "Clear all?",
-    "clear_feedback_ok": "Cleared {{count}} feedback entries"
+    "clear_feedback_ok": "Cleared {{count}} feedback entries",
+    "label_favorites": "In-app favorites",
+    "label_watched": "Watched releases",
+    "label_installed": "Installed",
+    "label_viewed": "Viewed",
+    "label_searches": "Search queries",
+    "label_feedback": "Negative feedback",
+    "label_starred": "GitHub Stars",
+    "label_forked": "GitHub Forks",
+    "label_owned": "Owned repos"
   },
   "developer_profile": {
     "close": "Close",

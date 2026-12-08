@@ -51,10 +51,10 @@ impl AppearanceSection {
     }
 
     fn apply_setting(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        self.error = None;
-        self.app_store.update(cx, |s, cx| {
-            let _ = s.save_setting(key, value, None, cx);
-        });
+        self.error = self
+            .app_store
+            .update(cx, |s, cx| s.save_setting(key, value, None, cx))
+            .err();
         cx.notify();
     }
 

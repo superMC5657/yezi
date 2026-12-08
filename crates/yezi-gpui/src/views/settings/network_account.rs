@@ -6,19 +6,21 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::InlineNotice;
+use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::AppStore;
+use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::settings::oauth_account_card::OAuthAccountCard;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+    Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use yezi_core::mirror::default_mirror_url;
 
@@ -81,6 +83,26 @@ pub fn grade_mirror_latency(
     }
 }
 
+/// 设置中的镜像值映射为输入框显示值（`direct` 为空，`ghproxy`/空为默认加速地址）。
+pub fn mirror_input_value(active_mirror: &str) -> String {
+    if active_mirror == "direct" {
+        String::new()
+    } else if active_mirror == "ghproxy" || active_mirror.trim().is_empty() {
+        default_mirror_url().to_string()
+    } else {
+        active_mirror.to_string()
+    }
+}
+
+/// 官方收录清单源（`config.toml` `[catalog].default_source_url`）。
+pub fn official_catalog_url() -> String {
+    yezi_core::config::get_project_config()
+        .catalog
+        .default_source_url
+        .trim()
+        .to_string()
+}
+
 pub struct NetworkAccountSection {
     app_store: Entity<AppStore>,
     oauth_card: Entity<OAuthAccountCard>,
@@ -88,11 +110,16 @@ pub struct NetworkAccountSection {
     proxy_input: Entity<InputState>,
     catalog_url_input: Entity<InputState>,
     testing_mirror: bool,
-    mirror_notice: Option<(NoticeTone, String)>,
+    mirror_notice: Entity<FeedbackState>,
     pending_custom_catalog_confirm: bool,
     syncing_catalog: bool,
-    catalog_notice: Option<(NoticeTone, String)>,
+    catalog_notice: Entity<FeedbackState>,
+    catalog_advanced_open: bool,
+    ttl_error: Option<String>,
     highlighted_account: bool,
+    /// `#settings-account` 账号卡片最近一次 prepaint 的窗口坐标顶部，供深链锚点滚动解析。
+    account_anchor_top: Rc<Cell<Option<gpui::Pixels>>>,
+    _subs: Vec<Subscription>,
 }
 
 impl Focusable for NetworkAccountSection {
@@ -107,14 +134,10 @@ impl NetworkAccountSection {
         let oauth_card = cx.new(|cx| OAuthAccountCard::new(app_store.clone(), cx));
         let (initial_mirror, initial_catalog_url) = {
             let s = &app_store.read(cx).library.settings;
-            let mirror = if s.active_mirror == "direct" {
-                String::new()
-            } else if s.active_mirror == "ghproxy" || s.active_mirror.trim().is_empty() {
-                default_mirror_url().to_string()
-            } else {
-                s.active_mirror.clone()
-            };
-            (mirror, s.catalog_source_url.clone())
+            (
+                mirror_input_value(&s.active_mirror),
+                s.catalog_source_url.clone(),
+            )
         };
 
         let proxy_input = cx.new(|cx| {
@@ -129,6 +152,24 @@ impl NetworkAccountSection {
             st
         });
 
+        let mirror_notice = cx.new(|_| FeedbackState::new());
+        let catalog_notice = cx.new(|_| FeedbackState::new());
+        let subs = vec![
+            cx.observe(&mirror_notice, |_, _, cx| cx.notify()),
+            cx.observe(&catalog_notice, |_, _, cx| cx.notify()),
+            // 导入备份会覆盖镜像与清单源设置，输入框需随之回显。
+            cx.subscribe_in(
+                &app_store,
+                window,
+                |this, store, ev: &AppEvent, window, cx| {
+                    if matches!(ev, AppEvent::DataImported) {
+                        let settings = store.read(cx).library.settings.clone();
+                        this.reset_inputs_from_settings(&settings, window, cx);
+                    }
+                },
+            ),
+        ];
+
         Self {
             app_store,
             oauth_card,
@@ -136,12 +177,79 @@ impl NetworkAccountSection {
             proxy_input,
             catalog_url_input,
             testing_mirror: false,
-            mirror_notice: None,
+            mirror_notice,
             pending_custom_catalog_confirm: false,
             syncing_catalog: false,
-            catalog_notice: None,
+            catalog_notice,
+            catalog_advanced_open: false,
+            ttl_error: None,
             highlighted_account: false,
+            account_anchor_top: Rc::new(Cell::new(None)),
+            _subs: subs,
         }
+    }
+
+    pub fn account_anchor_top(&self) -> Rc<Cell<Option<gpui::Pixels>>> {
+        Rc::clone(&self.account_anchor_top)
+    }
+
+    fn reset_inputs_from_settings(
+        &mut self,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mirror = mirror_input_value(&settings.active_mirror);
+        let catalog = settings.catalog_source_url.clone();
+        self.proxy_input
+            .update(cx, |i, cx| i.set_value(mirror, window, cx));
+        self.catalog_url_input
+            .update(cx, |i, cx| i.set_value(catalog, window, cx));
+        self.pending_custom_catalog_confirm = false;
+        cx.notify();
+    }
+
+    /// 撤销未确认的清单源修改：输入框回显已保存值并退出二次确认。
+    fn cancel_catalog_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .app_store
+            .read(cx)
+            .library
+            .settings
+            .catalog_source_url
+            .clone();
+        self.catalog_url_input
+            .update(cx, |i, cx| i.set_value(saved, window, cx));
+        self.pending_custom_catalog_confirm = false;
+        cx.notify();
+    }
+
+    /// 保存清单源并立即同步；保存失败时就地报错且不发起同步。
+    fn save_catalog_source(&mut self, url: String, cx: &mut Context<Self>) {
+        self.pending_custom_catalog_confirm = false;
+        let res = self.app_store.update(cx, |s, cx| {
+            s.save_setting("catalog_source_url", &url, None, cx)
+        });
+        match res {
+            Ok(()) => self.handle_sync_catalog(cx),
+            Err(err) => {
+                let msg = t_args(
+                    Locale::current(cx),
+                    "settings.persist_failed",
+                    &[("error", err.as_str())],
+                );
+                self.catalog_notice
+                    .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    fn reset_catalog_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let official = official_catalog_url();
+        self.catalog_url_input
+            .update(cx, |i, cx| i.set_value(official.clone(), window, cx));
+        self.save_catalog_source(official, cx);
     }
 
     pub fn set_account_highlighted(
@@ -178,21 +286,35 @@ impl NetworkAccountSection {
         };
         match global.core.network().switch_mirror(&setting_id) {
             Ok(_) => {
-                self.mirror_notice = None;
-                self.app_store.update(cx, |s, cx| {
-                    let _ = s.save_setting("active_mirror", &setting_id, None, cx);
+                let res = self.app_store.update(cx, |s, cx| {
+                    s.save_setting("active_mirror", &setting_id, None, cx)
                 });
+                match res {
+                    Ok(()) => self.mirror_notice.update(cx, |n, cx| n.clear(cx)),
+                    Err(err) => {
+                        let msg = t_args(
+                            Locale::current(cx),
+                            "settings.proxy_save_failed",
+                            &[("error", err.as_str())],
+                        );
+                        self.mirror_notice
+                            .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
+                    }
+                }
             }
             Err(err) => {
                 let msg = err.to_string();
-                self.mirror_notice = Some((
-                    NoticeTone::Error,
-                    t_args(
-                        Locale::current(cx),
-                        "settings.proxy_save_failed",
-                        &[("error", msg.as_str())],
-                    ),
-                ));
+                self.mirror_notice.update(cx, |n, cx| {
+                    n.show(
+                        t_args(
+                            Locale::current(cx),
+                            "settings.proxy_save_failed",
+                            &[("error", msg.as_str())],
+                        ),
+                        NoticeTone::Error,
+                        cx,
+                    )
+                });
             }
         }
         cx.notify();
@@ -209,7 +331,7 @@ impl NetworkAccountSection {
         let raw = self.proxy_input.read(cx).value().trim().to_string();
         let target = if raw.is_empty() { None } else { Some(raw) };
         self.testing_mirror = true;
-        self.mirror_notice = None;
+        self.mirror_notice.update(cx, |n, cx| n.clear(cx));
         cx.notify();
 
         spawn_core(
@@ -220,18 +342,19 @@ impl NetworkAccountSection {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(report) => {
-                        this.mirror_notice = Some(grade_mirror_latency(
-                            report.success,
-                            report.latency_ms,
-                            locale,
-                        ));
+                        let (tone, msg) =
+                            grade_mirror_latency(report.success, report.latency_ms, locale);
+                        this.mirror_notice.update(cx, |n, cx| n.show(msg, tone, cx));
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        this.mirror_notice = Some((
-                            NoticeTone::Error,
-                            t_args(locale, "settings.test_failed", &[("error", msg.as_str())]),
-                        ));
+                        this.mirror_notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(locale, "settings.test_failed", &[("error", msg.as_str())]),
+                                NoticeTone::Error,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();
@@ -249,7 +372,7 @@ impl NetworkAccountSection {
         };
         let core = Arc::clone(&global.core);
         self.syncing_catalog = true;
-        self.catalog_notice = None;
+        self.catalog_notice.update(cx, |n, cx| n.clear(cx));
         cx.notify();
 
         spawn_core(
@@ -259,21 +382,28 @@ impl NetworkAccountSection {
                 this.syncing_catalog = false;
                 match res {
                     Ok(sync_res) => {
-                        this.catalog_notice = Some((NoticeTone::Success, sync_res.message));
+                        this.catalog_notice.update(cx, |n, cx| {
+                            n.show(sync_res.message, NoticeTone::Success, cx)
+                        });
+                        // 广播同步完成：全站目录重载，草稿/本地收录据新清单重标。
                         this.app_store.update(cx, |s, cx| {
-                            s.reload_catalog_and_custom(cx);
+                            s.trigger_app_event(AppEvent::CatalogSynced, cx);
+                            s.trigger_app_event(AppEvent::custom_apps_changed(None), cx);
                         });
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        this.catalog_notice = Some((
-                            NoticeTone::Error,
-                            t_args(
-                                Locale::current(cx),
-                                "settings.catalog_sync_failed",
-                                &[("error", msg.as_str())],
-                            ),
-                        ));
+                        this.catalog_notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(
+                                    Locale::current(cx),
+                                    "settings.catalog_sync_failed",
+                                    &[("error", msg.as_str())],
+                                ),
+                                NoticeTone::Error,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();
@@ -289,13 +419,8 @@ impl Render for NetworkAccountSection {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let settings = self.app_store.read(cx).library.settings.clone();
-        let official_catalog_url = yezi_core::config::get_project_config()
-            .catalog
-            .default_source_url
-            .clone();
         let entered_url = self.catalog_url_input.read(cx).value().trim().to_string();
-        let is_custom_catalog =
-            !entered_url.is_empty() && entered_url != official_catalog_url.trim();
+        let is_custom_catalog = !entered_url.is_empty() && entered_url != official_catalog_url();
 
         v_flex()
             .id("settings-section-network")
@@ -316,6 +441,10 @@ impl Render for NetworkAccountSection {
             // Anchor container #settings-account
             .child(
                 div()
+                    .on_children_prepainted({
+                        let anchor = Rc::clone(&self.account_anchor_top);
+                        move |bounds, _, _| anchor.set(bounds.first().map(|b| b.origin.y))
+                    })
                     .id("settings-account")
                     .track_focus(&self.account_focus)
                     .w_full()
@@ -399,9 +528,10 @@ impl Render for NetworkAccountSection {
                                     })),
                             ),
                     )
-                    .when_some(self.mirror_notice.clone(), |this, (tone, msg)| {
-                        this.child(InlineNotice::new(tone, msg))
-                    }),
+                    .when_some(
+                        self.mirror_notice.read(cx).feedback().cloned(),
+                        |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
+                    ),
             )
             // Detail cache TTL
             .child(
@@ -431,14 +561,17 @@ impl Render for NetworkAccountSection {
                                     .compact()
                                     .label(t(locale, label_key))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.app_store.update(cx, |s, cx| {
-                                            let _ = s.save_setting(
-                                                "detail_cache_ttl_minutes",
-                                                &val_str,
-                                                None,
-                                                cx,
-                                            );
-                                        });
+                                        this.ttl_error = this
+                                            .app_store
+                                            .update(cx, |s, cx| {
+                                                s.save_setting(
+                                                    "detail_cache_ttl_minutes",
+                                                    &val_str,
+                                                    None,
+                                                    cx,
+                                                )
+                                            })
+                                            .err();
                                         cx.notify();
                                     }));
                                 if active {
@@ -449,7 +582,17 @@ impl Render for NetworkAccountSection {
                             })),
                     ),
             )
-            // Catalog source URL + Sync now
+            .when_some(self.ttl_error.clone(), |this, err| {
+                this.child(InlineNotice::new(
+                    NoticeTone::Error,
+                    t_args(
+                        locale,
+                        "settings.persist_failed",
+                        &[("error", err.as_str())],
+                    ),
+                ))
+            })
+            // Catalog source URL + Sync now (source editing lives in the advanced fold)
             .child(
                 v_flex()
                     .w_full()
@@ -486,66 +629,98 @@ impl Render for NetworkAccountSection {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.catalog_url_input).small()),
-                            )
-                            .child(
-                                Button::new("settings-save-catalog-source")
-                                    .secondary()
-                                    .small()
-                                    .label(if self.pending_custom_catalog_confirm {
-                                        t(locale, "settings.catalog_confirm_switch")
-                                    } else {
-                                        t(locale, "settings.catalog_save_btn")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let url = this
-                                            .catalog_url_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
-                                        let official = yezi_core::config::get_project_config()
-                                            .catalog
-                                            .default_source_url
-                                            .clone();
-                                        let custom = !url.is_empty() && url != official.trim();
-                                        if custom && !this.pending_custom_catalog_confirm {
-                                            this.pending_custom_catalog_confirm = true;
-                                            cx.notify();
-                                            return;
-                                        }
-                                        this.pending_custom_catalog_confirm = false;
-                                        this.app_store.update(cx, |s, cx| {
-                                            let _ = s.save_setting(
-                                                "catalog_source_url",
-                                                &url,
-                                                None,
-                                                cx,
-                                            );
-                                        });
-                                        this.handle_sync_catalog(cx);
-                                    })),
-                            ),
+                        Button::new("settings-catalog-advanced-toggle")
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .icon(Icon::new(if self.catalog_advanced_open {
+                                YeziIcon::ChevronUp
+                            } else {
+                                YeziIcon::ChevronDown
+                            }))
+                            .label(t(locale, "settings.catalog_advanced"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.catalog_advanced_open = !this.catalog_advanced_open;
+                                cx.notify();
+                            })),
                     )
-                    .when(
-                        is_custom_catalog || self.pending_custom_catalog_confirm,
-                        |this| {
-                            this.child(InlineNotice::new(
-                                NoticeTone::Warning,
-                                t(locale, "settings.catalog_warn_custom"),
-                            ))
-                        },
-                    )
-                    .when_some(self.catalog_notice.clone(), |this, (tone, msg)| {
-                        this.child(InlineNotice::new(tone, msg))
-                    }),
+                    .when(self.catalog_advanced_open, |this| {
+                        this.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(220.0))
+                                        .child(Input::new(&self.catalog_url_input).small()),
+                                )
+                                .child(
+                                    Button::new("settings-save-catalog-source")
+                                        .secondary()
+                                        .small()
+                                        .disabled(self.syncing_catalog)
+                                        .label(if self.pending_custom_catalog_confirm {
+                                            t(locale, "settings.catalog_confirm_switch")
+                                        } else {
+                                            t(locale, "settings.catalog_save_btn")
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let url = this
+                                                .catalog_url_input
+                                                .read(cx)
+                                                .value()
+                                                .trim()
+                                                .to_string();
+                                            let custom =
+                                                !url.is_empty() && url != official_catalog_url();
+                                            if custom && !this.pending_custom_catalog_confirm {
+                                                this.pending_custom_catalog_confirm = true;
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.save_catalog_source(url, cx);
+                                        })),
+                                )
+                                .when(self.pending_custom_catalog_confirm, |this| {
+                                    this.child(
+                                        Button::new("settings-cancel-catalog-source")
+                                            .ghost()
+                                            .small()
+                                            .label(t(locale, "common.cancel"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_catalog_edit(window, cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("settings-reset-catalog-source")
+                                        .ghost()
+                                        .small()
+                                        .disabled(self.syncing_catalog || !is_custom_catalog)
+                                        .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
+                                        .label(t(locale, "settings.catalog_reset_default"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_catalog_default(window, cx);
+                                        })),
+                                ),
+                        )
+                        .when(
+                            is_custom_catalog || self.pending_custom_catalog_confirm,
+                            |this| {
+                                this.child(InlineNotice::new(
+                                    NoticeTone::Warning,
+                                    t(locale, "settings.catalog_warn_custom"),
+                                ))
+                            },
+                        )
+                    })
+                    .when_some(
+                        self.catalog_notice.read(cx).feedback().cloned(),
+                        |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
+                    ),
             )
     }
 }

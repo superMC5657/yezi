@@ -1,7 +1,9 @@
 //! 设置视图（`SettingsView`）：
 //! 按规范顺序聚合 6 大分组（外观 / 更新与规则 / 存储与安装 / 网络与账号 / 用户画像 / 数据与备份），
 //! 支持页内实时关键词筛选，以及 `ViewFocus::SettingsAccount` (`#settings-account`) /
-//! `ViewFocus::SettingsAffinity` (`#settings-affinity`) 跨页深链锚点滚动定位与高亮。
+//! `ViewFocus::SettingsAffinity` (`#settings-affinity`) 跨页深链锚点滚动定位与高亮：
+//! 在 store 观察回调中消费焦点（不在 `render` 内改写状态）、清空页内搜索保证目标可见，
+//! 再经 `ViewShell::scroll_to_anchor_after_render` 以目标元素 prepaint 坐标精准滚动。
 
 pub mod affinity_privacy;
 pub mod appearance;
@@ -17,18 +19,21 @@ use crate::components::EmptyState;
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
 use data_backup::{matches_data_backup_search, DataBackupSection};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Sizable as _};
 use network_account::{matches_network_search, NetworkAccountSection};
+use std::cell::Cell;
+use std::rc::Rc;
 use storage::{matches_storage_search, StorageSection};
 use updates_rules::{matches_updates_rules_search, UpdatesRulesSection};
 
@@ -59,6 +64,15 @@ impl VisibleSettingsSections {
     }
 }
 
+/// 将深链焦点映射为设置页锚点。
+pub fn anchor_for_focus(focus: Option<ViewFocus>) -> Option<SettingsAnchor> {
+    match focus {
+        Some(ViewFocus::SettingsAccount) => Some(SettingsAnchor::Account),
+        Some(ViewFocus::SettingsAffinity) => Some(SettingsAnchor::Affinity),
+        _ => None,
+    }
+}
+
 pub fn filter_settings_sections(query: &str, locale: Locale) -> VisibleSettingsSections {
     VisibleSettingsSections {
         appearance: matches_appearance_search(query, locale),
@@ -82,6 +96,8 @@ pub struct SettingsView {
     network: Entity<NetworkAccountSection>,
     affinity: Entity<AffinityPrivacySection>,
     data_backup: Entity<DataBackupSection>,
+    /// `#settings-affinity` 区块最近一次 prepaint 的窗口坐标顶部。
+    affinity_anchor_top: Rc<Cell<Option<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,7 +124,10 @@ impl SettingsView {
                 }
             }
         });
-        let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
+        let sub_store = cx.observe_in(&app_store, window, |this, _, window, cx| {
+            this.consume_navigation_focus(window, cx);
+            cx.notify();
+        });
 
         let subs = vec![
             sub_input,
@@ -121,7 +140,7 @@ impl SettingsView {
             cx.observe(&data_backup, |_, _, cx| cx.notify()),
         ];
 
-        Self {
+        let mut view = Self {
             app_store,
             search_input,
             search_query: String::new(),
@@ -132,8 +151,11 @@ impl SettingsView {
             network,
             affinity,
             data_backup,
+            affinity_anchor_top: Rc::new(Cell::new(None)),
             _subscriptions: subs,
-        }
+        };
+        view.consume_navigation_focus(window, cx);
+        view
     }
 
     pub fn active_anchor(&self) -> Option<SettingsAnchor> {
@@ -141,36 +163,44 @@ impl SettingsView {
     }
 
     fn consume_navigation_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app_store.read(cx).navigation.current_view != ViewType::Settings {
+        let pending = {
+            let nav = &self.app_store.read(cx).navigation;
+            nav.current_view == ViewType::Settings && anchor_for_focus(nav.view_focus).is_some()
+        };
+        if !pending {
             return;
         }
         let focus = self
             .app_store
             .update(cx, |s, _| s.navigation.consume_view_focus());
-        match focus {
-            Some(ViewFocus::SettingsAccount) => {
-                self.app_store.update(cx, |s, cx| {
-                    s.save_scroll_offset(ViewType::Settings, 480.0);
-                    cx.notify();
-                });
-                self.active_anchor = Some(SettingsAnchor::Account);
-                self.network
-                    .update(cx, |n, cx| n.set_account_highlighted(true, window, cx));
-                self.affinity
-                    .update(cx, |a, cx| a.set_highlighted(false, window, cx));
-            }
-            Some(ViewFocus::SettingsAffinity) => {
-                self.app_store.update(cx, |s, cx| {
-                    s.save_scroll_offset(ViewType::Settings, 820.0);
-                    cx.notify();
-                });
-                self.active_anchor = Some(SettingsAnchor::Affinity);
-                self.affinity
-                    .update(cx, |a, cx| a.set_highlighted(true, window, cx));
-                self.network
-                    .update(cx, |n, cx| n.set_account_highlighted(false, window, cx));
-            }
-            _ => {}
+        let Some(anchor) = anchor_for_focus(focus) else {
+            return;
+        };
+        // 目标区块可能被页内搜索筛掉，先清空搜索保证其渲染。
+        if !self.search_query.is_empty() {
+            self.clear_search(window, cx);
+        }
+        self.active_anchor = Some(anchor);
+        let account = anchor == SettingsAnchor::Account;
+        self.network
+            .update(cx, |n, cx| n.set_account_highlighted(account, window, cx));
+        self.affinity
+            .update(cx, |a, cx| a.set_highlighted(!account, window, cx));
+        self.request_anchor_scroll(anchor, cx);
+    }
+
+    /// 委托 `ViewShell` 在下一帧内容 prepaint 后按锚点元素的真实坐标滚动。
+    fn request_anchor_scroll(&self, anchor: SettingsAnchor, cx: &mut Context<Self>) {
+        let cell = match anchor {
+            SettingsAnchor::Account => self.network.read(cx).account_anchor_top(),
+            SettingsAnchor::Affinity => Rc::clone(&self.affinity_anchor_top),
+        };
+        // 丢弃上一帧坐标，等待本次渲染重新测量（目标未就绪时 ViewShell 自动重试）。
+        cell.set(None);
+        if let Some(shell) = ViewShell::try_global(cx) {
+            shell.update(cx, |shell, cx| {
+                shell.scroll_to_anchor_after_render(move |_, _| cell.get(), cx);
+            });
         }
     }
 
@@ -184,8 +214,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.consume_navigation_focus(window, cx);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -206,7 +235,16 @@ impl Render for SettingsView {
             sections.push(self.network.clone().into_any_element());
         }
         if visible.affinity {
-            sections.push(self.affinity.clone().into_any_element());
+            let anchor = Rc::clone(&self.affinity_anchor_top);
+            sections.push(
+                div()
+                    .w_full()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        anchor.set(bounds.first().map(|b| b.origin.y));
+                    })
+                    .child(self.affinity.clone())
+                    .into_any_element(),
+            );
         }
         if visible.data_backup {
             sections.push(self.data_backup.clone().into_any_element());
@@ -301,6 +339,37 @@ mod tests {
 
         cx.read(|cx| {
             assert_eq!(view.read(cx).active_anchor(), Some(SettingsAnchor::Account));
+            assert_eq!(store.read(cx).navigation.view_focus, None);
+            assert!(view
+                .read(cx)
+                .network
+                .read(cx)
+                .account_anchor_top()
+                .get()
+                .is_some());
+        });
+
+        // A deep link while a page search hides the target clears the search and re-anchors.
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.search_query = "theme".to_string();
+                v.search_input
+                    .update(cx, |i, cx| i.set_value("theme".to_string(), window, cx));
+            });
+        });
+        store.update(&mut vcx, |s, cx| {
+            s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAffinity), cx);
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.active_anchor(), Some(SettingsAnchor::Affinity));
+            assert!(v.search_query.is_empty());
+            assert!(v.search_input.read(cx).value().is_empty());
+            assert!(v.affinity_anchor_top.get().is_some());
             assert_eq!(store.read(cx).navigation.view_focus, None);
         });
 
