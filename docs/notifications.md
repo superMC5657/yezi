@@ -16,10 +16,10 @@
 
 | `NoticeTone` | 适用语义 | 图标与主色 | 底色 Token | 自动消失时长 |
 | :--- | :--- | :--- | :--- | :--- |
-| `success` | 操作完成、校验通过、已是最新 | `--status-success` | `--status-success-bg` | Toast 3800 ms；行内默认 4000 ms |
-| `info` | 中性状态提示、取消操作、登录引导 | `--brand-primary`（文本 `--text-secondary`） | `--brand-subtle` | Toast 3800 ms；行内默认 4000 ms |
-| `warning` | 部分成功、高延迟、权限缺失、离线缓存、破坏性操作前置提示 | `--status-warning` | `--status-warning-bg` | Toast 4500 ms；行内 / 横幅**持久保留** |
-| `error` | 请求失败、校验阻断、篡改拦截 | `--status-danger` | `--status-danger-bg` | Toast 5000 ms；行内 / 横幅**持久保留** |
+| `success` | 操作完成、校验通过、已是最新 | `status_success` | `status_success_bg` | Toast 3800 ms；行内默认 4000 ms |
+| `info` | 中性状态提示、取消操作、登录引导 | `brand_primary`（文本 `text_secondary`） | `brand_subtle` | Toast 3800 ms；行内默认 4000 ms |
+| `warning` | 部分成功、高延迟、权限缺失、离线缓存、破坏性操作前置提示 | `status_warning` | `status_warning_bg` | Toast 4500 ms；行内 / 横幅**持久保留** |
+| `error` | 请求失败、校验阻断、篡改拦截 | `status_danger` | `status_danger_bg` | Toast 5000 ms；行内 / 横幅**持久保留** |
 
 ### 生命周期原则
 
@@ -29,9 +29,9 @@
 ## 选型边界与禁止项
 
 1. **禁止原地微操作成功弹 Toast**：切换设置项（主题/语言/字号/缩放）、收藏切换、启动应用、打开详情、复制路径等原地可见结果的操作，成功时**静默生效或仅更新控件态**，只在失败时反馈。
-2. **禁止双通道重复通知**：同一操作不得既在弹窗/行内出 `<InlineNotice>` 又弹全局 Toast。在弹窗（如 `RulesManagerModal`）内触发的规则变更仅在弹窗页脚呈现，不在右下角重复弹出 Toast。
-3. **离开页面兜底原则**：客户端自更新等长耗时操作，用户停留在当前视图时只更新行内状态；仅当行组件卸载（用户已切走页面）时，才改由 Toast 通知结果。
-4. **禁止硬编码状态色值**：通知、校验、横幅禁止出现硬编码 hex（如 `#10b981`、`#ef4444`、`#ea580c`、`#f87171`、`#eab308`、`#f59e0b`），一律使用 `--status-*` / `--brand-*` / `--text-*`。
+2. **禁止双通道重复通知**：同一操作不得既在弹窗/行内出 `InlineNotice` 又弹全局 Toast。在弹窗（如 `RulesManagerModal`）内触发的规则变更仅在弹窗页脚呈现，不在右下角重复弹出 Toast。
+3. **离开页面兜底原则**：客户端自更新等长耗时操作，用户停留在当前视图时只更新行内状态；仅当用户已切离设置视图或行组件已销毁时，才改由 Toast 通知结果。
+4. **禁止硬编码状态色值**：通知、校验、横幅禁止出现硬编码 hex（如 `#10b981`、`#ef4444`、`#ea580c`、`#f87171`、`#eab308`、`#f59e0b`），一律取自 `YeziTheme::global(cx).palette` 的 `status_*` / `brand_*` / `text_*` 字段（经 `NoticeTone` 映射）。
 5. **文案与颜色语义一致**：如镜像测速成功但延迟 `>= 400 ms` 归为 `warning`（提示高延迟），仅请求失败或超时才归为 `error`（禁止「连接正常」标红）。
 
 ## 检查

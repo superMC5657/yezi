@@ -1,4 +1,4 @@
-//! GitHub Issue 预填提交流程（对标 `submitPrefillFlow.ts` + `PREFILL_URL_LENGTH_LIMIT = 8000`）。
+//! GitHub Issue 预填提交流程（预填 URL 超过 `PREFILL_URL_LENGTH_LIMIT` 时先复制 Issue 正文再打开）。
 
 use crate::i18n::{t_args, Locale};
 use crate::theme::NoticeTone;

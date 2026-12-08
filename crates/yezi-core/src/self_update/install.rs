@@ -18,7 +18,7 @@ pub enum InstallOutcome {
     ManualInstallRequired(PathBuf),
 }
 
-/// Windows NSIS 被动升级参数集（与 `packaging/windows/installer.nsi` 及 Group 6 Issue 01 约定一致）。
+/// Windows NSIS 被动升级参数集（与 `packaging/windows/installer.nsi` 的 `/P` `/UPDATE` `/R` 开关约定一致）。
 pub fn windows_installer_args() -> Vec<String> {
     vec!["/P".to_string(), "/UPDATE".to_string(), "/R".to_string()]
 }

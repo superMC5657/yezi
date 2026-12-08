@@ -71,7 +71,20 @@ pub fn trend_rank_label(entry: &DisplayTrendItem, board: TrendBoardId, locale: L
     }
 }
 
-/// 构造单条趋势行：目录 / 充实摘要经 `annotate_is_cataloged` 标注收录态，未充实条目降级为未收录摘要；
+/// 解析趋势行展示摘要：目录 / 充实摘要经 `annotate_is_cataloged` 标注收录态（本地库命中盖 `source=local`，
+/// 官方已验证行保持蓝标优先），未充实条目降级为未收录摘要。
+pub fn resolve_trend_summary(
+    entry: &DisplayTrendItem,
+    catalog_ids: &HashSet<String>,
+    local_lookup: &[AppSummary],
+) -> AppSummary {
+    entry
+        .best_summary()
+        .map(|app| annotate_is_cataloged(app, catalog_ids, local_lookup))
+        .unwrap_or_else(|| bare_trend_to_summary(entry))
+}
+
+/// 构造单条趋势行：摘要经 [`resolve_trend_summary`] 解析；
 /// 统一复用 [`AppCard`] 紧凑行（详情、作者主页、收藏、关注与收录按钮），名次与涨星以行内标签呈现。
 pub fn build_trend_card(
     entry: &DisplayTrendItem,
@@ -82,10 +95,7 @@ pub fn build_trend_card(
     app_store: &Entity<AppStore>,
     cx: &App,
 ) -> AppCard {
-    let summary = entry
-        .best_summary()
-        .map(|app| annotate_is_cataloged(app, catalog_ids, local_lookup))
-        .unwrap_or_else(|| bare_trend_to_summary(entry));
+    let summary = resolve_trend_summary(entry, catalog_ids, local_lookup);
     let store_move = app_store.clone();
     let card = AppCard::new(
         ElementId::Name(format!("trend-row-{}-{}", entry.rank, entry.lower_id).into()),
@@ -101,5 +111,118 @@ pub fn build_trend_card(
         card.platform_loading(true)
     } else {
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{resolve_verified_badge_variant, VerifiedBadgeVariant};
+    use yezi_core::trends::models::TrendRepoItem;
+
+    fn summary(id: &str, is_verified: bool, status: Option<&str>) -> AppSummary {
+        let (owner, repo) = id.split_once('/').unwrap();
+        let mut s = bare_trend_to_summary(&entry(id, None, None));
+        s.core.owner = owner.to_string();
+        s.core.repo = repo.to_string();
+        s.core.is_verified = is_verified;
+        s.core.status = status.map(str::to_string);
+        s
+    }
+
+    fn entry(
+        id: &str,
+        catalog_app: Option<AppSummary>,
+        enriched_app: Option<AppSummary>,
+    ) -> DisplayTrendItem {
+        let (owner, repo) = id.split_once('/').unwrap();
+        DisplayTrendItem {
+            rank: 1,
+            item: TrendRepoItem {
+                id: id.to_string(),
+                name: repo.to_string(),
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                stars: 100,
+                stars_gained: Some(10),
+                forks: None,
+                description: None,
+                url: None,
+            },
+            lower_id: id.to_ascii_lowercase(),
+            catalog_app,
+            enriched_app,
+            enrichment_loading: false,
+        }
+    }
+
+    fn badge(app: &AppSummary) -> Option<VerifiedBadgeVariant> {
+        resolve_verified_badge_variant(
+            app.core.is_verified,
+            app.core.source.as_deref(),
+            app.core.status.as_deref(),
+        )
+    }
+
+    #[test]
+    fn trend_row_local_badge_follows_local_library_hits_with_verified_priority() {
+        let catalog_ids = HashSet::new();
+        let local = vec![
+            summary("acme/atlas", false, Some("collected")),
+            summary("acme/draft", false, Some("draft")),
+            summary("acme/verified", false, Some("submitted")),
+        ];
+
+        // 充实摘要命中本地库：盖 `source=local` 并显示本地收录徽标；无关行无标。
+        let atlas = resolve_trend_summary(
+            &entry("acme/atlas", None, Some(summary("acme/atlas", false, None))),
+            &catalog_ids,
+            &local,
+        );
+        assert_eq!(atlas.core.source.as_deref(), Some("local"));
+        assert_eq!(atlas.core.is_cataloged, Some(true));
+        assert_eq!(badge(&atlas), Some(VerifiedBadgeVariant::Local));
+        let void = resolve_trend_summary(
+            &entry("acme/void", None, Some(summary("acme/void", false, None))),
+            &catalog_ids,
+            &local,
+        );
+        assert_eq!(badge(&void), None);
+
+        // 本地库尚未就绪（空）时不标，就绪后同一行补标。
+        let pending = entry("acme/atlas", None, Some(summary("acme/atlas", false, None)));
+        assert_eq!(
+            badge(&resolve_trend_summary(&pending, &catalog_ids, &[])),
+            None
+        );
+        assert_eq!(
+            badge(&resolve_trend_summary(&pending, &catalog_ids, &local)),
+            Some(VerifiedBadgeVariant::Local)
+        );
+
+        // 草稿不属于本地库：不显示本地收录徽标。
+        let draft = resolve_trend_summary(
+            &entry("acme/draft", None, Some(summary("acme/draft", false, None))),
+            &catalog_ids,
+            &local,
+        );
+        assert_eq!(badge(&draft), None);
+
+        // 官方已验证的目录行即便同仓命中本地库，也只显示蓝标。
+        let verified = resolve_trend_summary(
+            &entry(
+                "acme/verified",
+                Some(summary("acme/verified", true, None)),
+                None,
+            ),
+            &catalog_ids,
+            &local,
+        );
+        assert_eq!(badge(&verified), Some(VerifiedBadgeVariant::Verified));
+
+        // 未充实裸行降级为未收录摘要，不带任何认证徽标。
+        let bare = resolve_trend_summary(&entry("acme/bare", None, None), &catalog_ids, &local);
+        assert_eq!(bare.core.is_cataloged, Some(false));
+        assert_eq!(badge(&bare), None);
     }
 }

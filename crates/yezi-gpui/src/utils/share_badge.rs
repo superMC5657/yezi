@@ -1,4 +1,4 @@
-//! 分享徽章与深链构建工具（对标 `main:src/utils/shareBadge.ts`）。
+//! 分享徽章与深链构建工具。
 
 use yezi_core::config::get_project_config;
 

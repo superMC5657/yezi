@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::rc::Rc;
 
-/// 弹窗叠放层级（对应基线 `ModalLayer`：`sub < base < confirm < top`）。
+/// 弹窗叠放层级（`sub < base < confirm < top`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ModalLayer {
     Sub = 0,

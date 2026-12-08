@@ -1,4 +1,4 @@
-//! 分享与 README 徽章弹窗（`ShareBadgeModal`，对标 `main:src/components/ShareBadgeModal.tsx`）。
+//! 分享与 README 徽章弹窗（`ShareBadgeModal`）。
 //!
 //! 严格遵守：
 //! - `docs/notifications.md` 形态 D：复制动作仅更新按钮原地「已复制」状态与行内反馈，不触发全局 `Toast`；

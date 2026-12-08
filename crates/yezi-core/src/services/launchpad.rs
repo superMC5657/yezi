@@ -1,4 +1,4 @@
-//! 广场（Launchpad）IPC 适配层：参数透传至 `crate::launchpad` 领域接口。
+//! 广场（Launchpad）服务门面：参数透传至 `crate::launchpad` 领域接口。
 
 use crate::events::EventHub;
 use crate::launchpad::discussion::LaunchpadDiscussions;

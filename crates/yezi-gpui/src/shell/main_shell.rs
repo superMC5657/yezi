@@ -130,7 +130,7 @@ impl MainShellView {
         self.app_store.read(cx).navigation.has_open_modal()
     }
 
-    /// 注册视图路由构建器（供 Group 3 / 4 接入具体页面时调用）。
+    /// 注册或替换视图路由构建器。
     pub fn register_view_route(
         &mut self,
         route: ViewRoute,
@@ -139,7 +139,7 @@ impl MainShellView {
         self.view_router.borrow_mut().register(route, builder);
     }
 
-    /// 读取当前记录的弹窗指令栈（Group 5 完成前供测试与宿主观察）。
+    /// 读取当前记录的弹窗指令栈。
     pub fn modal_stack<'a>(&self, cx: &'a App) -> &'a [OpenModal] {
         &self.app_store.read(cx).navigation.modal_stack
     }
