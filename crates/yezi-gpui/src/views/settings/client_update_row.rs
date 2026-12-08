@@ -555,12 +555,10 @@ impl Render for ClientUpdateRow {
                                             .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
                                             .label(t(locale, "client_update.open_releases_page"))
                                             .on_click(|_, _, cx| {
-                                                if let Some(g) = YeziGlobal::try_global(cx) {
-                                                    let _ = g
-                                                        .core
-                                                        .system()
-                                                        .open_url(&fallback_releases_url());
-                                                }
+                                                crate::utils::external::open_external_url(
+                                                    &fallback_releases_url(),
+                                                    cx,
+                                                );
                                             }),
                                     )
                                 },

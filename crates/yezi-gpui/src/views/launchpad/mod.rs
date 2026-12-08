@@ -121,13 +121,6 @@ fn adaptive_card_grid(
         .children(rows)
         .into_any_element()
 }
-
-fn open_external_url(url: &str, cx: &App) {
-    if let Some(global) = YeziGlobal::try_global(cx) {
-        let _ = global.core.system().open_url(url);
-    }
-}
-
 /// 广场视图组件。
 pub struct LaunchpadView {
     app_store: Entity<AppStore>,
@@ -570,7 +563,7 @@ impl LaunchpadView {
         if let Some(url) = issue_url {
             items.push(
                 FlyoutMenuItem::action(t(locale, "launchpad.submit_issue"), move |_, _, cx| {
-                    open_external_url(&url, cx);
+                    crate::utils::external::open_external_url(&url, cx);
                 })
                 .icon(YeziIcon::ExternalLink),
             );
@@ -578,7 +571,7 @@ impl LaunchpadView {
         if let Some(url) = web_url {
             items.push(
                 FlyoutMenuItem::action(t(locale, "launchpad.submit_web"), move |_, _, cx| {
-                    open_external_url(&url, cx);
+                    crate::utils::external::open_external_url(&url, cx);
                 })
                 .icon(YeziIcon::Globe),
             );

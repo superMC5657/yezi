@@ -411,8 +411,9 @@ fn forward_frame_unix_socket(sock_path: &Path, raw_frame: &[u8]) -> std::io::Res
     Ok(&ack[..n] == ACK_BYTES)
 }
 
+/// 将 UTF-8 文本转为以 NUL 结尾的 UTF-16 宽字符串（Win32 `*W` API 入参）。
 #[cfg(target_os = "windows")]
-fn to_wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     std::ffi::OsStr::new(s)
         .encode_wide()

@@ -112,19 +112,33 @@ pub(crate) fn resolve_header_icon(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 详情头部渲染所需的交互状态切片。
+pub struct DetailHeaderState<'a> {
+    pub icon_cycle: Option<&'a IconCycleResult>,
+    pub is_cycling_icon: bool,
+    pub is_starred: bool,
+    pub is_starring: bool,
+    pub is_loading: bool,
+    pub is_refreshing: bool,
+    pub load_error: Option<&'a str>,
+    pub target_alternatives: &'a [String],
+}
+
 pub fn render_detail_header(
     snap: &DetailSnapshot,
-    icon_cycle: Option<&IconCycleResult>,
-    is_cycling_icon: bool,
-    is_starred: bool,
-    is_starring: bool,
-    is_loading: bool,
-    is_refreshing: bool,
-    load_error: Option<&str>,
-    target_alternatives: &[String],
+    state: DetailHeaderState<'_>,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
+    let DetailHeaderState {
+        icon_cycle,
+        is_cycling_icon,
+        is_starred,
+        is_starring,
+        is_loading,
+        is_refreshing,
+        load_error,
+        target_alternatives,
+    } = state;
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
@@ -401,7 +415,7 @@ pub fn render_detail_header(
                                                 Tooltip::new(repo_tip.clone()).build(window, cx)
                                             })
                                             .on_click(move |_, _, cx| {
-                                                AppDetailModal::open_external(&url, cx);
+                                                crate::utils::external::open_external_url_in_background(&url, cx);
                                             })
                                             .child(snap.id.clone())
                                             .child(
@@ -696,7 +710,7 @@ pub fn render_detail_header(
                                     .text_color(palette.text_primary)
                             })
                             .on_click(move |_, _, cx| {
-                                AppDetailModal::open_external(&url, cx);
+                                crate::utils::external::open_external_url_in_background(&url, cx);
                             })
                             .child(
                                 Icon::new(YeziIcon::Globe)

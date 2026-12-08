@@ -88,6 +88,18 @@ pub struct SearchListHit {
     pub is_fresh: bool,
 }
 
+/// 写入一页在线搜索结果所需的参数（`SearchListCache::write` 与持久化共用）。
+#[derive(Debug, Clone, Copy)]
+pub struct SearchPageWrite<'a> {
+    pub query: &'a str,
+    pub page: u32,
+    pub per_page: u32,
+    pub rows: &'a [AppSummary],
+    pub has_more: bool,
+    pub has_private: bool,
+    pub now_ms: u64,
+}
+
 /// 内存态搜索分页缓存（按 `"{norm}|{page}|{per_page}"` 索引有序 ID 列表并共享卡片表）。
 #[derive(Debug, Clone, Default)]
 pub struct SearchListCache {
@@ -169,18 +181,16 @@ impl SearchListCache {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn write(
-        &mut self,
-        query: &str,
-        page: u32,
-        per_page: u32,
-        rows: &[AppSummary],
-        has_more: bool,
-        has_private: bool,
-        now_ms: u64,
-        enrich_cache: &mut RepoEnrichCache,
-    ) {
+    pub fn write(&mut self, entry: &SearchPageWrite<'_>, enrich_cache: &mut RepoEnrichCache) {
+        let SearchPageWrite {
+            query,
+            page,
+            per_page,
+            rows,
+            has_more,
+            has_private,
+            now_ms,
+        } = *entry;
         let (key, norm) = build_search_list_db_key(query, page, per_page);
         if norm.is_empty() || rows.is_empty() {
             return;
@@ -433,23 +443,27 @@ mod tests {
         let now = 1_000_000;
 
         store.list_cache.write(
-            "secret",
-            1,
-            20,
-            &[make_app("org/private-repo")],
-            false,
-            true,
-            now,
+            &SearchPageWrite {
+                query: "secret",
+                page: 1,
+                per_page: 20,
+                rows: &[make_app("org/private-repo")],
+                has_more: false,
+                has_private: true,
+                now_ms: now,
+            },
             &mut enrich,
         );
         store.list_cache.write(
-            "public",
-            1,
-            20,
-            &[make_app("org/public-repo")],
-            false,
-            false,
-            now,
+            &SearchPageWrite {
+                query: "public",
+                page: 1,
+                per_page: 20,
+                rows: &[make_app("org/public-repo")],
+                has_more: false,
+                has_private: false,
+                now_ms: now,
+            },
             &mut enrich,
         );
 

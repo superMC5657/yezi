@@ -323,51 +323,54 @@ pub fn preprocess_github_alerts(markdown: &str, locale: Locale) -> String {
         .into_owned()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn format_image_replacement(
-    alt: &str,
-    raw_url: &str,
-    repo_ctx: Option<&MarkdownRepoContext>,
+/// 图片改写器：把图片引用改写为缓存本地映射或加载/失败占位，并累计待拉取远端图片。
+struct ImageRewriter<'a, F: Fn(&str) -> CachedImageState> {
+    repo_ctx: Option<&'a MarkdownRepoContext>,
     locale: Locale,
-    lookup: &impl Fn(&str) -> CachedImageState,
-    local_images: &mut HashMap<String, PathBuf>,
-    urls_to_fetch: &mut Vec<String>,
-    seen_fetch: &mut HashSet<String>,
-) -> String {
-    let clean_alt = alt.trim();
-    let Some(resolved_url) = resolve_markdown_image_url(raw_url, repo_ctx) else {
-        return if clean_alt.is_empty() {
-            String::new()
-        } else {
-            format!("[{clean_alt}]")
-        };
-    };
+    lookup: F,
+    local_images: HashMap<String, PathBuf>,
+    urls_to_fetch: Vec<String>,
+    seen_fetch: HashSet<String>,
+}
 
-    match lookup(&resolved_url) {
-        CachedImageState::Ready(path) if is_local_image_path(&path) => {
-            local_images.insert(resolved_url.clone(), path);
-            format!("![{clean_alt}]({resolved_url})")
-        }
-        CachedImageState::Ready(_) | CachedImageState::Loading => {
-            if seen_fetch.insert(resolved_url.clone()) {
-                urls_to_fetch.push(resolved_url);
-            }
-            if clean_alt.is_empty() {
-                format!("*{}*", t(locale, "app.loading"))
-            } else {
-                format!("*{clean_alt} · {}*", t(locale, "app.loading"))
-            }
-        }
-        CachedImageState::Failed => {
-            if clean_alt.is_empty() {
-                let msg = t_args(
-                    locale,
-                    "detail.readme.image_load_failed",
-                    &[("name", "image")],
-                );
-                format!("*[{msg}]*")
+impl<F: Fn(&str) -> CachedImageState> ImageRewriter<'_, F> {
+    fn replace(&mut self, alt: &str, raw_url: &str) -> String {
+        let locale = self.locale;
+        let clean_alt = alt.trim();
+        let Some(resolved_url) = resolve_markdown_image_url(raw_url, self.repo_ctx) else {
+            return if clean_alt.is_empty() {
+                String::new()
             } else {
                 format!("[{clean_alt}]")
+            };
+        };
+
+        match (self.lookup)(&resolved_url) {
+            CachedImageState::Ready(path) if is_local_image_path(&path) => {
+                self.local_images.insert(resolved_url.clone(), path);
+                format!("![{clean_alt}]({resolved_url})")
+            }
+            CachedImageState::Ready(_) | CachedImageState::Loading => {
+                if self.seen_fetch.insert(resolved_url.clone()) {
+                    self.urls_to_fetch.push(resolved_url);
+                }
+                if clean_alt.is_empty() {
+                    format!("*{}*", t(locale, "app.loading"))
+                } else {
+                    format!("*{clean_alt} · {}*", t(locale, "app.loading"))
+                }
+            }
+            CachedImageState::Failed => {
+                if clean_alt.is_empty() {
+                    let msg = t_args(
+                        locale,
+                        "detail.readme.image_load_failed",
+                        &[("name", "image")],
+                    );
+                    format!("*[{msg}]*")
+                } else {
+                    format!("[{clean_alt}]")
+                }
             }
         }
     }
@@ -380,9 +383,14 @@ pub fn preprocess_markdown_for_render(
     locale: Locale,
     lookup: impl Fn(&str) -> CachedImageState,
 ) -> PreparedMarkdown {
-    let mut local_images = HashMap::new();
-    let mut urls_to_fetch = Vec::new();
-    let mut seen_fetch = HashSet::new();
+    let mut images = ImageRewriter {
+        repo_ctx,
+        locale,
+        lookup,
+        local_images: HashMap::new(),
+        urls_to_fetch: Vec::new(),
+        seen_fetch: HashSet::new(),
+    };
 
     let with_alerts = preprocess_github_alerts(raw_markdown, locale);
 
@@ -399,32 +407,14 @@ pub fn preprocess_markdown_for_render(
             .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
             .map(|m| m.as_str())
             .unwrap_or("");
-        format_image_replacement(
-            alt,
-            src,
-            repo_ctx,
-            locale,
-            &lookup,
-            &mut local_images,
-            &mut urls_to_fetch,
-            &mut seen_fetch,
-        )
+        images.replace(alt, src)
     });
 
     // 2. 改写 Markdown 图片语法 ![alt](url)。
     let md_img_rewritten = MD_IMG_RE.replace_all(&html_rewritten, |caps: &regex::Captures| {
         let alt = &caps[1];
         let raw_url = &caps[3];
-        format_image_replacement(
-            alt,
-            raw_url,
-            repo_ctx,
-            locale,
-            &lookup,
-            &mut local_images,
-            &mut urls_to_fetch,
-            &mut seen_fetch,
-        )
+        images.replace(alt, raw_url)
     });
 
     // 3. 拦截危险链接协议（保留已解析本地图片的 ![alt](url) 不受影响）。
@@ -454,8 +444,8 @@ pub fn preprocess_markdown_for_render(
 
     PreparedMarkdown {
         markdown: sanitized_links.into_owned(),
-        local_images,
-        urls_to_fetch,
+        local_images: images.local_images,
+        urls_to_fetch: images.urls_to_fetch,
     }
 }
 

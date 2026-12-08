@@ -255,8 +255,6 @@ impl Render for SettingsView {
             .w_full()
             .max_w(px(860.0))
             .mx_auto()
-            .px(px(24.0))
-            .py(px(20.0))
             .gap(px(16.0))
             .child(
                 h_flex()

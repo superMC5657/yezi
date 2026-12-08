@@ -75,23 +75,7 @@ pub fn affinity_list_items(sum: &AffinityProfileSummary) -> Vec<(&'static str, S
 
 /// 将 Unix 秒级时间戳格式化为 `YYYY-MM-DD HH:MM`（UTC）。
 pub fn format_synced_at(epoch_secs: i64) -> String {
-    let days = epoch_secs.div_euclid(86_400);
-    let secs = epoch_secs.rem_euclid(86_400);
-    // Howard Hinnant civil_from_days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
-        secs / 3600,
-        (secs % 3600) / 60
-    )
+    crate::utils::time::format_utc_datetime(epoch_secs)
 }
 
 pub struct AffinityPrivacySection {

@@ -47,6 +47,30 @@ pub struct PendingSectionPrefs {
     pub c: bool,
 }
 
+/// 草稿表单可折叠段：`Supplement`（补充信息，持久键 `b`）与 `Runtime`（运行配置，持久键 `c`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftSection {
+    Supplement,
+    Runtime,
+}
+
+impl PendingSectionPrefs {
+    pub fn is_open(&self, section: DraftSection) -> bool {
+        match section {
+            DraftSection::Supplement => self.b,
+            DraftSection::Runtime => self.c,
+        }
+    }
+
+    pub fn toggle(&mut self, section: DraftSection) {
+        let slot = match section {
+            DraftSection::Supplement => &mut self.b,
+            DraftSection::Runtime => &mut self.c,
+        };
+        *slot = !*slot;
+    }
+}
+
 pub fn parse_pending_section_prefs(raw: Option<&str>) -> PendingSectionPrefs {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return PendingSectionPrefs::default();
