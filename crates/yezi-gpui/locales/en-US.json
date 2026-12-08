@@ -1354,6 +1354,10 @@
     "forks_count": "{{count}} forks",
     "portable": "Portable",
     "portable_install": "Portable Install",
-    "asset_label": "Asset:"
+    "asset_label": "Asset:",
+    "rescan": "Rescan",
+    "catalog_version": "Catalog: v{{version}}",
+    "exclude_archived": "Hide archived",
+    "stat_following": "Following"
   }
 }

@@ -170,9 +170,60 @@ pub struct SingleInstanceGuard {
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // 服务线程阻塞在 `ConnectNamedPipe` / `accept` 上，置停标志后发起一次空连接把它唤醒退出
+        wake_server(&self.endpoint);
         if let IpcEndpoint::UnixSocket(ref sock) = self.endpoint {
             let _ = std::fs::remove_file(sock);
         }
+    }
+}
+
+/// 以一次立即断开的空连接唤醒阻塞中的服务线程（尽力而为，失败说明服务端已不在等待）。
+fn wake_server(endpoint: &IpcEndpoint) {
+    match endpoint {
+        #[cfg(target_os = "windows")]
+        IpcEndpoint::WindowsPipe(name) => wake_windows_pipe(name),
+        #[cfg(unix)]
+        IpcEndpoint::UnixSocket(path) => {
+            let _ = std::os::unix::net::UnixStream::connect(path);
+        }
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wake_windows_pipe(pipe_name: &str) {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
+    let wide = to_wide_null(pipe_name);
+    for attempt in 0..2 {
+        let h = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                FILE_SHARE_NONE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if h != INVALID_HANDLE_VALUE {
+            drop(PipeHandle(h));
+            return;
+        }
+        if attempt == 0 && unsafe { GetLastError() } == ERROR_PIPE_BUSY {
+            unsafe {
+                let _ = WaitNamedPipeW(wide.as_ptr(), 100);
+            }
+            continue;
+        }
+        return;
     }
 }
 
@@ -193,6 +244,7 @@ pub fn encode_ipc_frame(payload: Option<&str>) -> Option<Vec<u8>> {
     let bytes = payload.unwrap_or("").as_bytes();
     if bytes.len() > MAX_IPC_PAYLOAD_LEN {
         log::warn!(
+            target: "app",
             "Dropping outgoing IPC deep-link payload ({} bytes > max {})",
             bytes.len(),
             MAX_IPC_PAYLOAD_LEN
@@ -211,7 +263,7 @@ fn read_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<IpcEvent>> 
     reader.read_exact(&mut len_buf)?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_IPC_PAYLOAD_LEN {
-        log::warn!("Dropping oversized IPC message ({len} bytes > max {MAX_IPC_PAYLOAD_LEN})");
+        log::warn!(target: "app", "Dropping oversized IPC message ({len} bytes > max {MAX_IPC_PAYLOAD_LEN})");
         return Ok(None);
     }
     if len == 0 {
@@ -229,7 +281,7 @@ fn read_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<IpcEvent>> 
             }
         }
         Err(_) => {
-            log::warn!("Dropping non-UTF8 IPC message");
+            log::warn!(target: "app", "Dropping non-UTF8 IPC message");
             Ok(None)
         }
     }
@@ -528,8 +580,38 @@ fn acquire_or_forward_windows_pipe(
     })
 }
 
+/// 客户端转发：连接、写帧、读 ACK 整体受 [`CLIENT_ACK_TIMEOUT`] 约束。
+/// 同步命名管道的 `ReadFile`/`WriteFile` 无法设置超时，故放到辅助线程执行，主线程按截止时间等待；
+/// 超时即返回 `TimedOut`（辅助线程随次实例进程退出回收）。
 #[cfg(target_os = "windows")]
 fn forward_frame_windows_pipe(pipe_name: &str, raw_frame: &[u8]) -> std::io::Result<bool> {
+    let deadline = std::time::Instant::now() + CLIENT_ACK_TIMEOUT;
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let name = pipe_name.to_string();
+    let frame = raw_frame.to_vec();
+    std::thread::Builder::new()
+        .name("yezi-ipc-forward".to_string())
+        .spawn(move || {
+            let _ = done_tx.send(forward_frame_windows_pipe_blocking(&name, &frame, deadline));
+        })?;
+    match done_rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        Ok(res) => res,
+        Err(_) => {
+            log::warn!(target: "app", "Timed out forwarding IPC frame to running instance");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "single-instance IPC ACK timed out",
+            ))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn forward_frame_windows_pipe_blocking(
+    pipe_name: &str,
+    raw_frame: &[u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<bool> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
@@ -538,7 +620,6 @@ fn forward_frame_windows_pipe(pipe_name: &str, raw_frame: &[u8]) -> std::io::Res
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
     let wide = to_wide_null(pipe_name);
-    let deadline = std::time::Instant::now() + CLIENT_ACK_TIMEOUT;
 
     let handle = loop {
         let h = unsafe {
@@ -644,6 +725,26 @@ mod tests {
             unix_socket_path_for(&dir_preview),
             unix_socket_path_for(&dir_stable)
         );
+    }
+
+    #[test]
+    fn dropping_guard_wakes_blocked_server_thread() {
+        let ep = test_endpoint("wake");
+        let AcquireOutcome::Primary { mut guard, .. } = acquire_or_forward_at(ep, None).unwrap()
+        else {
+            panic!("expected Primary");
+        };
+        let join = guard._join.take().expect("server thread");
+        drop(guard);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !join.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            join.is_finished(),
+            "server thread must exit after guard drop"
+        );
+        let _ = join.join();
     }
 
     #[test]

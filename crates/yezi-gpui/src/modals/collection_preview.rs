@@ -16,7 +16,7 @@ use crate::utils::app_helper::{host_os, platform_icon};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -38,6 +38,7 @@ pub struct CollectionPreviewModal {
     is_favoriting_all: bool,
     is_batch_installing: bool,
     focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for CollectionPreviewModal {
@@ -65,6 +66,11 @@ impl CollectionPreviewModal {
         app_ids: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // 安装开始/完成、收藏变化与图标就绪都要实时反映到预览列表
+        let mut subs = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
+        if let Some(icon_store) = app_store.read(cx).icon_store() {
+            subs.push(cx.observe(&icon_store, |_, _, cx| cx.notify()));
+        }
         let mut modal = Self {
             app_store,
             title,
@@ -78,6 +84,7 @@ impl CollectionPreviewModal {
             is_favoriting_all: false,
             is_batch_installing: false,
             focus_handle: cx.focus_handle(),
+            _subscriptions: subs,
         };
         modal.hydrate_items(cx);
         modal
@@ -266,6 +273,7 @@ impl CollectionPreviewModal {
 impl Render for CollectionPreviewModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
+        let icon_store = self.app_store.read(cx).icon_store();
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
@@ -308,7 +316,9 @@ impl Render for CollectionPreviewModal {
                                     .text_color(palette.text_primary)
                                     .child(display_title),
                             )
-                            .child(CountBadge::new(self.items.len()).hide_zero(true)),
+                            .when(!self.is_loading && self.load_error.is_none(), |row| {
+                                row.child(CountBadge::new(self.items.len()))
+                            }),
                     )
                     .child(
                         Button::new("collection-preview-close")
@@ -463,11 +473,17 @@ impl Render for CollectionPreviewModal {
                                 palette.text_tertiary
                             }),
                         )
-                        .child(
-                            AppIconFrame::new(app.core.name.clone())
+                        .child({
+                            let frame = AppIconFrame::new(app.core.name.clone())
                                 .app_id(app.core.id.clone())
-                                .size(AppIconFrameSize::Md),
-                        )
+                                .icon_bg(app.core.icon_bg.clone())
+                                .remote_url_hint(app.core.icon.clone())
+                                .size(AppIconFrameSize::Md);
+                            match icon_store.clone() {
+                                Some(store) => frame.icon_store(store),
+                                None => frame,
+                            }
+                        })
                         .child(
                             v_flex()
                                 .flex_1()
@@ -497,6 +513,11 @@ impl Render for CollectionPreviewModal {
                                                 .text_color(palette.text_tertiary)
                                                 .child(app.core.id.clone()),
                                         )
+                                        .when(!app.core.latest_version.trim().is_empty(), |r| {
+                                            r.child(StatusTag::new(
+                                                app.core.latest_version.trim().to_string(),
+                                            ))
+                                        })
                                         .when(!app.core.license.is_empty(), |r| {
                                             r.child(StatusTag::new(app.core.license.clone()))
                                         })

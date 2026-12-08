@@ -14,7 +14,7 @@ use crate::utils::app_helper::strip_version_prefix;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -27,7 +27,8 @@ use yezi_core::scanner::{
 };
 
 const MAX_REASON_TAGS: usize = 3;
-const MAX_CUSTOM_SCAN_DIRS: usize = 16;
+/// 自定义扫描路径上限（与 `CONTEXT.md` 及设置页存储分组「至多 20 项」一致）。
+const MAX_CUSTOM_SCAN_DIRS: usize = 20;
 
 /// 判断扫描匹配项是否达到高置信默认勾选阈值。
 pub fn is_high_confidence(item: &AppMatchResult) -> bool {
@@ -216,6 +217,7 @@ pub struct AppImportModal {
     is_importing: bool,
     error: Option<String>,
     focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for AppImportModal {
@@ -226,6 +228,12 @@ impl Focusable for AppImportModal {
 
 impl AppImportModal {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let subs = app_store
+            .read(cx)
+            .icon_store()
+            .map(|icon_store| cx.observe(&icon_store, |_, _, cx| cx.notify()))
+            .into_iter()
+            .collect();
         let mut modal = Self {
             app_store,
             scan_seq: 0,
@@ -240,6 +248,7 @@ impl AppImportModal {
             is_importing: false,
             error: None,
             focus_handle: cx.focus_handle(),
+            _subscriptions: subs,
         };
         modal.reload_custom_dirs(cx);
         modal.run_scan(cx);
@@ -412,8 +421,7 @@ impl AppImportModal {
         }
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);
-            s.navigation.navigate(ViewType::Settings);
-            cx.notify();
+            s.navigate(ViewType::Settings, cx);
         });
     }
 
@@ -490,6 +498,7 @@ impl AppImportModal {
 
 impl Render for AppImportModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon_store = self.app_store.read(cx).icon_store();
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -543,7 +552,14 @@ impl Render for AppImportModal {
                             .secondary()
                             .xsmall()
                             .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                            .tooltip(SharedString::from(t(locale, "import_modal.scanning")))
+                            .tooltip(SharedString::from(t(
+                                locale,
+                                if self.is_loading {
+                                    "import_modal.scanning"
+                                } else {
+                                    "modal_copy.rescan"
+                                },
+                            )))
                             .disabled(self.is_loading || self.is_importing)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_scan(cx);
@@ -881,6 +897,14 @@ impl Render for AppImportModal {
                         "import_modal.catalog_repo",
                         &[("repo", item.catalog_id.as_str())],
                     );
+                    let catalog_version_label =
+                        (!item.catalog_version.trim().is_empty()).then(|| {
+                            t_args(
+                                locale,
+                                "modal_copy.catalog_version",
+                                &[("version", strip_version_prefix(&item.catalog_version))],
+                            )
+                        });
 
                     let path_row = active
                         .resolved_executable_path
@@ -938,11 +962,17 @@ impl Render for AppImportModal {
                             this.toggle_select(&toggle_id, cx);
                         }))
                         .child(render_checkbox(is_selected, theme))
-                        .child(
-                            AppIconFrame::new(item.name.clone())
+                        .child({
+                            let frame = AppIconFrame::new(item.name.clone())
                                 .app_id(item.catalog_id.clone())
-                                .size(AppIconFrameSize::Md),
-                        )
+                                .icon_bg(item.icon_bg.clone())
+                                .remote_url_hint(item.icon.clone())
+                                .size(AppIconFrameSize::Md);
+                            match icon_store.clone() {
+                                Some(store) => frame.icon_store(store),
+                                None => frame,
+                            }
+                        })
                         .child(
                             v_flex()
                                 .flex_1()
@@ -1087,6 +1117,9 @@ impl Render for AppImportModal {
                                         .text_size(theme.typography.sm)
                                         .text_color(palette.text_secondary)
                                         .child(version_label)
+                                        .when_some(catalog_version_label, |row, label| {
+                                            row.child("·").child(label)
+                                        })
                                         .child("·")
                                         .child(repo_label),
                                 )
