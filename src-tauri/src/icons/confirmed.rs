@@ -167,7 +167,7 @@ pub(crate) async fn resolve_icons_offloaded(
     }
     let len = jobs.len();
     let (icons, heals) = tokio::task::spawn_blocking(move || {
-        let icons_dir = crate::get_app_data_dir().join("icons");
+        let icons_dir = crate::get_app_config_dir().join("icons");
         materialize_icons(&icons_dir, &jobs)
     })
     .await

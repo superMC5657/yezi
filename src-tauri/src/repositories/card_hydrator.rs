@@ -124,7 +124,7 @@ pub(crate) fn overlay_planned_icons_inline<'a>(
     jobs: &[DeferredIcon],
     cores: impl Iterator<Item = &'a mut AppCore>,
 ) {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let icons = crate::icons::materialize_icons_inline(db, &icons_dir, jobs);
     crate::icons::patch_core_icons(cores.map(Some), icons);
 }
@@ -328,7 +328,7 @@ pub(crate) fn hydrate_repo_cards(
     now: i64,
 ) -> Vec<Option<HydratedRepoCard>> {
     let (mut cards, jobs) = hydrate_repo_cards_deferred(db, catalog, ids, now);
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let icons = crate::icons::materialize_icons_inline(db, &icons_dir, &jobs);
     crate::icons::patch_core_icons(
         cards
@@ -525,7 +525,7 @@ pub(crate) fn resolve_collection_apps_sync(
     now: i64,
 ) -> Vec<AppSummary> {
     let (mut summaries, jobs) = resolve_collection_apps_deferred(db, catalog, app_ids, now);
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let icons = crate::icons::materialize_icons_inline(db, &icons_dir, &jobs);
     crate::icons::patch_core_icons(summaries.iter_mut().map(|s| Some(&mut s.core)), icons);
     summaries
@@ -642,7 +642,7 @@ impl BackfillCtx {
         known: Option<&crate::icons::ResolvedIcons>,
     ) -> Self {
         let (mut ctx, batch) = Self::load(db, keys, known);
-        let icons = batch.resolve_inline(db, &crate::get_app_data_dir().join("icons"));
+        let icons = batch.resolve_inline(db, &crate::get_app_config_dir().join("icons"));
         ctx.icons.extend(icons);
         ctx
     }

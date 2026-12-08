@@ -227,6 +227,12 @@ fn test_write_log_bundle_zip_redacts_logs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn get_log_dir_points_to_logs_under_app_config_dir() {
+    let dir = get_log_dir();
+    assert_eq!(dir, crate::get_app_config_dir().join("logs"));
+}
+
 #[cfg(test)]
 fn set_mtime(path: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
     // 无额外依赖：用 filetime 思路退化为不改时间时跳过断言？此处通过 touch 循环等待不可靠，
