@@ -3,7 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, StatusTag};
 use crate::i18n::{t, Locale};
-use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, OpenModal};
+use crate::stores::{AppStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
@@ -12,7 +12,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{AppSummary, WatchUpdatedPayload};
 
@@ -111,14 +110,7 @@ pub fn render_watch_releases_panel(
                         let mut icon_frame = AppIconFrame::new(display_name.clone())
                             .app_id(n.app_id.clone())
                             .size(AppIconFrameSize::Sm);
-                        if is_remote_http_url(raw_icon) {
-                            icon_frame = icon_frame.remote_url_hint(raw_icon.to_string());
-                        } else if !raw_icon.is_empty() {
-                            let p = PathBuf::from(raw_icon);
-                            if is_local_image_path(&p) {
-                                icon_frame = icon_frame.local_path(Some(p));
-                            }
-                        }
+                        icon_frame = icon_frame.icon_source(raw_icon);
 
                         let can_update = installed_ids.contains(&key);
                         let detail_id = n.app_id.clone();

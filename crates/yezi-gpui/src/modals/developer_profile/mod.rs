@@ -13,7 +13,7 @@ use crate::modals::developer_profile::model::{
 };
 use crate::modals::developer_profile::profile_header::{render_profile_header, FollowUiState};
 use crate::modals::developer_profile::repos_list::{
-    render_cataloged_apps_grid, render_public_repos_list,
+    render_cataloged_apps_grid, render_public_repos_list, PublicReposListProps,
 };
 use crate::modals::ModalShell;
 use crate::stores::{AppStore, AssetImageCache, ViewFocus, ViewType};
@@ -464,14 +464,16 @@ impl Render for DeveloperProfileModal {
                         cx,
                     ))
                     .child(render_public_repos_list(
-                        &part.others,
-                        !part.cataloged.is_empty(),
-                        profile.repos_truncated,
-                        profile.public_repos,
-                        profile.repos.len(),
-                        &profile.html_url,
-                        &self.search_input,
-                        &self.filter_opts,
+                        PublicReposListProps {
+                            others: &part.others,
+                            has_cataloged: !part.cataloged.is_empty(),
+                            repos_truncated: profile.repos_truncated,
+                            public_repos: profile.public_repos,
+                            total_fetched_count: profile.repos.len(),
+                            html_url: &profile.html_url,
+                            search_input: &self.search_input,
+                            filter_opts: &self.filter_opts,
+                        },
                         cx,
                     ))
                     .into_any_element()

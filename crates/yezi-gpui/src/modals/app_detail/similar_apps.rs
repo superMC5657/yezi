@@ -5,7 +5,7 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::AppDetailModal;
-use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, PlatformId};
+use crate::stores::{AppStore, PlatformId};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::platform_icon;
 use gpui::{
@@ -13,7 +13,6 @@ use gpui::{
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::{h_flex, v_flex, Icon};
-use std::path::PathBuf;
 use yezi_core::github::affinity::Reason;
 use yezi_core::services::SimilarAppItem;
 
@@ -91,14 +90,7 @@ pub fn render_similar_apps(
                 frame = frame.icon_store(store.clone());
             }
             let raw_icon = app.icon.trim();
-            if is_remote_http_url(raw_icon) {
-                frame = frame.remote_url_hint(raw_icon.to_string());
-            } else {
-                let p = PathBuf::from(raw_icon);
-                if is_local_image_path(&p) {
-                    frame = frame.local_path(Some(p));
-                }
-            }
+            frame = frame.icon_source(raw_icon);
 
             let plat_icons: Vec<AnyElement> = app
                 .platforms

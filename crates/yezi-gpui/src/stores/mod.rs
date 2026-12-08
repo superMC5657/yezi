@@ -47,8 +47,9 @@ pub use repo_enrich_cache::{
 };
 pub use search_store::{
     build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
-    SearchListCache, SearchListHit, SearchListIndexEnvelope, SearchStore, DEFAULT_ONLINE_PER_PAGE,
-    SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS, SEARCH_LIST_MAX_ENTRIES, SEARCH_LIST_TTL_MS,
+    SearchListCache, SearchListHit, SearchListIndexEnvelope, SearchPageWrite, SearchStore,
+    DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS,
+    SEARCH_LIST_MAX_ENTRIES, SEARCH_LIST_TTL_MS,
 };
 pub use selectors::{
     annotate_is_cataloged, annotate_online_cataloged, build_apps_by_id, build_catalog_id_set,
@@ -59,7 +60,7 @@ pub use selectors::{
     select_pending_group_counts, select_platform_counts, select_platform_filtered_apps,
     select_platform_filtered_installed, select_platform_filtered_updates, sidebar_favorites_count,
     sidebar_pending_count, sidebar_updates_count, InstalledPlatformRow, PendingBucket,
-    PendingGroupCounts,
+    PendingGroupCounts, SidebarUpdatesInput,
 };
 pub use starred_store::{
     is_private_starred_key, self_query_key, StarredCacheEnvelope, StarredOpts, StarredPageIds,

@@ -104,15 +104,7 @@ pub fn build_collection_markdown(
                 l
             }
         };
-        let raw_desc = if !is_zh {
-            app.core
-                .description_en
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(app.core.description.as_str())
-        } else {
-            app.core.description.as_str()
-        };
+        let raw_desc = crate::i18n::get_app_description(app, locale);
         let desc = {
             let d = escape_markdown_cell(raw_desc, 500);
             if d.is_empty() {

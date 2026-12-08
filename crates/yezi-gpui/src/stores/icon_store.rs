@@ -209,20 +209,11 @@ impl AdmitIconHitResult {
     }
 }
 
+/// 带活跃键（搜索 id / 趋势榜单）的世代门控槽。
 #[derive(Debug, Clone, Default)]
-struct SearchGateSlot {
-    active_search_id: Option<String>,
-    active_gen: Option<u64>,
-    min_gen_watermark: u64,
-    highest_seen_gen: u64,
-}
-
-#[derive(Debug, Clone, Default)]
-struct TrendGateSlot {
-    active_board: Option<String>,
-    active_gen: Option<u64>,
-    min_gen_watermark: u64,
-    highest_seen_gen: u64,
+struct KeyedGateSlot {
+    active_key: Option<String>,
+    gate: GenGateSlot,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -287,8 +278,8 @@ pub struct IconStore {
     backoff_until: HashMap<String, Instant>,
     retried_decode_failures: HashSet<String>,
     preload_scheduled: bool,
-    search_gate: SearchGateSlot,
-    trend_gate: TrendGateSlot,
+    search_gate: KeyedGateSlot,
+    trend_gate: KeyedGateSlot,
     starred_gate: GenGateSlot,
     launchpad_gate: GenGateSlot,
 }
@@ -312,8 +303,8 @@ impl IconStore {
             backoff_until: HashMap::new(),
             retried_decode_failures: HashSet::new(),
             preload_scheduled: false,
-            search_gate: SearchGateSlot::default(),
-            trend_gate: TrendGateSlot::default(),
+            search_gate: KeyedGateSlot::default(),
+            trend_gate: KeyedGateSlot::default(),
             starred_gate: GenGateSlot::default(),
             launchpad_gate: GenGateSlot::default(),
         }
@@ -400,18 +391,15 @@ impl IconStore {
 
     /// 设置搜索通道活跃世代门控。
     pub fn set_search_gate(&mut self, search_id: Option<String>, gen: Option<u64>) {
-        self.search_gate.active_search_id = search_id.filter(|s| !s.trim().is_empty());
-        self.search_gate.active_gen = gen;
+        self.search_gate.active_key = search_id.filter(|s| !s.trim().is_empty());
+        self.search_gate.gate.active_gen = gen;
     }
 
     /// 推进搜索通道水位并切换 `search_id`，丢弃先前搜索的在途补图。
     pub fn advance_search_gate(&mut self, search_id: Option<String>) {
-        self.search_gate.min_gen_watermark = self
-            .search_gate
-            .min_gen_watermark
-            .max(self.search_gate.highest_seen_gen);
-        self.search_gate.active_search_id = search_id.filter(|s| !s.trim().is_empty());
-        self.search_gate.active_gen = None;
+        self.search_gate.gate.advance_watermark();
+        self.search_gate.active_key = search_id.filter(|s| !s.trim().is_empty());
+        self.search_gate.gate.active_gen = None;
     }
 
     /// 设置趋势通道活跃榜单与世代门控；切换榜单时自动推进水位。
@@ -420,29 +408,20 @@ impl IconStore {
             let trimmed = b.trim().to_ascii_lowercase();
             (!trimmed.is_empty()).then_some(trimmed)
         });
-        if let (Some(prev), Some(next)) = (&self.trend_gate.active_board, &next_board) {
+        if let (Some(prev), Some(next)) = (&self.trend_gate.active_key, &next_board) {
             if prev != next {
-                self.trend_gate.min_gen_watermark = self
-                    .trend_gate
-                    .min_gen_watermark
-                    .max(self.trend_gate.highest_seen_gen);
+                self.trend_gate.gate.advance_watermark();
             }
-        } else if next_board.is_none() && self.trend_gate.active_board.is_some() {
-            self.trend_gate.min_gen_watermark = self
-                .trend_gate
-                .min_gen_watermark
-                .max(self.trend_gate.highest_seen_gen);
+        } else if next_board.is_none() && self.trend_gate.active_key.is_some() {
+            self.trend_gate.gate.advance_watermark();
         }
-        self.trend_gate.active_board = next_board;
-        self.trend_gate.active_gen = gen;
+        self.trend_gate.active_key = next_board;
+        self.trend_gate.gate.active_gen = gen;
     }
 
     /// 趋势强刷时推进世代水位。
     pub fn advance_trend_gate(&mut self) {
-        self.trend_gate.min_gen_watermark = self
-            .trend_gate
-            .min_gen_watermark
-            .max(self.trend_gate.highest_seen_gen);
+        self.trend_gate.gate.advance_watermark();
     }
 
     /// 设置 Starred 通道活跃世代。
@@ -477,7 +456,7 @@ impl IconStore {
             IconFetchCtx::Search { search_id, gen } => {
                 let expected_sid = gate_override
                     .and_then(|g| g.expected_search_id.as_deref())
-                    .or(self.search_gate.active_search_id.as_deref())
+                    .or(self.search_gate.active_key.as_deref())
                     .map(str::trim)
                     .unwrap_or("");
                 let incoming_sid = search_id.trim();
@@ -489,24 +468,25 @@ impl IconStore {
                 }
                 let expected_gen = gate_override
                     .and_then(|g| g.expected_gen)
-                    .or(self.search_gate.active_gen);
+                    .or(self.search_gate.gate.active_gen);
                 if let Some(exp) = expected_gen {
                     if *gen != exp {
                         return Err(AdmitRejectReason::StaleSearchGen);
                     }
                 }
-                if self.search_gate.min_gen_watermark > 0
-                    && *gen <= self.search_gate.min_gen_watermark
+                if self.search_gate.gate.min_gen_watermark > 0
+                    && *gen <= self.search_gate.gate.min_gen_watermark
                 {
                     return Err(AdmitRejectReason::StaleSearchGen);
                 }
-                self.search_gate.highest_seen_gen = self.search_gate.highest_seen_gen.max(*gen);
+                self.search_gate.gate.highest_seen_gen =
+                    self.search_gate.gate.highest_seen_gen.max(*gen);
                 Ok(())
             }
             IconFetchCtx::Trend { board, gen } => {
                 let expected_board = gate_override
                     .and_then(|g| g.expected_board.as_deref())
-                    .or(self.trend_gate.active_board.as_deref())
+                    .or(self.trend_gate.active_key.as_deref())
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
                 let incoming_board = board.trim().to_ascii_lowercase();
@@ -518,18 +498,19 @@ impl IconStore {
                 }
                 let expected_gen = gate_override
                     .and_then(|g| g.expected_gen)
-                    .or(self.trend_gate.active_gen);
+                    .or(self.trend_gate.gate.active_gen);
                 if let Some(exp) = expected_gen {
                     if *gen != exp {
                         return Err(AdmitRejectReason::StaleTrendGen);
                     }
                 }
-                if self.trend_gate.min_gen_watermark > 0
-                    && *gen <= self.trend_gate.min_gen_watermark
+                if self.trend_gate.gate.min_gen_watermark > 0
+                    && *gen <= self.trend_gate.gate.min_gen_watermark
                 {
                     return Err(AdmitRejectReason::StaleTrendGen);
                 }
-                self.trend_gate.highest_seen_gen = self.trend_gate.highest_seen_gen.max(*gen);
+                self.trend_gate.gate.highest_seen_gen =
+                    self.trend_gate.gate.highest_seen_gen.max(*gen);
                 Ok(())
             }
             IconFetchCtx::Starred { gen } => {
@@ -868,6 +849,24 @@ impl IconStore {
                 .or_insert_with(|| trimmed.to_string());
         }
         self.enqueue_remote_fetch(&norm_id, trimmed, cx)
+    }
+
+    /// 按 `(app_id, icon)` 行分流预热：本地图片路径直接入表，远端 `http(s)` 链接走 [`Self::queue_assembled_row_icons`]。
+    pub fn queue_row_icons(&mut self, rows: &[(String, String)], cx: &mut Context<Self>) {
+        let mut remote: Vec<(&str, &str)> = Vec::new();
+        for (id, icon) in rows {
+            if is_remote_http_url(icon) {
+                remote.push((id.as_str(), icon.as_str()));
+            } else if is_local_image_path(Path::new(icon)) {
+                self.admit_icon_hit(
+                    AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
+                    cx,
+                );
+            }
+        }
+        if !remote.is_empty() {
+            self.queue_assembled_row_icons(&remote, cx);
+        }
     }
 
     /// 批量预热已组装列表行的远端图标（单批最多 [`ASSEMBLED_ROW_ICON_QUEUE_CAP`] 条）。

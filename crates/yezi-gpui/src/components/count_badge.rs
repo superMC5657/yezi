@@ -23,7 +23,8 @@ pub fn format_count(value: usize) -> String {
     }
 }
 
-fn tabular_nums() -> FontFeatures {
+/// 等宽数字字形特性（`tnum`），供计数类文本对齐。
+pub(crate) fn tabular_nums() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 

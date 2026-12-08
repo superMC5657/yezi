@@ -7,13 +7,12 @@ use crate::components::{
     VerifiedBadgeSize, VerifiedBadgeVariant,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::app_detail::AppDetailModal;
 use crate::modals::developer_profile::model::{
     filter_and_sort_other_repos, format_relative_push_time, is_repos_list_truncated,
     language_color, DeveloperRepoSort, OtherReposFilterOptions,
 };
 use crate::modals::developer_profile::DeveloperProfileModal;
-use crate::stores::{is_local_image_path, is_remote_http_url, AppStore};
+use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
@@ -23,8 +22,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 use yezi_core::models::DeveloperRepoItem;
 
 pub fn render_cataloged_apps_grid(
@@ -58,14 +55,7 @@ pub fn render_cataloged_apps_grid(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                if is_remote_http_url(icon) {
-                    frame = frame.remote_url_hint(icon.to_string());
-                } else {
-                    let p = PathBuf::from(icon);
-                    if is_local_image_path(&p) {
-                        frame = frame.local_path(Some(p));
-                    }
-                }
+                frame = frame.icon_source(icon);
             }
 
             let is_installed = app_store.read(cx).library.is_installed(&repo.id);
@@ -168,18 +158,32 @@ pub fn render_cataloged_apps_grid(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 「其他公开仓库」列表渲染输入。
+pub struct PublicReposListProps<'a> {
+    pub others: &'a [DeveloperRepoItem],
+    pub has_cataloged: bool,
+    pub repos_truncated: bool,
+    pub public_repos: u64,
+    pub total_fetched_count: usize,
+    pub html_url: &'a str,
+    pub search_input: &'a Entity<InputState>,
+    pub filter_opts: &'a OtherReposFilterOptions,
+}
+
 pub fn render_public_repos_list(
-    others: &[DeveloperRepoItem],
-    has_cataloged: bool,
-    repos_truncated: bool,
-    public_repos: u64,
-    total_fetched_count: usize,
-    html_url: &str,
-    search_input: &Entity<InputState>,
-    filter_opts: &OtherReposFilterOptions,
+    state: PublicReposListProps<'_>,
     cx: &mut Context<DeveloperProfileModal>,
 ) -> AnyElement {
+    let PublicReposListProps {
+        others,
+        has_cataloged,
+        repos_truncated,
+        public_repos,
+        total_fetched_count,
+        html_url,
+        search_input,
+        filter_opts,
+    } = state;
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
@@ -191,10 +195,7 @@ pub fn render_public_repos_list(
     let visible = filter_and_sort_other_repos(others, filter_opts);
     let has_forks = others.iter().any(|r| r.is_fork);
     let has_archived = others.iter().any(|r| r.is_archived);
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_secs = crate::utils::time::now_epoch_secs();
     let section_title = if has_cataloged {
         t(locale, "developer_profile.other_repos_section")
     } else {
@@ -342,7 +343,7 @@ pub fn render_public_repos_list(
                         )))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            AppDetailModal::open_external(&repo_url, cx);
+                            crate::utils::external::open_external_url_in_background(&repo_url, cx);
                         }),
                 )
                 .into_any_element()
@@ -502,7 +503,7 @@ pub fn render_public_repos_list(
                             "developer_profile.open_github",
                         )))
                         .on_click(move |_, _, cx| {
-                            AppDetailModal::open_external(&url, cx);
+                            crate::utils::external::open_external_url_in_background(&url, cx);
                         }),
                 );
             }

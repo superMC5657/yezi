@@ -3,7 +3,6 @@
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, InlineNotice, StatusBanner, StatusTag};
 use crate::i18n::{t, Locale};
-use crate::modals::app_detail::AppDetailModal;
 use crate::modals::developer_profile::model::{
     account_role_i18n_key, compute_language_breakdown, compute_total_stars,
     is_followable_account_type,
@@ -201,7 +200,7 @@ pub fn render_profile_header(
                                                     )
                                                     .label("GitHub")
                                                     .on_click(move |_, _, cx| {
-                                                        AppDetailModal::open_external(&url, cx);
+                                                        crate::utils::external::open_external_url_in_background(&url, cx);
                                                     }),
                                             )
                                         })
@@ -282,7 +281,7 @@ pub fn render_profile_header(
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(palette.text_primary))
                                             .on_click(move |_, _, cx| {
-                                                AppDetailModal::open_external(&blog, cx);
+                                                crate::utils::external::open_external_url_in_background(&blog, cx);
                                             })
                                             .child(Icon::new(YeziIcon::Link).size(px(12.0)))
                                             .child(disp),

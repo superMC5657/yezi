@@ -405,17 +405,9 @@ impl Render for CollectionPreviewModal {
                         }
                     }
                     let supports_host = host_platform_supported(app);
-                    let desc = match locale {
-                        Locale::EnUs => app
-                            .core
-                            .description_en
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(app.core.description.as_str()),
-                        Locale::ZhCn => app.core.description.as_str(),
-                    }
-                    .trim()
-                    .to_string();
+                    let desc = crate::i18n::get_app_description(app, locale)
+                        .trim()
+                        .to_string();
 
                     let toggle_id = app.core.id.clone();
                     let detail_id = app.core.id.clone();

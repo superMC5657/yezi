@@ -112,19 +112,9 @@ pub fn parse_iso_epoch_secs(iso: Option<&str>) -> i64 {
     } else {
         (0, 0, 0)
     };
-    let days = days_from_civil(year, month, day);
+    let days = crate::utils::time::days_from_civil(year, month, day);
     days * 86_400 + h * 3600 + m * 60 + s
 }
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// 按关键词、语言、Fork 开关与排序方式筛选其他公开仓库。
 pub fn filter_and_sort_other_repos(
     others: &[DeveloperRepoItem],

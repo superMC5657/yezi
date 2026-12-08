@@ -55,28 +55,13 @@ pub fn parse_iso_timestamp_ms(raw: &str) -> Option<f64> {
     } else {
         (0, 0, 0)
     };
-    let days = days_from_civil(year, month, day);
+    let days = crate::utils::time::days_from_civil(year, i64::from(month), i64::from(day));
     let secs = days * 86_400 + hour * 3600 + min * 60 + sec;
     Some((secs as f64) * 1000.0)
 }
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let d = day as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + (doe as i64) - 719_468
-}
-
 /// 当前系统 Unix 毫秒时间戳。
 pub fn current_epoch_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+    crate::utils::time::now_epoch_ms() as f64
 }
 
 /// 计算发布距今自然天数。

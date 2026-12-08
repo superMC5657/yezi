@@ -128,7 +128,8 @@ impl InstalledView {
         }
     }
 
-    pub fn set_search_query_for_test(
+    /// 设置本地搜索词并同步搜索框文本。
+    pub fn set_search_query(
         &mut self,
         query: impl Into<String>,
         window: &mut Window,
@@ -448,7 +449,7 @@ impl Render for InstalledView {
                                 .label(t(locale, "installed.clear_search"))
                                 .on_click(move |_, window, cx| {
                                     let _ = view_weak_clear.update(cx, |v, cx| {
-                                        v.set_search_query_for_test("", window, cx);
+                                        v.set_search_query("", window, cx);
                                     });
                                 }),
                         )
@@ -579,7 +580,7 @@ impl Render for InstalledView {
                         .on_click(move |_, window, cx| {
                             let _ = view_weak_reset.update(cx, |v, cx| {
                                 v.active_tab = InstalledFilterTabId::All;
-                                v.set_search_query_for_test("", window, cx);
+                                v.set_search_query("", window, cx);
                             });
                         }),
                 )
@@ -838,7 +839,7 @@ impl Render for InstalledView {
                                             .tooltip(t(locale, "installed.clear_search"))
                                             .on_click(move |_, window, cx| {
                                                 let _ = view_weak_clear2.update(cx, |v, cx| {
-                                                    v.set_search_query_for_test("", window, cx);
+                                                    v.set_search_query("", window, cx);
                                                 });
                                             }),
                                     )
@@ -965,7 +966,7 @@ mod tests {
         vcx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.set_active_tab(InstalledFilterTabId::All, cx);
-                v.set_search_query_for_test("tool", window, cx);
+                v.set_search_query("tool", window, cx);
             });
         });
         store.update(&mut vcx, |s, cx| {

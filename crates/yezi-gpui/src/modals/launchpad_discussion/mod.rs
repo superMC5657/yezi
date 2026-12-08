@@ -1,0 +1,573 @@
+//! 广场社区讨论弹窗（`LaunchpadDiscussionModal`，对标 `main:src/views/LaunchpadView/LaunchpadDiscussionModal.tsx`）。
+//!
+//! - 调用 `get_launchpad_discussion(repo, number)`（已登录走 GraphQL，未登录自动降级匿名 REST 只读）；
+//! - 主贴与全部评论复用 `MarkdownView`（ADR-0025 全图走 `AssetImageCache`）；
+//! - 支持主贴/评论顶帖、8 种 GitHub Reaction、底部分层评论框以及未登录跳转 `#settings-account`。
+
+use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::assets::YeziIcon;
+use crate::components::{
+    skeleton_box, CachedAvatar, CountBadge, EmptyState, MarkdownRepoContext, MarkdownView,
+    StatusBanner, StatusTag,
+};
+use crate::i18n::{t, t_args, Locale};
+use crate::modals::ModalShell;
+use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewFocus, ViewType};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use gpui::{
+    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
+    FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use std::collections::HashSet;
+use std::sync::Arc;
+use yezi_core::launchpad::{
+    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionGroup,
+};
+use yezi_core::services::ReactionContent;
+
+mod model;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use model::*;
+
+pub struct LaunchpadDiscussionModal {
+    app_store: Entity<AppStore>,
+    discussion_repo: String,
+    discussion_number: u64,
+    app_id: Option<String>,
+    req_seq: u64,
+    loading: bool,
+    refreshing: bool,
+    loading_more: bool,
+    error: Option<String>,
+    detail: Option<LaunchpadDiscussionDetail>,
+    open_reaction_for: Option<String>,
+    voting_comments: HashSet<String>,
+    reacting_subjects: HashSet<String>,
+    upvoting_topic: bool,
+    sending_comment: bool,
+    reply_to: Option<ReplyTarget>,
+    composer_input: Entity<InputState>,
+    draft_text: String,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for LaunchpadDiscussionModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl LaunchpadDiscussionModal {
+    pub fn new(
+        app_store: Entity<AppStore>,
+        discussion_repo: String,
+        discussion_number: u64,
+        app_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let locale = Locale::current(cx);
+        let composer_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(locale, "launchpad.comment_placeholder"))
+        });
+        let sub_input = cx.subscribe_in(
+            &composer_input,
+            window,
+            |this, st, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.draft_text = st.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
+        let mut subs = vec![sub_input, sub_store];
+        if let Some(cache) = AssetImageCache::try_global(cx) {
+            subs.push(cx.observe(&cache, |_, _, cx| cx.notify()));
+        }
+
+        let mut modal = Self {
+            app_store,
+            discussion_repo,
+            discussion_number,
+            app_id,
+            req_seq: 0,
+            loading: false,
+            refreshing: false,
+            loading_more: false,
+            error: None,
+            detail: None,
+            open_reaction_for: None,
+            voting_comments: HashSet::new(),
+            reacting_subjects: HashSet::new(),
+            upvoting_topic: false,
+            sending_comment: false,
+            reply_to: None,
+            composer_input,
+            draft_text: String::new(),
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subs,
+        };
+        modal.load_discussion(false, cx);
+        modal
+    }
+
+    pub fn can_write(&self, cx: &App) -> bool {
+        let oauth = self.app_store.read(cx).library.oauth_user.as_ref();
+        let logged_in = oauth.is_some_and(|u| !u.is_expired);
+        logged_in
+            && self
+                .detail
+                .as_ref()
+                .is_some_and(|d| !d.auth_required_for_write && !d.locked)
+    }
+
+    pub fn load_discussion(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        self.req_seq += 1;
+        let seq = self.req_seq;
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        if force_refresh {
+            self.refreshing = true;
+        } else {
+            self.loading = true;
+        }
+        self.error = None;
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .get_launchpad_discussion(&repo, num, None, force_refresh)
+                    .await
+            },
+            move |this, res, cx| {
+                if this.req_seq != seq {
+                    return;
+                }
+                this.loading = false;
+                this.refreshing = false;
+                match res {
+                    Ok(detail) => {
+                        this.apply_detail(detail, cx);
+                    }
+                    Err(err) => {
+                        this.error = Some(err.to_string());
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// 注入讨论详情并预拉取文中/评论图片（供异步响应与单测复用）。
+    pub fn apply_detail(&mut self, detail: LaunchpadDiscussionDetail, cx: &mut Context<Self>) {
+        if let Some(cache) = AssetImageCache::try_global(cx) {
+            let ctx = self.markdown_repo_context();
+            let mut urls = Vec::new();
+            urls.extend(crate::components::extract_markdown_image_urls(
+                &detail.body,
+                Some(&ctx),
+            ));
+            for c in &detail.comments {
+                urls.extend(crate::components::extract_markdown_image_urls(
+                    &c.body,
+                    Some(&ctx),
+                ));
+                for r in &c.replies {
+                    urls.extend(crate::components::extract_markdown_image_urls(
+                        &r.body,
+                        Some(&ctx),
+                    ));
+                }
+            }
+            if !urls.is_empty() {
+                let app_id_opt = self.app_id.clone();
+                cache.update(cx, |c, cx| {
+                    for u in urls {
+                        let _ = c.ensure_cached(&u, app_id_opt.as_deref(), cx);
+                    }
+                });
+            }
+        }
+        self.detail = Some(detail);
+        self.loading = false;
+        self.refreshing = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn markdown_repo_context(&self) -> MarkdownRepoContext {
+        if let Some((owner, repo)) = self.discussion_repo.split_once('/') {
+            MarkdownRepoContext::new(owner, repo, LAUNCHPAD_FORGE_HOST, self.app_id.clone())
+        } else {
+            MarkdownRepoContext::new(
+                "superMC5657",
+                "yezi-launchpad",
+                LAUNCHPAD_FORGE_HOST,
+                self.app_id.clone(),
+            )
+        }
+    }
+
+    pub fn load_more_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(cursor) = self
+            .detail
+            .as_ref()
+            .filter(|d| d.has_next_page)
+            .and_then(|d| d.end_cursor.clone())
+        else {
+            return;
+        };
+        if self.loading_more {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        let seq = self.req_seq;
+        self.loading_more = true;
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .get_launchpad_discussion(&repo, num, Some(&cursor), false)
+                    .await
+            },
+            move |this, res, cx| {
+                if this.req_seq != seq {
+                    return;
+                }
+                this.loading_more = false;
+                match res {
+                    Ok(next_page) => {
+                        if let Some(cur) = this.detail.as_mut() {
+                            cur.comments.extend(next_page.comments);
+                            cur.has_next_page = next_page.has_next_page;
+                            cur.end_cursor = next_page.end_cursor;
+                        }
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn toggle_topic_upvote(&mut self, cx: &mut Context<Self>) {
+        if !self.can_write(cx) {
+            self.nudge_login(cx);
+            return;
+        }
+        if self.upvoting_topic {
+            return;
+        }
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        let subject_id = (!detail.id.is_empty()).then(|| detail.id.clone());
+        let prev_upvoted = detail.viewer_has_upvoted;
+        let seq = self.req_seq;
+        self.upvoting_topic = true;
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .toggle_launchpad_upvote(&repo, num, subject_id.as_deref(), prev_upvoted)
+                    .await
+            },
+            move |this, res, cx| {
+                if this.req_seq != seq {
+                    return;
+                }
+                this.upvoting_topic = false;
+                match res {
+                    Ok(up) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            d.viewer_has_upvoted = up.viewer_has_upvoted;
+                            d.upvote_count = up.upvote_count;
+                        }
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn toggle_comment_upvote(&mut self, comment_id: String, cx: &mut Context<Self>) {
+        if !self.can_write(cx) {
+            self.nudge_login(cx);
+            return;
+        }
+        if self.voting_comments.contains(&comment_id) {
+            return;
+        }
+        let cur_upvoted = self
+            .detail
+            .as_ref()
+            .and_then(|d| {
+                d.comments
+                    .iter()
+                    .flat_map(|c| std::iter::once(c).chain(c.replies.iter()))
+                    .find(|c| c.id == comment_id)
+            })
+            .is_some_and(|c| c.viewer_has_upvoted);
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        let cid = comment_id.clone();
+        let seq = self.req_seq;
+        self.voting_comments.insert(comment_id.clone());
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .toggle_launchpad_comment_upvote(&repo, num, &cid, cur_upvoted)
+                    .await
+            },
+            move |this, res, cx| {
+                this.voting_comments.remove(&comment_id);
+                if this.req_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(up) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            apply_comment_upvote(
+                                d,
+                                &up.subject_id,
+                                up.viewer_has_upvoted,
+                                up.upvote_count,
+                            );
+                        }
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn toggle_reaction(
+        &mut self,
+        subject_id: String,
+        content_name: &str,
+        currently_reacted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_write(cx) {
+            self.nudge_login(cx);
+            return;
+        }
+        let Some(content) = reaction_from_name(content_name) else {
+            return;
+        };
+        if self.reacting_subjects.contains(&subject_id) {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        let sid = subject_id.clone();
+        let seq = self.req_seq;
+        self.open_reaction_for = None;
+        self.reacting_subjects.insert(subject_id.clone());
+        cx.notify();
+
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .toggle_launchpad_reaction(&repo, num, &sid, content, currently_reacted)
+                    .await
+            },
+            move |this, res, cx| {
+                this.reacting_subjects.remove(&subject_id);
+                if this.req_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(groups) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            apply_reaction_groups(d, &subject_id, groups);
+                        }
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write(cx) {
+            self.nudge_login(cx);
+            return;
+        }
+        let body = self.draft_text.trim().to_string();
+        if body.is_empty() || self.sending_comment {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let repo = self.discussion_repo.clone();
+        let num = self.discussion_number;
+        let disc_id = self
+            .detail
+            .as_ref()
+            .filter(|d| !d.id.is_empty())
+            .map(|d| d.id.clone());
+        let reply_to_id = self.reply_to.as_ref().map(|r| r.thread_id.clone());
+        let reply_target_clone = reply_to_id.clone();
+        let seq = self.req_seq;
+        self.sending_comment = true;
+        cx.notify();
+
+        let wh = window.window_handle();
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .add_launchpad_comment(
+                        &repo,
+                        num,
+                        disc_id.as_deref(),
+                        &body,
+                        reply_to_id.as_deref(),
+                    )
+                    .await
+            },
+            move |this, res, cx| {
+                this.sending_comment = false;
+                if this.req_seq != seq {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok(created) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            insert_created_comment(d, reply_target_clone.as_deref(), created);
+                        }
+                        this.draft_text.clear();
+                        this.reply_to = None;
+                        let input = this.composer_input.clone();
+                        let _ = wh.update(cx, |_, window, cx| {
+                            input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
+                        });
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    fn toast_error(&self, msg: String, cx: &mut Context<Self>) {
+        self.app_store
+            .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Error, cx));
+    }
+
+    /// 未登录（或匿名只读）时页面已常驻登录 `StatusBanner`，此时不再叠加全局 Toast。
+    fn shows_login_banner(&self, cx: &App) -> bool {
+        let logged_in = self
+            .app_store
+            .read(cx)
+            .library
+            .oauth_user
+            .as_ref()
+            .is_some_and(|u| !u.is_expired);
+        self.detail.is_some()
+            && (!logged_in
+                || self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.auth_required_for_write))
+    }
+
+    pub fn nudge_login(&mut self, cx: &mut Context<Self>) {
+        if self.shows_login_banner(cx) {
+            return;
+        }
+        let locale = Locale::current(cx);
+        let msg = t(locale, "launchpad.login_required").to_string();
+        self.app_store
+            .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Info, cx));
+    }
+
+    pub fn open_account_settings(&mut self, cx: &mut Context<Self>) {
+        self.app_store.update(cx, |s, cx| {
+            s.close_top_modal(cx);
+            s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+        });
+    }
+
+    pub fn open_app_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.app_id.clone() else {
+            return;
+        };
+        self.app_store.update(cx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: id,
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+    }
+
+    pub fn open_developer(&mut self, login: String, cx: &mut Context<Self>) {
+        self.app_store.update(cx, |s, cx| {
+            s.open_modal(OpenModal::DeveloperProfile { login }, cx);
+        });
+    }
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.app_store.update(cx, |s, cx| {
+            s.close_top_modal(cx);
+        });
+    }
+}
