@@ -75,12 +75,12 @@ fn record_catalog_sync_cycle(db: &crate::db::Database, url: &str, cycle_day: &st
     let _ = db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, url.trim());
 }
 
-/// 收录清单同步：`force=Some(true)` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
+/// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
 pub async fn sync_catalog(
     state: &AppState,
-    force: Option<bool>,
+    force: bool,
 ) -> crate::AppResult<SyncCatalogResult> {
-    run_sync_catalog(state, force.unwrap_or(false)).await
+    run_sync_catalog(state, force).await
 }
 
 /// 消费并清零启动后台清单同步待刷新标记（供 UI 订阅就绪后补齐订阅前已完成的更新通知）。

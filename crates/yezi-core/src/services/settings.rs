@@ -246,14 +246,6 @@ pub fn ui_prefs_set(state: &AppState, key: &str, value: &str) -> crate::AppResul
     Ok(())
 }
 
-/// 移除指定的 `ui_prefs` 键。
-pub fn ui_prefs_remove(state: &AppState, key: &str) -> crate::AppResult<()> {
-    let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;
-    let db = state.db()?;
-    db.remove_ui_pref(valid_key)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod setting_gate_tests {
     use super::{

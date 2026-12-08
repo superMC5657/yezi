@@ -87,7 +87,7 @@ impl CatalogFacade {
             search_id.map(str::to_string),
             page,
             per_page,
-            Some(force_refresh),
+            force_refresh,
         )
         .await
     }
@@ -103,7 +103,7 @@ impl CatalogFacade {
             &self.state,
             repos,
             board,
-            Some(force_refresh),
+            force_refresh,
         )
         .await
     }
@@ -149,7 +149,7 @@ impl CatalogFacade {
     }
 
     pub async fn sync_catalog(&self, force: bool) -> AppResult<SyncCatalogResult> {
-        super::catalog_sync::sync_catalog(&self.state, Some(force)).await
+        super::catalog_sync::sync_catalog(&self.state, force).await
     }
 
     pub fn consume_startup_catalog_synced(&self) -> bool {
@@ -175,7 +175,7 @@ impl CatalogFacade {
             cache_key.to_string(),
             norm_query.to_string(),
             payload_json.to_string(),
-            Some(has_private),
+            has_private,
         )
     }
 }
@@ -187,7 +187,7 @@ pub struct DetailFacade {
 
 impl DetailFacade {
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {
-        super::catalog_detail::get_app_details(&self.state, id.to_string(), Some(force_refresh))
+        super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh)
             .await
     }
 
@@ -220,7 +220,7 @@ impl DetailFacade {
         id: &str,
         force_refresh: bool,
     ) -> AppResult<crate::models::PlatformsLiteResult> {
-        super::catalog_detail::get_platforms_lite(&self.state, id.to_string(), Some(force_refresh))
+        super::catalog_detail::get_platforms_lite(&self.state, id.to_string(), force_refresh)
             .await
     }
 
@@ -270,7 +270,7 @@ pub struct CustomAppsFacade {
 
 impl CustomAppsFacade {
     pub fn list_custom_apps(&self, include_archived: bool) -> AppResult<Vec<CustomAppEntry>> {
-        super::catalog_custom::list_custom_apps(&self.state, Some(include_archived))
+        super::catalog_custom::list_custom_apps(&self.state, include_archived)
     }
 
     pub fn save_custom_app(&self, item: CatalogItem) -> AppResult<CustomAppEntry> {
@@ -334,7 +334,7 @@ impl InstallerFacade {
             app_id.to_string(),
             asset_name.map(str::to_string),
             custom_install_dir.map(Path::to_path_buf),
-            Some(allow_unverified),
+            allow_unverified,
         )
         .await
     }
@@ -403,7 +403,7 @@ pub struct UpdatesFacade {
 
 impl UpdatesFacade {
     pub async fn check_for_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
-        super::updates_check::check_for_updates(&self.events, &self.state, Some(force_refresh))
+        super::updates_check::check_for_updates(&self.events, &self.state, force_refresh)
             .await
     }
 
@@ -517,7 +517,7 @@ impl SocialFacade {
         &self,
         force_refresh: bool,
     ) -> AppResult<Vec<WatchUpdatedPayload>> {
-        super::updates_check::check_watched_updates(&self.state, Some(force_refresh)).await
+        super::updates_check::check_watched_updates(&self.state, force_refresh).await
     }
 
     pub fn dismiss_watch_notification(&self, app_id: &str) -> AppResult<bool> {
@@ -599,7 +599,7 @@ impl ForgeFacade {
             username.map(str::to_string),
             page,
             per_page,
-            Some(force_refresh),
+            force_refresh,
         )
         .await
     }
@@ -637,14 +637,14 @@ impl LaunchpadFacade {
         &self,
         force_refresh: bool,
     ) -> AppResult<LaunchpadFeedResponse> {
-        super::launchpad::get_launchpad_feed(&self.events, &self.state, Some(force_refresh)).await
+        super::launchpad::get_launchpad_feed(&self.events, &self.state, force_refresh).await
     }
 
     pub async fn sync_launchpad_discussions(
         &self,
         force_refresh: bool,
     ) -> AppResult<Vec<LaunchpadPulseItem>> {
-        super::launchpad::sync_launchpad_discussions(&self.state, Some(force_refresh)).await
+        super::launchpad::sync_launchpad_discussions(&self.state, force_refresh).await
     }
 
     pub async fn get_launchpad_discussion(
@@ -659,7 +659,7 @@ impl LaunchpadFacade {
             discussion_repo.to_string(),
             discussion_number,
             cursor.map(str::to_string),
-            Some(force_refresh),
+            force_refresh,
         )
         .await
     }
@@ -785,15 +785,15 @@ impl OAuthFacade {
     }
 
     pub async fn check_github_following(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::check_github_following(&self.state, username.to_string(), Some(is_org)).await
+        super::oauth::check_github_following(&self.state, username.to_string(), is_org).await
     }
 
     pub async fn follow_github_user(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::follow_github_user(&self.state, username.to_string(), Some(is_org)).await
+        super::oauth::follow_github_user(&self.state, username.to_string(), is_org).await
     }
 
     pub async fn unfollow_github_user(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::unfollow_github_user(&self.state, username.to_string(), Some(is_org)).await
+        super::oauth::unfollow_github_user(&self.state, username.to_string(), is_org).await
     }
 }
 
@@ -843,7 +843,7 @@ impl TrendsFacade {
             board,
             language.map(str::to_string),
             category.map(str::to_string),
-            Some(force_refresh),
+            force_refresh,
         )
         .await
     }
@@ -873,10 +873,6 @@ impl SettingsFacade {
 
     pub fn ui_prefs_set(&self, key: &str, value: &str) -> AppResult<()> {
         super::settings::ui_prefs_set(&self.state, key, value)
-    }
-
-    pub fn ui_prefs_remove(&self, key: &str) -> AppResult<()> {
-        super::settings::ui_prefs_remove(&self.state, key)
     }
 }
 

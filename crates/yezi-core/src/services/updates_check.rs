@@ -20,14 +20,14 @@ pub const WATCH_RECENT_RELEASE_SECONDS: i64 = 7 * 24 * 60 * 60;
 async fn latest_release(
     state: &AppState,
     app_id: &str,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> Result<LightweightRelease, String> {
     let clean_id = crate::services::require_app_id(app_id)?;
     detail_service::resolve_latest_release_lightweight(
         state,
         DetailSources::default(),
         &clean_id,
-        force_refresh.unwrap_or(false),
+        force_refresh,
     )
     .await
 }
@@ -38,7 +38,7 @@ async fn latest_version_for_app(
     state: &AppState,
     app: &crate::models::InstalledApp,
     rule_opt: Option<&UpdateRule>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> Result<(String, String), String> {
     if crate::scanner::NodePm::from_method(&app.install_method).is_some()
         && crate::installer::node_pm::validate_npm_package_name(&app.asset_name).is_ok()
@@ -81,7 +81,7 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
 pub async fn check_for_updates(
     hub: &EventHub,
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     state
         .scope(check_for_updates_inner(hub, state, force_refresh))
@@ -91,10 +91,10 @@ pub async fn check_for_updates(
 async fn check_for_updates_inner(
     hub: &EventHub,
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
-    // 仅显式手动刷新（force_refresh == Some(true)）回写 update_results，默认只读。
-    let is_force = force_refresh.unwrap_or(false);
+    // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
+    let is_force = force_refresh;
     let check_start = std::time::Instant::now();
     let installed = crate::installer::managed::load_installed_apps(state).await?;
     let installed_ids: Vec<String> = installed.iter().map(|a| a.app_id.clone()).collect();
@@ -238,7 +238,7 @@ async fn check_for_updates_inner(
 /// 缺省或 `forceRefresh=true` 走 ETag 条件请求联网；`forceRefresh=false` 只读本地缓存。
 pub async fn check_watched_updates(
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
     state
         .scope(check_watched_updates_inner(state, force_refresh))
@@ -247,11 +247,10 @@ pub async fn check_watched_updates(
 
 async fn check_watched_updates_inner(
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
     let check_start = std::time::Instant::now();
     let rules_map = load_rules_map(state)?;
-    let force_refresh = Some(force_refresh.unwrap_or(true));
     let watch = notify_watched_updates(state, &rules_map, force_refresh).await;
 
     let mut ev =
@@ -341,7 +340,7 @@ fn decide_first_seen(published_at: Option<i64>, now: i64, is_force: bool) -> Fir
 async fn notify_watched_updates(
     state: &AppState,
     rules_map: &HashMap<String, UpdateRule>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> WatchCheckSummary {
     // 关注列表与提醒频率单次短锁合并读取。
     let (watched, frequency): (Vec<WatchedApp>, String) = match state.db() {
@@ -356,7 +355,7 @@ async fn notify_watched_updates(
     }
     let now = crate::now_secs();
     let is_daily = frequency.as_str() == "daily";
-    let is_force = force_refresh.unwrap_or(false);
+    let is_force = force_refresh;
     let notified = Arc::new(AtomicUsize::new(0));
     let deferred_err = Arc::new(AtomicUsize::new(0));
     let deferred_baseline = Arc::new(AtomicUsize::new(0));

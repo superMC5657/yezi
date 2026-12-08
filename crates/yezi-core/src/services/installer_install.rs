@@ -4,18 +4,18 @@ use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
 
 /// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝并返回 [`crate::AppError::UnverifiedChecksum`]，
-/// 仅在用户显式确认（`allow_unverified == Some(true)`）后放行。
+/// 仅在用户显式确认（`allow_unverified == true`）后放行。
 pub(crate) fn check_unverified_asset_gate(
     app_id: &str,
     asset: &crate::models::ReleaseAsset,
-    allow_unverified: Option<bool>,
+    allow_unverified: bool,
 ) -> AppResult<()> {
     let has_checksum = asset
         .sha256
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
-    if !has_checksum && allow_unverified != Some(true) {
+    if !has_checksum && !allow_unverified {
         return Err(crate::AppError::unverified_checksum(app_id, &asset.name));
     }
     Ok(())
@@ -72,7 +72,7 @@ pub async fn install_app(
     app_id: String,
     asset_name: Option<String>,
     custom_install_dir: Option<std::path::PathBuf>,
-    allow_unverified: Option<bool>,
+    allow_unverified: bool,
 ) -> AppResult<InstalledApp> {
     state
         .scope(install_app_inner(
@@ -119,7 +119,7 @@ async fn install_app_inner(
     app_id: String,
     asset_name: Option<String>,
     custom_install_dir: Option<std::path::PathBuf>,
-    allow_unverified: Option<bool>,
+    allow_unverified: bool,
 ) -> AppResult<InstalledApp> {
     // 归一化入站 app_id（支持 URL/前缀形态），未知标识直接拒绝。
     let app_id = super::require_app_id(&app_id)?;
@@ -382,25 +382,21 @@ mod unverified_gate_tests {
     #[test]
     fn unverified_asset_is_blocked_unless_explicitly_allowed() {
         let no_sha = mk_asset(None);
-        let err_none = check_unverified_asset_gate("owner/repo", &no_sha, None)
-            .expect_err("missing sha256 with allow_unverified=None must be rejected");
-        assert_eq!(err_none.kind(), crate::AppErrorKind::UnverifiedChecksum);
-        assert!(err_none.is_unverified_checksum());
-        assert!(err_none
+        let err_false = check_unverified_asset_gate("owner/repo", &no_sha, false)
+            .expect_err("missing sha256 with allow_unverified=false must be rejected");
+        assert_eq!(err_false.kind(), crate::AppErrorKind::UnverifiedChecksum);
+        assert!(err_false.is_unverified_checksum());
+        assert!(err_false
             .to_string()
             .starts_with("unverified-asset-required:"));
 
-        let err_false = check_unverified_asset_gate("owner/repo", &no_sha, Some(false))
-            .expect_err("missing sha256 with allow_unverified=Some(false) must be rejected");
-        assert_eq!(err_false.kind(), crate::AppErrorKind::UnverifiedChecksum);
-
         let blank_sha = mk_asset(Some("   "));
-        let err_blank = check_unverified_asset_gate("owner/repo", &blank_sha, None).unwrap_err();
+        let err_blank = check_unverified_asset_gate("owner/repo", &blank_sha, false).unwrap_err();
         assert_eq!(err_blank.kind(), crate::AppErrorKind::UnverifiedChecksum);
 
-        // 用户显式确认 allow_unverified=Some(true) 时放行
-        assert!(check_unverified_asset_gate("owner/repo", &no_sha, Some(true)).is_ok());
-        assert!(check_unverified_asset_gate("owner/repo", &blank_sha, Some(true)).is_ok());
+        // 用户显式确认 allow_unverified=true 时放行
+        assert!(check_unverified_asset_gate("owner/repo", &no_sha, true).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &blank_sha, true).is_ok());
     }
 
     #[test]
@@ -408,9 +404,8 @@ mod unverified_gate_tests {
         let with_sha = mk_asset(Some(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         ));
-        assert!(check_unverified_asset_gate("owner/repo", &with_sha, None).is_ok());
-        assert!(check_unverified_asset_gate("owner/repo", &with_sha, Some(false)).is_ok());
-        assert!(check_unverified_asset_gate("owner/repo", &with_sha, Some(true)).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &with_sha, false).is_ok());
+        assert!(check_unverified_asset_gate("owner/repo", &with_sha, true).is_ok());
     }
 
     #[tokio::test]

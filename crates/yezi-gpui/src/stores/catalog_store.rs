@@ -246,8 +246,6 @@ pub struct CatalogStore {
     pub online_apps: Vec<AppSummary>,
     /// 顶栏搜索词。
     pub search_query: String,
-    /// 当前活跃的在线搜索会话 ID（用于回声窗门控）。
-    pub current_search_id: String,
     /// 未归档且属于本地库（`collected`/`local_collected`/`submitted`）的自维护摘要行。
     pub local_library_summaries: Vec<AppSummary>,
     /// 自维护草稿表是否已完成首读（`false` 时 `restamp` 原样透传已有本地标注）。
@@ -277,7 +275,6 @@ impl CatalogStore {
             search_local_apps: Vec::new(),
             online_apps: Vec::new(),
             search_query: String::new(),
-            current_search_id: String::new(),
             local_library_summaries: Vec::new(),
             local_library_loaded: false,
             show_custom: true,
@@ -320,7 +317,6 @@ impl CatalogStore {
         if self.search_query.trim().is_empty() {
             self.search_local_apps.clear();
             self.online_apps.clear();
-            self.current_search_id.clear();
         }
     }
 

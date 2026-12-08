@@ -4,7 +4,7 @@ pub mod main_shell;
 pub mod sidebar;
 pub mod titlebar;
 
-pub use main_shell::{MainShellView, ModalHostRenderer};
+pub use main_shell::MainShellView;
 pub use sidebar::{Sidebar, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH};
 pub use titlebar::{
     init_keybindings, EscapeSearch, FocusSearch, TitleBar, MACOS_TRAFFIC_LIGHT_SPACER_WIDTH,

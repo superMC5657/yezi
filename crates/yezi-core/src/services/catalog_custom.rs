@@ -291,10 +291,10 @@ pub fn collected_overlay_items(entries: Vec<CustomAppEntry>) -> Vec<CatalogItem>
 /// 草稿列表（默认仅未归档；`include_archived=true` 含转正归档行）。
 pub fn list_custom_apps(
     state: &AppState,
-    include_archived: Option<bool>,
+    include_archived: bool,
 ) -> crate::AppResult<Vec<CustomAppEntry>> {
     let db = state.db().map_err(crate::AppError::from)?;
-    Ok(db.list_custom_apps(include_archived.unwrap_or(false))?)
+    Ok(db.list_custom_apps(include_archived)?)
 }
 
 /// 暂存本地草稿（宽松校验，强制 `is_verified = false`）。

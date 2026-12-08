@@ -5,11 +5,11 @@ use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
 
 /// 应用详情：网络默认允许；TTL 命中直返缓存，否则走 ETag 条件请求拉取并落库。
-/// `force_refresh` 为手动刷新按钮透传位，`Some(true)` 时跳过 TTL 与 ETag 复用、直探远端。
+/// `force_refresh` 为手动刷新按钮透传位，为 `true` 时跳过 TTL 与 ETag 复用、直探远端。
 pub async fn get_app_details(
     state: &AppState,
     id: String,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
     let clean_id = crate::services::require_app_id(&id)?;
     state
@@ -17,17 +17,17 @@ pub async fn get_app_details(
             state,
             DetailSources::default(),
             &clean_id,
-            force_refresh.unwrap_or(false),
+            force_refresh,
         ))
         .await
 }
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。
-/// `force_refresh = Some(true)` 时跳过缓存快径直探远端。
+/// `force_refresh = true` 时跳过缓存快径直探远端。
 pub async fn get_platforms_lite(
     state: &AppState,
     id: String,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let clean_id = crate::services::require_app_id(&id)?;
     state
@@ -35,7 +35,7 @@ pub async fn get_platforms_lite(
             state,
             DetailSources::default(),
             &clean_id,
-            force_refresh.unwrap_or(false),
+            force_refresh,
         ))
         .await
 }

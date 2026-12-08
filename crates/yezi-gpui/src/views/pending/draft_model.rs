@@ -20,11 +20,6 @@ use yezi_core::services::catalog_custom::LicenseAllowlist;
 
 pub const PENDING_SECTIONS_PREF_KEY: &str = "ui.pending.section_prefs";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PresetCategorySpec {
-    Id(&'static str),
-}
-
 pub const PRESET_CATEGORIES: &[(&str, &str)] = &[
     ("dev", "categories.cat_dev_name"),
     ("media", "categories.cat_media_name"),

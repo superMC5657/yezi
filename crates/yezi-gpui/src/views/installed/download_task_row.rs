@@ -118,9 +118,6 @@ pub fn render_download_task_row(
             icon_frame = icon_frame.local_path(Some(p));
         }
     }
-    if let Some(icon_store) = app_store.clone().into() {
-        let _ = icon_store;
-    }
 
     let detail_id = task.raw_app_id.clone();
     let store_detail = app_store.clone();

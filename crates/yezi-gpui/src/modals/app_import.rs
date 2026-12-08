@@ -51,19 +51,10 @@ pub fn active_candidate_of(
 ) -> (Vec<MatchedSourceCandidate>, usize, MatchedSourceCandidate) {
     let candidates = candidates_of(item);
     let idx = selected_idx
-        .filter(|&i| i < candidates.length_safe())
+        .filter(|&i| i < candidates.len())
         .unwrap_or(0);
     let active = candidates[idx].clone();
     (candidates, idx, active)
-}
-
-trait VecLenSafe {
-    fn length_safe(&self) -> usize;
-}
-impl<T> VecLenSafe for Vec<T> {
-    fn length_safe(&self) -> usize {
-        self.len()
-    }
 }
 
 /// 按所选来源构造纳管请求：Node 包以目录为路径并带 `install_method` + `package_name`，便携目录按 `portable_zip` 纳管。

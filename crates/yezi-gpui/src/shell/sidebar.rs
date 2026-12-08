@@ -442,7 +442,7 @@ impl Render for Sidebar {
             .iter()
             .filter(|id| selected_platforms.contains(id))
             .count();
-        let is_all_platforms = selected_count == PLATFORM_IDS.length();
+        let is_all_platforms = selected_count == PLATFORM_IDS.len();
         let width = if collapsed {
             px(SIDEBAR_COLLAPSED_WIDTH)
         } else {
@@ -635,15 +635,6 @@ impl Render for Sidebar {
                     .children(footer_items)
                     .child(account_capsule),
             )
-    }
-}
-
-trait ArrayLenExt {
-    fn length(&self) -> usize;
-}
-impl<T, const N: usize> ArrayLenExt for [T; N] {
-    fn length(&self) -> usize {
-        N
     }
 }
 

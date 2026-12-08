@@ -50,12 +50,12 @@ impl ReactionContent {
 pub async fn get_launchpad_feed(
     hub: &EventHub,
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<LaunchpadFeedResponse> {
     let feed = state
         .scope(crate::launchpad::feed::load_feed(
             state,
-            force_refresh.unwrap_or(false),
+            force_refresh,
         ))
         .await?;
     let token = state.active_github_token();
@@ -76,7 +76,7 @@ pub async fn get_launchpad_feed(
 /// 广场实时讨论脉冲：批量拉取顶帖数、评论数、本人顶帖态与源仓星数并落盘。
 pub async fn sync_launchpad_discussions(
     state: &AppState,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<LaunchpadPulseItem>> {
     let cfg = &crate::config::get_project_config().launchpad;
     let token = state.active_github_token();
@@ -88,7 +88,7 @@ pub async fn sync_launchpad_discussions(
             crate::github::GITHUB_API_BASE,
             cfg.default_source_url.trim(),
             token.as_deref(),
-            force_refresh.unwrap_or(false),
+            force_refresh,
         ))
         .await
         .inspect_err(|e| {
@@ -104,9 +104,9 @@ pub async fn get_launchpad_discussion(
     discussion_repo: String,
     discussion_number: u64,
     cursor: Option<String>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<LaunchpadDiscussionDetail> {
-    let force = force_refresh.unwrap_or(false);
+    let force = force_refresh;
     state
         .scope(discussions(state).get(
             &discussion_repo,

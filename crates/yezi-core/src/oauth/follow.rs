@@ -8,8 +8,8 @@ pub enum FollowTarget {
 }
 
 impl FollowTarget {
-    pub fn from_is_org(is_org: Option<bool>) -> Self {
-        if is_org == Some(true) {
+    pub fn from_is_org(is_org: bool) -> Self {
+        if is_org {
             Self::Org
         } else {
             Self::User

@@ -280,7 +280,6 @@ async fn download_and_verify_blocks_tampered_payload_and_wrong_key_with_zero_tem
         platform_key: "windows-x86_64".to_string(),
         endpoint_used: String::new(),
         asset_name: Some("YeZi_0.2.5.exe".to_string()),
-        sha256: None,
         size: None,
     };
 
@@ -352,7 +351,6 @@ async fn download_and_verify_supports_cancellation_without_leftover_files() {
         platform_key: "windows-x86_64".to_string(),
         endpoint_used: String::new(),
         asset_name: Some("YeZi_0.2.5.exe".to_string()),
-        sha256: None,
         size: None,
     };
 
