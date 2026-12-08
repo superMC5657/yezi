@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use yezi_core::forge::canonical_lookup_id;
 use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse, LaunchpadPulseItem};
 use yezi_core::models::AppSummary;
 
@@ -94,6 +95,14 @@ impl LaunchpadFeedState {
                 continue;
             }
             if let Some(pulse) = by_id.get(&key) {
+                if let Some(node_id) = pulse
+                    .discussion_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry.discussion_node_id = Some(node_id.to_string());
+                }
                 if let Some(v) = pulse.discussion_upvotes {
                     entry.discussion_upvotes = v;
                 }
@@ -115,6 +124,33 @@ impl LaunchpadFeedState {
                 if let Some(v) = pulse.viewer_has_starred {
                     entry.viewer_has_starred = v;
                 }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 把 `lazy_backfill_platforms` 回填得到的平台写回空平台条目（键为 canonical id）；
+    /// 若 `gen != self.feed_gen` 则丢弃。返回是否有条目被修补。
+    pub fn apply_platform_backfill(
+        &mut self,
+        gen: u64,
+        patched: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        if gen != self.feed_gen || patched.is_empty() {
+            return false;
+        }
+        let Some(feed) = self.feed.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
+            if !entry.summary.core.platforms.is_empty() {
+                continue;
+            }
+            let key = canonical_lookup_id(&entry.summary.core.id);
+            if let Some(platforms) = patched.get(&key) {
+                entry.summary.core.platforms = platforms.clone();
                 changed = true;
             }
         }
