@@ -5,7 +5,7 @@
 use crate::app_runtime::{
     on_core_event, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
 };
-use crate::components::{ToastStore, TOAST_MAX_QUEUE};
+use crate::components::ToastStore;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::app_event::{AppEvent, ToastSpec};
 use crate::stores::catalog_store::CatalogStore;
@@ -529,8 +529,6 @@ impl AppStore {
         if let Some(toast_store) = &self.toast_store {
             let text_clone = text.clone();
             toast_store.update(cx, |store, cx| {
-                // 在无 Window 的纯 Entity 测试下安全兜底
-                let _ = TOAST_MAX_QUEUE;
                 store.show(text_clone, tone, cx);
             });
         }

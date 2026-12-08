@@ -2,7 +2,7 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, InlineNotice, StatusBanner, StatusTag};
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::modals::app_detail::AppDetailModal;
 use crate::modals::developer_profile::model::{
     account_role_i18n_key, compute_language_breakdown, compute_total_stars,
@@ -442,9 +442,4 @@ fn stat_chip(value: u64, label: &str, value_color: gpui::Hsla) -> AnyElement {
         )
         .child(div().child(label.to_string()))
         .into_any_element()
-}
-
-#[allow(dead_code)]
-fn _keep_t_args() {
-    let _ = t_args;
 }

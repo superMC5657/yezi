@@ -46,7 +46,6 @@ pub struct PendingClientUpdate {
     pub platform_key: String,
     pub endpoint_used: String,
     pub asset_name: Option<String>,
-    pub sha256: Option<String>,
     pub size: Option<u64>,
 }
 
@@ -221,7 +220,6 @@ pub async fn check_for_update_with(
                     platform_key: platform_key.to_string(),
                     endpoint_used: trimmed.to_string(),
                     asset_name,
-                    sha256: asset.sha256.clone(),
                     size: asset.size,
                 }));
             }

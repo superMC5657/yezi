@@ -14,7 +14,7 @@ use crate::modals::developer_profile::model::{
 };
 use crate::modals::developer_profile::DeveloperProfileModal;
 use crate::stores::{is_local_image_path, is_remote_http_url, AppStore};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -22,7 +22,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -510,9 +509,4 @@ pub fn render_public_repos_list(
             col.child(banner)
         })
         .into_any_element()
-}
-
-#[allow(dead_code)]
-fn _keep_tooltip_and_weight(_: Tooltip) -> gpui::FontWeight {
-    FONT_WEIGHT_MEDIUM
 }

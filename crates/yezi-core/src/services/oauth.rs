@@ -228,7 +228,7 @@ pub async fn fetch_starred_status(state: &AppState, app_id: String) -> crate::Ap
 async fn mutate_github_follow(
     state: &AppState,
     username: &str,
-    is_org: Option<bool>,
+    is_org: bool,
     follow: bool,
 ) -> crate::AppResult<bool> {
     let dev = crate::github::validate_github_username(username)?;
@@ -243,7 +243,7 @@ async fn mutate_github_follow(
 pub async fn check_github_following(
     state: &AppState,
     username: String,
-    is_org: Option<bool>,
+    is_org: bool,
 ) -> crate::AppResult<bool> {
     let dev = crate::github::validate_github_username(&username)?;
     let Some(token) = resolve_active_github_token(state) else {
@@ -257,7 +257,7 @@ pub async fn check_github_following(
 pub async fn follow_github_user(
     state: &AppState,
     username: String,
-    is_org: Option<bool>,
+    is_org: bool,
 ) -> crate::AppResult<bool> {
     mutate_github_follow(state, &username, is_org, true).await
 }
@@ -265,7 +265,7 @@ pub async fn follow_github_user(
 pub async fn unfollow_github_user(
     state: &AppState,
     username: String,
-    is_org: Option<bool>,
+    is_org: bool,
 ) -> crate::AppResult<bool> {
     mutate_github_follow(state, &username, is_org, false).await
 }

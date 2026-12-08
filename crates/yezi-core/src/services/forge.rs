@@ -59,7 +59,7 @@ pub async fn list_github_starred(
     username: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<StarredPageResult> {
     state
         .scope(list_github_starred_inner(
@@ -79,7 +79,7 @@ async fn list_github_starred_inner(
     username: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<StarredPageResult> {
     let start = std::time::Instant::now();
     let token = resolve_active_github_token(state);
@@ -189,14 +189,14 @@ async fn list_github_starred_inner(
         let mut ev =
             crate::z_log::WideEvent::new("detail", "starred page stale").with_started(start);
         ev.field("page", page)
-            .dev("force", force_refresh.unwrap_or(false));
+            .dev("force", force_refresh);
         ev.warn();
     } else {
         let mut ev = crate::z_log::WideEvent::new("detail", "starred page ok").with_started(start);
         ev.field("page", page)
             .field("rows", rows.len())
             .dev("not_modified", not_modified)
-            .dev("force", force_refresh.unwrap_or(false));
+            .dev("force", force_refresh);
         ev.emit(log::Level::Debug);
     }
     Ok(StarredPageResult {

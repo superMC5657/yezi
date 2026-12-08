@@ -9,7 +9,7 @@ use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, PlatformI
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::platform_icon;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity,
+    div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _,
 };
@@ -196,6 +196,3 @@ pub fn render_similar_apps(
         .child(h_flex().w_full().flex_wrap().gap(px(8.0)).children(cards))
         .into_any_element()
 }
-
-#[allow(dead_code)]
-fn _keep_app_import(_cx: &App) {}

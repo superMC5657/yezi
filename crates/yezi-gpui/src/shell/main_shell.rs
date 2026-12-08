@@ -1,5 +1,5 @@
 //! 应用主窗口壳层 [`MainShellView`]：组装 `TitleBar`、`Sidebar`、`ViewShell`（含 `ViewRouter`）、
-//! `ToastLayer` 与可插拔 `ModalHost` 插槽。
+//! `ToastLayer` 与 `ModalHost` 弹窗层。
 
 use crate::components::ToastLayer;
 use crate::modals::ModalHost;
@@ -18,10 +18,6 @@ use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Group 5 弹窗宿主插槽回调类型。
-pub type ModalHostRenderer =
-    Rc<dyn Fn(&[OpenModal], &Entity<AppStore>, &mut Window, &mut App) -> AnyElement>;
-
 /// 主窗口根壳层视图。
 pub struct MainShellView {
     app_store: Entity<AppStore>,
@@ -30,7 +26,6 @@ pub struct MainShellView {
     view_shell: Entity<ViewShell>,
     view_router: Rc<RefCell<ViewRouter>>,
     modal_host: Entity<ModalHost>,
-    modal_host_renderer: Option<ModalHostRenderer>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -106,7 +101,6 @@ impl MainShellView {
             view_shell,
             view_router,
             modal_host,
-            modal_host_renderer: None,
             focus_handle,
             _subscriptions: subscriptions,
         }
@@ -145,40 +139,23 @@ impl MainShellView {
         self.view_router.borrow_mut().register(route, builder);
     }
 
-    /// 注入自定义弹窗宿主渲染器（供 Group 5 替换占位弹窗层）。
-    pub fn set_modal_host_renderer(
-        &mut self,
-        renderer: impl Fn(&[OpenModal], &Entity<AppStore>, &mut Window, &mut App) -> AnyElement
-            + 'static,
-    ) {
-        self.modal_host_renderer = Some(Rc::new(renderer));
-    }
-
     /// 读取当前记录的弹窗指令栈（Group 5 完成前供测试与宿主观察）。
     pub fn modal_stack<'a>(&self, cx: &'a App) -> &'a [OpenModal] {
         &self.app_store.read(cx).navigation.modal_stack
     }
 
-    fn render_modal_host_slot(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let stack = self.app_store.read(cx).navigation.modal_stack.clone();
-        if stack.is_empty() {
+    fn render_modal_host_slot(&self, cx: &App) -> Option<AnyElement> {
+        if self.app_store.read(cx).navigation.modal_stack.is_empty() {
             return None;
-        }
-        if let Some(renderer) = &self.modal_host_renderer {
-            return Some(renderer(&stack, &self.app_store, window, cx));
         }
         Some(self.modal_host.clone().into_any_element())
     }
 }
 
 impl Render for MainShellView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toast_store = self.app_store.read(cx).toast_store();
-        let modal_overlay = self.render_modal_host_slot(window, cx);
+        let modal_overlay = self.render_modal_host_slot(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 

@@ -200,7 +200,7 @@ pub async fn search_apps_online(
     search_id: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<OnlineSearchResult> {
     state
         .scope(search_apps_online_inner(
@@ -222,9 +222,9 @@ async fn search_apps_online_inner(
     search_id: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<OnlineSearchResult> {
-    let is_force = force_refresh.unwrap_or(false);
+    let is_force = force_refresh;
     let search_start = std::time::Instant::now();
     let current_gen = IconLane::Search.advance();
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
@@ -641,7 +641,7 @@ pub async fn enrich_trend_repos(
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<crate::trends::models::TrendBoardId>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     state
         .scope(enrich_trend_repos_inner(
@@ -659,9 +659,9 @@ async fn enrich_trend_repos_inner(
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<crate::trends::models::TrendBoardId>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
-    let is_force = force_refresh.unwrap_or(false);
+    let is_force = force_refresh;
     let enrich_start = std::time::Instant::now();
     let board_name = board.map(|b| b.as_str().to_string()).unwrap_or_default();
     let current_gen = IconLane::Trend.advance();
