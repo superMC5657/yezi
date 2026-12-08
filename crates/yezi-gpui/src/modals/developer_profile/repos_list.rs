@@ -191,6 +191,7 @@ pub fn render_public_repos_list(
 
     let visible = filter_and_sort_other_repos(others, filter_opts);
     let has_forks = others.iter().any(|r| r.is_fork);
+    let has_archived = others.iter().any(|r| r.is_archived);
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -398,6 +399,23 @@ pub fn render_public_repos_list(
                                     )))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_include_forks(cx);
+                                    }))
+                                    .map(|b| if active { b.primary() } else { b.secondary() }),
+                            )
+                        })
+                        .when(has_archived, |row| {
+                            let active = filter_opts.exclude_archived;
+                            row.child(
+                                Button::new("dev-repos-exclude-archived")
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(YeziIcon::Archive).size(px(12.0)))
+                                    .label(SharedString::from(t(
+                                        locale,
+                                        "modal_copy.exclude_archived",
+                                    )))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_exclude_archived(cx);
                                     }))
                                     .map(|b| if active { b.primary() } else { b.secondary() }),
                             )

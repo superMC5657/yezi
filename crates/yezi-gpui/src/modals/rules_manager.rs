@@ -17,9 +17,9 @@ use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBO
 use crate::utils::app_helper::strip_version_prefix;
 use crate::views::installed::manage_model::resolve_installed_app_name;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, AnyWindowHandle, App, AppContext as _,
+    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -252,6 +252,10 @@ impl RulesManagerModal {
         );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
         let sub_notice = cx.observe(&notice, |_, _, cx| cx.notify());
+        let sub_icons = app_store
+            .read(cx)
+            .icon_store()
+            .map(|icon_store| cx.observe(&icon_store, |_, _, cx| cx.notify()));
 
         let mut modal = Self {
             app_store,
@@ -266,7 +270,10 @@ impl RulesManagerModal {
             is_submitting: false,
             notice,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_search, sub_store, sub_notice],
+            _subscriptions: [sub_search, sub_store, sub_notice]
+                .into_iter()
+                .chain(sub_icons)
+                .collect(),
         };
         modal.refresh_from_core(cx);
         modal
@@ -413,6 +420,18 @@ impl RulesManagerModal {
 
     /// 隐藏/取消隐藏规则变更（取消隐藏时异步刷新 `CatalogStore.full_catalog_apps` 与本地库，零全局 Toast）。
     pub fn set_rule_hidden(&mut self, app_id: &str, hidden: bool, cx: &mut Context<Self>) {
+        self.set_rule_hidden_with(app_id, hidden, None, cx);
+    }
+
+    /// 同 [`Self::set_rule_hidden`]；`reset_form` 给定时仅在异步写入成功后才收起并清空新增表单，
+    /// 失败则保留用户输入以便重试。
+    fn set_rule_hidden_with(
+        &mut self,
+        app_id: &str,
+        hidden: bool,
+        reset_form: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let locale = Locale::current(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.show_error_notice(
@@ -455,6 +474,20 @@ impl RulesManagerModal {
                             cx.emit(AppEvent::CatalogSynced);
                             cx.notify();
                         });
+                        if let Some(wh) = reset_form {
+                            this.is_add_open = false;
+                            this.selected_installed_id = None;
+                            let inputs = [
+                                this.custom_id_input.clone(),
+                                this.skip_version_input.clone(),
+                            ];
+                            let _ = wh.update(cx, |_, window, cx| {
+                                for input in &inputs {
+                                    input
+                                        .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                                }
+                            });
+                        }
                         let key = if hidden {
                             "rules.hide_notice_success"
                         } else {
@@ -550,7 +583,9 @@ impl RulesManagerModal {
                 }
             }
             ManualRuleType::Hidden => {
-                self.set_rule_hidden(&target, true, cx);
+                // 隐藏需异步重拉目录：表单在成功回调中再收起，避免失败时输入已被清空
+                self.set_rule_hidden_with(&target, true, Some(window.window_handle()), cx);
+                return;
             }
             ManualRuleType::Skip => {
                 let already_frozen = self
@@ -582,6 +617,10 @@ impl RulesManagerModal {
             }
         }
 
+        self.reset_add_form(window, cx);
+    }
+
+    fn reset_add_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_add_open = false;
         self.selected_installed_id = None;
         self.custom_id_input
@@ -613,9 +652,11 @@ impl Render for RulesManagerModal {
             installed_by_id.insert(canonical_lookup_id(&inst.app_id), inst.clone());
         }
         let mut catalog_by_id: HashMap<String, AppSummary> = HashMap::new();
-        for sum in &store_snap.catalog.full_catalog_apps {
+        // 合并目录（官方 + 本地库）作为身份来源，本地收录/自定义应用同样能解析名称与图标
+        for sum in store_snap.full_merged_catalog_apps() {
             catalog_by_id.insert(canonical_lookup_id(&sum.core.id), sum.clone());
         }
+        let icon_store = store_snap.icon_store();
         let mut updates_by_id: HashMap<String, UpdateItem> = HashMap::new();
         for upd in &store_snap.library.updates {
             updates_by_id.insert(canonical_lookup_id(&upd.app_id), upd.clone());
@@ -973,11 +1014,17 @@ impl Render for RulesManagerModal {
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .child(
-                            AppIconFrame::new(identity.display_name.clone())
+                        .child({
+                            let frame = AppIconFrame::new(identity.display_name.clone())
                                 .app_id(app_id.clone())
-                                .size(AppIconFrameSize::Md),
-                        )
+                                .icon_bg(identity.icon_bg.clone())
+                                .remote_url_hint(identity.icon.clone())
+                                .size(AppIconFrameSize::Md);
+                            match icon_store.clone() {
+                                Some(store) => frame.icon_store(store),
+                                None => frame,
+                            }
+                        })
                         .child(
                             v_flex()
                                 .flex_1()
@@ -1132,11 +1179,17 @@ impl Render for RulesManagerModal {
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .child(
-                            AppIconFrame::new(identity.display_name.clone())
+                        .child({
+                            let frame = AppIconFrame::new(identity.display_name.clone())
                                 .app_id(app_id.clone())
-                                .size(AppIconFrameSize::Md),
-                        )
+                                .icon_bg(identity.icon_bg.clone())
+                                .remote_url_hint(identity.icon.clone())
+                                .size(AppIconFrameSize::Md);
+                            match icon_store.clone() {
+                                Some(store) => frame.icon_store(store),
+                                None => frame,
+                            }
+                        })
                         .child(
                             v_flex()
                                 .flex_1()

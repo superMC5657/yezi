@@ -1354,6 +1354,10 @@
     "forks_count": "{{count}} 个复刻",
     "portable": "便携版",
     "portable_install": "便携安装",
-    "asset_label": "安装包："
+    "asset_label": "安装包：",
+    "rescan": "重新扫描",
+    "catalog_version": "目录：v{{version}}",
+    "exclude_archived": "排除归档",
+    "stat_following": "关注"
   }
 }
