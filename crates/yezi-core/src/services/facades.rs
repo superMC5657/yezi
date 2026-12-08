@@ -234,7 +234,7 @@ impl DetailFacade {
     pub async fn get_confirmed_icons_batch(
         &self,
         ids: Vec<String>,
-    ) -> AppResult<Vec<Option<String>>> {
+    ) -> AppResult<Vec<Option<super::catalog_detail::ConfirmedIcon>>> {
         super::catalog_detail::get_confirmed_icons_batch(&self.state, ids).await
     }
 
