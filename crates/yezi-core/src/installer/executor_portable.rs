@@ -441,6 +441,9 @@ fn unpack_zip_entries<R: Read + io::Seek>(
         if file.is_symlink() {
             continue;
         }
+        if is_unsafe_archive_path(Path::new(file.name())) {
+            continue;
+        }
         let outpath = match file.enclosed_name() {
             Some(path) => app_dir.join(path),
             None => continue,
@@ -467,6 +470,9 @@ fn is_unsafe_archive_path(entry_path: &Path) -> bool {
         return true;
     }
     let raw = entry_path.to_string_lossy();
+    if raw.starts_with(['/', '\\']) {
+        return true;
+    }
     let bytes = raw.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return true;
