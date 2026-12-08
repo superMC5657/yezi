@@ -5,7 +5,7 @@ use crate::components::ToastLayer;
 use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar};
-use crate::stores::{AppStore, OpenModal};
+use crate::stores::{AppStore, AssetImageCache, IconStore, OpenModal};
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
@@ -80,6 +80,20 @@ impl MainShellView {
         });
         let sub_sidebar = cx.observe(&sidebar, |_, _, cx| cx.notify());
         let sub_modal = cx.observe(&modal_host, |_, _, cx| cx.notify());
+        let mut subscriptions = vec![sub_store, sub_sidebar, sub_modal];
+
+        // `ToastLayer` 是 `RenderOnce`，Toast 自动消失 / 手动关闭只会通知 `ToastStore`，需由壳层转发重绘。
+        if let Some(toasts) = app_store.read(cx).toast_store() {
+            subscriptions.push(cx.observe(&toasts, |_, _, cx| cx.notify()));
+        }
+        // 图标与资产缓存落盘后重绘壳层（标题栏 / 弹窗层中的图标）。
+        if let Some(icons) = IconStore::try_global(cx) {
+            subscriptions.push(cx.observe(&icons, |_, _, cx| cx.notify()));
+        }
+        if let Some(assets) = AssetImageCache::try_global(cx) {
+            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+        }
+        ViewShell::install_global(cx, &view_shell);
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -93,7 +107,7 @@ impl MainShellView {
             modal_host,
             modal_host_renderer: None,
             focus_handle,
-            _subscriptions: vec![sub_store, sub_sidebar, sub_modal],
+            _subscriptions: subscriptions,
         }
     }
 

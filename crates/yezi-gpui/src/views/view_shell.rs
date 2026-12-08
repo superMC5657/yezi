@@ -1,17 +1,78 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆（对标基线 `ViewShell.tsx` + `useViewScrollMemory.ts`）。
 
-use crate::stores::{AppStore, ViewType};
+use crate::stores::{AppStore, AssetImageCache, IconStore, ViewType};
 use crate::theme::YeziTheme;
 use gpui::{
-    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// 内容区最大宽度（与 `layout-content.css` `max-width: min(100%, 1600px)` 一致）。
 pub const CONTENT_MAX_WIDTH: f32 = 1600.0;
+
+/// 距底部小于等于该像素值视为「接近底部」，触发 `AppEvent::ViewNearBottom`。
+pub const NEAR_BOTTOM_THRESHOLD: f32 = 320.0;
+
+/// 锚点滚动时目标元素与视口顶部保留的间距。
+const ANCHOR_TOP_MARGIN: f32 = 12.0;
+
+/// 锚点解析器连续返回 `None` 时最多重试的帧数（等待目标元素完成布局）。
+const ANCHOR_MAX_RETRY_FRAMES: u8 = 4;
+
+/// 渲染后锚点解析器：在内容子树完成 prepaint 后调用，返回目标元素顶部的窗口坐标 `y`；
+/// 返回 `None` 表示目标尚未布局，将在后续帧重试。
+pub type AnchorResolver = Box<dyn FnMut(&mut Window, &mut App) -> Option<Pixels>>;
+
+struct PendingAnchor {
+    resolver: AnchorResolver,
+    retries_left: u8,
+}
+
+/// 「接近底部」状态门控：仅在由远及近跳变时派发一次，内容高度变化或切页时重新布防。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NearBottomGate {
+    near_bottom: bool,
+    last_max_scroll: f32,
+}
+
+impl NearBottomGate {
+    /// 输入当前滚动位置与最大滚动量，返回本次是否应派发 `ViewNearBottom`。
+    pub fn observe(&mut self, current: f32, max_scroll: f32) -> bool {
+        if (max_scroll - self.last_max_scroll).abs() > 1.0 {
+            self.last_max_scroll = max_scroll;
+            self.near_bottom = false;
+        }
+        let near = max_scroll > 0.0 && (max_scroll - current) <= NEAR_BOTTOM_THRESHOLD;
+        let fire = near && !self.near_bottom;
+        self.near_bottom = near;
+        fire
+    }
+
+    /// 切换视图时重置，使新视图首次到底仍会派发。
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// 计算把锚点（窗口坐标 `anchor_top`）滚到视口顶部所需的正向滚动偏移，并夹到 `[0, max_scroll]`。
+pub fn anchor_scroll_target(
+    current_scroll: f32,
+    viewport_top: f32,
+    anchor_top: f32,
+    max_scroll: f32,
+) -> f32 {
+    let target = current_scroll + (anchor_top - viewport_top) - ANCHOR_TOP_MARGIN;
+    target.clamp(0.0, max_scroll.max(0.0))
+}
+
+struct GlobalViewShell(WeakEntity<ViewShell>);
+
+impl Global for GlobalViewShell {}
 
 /// 纯滚动位置记忆状态（对标 `useViewScrollMemory`：`home` 搜索态不记位置且进入归零）。
 #[derive(Debug, Clone)]
@@ -95,14 +156,25 @@ pub struct ViewShell {
     scroll_handle: ScrollHandle,
     memory: ViewScrollMemory,
     content_builder: ContentBuilderFn,
+    near_bottom_gate: NearBottomGate,
+    pending_anchor: Rc<RefCell<Option<PendingAnchor>>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ViewShell {
     pub fn new(
         app_store: Entity<AppStore>,
         content_builder: impl Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement + 'static,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Self {
+        // 图标 / 资产磁盘缓存落盘后需重绘卡片，否则会停留在首字母徽章。
+        let mut subscriptions = Vec::new();
+        if let Some(icons) = IconStore::try_global(cx) {
+            subscriptions.push(cx.observe(&icons, |_, _, cx| cx.notify()));
+        }
+        if let Some(assets) = AssetImageCache::try_global(cx) {
+            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+        }
         let store_ref = app_store.read(cx);
         let initial_view = store_ref.current_view();
         let initial_searching =
@@ -112,6 +184,69 @@ impl ViewShell {
             scroll_handle: ScrollHandle::default(),
             memory: ViewScrollMemory::new(initial_view, initial_searching),
             content_builder: Box::new(content_builder),
+            near_bottom_gate: NearBottomGate::default(),
+            pending_anchor: Rc::new(RefCell::new(None)),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// 注册为全局主内容壳层，供页面视图（如 `SettingsView` 深链）请求渲染后锚点滚动。
+    pub fn install_global(cx: &mut App, shell: &Entity<Self>) {
+        cx.set_global(GlobalViewShell(shell.downgrade()));
+    }
+
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalViewShell>()
+            .and_then(|g| g.0.upgrade())
+    }
+
+    /// 请求在下一次内容渲染完成后滚动到锚点：`resolver` 在内容子树 prepaint 之后调用，
+    /// 返回锚点元素顶部的窗口坐标；该请求覆盖本帧的视图滚动记忆恢复。
+    pub fn scroll_to_anchor_after_render(
+        &mut self,
+        resolver: impl FnMut(&mut Window, &mut App) -> Option<Pixels> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        *self.pending_anchor.borrow_mut() = Some(PendingAnchor {
+            resolver: Box::new(resolver),
+            retries_left: ANCHOR_MAX_RETRY_FRAMES,
+        });
+        cx.notify();
+    }
+
+    pub fn has_pending_anchor(&self) -> bool {
+        self.pending_anchor.borrow().is_some()
+    }
+
+    /// 消费渲染后锚点请求；目标未就绪时保留请求并请求下一帧重绘，重试耗尽后丢弃。
+    fn consume_pending_anchor(
+        pending: &RefCell<Option<PendingAnchor>>,
+        handle: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(mut req) = pending.borrow_mut().take() else {
+            return false;
+        };
+        match (req.resolver)(window, cx) {
+            Some(anchor_top) => {
+                let current = (-f32::from(handle.offset().y)).max(0.0);
+                let max_scroll = (-f32::from(handle.max_offset().y)).max(0.0);
+                let viewport_top = f32::from(handle.bounds().origin.y);
+                let target =
+                    anchor_scroll_target(current, viewport_top, f32::from(anchor_top), max_scroll);
+                handle.set_offset(point(px(0.0), px(-target)));
+                window.refresh();
+                true
+            }
+            None => {
+                if req.retries_left > 0 {
+                    req.retries_left -= 1;
+                    *pending.borrow_mut() = Some(req);
+                    window.refresh();
+                }
+                false
+            }
         }
     }
 
@@ -168,6 +303,7 @@ impl ViewShell {
                 target
             };
             self.scroll_handle.set_offset(point(px(0.0), px(-applied)));
+            self.near_bottom_gate.reset();
         }
     }
 }
@@ -180,6 +316,8 @@ impl Render for ViewShell {
         let palette = &YeziTheme::global(cx).palette;
         let handle_for_restore = self.scroll_handle.clone();
         let pending_target = self.memory.pending_restore();
+        let pending_anchor = Rc::clone(&self.pending_anchor);
+        let has_pending_anchor = self.has_pending_anchor();
         let shell_entity = cx.entity().clone();
 
         div()
@@ -201,7 +339,7 @@ impl Render for ViewShell {
                         this.memory.clear_pending_restore();
                         let current = (-f32::from(this.scroll_handle.offset().y)).max(0.0);
                         let max_scroll = (-f32::from(this.scroll_handle.max_offset().y)).max(0.0);
-                        if max_scroll > 0.0 && (max_scroll - current) <= 320.0 {
+                        if this.near_bottom_gate.observe(current, max_scroll) {
                             let view = this.app_store.read(cx).current_view();
                             this.app_store.update(cx, |s, cx| {
                                 s.trigger_app_event(
@@ -217,8 +355,28 @@ impl Render for ViewShell {
                             .max_w(px(CONTENT_MAX_WIDTH))
                             .mx_auto()
                             .min_w_0()
-                            .when_some(pending_target, |this, target| {
-                                this.on_children_prepainted(move |_, _, cx| {
+                            .when(pending_target.is_some() || has_pending_anchor, |this| {
+                                this.on_children_prepainted(move |_, window, cx| {
+                                    let shell = shell_entity.clone();
+                                    if Self::consume_pending_anchor(
+                                        &pending_anchor,
+                                        &handle_for_restore,
+                                        window,
+                                        cx,
+                                    ) {
+                                        cx.defer(move |cx| {
+                                            shell.update(cx, |s, _| {
+                                                s.memory.clear_pending_restore();
+                                            });
+                                        });
+                                        return;
+                                    }
+                                    if pending_anchor.borrow().is_some() {
+                                        return;
+                                    }
+                                    let Some(target) = pending_target else {
+                                        return;
+                                    };
                                     let current =
                                         (-f32::from(handle_for_restore.offset().y)).max(0.0);
                                     if (current - target).abs() > 1.0 {
@@ -228,9 +386,8 @@ impl Render for ViewShell {
                                         if max_scroll >= target - 1.0 {
                                             handle_for_restore
                                                 .set_offset(point(px(0.0), px(-target)));
-                                            let st = shell_entity.clone();
                                             cx.defer(move |cx| {
-                                                st.update(cx, |s, _| {
+                                                shell.update(cx, |s, _| {
                                                     s.memory.clear_pending_restore();
                                                 });
                                             });
@@ -267,6 +424,34 @@ mod tests {
 
         // Returning from Home search restores Home featured offset (320.0).
         assert_eq!(mem.transition(ViewType::Home, false, 95.0), Some(320.0));
+    }
+
+    #[test]
+    fn near_bottom_gate_fires_only_on_transition_and_rearms_on_growth_or_reset() {
+        let mut gate = NearBottomGate::default();
+        assert!(!gate.observe(0.0, 2000.0));
+        assert!(gate.observe(1700.0, 2000.0));
+        // Repeated wheel ticks while still near bottom must not re-dispatch.
+        assert!(!gate.observe(1750.0, 2000.0));
+        assert!(!gate.observe(2000.0, 2000.0));
+        // Leaving and re-entering the bottom zone re-dispatches.
+        assert!(!gate.observe(500.0, 2000.0));
+        assert!(gate.observe(1900.0, 2000.0));
+        // Content growth (page loaded) re-arms the gate.
+        assert!(!gate.observe(1900.0, 4000.0));
+        assert!(gate.observe(3800.0, 4000.0));
+        gate.reset();
+        assert!(gate.observe(3800.0, 4000.0));
+        // No scrollable content never dispatches.
+        let mut flat = NearBottomGate::default();
+        assert!(!flat.observe(0.0, 0.0));
+    }
+
+    #[test]
+    fn anchor_scroll_target_aligns_anchor_to_viewport_top_and_clamps() {
+        assert_eq!(anchor_scroll_target(100.0, 40.0, 540.0, 2000.0), 588.0);
+        assert_eq!(anchor_scroll_target(0.0, 40.0, 30.0, 2000.0), 0.0);
+        assert_eq!(anchor_scroll_target(0.0, 40.0, 5000.0, 900.0), 900.0);
     }
 
     #[gpui::test]
