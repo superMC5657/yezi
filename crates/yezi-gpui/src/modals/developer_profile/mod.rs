@@ -16,7 +16,7 @@ use crate::modals::developer_profile::repos_list::{
     render_cataloged_apps_grid, render_public_repos_list,
 };
 use crate::modals::ModalShell;
-use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewFocus, ViewType};
+use crate::stores::{AppStore, AssetImageCache, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
@@ -276,16 +276,11 @@ impl DeveloperProfileModal {
         });
     }
 
+    /// 关闭主页后打开详情；若主页是从详情弹窗叠开的，则原地替换下层详情而非再叠一层。
     pub fn open_repo_detail(&mut self, app_id: String, cx: &mut Context<Self>) {
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);
-            s.open_modal(
-                OpenModal::AppDetail {
-                    app_id,
-                    force_refresh: false,
-                },
-                cx,
-            );
+            s.replace_or_open_app_detail(app_id, false, cx);
         });
     }
 
@@ -296,6 +291,11 @@ impl DeveloperProfileModal {
             .as_deref()
             .is_some_and(|cur| cur.eq_ignore_ascii_case(lang));
         self.filter_opts.language_filter = (!already).then(|| lang.to_string());
+        cx.notify();
+    }
+
+    pub fn toggle_exclude_archived(&mut self, cx: &mut Context<Self>) {
+        self.filter_opts.exclude_archived = !self.filter_opts.exclude_archived;
         cx.notify();
     }
 
@@ -315,6 +315,7 @@ impl DeveloperProfileModal {
         self.filter_opts.query.clear();
         self.filter_opts.language_filter = None;
         self.filter_opts.include_forks = false;
+        self.filter_opts.exclude_archived = false;
         self.search_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
@@ -493,6 +494,7 @@ impl Render for DeveloperProfileModal {
 mod tests {
     use super::*;
     use crate::modals::developer_profile::model::DeveloperRepoSort;
+    use crate::stores::OpenModal;
     use gpui::{TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::models::DeveloperRepoItem;
@@ -601,8 +603,11 @@ mod tests {
                 assert_eq!(m.filter_opts.sort_by, DeveloperRepoSort::Stars);
                 m.toggle_include_forks(cx);
                 assert!(m.filter_opts.include_forks);
+                m.toggle_exclude_archived(cx);
+                assert!(m.filter_opts.exclude_archived);
                 m.reset_filters(window, cx);
                 assert!(!m.filter_opts.include_forks);
+                assert!(!m.filter_opts.exclude_archived);
 
                 assert!(m.profile.as_ref().unwrap().is_offline_fallback);
 
@@ -620,13 +625,35 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        let top = cx.update(|cx| store.read(cx).navigation.top_modal().cloned());
+        let top = vcx.update(|_, cx| store.read(cx).navigation.top_modal().cloned());
         assert_eq!(
             top,
             Some(OpenModal::AppDetail {
                 app_id: "alice/yezi-app".to_string(),
                 force_refresh: false,
             })
+        );
+        // 从详情弹窗叠开的主页：点仓库后替换下层详情，栈中不出现两个详情弹窗
+        vcx.update(|_, cx| {
+            store.update(cx, |s, cx| {
+                s.open_modal(
+                    OpenModal::DeveloperProfile {
+                        login: "alice".into(),
+                    },
+                    cx,
+                );
+            });
+            modal.update(cx, |m, cx| {
+                m.open_repo_detail("alice/other".to_string(), cx)
+            });
+        });
+        let stack = vcx.update(|_, cx| store.read(cx).navigation.modal_stack.clone());
+        assert_eq!(
+            stack,
+            vec![OpenModal::AppDetail {
+                app_id: "alice/other".to_string(),
+                force_refresh: false,
+            }]
         );
     }
 }

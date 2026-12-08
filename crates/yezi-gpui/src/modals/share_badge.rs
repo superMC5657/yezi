@@ -10,7 +10,7 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::modals::ModalShell;
-use crate::stores::{AppStore, AssetImageCache};
+use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::share_badge::{
     build_share_badge_artifacts, ShareBadgeKind, ShareBadgeLinkTarget, ShareBadgeStyle,
@@ -51,6 +51,20 @@ impl Focusable for ShareBadgeModal {
     }
 }
 
+/// 徽章类型只看入口：广场卡片直接打开 → `Launchpad`（`yezi://launchpad/...`）；
+/// 详情弹窗或其他入口 → `Catalog`（`yezi://app/...` 对任意仓库都可解析）。
+/// 不以「是否在合并目录中」判断，因为合并目录包含本地库，广场条目也可能同时被收录。
+pub fn resolve_share_badge_kind(
+    on_launchpad_view: bool,
+    opened_over_detail: bool,
+) -> ShareBadgeKind {
+    if on_launchpad_view && !opened_over_detail {
+        ShareBadgeKind::Launchpad
+    } else {
+        ShareBadgeKind::Catalog
+    }
+}
+
 impl ShareBadgeModal {
     pub fn new(app_store: Entity<AppStore>, app_id: String, cx: &mut Context<Self>) -> Self {
         let key = canonical_lookup_id(&app_id);
@@ -64,10 +78,15 @@ impl ShareBadgeModal {
             .map(|s| s.core.name.clone())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| app_id.clone());
-        let kind = if summary.is_some() {
-            ShareBadgeKind::Catalog
-        } else {
-            ShareBadgeKind::Launchpad
+        let kind = {
+            let store = app_store.read(cx);
+            let stack = &store.navigation.modal_stack;
+            // 栈顶是本弹窗自身；其下一层是否为详情决定入口来源
+            let below = stack.len().checked_sub(2).and_then(|ix| stack.get(ix));
+            resolve_share_badge_kind(
+                store.current_view() == ViewType::Launchpad,
+                matches!(below, Some(OpenModal::AppDetail { .. })),
+            )
         };
         let feedback = cx.new(|_| FeedbackState::new());
         let mut subs = vec![cx.observe(&feedback, |_, _, cx| cx.notify())];
@@ -139,8 +158,9 @@ impl Render for ShareBadgeModal {
             None,
         );
         let badge_url = artifacts.shields_badge_url.clone();
+        // 只读查询；下载由 `prefetch_preview`（构造与切换样式时）发起，落盘后经观察者重绘
         let cached_badge_path: Option<PathBuf> = AssetImageCache::try_global(cx)
-            .and_then(|cache| cache.update(cx, |c, cx| c.ensure_cached(&badge_url, None, cx)));
+            .and_then(|cache| cache.read(cx).peek_cached(&badge_url));
 
         let display_title = if self.app_name.trim().is_empty() {
             self.app_id.clone()
@@ -217,7 +237,7 @@ impl Render for ShareBadgeModal {
                 .overflow_hidden()
                 .border_1()
                 .border_color(palette.border_default)
-                .text_size(px(11.0))
+                .text_size(theme.typography.xs)
                 .font_weight(FONT_WEIGHT_MEDIUM)
                 .child(
                     div()
@@ -404,6 +424,7 @@ impl Render for ShareBadgeModal {
                             ],
                             cx.listener(|this, val: &ShareBadgeLinkTarget, _, cx| {
                                 this.link_target = *val;
+                                this.prefetch_preview(cx);
                                 cx.notify();
                             }),
                         )
@@ -529,5 +550,25 @@ mod tests {
                 .len()
         });
         assert_eq!(toast_after, toast_before);
+    }
+
+    #[test]
+    fn share_badge_kind_follows_entry_point() {
+        assert_eq!(
+            resolve_share_badge_kind(true, false),
+            ShareBadgeKind::Launchpad
+        );
+        assert_eq!(
+            resolve_share_badge_kind(true, true),
+            ShareBadgeKind::Catalog
+        );
+        assert_eq!(
+            resolve_share_badge_kind(false, false),
+            ShareBadgeKind::Catalog
+        );
+        assert_eq!(
+            resolve_share_badge_kind(false, true),
+            ShareBadgeKind::Catalog
+        );
     }
 }

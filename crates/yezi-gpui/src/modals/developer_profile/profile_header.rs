@@ -308,7 +308,7 @@ pub fn render_profile_header(
                                 ))
                                 .child(stat_chip(
                                     profile.following,
-                                    "Following",
+                                    t(locale, "modal_copy.stat_following"),
                                     palette.text_primary,
                                 ))
                                 .child(stat_chip(

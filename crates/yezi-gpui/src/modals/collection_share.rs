@@ -40,9 +40,14 @@ struct CandidateItem {
     app: AppSummary,
 }
 
+/// 搜索全目录时追加到候选列表的最大条数（种子/收藏候选不计入）。
+const CATALOG_SEARCH_LIMIT: usize = 50;
+
 pub struct CollectionShareModal {
     app_store: Entity<AppStore>,
     candidates: Vec<CandidateItem>,
+    /// 全目录（含本地库）候选，仅在输入搜索词时参与筛选，支持勾选收藏以外的应用。
+    catalog_pool: Vec<CandidateItem>,
     selected_ids: BTreeSet<String>,
     title_input: Entity<InputState>,
     note_input: Entity<InputState>,
@@ -134,6 +139,29 @@ fn build_candidate_pool(store: &AppStore, seed_ids: &[String]) -> Vec<CandidateI
     list
 }
 
+fn build_catalog_pool(store: &AppStore, seeded: &[CandidateItem]) -> Vec<CandidateItem> {
+    let mut seen: BTreeSet<String> = seeded.iter().map(|c| c.key.clone()).collect();
+    let mut list = Vec::new();
+    for app in store.full_merged_catalog_apps() {
+        let Some(canon) = canonical_app_id(&app.core.id) else {
+            continue;
+        };
+        if !seen.insert(canon.clone()) {
+            continue;
+        }
+        let mut app = app.clone();
+        app.core.id = canon.clone();
+        list.push(CandidateItem { key: canon, app });
+    }
+    list
+}
+
+fn candidate_matches(c: &CandidateItem, q: &str) -> bool {
+    c.key.to_lowercase().contains(q)
+        || c.app.core.name.to_lowercase().contains(q)
+        || c.app.core.description.to_lowercase().contains(q)
+}
+
 impl CollectionShareModal {
     pub fn new(
         app_store: Entity<AppStore>,
@@ -144,6 +172,7 @@ impl CollectionShareModal {
         let locale = Locale::current(cx);
         let default_title = t(locale, "collection.share.default_favorites_title").to_string();
         let candidates = build_candidate_pool(app_store.read(cx), &app_ids);
+        let catalog_pool = build_catalog_pool(app_store.read(cx), &candidates);
         let selected_ids: BTreeSet<String> = candidates
             .iter()
             .take(COLLECTION_DEFAULT_PRESELECT)
@@ -197,10 +226,15 @@ impl CollectionShareModal {
             },
         );
         let sub_fb = cx.observe(&feedback, |_, _, cx| cx.notify());
+        let mut subs = vec![sub_title, sub_note, sub_search, sub_fb];
+        if let Some(icon_store) = app_store.read(cx).icon_store() {
+            subs.push(cx.observe(&icon_store, |_, _, cx| cx.notify()));
+        }
 
         Self {
             app_store,
             candidates,
+            catalog_pool,
             selected_ids,
             title_input,
             note_input,
@@ -211,7 +245,7 @@ impl CollectionShareModal {
             copied_kind: None,
             feedback,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_title, sub_note, sub_search, sub_fb],
+            _subscriptions: subs,
         }
     }
 
@@ -242,25 +276,37 @@ impl CollectionShareModal {
         cx.notify();
     }
 
+    /// 无搜索词时列出种子/收藏候选；有搜索词时先匹配候选，再追加全目录命中（上限 `CATALOG_SEARCH_LIMIT`）。
+    /// 已勾选的全目录条目始终保留在列表中，便于取消勾选。
     fn filtered_candidates(&self) -> Vec<&CandidateItem> {
         let q = self.search_query.trim().to_lowercase();
         if q.is_empty() {
-            self.candidates.iter().collect()
-        } else {
-            self.candidates
+            return self
+                .candidates
                 .iter()
-                .filter(|c| {
-                    c.key.to_lowercase().contains(&q)
-                        || c.app.core.name.to_lowercase().contains(&q)
-                        || c.app.core.description.to_lowercase().contains(&q)
-                })
-                .collect()
+                .chain(
+                    self.catalog_pool
+                        .iter()
+                        .filter(|c| self.selected_ids.contains(&c.key)),
+                )
+                .collect();
         }
+        self.candidates
+            .iter()
+            .filter(|c| candidate_matches(c, &q))
+            .chain(
+                self.catalog_pool
+                    .iter()
+                    .filter(|c| candidate_matches(c, &q))
+                    .take(CATALOG_SEARCH_LIMIT),
+            )
+            .collect()
     }
 
     fn selected_apps(&self) -> Vec<AppSummary> {
         self.candidates
             .iter()
+            .chain(self.catalog_pool.iter())
             .filter(|c| self.selected_ids.contains(&c.key))
             .map(|c| c.app.clone())
             .collect()
@@ -297,6 +343,7 @@ impl CollectionShareModal {
 impl Render for CollectionShareModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
+        let icon_store = self.app_store.read(cx).icon_store();
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
@@ -373,93 +420,100 @@ impl Render for CollectionShareModal {
             .into_any_element();
 
         let filtered = self.filtered_candidates();
-        let candidate_rows: Vec<AnyElement> = if self.candidates.is_empty() {
-            vec![EmptyState::new()
-                .icon(YeziIcon::Inbox)
-                .title(t(locale, "collection.share.empty_candidates"))
-                .into_any_element()]
-        } else if filtered.is_empty() {
-            vec![EmptyState::new()
-                .icon(YeziIcon::Search)
-                .title(t(locale, "collection.share.empty_search"))
-                .into_any_element()]
-        } else {
-            filtered
-                .into_iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let is_sel = self.selected_ids.contains(&item.key);
-                    let disabled = !is_sel && limit_reached;
-                    let key_toggle = item.key.clone();
-                    h_flex()
-                        .id(("collection-cand", ix))
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .gap(px(10.0))
-                        .items_center()
-                        .rounded(theme.radii.sm)
-                        .border_1()
-                        .border_color(if is_sel {
-                            palette.brand_primary
-                        } else {
-                            palette.border_subtle
-                        })
-                        .bg(if is_sel {
-                            palette.brand_subtle
-                        } else {
-                            palette.bg_card
-                        })
-                        .when(disabled, |r| r.opacity(0.5))
-                        .when(!disabled, |r| {
-                            r.cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_app(&key_toggle, cx);
-                                }))
-                        })
-                        .child(
-                            Icon::new(if is_sel {
-                                YeziIcon::CheckCircle2
-                            } else {
-                                YeziIcon::Plus
-                            })
-                            .size(px(14.0))
-                            .text_color(if is_sel {
+        let candidate_rows: Vec<AnyElement> =
+            if filtered.is_empty() && self.search_query.trim().is_empty() {
+                vec![EmptyState::new()
+                    .icon(YeziIcon::Inbox)
+                    .title(t(locale, "collection.share.empty_candidates"))
+                    .into_any_element()]
+            } else if filtered.is_empty() {
+                vec![EmptyState::new()
+                    .icon(YeziIcon::Search)
+                    .title(t(locale, "collection.share.empty_search"))
+                    .into_any_element()]
+            } else {
+                filtered
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, item)| {
+                        let is_sel = self.selected_ids.contains(&item.key);
+                        let disabled = !is_sel && limit_reached;
+                        let key_toggle = item.key.clone();
+                        h_flex()
+                            .id(("collection-cand", ix))
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .gap(px(10.0))
+                            .items_center()
+                            .rounded(theme.radii.sm)
+                            .border_1()
+                            .border_color(if is_sel {
                                 palette.brand_primary
                             } else {
-                                palette.text_tertiary
-                            }),
-                        )
-                        .child(
-                            AppIconFrame::new(item.app.core.name.clone())
-                                .app_id(item.key.clone())
-                                .size(AppIconFrameSize::Sm),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(theme.typography.sm)
-                                        .font_weight(FONT_WEIGHT_MEDIUM)
-                                        .text_color(palette.text_primary)
-                                        .truncate()
-                                        .child(item.app.core.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .text_size(theme.typography.xs)
-                                        .text_color(palette.text_tertiary)
-                                        .truncate()
-                                        .child(item.key.clone()),
-                                ),
-                        )
-                        .into_any_element()
-                })
-                .collect()
-        };
+                                palette.border_subtle
+                            })
+                            .bg(if is_sel {
+                                palette.brand_subtle
+                            } else {
+                                palette.bg_card
+                            })
+                            .when(disabled, |r| r.opacity(0.5))
+                            .when(!disabled, |r| {
+                                r.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_app(&key_toggle, cx);
+                                    }))
+                            })
+                            .child(
+                                Icon::new(if is_sel {
+                                    YeziIcon::CheckCircle2
+                                } else {
+                                    YeziIcon::Plus
+                                })
+                                .size(px(14.0))
+                                .text_color(if is_sel {
+                                    palette.brand_primary
+                                } else {
+                                    palette.text_tertiary
+                                }),
+                            )
+                            .child({
+                                let frame = AppIconFrame::new(item.app.core.name.clone())
+                                    .app_id(item.key.clone())
+                                    .icon_bg(item.app.core.icon_bg.clone())
+                                    .remote_url_hint(item.app.core.icon.clone())
+                                    .size(AppIconFrameSize::Sm);
+                                match icon_store.clone() {
+                                    Some(store) => frame.icon_store(store),
+                                    None => frame,
+                                }
+                            })
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.sm)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .truncate()
+                                            .child(item.app.core.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(theme.typography.xs)
+                                            .text_color(palette.text_tertiary)
+                                            .truncate()
+                                            .child(item.key.clone()),
+                                    ),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            };
 
         let body = v_flex()
             .w_full()

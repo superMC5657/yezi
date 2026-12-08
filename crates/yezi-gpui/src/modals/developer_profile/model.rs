@@ -33,6 +33,8 @@ pub struct OtherReposFilterOptions {
     pub query: String,
     pub language_filter: Option<String>,
     pub include_forks: bool,
+    /// 排除已归档（`is_archived`）仓库。
+    pub exclude_archived: bool,
 }
 
 /// D4 允许的低饱和 GitHub 语言色映射（与 `developerProfileModel.ts` 一致）。
@@ -139,6 +141,9 @@ pub fn filter_and_sort_other_repos(
         .iter()
         .filter(|repo| {
             if !opts.include_forks && repo.is_fork {
+                return false;
+            }
+            if opts.exclude_archived && repo.is_archived {
                 return false;
             }
             if let Some(lf) = &lang_filter {
@@ -402,6 +407,7 @@ mod tests {
                 query: String::new(),
                 language_filter: None,
                 include_forks: false,
+                exclude_archived: false,
             },
         );
         assert_eq!(
@@ -419,6 +425,7 @@ mod tests {
                 query: String::new(),
                 language_filter: None,
                 include_forks: true,
+                exclude_archived: false,
             },
         );
         assert_eq!(
@@ -436,10 +443,31 @@ mod tests {
                 query: String::new(),
                 language_filter: Some("go".to_string()),
                 include_forks: false,
+                exclude_archived: false,
             },
         );
         assert_eq!(by_lang.len(), 1);
         assert_eq!(by_lang[0].name, "newer");
+
+        let mut archived_repos = repos.clone();
+        archived_repos[2].is_archived = true;
+        let no_archived = filter_and_sort_other_repos(
+            &archived_repos,
+            &OtherReposFilterOptions {
+                sort_by: DeveloperRepoSort::Updated,
+                query: String::new(),
+                language_filter: None,
+                include_forks: false,
+                exclude_archived: true,
+            },
+        );
+        assert_eq!(
+            no_archived
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["newer"]
+        );
     }
 
     #[test]

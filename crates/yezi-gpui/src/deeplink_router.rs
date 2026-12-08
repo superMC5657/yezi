@@ -106,8 +106,9 @@ impl DeepLinkRouter {
                 );
             }
             DeepLinkAction::Search { query } => {
-                s.set_online_apps(Vec::new(), cx);
-                s.set_search_query(query, cx);
+                // 与标题栏回车同一入口：换词时清旧在线结果、写入搜索词（`TitleBar` 观察后同步输入框）、
+                // 切到 `Home` 并立即发起本地检索；在线检索由 `SearchResultsView` 按新词接力。
+                s.submit_catalog_search(query, cx);
                 s.navigate(ViewType::Home, cx);
             }
             DeepLinkAction::DeveloperProfile { owner } => {
@@ -189,6 +190,8 @@ mod tests {
             });
             assert_eq!(store.read(cx).current_view(), ViewType::Home);
             assert_eq!(store.read(cx).catalog.search_query, "markdown editor");
+            // 深链与标题栏提交同路径：本地检索已立即执行完毕（无核心时走内存兜底）
+            assert!(!store.read(cx).search.is_searching_local);
         });
 
         // 3. DeveloperProfile
