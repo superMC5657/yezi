@@ -563,7 +563,7 @@ pub(super) fn new_configured_api_client() -> reqwest::Client {
 }
 
 pub(super) fn ensure_icons_dir() -> std::path::PathBuf {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     if !icons_dir.exists() {
         let _ = std::fs::create_dir_all(&icons_dir);
     }

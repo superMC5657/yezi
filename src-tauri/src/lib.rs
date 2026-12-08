@@ -1,3 +1,4 @@
+pub mod app_dirs;
 pub mod commands;
 pub mod config;
 pub mod date_utils;
@@ -289,55 +290,19 @@ pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, 
     }
 }
 
-static APP_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+static APP_CONFIG_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-pub fn get_app_data_dir() -> std::path::PathBuf {
-    if let Some(dir) = APP_DATA_DIR.get() {
-        return dir.clone();
-    }
-    resolve_default_app_data_dir()
-}
-
-pub fn resolve_default_app_data_dir() -> std::path::PathBuf {
-    const IDENTIFIER: &str = "com.yezi.app";
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            return std::path::PathBuf::from(app_data).join(IDENTIFIER);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            return std::path::PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join(IDENTIFIER);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            return std::path::PathBuf::from(xdg).join(IDENTIFIER);
-        } else if let Ok(home) = std::env::var("HOME") {
-            return std::path::PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join(IDENTIFIER);
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        std::path::PathBuf::from(home).join(format!(".{}", IDENTIFIER))
-    } else {
-        std::env::temp_dir().join(IDENTIFIER)
-    }
+/// 返回应用配置根目录（统一存放 `yezi.db`、`icons/`、`cache/`、`config.toml` 与 `logs/`；WebView 目录仅保留 WebView 缓存）。
+pub fn get_app_config_dir() -> std::path::PathBuf {
+    APP_CONFIG_DIR
+        .get_or_init(app_dirs::resolve_default_config_dir)
+        .clone()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     z_log::install_panic_hook();
+    app_dirs::migrate_legacy_dirs();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -346,18 +311,16 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
             // 在执行任何 DB / proxy / mirror / config 逻辑前，logger 已由 z_log::init() 就绪；
-            // 先清理过期切片并记录 data_dir，保证后续所有告警与 panic 都能落盘。
-            if let Ok(log_dir) = app.path().app_log_dir() {
-                z_log::prune(&log_dir);
+            // 清理过期切片并确认配置目录，保证后续所有告警与 panic 都能落盘。
+            if let Ok(config_dir) = app.path().app_config_dir() {
+                let _ = APP_CONFIG_DIR.set(config_dir);
             }
-            if let Ok(data_dir) = app.path().app_data_dir() {
-                let _ = APP_DATA_DIR.set(data_dir);
-            }
+            z_log::prune(&z_log::get_log_dir());
 
             // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
             let proxy_summary = crate::proxy::capture_initial_env_proxy();
 
-            let db_dir = get_app_data_dir();
+            let db_dir = get_app_config_dir();
             let _ = std::fs::create_dir_all(&db_dir);
             let db_path = db_dir.join("yezi.db");
 
@@ -659,16 +622,4 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_resolve_default_app_data_dir() {
-        let dir = resolve_default_app_data_dir();
-        let s = dir.to_string_lossy();
-        assert!(s.ends_with("com.yezi.app") || s.ends_with(".com.yezi.app"));
-    }
 }

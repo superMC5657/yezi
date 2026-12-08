@@ -174,20 +174,15 @@ fn write_export_json(out_path: &std::path::Path, content: &str) -> Result<String
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 弹出系统保存文件对话框（默认目录指向 `app_log_dir`，预填 `file_name`），
+/// 弹出系统保存文件对话框（默认目录指向日志目录，预填 `file_name`），
 /// 用户确认后写入导出的 JSON（已安装应用列表 / 用户数据备份）并返回落盘绝对路径；取消时返回 `None`。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn export_backup_file(
-    app: tauri::AppHandle,
     file_name: String,
     content: String,
 ) -> crate::AppResult<Option<String>> {
-    use tauri::Manager;
     let safe_name = validate_export_file_name(&file_name).map_err(crate::AppError::new)?;
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
+    let log_dir = crate::z_log::get_log_dir();
     std::fs::create_dir_all(&log_dir).map_err(|e| crate::AppError::new(e.to_string()))?;
 
     let saved = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {

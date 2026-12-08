@@ -599,7 +599,7 @@ fn stage_detail_icon_cycle(
     }
     let sel = cycle.selected_url.trim().to_string();
     if !sel.is_empty() && cycle.cache_file.trim().is_empty() {
-        let icons_dir = crate::get_app_data_dir().join("icons");
+        let icons_dir = crate::get_app_config_dir().join("icons");
         if let Some((_, fname)) = crate::icons::find_cached_icon_by_url(&icons_dir, &sel) {
             cycle.cache_file = fname;
         }
