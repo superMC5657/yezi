@@ -567,9 +567,7 @@ impl PendingView {
                                     .icon(Icon::new(YeziIcon::ExternalLink).size(px(13.0)))
                                     .label(t(locale, "pending.pr.open_pr"))
                                     .on_click(move |_, _, cx| {
-                                        if let Some(g) = YeziGlobal::try_global(cx) {
-                                            let _ = g.core.system().open_url(&pr);
-                                        }
+                                        crate::utils::external::open_external_url(&pr, cx);
                                     }),
                             )
                         })
@@ -842,8 +840,6 @@ impl Render for PendingView {
         v_flex()
             .id("pending-view")
             .w_full()
-            .px(px(24.0))
-            .py(px(20.0))
             .gap(px(16.0))
             .child(
                 h_flex()

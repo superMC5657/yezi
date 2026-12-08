@@ -5,8 +5,6 @@ use gpui::{
     px, transparent_black, AppContext as _, EmptyView, Hsla, Rgba, TestAppContext, WindowAppearance,
 };
 use gpui_component::{Root, Theme, ThemeMode};
-use std::fs;
-use std::path::{Path, PathBuf};
 use yezi_core::window_size::ui_zoom_factor;
 
 fn assert_rgb(actual: Hsla, expected_hex: u32, name: &str) {
@@ -655,20 +653,6 @@ fn ui_scale_and_font_size_changes_sync_rem_size_and_theme(cx: &mut TestAppContex
     });
 }
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_rs_files(&path, out);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-}
-
 /// 将单文件非测试、非注释的代码部分提取出来，并在每个字符串字面量与普通代码段做字面色检查。
 fn scan_source_for_literal_colors(rel_path: &str, src: &str) -> Vec<String> {
     let mut violations = Vec::new();
@@ -848,11 +832,6 @@ fn contains_hex_color_literal(literal: &str) -> bool {
 
 #[test]
 fn static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_table() {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    collect_rs_files(&src_root, &mut files);
-    files.sort();
-
     let allowlisted_files = [
         "theme/palette.rs",
         "theme/tests.rs",
@@ -860,17 +839,14 @@ fn static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_ta
     ];
 
     let mut offenders = Vec::new();
-    for file in files {
-        let rel = file
-            .strip_prefix(&src_root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        if allowlisted_files.contains(&rel.as_str()) {
+    for file in crate::utils::source_scan::crate_source_files() {
+        if allowlisted_files.contains(&file.rel_path.as_str()) {
             continue;
         }
-        let content = fs::read_to_string(&file).expect("read yezi-gpui source file");
-        offenders.extend(scan_source_for_literal_colors(&rel, &content));
+        offenders.extend(scan_source_for_literal_colors(
+            &file.rel_path,
+            &file.content,
+        ));
     }
 
     assert!(

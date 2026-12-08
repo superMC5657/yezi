@@ -16,7 +16,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use yezi_core::models::HostQuotaEvent;
 use yezi_core::oauth::{DeviceStartResult, OAuthUser};
 
@@ -48,10 +48,7 @@ pub fn format_quota_line(quota: &HostQuotaEvent, locale: Locale) -> Option<Strin
         &[("remaining", rem_s.as_str()), ("limit", lim_s.as_str())],
     );
     if let Some(reset_ts) = quota.rate_limit_reset {
-        let now_s = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now_s = crate::utils::time::now_epoch_secs();
         let diff_mins = ((reset_ts - now_s) / 60).max(0);
         let suffix = if diff_mins <= 1 {
             t(locale, "settings.quota_reset_soon").to_string()
@@ -577,9 +574,9 @@ impl Render for OAuthAccountCard {
                                             .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
                                             .label(t(locale, "oauth.open_auth_page"))
                                             .on_click(move |_, _, cx| {
-                                                if let Some(g) = YeziGlobal::try_global(cx) {
-                                                    let _ = g.core.system().open_url(&uri_open);
-                                                }
+                                                crate::utils::external::open_external_url(
+                                                    &uri_open, cx,
+                                                );
                                             }),
                                     ),
                             ),

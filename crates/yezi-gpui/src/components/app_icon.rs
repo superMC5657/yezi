@@ -535,6 +535,18 @@ impl AppIconFrame {
         self
     }
 
+    /// 按图标字段原文接线：`http(s)` 链接作为远端提示，其余非空值作为本地路径候选（非法路径被丢弃）。
+    pub fn icon_source(self, raw: &str) -> Self {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            self
+        } else if is_remote_http_url(raw) {
+            self.remote_url_hint(raw.to_string())
+        } else {
+            self.local_path(Some(PathBuf::from(raw)))
+        }
+    }
+
     pub fn override_path(mut self, path: Option<PathBuf>) -> Self {
         self.override_path = path.filter(|p| is_local_image_path(p));
         self

@@ -256,9 +256,7 @@ impl LaunchpadSubmitModal {
                 custom_icon_url: &icon_url,
             },
         );
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let _ = global.core.system().open_url(&url);
-        }
+        crate::utils::external::open_external_url(&url, cx);
         self.close(cx);
     }
 

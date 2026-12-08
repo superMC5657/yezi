@@ -95,10 +95,7 @@ impl VerifiedBadgeSize {
 
 /// 判定状态是否属于本地库成员（`collected` / `local_collected` / `submitted`）。
 pub fn is_local_library_status(status: Option<&str>) -> bool {
-    matches!(
-        status.map(str::trim),
-        Some("collected" | "local_collected" | "submitted")
-    )
+    crate::stores::selectors::is_local_library_status(status.map(str::trim))
 }
 
 /// 判定认证徽标变体：官方已验证优先返回 `Verified`，本地收录行返回 `Local`，其余 `None`。

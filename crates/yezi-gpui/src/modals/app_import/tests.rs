@@ -1,0 +1,156 @@
+use super::*;
+use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use yezi_core::scanner::ScannedRawApp;
+
+fn sample_candidate(
+    kind: SourceKind,
+    confidence: f32,
+    pkg: Option<&str>,
+    exe: Option<&str>,
+    loc: Option<&str>,
+) -> MatchedSourceCandidate {
+    MatchedSourceCandidate {
+        scanned: ScannedRawApp {
+            display_name: "Demo App".to_string(),
+            display_version: "1.2.3".to_string(),
+            publisher: Some("Acme".to_string()),
+            install_location: loc.map(str::to_string),
+            display_icon: None,
+            uninstall_string: None,
+            installed_at: Some(1_700_000_000),
+            registry_key: None,
+            source_kind: Some(kind),
+            repository_url: None,
+            package_name: pkg.map(str::to_string),
+            cli_command: None,
+        },
+        local_version: "1.2.3".to_string(),
+        confidence,
+        confidence_tier: ConfidenceTier::from_score(confidence),
+        resolved_executable_path: exe.map(str::to_string),
+        match_reasons: vec![MatchReason::ExactName, MatchReason::Executable],
+    }
+}
+
+fn sample_match(
+    id: &str,
+    confidence: f32,
+    primary: MatchedSourceCandidate,
+    alternatives: Vec<MatchedSourceCandidate>,
+) -> AppMatchResult {
+    AppMatchResult {
+        scanned: primary.scanned,
+        catalog_id: id.to_string(),
+        name: id.to_string(),
+        owner: "acme".to_string(),
+        repo: id.to_string(),
+        icon: String::new(),
+        icon_bg: String::new(),
+        description: "desc".to_string(),
+        local_version: primary.local_version,
+        catalog_version: "1.3.0".to_string(),
+        confidence,
+        confidence_tier: ConfidenceTier::from_score(confidence),
+        resolved_executable_path: primary.resolved_executable_path,
+        match_reasons: primary.match_reasons,
+        alternative_sources: alternatives,
+    }
+}
+
+#[gpui::test]
+fn app_import_defaults_to_high_confidence_and_switches_alternative_sources(
+    cx: &mut TestAppContext,
+) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+
+    let high = sample_match(
+        "acme/cli-tool",
+        0.85,
+        sample_candidate(
+            SourceKind::Registry,
+            0.85,
+            None,
+            Some("C:/Program Files/CliTool/cli.exe"),
+            Some("C:/Program Files/CliTool"),
+        ),
+        vec![
+            sample_candidate(
+                SourceKind::Npm,
+                0.72,
+                Some("@acme/cli"),
+                None,
+                Some("C:/Users/me/npm/node_modules/@acme/cli"),
+            ),
+            sample_candidate(
+                SourceKind::PortableDir,
+                0.65,
+                None,
+                Some("D:/Portable/cli.exe"),
+                Some("D:/Portable"),
+            ),
+        ],
+    );
+    let medium = sample_match(
+        "acme/mid-tool",
+        0.60,
+        sample_candidate(SourceKind::Scoop, 0.60, None, None, Some("C:/scoop/mid")),
+        vec![],
+    );
+    let low = sample_match(
+        "acme/low-tool",
+        0.48,
+        sample_candidate(SourceKind::Shortcut, 0.48, None, None, None),
+        vec![],
+    );
+
+    let mut modal_entity = None;
+    let st = store.clone();
+    let handle = cx.update(|cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            let m = cx.new(|cx| AppImportModal::new(st, cx));
+            modal_entity = Some(m.clone());
+            cx.new(|cx| Root::new(m, window, cx))
+        })
+        .unwrap()
+    });
+    let modal = modal_entity.unwrap();
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+    vcx.update(|_window, cx| {
+        modal.update(cx, |m, cx| {
+            m.apply_scan_results(vec![high, medium, low], cx);
+            // 默认仅勾选 high 置信度条目（0.85），不自动勾选 medium / low
+            assert_eq!(m.selected_ids.len(), 1);
+            assert!(m.selected_ids.contains("acme/cli-tool"));
+
+            // 切换至索引 1（Npm 备选来源）并验证生成的 ImportAppRequest
+            m.select_source("acme/cli-tool", 1, cx);
+            let reqs = build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].install_method.as_deref(), Some("npm"));
+            assert_eq!(reqs[0].package_name.as_deref(), Some("@acme/cli"));
+            assert_eq!(
+                reqs[0].install_path.as_deref(),
+                Some("C:/Users/me/npm/node_modules/@acme/cli")
+            );
+
+            // 切换至索引 2（PortableDir 备选来源）并验证 install_method = portable_zip
+            m.select_source("acme/cli-tool", 2, cx);
+            let reqs2 =
+                build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+            assert_eq!(reqs2[0].install_method.as_deref(), Some("portable_zip"));
+            assert_eq!(reqs2[0].package_name, None);
+            assert_eq!(
+                reqs2[0].install_path.as_deref(),
+                Some("D:/Portable/cli.exe")
+            );
+        });
+    });
+}

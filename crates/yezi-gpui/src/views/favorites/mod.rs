@@ -594,8 +594,6 @@ impl Render for FavoritesView {
         v_flex()
             .id("favorites-view")
             .w_full()
-            .px(px(24.0))
-            .py(px(20.0))
             .gap(px(16.0))
             .child(
                 h_flex()

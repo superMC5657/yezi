@@ -8,7 +8,6 @@ use crate::components::{
     SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
-use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
 use crate::stores::{
     build_apps_by_id, select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType,
 };
@@ -21,7 +20,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
@@ -302,22 +300,7 @@ impl LatestView {
         if rows.is_empty() {
             return;
         }
-        icon_store.update(cx, |ic, cx| {
-            let mut remote: Vec<(&str, &str)> = Vec::new();
-            for (id, icon) in &rows {
-                if is_remote_http_url(icon) {
-                    remote.push((id.as_str(), icon.as_str()));
-                } else if is_local_image_path(Path::new(icon)) {
-                    ic.admit_icon_hit(
-                        AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
-                        cx,
-                    );
-                }
-            }
-            if !remote.is_empty() {
-                ic.queue_assembled_row_icons(&remote, cx);
-            }
-        });
+        icon_store.update(cx, |ic, cx| ic.queue_row_icons(&rows, cx));
     }
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {

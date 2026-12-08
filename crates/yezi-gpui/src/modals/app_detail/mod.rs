@@ -11,9 +11,11 @@ pub mod similar_apps;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::i18n::{t_args, Locale};
 use crate::modals::app_detail::asset_list::{prepare_sorted_assets, render_asset_list};
-use crate::modals::app_detail::header::render_detail_header;
+use crate::modals::app_detail::header::{render_detail_header, DetailHeaderState};
 use crate::modals::app_detail::install_actions::render_install_actions;
-use crate::modals::app_detail::readme_section::{render_readme_section, ReadmeLang};
+use crate::modals::app_detail::readme_section::{
+    render_readme_section, ReadmeLang, ReadmeSectionProps,
+};
 use crate::modals::app_detail::similar_apps::render_similar_apps;
 use crate::modals::ModalShell;
 use crate::stores::{AppEvent, AppStore, AssetImageCache};
@@ -348,21 +350,6 @@ impl AppDetailModal {
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
         self.begin_load_for_current(true, cx);
     }
-
-    pub fn open_external(url: &str, cx: &App) {
-        let url_owned = url.to_string();
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let core = Arc::clone(&global.core);
-            global.tokio.spawn(async move {
-                let _ = core.system().open_url(&url_owned);
-            });
-        } else {
-            std::thread::spawn(move || {
-                let _ = yezi_core::services::system::open_external_url(&url_owned);
-            });
-        }
-    }
-
     pub fn pick_portable_dir(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -743,14 +730,16 @@ impl Render for AppDetailModal {
 
         let header = render_detail_header(
             &snap,
-            self.icon_cycle.as_ref(),
-            self.is_cycling_icon,
-            self.is_starred,
-            self.is_starring,
-            self.is_loading,
-            self.is_refreshing,
-            self.load_error.as_deref(),
-            &self.target_alternatives,
+            DetailHeaderState {
+                icon_cycle: self.icon_cycle.as_ref(),
+                is_cycling_icon: self.is_cycling_icon,
+                is_starred: self.is_starred,
+                is_starring: self.is_starring,
+                is_loading: self.is_loading,
+                is_refreshing: self.is_refreshing,
+                load_error: self.load_error.as_deref(),
+                target_alternatives: &self.target_alternatives,
+            },
             cx,
         );
 
@@ -772,12 +761,14 @@ impl Render for AppDetailModal {
             .unwrap_or("");
         let readme_section = render_readme_section(
             &snap,
-            readme_md,
-            &self.readme_variants,
-            self.readme_lang,
-            self.is_loading,
-            self.load_error.as_deref(),
-            self.asset_cache.clone(),
+            ReadmeSectionProps {
+                readme_markdown: readme_md,
+                variants: &self.readme_variants,
+                active_lang: self.readme_lang,
+                is_loading: self.is_loading,
+                load_error: self.load_error.as_deref(),
+                asset_cache: self.asset_cache.clone(),
+            },
             cx,
         );
 

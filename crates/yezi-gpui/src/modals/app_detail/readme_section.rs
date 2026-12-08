@@ -54,17 +54,29 @@ pub fn pick_active_readme_markdown<'a>(
     base_markdown
 }
 
-#[allow(clippy::too_many_arguments)]
+/// README 区块渲染输入。
+pub struct ReadmeSectionProps<'a> {
+    pub readme_markdown: &'a str,
+    pub variants: &'a [ReadmeVariant],
+    pub active_lang: ReadmeLang,
+    pub is_loading: bool,
+    pub load_error: Option<&'a str>,
+    pub asset_cache: Option<Entity<AssetImageCache>>,
+}
+
 pub fn render_readme_section(
     snap: &DetailSnapshot,
-    readme_markdown: &str,
-    variants: &[ReadmeVariant],
-    active_lang: ReadmeLang,
-    is_loading: bool,
-    load_error: Option<&str>,
-    asset_cache: Option<Entity<AssetImageCache>>,
+    state: ReadmeSectionProps<'_>,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
+    let ReadmeSectionProps {
+        readme_markdown,
+        variants,
+        active_lang,
+        is_loading,
+        load_error,
+        asset_cache,
+    } = state;
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;

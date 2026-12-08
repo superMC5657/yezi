@@ -1,7 +1,6 @@
 //! 广场作品卡片组件（`LaunchpadCard`）：展示图标、认证标签、置顶徽章、作者头像、单行自荐语、7 日涨星与社区互动按钮。
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Entity, SharedString};
@@ -9,7 +8,6 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::Icon;
 use yezi_core::launchpad::LaunchpadEntry;
 
-use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{
     resolve_move_in_state, AppIconFrame, AppIconFrameSize, CachedAvatar, InstallActionButton,
@@ -42,13 +40,6 @@ pub struct LaunchpadCardProps<'a> {
     pub now_ms: f64,
     pub locale: Locale,
 }
-
-fn open_url(url: &str, cx: &App) {
-    if let Some(global) = YeziGlobal::try_global(cx) {
-        let _ = global.core.system().open_url(url);
-    }
-}
-
 /// 根据当前语言解析作者自荐语（英文界面优先显示 `maker_note_en`）。
 pub fn resolve_maker_note(entry: &LaunchpadEntry, locale: Locale) -> String {
     if matches!(locale, Locale::EnUs) {
@@ -96,19 +87,11 @@ fn build_source_url(entry: &LaunchpadEntry) -> String {
 /// 作品图标：透传 `core.icon`（远端 URL 作为补图提示，已落盘本地路径直接展示）与 `icon_bg`。
 fn launchpad_icon_frame(entry: &LaunchpadEntry) -> AppIconFrame {
     let core = &entry.summary.core;
-    let mut frame = AppIconFrame::new(core.name.clone())
+    AppIconFrame::new(core.name.clone())
         .app_id(core.id.clone())
         .size(AppIconFrameSize::Md)
-        .icon_bg(core.icon_bg.clone());
-    let icon = core.icon.trim();
-    if !icon.is_empty() {
-        frame = if icon.starts_with("http://") || icon.starts_with("https://") {
-            frame.remote_url_hint(icon.to_string())
-        } else {
-            frame.local_path(Some(PathBuf::from(icon)))
-        };
-    }
-    frame
+        .icon_bg(core.icon_bg.clone())
+        .icon_source(&core.icon)
 }
 
 /// 渲染单张广场作品卡片。
@@ -684,7 +667,7 @@ pub fn render_launchpad_card(
                                     if preview_disabled {
                                         return;
                                     }
-                                    open_url(&source_url, cx);
+                                    crate::utils::external::open_external_url(&source_url, cx);
                                 })
                                 .child(
                                     Icon::new(YeziIcon::ExternalLink)

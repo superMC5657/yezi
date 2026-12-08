@@ -57,22 +57,6 @@ mod tests {
     };
     use gpui_component::button::Button;
     use gpui_component::Root;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs_files(&path, out);
-            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
 
     /// 提取单文件中非注释、非 `#[cfg(test)]` 块的非测试源码行 `(line_no, code_without_comments, string_literals)`。
     fn extract_non_test_lines(src: &str) -> Vec<(usize, String, Vec<String>, String)> {
@@ -312,20 +296,9 @@ mod tests {
 
     #[test]
     fn static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client() {
-        let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-        assert!(!files.is_empty());
-
         let mut violations = Vec::new();
-        for file in files {
-            let rel = file
-                .strip_prefix(&src_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let content = fs::read_to_string(&file).expect("read source file");
-            violations.extend(scan_adr0025_violations(&rel, &content));
+        for file in crate::utils::source_scan::crate_source_files() {
+            violations.extend(scan_adr0025_violations(&file.rel_path, &file.content));
         }
 
         assert!(
@@ -337,20 +310,9 @@ mod tests {
 
     #[test]
     fn static_guard_count_display_forbids_custom_count_badges_and_parenthesized_counts() {
-        let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-        assert!(!files.is_empty());
-
         let mut violations = Vec::new();
-        for file in files {
-            let rel = file
-                .strip_prefix(&src_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let content = fs::read_to_string(&file).expect("read source file");
-            violations.extend(scan_count_display_violations(&rel, &content));
+        for file in crate::utils::source_scan::crate_source_files() {
+            violations.extend(scan_count_display_violations(&file.rel_path, &file.content));
         }
 
         assert!(

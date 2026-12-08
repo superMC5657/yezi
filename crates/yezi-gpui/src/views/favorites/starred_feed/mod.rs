@@ -13,6 +13,7 @@ use crate::stores::{
     ViewFocus, ViewType, STARRED_L2_TTL_MS, STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::utils::time::now_epoch_ms;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -23,65 +24,17 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconLane;
 use yezi_core::models::{AppSummary, HydratedRepoCard};
 
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
+mod model;
+mod view;
 
-/// 生成供底部提示与列表展示的已过滤 Star 数量（严格等于平台筛选后的可见卡片数）。
-pub fn starred_footer_count(filtered_rows: &[AppSummary]) -> usize {
-    filtered_rows.len()
-}
+#[cfg(test)]
+mod tests;
 
-/// 「一键收藏」候选：已收录且尚未收藏的可见行 ID（按规范键去重）。
-pub fn favoritable_cataloged_ids(
-    filtered_rows: &[AppSummary],
-    favorite_ids: &std::collections::BTreeSet<String>,
-) -> Vec<String> {
-    let mut seen = HashSet::new();
-    filtered_rows
-        .iter()
-        .filter(|r| r.core.is_cataloged == Some(true))
-        .map(|r| canonical_lookup_id(&r.core.id))
-        .filter(|k| !k.is_empty() && !favorite_ids.contains(k) && seen.insert(k.clone()))
-        .collect()
-}
-
-/// 滚底续拉仅在星标视图的「Star 同步」签前台时触发（收藏/关注签不发起在线分页，ADR-0019）。
-pub fn near_bottom_triggers_starred_paging(view: ViewType, starred_tab_active: bool) -> bool {
-    view == ViewType::Favorites && starred_tab_active
-}
-
-/// L2 快照恢复时每页的 `has_more`：非末页恒为 `true`，末页沿用信封 `has_more`。
-pub fn l2_page_has_more(page: u32, max_page: u32, envelope_has_more: bool) -> bool {
-    page < max_page || envelope_has_more
-}
-
-pub fn append_unique_starred_rows(
-    existing: &[AppSummary],
-    incoming: &[AppSummary],
-) -> Vec<AppSummary> {
-    let mut seen: HashSet<String> = existing
-        .iter()
-        .map(|r| canonical_lookup_id(&r.core.id))
-        .filter(|k| !k.is_empty())
-        .collect();
-    let mut out = existing.to_vec();
-    for row in incoming {
-        let key = canonical_lookup_id(&row.core.id);
-        if !key.is_empty() && seen.insert(key) {
-            out.push(row.clone());
-        }
-    }
-    out
-}
+pub use model::*;
 
 pub struct StarredFeed {
     app_store: Entity<AppStore>,
@@ -281,7 +234,7 @@ impl StarredFeed {
                 return;
             }
             let restored = self.app_store.update(cx, |s, _| {
-                s.starred_session.restore_query(&target.key, now_millis())
+                s.starred_session.restore_query(&target.key, now_epoch_ms())
             });
             if let Some(hit) = restored {
                 self.active_target = Some(hit.memory.target.clone());
@@ -463,7 +416,7 @@ impl StarredFeed {
 
         if !resync {
             let restored = self.app_store.update(cx, |s, _| {
-                s.starred_session.restore_query(&target.key, now_millis())
+                s.starred_session.restore_query(&target.key, now_epoch_ms())
             });
             if let Some(hit) = restored {
                 self.active_target = Some(target.clone());
@@ -527,7 +480,7 @@ impl StarredFeed {
                     return (None, Vec::new(), false);
                 };
                 let elapsed_ms =
-                    now_millis().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
+                    now_epoch_ms().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
                 let is_fresh = elapsed_ms < STARRED_L2_TTL_MS;
                 let all_ids: Vec<String> = env
                     .pages
@@ -557,7 +510,7 @@ impl StarredFeed {
                     let mut page_ids = Vec::new();
                     let mut empty_pages = Vec::new();
                     let max_page = env.pages.iter().map(|p| p.page).max().unwrap_or(0);
-                    let now = now_millis();
+                    let now = now_epoch_ms();
                     for p in env.pages {
                         let mut p_rows = Vec::new();
                         let mut p_ids = Vec::new();
@@ -705,7 +658,7 @@ impl StarredFeed {
                                     1,
                                     &page_res.rows,
                                     page_res.has_more,
-                                    now_millis(),
+                                    now_epoch_ms(),
                                 );
                             }
                         });
@@ -789,7 +742,7 @@ impl StarredFeed {
                                     next_page,
                                     &page_res.rows,
                                     page_res.has_more,
-                                    now_millis(),
+                                    now_epoch_ms(),
                                 );
                             }
                         });
@@ -822,431 +775,5 @@ impl StarredFeed {
             },
         )
         .detach();
-    }
-}
-
-impl Render for StarredFeed {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = Locale::current(cx);
-        let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-
-        let oauth_login = self
-            .app_store
-            .read(cx)
-            .library
-            .oauth_user
-            .as_ref()
-            .map(|u| u.login.clone());
-        let filtered_rows = self.filtered_rows(cx);
-        let total_loaded = self.rows.len();
-        let filtered_count = starred_footer_count(&filtered_rows);
-
-        let favoritable_count = {
-            let store = self.app_store.read(cx);
-            favoritable_cataloged_ids(&filtered_rows, &store.library.favorite_ids).len()
-        };
-        let cards: Vec<AnyElement> = filtered_rows
-            .iter()
-            .enumerate()
-            .map(|(ix, app)| {
-                let store_move = self.app_store.clone();
-                AppCard::new(
-                    SharedString::from(format!("starred-card-{ix}-{}", app.core.id)),
-                    app.clone(),
-                )
-                .variant(AppCardVariant::FeaturedCard)
-                .bind_app_store(self.app_store.clone(), cx)
-                .on_move_in(move |summary, _, cx| {
-                    store_move.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
-                })
-                .into_any_element()
-            })
-            .collect();
-
-        let store_login_nav = self.app_store.clone();
-        let store_reset_plat = self.app_store.clone();
-
-        v_flex()
-            .id("starred-feed-root")
-            .w_full()
-            .gap(px(14.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .flex_wrap()
-                    .p(px(14.0))
-                    .rounded(theme.radii.lg)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_card)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(220.0))
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        Icon::new(YeziIcon::Star)
-                                            .size(px(15.0))
-                                            .text_color(palette.text_primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(theme.typography.base)
-                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(
-                                                t(locale, "favorites.sync_starred_title")
-                                                    .to_string(),
-                                            ),
-                                    )
-                                    .when_some(oauth_login.clone(), |this, user| {
-                                        this.child(
-                                            div()
-                                                .text_size(theme.typography.xs)
-                                                .text_color(palette.text_tertiary)
-                                                .child(t_args(
-                                                    locale,
-                                                    "favorites.logged_in_as",
-                                                    &[("user", user.as_str())],
-                                                )),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "favorites.sync_starred_desc").to_string()),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .w(px(200.0))
-                                    .child(Input::new(&self.username_input).xsmall()),
-                            )
-                            .child(
-                                Button::new("starred-sync-btn")
-                                    .primary()
-                                    .xsmall()
-                                    .compact()
-                                    .disabled(self.loading)
-                                    .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
-                                    .label(if self.loading {
-                                        t(locale, "favorites.syncing")
-                                    } else {
-                                        t(locale, "favorites.sync_now")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.handle_query(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .when_some(self.error.clone(), |this, err| {
-                this.child(StatusBanner::new(
-                    NoticeTone::Error,
-                    t_args(locale, "favorites.sync_error", &[("error", err.as_str())]),
-                ))
-            })
-            .child(if self.query_key.is_none() {
-                let mut empty = EmptyState::new()
-                    .title(t(locale, "favorites.not_synced_title"))
-                    .icon(YeziIcon::Star)
-                    .description(t(locale, "favorites.not_synced_desc"));
-                if oauth_login.is_none() {
-                    empty = empty.action(
-                        Button::new("starred-go-login")
-                            .secondary()
-                            .small()
-                            .icon(Icon::new(YeziIcon::LogIn).size(px(13.0)))
-                            .label(t(locale, "launchpad.go_login"))
-                            .on_click(move |_, _, cx| {
-                                store_login_nav.update(cx, |s, cx| {
-                                    s.navigate_with_focus(
-                                        ViewType::Settings,
-                                        Some(ViewFocus::SettingsAccount),
-                                        cx,
-                                    );
-                                });
-                            }),
-                    );
-                }
-                empty.into_any_element()
-            } else if total_loaded == 0 && !self.loading {
-                EmptyState::new()
-                    .title(t(locale, "favorites.sync_starred_title"))
-                    .icon(YeziIcon::Star)
-                    .description(t(locale, "favorites.starred_zero_desc"))
-                    .into_any_element()
-            } else if filtered_count == 0 && total_loaded > 0 {
-                FilterEmptyState::new(
-                    "starred-filter-empty-reset",
-                    t(locale, "favorites.starred_filter_empty_title").to_string(),
-                    t(locale, "favorites.reset_device_filter").to_string(),
-                    move |_, _, cx| {
-                        store_reset_plat.update(cx, |s, cx| s.reset_platform_filter(cx));
-                    },
-                )
-                .icon(YeziIcon::Star)
-                .description(t(locale, "favorites.starred_filter_empty_desc").to_string())
-                .into_any_element()
-            } else {
-                v_flex()
-                    .w_full()
-                    .gap(px(14.0))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t(locale, "favorites.starred_order_hint").to_string()),
-                            )
-                            .child(
-                                Button::new("starred-favorite-cataloged")
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .disabled(favoritable_count == 0)
-                                    .icon(Icon::new(YeziIcon::Star).size(px(13.0)))
-                                    .label(t(locale, "favorites.favorite_loaded_cataloged"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.favorite_loaded_cataloged(cx);
-                                    })),
-                            ),
-                    )
-                    .child(FeaturedCardGrid::new("starred-feed-grid", cards))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_center()
-                            .py(px(8.0))
-                            .child(if self.has_more {
-                                Button::new("starred-load-more")
-                                    .secondary()
-                                    .small()
-                                    .disabled(self.loading_more)
-                                    .icon(Icon::new(YeziIcon::ChevronsDown).size(px(13.0)))
-                                    .label(if self.loading_more {
-                                        t(locale, "favorites.syncing")
-                                    } else {
-                                        t(locale, "favorites.starred_load_more")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.handle_load_more(cx);
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t_args(
-                                        locale,
-                                        "favorites.starred_end",
-                                        &[("count", &filtered_count.to_string())],
-                                    ))
-                                    .into_any_element()
-                            }),
-                    )
-                    .into_any_element()
-            })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::TestAppContext;
-    use yezi_core::events::CoreEvent;
-    use yezi_core::models::AppCore;
-    use yezi_core::oauth::OAuthUser;
-
-    fn star_app(id: &str, platforms: Vec<&str>) -> AppSummary {
-        AppSummary {
-            core: AppCore {
-                id: id.to_string(),
-                name: id.to_string(),
-                description_en: None,
-                owner: "acme".to_string(),
-                repo: id.to_string(),
-                icon: String::new(),
-                icon_bg: String::new(),
-                description: "desc".to_string(),
-                stars: 100,
-                forks: 5,
-                license: "MIT".to_string(),
-                latest_version: "1.0.0".to_string(),
-                category: "dev".to_string(),
-                category_name: "dev".to_string(),
-                is_verified: true,
-                forge: Some("github".to_string()),
-                forge_host: Some("github.com".to_string()),
-                homepage: None,
-                platforms: platforms.into_iter().map(str::to_string).collect(),
-                is_cataloged: Some(true),
-                source: None,
-                status: None,
-                added_at: None,
-                alternatives: Vec::new(),
-            },
-        }
-    }
-
-    #[gpui::test]
-    fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
-        cx: &mut TestAppContext,
-    ) {
-        let store = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, _| {
-                s.library.oauth_user = Some(OAuthUser {
-                    login: "Alice".to_string(),
-                    avatar_url: String::new(),
-                    has_list_scope: true,
-                    has_org_scope: true,
-                    is_expired: false,
-                });
-                let key = crate::stores::self_query_key("Alice");
-                s.starred_session.note_login(Some("Alice"));
-                s.starred_session.remember_query(StarredQueryMemory {
-                    target: StarredTarget {
-                        username: None,
-                        key: key.clone(),
-                        input: String::new(),
-                    },
-                    pages: 1,
-                    has_more: false,
-                    empty_pages: Vec::new(),
-                    page_ids: Vec::new(),
-                });
-                s.starred_session.write_page(
-                    &key,
-                    1,
-                    &[star_app("acme/private-repo", vec!["windows"])],
-                    false,
-                    1_000,
-                );
-                // Also store a public query to ensure it stays intact when private clears.
-                s.starred_session.remember_query(StarredQueryMemory {
-                    target: StarredTarget {
-                        username: Some("torvalds".to_string()),
-                        key: "user:torvalds".to_string(),
-                        input: "torvalds".to_string(),
-                    },
-                    pages: 1,
-                    has_more: false,
-                    empty_pages: Vec::new(),
-                    page_ids: Vec::new(),
-                });
-            });
-            store
-        });
-
-        cx.read(|cx| {
-            let s = store.read(cx);
-            assert_eq!(s.starred_session.private_memory_count(), 1);
-            assert_eq!(s.starred_session.private_page_count(), 1);
-            assert_eq!(s.starred_session.memory_count(), 2);
-        });
-
-        // 1. CoreEvent::OAuthExpired immediately clears `@me:` private Star cache
-        store.update(cx, |s, cx| {
-            s.handle_core_event(&CoreEvent::OAuthExpired, cx);
-        });
-        cx.read(|cx| {
-            let s = store.read(cx);
-            assert_eq!(s.starred_session.private_memory_count(), 0);
-            assert_eq!(s.starred_session.private_page_count(), 0);
-            assert!(s
-                .starred_session
-                .get_query_memory("user:torvalds")
-                .is_some());
-        });
-
-        // 2. Switching account also clears old `@me:` private cache
-        store.update(cx, |s, _| {
-            let key_bob = crate::stores::self_query_key("Bob");
-            s.starred_session.note_login(Some("Bob"));
-            s.starred_session.write_page(
-                &key_bob,
-                1,
-                &[star_app("bob/secret", vec!["linux"])],
-                false,
-                2_000,
-            );
-            assert_eq!(s.starred_session.private_page_count(), 1);
-
-            s.starred_session.note_login(Some("Carol"));
-            assert_eq!(s.starred_session.private_page_count(), 0);
-        });
-    }
-
-    #[test]
-    fn l2_restore_marks_every_non_last_page_as_having_more() {
-        assert!(l2_page_has_more(1, 3, false));
-        assert!(l2_page_has_more(2, 3, false));
-        assert!(!l2_page_has_more(3, 3, false));
-        assert!(l2_page_has_more(3, 3, true));
-    }
-
-    #[test]
-    fn favoritable_ids_only_include_unfavorited_cataloged_rows() {
-        let mut uncataloged = star_app("acme/raw", vec!["windows"]);
-        uncataloged.core.is_cataloged = Some(false);
-        let rows = vec![
-            star_app("acme/a", vec!["windows"]),
-            star_app("Acme/A", vec!["windows"]),
-            star_app("acme/b", vec!["linux"]),
-            uncataloged,
-        ];
-        let favs: std::collections::BTreeSet<String> =
-            [canonical_lookup_id("acme/b")].into_iter().collect();
-        assert_eq!(
-            favoritable_cataloged_ids(&rows, &favs),
-            vec![canonical_lookup_id("acme/a")]
-        );
-    }
-
-    #[test]
-    fn near_bottom_only_paginates_online_on_active_starred_tab() {
-        assert!(near_bottom_triggers_starred_paging(
-            ViewType::Favorites,
-            true
-        ));
-        assert!(!near_bottom_triggers_starred_paging(
-            ViewType::Favorites,
-            false
-        ));
-        assert!(!near_bottom_triggers_starred_paging(ViewType::Home, true));
-    }
-
-    #[test]
-    fn starred_feed_footer_count_uses_filtered_rows_length() {
-        let rows = vec![
-            star_app("acme/a", vec!["windows"]),
-            star_app("acme/b", vec!["windows"]),
-        ];
-        assert_eq!(starred_footer_count(&rows), 2);
-        assert_eq!(starred_footer_count(&[]), 0);
     }
 }

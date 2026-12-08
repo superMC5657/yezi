@@ -117,16 +117,16 @@ impl AppStore {
 
     pub fn sidebar_updates_count(&self) -> usize {
         let apps_by_id = self.apps_by_id();
-        sidebar_updates_count(
-            &self.library.installed_apps,
-            &self.library.updates,
-            &self.library.update_rules,
-            &apps_by_id,
-            &self.library.installed_hydrated_by_id,
-            &self.platform_filter.selected_platforms,
-            &self.platform_filter.resolved_other_ids,
-            host_platform(),
-        )
+        sidebar_updates_count(&SidebarUpdatesInput {
+            installed_apps: &self.library.installed_apps,
+            updates: &self.library.updates,
+            rules: &self.library.update_rules,
+            apps_by_id: &apps_by_id,
+            cached_details_by_id: &self.library.installed_hydrated_by_id,
+            selected: &self.platform_filter.selected_platforms,
+            resolved_other_ids: &self.platform_filter.resolved_other_ids,
+            host: host_platform(),
+        })
     }
 
     pub fn sidebar_favorites_count(&self) -> usize {
@@ -237,16 +237,15 @@ impl AppStore {
         &self.enrich_cache
     }
 
-    /// 就地突变共享仓库充实缓存，并把 `confirmed_other` 为真的条目同步确认到平台筛选。
-    pub fn record_enriched_cards<R>(
-        &mut self,
-        confirmed_other_ids: &[String],
-        mutate: impl FnOnce(&mut RepoEnrichCache) -> R,
-    ) -> R {
-        let out = mutate(&mut self.enrich_cache);
-        if !confirmed_other_ids.is_empty() {
-            self.platform_filter.confirm_other_ids(confirmed_other_ids);
+    /// 就地突变共享仓库充实缓存（不触发通知）。
+    pub fn update_enrich_cache<R>(&mut self, mutate: impl FnOnce(&mut RepoEnrichCache) -> R) -> R {
+        mutate(&mut self.enrich_cache)
+    }
+
+    /// 将确认无平台信息的条目归入 `Other`（不触发通知）。
+    pub fn mark_platform_other_ids(&mut self, ids: &[String]) {
+        if !ids.is_empty() {
+            self.platform_filter.confirm_other_ids(ids);
         }
-        out
     }
 }

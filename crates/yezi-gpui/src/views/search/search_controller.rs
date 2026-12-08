@@ -1,17 +1,15 @@
 //! 搜索协同控制器：本地平替匹配、在线 GitHub 搜索、L1/L2 双层列表缓存水合与翻页锁。
 
 use crate::app_runtime::{spawn_core_with, YeziGlobal};
-use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
-use crate::stores::IconStore;
 use crate::stores::{
     build_apps_by_id, build_search_list_db_key, classify_online_error, AppStore,
     SearchListIndexEnvelope, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
 };
+use crate::stores::{IconStore, SearchPageWrite};
+use crate::utils::time::now_epoch_ms as now_ms;
 use gpui::{App, Context, Entity, WeakEntity};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 use yezi_core::runtime::CoreRuntime;
@@ -20,14 +18,6 @@ use yezi_core::runtime::CoreRuntime;
 pub const SEARCH_LOCAL_PAGE: usize = 20;
 /// 在线触底续拉冷却毫秒数。
 pub const ONLINE_PULL_COOLDOWN_MS: u64 = 1000;
-
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// 仅当查询词命中商业平替列表且未命中应用自身名称时，返回对应平替目标名（ADR-0030）。
 pub fn match_alternative_hint(app: &AppSummary, query: &str) -> Option<String> {
     let q = query.trim().to_ascii_lowercase();
@@ -64,22 +54,7 @@ fn queue_rows_into(icon_store: Option<&Entity<IconStore>>, rows: &[AppSummary], 
     if items.is_empty() {
         return;
     }
-    icon_store.update(cx, |ic, cx| {
-        let mut remote: Vec<(&str, &str)> = Vec::new();
-        for (id, icon) in &items {
-            if is_remote_http_url(icon) {
-                remote.push((id.as_str(), icon.as_str()));
-            } else if is_local_image_path(Path::new(icon)) {
-                ic.admit_icon_hit(
-                    AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
-                    cx,
-                );
-            }
-        }
-        if !remote.is_empty() {
-            ic.queue_assembled_row_icons(&remote, cx);
-        }
-    });
+    icon_store.update(cx, |ic, cx| ic.queue_row_icons(&items, cx));
 }
 
 /// 将已组装的行预热到 `IconStore`（在 `AppStore` 更新回调内使用）。
@@ -193,28 +168,24 @@ fn append_unique_rows(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn persist_search_page_to_stores(
     store: &mut AppStore,
     core: Option<&Arc<CoreRuntime>>,
-    query: &str,
-    page: u32,
-    per_page: u32,
-    rows: &[AppSummary],
-    has_more: bool,
-    has_private: bool,
-    now: u64,
+    entry: &SearchPageWrite<'_>,
 ) {
-    store.search.list_cache.write(
+    store
+        .search
+        .list_cache
+        .write(entry, &mut store.enrich_cache);
+    let SearchPageWrite {
         query,
         page,
         per_page,
         rows,
         has_more,
         has_private,
-        now,
-        &mut store.enrich_cache,
-    );
+        ..
+    } = *entry;
     if let Some(core) = core {
         let (cache_key, norm_query) = build_search_list_db_key(query, page, per_page);
         let ids: Vec<String> = rows
@@ -330,13 +301,15 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
                 let assembled = assemble_and_hydrate(store, page.rows);
                 if !assembled.is_empty() {
                     store.search.list_cache.write(
-                        &req.query,
-                        1,
-                        DEFAULT_ONLINE_PER_PAGE,
-                        &assembled,
-                        page.has_more,
-                        page.has_private,
-                        now_ms(),
+                        &SearchPageWrite {
+                            query: &req.query,
+                            page: 1,
+                            per_page: DEFAULT_ONLINE_PER_PAGE,
+                            rows: &assembled,
+                            has_more: page.has_more,
+                            has_private: page.has_private,
+                            now_ms: now_ms(),
+                        },
                         &mut store.enrich_cache,
                     );
                     store.set_online_apps(assembled.clone(), cx);
@@ -416,13 +389,15 @@ fn spawn_online_first_page(req: OnlineRequest, weak_store: WeakEntity<AppStore>,
                             persist_search_page_to_stores(
                                 store,
                                 Some(&core),
-                                &req.query,
-                                1,
-                                DEFAULT_ONLINE_PER_PAGE,
-                                &assembled,
-                                has_more,
-                                has_private,
-                                now_ms(),
+                                &SearchPageWrite {
+                                    query: &req.query,
+                                    page: 1,
+                                    per_page: DEFAULT_ONLINE_PER_PAGE,
+                                    rows: &assembled,
+                                    has_more,
+                                    has_private,
+                                    now_ms: now_ms(),
+                                },
                             );
                         }
                         queue_store_rows(store, &assembled, cx);
@@ -589,23 +564,27 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         persist_search_page_to_stores(
                             store,
                             Some(&core),
-                            &query,
-                            next_page,
-                            DEFAULT_ONLINE_PER_PAGE,
-                            &page_rows,
-                            has_more,
-                            has_private,
-                            now_ms(),
+                            &SearchPageWrite {
+                                query: &query,
+                                page: next_page,
+                                per_page: DEFAULT_ONLINE_PER_PAGE,
+                                rows: &page_rows,
+                                has_more,
+                                has_private,
+                                now_ms: now_ms(),
+                            },
                         );
                     } else {
                         store.search.list_cache.write(
-                            &query,
-                            next_page,
-                            DEFAULT_ONLINE_PER_PAGE,
-                            &page_rows,
-                            has_more,
-                            has_private,
-                            now_ms(),
+                            &SearchPageWrite {
+                                query: &query,
+                                page: next_page,
+                                per_page: DEFAULT_ONLINE_PER_PAGE,
+                                rows: &page_rows,
+                                has_more,
+                                has_private,
+                                now_ms: now_ms(),
+                            },
                             &mut store.enrich_cache,
                         );
                     }

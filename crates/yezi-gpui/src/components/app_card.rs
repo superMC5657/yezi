@@ -623,15 +623,7 @@ impl AppCard {
             .size(AppIconFrameSize::Md)
             .icon_bg(self.app.core.icon_bg.clone())
             .local_path(self.local_icon_path.clone());
-        let icon_str = self.app.core.icon.trim();
-        if !icon_str.is_empty() {
-            if icon_str.starts_with("http://") || icon_str.starts_with("https://") {
-                frame = frame.remote_url_hint(icon_str.to_string());
-            } else {
-                let path = PathBuf::from(icon_str);
-                frame = frame.local_path(Some(path));
-            }
-        }
+        frame = frame.icon_source(&self.app.core.icon);
         frame
     }
 

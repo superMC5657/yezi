@@ -3,10 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, StatusTag};
 use crate::i18n::{t, Locale};
-use crate::stores::{
-    is_local_image_path, is_remote_http_url, AppStore, DownloadTaskItem, DownloadTaskMode,
-    DownloadTaskStatus, OpenModal,
-};
+use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::manage_model::format_bytes;
 use gpui::{
@@ -16,7 +13,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::path::PathBuf;
 
 fn mode_label_key(mode: DownloadTaskMode) -> &'static str {
     match mode {
@@ -111,14 +107,7 @@ pub fn render_download_task_row(
     let mut icon_frame = AppIconFrame::new(task.app_name.clone())
         .app_id(task.raw_app_id.clone())
         .size(AppIconFrameSize::Md);
-    if is_remote_http_url(raw_icon) {
-        icon_frame = icon_frame.remote_url_hint(raw_icon.to_string());
-    } else if !raw_icon.is_empty() {
-        let p = PathBuf::from(raw_icon);
-        if is_local_image_path(&p) {
-            icon_frame = icon_frame.local_path(Some(p));
-        }
-    }
+    icon_frame = icon_frame.icon_source(raw_icon);
 
     let detail_id = task.raw_app_id.clone();
     let store_detail = app_store.clone();

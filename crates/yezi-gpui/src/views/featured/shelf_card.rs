@@ -15,7 +15,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::{h_flex, v_flex};
-use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
 use yezi_core::models::AppSummary;
@@ -80,14 +79,7 @@ impl RenderOnce for ShelfCard {
         let mut icon = AppIconFrame::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())
             .size(AppIconFrameSize::Lg);
-        let icon_str = self.app.core.icon.trim();
-        if !icon_str.is_empty() {
-            if icon_str.starts_with("http://") || icon_str.starts_with("https://") {
-                icon = icon.remote_url_hint(icon_str.to_string());
-            } else {
-                icon = icon.local_path(Some(PathBuf::from(icon_str)));
-            }
-        }
+        icon = icon.icon_source(&self.app.core.icon);
 
         let app_id = self.app.core.id.clone();
         let store_card = self.app_store.clone();

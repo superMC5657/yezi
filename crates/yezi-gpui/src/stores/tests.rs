@@ -339,64 +339,64 @@ fn sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_c
     let resolved_other = HashSet::new();
     // 全部平台下：InCatalog + hidden-from-catalog + uncataloged-linux = 3（排除 frozen & hidden-rule & orphan）
     assert_eq!(
-        sidebar_updates_count(
-            &installed,
-            &updates,
-            &rules,
-            &apps_by_id,
-            &cached_details,
-            &all_platforms,
-            &resolved_other,
-            PlatformId::Windows
-        ),
+        sidebar_updates_count(&SidebarUpdatesInput {
+            installed_apps: &installed,
+            updates: &updates,
+            rules: &rules,
+            apps_by_id: &apps_by_id,
+            cached_details_by_id: &cached_details,
+            selected: &all_platforms,
+            resolved_other_ids: &resolved_other,
+            host: PlatformId::Windows,
+        },),
         3
     );
 
     // 仅选 Windows：仅 InCatalog（`deb` 回退 Linux，`hidden-from-catalog` 回退 macOS）
     let win_only = BTreeSet::from([PlatformId::Windows]);
     assert_eq!(
-        sidebar_updates_count(
-            &installed,
-            &updates,
-            &rules,
-            &apps_by_id,
-            &cached_details,
-            &win_only,
-            &resolved_other,
-            PlatformId::Windows
-        ),
+        sidebar_updates_count(&SidebarUpdatesInput {
+            installed_apps: &installed,
+            updates: &updates,
+            rules: &rules,
+            apps_by_id: &apps_by_id,
+            cached_details_by_id: &cached_details,
+            selected: &win_only,
+            resolved_other_ids: &resolved_other,
+            host: PlatformId::Windows,
+        },),
         1
     );
 
     // 仅选 macOS：仅 `hidden-from-catalog`（来自 cached_details，不回退宿主 Windows）
     let mac_only = BTreeSet::from([PlatformId::Macos]);
     assert_eq!(
-        sidebar_updates_count(
-            &installed,
-            &updates,
-            &rules,
-            &apps_by_id,
-            &cached_details,
-            &mac_only,
-            &resolved_other,
-            PlatformId::Windows
-        ),
+        sidebar_updates_count(&SidebarUpdatesInput {
+            installed_apps: &installed,
+            updates: &updates,
+            rules: &rules,
+            apps_by_id: &apps_by_id,
+            cached_details_by_id: &cached_details,
+            selected: &mac_only,
+            resolved_other_ids: &resolved_other,
+            host: PlatformId::Windows,
+        },),
         1
     );
 
     // 空平台集合 `∅`：任何未收录/隐藏已装应用均不穿透，严格为 0
     let empty = BTreeSet::new();
     assert_eq!(
-        sidebar_updates_count(
-            &installed,
-            &updates,
-            &rules,
-            &apps_by_id,
-            &cached_details,
-            &empty,
-            &resolved_other,
-            PlatformId::Windows
-        ),
+        sidebar_updates_count(&SidebarUpdatesInput {
+            installed_apps: &installed,
+            updates: &updates,
+            rules: &rules,
+            apps_by_id: &apps_by_id,
+            cached_details_by_id: &cached_details,
+            selected: &empty,
+            resolved_other_ids: &resolved_other,
+            host: PlatformId::Windows,
+        },),
         0
     );
     assert!(select_platform_filtered_installed(

@@ -41,13 +41,13 @@ use crate::stores::selectors::{
     build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
     select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
     select_platform_filtered_updates, sidebar_favorites_count, sidebar_pending_count,
-    sidebar_updates_count, PendingGroupCounts,
+    sidebar_updates_count, PendingGroupCounts, SidebarUpdatesInput,
 };
 use crate::stores::starred_store::StarredSessionStore;
 use crate::theme::{apply_theme_settings, NoticeTone, YeziTheme};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
 use yezi_core::events::CoreEvent;

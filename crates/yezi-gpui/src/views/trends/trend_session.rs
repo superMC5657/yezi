@@ -1,7 +1,8 @@
 //! 趋势榜会话状态：榜单 SWR 缓存、`board_gen` 竞态防线、批次目录对齐与未收录仓库异步充实。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use crate::utils::time::now_epoch_ms;
 
 use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
@@ -35,14 +36,6 @@ pub const TRENDS_PREFS_KEY: &str = UI_PREF_TRENDS_OPTS;
 pub fn normalize_id(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
-
-pub fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// 持久化到 `ui.trends.opts` 的筛选首选项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrendOpts {
@@ -216,7 +209,7 @@ impl TrendSessionState {
     /// 从共享 [`RepoEnrichCache`] 预填充当前榜单已有的充实摘要，返回待送去 L2 `get_repo_cards_batch` 的 id 列表。
     pub fn collect_uncached_ids(
         &mut self,
-        cache: &mut RepoEnrichCache,
+        cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
     ) -> Vec<String> {
         let now_ms = now_epoch_ms();
@@ -226,9 +219,9 @@ impl TrendSessionState {
             if match_catalog_app(&item.id, matching_base).is_some() {
                 continue;
             }
-            if let Some(summary) = cache.peek_fresh_card(&lower, now_ms) {
-                self.enriched_by_id.insert(lower.clone(), summary);
-                if cache.is_confirmed_other_fresh(&lower, now_ms) {
+            if let Some(summary) = cache.fresh_card(&lower, now_ms) {
+                self.enriched_by_id.insert(lower.clone(), summary.clone());
+                if cache.confirmed_other_fresh(&lower, now_ms) {
                     self.confirmed_other_ids.insert(lower);
                 }
             } else {

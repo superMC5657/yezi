@@ -4,7 +4,7 @@ use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, OpenModal};
+use crate::stores::{AppStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::changelog_drawer::render_changelog_drawer;
 use crate::views::installed::inline_version_editor::InlineVersionEditor;
@@ -65,18 +65,7 @@ fn format_installed_date(epoch_secs: i64) -> String {
     if epoch_secs <= 0 {
         return "-".to_string();
     }
-    let days = epoch_secs.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}")
+    crate::utils::time::format_utc_date(epoch_secs)
 }
 
 pub fn render_installed_row(
@@ -115,14 +104,7 @@ pub fn render_installed_row(
     let mut icon_frame = AppIconFrame::new(display_name.clone())
         .app_id(app.app_id.clone())
         .size(AppIconFrameSize::Md);
-    if is_remote_http_url(raw_icon) {
-        icon_frame = icon_frame.remote_url_hint(raw_icon.to_string());
-    } else if !raw_icon.is_empty() {
-        let p = PathBuf::from(raw_icon);
-        if is_local_image_path(&p) {
-            icon_frame = icon_frame.local_path(Some(p));
-        }
-    }
+    icon_frame = icon_frame.icon_source(raw_icon);
 
     let current_ver_str = props
         .update
@@ -390,10 +372,12 @@ pub fn render_installed_row(
                     &props,
                     &callbacks,
                     app_store.clone(),
-                    is_frozen,
-                    is_hidden,
-                    can_edit_version,
-                    is_node_pm,
+                    RowActionFlags {
+                        is_frozen,
+                        is_hidden,
+                        can_edit_version,
+                        is_node_pm,
+                    },
                     locale,
                 )),
         )
@@ -407,17 +391,28 @@ pub fn render_installed_row(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 行操作区的派生开关。
+#[derive(Debug, Clone, Copy)]
+pub struct RowActionFlags {
+    pub is_frozen: bool,
+    pub is_hidden: bool,
+    pub can_edit_version: bool,
+    pub is_node_pm: bool,
+}
+
 fn render_row_actions(
     props: &InstalledRowProps<'_>,
     callbacks: &InstalledRowCallbacks,
     app_store: Entity<AppStore>,
-    is_frozen: bool,
-    is_hidden: bool,
-    can_edit_version: bool,
-    is_node_pm: bool,
+    state: RowActionFlags,
     locale: Locale,
 ) -> AnyElement {
+    let RowActionFlags {
+        is_frozen,
+        is_hidden,
+        can_edit_version,
+        is_node_pm,
+    } = state;
     let app = props.app;
     if let Some(confirm_kind) = props.pending_confirm {
         let confirm_label = match confirm_kind {

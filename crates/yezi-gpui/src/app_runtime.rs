@@ -58,9 +58,6 @@ pub fn show_fatal_startup_error(title: &str, message: &str) {
 
     #[cfg(target_os = "windows")]
     {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-
         #[link(name = "user32")]
         extern "system" {
             fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
@@ -69,14 +66,8 @@ pub fn show_fatal_startup_error(title: &str, message: &str) {
         const MB_OK: u32 = 0x0000_0000;
         const MB_ICONERROR: u32 = 0x0000_0010;
 
-        let wide_msg: Vec<u16> = OsStr::new(message)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let wide_title: Vec<u16> = OsStr::new(title)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide_msg = crate::single_instance::to_wide_null(message);
+        let wide_title = crate::single_instance::to_wide_null(title);
         unsafe {
             MessageBoxW(
                 0,

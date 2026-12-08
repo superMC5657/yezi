@@ -3,7 +3,6 @@
 pub mod trend_card;
 pub mod trend_session;
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -27,7 +26,6 @@ use crate::components::{
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
 use crate::stores::build_catalog_id_set;
-use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
 use crate::stores::navigation::ViewType;
 use crate::stores::platform_filter::PlatformCounts;
 use crate::theme::{NoticeTone, YeziTheme};
@@ -98,22 +96,7 @@ pub(crate) fn queue_summary_icons(
     if items.is_empty() {
         return;
     }
-    icon_store.update(cx, |ic, cx| {
-        let mut remote: Vec<(&str, &str)> = Vec::new();
-        for (id, icon) in &items {
-            if is_remote_http_url(icon) {
-                remote.push((id.as_str(), icon.as_str()));
-            } else if is_local_image_path(Path::new(icon)) {
-                ic.admit_icon_hit(
-                    AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
-                    cx,
-                );
-            }
-        }
-        if !remote.is_empty() {
-            ic.queue_assembled_row_icons(&remote, cx);
-        }
-    });
+    icon_store.update(cx, |ic, cx| ic.queue_row_icons(&items, cx));
 }
 
 /// 趋势榜视图组件。
@@ -319,10 +302,9 @@ impl TrendsView {
             return;
         }
         let matching_base = self.matching_base(cx);
-        let mut cache_snapshot = self.app_store.read(cx).enrich_cache.clone();
         let _ = self
             .session
-            .collect_uncached_ids(&mut cache_snapshot, &matching_base);
+            .collect_uncached_ids(self.app_store.read(cx).enrich_cache(), &matching_base);
     }
 
     fn start_batch_and_online_enrich(
@@ -336,10 +318,9 @@ impl TrendsView {
             return;
         };
         let matching_base = self.matching_base(cx);
-        let mut cache_snapshot = self.app_store.read(cx).enrich_cache.clone();
         let uncached_ids = self
             .session
-            .collect_uncached_ids(&mut cache_snapshot, &matching_base);
+            .collect_uncached_ids(self.app_store.read(cx).enrich_cache(), &matching_base);
         let requests = self.session.build_enrich_requests(&matching_base);
 
         if uncached_ids.is_empty() && requests.is_empty() {
@@ -431,20 +412,21 @@ impl TrendsView {
         entries: Vec<(AppSummary, bool)>,
         cx: &mut Context<Self>,
     ) {
-        let mut cache_clone = self.app_store.read(cx).enrich_cache.clone();
-        if self
-            .session
-            .apply_enriched_summaries(gen, entries.clone(), &mut cache_clone)
-        {
-            self.app_store.update(cx, |s, _| {
-                s.enrich_cache = cache_clone;
-                for (app, confirmed) in &entries {
-                    if *confirmed {
-                        s.platform_filter
-                            .confirm_other_ids(std::slice::from_ref(&app.core.id));
-                    }
-                }
-            });
+        let confirmed_ids: Vec<String> = entries
+            .iter()
+            .filter(|(_, confirmed)| *confirmed)
+            .map(|(app, _)| app.core.id.clone())
+            .collect();
+        let session = &mut self.session;
+        let applied = self.app_store.update(cx, |s, _| {
+            let applied = s
+                .update_enrich_cache(|cache| session.apply_enriched_summaries(gen, entries, cache));
+            if applied {
+                s.mark_platform_other_ids(&confirmed_ids);
+            }
+            applied
+        });
+        if applied {
             self.report_counts_if_needed(cx);
         }
     }

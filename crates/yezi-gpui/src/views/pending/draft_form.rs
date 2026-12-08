@@ -12,8 +12,9 @@ use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::pending::draft_model::{
     csv_to_list, expected_canonical_id, forge_from_item_id, format_identifiers_text, list_to_csv,
     make_blank_draft_item, parse_identifiers_text, parse_pending_section_prefs,
-    serialize_pending_section_prefs, validate_for_draft, validate_for_submit, PendingSectionPrefs,
-    ValidationErrors, PENDING_SECTIONS_PREF_KEY, PRESET_CATEGORIES, SUPPORTED_PLATFORM_CHOICES,
+    serialize_pending_section_prefs, validate_for_draft, validate_for_submit, DraftSection,
+    PendingSectionPrefs, ValidationErrors, PENDING_SECTIONS_PREF_KEY, PRESET_CATEGORIES,
+    SUPPORTED_PLATFORM_CHOICES,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
@@ -36,6 +37,116 @@ pub fn catalog_items_differ(a: &CatalogItem, b: &CatalogItem) -> bool {
     serde_json::to_value(a).ok() != serde_json::to_value(b).ok()
 }
 
+/// 草稿表单的 16 个单行文本字段（顺序即 `PendingDraftForm::inputs` 下标）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DraftField {
+    ForgeHost,
+    Owner,
+    Repo,
+    Name,
+    CategoryName,
+    Description,
+    License,
+    Homepage,
+    DefaultVersion,
+    DescriptionEn,
+    Icon,
+    Aliases,
+    Alternatives,
+    Publishers,
+    InstallDirs,
+    SearchSubdirs,
+}
+
+impl DraftField {
+    const COUNT: usize = 16;
+    const ALL: [Self; Self::COUNT] = [
+        Self::ForgeHost,
+        Self::Owner,
+        Self::Repo,
+        Self::Name,
+        Self::CategoryName,
+        Self::Description,
+        Self::License,
+        Self::Homepage,
+        Self::DefaultVersion,
+        Self::DescriptionEn,
+        Self::Icon,
+        Self::Aliases,
+        Self::Alternatives,
+        Self::Publishers,
+        Self::InstallDirs,
+        Self::SearchSubdirs,
+    ];
+
+    fn placeholder(self, locale: Locale) -> SharedString {
+        let text = match self {
+            Self::ForgeHost => "gitea.example.com",
+            Self::Owner => "owner",
+            Self::Repo => "repo",
+            Self::Name => t(locale, "pending.placeholders.name"),
+            Self::CategoryName => t(locale, "pending.placeholders.category_name"),
+            Self::Description => t(locale, "pending.placeholders.description"),
+            Self::License => "MIT / Apache-2.0",
+            Self::Homepage | Self::Icon => "https://...",
+            Self::DefaultVersion => "v1.0.0",
+            Self::DescriptionEn => t(locale, "pending.placeholders.description_en"),
+            Self::Aliases
+            | Self::Alternatives
+            | Self::Publishers
+            | Self::InstallDirs
+            | Self::SearchSubdirs => t(locale, "pending.placeholders.csv"),
+        };
+        SharedString::from(text.to_string())
+    }
+
+    /// 条目字段 → 输入框文本（`ForgeHost` 由调用方从条目 id 解析后传入）。
+    fn value_of(self, item: &CatalogItem, forge_host: &str) -> String {
+        match self {
+            Self::ForgeHost => forge_host.to_string(),
+            Self::Owner => item.owner.clone(),
+            Self::Repo => item.repo.clone(),
+            Self::Name => item.name.clone(),
+            Self::CategoryName => item.category_name.clone(),
+            Self::Description => item.description.clone(),
+            Self::License => item.license.clone(),
+            Self::Homepage => item.homepage.clone().unwrap_or_default(),
+            Self::DefaultVersion => item.default_version.clone(),
+            Self::DescriptionEn => item.description_en.clone().unwrap_or_default(),
+            Self::Icon => item.icon.clone(),
+            Self::Aliases => list_to_csv(&item.aliases),
+            Self::Alternatives => list_to_csv(&item.alternatives),
+            Self::Publishers => list_to_csv(&item.publishers),
+            Self::InstallDirs => list_to_csv(&item.install_dirs),
+            Self::SearchSubdirs => list_to_csv(&item.search_subdirs),
+        }
+    }
+
+    /// 输入框文本 → 条目字段（`ForgeHost` 只参与 id 推导，不落字段）。
+    fn apply(self, item: &mut CatalogItem, raw: &str) {
+        let trimmed = raw.trim();
+        let non_empty = || (!trimmed.is_empty()).then(|| trimmed.to_string());
+        match self {
+            Self::ForgeHost => {}
+            Self::Owner => item.owner = trimmed.to_string(),
+            Self::Repo => item.repo = trimmed.to_string(),
+            Self::Name => item.name = raw.to_string(),
+            Self::CategoryName => item.category_name = raw.to_string(),
+            Self::Description => item.description = raw.to_string(),
+            Self::License => item.license = trimmed.to_string(),
+            Self::Homepage => item.homepage = non_empty(),
+            Self::DefaultVersion => item.default_version = trimmed.to_string(),
+            Self::DescriptionEn => item.description_en = non_empty(),
+            Self::Icon => item.icon = trimmed.to_string(),
+            Self::Aliases => item.aliases = csv_to_list(raw),
+            Self::Alternatives => item.alternatives = csv_to_list(raw),
+            Self::Publishers => item.publishers = csv_to_list(raw),
+            Self::InstallDirs => item.install_dirs = csv_to_list(raw),
+            Self::SearchSubdirs => item.search_subdirs = csv_to_list(raw),
+        }
+    }
+}
+
 pub struct PendingDraftForm {
     app_store: Entity<AppStore>,
     editing_item: CatalogItem,
@@ -51,27 +162,10 @@ pub struct PendingDraftForm {
     collecting: bool,
     delete_confirm: Entity<InlineConfirmState>,
 
-    forge_host_input: Entity<InputState>,
-    owner_input: Entity<InputState>,
-    repo_input: Entity<InputState>,
-    name_input: Entity<InputState>,
-    category_name_input: Entity<InputState>,
-    description_input: Entity<InputState>,
-    license_input: Entity<InputState>,
-    homepage_input: Entity<InputState>,
-
-    // Section B
-    default_version_input: Entity<InputState>,
-    description_en_input: Entity<InputState>,
-    icon_input: Entity<InputState>,
-    aliases_input: Entity<InputState>,
-    alternatives_input: Entity<InputState>,
-    publishers_input: Entity<InputState>,
-
-    // Section C
+    /// 16 个单行输入框，按 [`DraftField`] 序号索引。
+    inputs: [Entity<InputState>; DraftField::COUNT],
+    /// 第 17 个字段：多行标识符文本。
     identifiers_input: Entity<TextareaState>,
-    install_dirs_input: Entity<InputState>,
-    search_subdirs_input: Entity<InputState>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -93,37 +187,8 @@ impl PendingDraftForm {
         let allowlist = get_license_allowlist();
         let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
 
-        let forge_host_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("gitea.example.com"));
-        let owner_input = cx.new(|cx| InputState::new(window, cx).placeholder("owner"));
-        let repo_input = cx.new(|cx| InputState::new(window, cx).placeholder("repo"));
-        let name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.name"))
-        });
-        let category_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.category_name"))
-        });
-        let description_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.description"))
-        });
-        let license_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("MIT / Apache-2.0"));
-        let homepage_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://..."));
-
-        let default_version_input = cx.new(|cx| InputState::new(window, cx).placeholder("v1.0.0"));
-        let description_en_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(locale, "pending.placeholders.description_en"))
-        });
-        let icon_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://..."));
-        let aliases_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.csv"))
-        });
-        let alternatives_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.csv"))
-        });
-        let publishers_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.csv"))
+        let inputs = DraftField::ALL.map(|field| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(field.placeholder(locale)))
         });
 
         let identifiers_input = cx.new(|cx| {
@@ -131,32 +196,8 @@ impl PendingDraftForm {
                 .placeholder(t(locale, "pending.identifiers_hint"))
                 .auto_grow(3, 8)
         });
-        let install_dirs_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.csv"))
-        });
-        let search_subdirs_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "pending.placeholders.csv"))
-        });
-
         let mut subs = Vec::new();
-        for inp in [
-            &forge_host_input,
-            &owner_input,
-            &repo_input,
-            &name_input,
-            &category_name_input,
-            &description_input,
-            &license_input,
-            &homepage_input,
-            &default_version_input,
-            &description_en_input,
-            &icon_input,
-            &aliases_input,
-            &alternatives_input,
-            &publishers_input,
-            &install_dirs_input,
-            &search_subdirs_input,
-        ] {
+        for inp in &inputs {
             let sub = cx.subscribe(inp, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.sync_fields_from_inputs(cx);
@@ -190,23 +231,8 @@ impl PendingDraftForm {
             autofilling: false,
             collecting: false,
             delete_confirm,
-            forge_host_input,
-            owner_input,
-            repo_input,
-            name_input,
-            category_name_input,
-            description_input,
-            license_input,
-            homepage_input,
-            default_version_input,
-            description_en_input,
-            icon_input,
-            aliases_input,
-            alternatives_input,
-            publishers_input,
+            inputs,
             identifiers_input,
-            install_dirs_input,
-            search_subdirs_input,
             _subscriptions: subs,
         }
     }
@@ -262,35 +288,10 @@ impl PendingDraftForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text_fields: [(&Entity<InputState>, String); 16] = [
-            (&self.forge_host_input, forge_host),
-            (&self.owner_input, item.owner.clone()),
-            (&self.repo_input, item.repo.clone()),
-            (&self.name_input, item.name.clone()),
-            (&self.category_name_input, item.category_name.clone()),
-            (&self.description_input, item.description.clone()),
-            (&self.license_input, item.license.clone()),
-            (
-                &self.homepage_input,
-                item.homepage.clone().unwrap_or_default(),
-            ),
-            (&self.default_version_input, item.default_version.clone()),
-            (
-                &self.description_en_input,
-                item.description_en.clone().unwrap_or_default(),
-            ),
-            (&self.icon_input, item.icon.clone()),
-            (&self.aliases_input, list_to_csv(&item.aliases)),
-            (&self.alternatives_input, list_to_csv(&item.alternatives)),
-            (&self.publishers_input, list_to_csv(&item.publishers)),
-            (&self.install_dirs_input, list_to_csv(&item.install_dirs)),
-            (
-                &self.search_subdirs_input,
-                list_to_csv(&item.search_subdirs),
-            ),
-        ];
-        for (input, value) in text_fields {
-            input.update(cx, |i, cx| i.set_value(value, window, cx));
+        for field in DraftField::ALL {
+            let value = field.value_of(item, &forge_host);
+            self.input(field)
+                .update(cx, |i, cx| i.set_value(value, window, cx));
         }
         let idents = format_identifiers_text(&item.identifiers);
         self.identifiers_input
@@ -298,62 +299,32 @@ impl PendingDraftForm {
     }
 
     fn sync_fields_from_inputs(&mut self, cx: &App) {
-        let owner = self.owner_input.read(cx).value().trim().to_string();
-        let repo = self.repo_input.read(cx).value().trim().to_string();
-        let host = self.forge_host_input.read(cx).value().trim().to_string();
-
-        self.editing_item.owner = owner.clone();
-        self.editing_item.repo = repo.clone();
+        for field in DraftField::ALL {
+            let raw = self.input(field).read(cx).value().to_string();
+            field.apply(&mut self.editing_item, &raw);
+        }
+        let host = self
+            .input(DraftField::ForgeHost)
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         self.editing_item.id = expected_canonical_id(
             self.forge,
-            if host.is_empty() {
-                None
-            } else {
-                Some(host.as_str())
-            },
-            &owner,
-            &repo,
+            (!host.is_empty()).then_some(host.as_str()),
+            &self.editing_item.owner,
+            &self.editing_item.repo,
         );
-        self.editing_item.name = self.name_input.read(cx).value().to_string();
-        self.editing_item.category_name = self.category_name_input.read(cx).value().to_string();
-        self.editing_item.description = self.description_input.read(cx).value().to_string();
-        self.editing_item.license = self.license_input.read(cx).value().trim().to_string();
-        let hp = self.homepage_input.read(cx).value().trim().to_string();
-        self.editing_item.homepage = if hp.is_empty() { None } else { Some(hp) };
-
-        self.editing_item.default_version = self
-            .default_version_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let den = self
-            .description_en_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        self.editing_item.description_en = if den.is_empty() { None } else { Some(den) };
-        self.editing_item.icon = self.icon_input.read(cx).value().trim().to_string();
-        self.editing_item.aliases = csv_to_list(self.aliases_input.read(cx).value().as_ref());
-        self.editing_item.alternatives =
-            csv_to_list(self.alternatives_input.read(cx).value().as_ref());
-        self.editing_item.publishers = csv_to_list(self.publishers_input.read(cx).value().as_ref());
-
         self.editing_item.identifiers =
             parse_identifiers_text(self.identifiers_input.read(cx).value().as_ref());
-        self.editing_item.install_dirs =
-            csv_to_list(self.install_dirs_input.read(cx).value().as_ref());
-        self.editing_item.search_subdirs =
-            csv_to_list(self.search_subdirs_input.read(cx).value().as_ref());
     }
 
-    fn toggle_section(&mut self, which: char, cx: &mut Context<Self>) {
-        match which {
-            'b' => self.section_prefs.b = !self.section_prefs.b,
-            'c' => self.section_prefs.c = !self.section_prefs.c,
-            _ => return,
-        }
+    fn input(&self, field: DraftField) -> &Entity<InputState> {
+        &self.inputs[field as usize]
+    }
+
+    fn toggle_section(&mut self, section: DraftSection, cx: &mut Context<Self>) {
+        self.section_prefs.toggle(section);
         if let Some(global) = YeziGlobal::try_global(cx) {
             let json = serialize_pending_section_prefs(&self.section_prefs);
             let _ = global
@@ -455,7 +426,11 @@ impl PendingDraftForm {
                             cx,
                         );
                         let merged = this.editing_item.clone();
-                        let host = this.forge_host_input.read(cx).value().to_string();
+                        let host = this
+                            .input(DraftField::ForgeHost)
+                            .read(cx)
+                            .value()
+                            .to_string();
                         cx.spawn(async move |weak, cx| {
                             let _ = cx.update_window(window_handle, |_, window, cx| {
                                 let _ = weak.update(cx, |form, cx| {
@@ -736,7 +711,7 @@ impl Render for PendingDraftForm {
                                     theme,
                                     locale,
                                 ))
-                                .child(Input::new(&self.forge_host_input).small()),
+                                .child(Input::new(self.input(DraftField::ForgeHost)).small()),
                         )
                     })
                     .child(
@@ -753,7 +728,7 @@ impl Render for PendingDraftForm {
                                         theme,
                                         locale,
                                     ))
-                                    .child(Input::new(&self.owner_input).small()),
+                                    .child(Input::new(self.input(DraftField::Owner)).small()),
                             )
                             .child(
                                 v_flex()
@@ -765,7 +740,7 @@ impl Render for PendingDraftForm {
                                         theme,
                                         locale,
                                     ))
-                                    .child(Input::new(&self.repo_input).small()),
+                                    .child(Input::new(self.input(DraftField::Repo)).small()),
                             ),
                     )
                     .child(
@@ -786,7 +761,7 @@ impl Render for PendingDraftForm {
                                 theme,
                                 locale,
                             ))
-                            .child(Input::new(&self.name_input).small()),
+                            .child(Input::new(self.input(DraftField::Name)).small()),
                     )
                     .child(
                         v_flex()
@@ -812,7 +787,7 @@ impl Render for PendingDraftForm {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.editing_item.category = id_owned.clone();
                                         this.editing_item.category_name = name_val.clone();
-                                        this.category_name_input.update(cx, |i, cx| {
+                                        this.input(DraftField::CategoryName).update(cx, |i, cx| {
                                             i.set_value(name_val.clone(), window, cx);
                                         });
                                         cx.notify();
@@ -824,7 +799,7 @@ impl Render for PendingDraftForm {
                                     }
                                 }),
                             ))
-                            .child(Input::new(&self.category_name_input).small()),
+                            .child(Input::new(self.input(DraftField::CategoryName)).small()),
                     )
                     .child(
                         v_flex()
@@ -836,7 +811,7 @@ impl Render for PendingDraftForm {
                                 theme,
                                 locale,
                             ))
-                            .child(Input::new(&self.description_input).small()),
+                            .child(Input::new(self.input(DraftField::Description)).small()),
                     )
                     .child(
                         h_flex()
@@ -852,7 +827,7 @@ impl Render for PendingDraftForm {
                                         theme,
                                         locale,
                                     ))
-                                    .child(Input::new(&self.license_input).small())
+                                    .child(Input::new(self.input(DraftField::License)).small())
                                     .when_some(license_status, |this, (tone, msg)| {
                                         this.child(StatusTag::new(msg).tone(tone))
                                     }),
@@ -867,7 +842,7 @@ impl Render for PendingDraftForm {
                                         theme,
                                         locale,
                                     ))
-                                    .child(Input::new(&self.homepage_input).small()),
+                                    .child(Input::new(self.input(DraftField::Homepage)).small()),
                             ),
                     )
                     .child(
@@ -919,89 +894,110 @@ impl Render for PendingDraftForm {
                             .ghost()
                             .xsmall()
                             .compact()
-                            .icon(Icon::new(if self.section_prefs.b {
-                                YeziIcon::ChevronUp
-                            } else {
-                                YeziIcon::ChevronDown
-                            }))
+                            .icon(Icon::new(
+                                if self.section_prefs.is_open(DraftSection::Supplement) {
+                                    YeziIcon::ChevronUp
+                                } else {
+                                    YeziIcon::ChevronDown
+                                },
+                            ))
                             .label(t(locale, "pending.sections.supplemental"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_section('b', cx);
+                                this.toggle_section(DraftSection::Supplement, cx);
                             })),
                     )
-                    .when(self.section_prefs.b, |this| {
-                        this.child(
-                            v_flex()
-                                .w_full()
-                                .gap(px(8.0))
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.fields.default_version"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.default_version_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.fields.description_en"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.description_en_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.fields.icon"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.icon_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.fields.aliases"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.aliases_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.field_alternatives"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.alternatives_input).small()),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(Self::render_field_label(
-                                            t(locale, "pending.field_publishers"),
-                                            None,
-                                            theme,
-                                            locale,
-                                        ))
-                                        .child(Input::new(&self.publishers_input).small()),
-                                ),
-                        )
-                    }),
+                    .when(
+                        self.section_prefs.is_open(DraftSection::Supplement),
+                        |this| {
+                            this.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap(px(8.0))
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.fields.default_version"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::DefaultVersion))
+                                                    .small(),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.fields.description_en"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::DescriptionEn))
+                                                    .small(),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.fields.icon"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::Icon)).small(),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.fields.aliases"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::Aliases)).small(),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.field_alternatives"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::Alternatives))
+                                                    .small(),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(4.0))
+                                            .child(Self::render_field_label(
+                                                t(locale, "pending.field_publishers"),
+                                                None,
+                                                theme,
+                                                locale,
+                                            ))
+                                            .child(
+                                                Input::new(self.input(DraftField::Publishers))
+                                                    .small(),
+                                            ),
+                                    ),
+                            )
+                        },
+                    ),
             )
             // Section C: Expandable runtime config
             .child(
@@ -1016,17 +1012,19 @@ impl Render for PendingDraftForm {
                             .ghost()
                             .xsmall()
                             .compact()
-                            .icon(Icon::new(if self.section_prefs.c {
-                                YeziIcon::ChevronUp
-                            } else {
-                                YeziIcon::ChevronDown
-                            }))
+                            .icon(Icon::new(
+                                if self.section_prefs.is_open(DraftSection::Runtime) {
+                                    YeziIcon::ChevronUp
+                                } else {
+                                    YeziIcon::ChevronDown
+                                },
+                            ))
                             .label(t(locale, "pending.sections.runtime"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_section('c', cx);
+                                this.toggle_section(DraftSection::Runtime, cx);
                             })),
                     )
-                    .when(self.section_prefs.c, |this| {
+                    .when(self.section_prefs.is_open(DraftSection::Runtime), |this| {
                         this.child(
                             v_flex()
                                 .w_full()
@@ -1051,7 +1049,9 @@ impl Render for PendingDraftForm {
                                             theme,
                                             locale,
                                         ))
-                                        .child(Input::new(&self.install_dirs_input).small()),
+                                        .child(
+                                            Input::new(self.input(DraftField::InstallDirs)).small(),
+                                        ),
                                 )
                                 .child(
                                     v_flex()
@@ -1062,7 +1062,10 @@ impl Render for PendingDraftForm {
                                             theme,
                                             locale,
                                         ))
-                                        .child(Input::new(&self.search_subdirs_input).small()),
+                                        .child(
+                                            Input::new(self.input(DraftField::SearchSubdirs))
+                                                .small(),
+                                        ),
                                 ),
                         )
                     }),

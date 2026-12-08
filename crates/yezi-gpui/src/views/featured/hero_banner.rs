@@ -17,7 +17,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
 use yezi_core::forge::canonical_lookup_id;
@@ -194,14 +193,7 @@ impl RenderOnce for HeroBanner {
         let mut hero_icon = AppIconFrame::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())
             .size(AppIconFrameSize::Lg);
-        let icon_str = self.app.core.icon.trim();
-        if !icon_str.is_empty() {
-            if icon_str.starts_with("http://") || icon_str.starts_with("https://") {
-                hero_icon = hero_icon.remote_url_hint(icon_str.to_string());
-            } else {
-                hero_icon = hero_icon.local_path(Some(PathBuf::from(icon_str)));
-            }
-        }
+        hero_icon = hero_icon.icon_source(&self.app.core.icon);
 
         let peers_label: SharedString = t_args(
             locale,
@@ -227,14 +219,7 @@ impl RenderOnce for HeroBanner {
                     let mut p_icon = AppIconFrame::new(peer.core.name.clone())
                         .app_id(peer_id.clone())
                         .size(AppIconFrameSize::Sm);
-                    let p_str = peer.core.icon.trim();
-                    if !p_str.is_empty() {
-                        if p_str.starts_with("http://") || p_str.starts_with("https://") {
-                            p_icon = p_icon.remote_url_hint(p_str.to_string());
-                        } else {
-                            p_icon = p_icon.local_path(Some(PathBuf::from(p_str)));
-                        }
-                    }
+                    p_icon = p_icon.icon_source(&peer.core.icon);
                     div()
                         .id(SharedString::from(format!("hero-peer-{}", peer_id)))
                         .p(px(3.0))

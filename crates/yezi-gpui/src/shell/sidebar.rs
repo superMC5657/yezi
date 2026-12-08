@@ -9,13 +9,12 @@ use crate::stores::{
 };
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, Context, Entity, FontFeatures,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, relative, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon};
-use std::sync::Arc;
 
 /// 侧栏展开宽度（px）。
 pub const SIDEBAR_EXPANDED_WIDTH: f32 = 220.0;
@@ -49,10 +48,6 @@ fn nav_slot_and_icon(view: ViewType) -> (NavSlot, YeziIcon, &'static str) {
         ViewType::Favorites => (NavSlot::Assets, YeziIcon::Star, "nav.items.favorites"),
         ViewType::Settings => (NavSlot::Footer, YeziIcon::Settings, "nav.items.settings"),
     }
-}
-
-fn tabular_nums() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
 fn truncate_login(login: &str) -> String {
@@ -261,7 +256,7 @@ impl Sidebar {
                             palette.text_tertiary
                         })
                         .text_size(theme.typography.xs)
-                        .font_features(tabular_nums())
+                        .font_features(crate::components::count_badge::tabular_nums())
                         .line_height(relative(1.1))
                         .child(count.to_string()),
                 )
@@ -567,7 +562,7 @@ impl Render for Sidebar {
                             div()
                                 .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.xs)
-                                .font_features(tabular_nums())
+                                .font_features(crate::components::count_badge::tabular_nums())
                                 .child(format!("{selected_count}/{}", PLATFORM_IDS.len())),
                         )
                         .child(

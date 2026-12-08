@@ -186,22 +186,7 @@ impl AppStore {
         if top_apps.is_empty() {
             return;
         }
-        icon_store.update(cx, |store, cx| {
-            let mut remote_rows: Vec<(&str, &str)> = Vec::new();
-            for (id, icon) in &top_apps {
-                if is_remote_http_url(icon) {
-                    remote_rows.push((id.as_str(), icon.as_str()));
-                } else if is_local_image_path(Path::new(icon)) {
-                    store.admit_icon_hit(
-                        AdmitIconHitArgs::local(id.as_str(), PathBuf::from(icon)),
-                        cx,
-                    );
-                }
-            }
-            if !remote_rows.is_empty() {
-                store.queue_assembled_row_icons(&remote_rows, cx);
-            }
-        });
+        icon_store.update(cx, |ic, cx| ic.queue_row_icons(&top_apps, cx));
     }
 
     /// 为不在 `full_merged_catalog_apps` 内的已装应用（含被隐藏目录项）批量读取本地缓存详情补齐平台。

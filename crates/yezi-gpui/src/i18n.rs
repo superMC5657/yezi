@@ -320,8 +320,6 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::fs;
-    use std::path::{Path, PathBuf};
 
     fn dummy_summary(description: &str, description_en: Option<&str>) -> AppSummary {
         AppSummary {
@@ -531,18 +529,6 @@ mod tests {
         });
     }
 
-    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        let entries = fs::read_dir(dir).expect("read src dir");
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs_files(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
-
     /// 剥离 Rust 源码中的 `//` 与 `/* */` 注释（保留字符串字面量内部文本）。
     fn strip_rust_comments(src: &str) -> String {
         let mut out = String::with_capacity(src.len());
@@ -728,17 +714,12 @@ mod tests {
 
     #[test]
     fn source_i18n_keys_exist_in_both_locales() {
-        let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-        assert!(!files.is_empty());
-
         let mut missing = Vec::new();
-        for file in files {
-            let content = fs::read_to_string(&file).expect("read source file");
+        for file in crate::utils::source_scan::crate_source_files() {
+            let content = file.content;
             for key in extract_i18n_call_keys(&content) {
                 if !CATALOG.zh_cn.contains_key(&key) || !CATALOG.en_us.contains_key(&key) {
-                    missing.push(format!("{}: `{key}`", file.display()));
+                    missing.push(format!("{}: `{key}`", file.rel_path));
                 }
             }
         }

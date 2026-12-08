@@ -681,18 +681,31 @@ pub fn select_platform_filtered_updates(
         .collect()
 }
 
+/// [`sidebar_updates_count`] 的输入：已装/更新/规则数据、详情回填表与平台筛选上下文。
+#[derive(Debug, Clone, Copy)]
+pub struct SidebarUpdatesInput<'a> {
+    pub installed_apps: &'a [InstalledApp],
+    pub updates: &'a [UpdateItem],
+    pub rules: &'a [UpdateRule],
+    pub apps_by_id: &'a HashMap<String, AppSummary>,
+    pub cached_details_by_id: &'a HashMap<String, AppSummary>,
+    pub selected: &'a BTreeSet<PlatformId>,
+    pub resolved_other_ids: &'a HashSet<String>,
+    pub host: PlatformId,
+}
+
 /// 侧栏「我的应用」角标：当前 `selected_platforms` 下可更新且未 `is_frozen`、未 `is_hidden` 的已安装应用数。
-#[allow(clippy::too_many_arguments)]
-pub fn sidebar_updates_count(
-    installed_apps: &[InstalledApp],
-    updates: &[UpdateItem],
-    rules: &[UpdateRule],
-    apps_by_id: &HashMap<String, AppSummary>,
-    cached_details_by_id: &HashMap<String, AppSummary>,
-    selected: &BTreeSet<PlatformId>,
-    resolved_other_ids: &HashSet<String>,
-    host: PlatformId,
-) -> usize {
+pub fn sidebar_updates_count(input: &SidebarUpdatesInput<'_>) -> usize {
+    let SidebarUpdatesInput {
+        installed_apps,
+        updates,
+        rules,
+        apps_by_id,
+        cached_details_by_id,
+        selected,
+        resolved_other_ids,
+        host,
+    } = *input;
     if selected.is_empty() || installed_apps.is_empty() || updates.is_empty() {
         return 0;
     }

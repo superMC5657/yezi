@@ -13,7 +13,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::path::PathBuf;
 use yezi_core::models::AppSummary;
 
 /// 最近浏览区域最多展示的卡片数。
@@ -106,14 +105,7 @@ impl RenderOnce for RecentStrip {
                         let mut icon = AppIconFrame::new(app.core.name.clone())
                             .app_id(app_id.clone())
                             .size(AppIconFrameSize::Md);
-                        let icon_str = app.core.icon.trim();
-                        if !icon_str.is_empty() {
-                            if icon_str.starts_with("http://") || icon_str.starts_with("https://") {
-                                icon = icon.remote_url_hint(icon_str.to_string());
-                            } else {
-                                icon = icon.local_path(Some(PathBuf::from(icon_str)));
-                            }
-                        }
+                        icon = icon.icon_source(&app.core.icon);
 
                         let store_click = store_item.clone();
                         let tip_name = name.clone();

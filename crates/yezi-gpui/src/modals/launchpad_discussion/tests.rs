@@ -1,0 +1,156 @@
+use super::*;
+use crate::modals::init_keybindings;
+use crate::theme;
+use gpui::{TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use yezi_core::launchpad::LaunchpadDiscussionAuthor;
+use yezi_core::oauth::OAuthUser;
+
+fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetail {
+    LaunchpadDiscussionDetail {
+        id: "D_1".into(),
+        number: 12,
+        title: "Show Demo".into(),
+        body: "Hello **world**".into(),
+        url: "https://github.com/org/lp/discussions/12".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        locked: false,
+        closed: false,
+        author: Some(LaunchpadDiscussionAuthor {
+            login: "maker".into(),
+            avatar_url: String::new(),
+            html_url: "https://github.com/maker".into(),
+        }),
+        category_name: "Show".into(),
+        upvote_count: 7,
+        viewer_has_upvoted: false,
+        viewer_can_upvote: !auth_required,
+        viewer_can_comment: !auth_required,
+        auth_required_for_write: auth_required,
+        comments_total: 1,
+        has_next_page: false,
+        end_cursor: None,
+        reaction_groups: vec![LaunchpadReactionGroup {
+            content: "ROCKET".into(),
+            count: 3,
+            viewer_has_reacted: false,
+        }],
+        comments: vec![LaunchpadDiscussionComment {
+            id: "C_1".into(),
+            body: "Nice release!".into(),
+            created_at: "2026-01-02T00:00:00Z".into(),
+            author_association: "OWNER".into(),
+            author: None,
+            upvote_count: 2,
+            viewer_has_upvoted: false,
+            reaction_groups: vec![],
+            replies: vec![],
+        }],
+        is_stale: false,
+    }
+}
+
+#[gpui::test]
+fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mut TestAppContext) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        init_keybindings(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+
+    let mut modal_entity = None;
+    let st = store.clone();
+    let handle = cx.update(|cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            let m = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(
+                    st,
+                    "superMC5657/yezi-launchpad".into(),
+                    12,
+                    Some("acme/demo".into()),
+                    window,
+                    cx,
+                )
+            });
+            modal_entity = Some(m.clone());
+            cx.new(|cx| Root::new(m, window, cx))
+        })
+        .unwrap()
+    });
+    let modal = modal_entity.unwrap();
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+    // 1. 匿名态禁止写操作
+    vcx.update(|_window, cx| {
+        modal.update(cx, |m, cx| {
+            m.apply_detail(sample_discussion(true), cx);
+            assert!(!m.can_write(cx));
+        });
+    });
+
+    // 2. 登录且解锁后允许提交评论/顶帖
+    vcx.update(|_window, cx| {
+        store.update(cx, |s, _| {
+            s.library.oauth_user = Some(OAuthUser {
+                login: "alice".into(),
+                avatar_url: String::new(),
+                has_list_scope: false,
+                has_org_scope: true,
+                is_expired: false,
+            });
+        });
+        modal.update(cx, |m, cx| {
+            m.apply_detail(sample_discussion(false), cx);
+            assert!(m.can_write(cx));
+        });
+    });
+}
+
+#[test]
+fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
+    let mut d = sample_discussion(false);
+    let template = d.comments[0].clone();
+    insert_created_comment(
+        &mut d,
+        Some("C_1"),
+        LaunchpadDiscussionComment {
+            id: "R_1".into(),
+            ..template.clone()
+        },
+    );
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(d.comments[0].replies.len(), 1);
+    assert_eq!(d.comments_total, 2);
+
+    insert_created_comment(
+        &mut d,
+        Some("missing"),
+        LaunchpadDiscussionComment {
+            id: "C_2".into(),
+            ..template.clone()
+        },
+    );
+    assert_eq!(d.comments.len(), 2);
+
+    apply_comment_upvote(&mut d, "R_1", true, 9);
+    assert!(d.comments[0].replies[0].viewer_has_upvoted);
+    assert_eq!(d.comments[0].replies[0].upvote_count, 9);
+    assert!(!d.comments[0].viewer_has_upvoted);
+
+    let groups = vec![LaunchpadReactionGroup {
+        content: "HEART".into(),
+        count: 1,
+        viewer_has_reacted: true,
+    }];
+    apply_reaction_groups(&mut d, "D_1", groups.clone());
+    assert_eq!(d.reaction_groups, groups);
+    apply_reaction_groups(&mut d, "C_1", groups.clone());
+    assert_eq!(d.comments[0].reaction_groups, groups);
+}
+
+#[test]
+fn markdown_context_resolves_against_github_host() {
+    assert_eq!(LAUNCHPAD_FORGE_HOST, "github.com");
+}
