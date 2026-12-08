@@ -188,8 +188,7 @@ async fn list_github_starred_inner(
     if fetched.is_stale == Some(true) {
         let mut ev =
             crate::z_log::WideEvent::new("detail", "starred page stale").with_started(start);
-        ev.field("page", page)
-            .dev("force", force_refresh);
+        ev.field("page", page).dev("force", force_refresh);
         ev.warn();
     } else {
         let mut ev = crate::z_log::WideEvent::new("detail", "starred page ok").with_started(start);

@@ -575,11 +575,9 @@ pub fn build_linux_deb(
     let postrm = std::fs::read_to_string(root.join("packaging/linux/deb/postrm"))
         .context("read packaging/linux/deb/postrm")?;
 
-    let icon_entries = LINUX_HICOLOR_ICONS;
-
     let mut total_bytes = bin_bytes.len() as u64 + desktop_content.len() as u64;
-    let mut loaded_icons = Vec::with_capacity(icon_entries.len());
-    for &(rel_hicolor, src_name) in icon_entries {
+    let mut loaded_icons = Vec::with_capacity(LINUX_HICOLOR_ICONS.len());
+    for &(rel_hicolor, src_name) in LINUX_HICOLOR_ICONS {
         let data = std::fs::read(root.join("packaging/icons").join(src_name))
             .with_context(|| format!("read icon {src_name}"))?;
         total_bytes += data.len() as u64;

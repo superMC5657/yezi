@@ -46,10 +46,5 @@ pub fn save_search_list_cache(
     has_private: bool,
 ) -> crate::AppResult<()> {
     let db = state.db()?;
-    Ok(db.save_search_list_cache(
-        &cache_key,
-        &norm_query,
-        &payload_json,
-        has_private,
-    )?)
+    Ok(db.save_search_list_cache(&cache_key, &norm_query, &payload_json, has_private)?)
 }

@@ -9,9 +9,8 @@ use crate::stores::{is_local_image_path, is_remote_http_url, AppStore, PlatformI
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::platform_icon;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _,
+    div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::{h_flex, v_flex, Icon};
 use std::path::PathBuf;

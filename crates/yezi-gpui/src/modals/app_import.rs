@@ -50,9 +50,7 @@ pub fn active_candidate_of(
     selected_idx: Option<usize>,
 ) -> (Vec<MatchedSourceCandidate>, usize, MatchedSourceCandidate) {
     let candidates = candidates_of(item);
-    let idx = selected_idx
-        .filter(|&i| i < candidates.len())
-        .unwrap_or(0);
+    let idx = selected_idx.filter(|&i| i < candidates.len()).unwrap_or(0);
     let active = candidates[idx].clone();
     (candidates, idx, active)
 }
