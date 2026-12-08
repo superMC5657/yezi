@@ -33,6 +33,15 @@ pub async fn oauth_device_poll(
     state: &AppState,
     device_code: String,
 ) -> crate::AppResult<DevicePollResult> {
+    state
+        .scope(oauth_device_poll_inner(state, device_code))
+        .await
+}
+
+async fn oauth_device_poll_inner(
+    state: &AppState,
+    device_code: String,
+) -> crate::AppResult<DevicePollResult> {
     let code = device_code.trim().to_string();
     if code.is_empty() {
         return Err("设备验证码不能为空".into());

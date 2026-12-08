@@ -586,3 +586,68 @@ fn linux_appimage_atomic_replace_and_deb_manual_handoff_and_windows_args_and_rel
     );
     assert!(win_args.is_empty());
 }
+
+#[test]
+fn verify_bytes_accepts_real_minisign_signature_in_tauri_base64_envelope() {
+    // 与 Tauri updater 同格式：公钥与 `.sig` 均为 minisign 文本整体 base64 编码。
+    let payload = b"YeZi real installer payload for positive signature regression";
+    let (pk_b64, sig_b64) = generate_test_keypair_and_sign(payload, "YeZi_9.9.9_x64-setup.exe");
+    verify_bytes(payload, &pk_b64, &sig_b64).expect("valid signature must verify Ok(())");
+
+    let mut tampered = payload.to_vec();
+    tampered[0] ^= 0xff;
+    assert!(matches!(
+        verify_bytes(&tampered, &pk_b64, &sig_b64),
+        Err(SelfUpdateError::SignatureInvalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn endpoint_missing_target_platform_falls_back_to_next_endpoint() {
+    let mac_only = manifest_json(
+        "v99.0.0",
+        "https://example.invalid/YeZi.app.tar.gz",
+        "c2ln",
+        &["darwin-aarch64"],
+    );
+    let no_platform = serve(move |_| Reply::ok(mac_only.clone())).await;
+    let full = manifest_json(
+        "v99.0.0",
+        "https://example.invalid/YeZi_99.0.0.exe",
+        "c2ln",
+        &["windows-x86_64"],
+    );
+    let healthy = serve(move |_| Reply::ok(full.clone())).await;
+
+    let endpoints = vec![
+        format!("{}/latest.json", no_platform.base),
+        format!("{}/latest.json", healthy.base),
+    ];
+    let found = check_for_update_with(&endpoints, "0.2.4", TargetPlatform::WindowsX8664)
+        .await
+        .expect("UnsupportedPlatform on first endpoint must not abort fallback")
+        .expect("second endpoint provides windows asset");
+    assert_eq!(found.endpoint_used, format!("{}/latest.json", healthy.base));
+    assert_eq!(no_platform.hits(), 1);
+
+    let only_bad = vec![format!("{}/latest.json", no_platform.base)];
+    let err = check_for_update_with(&only_bad, "0.2.4", TargetPlatform::WindowsX8664)
+        .await
+        .expect_err("no endpoint provides target platform");
+    assert!(matches!(err, SelfUpdateError::UnsupportedPlatform(_)));
+}
+
+#[test]
+fn self_update_download_bypasses_proxy_only_for_mirror_host() {
+    let mirror_host = crate::proxy::default_mirror_host();
+    let mirrored =
+        format!("https://{mirror_host}/https://github.com/o/r/releases/download/v1/a.exe");
+    assert_eq!(
+        super::verify::self_update_bypass_hosts(&mirrored),
+        vec![mirror_host]
+    );
+    assert!(super::verify::self_update_bypass_hosts(
+        "https://github.com/o/r/releases/download/v1/a.exe"
+    )
+    .is_empty());
+}
