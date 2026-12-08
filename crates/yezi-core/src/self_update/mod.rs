@@ -1,4 +1,4 @@
-//! 纯 Rust 客户端自更新引擎（零 Tauri 依赖）：
+//! 纯 Rust 客户端自更新引擎：
 //! 按 `[app].channel` 拉取 `latest*.json` 清单、校验 minisign 签名并执行三平台安装交接。
 
 pub mod install;

@@ -9,7 +9,7 @@ use yezi_core::models::AppSummary;
 /// 平台筛选持久化键：与 `yezi-core` 权威常量 [`yezi_core::db::UI_PREF_PLATFORM_FILTER`] 同源。
 pub const UI_PREF_PLATFORM_FILTER_KEY: &str = yezi_core::db::UI_PREF_PLATFORM_FILTER;
 
-/// 旧版 GPUI 平台筛选键：仅在权威键缺失时只读迁移，不再写入。
+/// 早期 GPUI 预览版的平台筛选键：仅在权威键缺失时只读迁移，从不写入。
 pub const LEGACY_UI_PREF_PLATFORM_FILTER_KEY: &str = "ui.platform_filter.selected";
 
 /// 选择平台筛选持久化原始值：权威键优先，缺失时回退旧键；返回 `(raw, needs_migration)`。

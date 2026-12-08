@@ -1,4 +1,4 @@
-; Pure NSIS installer script for YeZi (replaces Tauri Handlebars template & WebView2 bootstrapper).
+; Pure NSIS installer script for YeZi (no WebView2 bootstrapper or plugin DLL dependencies).
 ; Default `currentUser` install directory lives under `$LOCALAPPDATA\Programs\${PRODUCTNAME}`.
 Unicode true
 ManifestDPIAware true

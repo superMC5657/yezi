@@ -87,7 +87,7 @@ pub fn consume_startup_catalog_synced(state: &AppState) -> bool {
         .swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
-/// 清单同步内部执行体（供 Tauri 命令与 `lib.rs::setup` 启动任务共用，同走 `state.sync_lock` 串行保护）。
+/// 清单同步内部执行体（供设置页手动同步与 `CoreRuntime` 启动静默同步共用，同走 `state.sync_lock` 串行保护）。
 pub(crate) async fn run_sync_catalog(
     state: &AppState,
     is_force: bool,

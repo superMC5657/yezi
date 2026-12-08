@@ -1,4 +1,4 @@
-//! 收录工作台纯逻辑模型（对标 `draftModel.ts` + `pendingPrefs.ts`）：
+//! 收录工作台纯逻辑模型：
 //! 1. 四状态分桶（`Draft` / `ToSubmit` / `Submitted` / `Archived`）与平台筛选联动；
 //! 2. `DraftLenient` 与 `SubmitStrict` 双档校验（通过 `draft-validation-cases.json` 全量契约测试）；
 //! 3. 折叠段偏好 `ui.pending.section_prefs` 解析/序列化；

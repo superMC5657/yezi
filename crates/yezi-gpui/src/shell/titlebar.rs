@@ -1,4 +1,4 @@
-//! 自定义无边框标题栏（对标基线 `TitleBar.tsx` + `layout-titlebar.css`）：
+//! 自定义无边框标题栏：
 //! 窗口拖拽与三键控制、侧栏折叠按钮、品牌徽标、Linear `Cmd/Ctrl+K` 搜索框（250ms 防抖、IME 安全、历史浮层）、
 //! 语言与深浅色快速切换。
 
@@ -21,7 +21,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// 标题栏固定高度（与 `layout-titlebar.css` `40px` 一致）。
+/// 标题栏固定高度。
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 /// 侧栏展开态对应的标题栏左区宽度。
 pub const TITLEBAR_LEFT_EXPANDED_WIDTH: f32 = 220.0;
@@ -309,7 +309,7 @@ impl TitleBar {
     }
 
     fn handle_press_enter(&mut self, cx: &mut Context<Self>) {
-        // Spike 1 关键结论：`InputBaseState::enter()` 不拦截 IME 组合态回车，必须显式检查 `is_composing()`。
+        // `InputBaseState::enter()` 不拦截 IME 组合态回车，必须显式检查 `is_composing()`。
         if self.search_input.read(cx).is_composing() {
             return;
         }

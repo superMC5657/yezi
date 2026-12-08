@@ -1,4 +1,4 @@
-//! 精选页推荐理由格式化与种子名称解析（对标 `FeaturedView/reasons.ts`）。
+//! 精选页推荐理由格式化与种子名称解析。
 
 use crate::components::localized_category_label;
 use crate::i18n::{t, t_args, Locale};

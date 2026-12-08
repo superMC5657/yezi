@@ -1,6 +1,6 @@
 # YeZi 桌面端迁移至纯 GPUI 总路线图（GPUI Migration Master Map）
 
-> 状态：Planning Complete — 6 组 Spec、30 个可执行 Issue，按依赖拓扑分阶段推进。
+> 状态：Implemented — 6 组 Spec、30 个 Issue 已全部落地，`gpui-review-2026-12-07` 复审工单 01–17 已收口；§6 真机实测基准待人工工单 18 补录。
 > 关联契约：`CONTEXT.md`（D1–D10 架构原则与领域词汇表）、`docs/count-display.md`、`docs/notifications.md`、`docs/logging.md`、`docs/adr/0001`–`0034`。
 > **ADR 冲突声明**：_Contradicts ADR-0001 (Tauri 2 + React 19 desktop frontend architecture), worth reopening because native Rust + GPUI removes WebView/JSON-IPC/base64-icon overhead and unifies domain types in one Cargo workspace; superseded on the `gpui` branch by `ADR-0035`._
 
@@ -37,10 +37,10 @@ yezi/
 
 ### 3.1 基线与对照源
 
-- Group 1 Issue 01 在分叉点打标签 **`gpui-baseline`**。所有 Issue 中「对标 `src/...`」均指 `git show gpui-baseline:src/...`（React 源码在 `gpui` 分支已删除，只读参考）。
+- 基线为分叉点提交 **`3ce119d`**（仓库未打 `gpui-baseline` 标签；旧 Issue 中的 `gpui-baseline:` 一律读作 `3ce119d:`）。所有「对标 `src/...`」均指 `git show 3ce119d:src/...`（React 源码在 `gpui` 分支已删除，只读参考）。`main` 纯文档提交 `b982078` 后续合入 `gpui`，故 `git merge-base main gpui` 显示为 `b982078`。
 - **对照账本** `.scratch/gpui-migration/parity-ledger.md`（Group 1 Issue 01 生成）：
   - **视图/组件账本**：每个 React 视图、组件、hook、服务 → 目标 GPUI Issue 与 Rust 模块，移植完成时记录所对标的 `main` 提交 SHA；
-  - **测试账本**：`gpui-baseline` 上全部 `src/**/*.test.ts(x)`（165 个）逐一标注「移植到 `<Issue>` 的 Rust 测试」或「随 WebView/JSON-IPC 失效（写明原因）」。Group 6 Issue 04 要求账本零「未处理」行。
+  - **测试账本**：`3ce119d` 上全部 `src/**/*.test.ts(x)`（158 个）逐一标注「移植到 `<Issue>` 的 Rust 测试」或「随 WebView/JSON-IPC 失效（写明原因）」。Group 6 Issue 04 要求账本零「未处理」行。
 
 ### 3.2 主干同步
 
@@ -93,7 +93,7 @@ yezi/
 - **视图（9）**：`home`（精选 + 搜索结果态）、`latest`、`categories`、`trends`、`launchpad`、`pending`、`installed`、`favorites`、`settings`。
 - **弹窗（9 + 1）**：`AppDetailModal`、`DeveloperProfileModal`、`AppImportModal`、`RulesManagerModal`、`LaunchpadDiscussionModal`、`LaunchpadSubmitModal`、`ShareBadgeModal`、`CollectionPreviewModal`、`CollectionShareModal` + 安全门禁 `InstallConfirmDialog`。
 - **后端事件（10）**：`quota-updated`、`watch-updated`、`oauth-expired`、`affinity-updated`、`catalog-synced`、`icon-ready`、`download-progress`、`update-check-progress`、`update-item-found`、`update-check-finished` → `CoreEvent` 10 个变体。
-- **前端进程内事件（8，原 `window` CustomEvent）**：`yezi:custom-apps-changed`、`yezi:data-imported`、`yezi:oauth-changed`、`yezi:detail-cache-invalidate`、`yezi:toast`、`yezi:reset-platform-filter`、`yezi:catalog-synced`、`yezi:affinity-updated` → GPUI 强类型 `AppEvent`（Group 2 Issue 05）。
+- **前端进程内事件（8，原 `window` CustomEvent）**：`yezi:custom-apps-changed`、`yezi:data-imported`、`yezi:oauth-changed`、`yezi:detail-cache-invalidate`、`yezi:toast`、`yezi:reset-platform-filter`、`yezi:catalog-synced`、`yezi:affinity-updated` → GPUI 强类型 `AppEvent`（Group 2 Issue 05），另新增驱动列表自动分页的 `ViewNearBottom`，共 9 个变体。
 - **WebView 本地存储（不迁移，首启回落默认值）**：`yezi:platform-filter:v2`、`yezi.trends.opts`、`yezi.starred.opts`、`yezi_recent_views_mask`、`yezi:pending.sectionPrefs` → 改存 SQLite `ui_prefs`（Group 1 Issue 03 提供 API）。
 - **系统能力**：无边框自定义标题栏与窗口尺寸记忆、`yezi://` 7 路由深链（冷启动 CLI 参数 + Windows 运行期协议注册）、系统代理实时感知与多池隔离、原生文件/目录选择（GPUI `prompt_for_paths` / `prompt_for_new_path`）、开机自启（Windows Run 键；其他平台与基线一致为空操作）、14d/25MB 滚动脱敏日志与打包导出、双清单 minisign 客户端自更新。
 - **新增能力（基线 Tauri 版不具备）**：单实例与热启动深链转发、macOS `on_open_urls` 深链接收（Group 5 Issue 06）。

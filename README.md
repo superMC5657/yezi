@@ -11,7 +11,7 @@ Discover trending tools, try fresh indie releases, and star or discuss them with
 then let YeZi install, verify, and keep them updated for you.
 
 [![Release](https://img.shields.io/github/v/release/superMC5657/yezi?label=release&color=111111)](https://github.com/superMC5657/yezi/releases/latest) [![Stars](https://img.shields.io/github/stars/superMC5657/yezi?style=flat&color=111111)](https://github.com/superMC5657/yezi/stargazers) [![License](https://img.shields.io/badge/license-GPL--3.0--only-111111)](LICENSE)<br>
-![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(source)-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(unsigned)-000000?logo=apple&logoColor=white)
 
 **[Download](https://yezi-web.pages.dev/en/download)** &nbsp;·&nbsp; **[Docs](https://yezi-web.pages.dev/en/docs)** &nbsp;·&nbsp; **[Catalog](https://github.com/superMC5657/yezi-catalog)** &nbsp;·&nbsp; **[Launchpad](https://github.com/superMC5657/yezi-launchpad)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
@@ -35,9 +35,9 @@ If you already know exactly what you want and are happy running `winget` or `bre
 
 **Looking for apps?**
 
-1. Download the **Windows** (`.exe`) or **Linux** (`.AppImage` / `.deb`) build from **[yezi-web.pages.dev](https://yezi-web.pages.dev/en/download)** or **[GitHub Releases](https://github.com/superMC5657/yezi/releases)**. On macOS, [build from source](#build-from-source) for now.
+1. Download the **Windows** (`.exe`), **Linux** (`.AppImage` / `.deb`), or **macOS** (`.dmg`, unsigned) build from **[yezi-web.pages.dev](https://yezi-web.pages.dev/en/download)** or **[GitHub Releases](https://github.com/superMC5657/yezi/releases)**, or [build from source](#build-from-source).
 2. Browse **Featured**, **Latest**, **Trends**, **Launchpad**, or **Categories**. The built-in catalog opens instantly, even offline, and syncs new entries from [yezi-catalog](https://github.com/superMC5657/yezi-catalog).
-3. Press `⌘K` / `Ctrl+K` to search your catalog and all of GitHub at once, or switch to a community catalog URL under **Settings → Catalog**.
+3. Press `⌘K` / `Ctrl+K` to search your catalog and all of GitHub at once, or switch to a community catalog URL under **Settings → Network**.
 
 **Shipping an open-source app?**
 
@@ -62,7 +62,7 @@ Built something useful with Vibe Coding and cut a release, but not sure how to r
 
 **Launchpad** is a dedicated space inside YeZi for new indie open-source tools. It's kept separate from the curated catalog, so fresh projects get seen right away instead of waiting months to qualify.
 
-- **Launch with one Issue & in-app preflight**: Run the in-app **Launchpad Submission Preflight** wizard (or open an Issue on [yezi-launchpad](https://github.com/superMC5657/yezi-launchpad)) to validate public repo reachability, the 37-item OSI license gate, installable release assets, and icon probing with a live `<LaunchpadCard>` preview before submitting the pre-filled Issue Form.
+- **Launch with one Issue & in-app preflight**: Run the in-app **Launchpad Submission Preflight** wizard (or open an Issue on [yezi-launchpad](https://github.com/superMC5657/yezi-launchpad)) to validate public repo reachability, the 37-item OSI license gate, installable release assets, and icon probing with a live Launchpad card preview before submitting the pre-filled Issue Form.
 - **Engagement inside the app**: Users can read your note, upvote with `+1`, discuss via GitHub Discussions, **Star** the repo, and **Install** it — without leaving YeZi.
 - **Shareable deep links & README badges**: Every launch and app detail header provides a one-click generator for `yezi://launchpad/owner/repo` / `yezi://app/owner/repo` deep links and monochrome (`#111111` / `#f4f4f5`) README Markdown/HTML badges.
 - **Transparent Spotlight & sponsorships**: Up to 4 Spotlight slots at the top sustain the project through curated open-source highlights and clearly labeled developer-oriented commercial sponsorships. Sponsored entries are strictly isolated from the curated catalog and recommendation scoring, with no ad networks and no behavioral tracking.
@@ -119,7 +119,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Workspace layout: `crates/yezi-core` (UI-free domain & engine), `crates/yezi-gpui` (native GPUI client), and `xtask` (pure-Rust packaging and release tooling). Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/). Note: macOS `.app` / `.dmg` bundles are distributed unsigned/unnotarized.
+Workspace layout: `crates/yezi-core` (UI-free domain & engine), `crates/yezi-gpui` (native GPUI client), and `xtask` (pure-Rust packaging and release tooling). Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/). Note: release builds for macOS (`.app.tar.gz` / `.dmg`) are unsigned and not notarized, so Gatekeeper asks for confirmation on first launch.
 
 ## License
 

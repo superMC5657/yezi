@@ -32,7 +32,7 @@ pub enum ViewType {
 }
 
 impl ViewType {
-    /// 对应基线路由字符串（`"home"` .. `"settings"`）。
+    /// 稳定路由字符串（`"home"` .. `"settings"`），用于深链 `yezi://view/<id>` 与持久化。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Home => "home",
@@ -116,7 +116,7 @@ pub struct InstallConfirmRequest {
     pub kind: InstallConfirmKind,
 }
 
-/// 9 + 1 弹窗指令（供 Issue 06 壳层及 Group 5 弹窗宿主消费）。
+/// 弹窗指令（由 `ModalHost` 消费）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenModal {
     AppDetail {

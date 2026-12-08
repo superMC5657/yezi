@@ -119,7 +119,7 @@ static ASSET_FLIGHTS: LazyLock<crate::icons::Flights<Result<PathBuf, String>>> =
     LazyLock::new(crate::icons::Flights::new);
 
 /// 运行期配额节流：每 32 次落盘或累计 64 MiB 新增字节触发一次后台淘汰
-/// （启动期另有一次全量淘汰，见 `lib.rs`）。
+/// （启动期另有一次全量淘汰，见 `CoreRuntime::bootstrap`）。
 static ASSET_QUOTA_THROTTLE: crate::icons::QuotaThrottle =
     crate::icons::QuotaThrottle::new(32, 64 * 1024 * 1024, None);
 

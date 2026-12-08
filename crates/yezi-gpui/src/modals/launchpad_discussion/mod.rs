@@ -1,4 +1,4 @@
-//! 广场社区讨论弹窗（`LaunchpadDiscussionModal`，对标 `main:src/views/LaunchpadView/LaunchpadDiscussionModal.tsx`）。
+//! 广场社区讨论弹窗（`LaunchpadDiscussionModal`）。
 //!
 //! - 调用 `get_launchpad_discussion(repo, number)`（已登录走 GraphQL，未登录自动降级匿名 REST 只读）；
 //! - 主贴与全部评论复用 `MarkdownView`（ADR-0025 全图走 `AssetImageCache`）；
