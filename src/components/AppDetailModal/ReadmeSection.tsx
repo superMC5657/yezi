@@ -36,7 +36,9 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
     repo: app.repo,
     forgeHost: app.forge_host,
     appId: app.id,
-    readmeVariants: (app as unknown as { readme_variants?: import('../../services/api').ReadmeVariant[] }).readme_variants,
+    readmeVariants: app.readme_variants ?? undefined,
+    isRefreshing: app.isRefreshing,
+    refreshSeq: app.readmeRefreshSeq,
   });
 
   return (
