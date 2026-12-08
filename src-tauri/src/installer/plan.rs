@@ -591,13 +591,16 @@ fn find_yezi_owned_app_dir(path: &Path, ctx: &LayoutProbeContext) -> Option<Path
         }
     }
     // 兼容历史 `yezi-apps/<owner-repo>`（用户之后修改过 `portable_dir` 设置仍能识别既有 yezi-apps 根）
-    let norm = path_to_slash(path);
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim().trim_matches('"');
+    let norm_slashes = trimmed.replace('\\', "/");
+    let norm = norm_slashes.trim_end_matches('/');
     let lower = norm.to_ascii_lowercase();
     if let Some(pos) = lower.find("/yezi-apps/") {
         let after = &norm[pos + "/yezi-apps/".len()..];
         if let Some(seg) = after.split('/').next().filter(|s| !s.is_empty()) {
-            let prefix = &norm[..pos + "/yezi-apps/".len() + seg.len()];
-            return Some(PathBuf::from(prefix));
+            let end = pos + "/yezi-apps/".len() + seg.len();
+            return Some(PathBuf::from(&trimmed[..end]));
         }
     }
     None
@@ -1317,7 +1320,8 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
             InstalledLayout::SystemInstaller { install_path, .. } => {
                 if host.os == DetectedOs::MacOS && effective_kind == AssetKind::Dmg {
                     let (target_parent_dir, existing_bundle) =
-                        if let Some((bundle_path, parent_dir)) = extract_mac_app_bundle(install_path)
+                        if let Some((bundle_path, parent_dir)) =
+                            extract_mac_app_bundle(install_path)
                         {
                             (parent_dir, Some(bundle_path))
                         } else {

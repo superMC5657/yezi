@@ -587,10 +587,7 @@ fn flatpak_exports_and_system_import_owner_and_macos_fallbacks() {
             Path::new("/var/lib/flatpak/exports/bin/org.example.App"),
             None
         ),
-        Some((
-            ExternalPmKind::Flatpak,
-            Some("org.example.App".to_string())
-        ))
+        Some((ExternalPmKind::Flatpak, Some("org.example.App".to_string())))
     );
     assert_eq!(
         detect_external_pm(

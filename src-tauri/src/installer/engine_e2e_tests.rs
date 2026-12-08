@@ -251,10 +251,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         jbgit_exe,
         "install_path and exact filename must be preserved"
     );
-    assert_eq!(
-        updated.install_scope,
-        Some(InstallScope::ExternalInplace)
-    );
+    assert_eq!(updated.install_scope, Some(InstallScope::ExternalInplace));
     assert_eq!(updated.version, "2.0.0");
 
     let persisted = state
@@ -425,10 +422,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
         b"user: alice\ntheme: dark\n"
     );
     assert_eq!(std::fs::read(&history_db).unwrap(), b"sqlite-history-bytes");
-    assert_eq!(
-        updated.install_scope,
-        Some(InstallScope::ExternalInplace)
-    );
+    assert_eq!(updated.install_scope, Some(InstallScope::ExternalInplace));
     assert!(!portable_dir.exists());
 }
 
@@ -467,10 +461,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     .expect("fresh portable install must succeed");
 
     let app_dir = portable_dir.join("e2eowner-e2eportabletool");
-    assert_eq!(
-        installed_v1.install_scope,
-        Some(InstallScope::YeziPortable)
-    );
+    assert_eq!(installed_v1.install_scope, Some(InstallScope::YeziPortable));
     assert!(app_dir.join("app.exe").is_file());
     assert!(app_dir.join("old-plugin.dll").is_file());
     assert!(app_dir.join(".yezi-manifest.json").is_file());

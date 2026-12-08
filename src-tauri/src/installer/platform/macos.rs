@@ -336,9 +336,14 @@ pub async fn install_app_archive_into(
     target_parent_dir: &Path,
     existing_bundle: Option<&Path>,
 ) -> Result<InstalledBundleResult, String> {
-    try_install_app_archive_into(archive_path, archive_kind, target_parent_dir, existing_bundle)
-        .await?
-        .ok_or_else(|| "归档内未发现有效的 .app 应用程序包".to_string())
+    try_install_app_archive_into(
+        archive_path,
+        archive_kind,
+        target_parent_dir,
+        existing_bundle,
+    )
+    .await?
+    .ok_or_else(|| "归档内未发现有效的 .app 应用程序包".to_string())
 }
 
 /// macOS DMG 安装体（新装优先 `/Applications`，无权自动降级 `~/Applications`）。
