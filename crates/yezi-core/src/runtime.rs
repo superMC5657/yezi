@@ -263,6 +263,8 @@ impl CoreRuntime {
             cache_dir: cache_dir.clone(),
         };
 
+        // 先清理过期日志再打开 `yezi.log`，避免删除已被日志器持有的活动文件。
+        z_log::prune(&log_dir);
         let logger_guard = if opts.init_logger {
             match z_log::init_standalone(&log_dir) {
                 Ok(guard) => Some(guard),
@@ -272,7 +274,6 @@ impl CoreRuntime {
         } else {
             None
         };
-        z_log::prune(&log_dir);
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
         let proxy_summary = crate::proxy::capture_initial_env_proxy();

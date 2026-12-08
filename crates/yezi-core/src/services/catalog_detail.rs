@@ -48,11 +48,33 @@ pub async fn get_cached_app_details_batch(
     card_hydrator::cached_summaries(state, &ids).await
 }
 
+/// 已确认图标来源：本地 `icons/` 缓存文件与远端地址显式区分，调用方无需按字符串形态猜测。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum ConfirmedIcon {
+    /// 本地图标缓存目录内的绝对路径。
+    LocalPath(std::path::PathBuf),
+    /// 尚未落盘的远端图标地址（`https://` 等）。
+    RemoteUrl(String),
+}
+
+impl ConfirmedIcon {
+    /// 按是否位于 `icons_dir` 之内归类解析结果。
+    pub(crate) fn classify(icons_dir: &std::path::Path, resolved: String) -> Self {
+        let path = std::path::Path::new(&resolved);
+        if path.is_absolute() && path.starts_with(icons_dir) {
+            Self::LocalPath(std::path::PathBuf::from(resolved))
+        } else {
+            Self::RemoteUrl(resolved)
+        }
+    }
+}
+
 /// 批量读取已确认的本地图标（无网络、不触发后台补图）：优先 `app_icon_cycles`，其次收录项官方图标。
 pub async fn get_confirmed_icons_batch(
     state: &AppState,
     ids: Vec<String>,
-) -> crate::AppResult<Vec<Option<String>>> {
+) -> crate::AppResult<Vec<Option<ConfirmedIcon>>> {
     let jobs = {
         let db = state.db()?;
         let pendings: Vec<crate::icons::PendingIcon> = ids
@@ -64,8 +86,12 @@ pub async fn get_confirmed_icons_batch(
             .collect();
         crate::icons::plan_pending_icons(&db, &pendings)
     };
+    let icons_dir = state.icons_dir();
     let icons = crate::icons::resolve_icons_offloaded(state, jobs).await;
-    Ok(icons)
+    Ok(icons
+        .into_iter()
+        .map(|icon| icon.map(|s| ConfirmedIcon::classify(&icons_dir, s)))
+        .collect())
 }
 
 /// 批量水合单仓富卡（无网络）：收录项投影目录元数据，未收录项读 `repo_card_cache`（缺失回退 `app_details`），
@@ -598,5 +624,28 @@ mod repo_card_hydration_tests {
         let icon_path = std::path::Path::new(&res.items[0].app.core.icon);
         assert!(icon_path.is_file());
         assert_eq!(icon_path, dir.path().join("peer.png"));
+    }
+}
+
+#[cfg(test)]
+mod confirmed_icon_tests {
+    use super::ConfirmedIcon;
+
+    #[test]
+    fn confirmed_icon_distinguishes_local_cache_path_from_remote_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("abc.png").to_string_lossy().into_owned();
+        assert_eq!(
+            ConfirmedIcon::classify(dir.path(), local.clone()),
+            ConfirmedIcon::LocalPath(std::path::PathBuf::from(local))
+        );
+        let remote = "https://example.com/icon.png".to_string();
+        assert_eq!(
+            ConfirmedIcon::classify(dir.path(), remote.clone()),
+            ConfirmedIcon::RemoteUrl(remote)
+        );
+        let json =
+            serde_json::to_value(ConfirmedIcon::RemoteUrl("https://x/y.png".into())).unwrap();
+        assert_eq!(json["kind"], "remote_url");
     }
 }

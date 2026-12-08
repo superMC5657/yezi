@@ -108,19 +108,32 @@ fn test_domain_tags_trace_and_wide_event() {
     assert_eq!(short_level(log::Level::Error), "ERR");
     assert_eq!(short_level(log::Level::Debug), "DBG");
 
-    assert_eq!(domain_tag("webview:home"), "ui");
     assert_eq!(domain_tag("yezi_core::services::catalog_detail"), "detail");
-    assert_eq!(domain_tag("yezi_lib::commands::catalog_detail"), "detail");
-    assert_eq!(domain_tag("yezi_lib::commands::updates_check"), "updater");
+    assert_eq!(domain_tag("yezi_core::services::updates_check"), "updater");
     assert_eq!(
-        domain_tag("yezi_lib::installer::downloader_http"),
+        domain_tag("yezi_core::installer::downloader_http"),
         "download"
     );
-    assert_eq!(domain_tag("yezi_lib::mirror"), "network");
-    assert_eq!(domain_tag("yezi_lib::config"), "app");
-    assert_eq!(domain_tag("yezi_lib::release_assets"), "installer");
-    assert_eq!(domain_tag("yezi_lib::release_assets::rank"), "installer");
-    assert_eq!(domain_tag("yezi_lib::release_assets::context"), "installer");
+    assert_eq!(domain_tag("yezi_core::mirror"), "network");
+    assert_eq!(domain_tag("yezi_core::config"), "app");
+    assert_eq!(domain_tag("yezi_core::release_assets"), "installer");
+    assert_eq!(domain_tag("yezi_core::release_assets::rank"), "installer");
+    assert_eq!(
+        domain_tag("yezi_core::release_assets::context"),
+        "installer"
+    );
+    assert_eq!(domain_tag("self_update"), "self_update");
+    assert_eq!(domain_tag("yezi_core::self_update::verify"), "self_update");
+    assert_eq!(
+        domain_tag("yezi_core::self_update::manifest"),
+        "self_update"
+    );
+    assert_eq!(domain_tag("i18n"), "app");
+    assert_eq!(domain_tag("yezi"), "app");
+    assert_eq!(domain_tag("single_instance"), "app");
+    // 已废弃 Tauri 目标不再有专属映射。
+    assert_ne!(domain_tag("webview:home"), "ui");
+    assert_ne!(domain_tag("yezi_lib::commands::catalog_detail"), "detail");
 
     assert_eq!(new_session_id(), new_session_id());
     let t1 = new_trace_id();
@@ -530,4 +543,84 @@ fn test_init_standalone_writes_and_reinit_returns_err() {
     opts.data_dir = Some(rt_dir.path().to_path_buf());
     opts.background_tasks = false;
     assert!(crate::runtime::CoreRuntime::bootstrap(opts).is_ok());
+}
+
+#[test]
+fn test_is_log_file_path_only_matches_log_and_log_bak() {
+    for ok in ["yezi.log", "yezi.log.bak", "yezi.log.3", "OLD.LOG"] {
+        assert!(is_log_file_path(Path::new(ok)), "{ok} should be a log file");
+    }
+    for bad in [
+        "yezi.db.bak",
+        "config.toml.bak",
+        "bundle.zip",
+        "notes.txt",
+        "yezi.db",
+    ] {
+        assert!(
+            !is_log_file_path(Path::new(bad)),
+            "{bad} must not be pruned or bundled"
+        );
+    }
+}
+
+#[test]
+fn test_rotation_failure_keeps_unarchived_log_instead_of_truncating() {
+    let dir = tempfile::tempdir().unwrap();
+    // 以非空目录占据 `yezi.log.1`，使归档 rename 必然失败。
+    let blocker = dir.path().join("yezi.log.1");
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("keep"), b"x").unwrap();
+
+    let (logger, guard) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Info, 200, 2, false)
+            .unwrap();
+    for i in 0..10 {
+        logger.write_formatted(
+            log::Level::Info,
+            "app",
+            &format!("entry-{i:02} payload-padding-to-exceed-limit"),
+        );
+    }
+    guard.flush();
+
+    let body = std::fs::read_to_string(dir.path().join("yezi.log")).unwrap();
+    assert!(
+        body.contains("entry-00"),
+        "failed archive must not truncate"
+    );
+    assert!(body.contains("entry-09"));
+}
+
+#[test]
+fn test_missing_file_handle_is_reopened_on_next_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (logger, guard) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Info, 1024, 2, false)
+            .unwrap();
+    logger.inner.lock().unwrap().file = None;
+    logger.write_formatted(log::Level::Info, "app", "after-reopen");
+    guard.flush();
+    let body = std::fs::read_to_string(dir.path().join("yezi.log")).unwrap();
+    assert!(body.contains("after-reopen"));
+}
+
+#[test]
+fn test_export_readme_uses_runtime_logging_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("yezi.log"),
+        b"line
+",
+    )
+    .unwrap();
+    let out = dir.path().join("bundle.zip");
+    write_log_bundle_zip(dir.path(), &out).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let mut readme = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("README.txt").unwrap(), &mut readme)
+        .unwrap();
+    let (keep_days, max_total_bytes) = effective_retention();
+    assert!(readme.contains(&format!("keep_days={keep_days}")));
+    assert!(readme.contains(&format!("max_total_bytes={max_total_bytes}")));
 }
