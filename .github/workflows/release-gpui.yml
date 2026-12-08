@@ -1,4 +1,10 @@
-# CD: Pure-Rust GPUI three-platform build, signing, and dual-manifest release (preview channel by default)
+# CD: Pure-Rust GPUI three-platform build, signing, and dual-manifest release.
+#
+# Channel is derived from the tag (`gpui-vX.Y.Z` -> preview, `vX.Y.Z` -> stable, matching
+# `cargo xtask release`) and must equal `[app].channel` compiled from `config.toml` at that tag,
+# so a preview build can never be published as stable / `--latest`.
+# Preview manifests are mirrored to the fixed `gpui-preview-latest` release because GitHub's
+# `/releases/latest/` never resolves prereleases (see `[updater].endpoints_preview`).
 #
 # Repository secrets:
 #   TAURI_SIGNING_PRIVATE_KEY          = minisign encrypted private key (base64)
@@ -8,28 +14,77 @@ name: Release GPUI
 
 on:
   push:
-    tags: ['gpui-v*']
+    tags: ['gpui-v*', 'v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g., gpui-v0.2.4), required for manual dispatch'
+        description: 'Existing release tag (gpui-vX.Y.Z for preview, vX.Y.Z for stable); channel is derived from it'
         required: true
         default: ''
-      channel:
-        description: 'Manifest channel (preview or stable)'
-        required: false
-        default: 'preview'
-        type: choice
-        options:
-          - preview
-          - stable
 
 permissions:
   contents: read
 
+env:
+  PREVIEW_MANIFEST_TAG: gpui-preview-latest
+
 jobs:
+  resolve:
+    name: Resolve tag & channel
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      channel: ${{ steps.resolve.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Derive channel from tag and verify config.toml
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
+          if [[ "$TAG" =~ ^gpui-v${SEMVER}$ ]]; then
+            TAG_CHANNEL=preview
+          elif [[ "$TAG" =~ ^v${SEMVER}$ ]]; then
+            TAG_CHANNEL=stable
+          else
+            echo "::error::Invalid tag '$TAG' (expected gpui-vX.Y.Z for preview or vX.Y.Z for stable)"
+            exit 1
+          fi
+          CONFIG_CHANNEL=$(awk '
+            /^\[/ { in_app = ($0 ~ /^\[app\][[:space:]]*$/) }
+            in_app && /^[[:space:]]*channel[[:space:]]*=/ {
+              v = $0; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v); print v; exit
+            }' config.toml)
+          if [ "$CONFIG_CHANNEL" != "$TAG_CHANNEL" ]; then
+            echo "::error::Tag '$TAG' implies channel '$TAG_CHANNEL' but config.toml [app].channel at that ref is '${CONFIG_CHANNEL:-<missing>}'"
+            exit 1
+          fi
+          VERSION="${TAG#gpui-v}"
+          VERSION="${VERSION#v}"
+          CARGO_VERSION=$(awk '
+            /^\[/ { in_pkg = ($0 ~ /^\[workspace\.package\][[:space:]]*$/) }
+            in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
+              v = $0; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v); print v; exit
+            }' Cargo.toml)
+          if [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "::error::Tag version '$VERSION' does not match [workspace.package].version '$CARGO_VERSION'"
+            exit 1
+          fi
+          echo "Resolved $TAG -> $TAG_CHANNEL"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "channel=$TAG_CHANNEL" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: [resolve]
     strategy:
       fail-fast: false
       matrix:
@@ -50,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.tag }}
 
       - name: Optimize Windows Defender for Rust builds
         if: runner.os == 'Windows'
@@ -157,22 +212,42 @@ jobs:
             cp "$DEB.sig" artifacts/linux-x86_64-deb/
           fi
 
+      - name: Record compiled channel
+        shell: bash
+        env:
+          EXPECTED_CHANNEL: ${{ needs.resolve.outputs.channel }}
+        run: |
+          set -e
+          # `[app].channel` is compile-locked from this checkout's config.toml into the binary.
+          BUILT_CHANNEL=$(awk '
+            /^\[/ { in_app = ($0 ~ /^\[app\][[:space:]]*$/) }
+            in_app && /^[[:space:]]*channel[[:space:]]*=/ {
+              v = $0; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v); print v; exit
+            }' config.toml)
+          if [ "$BUILT_CHANNEL" != "$EXPECTED_CHANNEL" ]; then
+            echo "::error::Built channel '$BUILT_CHANNEL' differs from resolved channel '$EXPECTED_CHANNEL'"
+            exit 1
+          fi
+          mkdir -p artifacts
+          printf '%s\n' "$BUILT_CHANNEL" > "artifacts/.channel-${{ matrix.platform }}"
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.platform }}
+          include-hidden-files: true
           path: artifacts
           if-no-files-found: error
           compression-level: 1
 
   publish:
     name: Publish Release
-    needs: [build]
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.tag }}
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
@@ -184,19 +259,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Load config & validate tag
+      - name: Load config & verify artifact channel
         shell: bash
         env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
         run: |
           set -e
-          TAG="${INPUT_TAG:-$REF_NAME}"
-          if [[ ! "$TAG" =~ ^gpui-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid tag '$TAG' (expected gpui-vX.Y.Z)"
-            exit 1
-          fi
+          for platform in windows-x86_64 linux-x86_64 macos; do
+            marker="artifacts/.channel-$platform"
+            if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$CHANNEL" ]; then
+              echo "::error::Artifacts from $platform were not built for channel '$CHANNEL' (marker: $(cat "$marker" 2>/dev/null || echo missing))"
+              exit 1
+            fi
+            rm -f "$marker"
+          done
           if [ ! -f .github/release.env ]; then
             echo "::error::Missing .github/release.env"
             exit 1
@@ -206,7 +283,6 @@ jobs:
             echo "::error::.github/release.env must define APP_NAME and RELEASES_REPO"
             exit 1
           fi
-          CHANNEL="${INPUT_CHANNEL:-${GPUI_DEFAULT_CHANNEL:-preview}}"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
           echo "RELEASES_REPO=$RELEASES_REPO" >> "$GITHUB_ENV"
@@ -283,11 +359,20 @@ jobs:
           FILES=()
           while IFS= read -r -d '' f; do FILES+=("$f"); done < <(find . -type f -print0)
 
-          if [ "$CHANNEL" = "stable" ]; then
-            LATEST_FLAG="--latest"
-          else
-            LATEST_FLAG="--prerelease"
-          fi
+          case "$CHANNEL" in
+            stable)
+              [[ "$TAG" == v* ]] || { echo "::error::Refusing to publish '$TAG' as stable"; exit 1; }
+              LATEST_FLAG="--latest"
+              ;;
+            preview)
+              [[ "$TAG" == gpui-v* ]] || { echo "::error::Refusing to publish '$TAG' as preview"; exit 1; }
+              LATEST_FLAG="--prerelease"
+              ;;
+            *)
+              echo "::error::Unknown channel '$CHANNEL'"
+              exit 1
+              ;;
+          esac
 
           if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
             echo "Updating existing release $TAG ($LATEST_FLAG)..."
@@ -304,4 +389,27 @@ jobs:
               --title "$APP_NAME $TAG" \
               --notes "$NOTES" \
               "$LATEST_FLAG"
+          fi
+
+      - name: Mirror preview manifests to fixed tag
+        if: needs.resolve.outputs.channel == 'preview'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PAT }}
+        run: |
+          set -e
+          MANIFESTS=(artifacts/latest-preview.json artifacts/latest-preview-cn.json)
+          for f in "${MANIFESTS[@]}"; do
+            [ -f "$f" ] || { echo "::error::Missing $f"; exit 1; }
+          done
+          NOTES="Rolling preview update manifests; currently pointing at $TAG."
+          if gh release view "$PREVIEW_MANIFEST_TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release upload "$PREVIEW_MANIFEST_TAG" "${MANIFESTS[@]}" --clobber --repo "$RELEASES_REPO"
+            gh release edit "$PREVIEW_MANIFEST_TAG" --repo "$RELEASES_REPO" --notes "$NOTES" --prerelease
+          else
+            gh release create "$PREVIEW_MANIFEST_TAG" "${MANIFESTS[@]}" \
+              --repo "$RELEASES_REPO" \
+              --title "$APP_NAME preview update manifests" \
+              --notes "$NOTES" \
+              --prerelease
           fi
