@@ -1,4 +1,4 @@
-//! 面向进程内 GPUI 调用的无 Tauri 领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
+//! 面向进程内 GPUI 调用的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
 
 use crate::db::{CustomAppEntry, FeedbackScope};
 use crate::events::EventHub;

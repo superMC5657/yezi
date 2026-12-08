@@ -48,7 +48,7 @@ pub struct AppState {
     pub startup_catalog_synced: std::sync::atomic::AtomicBool,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
     pub downloads: crate::installer::DownloadRegistry,
-    /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析，不再使用全局静态 `OnceLock`）。
+    /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析）。
     pub data_dir: PathBuf,
     /// 实例级强类型领域事件总线。
     pub events: Arc<EventHub>,

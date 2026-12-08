@@ -1,4 +1,4 @@
-//! `yezi://` 7 路由深链调度器（`DeepLinkRouter`，对标 `main:src/app/hooks/useDeepLink.ts`）。
+//! `yezi://` 7 路由深链调度器（`DeepLinkRouter`）。
 //!
 //! - 统一经 `yezi_core::services::system::handle_deep_link`（内部复用 `DeepLinkParser`）解析；
 //! - 支持全 7 类路由及热启动堆叠覆盖：`InstallConfirmDialog` 打开期间入站深链排队，门禁结算后再派发；

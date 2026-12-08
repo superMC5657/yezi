@@ -472,6 +472,126 @@ mod tests {
         let _ = _handle;
     }
 
+    /// 向内存 L1 搜索列表缓存写入一页在线结果（续拉命中后同步追加，无需核心运行时）。
+    fn seed_l1_page(store: &mut AppStore, query: &str, page: u32, ids: &[&str], has_more: bool) {
+        let rows: Vec<AppSummary> = ids
+            .iter()
+            .map(|id| make_alt_app(id, id.rsplit('/').next().unwrap(), vec![], vec!["windows"]))
+            .collect();
+        store.search.list_cache.write(
+            &crate::stores::SearchPageWrite {
+                query,
+                page,
+                per_page: crate::stores::DEFAULT_ONLINE_PER_PAGE,
+                rows: &rows,
+                has_more,
+                has_private: false,
+                now_ms: crate::utils::time::now_epoch_ms(),
+            },
+            &mut store.enrich_cache,
+        );
+    }
+
+    /// 搭建已完成首页在线检索（`acme/one`，仍有下一页）的搜索态。
+    fn init_online_page_one(cx: &mut TestAppContext) -> Entity<AppStore> {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        store.update(cx, |s, cx| {
+            s.navigate(ViewType::Home, cx);
+            s.set_search_query("editor", cx);
+            s.set_search_local_apps(Vec::new(), cx);
+            s.set_online_apps(
+                vec![make_alt_app("acme/one", "One", vec![], vec!["windows"])],
+                cx,
+            );
+            s.search.online_query = "editor".to_string();
+            s.search.online_search_performed = true;
+            s.search.online_page = 1;
+            s.search.online_has_more = true;
+        });
+        store
+    }
+
+    fn online_ids(store: &Entity<AppStore>, cx: &mut TestAppContext) -> (u32, Vec<String>) {
+        cx.read(|cx| {
+            let s = store.read(cx);
+            let ids = s
+                .catalog
+                .online_apps
+                .iter()
+                .map(|a| a.core.id.clone())
+                .collect();
+            (s.search.online_page, ids)
+        })
+    }
+
+    #[gpui::test]
+    fn online_load_more_appends_next_page_only_when_more_pages_and_idle(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, _| {
+            seed_l1_page(s, "editor", 2, &["acme/two"], false);
+            s.search.is_loading_online_more = true;
+        });
+
+        // 续拉进行中：按钮与手势都不再发起下一页。
+        cx.update(|cx| load_more_online(&store, cx));
+        assert_eq!(online_ids(&store, cx), (1, vec!["acme/one".to_string()]));
+
+        store.update(cx, |s, _| s.search.is_loading_online_more = false);
+        cx.update(|cx| load_more_online(&store, cx));
+        assert_eq!(
+            online_ids(&store, cx),
+            (2, vec!["acme/one".to_string(), "acme/two".to_string()])
+        );
+        assert!(!cx.read(|cx| store.read(cx).search.online_has_more));
+
+        // 已无下一页：再次触发保持原样（渲染侧回到「到底了」终态）。
+        cx.update(|cx| load_more_online(&store, cx));
+        assert_eq!(online_ids(&store, cx).0, 2);
+    }
+
+    #[gpui::test]
+    fn near_bottom_pull_loads_one_online_page_per_cooldown_window(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, _| {
+            seed_l1_page(s, "editor", 2, &["acme/two"], true);
+            seed_l1_page(s, "editor", 3, &["acme/three"], false);
+        });
+        let st_win = store.clone();
+        let _handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
+                cx.new(|cx| Root::new(v, window, cx))
+            })
+            .unwrap()
+        });
+        cx.run_until_parked();
+
+        let near_bottom = |view: ViewType, cx: &mut TestAppContext| {
+            store.update(cx, |_, cx| cx.emit(AppEvent::ViewNearBottom { view }));
+            cx.run_until_parked();
+        };
+
+        // 其他视图触底不驱动搜索续拉。
+        near_bottom(ViewType::Latest, cx);
+        assert_eq!(online_ids(&store, cx).0, 1);
+
+        // 搜索页触底：续拉恰好一页。
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(online_ids(&store, cx).0, 2);
+
+        // 同一手势冷却窗口内的连续触底不重复续拉。
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(
+            online_ids(&store, cx),
+            (2, vec!["acme/one".to_string(), "acme/two".to_string()])
+        );
+    }
+
     /// 轮询推进前台执行器，直到条件成立（后台 tokio 任务经 oneshot 回传，需要真实等待）。
     fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&gpui::App) -> bool) {
         for _ in 0..200 {

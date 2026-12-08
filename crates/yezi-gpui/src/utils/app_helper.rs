@@ -1,4 +1,4 @@
-//! 跨弹窗与卡片复用的纯领域辅助函数（对标基线 `src/utils/appHelper.ts`）。
+//! 跨弹窗与卡片复用的纯领域辅助函数。
 
 use crate::assets::YeziIcon;
 use crate::stores::PlatformId;
@@ -219,7 +219,7 @@ const HEAVY_OR_ALT_VARIANTS: &[&str] = &[
     "musllinux",
 ];
 
-/// 计算构建资产相对宿主环境的匹配分（对齐 `appHelper.ts` `scoreAssetRelevance`）。
+/// 计算构建资产相对宿主环境的匹配分。
 pub fn score_asset_relevance(
     asset: &ReleaseAsset,
     current_os: &str,
@@ -407,7 +407,7 @@ pub fn format_cached_time_hhmm(epoch_secs: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
-/// 去掉版本号前导 `v` / `V`（与前端 `stripVersionPrefix` 对齐）。
+/// 去掉版本号首尾空白与前导 `v` / `V`。
 pub fn strip_version_prefix(v: &str) -> &str {
     let trimmed = v.trim();
     trimmed

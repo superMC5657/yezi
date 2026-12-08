@@ -1,4 +1,4 @@
-//! 广场投稿预检向导弹窗（`LaunchpadSubmitModal`，对标 `main:src/views/LaunchpadView/LaunchpadSubmitModal.tsx`）。
+//! 广场投稿预检向导弹窗（`LaunchpadSubmitModal`）。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

@@ -1,11 +1,12 @@
 # YeZi GPUI 迁移对照账本（Parity Ledger）
 
-> 基线标签：`gpui-baseline`（`3ce119d974c8e5186671e8b093c3aa3cc1c44a5a`）
-> 说明：所有「对标 `src/...`」均指向 `git show gpui-baseline:src/...`。Group 6 Issue 04 要求本账本零 `todo` 行。
+> 基线提交：`3ce119d`（`3ce119d974c8e5186671e8b093c3aa3cc1c44a5a`，`gpui` 分支自 `main` 分叉处）。仓库未打 `gpui-baseline` 标签，所有「对标 `src/...`」均用 `git show 3ce119d:src/...` 查看。
+> 说明：`main` 的纯文档提交 `b982078` 后续被合入 `gpui`，因此 `git merge-base main gpui` 为 `b982078`；它不改动 `src/` / `src-tauri/`，不影响本账本的基线统计。账本零 `todo` 行。
+> 口径备注：`builtin-alternatives.json` 未进入纯重命名提交 `53b3281`，由其后的 `8bb3297` 迁入 `crates/yezi-core/src/github/`（`git log --follow` 需从该提交续接）；后端事件 `download-progress` 落为 `CoreEvent::DownloadProgress(DownloadProgressPayload)`（载荷沿用基线 Tauri 事件的结构体名，规格中的 `DownloadProgressEvent` 未单独建类型）。
 
 ---
 
-## 1. 基线统计快照（`gpui-baseline`）
+## 1. 基线统计快照（`3ce119d`）
 
 | 指标 | 实测值 | 统计范围 |
 |---|---|---|
@@ -20,7 +21,7 @@
 
 用于 `git log --follow` 与 `git merge main` 重命名追踪：
 
-| `gpui-baseline` 路径 | 目标路径 | 说明 |
+| `3ce119d` 路径 | 目标路径 | 说明 |
 |---|---|---|
 | `src-tauri/src/**` | `crates/yezi-core/src/**` | 核心业务源码整体迁入 `yezi-core` |
 | `src-tauri/src/commands/**` | `crates/yezi-core/src/services/**` | 命令层转为无 Tauri 服务门面 |
@@ -43,7 +44,7 @@
 
 ---
 
-## 3. Tauri 配置快照（抄自 `gpui-baseline:src-tauri/tauri.conf.json`）
+## 3. Tauri 配置快照（抄自 `3ce119d:src-tauri/tauri.conf.json`）
 
 供 Group 1 Issue 05（纯 Rust 自更新）与 Group 6（`xtask` 打包与通道切换）对照：
 
@@ -72,7 +73,7 @@
 
 ## 4. 视图 / 组件 / Hook / 服务 / 工具账本（238 个基线文件）
 
-| # | `gpui-baseline` 路径 | 目标 Group / Issue | 目标 Rust 模块 / 处理方式 | 对标 SHA | 状态 |
+| # | `3ce119d` 路径 | 目标 Group / Issue | 目标 Rust 模块 / 处理方式 | 对标 SHA | 状态 |
 |---|---|---|---|---|---|
 | 1 | `src/@types/i18next.d.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs`（强类型键替代 TS 声明） | `3ce119d` | done |
 | 2 | `src/App.tsx` | Group 2 Issue 01 / 06 | `crates/yezi-gpui/src/shell/main_shell.rs`（`MainShellView`）+ `window.rs` + `main.rs` | `3ce119d` | done |
@@ -315,9 +316,9 @@
 
 ---
 
-## 5. 前端测试账本（158 个 `gpui-baseline` 测试文件）
+## 5. 前端测试账本（158 个 `3ce119d` 测试文件）
 
-| # | `gpui-baseline` 测试路径 | 目标 Issue / Rust 测试名 或 失效原因 | 状态 |
+| # | `3ce119d` 测试路径 | 目标 Issue / Rust 测试名 或 失效原因 | 状态 |
 |---|---|---|---|
 | 1 | `src/App.deepLinkInstallGuard.test.tsx` | Group 5 Issue 01 + Issue 06（`modals::tests::install_confirm_dialog_handles_deeplink_and_unverified_gates_with_context` + `deeplink_router::tests::deeplink_router_covers_all_seven_routes_and_queues_during_blocking_gate`） | done |
 | 2 | `src/App.ignoreUpdate.test.tsx` | Group 4 Issue 01 + Group 5 Issue 04（`views::installed::tests` + `modals::rules_manager::tests::rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_catalog`） | done |
@@ -468,11 +469,11 @@
 | 147 | `src/views/PendingView.validationParity.test.ts` | 迁移至 `crates/yezi-core/src/db/custom_apps_tests.rs::draft_validation_matches_shared_parity_cases` + `views::pending::draft_model::tests::gpui_draft_validation_matches_core_fixture_parity_cases` | done |
 | 148 | `src/views/SearchResultsView.alternatives.test.tsx` | Group 3 Issue 02（`views::search::tests::alternative_hint_matches_commercial_keywords_only_when_name_misses`） | done |
 | 149 | `src/views/SearchResultsView.localBadgeTiming.test.tsx` | Group 3 Issue 02（`views::search::tests::search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`） | done |
-| 150 | `src/views/SearchResultsView.online-more.test.tsx` | Group 3 Issue 02（`views::search::search_controller.rs` + `views/search/online_section.rs`） | done |
-| 151 | `src/views/SearchResultsView/useOnlinePullToLoadMore.test.tsx` | Group 3 Issue 02（`views::search::mod.rs` + `views/view_shell.rs`） | done |
+| 150 | `src/views/SearchResultsView.online-more.test.tsx` | Group 3 Issue 02（`views::search::tests::online_load_more_appends_next_page_only_when_more_pages_and_idle`） | done |
+| 151 | `src/views/SearchResultsView/useOnlinePullToLoadMore.test.tsx` | Group 3 Issue 02（`views::search::tests::near_bottom_pull_loads_one_online_page_per_cooldown_window` + `views::view_shell::tests::near_bottom_gate_fires_only_on_transition_and_rearms_on_growth_or_reset`） | done |
 | 152 | `src/views/SettingsView.test.tsx` | Group 4 Issue 04（`views::settings::tests::settings_view_consumes_anchor_focus_and_highlights_target`） | done |
 | 153 | `src/views/TrendsView.badges.test.tsx` | Group 3 Issue 04（`views::trends::tests::missing_stars_gained_formats_to_none`） | done |
-| 154 | `src/views/TrendsView.localBadge.test.tsx` | Group 3 Issue 04（`views::trends::trend_card.rs`） | done |
+| 154 | `src/views/TrendsView.localBadge.test.tsx` | Group 3 Issue 04（`views::trends::trend_card::tests::trend_row_local_badge_follows_local_library_hits_with_verified_priority`） | done |
 | 155 | `src/views/TrendsView.mountFetch.test.tsx` | Group 3 Issue 04（`views::trends::trend_session::tests::trend_session_discards_stale_board_gen_responses`） | done |
 | 156 | `src/views/TrendsView.paintSync.test.tsx` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
 | 157 | `src/views/TrendsView.test.tsx` | Group 3 Issue 04（`views::trends::tests::trends_view_renders_stale_and_error_banners_and_resets_filter`） | done |
@@ -482,9 +483,9 @@
 
 ## 6. 后端 Tauri 命令 → `CoreRuntime` 领域门面映射账本（111 项全覆盖）
 
-> 对标基线 `gpui-baseline`（`src-tauri/src/lib.rs` `invoke_handler`，109 个 `commands::*` + 2 个 `z_log::*` = 111 项），另补充 GPUI 运行时需要的 `InstallerFacade::downloads_snapshot` 与 `SettingsFacade::ui_prefs_*`。
+> 对标基线 `3ce119d`（`src-tauri/src/lib.rs` `invoke_handler`，109 个 `commands::*` + 2 个 `z_log::*` = 111 项），另补充 GPUI 运行时需要的 `InstallerFacade::downloads_snapshot` 与 `SettingsFacade::ui_prefs_*`。
 
-| # | `gpui-baseline` 命令 | 目标领域门面方法 / 删除原因 | 状态 |
+| # | `3ce119d` 命令 | 目标领域门面方法 / 删除原因 | 状态 |
 |---|---|---|---|
 | 1 | `commands::search_apps` | `rt.catalog().search_apps(query, limit, offset)` | done |
 | 2 | `commands::search_apps_online` | `rt.catalog().search_apps_online(query, search_id, page, per_page, force_refresh)` | done |

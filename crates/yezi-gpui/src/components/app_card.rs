@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::models::AppSummary;
 
-/// 精选与分类四列栅格的共享内容区最小宽度断点（与基线 `FOUR_COLUMN_CONTENT_WIDTH = 800` 同口径）。
+/// 精选与分类四列栅格的共享内容区最小宽度断点。
 pub const FOUR_COLUMN_CONTENT_WIDTH: f32 = 800.0;
 /// 精选与分类两列栅格的最小内容区宽度断点（`440..799px` -> 2 列，`< 440px` -> 1 列）。
 pub const TWO_COLUMN_MIN_WIDTH: f32 = 440.0;
@@ -31,7 +31,7 @@ pub const APP_ROW_LIST_MAX_WIDTH: f32 = 1600.0;
 /// 紧凑行列表行间距（4px）。
 pub const APP_ROW_GAP_PX: f32 = 4.0;
 
-/// 应用主操作五态（对应 `InstallActionButton.tsx`）。
+/// 应用主操作按钮状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallActionKind {
     /// 已安装但纳管列表尚未加载：中性骨架占位，不可交互。
@@ -1318,7 +1318,7 @@ pub enum FeaturedGridVariant {
     Pair,
 }
 
-/// 按内容区容器宽度计算精选卡片栅格列数（与基线 `components-featured.css` 断点同口径）。
+/// 按内容区容器宽度计算精选卡片栅格列数。
 pub fn featured_grid_columns(content_width_px: f32, variant: FeaturedGridVariant) -> usize {
     if content_width_px < TWO_COLUMN_MIN_WIDTH {
         1

@@ -2,7 +2,7 @@
 //!
 //! 流式探测命中按 ADR-0015 双重世代新鲜度检查合入 `app_icon_cycles`（新鲜世代全量收编，
 //! 过期世代只补空槽）并同步 `repo_card_cache` 图标；仅当前世代经 [`IconEventSink`] 发射
-//! `yezi://icon-ready`。
+//! `CoreEvent::IconReady`。
 
 use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;

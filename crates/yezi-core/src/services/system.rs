@@ -23,7 +23,7 @@ where
     })
 }
 
-/// 一次性消费的 CLI 深链槽：`take()` 后置空，防止前端重渲染/刷新重复触发。
+/// 一次性消费的 CLI 深链槽：`take()` 后置空，保证冷启动深链只派发一次。
 pub(crate) struct CliDeepLinkSlot(std::sync::Mutex<Option<String>>);
 
 impl CliDeepLinkSlot {

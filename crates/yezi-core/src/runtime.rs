@@ -1,4 +1,4 @@
-//! 核心运行时引导与生命周期管理：正式化 [`CoreRuntime::bootstrap`] 与滞后快照重建。
+//! 核心运行时引导与生命周期管理：[`CoreRuntime::bootstrap`] 与滞后快照重建。
 
 use crate::config::AppConfig;
 use crate::db::Database;
@@ -16,7 +16,7 @@ tokio::task_local! {
 }
 
 /// 实例级信号路由：绑定特定 [`CoreRuntime`] 的事件总线与后台落库/吊销通道，
-/// 经 Tokio task-local 或显式注入取代进程级 `OnceLock` 静态通道。
+/// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
 #[derive(Clone)]
 pub(crate) struct RuntimeSignals {
     events: Arc<EventHub>,

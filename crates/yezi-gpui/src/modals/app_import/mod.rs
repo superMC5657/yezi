@@ -1,4 +1,4 @@
-//! 存量应用导入弹窗（`AppImportModal`，对标 `main:src/components/AppImportModal.tsx` & ADR-0028 / ADR-0033）。
+//! 存量应用导入弹窗（`AppImportModal`，见 ADR-0028 / ADR-0033）。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

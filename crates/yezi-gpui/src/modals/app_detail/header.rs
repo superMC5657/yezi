@@ -775,7 +775,7 @@ mod tests {
         let c = cycle(2, None, "", true);
         assert!(resolve_header_cataloged(Some(&c), Some(false), false));
         assert!(!resolve_header_cataloged(None, Some(false), true));
-        // 缺显式字段时按分类兜底，不再默认视为未收录
+        // 缺显式字段时按分类兜底判定收录态
         assert!(resolve_header_cataloged(None, None, true));
         assert!(!resolve_header_cataloged(None, None, false));
     }

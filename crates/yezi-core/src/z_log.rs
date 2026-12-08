@@ -316,7 +316,7 @@ pub(crate) fn resolve_default_log_dir_for_os(
     std::env::temp_dir().join(id).join("logs")
 }
 
-/// 按应用标识解析平台默认日志目录（与 Tauri `app_log_dir` 口径一致）：
+/// 按应用标识解析平台默认日志目录（与 Tauri 稳定版目录布局一致，覆盖升级后沿用同一日志目录）：
 /// - Windows：`%LOCALAPPDATA%\<id>\logs`
 /// - macOS：`~/Library/Logs/<id>`
 /// - Linux：`$XDG_DATA_HOME/<id>/logs` 或 `~/.local/share/<id>/logs`

@@ -1,4 +1,4 @@
-//! 纯领域辅助模块（与 `gpui-baseline:src/utils/*` 对标）。
+//! 跨视图与弹窗复用的纯领域辅助模块（不依赖 GPUI 实体）。
 
 pub mod app_helper;
 pub mod collection_share;

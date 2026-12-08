@@ -1,4 +1,4 @@
-//! 强类型领域事件总线：取代原 Tauri 无类型 `emit("yezi://...")` 通道。
+//! 强类型领域事件总线：`yezi-core` 后台任务经 [`EventHub`] 向 UI 订阅方广播 [`CoreEvent`]。
 //!
 //! ## 滞后（Lagged）与快照重建契约
 //!

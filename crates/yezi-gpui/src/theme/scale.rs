@@ -93,7 +93,7 @@ pub fn resolve_mono_font_family(cx: &App) -> SharedString {
     first_installed_font(platform_mono_fonts(), &installed, SYSTEM_UI_FONT)
 }
 
-/// 字体缩放档位（映射 `font_size` 设置值与旧版语义名）。
+/// 字体缩放档位（映射 `font_size` 设置的像素值与语义名）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontScale {
     Small,

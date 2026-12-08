@@ -1,4 +1,4 @@
-//! 进程内强类型 UI 事件总线（替代基线 `window` CustomEvent）。
+//! 进程内强类型 UI 事件总线：`AppStore` 经 GPUI `EventEmitter<AppEvent>` 向各 Store / 视图广播。
 
 use crate::theme::NoticeTone;
 use gpui::SharedString;
@@ -35,24 +35,24 @@ impl ToastSpec {
     }
 }
 
-/// 跨 Store / 视图通信的 8 类强类型进程内事件（由 `AppStore` 经 GPUI `EventEmitter<AppEvent>` 广播）。
+/// 跨 Store / 视图通信的强类型进程内事件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
-    /// 本地自维护草稿/收录列表变更（替代 `yezi:custom-apps-changed`）。
+    /// 本地自维护草稿/收录列表变更。
     CustomAppsChanged { app_id: Option<String> },
-    /// 备份用户数据合并导入完成（替代 `yezi:data-imported`）。
+    /// 备份用户数据合并导入完成。
     DataImported,
-    /// GitHub OAuth 登录态或会话变更（替代 `yezi:oauth-changed`）。
+    /// GitHub OAuth 登录态或会话变更。
     OAuthChanged,
-    /// 指定应用详情内存缓存失效（替代 `yezi:detail-cache-invalidate`）。
+    /// 指定应用详情内存缓存失效。
     DetailCacheInvalidate { app_id: String },
-    /// 投递全局 Toast 提示（替代 `yezi:toast`）。
+    /// 投递全局 Toast 提示。
     Toast(ToastSpec),
-    /// 重置全局设备平台筛选为全选（替代 `yezi:reset-platform-filter`）。
+    /// 重置全局设备平台筛选为全选。
     ResetPlatformFilter,
-    /// 清单同步或本地库覆盖变更导致全站目录需刷新（替代 `yezi:catalog-synced`）。
+    /// 清单同步或本地库覆盖变更导致全站目录需刷新。
     CatalogSynced,
-    /// 本地/GitHub 推荐亲和度画像或偏好变更（替代 `yezi:affinity-updated`）。
+    /// 本地/GitHub 推荐亲和度画像或偏好变更。
     AffinityUpdated,
     /// 主内容区滚动接近底部（距底 <= 320px），通知当前活动列表视图触发自动分页加载。
     ViewNearBottom { view: super::navigation::ViewType },
@@ -73,7 +73,7 @@ impl AppEvent {
         Self::Toast(ToastSpec::new(text, tone))
     }
 
-    /// 返回事件对应的基线语义标识名（用于日志与诊断）。
+    /// 返回事件的稳定语义标识名（用于日志与诊断）。
     pub const fn event_name(&self) -> &'static str {
         match self {
             Self::CustomAppsChanged { .. } => "yezi:custom-apps-changed",

@@ -55,7 +55,7 @@ define_yezi_icons! {
         // 品牌图标（ADR-0032：单一配色白底绿色新芽）
         BrandSprout => "brand/yezi-sprout.svg",
 
-        // 平台与代码托管源图标（取自 gpui-baseline PlatformIcons.tsx）
+        // 平台与代码托管源图标
         PlatformWindows => "platforms/windows.svg",
         PlatformMacos => "platforms/macos.svg",
         PlatformLinux => "platforms/linux.svg",
@@ -67,7 +67,7 @@ define_yezi_icons! {
         ForgeCodeberg => "platforms/codeberg.svg",
         ForgeGitea => "platforms/gitea.svg",
 
-        // Lucide 1.5px 线性功能图标（覆盖 gpui-baseline 全量 lucide-react 导入 + 导航/窗口控制）
+        // Lucide 1.5px 线性功能图标（含导航与窗口控制）
         AlertCircle => "circle-alert.svg",
         AlertTriangle => "triangle-alert.svg",
         AlignLeft => "text-align-start.svg",

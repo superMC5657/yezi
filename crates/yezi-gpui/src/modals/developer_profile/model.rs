@@ -1,4 +1,4 @@
-//! 开发者主页纯领域模型（对标 `gpui-baseline:src/components/DeveloperProfileModal/developerProfileModel.ts`）。
+//! 开发者主页纯领域模型。
 
 use crate::i18n::{t, t_args, Locale};
 use gpui::Hsla;
@@ -37,7 +37,7 @@ pub struct OtherReposFilterOptions {
     pub exclude_archived: bool,
 }
 
-/// D4 允许的低饱和 GitHub 语言色映射（与 `developerProfileModel.ts` 一致）。
+/// D4 允许的低饱和 GitHub 语言色映射。
 pub fn language_color(language: Option<&str>) -> Option<Hsla> {
     let key = language?.trim().to_ascii_lowercase();
     let hex: u32 = match key.as_str() {

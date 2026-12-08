@@ -88,7 +88,7 @@ impl NoticeTone {
     }
 }
 
-/// Linear D4 全量语义色盘（1:1 映射 `gpui-baseline:src/styles/tokens.css` Light/Dark 变量）。
+/// Linear D4 全量语义色盘（Light / Dark 两套，界面色值唯一真源）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct YeziPalette {
     // 表面层

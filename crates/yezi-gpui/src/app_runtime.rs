@@ -218,7 +218,7 @@ impl Drop for CoreEventSubscription {
     }
 }
 
-/// 注册 `CoreEvent` 主线程监听器（供 Issue 05 `AppStore` 等挂载）。
+/// 注册 `CoreEvent` 主线程监听器（`AppStore` 等经此订阅核心事件）。
 pub fn on_core_event<F>(cx: &mut App, handler: F) -> CoreEventSubscription
 where
     F: Fn(&CoreEvent, &mut App) + 'static,

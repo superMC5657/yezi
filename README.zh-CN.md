@@ -11,7 +11,7 @@
 找到之后，选包、校验、安装和更新也一并交给它。
 
 [![Release](https://img.shields.io/github/v/release/superMC5657/yezi?label=release&color=111111)](https://github.com/superMC5657/yezi/releases/latest) [![Stars](https://img.shields.io/github/stars/superMC5657/yezi?style=flat&color=111111)](https://github.com/superMC5657/yezi/stargazers) [![License](https://img.shields.io/badge/license-GPL--3.0--only-111111)](LICENSE)<br>
-![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(源码编译)-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(未签名)-000000?logo=apple&logoColor=white)
 
 **[下载](https://yezi-web.pages.dev/zh/download)** &nbsp;·&nbsp; **[文档](https://yezi-web.pages.dev/zh/docs)** &nbsp;·&nbsp; **[精选收录库](https://github.com/superMC5657/yezi-catalog)** &nbsp;·&nbsp; **[广场](https://github.com/superMC5657/yezi-launchpad)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
@@ -35,9 +35,9 @@ YeZi 把这两头连在了一起，而且不依赖任何中心服务器：
 
 **想找软件？**
 
-1. 从 **[yezi-web.pages.dev](https://yezi-web.pages.dev/zh/download)** / **[GitHub Releases](https://github.com/superMC5657/yezi/releases)** 下载 **Windows**（`.exe`）或 **Linux**（`.AppImage` / `.deb`）安装包。macOS 用户目前请[从源码构建](#从源码构建)。
+1. 从 **[yezi-web.pages.dev](https://yezi-web.pages.dev/zh/download)** / **[GitHub Releases](https://github.com/superMC5657/yezi/releases)** 下载 **Windows**（`.exe`）、**Linux**（`.AppImage` / `.deb`）或 **macOS**（`.dmg`，未签名）安装包，也可以[从源码构建](#从源码构建)。
 2. 打开即可浏览**精选**、**最新**、**趋势**、**广场**和**分类**。内置清单断网也能秒开，联网后会从 [yezi-catalog](https://github.com/superMC5657/yezi-catalog) 同步新收录。
-3. 按 `⌘K` / `Ctrl+K` 可同时搜索本地库和整个 GitHub；想用别人或团队维护的清单，在 **设置 → 收录清单** 填入自定义 `catalog.json` 地址即可。
+3. 按 `⌘K` / `Ctrl+K` 可同时搜索本地库和整个 GitHub；想用别人或团队维护的清单，在 **设置 → 网络** 填入自定义 `catalog.json` 地址即可。
 
 **做了开源作品想找用户？**
 
@@ -119,7 +119,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-工作区结构：`crates/yezi-core`（无 UI 领域核心与引擎）、`crates/yezi-gpui`（原生 GPUI 桌面端）与 `xtask`（纯 Rust 打包与发版工具链）。架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。注：macOS `.app` / `.dmg` 产物未签名与未公证。
+工作区结构：`crates/yezi-core`（无 UI 领域核心与引擎）、`crates/yezi-gpui`（原生 GPUI 桌面端）与 `xtask`（纯 Rust 打包与发版工具链）。架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。注：macOS 发布产物（`.app.tar.gz` / `.dmg`）未签名且未公证，首次启动需在 Gatekeeper 中手动放行。
 
 ## 许可协议
 

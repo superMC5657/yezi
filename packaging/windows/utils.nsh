@@ -1,4 +1,4 @@
-; Pure NSIS utilities for YeZi installer (replaces nsis_tauri_utils / Tauri stock utils.nsh).
+; Pure NSIS utilities for the YeZi installer (install context, semver compare, running-app checks).
 
 !macro SetContext
   SetShellVarContext current

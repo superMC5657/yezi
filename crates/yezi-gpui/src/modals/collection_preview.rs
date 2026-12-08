@@ -1,4 +1,4 @@
-//! 应用合集预览弹窗（`CollectionPreviewModal`，对标 `main:src/components/CollectionPreviewModal.tsx`）。
+//! 应用合集预览弹窗（`CollectionPreviewModal`）。
 //!
 //! 安全红线：`CollectionPreviewModal` 仅水合预览列表，打开时默认**绝不**触发任何自动下载或安装；
 //! 只有用户显式勾选未安装条目并点击「安装所选」才逐个派发 `AppStore::install_app_with_options`。

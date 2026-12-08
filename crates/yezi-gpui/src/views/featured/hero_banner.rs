@@ -24,7 +24,7 @@ use yezi_core::models::AppSummary;
 
 /// 右侧“同类”小图标上限。
 pub const HERO_PEER_MAX: usize = 3;
-/// 隐藏右侧配图的内容区宽度阈值（与基线 `components-featured.css` `@media / container < 600px` 对齐）。
+/// 隐藏右侧配图的内容区宽度阈值（容器宽度低于该值时隐藏）。
 pub const HERO_VISUAL_MIN_WIDTH: f32 = 600.0;
 
 /// 挑选同分类且星数最高的应用（不含自身）作为右侧同类小图标。

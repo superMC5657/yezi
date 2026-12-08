@@ -1,8 +1,8 @@
-//! Star 同步会话状态域与 L1/L2 索引缓存（对标 `starredMemory.ts` + `starredCache.ts` + `ui.starred.opts`）。
+//! Star 同步会话状态域与 L1/L2 索引缓存。
 //!
 //! - 私有查询键 `@me:<login>` 与普通公开查询隔离；
 //! - 登出、401 失效或切换账号时立即清空所有 `@me:` 私有内存缓存及关联卡片；
-//! - 持久化选项改存 SQLite `ui_prefs`（`ui.starred.opts`）。
+//! - 列表选项持久化于 SQLite `ui_prefs`（`ui.starred.opts`）。
 
 use crate::stores::search_store::{SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS};
 use serde::{Deserialize, Serialize};

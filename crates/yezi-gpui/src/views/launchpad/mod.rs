@@ -50,7 +50,7 @@ fn sort_label_key(mode: LaunchpadSortMode) -> &'static str {
     }
 }
 
-/// 广场卡片栅格单列最小宽度（对齐基线 `grid-template-columns: repeat(auto-fill, minmax(320px, 1fr))`）。
+/// 广场卡片栅格单列最小宽度（按可用宽度自动填充列数）。
 pub const LAUNCHPAD_CARD_MIN_WIDTH: f32 = 320.0;
 const LAUNCHPAD_GRID_GAP: f32 = 12.0;
 

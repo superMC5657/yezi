@@ -1,4 +1,4 @@
-//! 应用合集构建与 Markdown 清单生成（对标 `main:src/utils/collectionShare.ts`）。
+//! 应用合集构建与 Markdown 清单生成。
 
 use crate::i18n::Locale;
 use crate::utils::app_helper::build_app_repo_url;

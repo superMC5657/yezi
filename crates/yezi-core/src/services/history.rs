@@ -178,7 +178,7 @@ pub fn export_backup_to(
     Ok(out_path.to_path_buf())
 }
 
-// 手动跨设备同步（导入侧；导出由 UI 经 getters 组装）
+// 手动跨设备同步：导入侧（导出见 `export_backup_to`）
 
 /// 合并式导入用户数据：只增不删；
 /// 设置项仅接受白名单（主题/语言/缓存保鲜期/关注频率）。

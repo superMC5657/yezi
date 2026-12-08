@@ -1,4 +1,4 @@
-//! GitHub Star 同步流（`StarredFeed`，对标 `StarredFeed.tsx` + `useStarredFeed.ts` + ADR-0026/0027）。
+//! GitHub Star 同步流（`StarredFeed`，见 ADR-0026 / ADR-0027）。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

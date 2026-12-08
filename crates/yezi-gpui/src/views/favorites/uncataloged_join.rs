@@ -1,4 +1,4 @@
-//! 未收录/被隐藏收藏与关注条目水合（对标 `favoritesUncataloged.ts`）：
+//! 未收录/被隐藏收藏与关注条目水合：
 //! 对 `favorite_ids ∪ watched_ids` 中不在 `full_merged_catalog_apps` 内的条目，
 //! 零网络调用 `get_cached_app_details_batch`（带 `CatalogService` 回退与确认图标叠加）与 `get_repo_cards_batch`
 //! 补全富卡元数据，保证被 `is_hidden` 隐藏的收录项不退化为空壳。

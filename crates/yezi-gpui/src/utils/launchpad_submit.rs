@@ -1,4 +1,4 @@
-//! 广场投稿向导表单校验、GitHub Issue URL 拼接与实时卡片预览构造（对标 `main:src/utils/launchpadSubmit.ts`）。
+//! 广场投稿向导表单校验、GitHub Issue URL 拼接与实时卡片预览构造。
 
 use yezi_core::config::get_project_config;
 use yezi_core::launchpad::{LaunchpadEntry, LaunchpadMaker, LaunchpadPreflightResult};

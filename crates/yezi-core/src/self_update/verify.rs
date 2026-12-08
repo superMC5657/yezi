@@ -24,7 +24,7 @@ pub fn self_update_cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("cache").join("self-update")
 }
 
-/// 将 Tauri / config.toml 中的 base64 公钥文本解码为 [`minisign_verify::PublicKey`]。
+/// 将 `config.toml` 中的 base64 公钥文本（与 Tauri 稳定版 updater 同格式）解码为 [`minisign_verify::PublicKey`]。
 pub fn decode_public_key(pubkey_b64: &str) -> Result<PublicKey, SelfUpdateError> {
     let text = decode_base64_utf8(pubkey_b64, "minisign 公钥")?;
     PublicKey::decode(text.trim())

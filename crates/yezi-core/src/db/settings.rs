@@ -129,7 +129,7 @@ pub(crate) fn get_or_config<T>(
         .unwrap_or_else(fallback)
 }
 
-/// GPUI 界面偏好键名常量（替代原 WebView `localStorage` 键）。
+/// GPUI 界面偏好键名常量（`ui_prefs` 表，独立于 `user_settings` 与备份导入导出白名单）。
 pub const UI_PREF_PLATFORM_FILTER: &str = "ui.filter.platforms";
 pub const UI_PREF_TRENDS_OPTS: &str = "ui.trends.opts";
 pub const UI_PREF_STARRED_OPTS: &str = "ui.starred.opts";

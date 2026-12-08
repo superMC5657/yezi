@@ -1,5 +1,5 @@
-//! 最新入库视图（`LatestView`）：7d / 30d / 90d 时间窗、后端 `allowedIds` 预过滤分页、
-//! `matched_ids` 侧栏平台分布上报、精确 `<CountBadge>` 与空态分流。
+//! 最新入库视图（`LatestView`）：7d / 30d / 90d 时间窗、后端 `allowed_ids` 预过滤分页、
+//! `matched_ids` 侧栏平台分布上报、精确 `CountBadge` 与空态分流。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -68,7 +68,7 @@ pub fn compute_window_platform_counts(
     select_platform_counts(&rows, resolved_other_ids)
 }
 
-/// 构造传给后端 `get_latest_catalog_apps` 的 `allowedIds`：空选择时返回 `Some(vec![])`（绝不传 `None`）。
+/// 构造传给后端 `get_latest_catalog_apps` 的 `allowed_ids`：空选择时返回 `Some(vec![])`（绝不传 `None`）。
 pub fn allowed_ids_for_store(store: &AppStore) -> (Vec<String>, String) {
     let mut ids: Vec<String> = store
         .catalog_platform_filtered_apps()

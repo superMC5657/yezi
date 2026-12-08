@@ -13,14 +13,14 @@ pub struct IconsArgs {
     pub output_dir: Option<PathBuf>,
 }
 
-/// Icon cut source variant matching `gpui-baseline:scripts/gen-app-icon.mjs`.
+/// Icon cut source variant: `Master` renders `app-icon.svg`, `Small` renders the simplified `app-icon-small.svg` for tiny sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconCut {
     Master,
     Small,
 }
 
-/// Desktop PNG output specification matching `gpui-baseline:src-tauri/icons/`.
+/// Desktop PNG output specification.
 #[derive(Debug, Clone, Copy)]
 pub struct PngIconSpec {
     pub filename: &'static str,
@@ -28,7 +28,7 @@ pub struct PngIconSpec {
     pub cut: IconCut,
 }
 
-/// All desktop PNG files produced under `packaging/icons/` matching `gpui-baseline:src-tauri/icons/`.
+/// All desktop PNG files produced under `packaging/icons/`.
 pub const DESKTOP_PNG_SPECS: &[PngIconSpec] = &[
     PngIconSpec {
         filename: "32x32.png",

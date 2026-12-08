@@ -13,7 +13,7 @@ pub struct CategoryMeta {
     pub desc_key: &'static str,
 }
 
-/// 官方 10 大功能分类（与 `CONTEXT.md` 及基线 `CategoriesView.tsx` 对齐）。
+/// 官方 10 大功能分类（与 `CONTEXT.md` 对齐）。
 pub const CATEGORY_DEFINITIONS: [CategoryMeta; 10] = [
     CategoryMeta {
         id: "dev",

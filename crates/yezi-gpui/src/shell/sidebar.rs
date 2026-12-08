@@ -1,4 +1,4 @@
-//! 可折叠侧边栏（对标基线 `Sidebar.tsx` + `layout-sidebar.css`）：
+//! 可折叠侧边栏：
 //! 发现 / 管理 / 平台三分组（严格遍历 `VIEW_TYPES`）、`hide_zero` `CountBadge`、3×2 平台筛选芯片与底部账号胶囊。
 
 use crate::assets::YeziIcon;
@@ -498,7 +498,7 @@ impl Render for Sidebar {
             .px(px(if collapsed { 4.0 } else { 8.0 }))
             .py(px(8.0))
             .gap(px(2.0))
-            // Group 1: Discovery
+            // 发现
             .when(!collapsed, |this| {
                 this.child(
                     div()
@@ -519,7 +519,7 @@ impl Render for Sidebar {
                     .mx(px(if collapsed { 8.0 } else { 6.0 }))
                     .bg(palette.border_subtle),
             )
-            // Group 2: Assets
+            // 管理
             .when(!collapsed, |this| {
                 this.child(
                     div()
@@ -540,7 +540,7 @@ impl Render for Sidebar {
                     .mx(px(if collapsed { 8.0 } else { 6.0 }))
                     .bg(palette.border_subtle),
             )
-            // Group 3: Platforms
+            // 平台
             .when(!collapsed, |this| {
                 let all_tip: SharedString = t(locale, "nav.platforms_show_all").into();
                 this.child(

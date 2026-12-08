@@ -1,4 +1,4 @@
-//! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆（对标基线 `ViewShell.tsx` + `useViewScrollMemory.ts`）。
+//! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
 use crate::stores::{AppStore, AssetImageCache, IconStore, ViewType};
 use crate::theme::YeziTheme;
@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// 内容区最大宽度（与 `layout-content.css` `max-width: min(100%, 1600px)` 一致）。
+/// 内容区最大宽度（`min(100%, 1600px)`）。
 pub const CONTENT_MAX_WIDTH: f32 = 1600.0;
 
 /// 距底部小于等于该像素值视为「接近底部」，触发 `AppEvent::ViewNearBottom`。
@@ -74,7 +74,7 @@ struct GlobalViewShell(WeakEntity<ViewShell>);
 
 impl Global for GlobalViewShell {}
 
-/// 纯滚动位置记忆状态（对标 `useViewScrollMemory`：`home` 搜索态不记位置且进入归零）。
+/// 纯滚动位置记忆状态（`home` 搜索态不记位置且进入归零）。
 #[derive(Debug, Clone)]
 pub struct ViewScrollMemory {
     active_view: ViewType,

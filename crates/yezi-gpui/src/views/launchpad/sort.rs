@@ -1,4 +1,4 @@
-//! 广场排序与时间解析工具（严格对齐 `sortLaunchpad.ts` 公式）。
+//! 广场排序与时间解析工具。
 
 use yezi_core::launchpad::LaunchpadEntry;
 
@@ -77,7 +77,7 @@ fn launched_ms(entry: &LaunchpadEntry) -> f64 {
     parse_iso_timestamp_ms(&entry.launched_at).unwrap_or(0.0)
 }
 
-/// 按首发时间衰减的推荐热度分（精确对齐 `sortLaunchpad.ts`）。
+/// 按首发时间衰减的推荐热度分。
 pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
     let age_days = ((now_ms - launched_ms(entry)) / DAY_MS).max(0.0);
     let numerator = 10.0

@@ -84,7 +84,7 @@ impl ViewRouter {
         Self::default()
     }
 
-    /// 预注册全量主窗口视图（Group 3 六大发现/内容视图 + Group 4 四大管理/设置视图），均按首次访问惰性创建。
+    /// 预注册全量主窗口视图（六个发现/内容视图 + 四个管理/设置视图），均按首次访问惰性创建。
     pub fn with_all_routes() -> Self {
         let installed: Rc<RefCell<Option<Entity<installed::InstalledView>>>> =
             Rc::new(RefCell::new(None));
@@ -134,7 +134,7 @@ impl ViewRouter {
             })
     }
 
-    /// 预注册 Group 3 六大发现与内容视图（精选、搜索结果、最新入库、分类、趋势榜、广场），均按首次访问惰性创建，确保 `Launchpad` 等按需视图不在启动阶段发起请求。
+    /// 预注册六个发现与内容视图（精选、搜索结果、最新入库、分类、趋势榜、广场），均按首次访问惰性创建，确保 `Launchpad` 等按需视图不在启动阶段发起请求。
     pub fn with_discovery_routes() -> Self {
         let featured: Rc<RefCell<Option<Entity<featured::FeaturedView>>>> =
             Rc::new(RefCell::new(None));
@@ -202,7 +202,7 @@ impl ViewRouter {
             })
     }
 
-    /// 注册或替换某个视图路由的渲染构建器（供 Group 3 / 4 接入）。
+    /// 注册或替换某个视图路由的渲染构建器。
     pub fn register(
         &mut self,
         route: ViewRoute,

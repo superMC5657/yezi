@@ -1,4 +1,4 @@
-//! 应用合集构建与分享弹窗（`CollectionShareModal`，对标 `main:src/components/CollectionShareModal.tsx`）。
+//! 应用合集构建与分享弹窗（`CollectionShareModal`）。
 
 use crate::assets::YeziIcon;
 use crate::components::{

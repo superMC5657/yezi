@@ -1,4 +1,4 @@
-//! 「我的应用」纯领域模型与筛选/统计/排序推导（对标 `manageModel.ts`）。
+//! 「我的应用」纯领域模型与筛选/统计/排序推导。
 
 use crate::stores::DownloadTaskItem;
 use std::collections::HashMap;

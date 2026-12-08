@@ -1,4 +1,4 @@
-//! 版本控制规则管理弹窗（`RulesManagerModal`，对标 `main:src/components/RulesManagerModal.tsx`）。
+//! 版本控制规则管理弹窗（`RulesManagerModal`）。
 //!
 //! 严格遵守：
 //! - `docs/count-display.md`：标题不挂数字角标，数量落在 5 个分段 Tab 的 `<CountLabel>` 上；
