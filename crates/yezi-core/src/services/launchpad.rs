@@ -53,10 +53,7 @@ pub async fn get_launchpad_feed(
     force_refresh: bool,
 ) -> crate::AppResult<LaunchpadFeedResponse> {
     let feed = state
-        .scope(crate::launchpad::feed::load_feed(
-            state,
-            force_refresh,
-        ))
+        .scope(crate::launchpad::feed::load_feed(state, force_refresh))
         .await?;
     let token = state.active_github_token();
     state

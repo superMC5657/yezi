@@ -29,6 +29,10 @@ fn test_base64_decode_roundtrip_and_validation() {
     assert!(base64_decode("abc").is_err());
     assert!(base64_decode("a==a").is_err());
     assert!(base64_decode("!!!!").is_err());
+    assert_eq!(base64_decode(" Zm9v\r\nYmFy\t").unwrap(), b"foobar");
+    assert_eq!(base64_decode("Zh==").unwrap(), b"f");
+    assert!(base64_decode("Zg").is_err());
+    assert!(base64_decode("Zg==Zg==").is_err());
 }
 
 #[test]

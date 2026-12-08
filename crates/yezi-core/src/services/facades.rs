@@ -187,8 +187,7 @@ pub struct DetailFacade {
 
 impl DetailFacade {
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {
-        super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh)
-            .await
+        super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh).await
     }
 
     pub async fn get_similar_apps(
@@ -220,8 +219,7 @@ impl DetailFacade {
         id: &str,
         force_refresh: bool,
     ) -> AppResult<crate::models::PlatformsLiteResult> {
-        super::catalog_detail::get_platforms_lite(&self.state, id.to_string(), force_refresh)
-            .await
+        super::catalog_detail::get_platforms_lite(&self.state, id.to_string(), force_refresh).await
     }
 
     pub async fn get_cached_app_details_batch(
@@ -403,8 +401,7 @@ pub struct UpdatesFacade {
 
 impl UpdatesFacade {
     pub async fn check_for_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
-        super::updates_check::check_for_updates(&self.events, &self.state, force_refresh)
-            .await
+        super::updates_check::check_for_updates(&self.events, &self.state, force_refresh).await
     }
 
     pub fn get_cached_updates(&self) -> AppResult<Vec<UpdateItem>> {

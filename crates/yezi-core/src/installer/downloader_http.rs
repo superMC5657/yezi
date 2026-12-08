@@ -150,20 +150,20 @@ impl DownloadRegistry {
 }
 
 /// 下载临时文件守卫：持有 `.tmp` 路径直至成功 rename；Future 被取消或任意错误提前返回时
-/// 由 `Drop` 尽力删除，杜绝半成品 `.tmp` 残留。
-struct TempFileGuard(Option<PathBuf>);
+/// 由 `Drop` 尽力删除，杜绝半成品 `.tmp` 残留。安装包下载与客户端自更新共用。
+pub(crate) struct TempFileGuard(Option<PathBuf>);
 
 impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self(Some(path))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.0.as_deref().unwrap_or_else(|| Path::new(""))
     }
 
     /// 临时文件已转正（rename 成功），不再清理。
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }

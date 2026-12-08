@@ -76,10 +76,7 @@ fn record_catalog_sync_cycle(db: &crate::db::Database, url: &str, cycle_day: &st
 }
 
 /// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
-pub async fn sync_catalog(
-    state: &AppState,
-    force: bool,
-) -> crate::AppResult<SyncCatalogResult> {
+pub async fn sync_catalog(state: &AppState, force: bool) -> crate::AppResult<SyncCatalogResult> {
     run_sync_catalog(state, force).await
 }
 

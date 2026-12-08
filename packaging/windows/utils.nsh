@@ -89,105 +89,66 @@ FunctionEnd
   Call CheckIfAppIsRunningFn
 !macroend
 
-Function CheckIfAppIsRunningFn
-  Exch $R9 ; exeName
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  StrCpy $2 0 ; grace polls before the first taskkill (passive/silent/update)
-  StrCpy $3 0 ; taskkill attempts, each followed by a re-check of the process list
-
-  loop:
-    nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq $R9" /NH'
-    Pop $0
-    Pop $1
-    ${StrLoc} $0 $1 "$R9" ">"
-    ${If} $0 != ""
-      ${If} $PassiveMode = 1
-      ${OrIf} ${Silent}
-      ${OrIf} $UpdateMode = 1
-        ; Give self-update caller a brief moment to exit cleanly before terminating.
-        ${If} $2 < 4
-          IntOp $2 $2 + 1
-          Sleep 400
-          Goto loop
-        ${EndIf}
-        ${If} $3 >= ${APP_KILL_MAX_ATTEMPTS}
-          MessageBox MB_OK|MB_ICONSTOP "$(appCloseFailed)" /SD IDOK
-          Abort
-        ${EndIf}
-        IntOp $3 $3 + 1
-        nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 500
-        Goto loop
-      ${Else}
-        MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(appRunningClose)" IDYES kill_running
-        Abort
-        kill_running:
-        nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 500
-        Goto loop
-      ${EndIf}
-    ${EndIf}
-
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-  Pop $R9
-FunctionEnd
-
 !macro un_CheckIfAppIsRunning exeName productName
   Push "${exeName}"
   Call un.CheckIfAppIsRunningFn
 !macroend
 
-Function un.CheckIfAppIsRunningFn
-  Exch $R9 ; exeName
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  StrCpy $2 0 ; grace polls before the first taskkill (passive/silent/update)
-  StrCpy $3 0 ; taskkill attempts, each followed by a re-check of the process list
+; Emits the installer (UN="") or uninstaller (UN="un.") variant of the running-app check.
+!macro CHECK_IF_APP_IS_RUNNING_FN UN
+  Function ${UN}CheckIfAppIsRunningFn
+    Exch $R9 ; exeName
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    StrCpy $2 0 ; grace polls before the first taskkill (passive/silent/update)
+    StrCpy $3 0 ; taskkill attempts, each followed by a re-check of the process list
 
-  loop:
-    nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq $R9" /NH'
-    Pop $0
-    Pop $1
-    ${UnStrLoc} $0 $1 "$R9" ">"
-    ${If} $0 != ""
-      ${If} $PassiveMode = 1
-      ${OrIf} ${Silent}
-      ${OrIf} $UpdateMode = 1
-        ; Give self-update caller a brief moment to exit cleanly before terminating.
-        ${If} $2 < 4
-          IntOp $2 $2 + 1
-          Sleep 400
+    loop:
+      nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq $R9" /NH'
+      Pop $0
+      Pop $1
+      !if "${UN}" == "un."
+        ${UnStrLoc} $0 $1 "$R9" ">"
+      !else
+        ${StrLoc} $0 $1 "$R9" ">"
+      !endif
+      ${If} $0 != ""
+        ${If} $PassiveMode = 1
+        ${OrIf} ${Silent}
+        ${OrIf} $UpdateMode = 1
+          ; Give self-update caller a brief moment to exit cleanly before terminating.
+          ${If} $2 < 4
+            IntOp $2 $2 + 1
+            Sleep 400
+            Goto loop
+          ${EndIf}
+          ${If} $3 >= ${APP_KILL_MAX_ATTEMPTS}
+            MessageBox MB_OK|MB_ICONSTOP "$(appCloseFailed)" /SD IDOK
+            Abort
+          ${EndIf}
+          IntOp $3 $3 + 1
+          nsExec::ExecToLog 'taskkill /F /IM "$R9"'
+          Sleep 500
+          Goto loop
+        ${Else}
+          MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(appRunningClose)" IDYES kill_running
+          Abort
+          kill_running:
+          nsExec::ExecToLog 'taskkill /F /IM "$R9"'
+          Sleep 500
           Goto loop
         ${EndIf}
-        ${If} $3 >= ${APP_KILL_MAX_ATTEMPTS}
-          MessageBox MB_OK|MB_ICONSTOP "$(appCloseFailed)" /SD IDOK
-          Abort
-        ${EndIf}
-        IntOp $3 $3 + 1
-        nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 500
-        Goto loop
-      ${Else}
-        MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(appRunningClose)" IDYES kill_running
-        Abort
-        kill_running:
-        nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 500
-        Goto loop
       ${EndIf}
-    ${EndIf}
 
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-  Pop $R9
-FunctionEnd
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+    Pop $R9
+  FunctionEnd
+!macroend
+
+!insertmacro CHECK_IF_APP_IS_RUNNING_FN ""
+!insertmacro CHECK_IF_APP_IS_RUNNING_FN "un."

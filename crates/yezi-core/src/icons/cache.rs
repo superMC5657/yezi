@@ -22,61 +22,19 @@ impl<'a> IconRef<'a> {
     }
 }
 
+/// 标准字母表、要求规范填充；放宽尾随位以兼容非规范编码器产出的 data URI。
+const DATA_URI_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
+
 /// 解码标准 Base64 字符串（忽略 ASCII 空白，仅用于验证/落盘入站 `data:image/` URI）。
 pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-
+    use base64::Engine as _;
     let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if cleaned.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !cleaned.len().is_multiple_of(4) {
-        return Err("无效的 base64 长度".to_string());
-    }
-    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    let (chunks, _) = cleaned.as_chunks::<4>();
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let is_last = (idx + 1) * 4 == cleaned.len();
-        let a = val(chunk[0]).ok_or_else(|| "无效的 base64 字符".to_string())?;
-        let b = val(chunk[1]).ok_or_else(|| "无效的 base64 字符".to_string())?;
-        let pad_c = chunk[2] == b'=';
-        let pad_d = chunk[3] == b'=';
-        if (pad_c || pad_d) && !is_last {
-            return Err("无效的 base64 填充位置".to_string());
-        }
-        if pad_c && !pad_d {
-            return Err("无效的 base64 填充".to_string());
-        }
-        let c = if pad_c {
-            0
-        } else {
-            val(chunk[2]).ok_or_else(|| "无效的 base64 字符".to_string())?
-        };
-        let d = if pad_d {
-            0
-        } else {
-            val(chunk[3]).ok_or_else(|| "无效的 base64 字符".to_string())?
-        };
-        let triple =
-            (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
-        out.push(((triple >> 16) & 0xff) as u8);
-        if !pad_c {
-            out.push(((triple >> 8) & 0xff) as u8);
-        }
-        if !pad_d {
-            out.push((triple & 0xff) as u8);
-        }
-    }
-    Ok(out)
+    DATA_URI_BASE64
+        .decode(cleaned)
+        .map_err(|e| format!("无效的 base64: {e}"))
 }
 
 /// 解码并验图 `data:image/<mime>;base64,<payload>` URI。

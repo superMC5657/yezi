@@ -1,4 +1,5 @@
 use super::{PendingClientUpdate, SelfUpdateError};
+use crate::installer::downloader_http::TempFileGuard;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use futures_util::StreamExt;
@@ -314,26 +315,5 @@ fn sanitize_asset_filename(asset_name: Option<&str>, url: &str) -> String {
         "yezi-update.bin".to_string()
     } else {
         clean
-    }
-}
-
-/// 临时文件 RAII 守卫：未转正前任何提前返回/错误/取消均尽力删除 `.tmp` 文件。
-struct TempFileGuard(Option<PathBuf>);
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self(Some(path))
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
