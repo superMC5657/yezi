@@ -11,6 +11,8 @@ pub enum InstalledFilterTabId {
     All,
     Updatable,
     Frozen,
+    /// 已隐藏（`is_hidden` 规则）应用：其余签恒排除，仅在此签可见并可取消隐藏。
+    Hidden,
     Downloads,
 }
 
@@ -20,6 +22,7 @@ impl InstalledFilterTabId {
             Self::All => "all",
             Self::Updatable => "updatable",
             Self::Frozen => "frozen",
+            Self::Hidden => "hidden",
             Self::Downloads => "downloads",
         }
     }
@@ -28,6 +31,7 @@ impl InstalledFilterTabId {
         match raw {
             "updatable" => Self::Updatable,
             "frozen" => Self::Frozen,
+            "hidden" => Self::Hidden,
             "downloads" => Self::Downloads,
             _ => Self::All,
         }
@@ -107,6 +111,7 @@ pub struct InstalledRuleStats {
     pub all_count: usize,
     pub updatable_count: usize,
     pub frozen_count: usize,
+    pub hidden_count: usize,
 }
 
 pub fn build_rules_map(rules: &[UpdateRule]) -> HashMap<String, UpdateRule> {
@@ -179,7 +184,7 @@ pub fn select_updatable_installed(
     out
 }
 
-/// 统计当前可见集下的 `全部 / 更新 / 锁定` 数量（排除 `is_hidden`）。
+/// 统计当前可见集下的 `全部 / 更新 / 锁定` 数量（排除 `is_hidden`）与 `已隐藏` 数量。
 pub fn compute_installed_stats(
     installed_apps: &[InstalledApp],
     rules_by_id: &HashMap<String, UpdateRule>,
@@ -187,11 +192,13 @@ pub fn compute_installed_stats(
 ) -> InstalledRuleStats {
     let mut all_count = 0usize;
     let mut frozen_count = 0usize;
+    let mut hidden_count = 0usize;
 
     for app in installed_apps {
         let key = canonical_lookup_id(&app.app_id);
         let rule = rules_by_id.get(&key);
         if rule.is_some_and(|r| r.is_hidden) {
+            hidden_count += 1;
             continue;
         }
         all_count += 1;
@@ -207,7 +214,27 @@ pub fn compute_installed_stats(
         all_count,
         updatable_count,
         frozen_count,
+        hidden_count,
     }
+}
+
+/// 按签选出参与侧栏平台分布上报的已安装应用：`已隐藏` 签只统计隐藏项，其余签统计未隐藏项。
+pub fn select_platform_scope_apps(
+    installed_apps: &[InstalledApp],
+    rules_by_id: &HashMap<String, UpdateRule>,
+    tab: InstalledFilterTabId,
+) -> Vec<InstalledApp> {
+    let want_hidden = tab == InstalledFilterTabId::Hidden;
+    installed_apps
+        .iter()
+        .filter(|a| {
+            let hidden = rules_by_id
+                .get(&canonical_lookup_id(&a.app_id))
+                .is_some_and(|r| r.is_hidden);
+            hidden == want_hidden
+        })
+        .cloned()
+        .collect()
 }
 
 pub fn matches_installed_search(
@@ -245,7 +272,8 @@ pub fn filter_and_sort_installed_apps(
         .filter(|app| {
             let key = canonical_lookup_id(&app.app_id);
             let rule = rules_by_id.get(&key);
-            if rule.is_some_and(|r| r.is_hidden) {
+            let is_hidden = rule.is_some_and(|r| r.is_hidden);
+            if is_hidden != (tab == InstalledFilterTabId::Hidden) {
                 return false;
             }
             match tab {
@@ -260,6 +288,7 @@ pub fn filter_and_sort_installed_apps(
                         return false;
                     }
                 }
+                InstalledFilterTabId::Hidden => {}
                 InstalledFilterTabId::Downloads => return false,
             }
             matches_installed_search(app, catalog_by_id, search_query)
@@ -519,5 +548,59 @@ mod tests {
         let updatable = select_updatable_installed(&installed, &rules, &updates);
         assert_eq!(updatable.len(), 1);
         assert_eq!(updatable[0].app_id, "acme/alpha");
+    }
+
+    #[test]
+    fn hidden_tab_lists_only_hidden_apps_and_scopes_platform_report() {
+        let installed = vec![
+            sample_installed(
+                "acme/alpha",
+                "Alpha",
+                "1.0",
+                VersionSource::Manual,
+                "msi",
+                10,
+            ),
+            sample_installed(
+                "acme/gamma",
+                "Gamma",
+                "1.0",
+                VersionSource::Manual,
+                "msi",
+                20,
+            ),
+        ];
+        let rules = build_rules_map(&[sample_rule("acme/gamma", false, true)]);
+        let updates = HashMap::new();
+        let catalog = HashMap::new();
+
+        let stats = compute_installed_stats(&installed, &rules, &updates);
+        assert_eq!((stats.all_count, stats.hidden_count), (1, 1));
+
+        let hidden_rows = filter_and_sort_installed_apps(
+            &installed,
+            &catalog,
+            &rules,
+            &updates,
+            InstalledFilterTabId::Hidden,
+            "",
+            InstalledSortOrder::Recent,
+        );
+        assert_eq!(hidden_rows.len(), 1);
+        assert_eq!(hidden_rows[0].app_id, "acme/gamma");
+        assert_eq!(
+            InstalledFilterTabId::from_key("hidden"),
+            InstalledFilterTabId::Hidden
+        );
+
+        let scope_hidden =
+            select_platform_scope_apps(&installed, &rules, InstalledFilterTabId::Hidden);
+        assert_eq!(scope_hidden.len(), 1);
+        assert_eq!(scope_hidden[0].app_id, "acme/gamma");
+        for tab in [InstalledFilterTabId::All, InstalledFilterTabId::Downloads] {
+            let scope = select_platform_scope_apps(&installed, &rules, tab);
+            assert_eq!(scope.len(), 1);
+            assert_eq!(scope[0].app_id, "acme/alpha");
+        }
     }
 }

@@ -427,7 +427,8 @@
       "license_osi": "Only OSI-approved licenses are accepted",
       "license_gate_unavailable": "License allowlist not loaded yet, submit validation unavailable. Please retry later.",
       "pr_url_scheme": "Submission URL must be an https link",
-      "already_submitted": "Already submitted, cannot resubmit: {{id}}"
+      "already_submitted": "Already submitted, cannot resubmit: {{id}}",
+      "forge_unsupported": "Drafts only support GitHub owner/repo for now; other forges are not supported"
     },
     "sections": {
       "coords": "Repository & Identifiers",
@@ -444,7 +445,12 @@
     "autofill_ok": "Auto-filled basic info from repository",
     "field_forge": "Host",
     "field_forge_host": "Self-hosted domain (optional)",
-    "field_alternatives": "Alternative to (comma separated)"
+    "field_alternatives": "Alternative to (comma separated)",
+    "license_ok": "License check passed: {{license}}",
+    "field_publishers": "Publishers (comma separated)",
+    "field_install_dirs": "Install directories (comma separated)",
+    "field_search_subdirs": "Search subdirectories (comma separated)",
+    "unsaved_discard_hint": "This draft has unsaved changes; repeat the action to discard them"
   },
   "installed": {
     "rules": "Rules",
@@ -562,7 +568,9 @@
     "download_status_tampered": "Tampered file blocked",
     "download_verified_badge": "SHA-256 Verified",
     "download_unverified_badge": "Unverified",
-    "open_folder_failed": "Failed to open folder: {{error}}"
+    "open_folder_failed": "Failed to open folder: {{error}}",
+    "download_status_verifying": "Verifying SHA-256...",
+    "hidden_empty_title": "No hidden apps"
   },
   "featured": {
     "empty_title": "No Cataloged Apps",

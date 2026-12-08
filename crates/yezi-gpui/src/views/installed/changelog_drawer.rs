@@ -1,12 +1,13 @@
 //! 更新日志展开抽屉（`ChangelogDrawer`）。
 
 use crate::assets::YeziIcon;
+use crate::components::MarkdownView;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -28,17 +29,7 @@ pub fn render_changelog_drawer(
             ("latest", update.latest_version.as_str()),
         ],
     );
-    let body = update.changelog.trim();
-    let lines: Vec<String> = if body.is_empty() {
-        Vec::new()
-    } else {
-        body.lines()
-            .map(str::trim_end)
-            .filter(|l| !l.trim().is_empty())
-            .take(40)
-            .map(str::to_string)
-            .collect()
-    };
+    let body = update.changelog.trim().to_string();
 
     v_flex()
         .id(SharedString::from(format!(
@@ -88,7 +79,7 @@ pub fn render_changelog_drawer(
                     }),
                 ),
         )
-        .when(lines.is_empty(), |this| {
+        .when(body.is_empty(), |this| {
             this.child(
                 div()
                     .text_size(theme.typography.sm)
@@ -96,16 +87,24 @@ pub fn render_changelog_drawer(
                     .child(t(locale, "installed.changelog_empty").to_string()),
             )
         })
-        .when(!lines.is_empty(), |this| {
-            this.child(v_flex().w_full().gap(px(4.0)).max_h(px(220.0)).children(
-                lines.into_iter().map(|line| {
-                    div()
-                        .text_size(theme.typography.sm)
-                        .text_color(palette.text_primary)
-                        .line_height(relative(1.45))
-                        .child(line)
-                }),
-            ))
+        .when(!body.is_empty(), |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "changelog-scroll-{}",
+                        update.app_id
+                    )))
+                    .w_full()
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .child(
+                        MarkdownView::new(
+                            SharedString::from(format!("changelog-md-{}", update.app_id)),
+                            body,
+                        )
+                        .scrollable(false),
+                    ),
+            )
         })
         .into_any_element()
 }

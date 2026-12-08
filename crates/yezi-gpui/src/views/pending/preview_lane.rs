@@ -10,7 +10,7 @@ use gpui::{
     IntoElement, ParentElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, IconName, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use yezi_core::github::models::CatalogItem;
 
 pub fn render_pending_preview_lane(
@@ -36,7 +36,7 @@ pub fn render_pending_preview_lane(
                     .ghost()
                     .xsmall()
                     .compact()
-                    .icon(Icon::new(IconName::ChevronLeft).size(px(13.0)))
+                    .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
                     .tooltip(t(locale, "pending.preview.expand"))
                     .on_click(on_toggle_collapse),
             )

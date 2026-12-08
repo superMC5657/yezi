@@ -11,7 +11,9 @@ use crate::stores::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use yezi_core::db::custom_apps::{is_allowed_license, CustomAppEntry, OFFICIAL_CATEGORIES};
-use yezi_core::forge::{canonical_app_id_from_parts, ForgeType, UniversalRepoCoord};
+use yezi_core::forge::{
+    canonical_app_id_from_parts, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
+};
 use yezi_core::github::models::CatalogItem;
 use yezi_core::models::{AppCore, AppSummary};
 use yezi_core::services::catalog_custom::LicenseAllowlist;
@@ -138,6 +140,27 @@ pub fn expected_canonical_id(
     .to_lowercase()
 }
 
+/// 从草稿 `id` 还原托管源与自定义宿主（GitHub 及默认宿主返回 `None`），供表单回显源站。
+pub fn forge_from_item_id(id: &str) -> (ForgeType, Option<String>) {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return (ForgeType::GitHub, None);
+    }
+    match RepositoryUrlParser::parse(trimmed) {
+        Some(coord) => {
+            let host = (coord.host != coord.forge.default_host()).then_some(coord.host);
+            (coord.forge, host)
+        }
+        None => (ForgeType::GitHub, None),
+    }
+}
+
+/// 草稿 `id` 是否为非 GitHub 托管源形态（core 草稿箱仅收录 GitHub `owner/repo`）。
+pub fn is_non_github_draft_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.contains(':') || forge_from_item_id(trimmed).0 != ForgeType::GitHub
+}
+
 pub fn is_official_category(cat: &str) -> bool {
     let trimmed = cat.trim();
     OFFICIAL_CATEGORIES.contains(&trimmed)
@@ -161,6 +184,9 @@ fn validate_identity(item: &CatalogItem) -> Option<&'static str> {
     let id = item.id.trim();
     if id.is_empty() {
         return Some("pending.errors.id_required");
+    }
+    if is_non_github_draft_id(id) {
+        return Some("pending.errors.forge_unsupported");
     }
     let expected = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
     if id != expected {
@@ -242,15 +268,7 @@ pub fn partition_pending_entries(
     entries: &[CustomAppEntry],
     selected_platforms: &BTreeSet<PlatformId>,
 ) -> PendingBuckets {
-    let all_platforms: BTreeSet<PlatformId> = [
-        PlatformId::Windows,
-        PlatformId::Macos,
-        PlatformId::Linux,
-        PlatformId::Other,
-    ]
-    .into_iter()
-    .collect();
-
+    let all_platforms = PlatformId::all_set();
     let total_counts = select_pending_group_counts(entries, &all_platforms);
     let filtered_counts = select_pending_group_counts(entries, selected_platforms);
 
@@ -302,8 +320,8 @@ pub fn pick_default_pending_bucket(buckets: &PendingBuckets) -> PendingBucket {
     }
 }
 
-/// 统计当前分组视角下的侧边栏平台分布：
-/// `Archived` 分组只统计已归档池；未归档三组统计全体未归档池，保证切换前三组时平台树稳定。
+/// 统计当前分组签内条目的侧边栏平台分布（6 平台全覆盖，不受平台筛选影响）；
+/// 收录池为空时返回 `None` 交还侧栏全局计数。
 pub fn compute_pending_platform_counts(
     entries: &[CustomAppEntry],
     active_bucket: PendingBucket,
@@ -314,15 +332,7 @@ pub fn compute_pending_platform_counts(
     }
     let scope_summaries: Vec<AppSummary> = entries
         .iter()
-        .filter(|e| {
-            let bucket = classify_pending_bucket(e);
-            match active_bucket {
-                PendingBucket::Archived => bucket == PendingBucket::Archived,
-                PendingBucket::Draft | PendingBucket::ToSubmit | PendingBucket::Submitted => {
-                    bucket != PendingBucket::Archived
-                }
-            }
-        })
+        .filter(|e| classify_pending_bucket(e) == active_bucket)
         .map(|e| AppSummary {
             core: AppCore {
                 id: e.id.clone(),
@@ -353,11 +363,7 @@ pub fn compute_pending_platform_counts(
         })
         .collect();
 
-    if scope_summaries.is_empty() {
-        None
-    } else {
-        Some(select_platform_counts(&scope_summaries, resolved_other_ids))
-    }
+    Some(select_platform_counts(&scope_summaries, resolved_other_ids))
 }
 
 pub fn make_blank_draft_item() -> CatalogItem {
@@ -575,6 +581,72 @@ mod tests {
             pick_default_pending_bucket(&buckets),
             PendingBucket::ToSubmit
         );
+    }
+
+    fn entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> CustomAppEntry {
+        let mut item = make_blank_draft_item();
+        item.id = id.to_string();
+        item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
+        CustomAppEntry {
+            id: id.to_string(),
+            item,
+            status: status.to_string(),
+            pr_url: None,
+            created_at: 1,
+            updated_at: 1,
+            archived,
+        }
+    }
+
+    #[test]
+    fn platform_counts_scope_to_active_tab_and_cover_mobile_platforms() {
+        let entries = vec![
+            entry("a/draft", "draft", false, &["android"]),
+            entry("a/collected", "collected", false, &["ios", "windows"]),
+            entry("a/archived", "submitted", true, &["linux"]),
+        ];
+        let none = HashSet::new();
+        let draft = compute_pending_platform_counts(&entries, PendingBucket::Draft, &none).unwrap();
+        assert_eq!((draft.android, draft.ios, draft.windows), (1, 0, 0));
+        let to_submit =
+            compute_pending_platform_counts(&entries, PendingBucket::ToSubmit, &none).unwrap();
+        assert_eq!(
+            (to_submit.ios, to_submit.windows, to_submit.android),
+            (1, 1, 0)
+        );
+        let submitted =
+            compute_pending_platform_counts(&entries, PendingBucket::Submitted, &none).unwrap();
+        assert_eq!(submitted, PlatformCounts::default());
+        assert_eq!(
+            compute_pending_platform_counts(&[], PendingBucket::Draft, &none),
+            None
+        );
+
+        let buckets = partition_pending_entries(&entries, &BTreeSet::new());
+        assert_eq!(buckets.total_counts.draft, 1);
+        assert_eq!(buckets.total_counts.to_submit, 1);
+        assert_eq!(buckets.filtered_counts.unarchived_total(), 0);
+    }
+
+    #[test]
+    fn non_github_forge_ids_fail_with_dedicated_error_and_restore_forge() {
+        let mut item = make_blank_draft_item();
+        item.owner = "acme".to_string();
+        item.repo = "atlas".to_string();
+        item.id = expected_canonical_id(ForgeType::Codeberg, None, "acme", "atlas");
+        assert_eq!(
+            validate_for_draft(&item).identity,
+            Some("pending.errors.forge_unsupported")
+        );
+        assert_eq!(forge_from_item_id(&item.id), (ForgeType::Codeberg, None));
+        let gitea = expected_canonical_id(ForgeType::Gitea, Some("git.example.com"), "a", "b");
+        assert_eq!(
+            forge_from_item_id(&gitea),
+            (ForgeType::Gitea, Some("git.example.com".to_string()))
+        );
+        assert_eq!(forge_from_item_id("acme/atlas"), (ForgeType::GitHub, None));
+        item.id = "acme/atlas".to_string();
+        assert!(validate_for_draft(&item).is_empty());
     }
 
     #[test]

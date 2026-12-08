@@ -26,6 +26,15 @@ fn mode_label_key(mode: DownloadTaskMode) -> &'static str {
     }
 }
 
+/// 字节已全部落地、尚未给出校验结论的在途任务处于 SHA-256「校验中」阶段。
+pub fn is_verifying_phase(task: &DownloadTaskItem) -> bool {
+    task.status == DownloadTaskStatus::Downloading
+        && !task.is_cancelling
+        && task.total_bytes > 0
+        && task.downloaded_bytes >= task.total_bytes
+        && task.verified.is_none()
+}
+
 pub fn render_download_task_row(
     task: &DownloadTaskItem,
     catalog_icon: Option<&str>,
@@ -53,6 +62,8 @@ pub fn render_download_task_row(
     let summary_text = if is_downloading {
         if task.is_cancelling {
             t(locale, "installed.download_status_cancelling").to_string()
+        } else if is_verifying_phase(task) {
+            t(locale, "installed.download_status_verifying").to_string()
         } else if task.total_bytes > 0 {
             format!(
                 "{} / {} · {:.1} MB/s",
@@ -359,5 +370,46 @@ pub fn render_download_status_icon(status: DownloadTaskStatus, theme: &YeziTheme
             .text_color(palette.status_danger)
             .into_any_element(),
         _ => div().into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(downloaded: u64, total: u64, verified: Option<bool>) -> DownloadTaskItem {
+        DownloadTaskItem {
+            app_id: "acme/tool".to_string(),
+            raw_app_id: "acme/tool".to_string(),
+            app_name: "Tool".to_string(),
+            icon: None,
+            icon_bg: None,
+            asset_name: "tool.zip".to_string(),
+            mode: DownloadTaskMode::Install,
+            status: DownloadTaskStatus::Downloading,
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            speed_bytes_per_sec: 0,
+            message: None,
+            is_cancelling: false,
+            custom_install_dir: None,
+            file_path: None,
+            sha256: None,
+            verified,
+            last_core_state: Some("downloading".to_string()),
+            started_at_ms: 0,
+            finished_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn verifying_phase_spans_full_bytes_until_verdict() {
+        assert!(!is_verifying_phase(&task(512, 1024, None)));
+        assert!(is_verifying_phase(&task(1024, 1024, None)));
+        assert!(!is_verifying_phase(&task(1024, 1024, Some(true))));
+        assert!(!is_verifying_phase(&task(0, 0, None)));
+        let mut cancelling = task(1024, 1024, None);
+        cancelling.is_cancelling = true;
+        assert!(!is_verifying_phase(&cancelling));
     }
 }

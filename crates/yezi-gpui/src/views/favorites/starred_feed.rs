@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use yezi_core::forge::canonical_lookup_id;
+use yezi_core::icons::IconLane;
 use yezi_core::models::{AppSummary, HydratedRepoCard};
 
 fn now_millis() -> u64 {
@@ -37,6 +38,30 @@ fn now_millis() -> u64 {
 /// 生成供底部提示与列表展示的已过滤 Star 数量（严格等于平台筛选后的可见卡片数）。
 pub fn starred_footer_count(filtered_rows: &[AppSummary]) -> usize {
     filtered_rows.len()
+}
+
+/// 「一键收藏」候选：已收录且尚未收藏的可见行 ID（按规范键去重）。
+pub fn favoritable_cataloged_ids(
+    filtered_rows: &[AppSummary],
+    favorite_ids: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    filtered_rows
+        .iter()
+        .filter(|r| r.core.is_cataloged == Some(true))
+        .map(|r| canonical_lookup_id(&r.core.id))
+        .filter(|k| !k.is_empty() && !favorite_ids.contains(k) && seen.insert(k.clone()))
+        .collect()
+}
+
+/// 滚底续拉仅在星标视图的「Star 同步」签前台时触发（收藏/关注签不发起在线分页，ADR-0019）。
+pub fn near_bottom_triggers_starred_paging(view: ViewType, starred_tab_active: bool) -> bool {
+    view == ViewType::Favorites && starred_tab_active
+}
+
+/// L2 快照恢复时每页的 `has_more`：非末页恒为 `true`，末页沿用信封 `has_more`。
+pub fn l2_page_has_more(page: u32, max_page: u32, envelope_has_more: bool) -> bool {
+    page < max_page || envelope_has_more
 }
 
 pub fn append_unique_starred_rows(
@@ -74,13 +99,19 @@ pub struct StarredFeed {
     error: Option<String>,
     query_gen: u64,
     auto_restored: bool,
+    /// 「Star 同步」签处于前台；仅此时响应 `ViewNearBottom` 续拉（收藏/关注签不偷跑在线分页）。
+    active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl StarredFeed {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = Locale::current(cx);
-        let initial_input = Self::load_initial_input(cx);
+        let saved_opts = Self::load_saved_opts(cx);
+        let initial_input = match &saved_opts {
+            Some(StarredOpts::User { username }) => username.clone(),
+            _ => String::new(),
+        };
         let input_clone = initial_input.clone();
         let username_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
@@ -123,7 +154,9 @@ impl StarredFeed {
                     }
                 }
             }
-            AppEvent::ViewNearBottom { view } if *view == ViewType::Favorites => {
+            AppEvent::ViewNearBottom { view }
+                if near_bottom_triggers_starred_paging(*view, this.active) =>
+            {
                 this.handle_load_more(cx);
             }
             _ => {}
@@ -163,26 +196,27 @@ impl StarredFeed {
             error: None,
             query_gen: 0,
             auto_restored: false,
+            active: false,
             _subscriptions: vec![sub_input, sub_events, sub_store],
         };
-        feed.try_restore_initial(cx);
+        feed.try_restore_initial(saved_opts.is_some(), cx);
         feed
     }
 
-    fn load_initial_input(cx: &App) -> String {
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return String::new();
-        };
+    /// 由 `FavoritesView` 同步「Star 同步」签是否处于前台。
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    fn load_saved_opts(cx: &App) -> Option<StarredOpts> {
+        let global = YeziGlobal::try_global(cx)?;
         let raw = global
             .core
             .settings()
             .ui_prefs_get(STARRED_OPTS_PREF_KEY)
             .ok()
             .flatten();
-        match StarredOpts::parse_json(raw.as_deref()) {
-            Some(StarredOpts::User { username }) => username,
-            _ => String::new(),
-        }
+        StarredOpts::parse_json(raw.as_deref())
     }
 
     fn persist_opts(&self, target: &StarredTarget, cx: &App) {
@@ -216,7 +250,8 @@ impl StarredFeed {
         cx.notify();
     }
 
-    fn try_restore_initial(&mut self, cx: &mut Context<Self>) {
+    /// 冷启动恢复：先查会话分页缓存，未命中且存有查询偏好时零网络读 SQLite L2 快照（ADR-0026 §2.5）。
+    fn try_restore_initial(&mut self, has_saved_opts: bool, cx: &mut Context<Self>) {
         if self.auto_restored {
             return;
         }
@@ -256,8 +291,20 @@ impl StarredFeed {
                 self.empty_pages = hit.memory.empty_pages;
                 self.page_ids = hit.memory.page_ids;
                 self.rows = hit.rows;
+                return;
             }
         }
+        if !has_saved_opts {
+            return;
+        }
+        let Some(target) = StarredTarget::resolve(&self.input_text, login.as_deref()) else {
+            return;
+        };
+        self.query_gen = self.query_gen.wrapping_add(1);
+        let gen = self.query_gen;
+        self.active_target = Some(target.clone());
+        self.query_key = Some(target.key.clone());
+        self.restore_from_l2(target, gen, false, cx);
     }
 
     pub fn query_key(&self) -> Option<&str> {
@@ -442,119 +489,171 @@ impl StarredFeed {
                 self.loading = true;
                 cx.notify();
 
-                // Read SQLite L2 snapshot first (zero network) before hitting GitHub.
-                if let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) {
-                    let target_for_l2 = target.clone();
-                    let cache_key_for_task = target_for_l2.key.clone();
-                    spawn_core(
-                        cx,
-                        async move {
-                            let cache = core
-                                .forge()
-                                .get_starred_feed_cache(&cache_key_for_task)
-                                .ok()
-                                .flatten();
-                            let Some(entry) = cache else {
-                                return (None, Vec::new(), false);
-                            };
-                            let Some(env) = StarredCacheEnvelope::parse(&entry.payload_json) else {
-                                return (None, Vec::new(), false);
-                            };
-                            let elapsed_ms =
-                                now_millis().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
-                            let is_fresh = elapsed_ms < STARRED_L2_TTL_MS;
-                            let all_ids: Vec<String> = env
-                                .pages
-                                .iter()
-                                .flat_map(|p| p.ids.iter().cloned())
-                                .collect();
-                            let hydrated: Vec<Option<HydratedRepoCard>> = core
-                                .detail()
-                                .get_repo_cards_batch(all_ids)
-                                .await
-                                .unwrap_or_default();
-                            (Some(env), hydrated, is_fresh)
-                        },
-                        move |this, (env_opt, hydrated, is_fresh), cx| {
-                            if this.query_gen != gen {
-                                return;
-                            }
-                            if let Some(env) = env_opt {
-                                let by_id: HashMap<String, HydratedRepoCard> = hydrated
-                                    .into_iter()
-                                    .flatten()
-                                    .map(|c| (canonical_lookup_id(&c.summary.core.id), c))
-                                    .collect();
-                                let mut restored_rows = Vec::new();
-                                let mut confirmed_other = Vec::new();
-                                let mut page_ids = Vec::new();
-                                let mut empty_pages = Vec::new();
-                                let mut max_page = 0u32;
-                                let now = now_millis();
-                                for p in env.pages {
-                                    max_page = max_page.max(p.page);
-                                    let mut p_rows = Vec::new();
-                                    let mut p_ids = Vec::new();
-                                    for id in p.ids {
-                                        if let Some(card) = by_id.get(&canonical_lookup_id(&id)) {
-                                            if card.confirmed_other {
-                                                confirmed_other.push(card.summary.core.id.clone());
-                                            }
-                                            p_ids.push(canonical_lookup_id(&card.summary.core.id));
-                                            p_rows.push(card.summary.clone());
-                                        }
-                                    }
-                                    if p_rows.is_empty() {
-                                        empty_pages.push(p.page);
-                                    } else {
-                                        let p_more = p.page < max_page || env.has_more;
-                                        this.app_store.update(cx, |s, _| {
-                                            s.starred_session.write_page(
-                                                &target_for_l2.key,
-                                                p.page,
-                                                &p_rows,
-                                                p_more,
-                                                now,
-                                            );
-                                        });
-                                        restored_rows =
-                                            append_unique_starred_rows(&restored_rows, &p_rows);
-                                        page_ids.push(StarredPageIds {
-                                            page: p.page,
-                                            ids: p_ids,
-                                        });
-                                    }
-                                }
-                                if !confirmed_other.is_empty() {
-                                    this.app_store.update(cx, |s, cx| {
-                                        s.confirm_platform_other_ids(&confirmed_other, cx);
-                                    });
-                                }
-                                if !restored_rows.is_empty() {
-                                    this.rows = restored_rows;
-                                    this.pages = max_page.max(1);
-                                    this.has_more = env.has_more;
-                                    this.page_ids = page_ids;
-                                    this.empty_pages = empty_pages;
-                                    this.remember_current(cx);
-                                    this.queue_icons_and_backfill(&this.rows.clone(), cx);
-                                    if is_fresh {
-                                        this.loading = false;
-                                        cx.notify();
-                                        return;
-                                    }
-                                }
-                            }
-                            this.fetch_first_page_from_network(target_for_l2, gen, false, cx);
-                        },
-                    )
-                    .detach();
-                    return;
-                }
+                self.restore_from_l2(target, gen, true, cx);
+                return;
             }
         }
 
         self.fetch_first_page_from_network(target, gen, resync, cx);
+    }
+
+    /// 零网络读 SQLite L2 快照并水合卡片；`sync_when_stale` 为真时快照缺失或过期再同步第 1 页。
+    fn restore_from_l2(
+        &mut self,
+        target: StarredTarget,
+        gen: u64,
+        sync_when_stale: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            self.loading = false;
+            return;
+        };
+        self.loading = true;
+        cx.notify();
+        let cache_key = target.key.clone();
+        spawn_core(
+            cx,
+            async move {
+                let cache = core
+                    .forge()
+                    .get_starred_feed_cache(&cache_key)
+                    .ok()
+                    .flatten();
+                let Some(entry) = cache else {
+                    return (None, Vec::new(), false);
+                };
+                let Some(env) = StarredCacheEnvelope::parse(&entry.payload_json) else {
+                    return (None, Vec::new(), false);
+                };
+                let elapsed_ms =
+                    now_millis().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
+                let is_fresh = elapsed_ms < STARRED_L2_TTL_MS;
+                let all_ids: Vec<String> = env
+                    .pages
+                    .iter()
+                    .flat_map(|p| p.ids.iter().cloned())
+                    .collect();
+                let hydrated: Vec<Option<HydratedRepoCard>> = core
+                    .detail()
+                    .get_repo_cards_batch(all_ids)
+                    .await
+                    .unwrap_or_default();
+                (Some(env), hydrated, is_fresh)
+            },
+            move |this, (env_opt, hydrated, is_fresh), cx| {
+                if this.query_gen != gen {
+                    return;
+                }
+                let mut restored_any = false;
+                if let Some(env) = env_opt {
+                    let by_id: HashMap<String, HydratedRepoCard> = hydrated
+                        .into_iter()
+                        .flatten()
+                        .map(|c| (canonical_lookup_id(&c.summary.core.id), c))
+                        .collect();
+                    let mut restored_rows = Vec::new();
+                    let mut confirmed_other = Vec::new();
+                    let mut page_ids = Vec::new();
+                    let mut empty_pages = Vec::new();
+                    let max_page = env.pages.iter().map(|p| p.page).max().unwrap_or(0);
+                    let now = now_millis();
+                    for p in env.pages {
+                        let mut p_rows = Vec::new();
+                        let mut p_ids = Vec::new();
+                        for id in p.ids {
+                            if let Some(card) = by_id.get(&canonical_lookup_id(&id)) {
+                                if card.confirmed_other {
+                                    confirmed_other.push(card.summary.core.id.clone());
+                                }
+                                p_ids.push(canonical_lookup_id(&card.summary.core.id));
+                                p_rows.push(card.summary.clone());
+                            }
+                        }
+                        if p_rows.is_empty() {
+                            empty_pages.push(p.page);
+                        } else {
+                            let p_more = l2_page_has_more(p.page, max_page, env.has_more);
+                            this.app_store.update(cx, |s, _| {
+                                s.starred_session.write_page(
+                                    &target.key,
+                                    p.page,
+                                    &p_rows,
+                                    p_more,
+                                    now,
+                                );
+                            });
+                            restored_rows = append_unique_starred_rows(&restored_rows, &p_rows);
+                            page_ids.push(StarredPageIds {
+                                page: p.page,
+                                ids: p_ids,
+                            });
+                        }
+                    }
+                    if !confirmed_other.is_empty() {
+                        this.app_store.update(cx, |s, cx| {
+                            s.confirm_platform_other_ids(&confirmed_other, cx);
+                        });
+                    }
+                    if !restored_rows.is_empty() {
+                        restored_any = true;
+                        this.rows = restored_rows;
+                        this.pages = max_page.max(1);
+                        this.has_more = env.has_more;
+                        this.page_ids = page_ids;
+                        this.empty_pages = empty_pages;
+                        this.remember_current(cx);
+                        this.queue_icons_and_backfill(&this.rows.clone(), cx);
+                    }
+                }
+                if sync_when_stale && !(restored_any && is_fresh) {
+                    this.fetch_first_page_from_network(target, gen, false, cx);
+                    return;
+                }
+                this.loading = false;
+                if !restored_any && !sync_when_stale {
+                    this.active_target = None;
+                    this.query_key = None;
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    /// 新查询：推进 Starred 图标通道水位丢弃上一查询的在途补图，待 core 分配世代后再钉住。
+    fn begin_icon_gate(&self, cx: &mut Context<Self>) {
+        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
+            icon_store.update(cx, |s, _| {
+                s.advance_starred_gate();
+                s.set_starred_gate(None);
+            });
+        }
+    }
+
+    fn pin_icon_gate(&self, lane_gen: u64, cx: &mut Context<Self>) {
+        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
+            icon_store.update(cx, |s, _| {
+                s.set_starred_gate(Some(lane_gen));
+            });
+        }
+    }
+
+    /// 将可见的已收录且未收藏的 Star 行批量加入收藏。
+    fn favorite_loaded_cataloged(&mut self, cx: &mut Context<Self>) {
+        let filtered = self.filtered_rows(cx);
+        let ids = {
+            let store = self.app_store.read(cx);
+            favoritable_cataloged_ids(&filtered, &store.library.favorite_ids)
+        };
+        if ids.is_empty() {
+            return;
+        }
+        self.app_store.update(cx, |s, cx| {
+            for id in &ids {
+                s.toggle_favorite(id, false, cx);
+            }
+        });
     }
 
     fn fetch_first_page_from_network(
@@ -569,28 +668,32 @@ impl StarredFeed {
             return;
         };
         self.loading = true;
+        self.begin_icon_gate(cx);
         cx.notify();
 
         let username = target.username.clone();
         spawn_core(
             cx,
             async move {
-                core.forge()
+                let res = core
+                    .forge()
                     .list_github_starred(
                         username.as_deref(),
                         Some(1),
                         Some(STARRED_PER_PAGE),
                         force_refresh,
                     )
-                    .await
+                    .await;
+                (res, IconLane::Starred.current())
             },
-            move |this, res, cx| {
+            move |this, (res, lane_gen), cx| {
                 if this.query_gen != gen {
                     return;
                 }
                 this.loading = false;
                 match res {
                     Ok(page_res) => {
+                        this.pin_icon_gate(lane_gen, cx);
                         this.app_store.update(cx, |s, cx| {
                             s.starred_session.mark_network_synced(&target.key);
                             if !page_res.confirmed_other_ids.is_empty() {
@@ -739,16 +842,24 @@ impl Render for StarredFeed {
         let total_loaded = self.rows.len();
         let filtered_count = starred_footer_count(&filtered_rows);
 
+        let favoritable_count = {
+            let store = self.app_store.read(cx);
+            favoritable_cataloged_ids(&filtered_rows, &store.library.favorite_ids).len()
+        };
         let cards: Vec<AnyElement> = filtered_rows
             .iter()
             .enumerate()
             .map(|(ix, app)| {
+                let store_move = self.app_store.clone();
                 AppCard::new(
                     SharedString::from(format!("starred-card-{ix}-{}", app.core.id)),
                     app.clone(),
                 )
                 .variant(AppCardVariant::FeaturedCard)
                 .bind_app_store(self.app_store.clone(), cx)
+                .on_move_in(move |summary, _, cx| {
+                    store_move.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
+                })
                 .into_any_element()
             })
             .collect();
@@ -895,6 +1006,31 @@ impl Render for StarredFeed {
                 v_flex()
                     .w_full()
                     .gap(px(14.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .child(t(locale, "favorites.starred_order_hint").to_string()),
+                            )
+                            .child(
+                                Button::new("starred-favorite-cataloged")
+                                    .secondary()
+                                    .xsmall()
+                                    .compact()
+                                    .disabled(favoritable_count == 0)
+                                    .icon(Icon::new(YeziIcon::Star).size(px(13.0)))
+                                    .label(t(locale, "favorites.favorite_loaded_cataloged"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.favorite_loaded_cataloged(cx);
+                                    })),
+                            ),
+                    )
                     .child(FeaturedCardGrid::new("starred-feed-grid", cards))
                     .child(
                         h_flex()
@@ -1063,6 +1199,45 @@ mod tests {
             s.starred_session.note_login(Some("Carol"));
             assert_eq!(s.starred_session.private_page_count(), 0);
         });
+    }
+
+    #[test]
+    fn l2_restore_marks_every_non_last_page_as_having_more() {
+        assert!(l2_page_has_more(1, 3, false));
+        assert!(l2_page_has_more(2, 3, false));
+        assert!(!l2_page_has_more(3, 3, false));
+        assert!(l2_page_has_more(3, 3, true));
+    }
+
+    #[test]
+    fn favoritable_ids_only_include_unfavorited_cataloged_rows() {
+        let mut uncataloged = star_app("acme/raw", vec!["windows"]);
+        uncataloged.core.is_cataloged = Some(false);
+        let rows = vec![
+            star_app("acme/a", vec!["windows"]),
+            star_app("Acme/A", vec!["windows"]),
+            star_app("acme/b", vec!["linux"]),
+            uncataloged,
+        ];
+        let favs: std::collections::BTreeSet<String> =
+            [canonical_lookup_id("acme/b")].into_iter().collect();
+        assert_eq!(
+            favoritable_cataloged_ids(&rows, &favs),
+            vec![canonical_lookup_id("acme/a")]
+        );
+    }
+
+    #[test]
+    fn near_bottom_only_paginates_online_on_active_starred_tab() {
+        assert!(near_bottom_triggers_starred_paging(
+            ViewType::Favorites,
+            true
+        ));
+        assert!(!near_bottom_triggers_starred_paging(
+            ViewType::Favorites,
+            false
+        ));
+        assert!(!near_bottom_triggers_starred_paging(ViewType::Home, true));
     }
 
     #[test]

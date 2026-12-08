@@ -14,6 +14,21 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use yezi_core::db::custom_apps::CustomAppEntry;
 
+/// 左栏条目的平台标识图标（按平台去重保序；空平台显示「其他」）。
+pub fn entry_platform_icons(platforms: &[String]) -> Vec<YeziIcon> {
+    if platforms.is_empty() {
+        return vec![YeziIcon::PlatformOther];
+    }
+    let mut out: Vec<YeziIcon> = Vec::new();
+    for raw in platforms {
+        let icon = YeziIcon::for_platform(raw);
+        if !out.contains(&icon) {
+            out.push(icon);
+        }
+    }
+    out
+}
+
 pub fn render_pending_list_column(
     entries: &[CustomAppEntry],
     bucket: PendingBucket,
@@ -99,13 +114,29 @@ pub fn render_pending_list_column(
                                 }),
                         )
                         .child(
-                            div()
+                            h_flex()
                                 .w_full()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_size(theme.typography.xs)
-                                .text_color(palette.text_tertiary)
-                                .child(entry.id.clone()),
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_size(theme.typography.xs)
+                                        .text_color(palette.text_tertiary)
+                                        .child(entry.id.clone()),
+                                )
+                                .child(h_flex().flex_shrink_0().gap(px(3.0)).children(
+                                    entry_platform_icons(&entry.item.platforms).into_iter().map(
+                                        |icon| {
+                                            Icon::new(icon)
+                                                .size(px(11.0))
+                                                .text_color(palette.text_tertiary)
+                                        },
+                                    ),
+                                )),
                         ),
                 )
                 .into_any_element()
@@ -127,4 +158,23 @@ pub fn render_pending_list_column(
         )
         .child(v_flex().w_full().gap(px(6.0)).children(rows))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_icons_dedupe_and_fallback_to_other() {
+        let platforms = vec![
+            "windows".to_string(),
+            "Windows".to_string(),
+            "android".to_string(),
+        ];
+        assert_eq!(
+            entry_platform_icons(&platforms),
+            vec![YeziIcon::PlatformWindows, YeziIcon::PlatformAndroid]
+        );
+        assert_eq!(entry_platform_icons(&[]), vec![YeziIcon::PlatformOther]);
+    }
 }

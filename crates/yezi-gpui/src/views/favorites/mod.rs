@@ -11,14 +11,14 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppCardVariant, EmptyState, FeaturedCardGrid, FilterEmptyState, SegmentedControl,
-    SegmentedOption, SegmentedSize, StatusBanner,
+    SegmentedOption, SegmentedSize,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::stores::{
     build_apps_by_id, match_platform_set_with_loading, select_platform_counts, AppEvent, AppStore,
     OpenModal, PlatformCounts, ViewType,
 };
-use crate::theme::{NoticeTone, YeziTheme};
+use crate::theme::YeziTheme;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -116,6 +116,48 @@ pub fn matches_favorites_search(app: &AppSummary, query: &str) -> bool {
         || desc_en.contains(&q)
 }
 
+/// 收藏/关注页签列表区在可见结果为空时应渲染的空态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolEmptyKind {
+    /// 有可见卡片（无需空态）。
+    None,
+    /// 平台全不选（0/6）或平台筛选筛空：渲染重置平台的 `FilterEmptyState`。
+    PlatformFilter,
+    /// 原始池为空：渲染引导 `EmptyState`。
+    PoolEmpty,
+    /// 页内搜索词筛空：渲染清空搜索的 `FilterEmptyState`。
+    SearchMiss,
+}
+
+/// 判定收藏/关注页签空态：0/6 优先于池空，确保平台全不选时恒给出重置入口。
+pub fn resolve_pool_empty_kind(
+    visible_count: usize,
+    pool_count: usize,
+    platform_empty: bool,
+    has_query: bool,
+) -> PoolEmptyKind {
+    if visible_count > 0 {
+        PoolEmptyKind::None
+    } else if platform_empty {
+        PoolEmptyKind::PlatformFilter
+    } else if pool_count == 0 {
+        PoolEmptyKind::PoolEmpty
+    } else if has_query {
+        PoolEmptyKind::SearchMiss
+    } else {
+        PoolEmptyKind::PlatformFilter
+    }
+}
+
+/// 进入星标视图且用户尚未手动选签时，有新版本提醒则自动落「关注」签。
+pub fn should_auto_open_watched(
+    user_picked_tab: bool,
+    active_tab: FavoritesTab,
+    notification_count: usize,
+) -> bool {
+    !user_picked_tab && active_tab == FavoritesTab::Local && notification_count > 0
+}
+
 /// 计算当前星标视图各子页签应向侧边栏汇报的平台统计。
 pub fn compute_tab_platform_counts(
     tab: FavoritesTab,
@@ -137,9 +179,9 @@ pub struct FavoritesView {
     active_tab: FavoritesTab,
     search_query: String,
     search_input: Entity<InputState>,
-    watch_refresh_error: Option<String>,
     hydrated_sig: String,
-    refreshing_watched: bool,
+    /// 本次进入视图内用户是否手动切过页签（离页复位）；手动选签后不再自动落「关注」签。
+    user_picked_tab: bool,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
 }
@@ -161,23 +203,20 @@ impl FavoritesView {
                 }
             }
         });
-        let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
-            AppEvent::ResetPlatformFilter => {
-                if !this.search_query.is_empty() {
-                    this.search_query.clear();
+        let sub_events = cx.subscribe_in(
+            &app_store,
+            window,
+            |this, _, event: &AppEvent, window, cx| match event {
+                AppEvent::ResetPlatformFilter => {
+                    this.clear_search(window, cx);
                 }
-                cx.notify();
-            }
-            AppEvent::DataImported | AppEvent::CustomAppsChanged { .. } => {
-                this.hydrated_sig.clear();
-                cx.notify();
-            }
-            AppEvent::CatalogSynced => {
-                this.refreshing_watched = false;
-                cx.notify();
-            }
-            _ => {}
-        });
+                AppEvent::DataImported | AppEvent::CustomAppsChanged { .. } => {
+                    this.hydrated_sig.clear();
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         let sub_store = cx.observe(&app_store, |this, _, cx| {
             this.sync_route_and_hydration(cx);
             cx.notify();
@@ -193,9 +232,8 @@ impl FavoritesView {
             active_tab: FavoritesTab::Local,
             search_query: String::new(),
             search_input,
-            watch_refresh_error: None,
             hydrated_sig: String::new(),
-            refreshing_watched: false,
+            user_picked_tab: false,
             last_reported_counts: None,
             _subscriptions: vec![sub_input, sub_events, sub_store, sub_starred],
         };
@@ -208,11 +246,25 @@ impl FavoritesView {
     }
 
     pub fn set_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
+        self.user_picked_tab = true;
+        self.apply_tab(tab, cx);
+    }
+
+    fn apply_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.sync_starred_activity(cx);
             self.sync_platform_counts(cx);
             cx.notify();
         }
+    }
+
+    /// 仅「Star 同步」签激活且视图在前台时允许 `StarredFeed` 响应滚底续拉（ADR-0019）。
+    fn sync_starred_activity(&self, cx: &mut Context<Self>) {
+        let active = self.active_tab == FavoritesTab::Starred
+            && self.app_store.read(cx).navigation.current_view == ViewType::Favorites;
+        self.starred_feed
+            .update(cx, |feed, _| feed.set_active(active));
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -243,6 +295,8 @@ impl FavoritesView {
     fn sync_route_and_hydration(&mut self, cx: &mut Context<Self>) {
         let current_view = self.app_store.read(cx).navigation.current_view;
         if current_view != ViewType::Favorites {
+            self.user_picked_tab = false;
+            self.sync_starred_activity(cx);
             if self.last_reported_counts.is_some() {
                 self.last_reported_counts = None;
                 self.app_store.update(cx, |s, cx| {
@@ -252,6 +306,12 @@ impl FavoritesView {
             return;
         }
 
+        let notification_count = self.app_store.read(cx).library.watch_notifications.len();
+        if should_auto_open_watched(self.user_picked_tab, self.active_tab, notification_count) {
+            self.user_picked_tab = true;
+            self.apply_tab(FavoritesTab::Watched, cx);
+        }
+        self.sync_starred_activity(cx);
         self.maybe_hydrate_uncataloged(cx);
         self.sync_platform_counts(cx);
     }
@@ -354,7 +414,7 @@ impl Render for FavoritesView {
         let selected_platforms = store.platform_filter.selected_platforms.clone();
         let resolved_other_ids = store.platform_filter.resolved_other_ids.clone();
         let watch_notifications = store.library.watch_notifications.clone();
-        let watch_refreshing = store.is_refreshing_watched || self.refreshing_watched;
+        let watch_refreshing = store.is_refreshing_watched;
         let installed_ids = store.library.installed_id_set();
 
         let filter_pool = |pool: &[AppSummary]| -> Vec<AppSummary> {
@@ -380,100 +440,79 @@ impl Render for FavoritesView {
             &visible_watched,
             &self.search_query,
         );
-        let starred_count_hint = {
-            let feed = self.starred_feed.read(cx);
-            feed.platform_counts(cx)
-                .map(|_| feed.filtered_rows(cx).len())
-        };
-
         let tabs = vec![
-            SegmentedOption::new("local", t(locale, "favorites.tab_local")).count(fav_pool.len()),
+            SegmentedOption::new("local", t(locale, "favorites.tab_local"))
+                .count(visible_favs.len()),
             SegmentedOption::new("watched", t(locale, "favorites.tab_watched"))
-                .count(watch_pool.len()),
-            {
-                let opt = SegmentedOption::new("starred", t(locale, "favorites.tab_starred"));
-                if let Some(count) = starred_count_hint {
-                    opt.count(count)
-                } else {
-                    opt
-                }
-            },
+                .count(visible_watched.len()),
+            SegmentedOption::new("starred", t(locale, "favorites.tab_starred")),
         ];
 
         let has_query = !self.search_query.trim().is_empty();
-        let has_platform_filter = !selected_platforms.is_empty();
+        let platform_empty = selected_platforms.is_empty();
         let store_share = self.app_store.clone();
         let store_refresh = self.app_store.clone();
         let store_explore_fav = self.app_store.clone();
         let store_explore_watch = self.app_store.clone();
         let store_reset_fav = self.app_store.clone();
         let store_reset_watch = self.app_store.clone();
-        let share_items_present = !fav_pool.is_empty();
+        let share_ids: Vec<String> = match self.active_tab {
+            FavoritesTab::Local => fav_pool.iter().map(|a| a.core.id.clone()).collect(),
+            FavoritesTab::Watched => watch_pool.iter().map(|a| a.core.id.clone()).collect(),
+            FavoritesTab::Starred => Vec::new(),
+        };
 
         let body: AnyElement = match self.active_tab {
-            FavoritesTab::Local => {
-                if !visible_favs.is_empty() {
-                    self.render_card_grid(&visible_favs, "fav-card", cx)
-                } else if fav_pool.is_empty() {
-                    EmptyState::new()
-                        .icon(YeziIcon::Star)
-                        .title(t(locale, "favorites.empty_fav_title"))
-                        .description(t(locale, "favorites.empty_fav_desc"))
-                        .action(
-                            Button::new("fav-explore-home")
-                                .primary()
-                                .small()
-                                .label(t(locale, "nav.items.home"))
-                                .on_click(move |_, _, cx| {
-                                    store_explore_fav.update(cx, |s, cx| {
-                                        s.navigate(ViewType::Home, cx);
-                                    });
-                                }),
-                        )
-                        .into_any_element()
-                } else if has_query {
-                    FilterEmptyState::new(
-                        "fav-clear-search",
-                        t(locale, "favorites.no_match_fav"),
-                        t(locale, "favorites.clear_search"),
-                        cx.listener(|this, _, window, cx| {
-                            this.clear_search(window, cx);
-                        }),
-                    )
-                    .icon(YeziIcon::Search)
-                    .description(t(locale, "favorites.no_match_fav_desc"))
-                    .into_any_element()
-                } else {
-                    FilterEmptyState::new(
-                        "fav-reset-platform",
-                        t(locale, "favorites.fav_filter_empty_title"),
-                        t(locale, "favorites.reset_device_filter"),
-                        move |_, _, cx| {
-                            store_reset_fav.update(cx, |s, cx| {
-                                s.reset_platform_filter(cx);
-                            });
-                        },
-                    )
+            FavoritesTab::Local => match resolve_pool_empty_kind(
+                visible_favs.len(),
+                fav_pool.len(),
+                platform_empty,
+                has_query,
+            ) {
+                PoolEmptyKind::None => self.render_card_grid(&visible_favs, "fav-card", cx),
+                PoolEmptyKind::PoolEmpty => EmptyState::new()
                     .icon(YeziIcon::Star)
-                    .description(t(locale, "favorites.filter_empty_desc"))
-                    .into_any_element()
-                }
-            }
+                    .title(t(locale, "favorites.empty_fav_title"))
+                    .description(t(locale, "favorites.empty_fav_desc"))
+                    .action(
+                        Button::new("fav-explore-home")
+                            .primary()
+                            .small()
+                            .label(t(locale, "nav.items.home"))
+                            .on_click(move |_, _, cx| {
+                                store_explore_fav.update(cx, |s, cx| {
+                                    s.navigate(ViewType::Home, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element(),
+                PoolEmptyKind::SearchMiss => FilterEmptyState::new(
+                    "fav-clear-search",
+                    t(locale, "favorites.no_match_fav"),
+                    t(locale, "favorites.clear_search"),
+                    cx.listener(|this, _, window, cx| {
+                        this.clear_search(window, cx);
+                    }),
+                )
+                .icon(YeziIcon::Search)
+                .description(t(locale, "favorites.no_match_fav_desc"))
+                .into_any_element(),
+                PoolEmptyKind::PlatformFilter => FilterEmptyState::new(
+                    "fav-reset-platform",
+                    t(locale, "favorites.fav_filter_empty_title"),
+                    t(locale, "favorites.reset_device_filter"),
+                    move |_, _, cx| {
+                        store_reset_fav.update(cx, |s, cx| {
+                            s.reset_platform_filter(cx);
+                        });
+                    },
+                )
+                .icon(YeziIcon::Star)
+                .description(t(locale, "favorites.filter_empty_desc"))
+                .into_any_element(),
+            },
             FavoritesTab::Watched => {
                 let mut children: Vec<AnyElement> = Vec::new();
-                if let Some(err) = self.watch_refresh_error.clone() {
-                    children.push(
-                        StatusBanner::new(
-                            NoticeTone::Error,
-                            t_args(
-                                locale,
-                                "favorites.refresh_watched_failed",
-                                &[("error", err.as_str())],
-                            ),
-                        )
-                        .into_any_element(),
-                    );
-                }
                 if let Some(panel) = render_watch_releases_panel(
                     &visible_watch_notifications,
                     &watch_pool,
@@ -484,10 +523,18 @@ impl Render for FavoritesView {
                 ) {
                     children.push(panel);
                 }
-                if !visible_watched.is_empty() {
-                    children.push(self.render_card_grid(&visible_watched, "watch-card", cx));
-                } else if watch_pool.is_empty() && visible_watch_notifications.is_empty() {
-                    children.push(
+                let has_notices = !visible_watch_notifications.is_empty();
+                let kind = resolve_pool_empty_kind(
+                    visible_watched.len(),
+                    watch_pool.len(),
+                    platform_empty,
+                    has_query,
+                );
+                match kind {
+                    PoolEmptyKind::None => {
+                        children.push(self.render_card_grid(&visible_watched, "watch-card", cx));
+                    }
+                    PoolEmptyKind::PoolEmpty if !has_notices => children.push(
                         EmptyState::new()
                             .icon(YeziIcon::BellRing)
                             .title(t(locale, "favorites.empty_watch_title"))
@@ -504,9 +551,8 @@ impl Render for FavoritesView {
                                     }),
                             )
                             .into_any_element(),
-                    );
-                } else if has_query && visible_watch_notifications.is_empty() {
-                    children.push(
+                    ),
+                    PoolEmptyKind::SearchMiss if !has_notices => children.push(
                         FilterEmptyState::new(
                             "watch-clear-search",
                             t(locale, "favorites.no_match_watch"),
@@ -518,9 +564,8 @@ impl Render for FavoritesView {
                         .icon(YeziIcon::Search)
                         .description(t(locale, "favorites.no_match_watch_desc"))
                         .into_any_element(),
-                    );
-                } else if has_platform_filter && visible_watch_notifications.is_empty() {
-                    children.push(
+                    ),
+                    PoolEmptyKind::PlatformFilter if !has_notices => children.push(
                         FilterEmptyState::new(
                             "watch-reset-platform",
                             t(locale, "favorites.watch_filter_empty_title"),
@@ -534,7 +579,8 @@ impl Render for FavoritesView {
                         .icon(YeziIcon::BellRing)
                         .description(t(locale, "favorites.filter_empty_desc"))
                         .into_any_element(),
-                    );
+                    ),
+                    _ => {}
                 }
                 v_flex()
                     .w_full()
@@ -576,41 +622,29 @@ impl Render for FavoritesView {
                         h_flex()
                             .items_center()
                             .gap(px(8.0))
-                            .when(
-                                matches!(self.active_tab, FavoritesTab::Local)
-                                    && share_items_present,
-                                |this| {
-                                    this.child(
-                                        Button::new("fav-share-collection")
-                                            .secondary()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::Share2).size(px(13.0)))
-                                            .label(t(locale, "favorites.share_collection"))
-                                            .tooltip(t(
-                                                locale,
-                                                "favorites.share_collection_tooltip",
-                                            ))
-                                            .on_click({
-                                                let fav_ids_share: Vec<String> = fav_pool
-                                                    .iter()
-                                                    .map(|a| a.core.id.clone())
-                                                    .collect();
-                                                move |_, _, cx| {
-                                                    let ids = fav_ids_share.clone();
-                                                    store_share.update(cx, |s, cx| {
-                                                        s.open_modal(
-                                                            OpenModal::CollectionShare {
-                                                                app_ids: ids,
-                                                            },
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            }),
-                                    )
-                                },
-                            )
+                            .when(!share_ids.is_empty(), |this| {
+                                this.child(
+                                    Button::new("fav-share-collection")
+                                        .secondary()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(YeziIcon::Share2).size(px(13.0)))
+                                        .label(t(locale, "favorites.share_collection"))
+                                        .tooltip(t(locale, "favorites.share_collection_tooltip"))
+                                        .on_click({
+                                            let share_ids = share_ids.clone();
+                                            move |_, _, cx| {
+                                                let ids = share_ids.clone();
+                                                store_share.update(cx, |s, cx| {
+                                                    s.open_modal(
+                                                        OpenModal::CollectionShare { app_ids: ids },
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        }),
+                                )
+                            })
                             .when(matches!(self.active_tab, FavoritesTab::Watched), |this| {
                                 this.child(
                                     Button::new("fav-refresh-watched")
@@ -624,13 +658,11 @@ impl Render for FavoritesView {
                                         } else {
                                             t(locale, "favorites.refresh_watched")
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.refreshing_watched = true;
-                                            cx.notify();
+                                        .on_click(move |_, _, cx| {
                                             store_refresh.update(cx, |s, cx| {
                                                 s.refresh_watched_updates(cx);
                                             });
-                                        })),
+                                        }),
                                 )
                             })
                             .when(!matches!(self.active_tab, FavoritesTab::Starred), |this| {
@@ -682,6 +714,42 @@ mod tests {
                 alternatives: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn zero_of_six_platforms_always_renders_platform_reset_even_with_empty_pool() {
+        assert_eq!(
+            resolve_pool_empty_kind(0, 0, true, false),
+            PoolEmptyKind::PlatformFilter
+        );
+        assert_eq!(
+            resolve_pool_empty_kind(0, 3, true, true),
+            PoolEmptyKind::PlatformFilter
+        );
+        assert_eq!(
+            resolve_pool_empty_kind(0, 0, false, false),
+            PoolEmptyKind::PoolEmpty
+        );
+        assert_eq!(
+            resolve_pool_empty_kind(0, 2, false, true),
+            PoolEmptyKind::SearchMiss
+        );
+        assert_eq!(
+            resolve_pool_empty_kind(0, 2, false, false),
+            PoolEmptyKind::PlatformFilter
+        );
+        assert_eq!(
+            resolve_pool_empty_kind(1, 2, true, true),
+            PoolEmptyKind::None
+        );
+    }
+
+    #[test]
+    fn pending_watch_notifications_auto_open_watched_tab_until_user_picks() {
+        assert!(should_auto_open_watched(false, FavoritesTab::Local, 2));
+        assert!(!should_auto_open_watched(true, FavoritesTab::Local, 2));
+        assert!(!should_auto_open_watched(false, FavoritesTab::Local, 0));
+        assert!(!should_auto_open_watched(false, FavoritesTab::Starred, 2));
     }
 
     #[gpui::test]
