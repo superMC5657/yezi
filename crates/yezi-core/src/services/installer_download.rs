@@ -225,6 +225,17 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
 ) -> crate::AppResult<DownloadAssetResult> {
+    state
+        .scope(download_asset_inner(hub, state, app_id, asset_name))
+        .await
+}
+
+async fn download_asset_inner(
+    hub: &EventHub,
+    state: &AppState,
+    app_id: String,
+    asset_name: Option<String>,
+) -> crate::AppResult<DownloadAssetResult> {
     let app_id = super::require_app_id(&app_id)?;
 
     let prep = prepare_and_download_asset(

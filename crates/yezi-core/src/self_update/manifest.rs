@@ -185,7 +185,15 @@ pub async fn check_for_update_with(
                     return Ok(None);
                 }
 
-                let (platform_key, asset) = select_platform_asset(&manifest, target)?;
+                // 单端点缺少当前平台资产不代表其它端点也缺，继续尝试下一候选端点。
+                let (platform_key, asset) = match select_platform_asset(&manifest, target) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        log_endpoint_failure(trimmed, &e.to_string());
+                        last_error = Some(e);
+                        continue;
+                    }
+                };
                 if asset.url.trim().is_empty() || asset.signature.trim().is_empty() {
                     let err = SelfUpdateError::ManifestParse(format!(
                         "平台 '{platform_key}' 缺少 url 或 signature"

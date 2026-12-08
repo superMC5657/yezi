@@ -155,7 +155,7 @@ where
 
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
-    let client = build_self_update_download_client()?;
+    let client = self_update_download_client(&update.url)?;
     let resp = tokio::select! {
         biased;
         _ = crate::installer::downloader_progress::wait_cancelled(cancel_rx.as_mut()) => {
@@ -247,21 +247,44 @@ where
     Ok(final_path)
 }
 
-fn build_self_update_download_client() -> Result<reqwest::Client, SelfUpdateError> {
+/// 自更新下载的 per-client `no_proxy` 豁免：下载地址指向运行期加速镜像 host 时直连，
+/// 与安装包下载通道的镜像直连口径一致；官方地址继承系统代理。
+pub(crate) fn self_update_bypass_hosts(url: &str) -> Vec<String> {
+    let mirror_host = crate::proxy::default_mirror_host();
+    crate::proxy::proxy_hosts_for(url)
+        .into_iter()
+        .filter(|h| h.eq_ignore_ascii_case(&mirror_host))
+        .collect()
+}
+
+/// 按代理签名（含镜像 `no_proxy` 豁免）池化复用的自更新下载 Client；系统代理变化即换键重建。
+fn self_update_download_client(url: &str) -> Result<reqwest::Client, SelfUpdateError> {
+    static SLOT: crate::proxy::ClientSlot = crate::proxy::ClientSlot::new();
+    let snap = crate::proxy::current_proxy_snapshot();
+    let extra = self_update_bypass_hosts(url);
+    SLOT.get_or_build(&snap.signature(&extra), || {
+        build_self_update_download_client(&snap, &extra)
+    })
+    .map_err(|e| SelfUpdateError::Download(format!("构建下载客户端失败: {e}")))
+}
+
+fn build_self_update_download_client(
+    snap: &crate::proxy::ProxySnapshot,
+    extra: &[String],
+) -> Result<reqwest::Client, String> {
     let net_conf = &crate::config::get_project_config().network;
     let connect_secs = if net_conf.connect_timeout_seconds > 0 {
         net_conf.connect_timeout_seconds
     } else {
         15
     };
-    let snap = crate::proxy::current_proxy_snapshot();
     let builder = reqwest::Client::builder()
         .user_agent(crate::forge::http::USER_AGENT_VALUE)
         .connect_timeout(Duration::from_secs(connect_secs))
         .tcp_keepalive(Duration::from_secs(15));
-    crate::proxy::apply_proxy_snapshot(builder, &snap, &[])
+    crate::proxy::apply_proxy_snapshot(builder, snap, extra)
         .build()
-        .map_err(|e| SelfUpdateError::Download(format!("构建下载客户端失败: {e}")))
+        .map_err(|e| e.to_string())
 }
 
 fn sanitize_asset_filename(asset_name: Option<&str>, url: &str) -> String {

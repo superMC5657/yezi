@@ -23,14 +23,31 @@ where
     })
 }
 
-/// 进程级 CLI 深链槽：启动参数只消费一次（`take()` 后置空），防止前端 StrictMode/重渲染/刷新重复触发。
-static CLI_DEEP_LINK_SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-    std::sync::OnceLock::new();
+/// 一次性消费的 CLI 深链槽：`take()` 后置空，防止前端重渲染/刷新重复触发。
+pub(crate) struct CliDeepLinkSlot(std::sync::Mutex<Option<String>>);
+
+impl CliDeepLinkSlot {
+    pub(crate) fn from_args<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self(std::sync::Mutex::new(find_cli_deep_link_in_args(args)))
+    }
+
+    pub(crate) fn take(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|mut guard| guard.take())
+    }
+}
+
+/// 启动参数 `argv` 本身是进程级资源，故默认槽按进程懒初始化；
+/// 消费语义由 [`CliDeepLinkSlot`] 承载，测试各自构造实例互不干扰。
+static PROCESS_CLI_DEEP_LINK: std::sync::OnceLock<CliDeepLinkSlot> = std::sync::OnceLock::new();
 
 pub fn get_cli_deep_link() -> Option<String> {
-    let slot = CLI_DEEP_LINK_SLOT
-        .get_or_init(|| std::sync::Mutex::new(find_cli_deep_link_in_args(std::env::args())));
-    slot.lock().ok().and_then(|mut guard| guard.take())
+    PROCESS_CLI_DEEP_LINK
+        .get_or_init(|| CliDeepLinkSlot::from_args(std::env::args()))
+        .take()
 }
 
 /// 外链安全校验：仅放行无空白、无内嵌凭据且带主机的 `http`/`https` URL（协议头归一小写）。
@@ -249,11 +266,11 @@ mod tests {
             None
         );
 
-        let slot = std::sync::Mutex::new(found);
-        assert_eq!(
-            slot.lock().unwrap().take().as_deref(),
-            Some("YEZI://app/o/r")
-        );
-        assert_eq!(slot.lock().unwrap().take(), None);
+        let slot = super::CliDeepLinkSlot::from_args(["yezi.exe", "YEZI://app/o/r"]);
+        let other = super::CliDeepLinkSlot::from_args(["yezi.exe", "yezi://app/x/y"]);
+        assert_eq!(slot.take().as_deref(), Some("YEZI://app/o/r"));
+        assert_eq!(slot.take(), None);
+        // 独立实例互不共享消费状态。
+        assert_eq!(other.take().as_deref(), Some("yezi://app/x/y"));
     }
 }

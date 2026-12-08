@@ -65,8 +65,55 @@ async fn upgrade_node_pm_app(state: &AppState, existing: &InstalledApp) -> AppRe
     Ok(result?)
 }
 
-/// 安装应用核心服务。
+/// 安装应用核心服务（在本实例信号作用域内执行，确保 401 吊销与限流事件路由到所属运行时）。
 pub async fn install_app(
+    hub: &EventHub,
+    state: &AppState,
+    app_id: String,
+    asset_name: Option<String>,
+    custom_install_dir: Option<std::path::PathBuf>,
+    allow_unverified: Option<bool>,
+) -> AppResult<InstalledApp> {
+    state
+        .scope(install_app_inner(
+            hub,
+            state,
+            app_id,
+            asset_name,
+            custom_install_dir,
+            allow_unverified,
+        ))
+        .await
+}
+
+/// 将安装阶段结果写回 [`crate::installer::DownloadRegistry`] 终态，避免快照永久停留在 `installing`。
+/// 成功按资产是否带 SHA-256 记为 `verified` / `completed_unverified`，失败记为 `error`。
+pub(crate) fn record_install_outcome<T, E: std::fmt::Display>(
+    state: &AppState,
+    app_id: &str,
+    file_name: &str,
+    checksum_verified: bool,
+    outcome: &Result<T, E>,
+) {
+    let (state_str, message) = match outcome {
+        Ok(_) if checksum_verified => ("verified", "安装完成".to_string()),
+        Ok(_) => ("completed_unverified", "安装完成".to_string()),
+        Err(e) => ("error", crate::log_support::short_reason(&e.to_string())),
+    };
+    state
+        .downloads
+        .record_progress(&crate::models::DownloadProgressPayload {
+            task_id: app_id.to_string(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bytes_per_sec: 0,
+            state: state_str.to_string(),
+            message: Some(message),
+            file_name: Some(file_name.to_string()),
+        });
+}
+
+async fn install_app_inner(
     hub: &EventHub,
     state: &AppState,
     app_id: String,
@@ -141,52 +188,69 @@ pub async fn install_app(
     };
     state.downloads.record_progress(&installing_payload);
     installing_payload.emit(hub);
-    let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
-    let custom_install_dir_str = custom_install_dir
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|s| !s.trim().is_empty());
-    let effective_portable_dir = custom_install_dir_str.or(custom_portable_dir);
-    // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。
-    let _install_note = crate::installer::executor::execute_installation_with_name(
-        &dest_path,
-        &kind,
-        &detail.core.id,
-        Some(&detail.core.name),
-        effective_portable_dir.as_deref(),
-    )
-    .await?
-    .into_result()?;
+    let checksum_verified = asset
+        .sha256
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let outcome = async {
+        let (kind, _, _) = crate::release_assets::classify_asset(&asset.name);
+        let custom_install_dir_str = custom_install_dir
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty());
+        let effective_portable_dir = custom_install_dir_str.or(custom_portable_dir);
+        // 平台跳过等非成功结果映射为 Err 中断，避免写入已安装记录。
+        let _install_note = crate::installer::executor::execute_installation_with_name(
+            &dest_path,
+            &kind,
+            &detail.core.id,
+            Some(&detail.core.name),
+            effective_portable_dir.as_deref(),
+        )
+        .await?
+        .into_result()?;
 
-    // 智能解析真实安装路径，避免存入临时安装包路径（注册表 / 跨盘符探测在阻塞线程池执行）
-    let (core_id, core_name, core_repo) = (
-        detail.core.id.clone(),
-        detail.core.name.clone(),
-        detail.core.repo.clone(),
-    );
-    let mut real_install_path = {
-        let (id, name, repo, binary_file_name) = (
-            core_id.clone(),
-            core_name.clone(),
-            core_repo.clone(),
-            // 与安装器同源：便携二进制按落盘文件名清洗，避免与 `asset.name` 不一致。
-            dest_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| asset.name.clone()),
+        // 智能解析真实安装路径，避免存入临时安装包路径（注册表 / 跨盘符探测在阻塞线程池执行）
+        let (core_id, core_name, core_repo) = (
+            detail.core.id.clone(),
+            detail.core.name.clone(),
+            detail.core.repo.clone(),
         );
-        let kind = kind.clone();
-        let portable_dir = effective_portable_dir.clone();
-        crate::installer::run_blocking(move || match kind {
-            crate::installer::AssetKind::PortableBinary => {
-                let app_dir =
-                    crate::installer::dirs_or_fallback_with_base(&id, portable_dir.as_deref());
-                let bin_name = crate::installer::executor::portable::clean_portable_binary_name(
-                    &binary_file_name,
-                );
-                let target = app_dir.join(bin_name);
-                if target.is_file() {
-                    target.to_string_lossy().to_string()
-                } else {
+        let mut real_install_path = {
+            let (id, name, repo, binary_file_name) = (
+                core_id.clone(),
+                core_name.clone(),
+                core_repo.clone(),
+                // 与安装器同源：便携二进制按落盘文件名清洗，避免与 `asset.name` 不一致。
+                dest_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| asset.name.clone()),
+            );
+            let kind = kind.clone();
+            let portable_dir = effective_portable_dir.clone();
+            crate::installer::run_blocking(move || match kind {
+                crate::installer::AssetKind::PortableBinary => {
+                    let app_dir =
+                        crate::installer::dirs_or_fallback_with_base(&id, portable_dir.as_deref());
+                    let bin_name = crate::installer::executor::portable::clean_portable_binary_name(
+                        &binary_file_name,
+                    );
+                    let target = app_dir.join(bin_name);
+                    if target.is_file() {
+                        target.to_string_lossy().to_string()
+                    } else {
+                        crate::scanner::AppScanner::resolve_executable_path(
+                            Some(&app_dir.to_string_lossy()),
+                            None,
+                            &repo,
+                        )
+                        .unwrap_or_else(|| app_dir.to_string_lossy().to_string())
+                    }
+                }
+                crate::installer::AssetKind::PortableZip
+                | crate::installer::AssetKind::PortableTarball => {
+                    let app_dir =
+                        crate::installer::dirs_or_fallback_with_base(&id, portable_dir.as_deref());
                     crate::scanner::AppScanner::resolve_executable_path(
                         Some(&app_dir.to_string_lossy()),
                         None,
@@ -194,110 +258,106 @@ pub async fn install_app(
                     )
                     .unwrap_or_else(|| app_dir.to_string_lossy().to_string())
                 }
-            }
-            crate::installer::AssetKind::PortableZip
-            | crate::installer::AssetKind::PortableTarball => {
-                let app_dir =
-                    crate::installer::dirs_or_fallback_with_base(&id, portable_dir.as_deref());
-                crate::scanner::AppScanner::resolve_executable_path(
-                    Some(&app_dir.to_string_lossy()),
-                    None,
-                    &repo,
-                )
-                .unwrap_or_else(|| app_dir.to_string_lossy().to_string())
-            }
-            _ => crate::scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo))
-                .unwrap_or_default(),
-        })
-        .await?
-    };
-
-    // 针对外部向导安装，若未立即捕获路径，进行短暂重试嗅探 (最多 5 次，每次 500ms)
-    if real_install_path.is_empty() && !kind.is_portable() {
-        for _ in 0..5 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let (id, name, repo) = (core_id.clone(), core_name.clone(), core_repo.clone());
-            let found = crate::installer::run_blocking(move || {
-                crate::scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo))
-            })
-            .await?;
-            if let Some(p) = found {
-                real_install_path = p;
-                break;
-            }
-        }
-    }
-
-    // Linux 系统包回填：按包管理器文件列表（dpkg/rpm）、desktop Exec 与 PATH 顺序定位主程序。
-    #[cfg(target_os = "linux")]
-    {
-        let is_sys_pkg = matches!(
-            kind,
-            crate::installer::AssetKind::Deb | crate::installer::AssetKind::Rpm
-        );
-        if real_install_path.is_empty() && is_sys_pkg {
-            let catalog_ids = state
-                .catalog
-                .get_catalog_item(&detail.core.id)
-                .map(|cat| cat.get_native_identifiers())
-                .unwrap_or_default();
-            let (pkg_names, bin_names) = crate::scanner::AppScanner::linux_candidate_names(
-                &catalog_ids,
-                &[
-                    detail.core.repo.clone(),
-                    detail.core.id.clone(),
-                    detail.core.name.clone(),
-                ],
-            );
-            // 系统包回填：先包管理器列表（deb/rpm 按 kind 分流），再 desktop Exec，最后 PATH/which。
-            let sys_found = match kind {
-                crate::installer::AssetKind::Rpm => {
-                    crate::installer::executor::linux::resolve_rpm_installed_path(
-                        &pkg_names, &bin_names,
-                    )
+                _ => {
+                    crate::scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo))
+                        .unwrap_or_default()
                 }
-                _ => crate::installer::executor::linux::resolve_deb_installed_path(
-                    &pkg_names, &bin_names,
-                ),
-            };
-            if let Some(found) = sys_found.or_else(|| {
-                crate::installer::paths::linux_binary_candidates(&bin_names)
-                    .into_iter()
-                    .next()
-            }) {
-                real_install_path = found;
+            })
+            .await?
+        };
+
+        // 针对外部向导安装，若未立即捕获路径，进行短暂重试嗅探 (最多 5 次，每次 500ms)
+        if real_install_path.is_empty() && !kind.is_portable() {
+            for _ in 0..5 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let (id, name, repo) = (core_id.clone(), core_name.clone(), core_repo.clone());
+                let found = crate::installer::run_blocking(move || {
+                    crate::scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo))
+                })
+                .await?;
+                if let Some(p) = found {
+                    real_install_path = p;
+                    break;
+                }
             }
         }
-    }
 
-    let resolved_uninst = {
-        let (id, name, path) = (core_id, core_name, real_install_path.clone());
-        crate::installer::run_blocking(move || resolve_uninstaller_command(&name, &id, &path, None))
+        // Linux 系统包回填：按包管理器文件列表（dpkg/rpm）、desktop Exec 与 PATH 顺序定位主程序。
+        #[cfg(target_os = "linux")]
+        {
+            let is_sys_pkg = matches!(
+                kind,
+                crate::installer::AssetKind::Deb | crate::installer::AssetKind::Rpm
+            );
+            if real_install_path.is_empty() && is_sys_pkg {
+                let catalog_ids = state
+                    .catalog
+                    .get_catalog_item(&detail.core.id)
+                    .map(|cat| cat.get_native_identifiers())
+                    .unwrap_or_default();
+                let (pkg_names, bin_names) = crate::scanner::AppScanner::linux_candidate_names(
+                    &catalog_ids,
+                    &[
+                        detail.core.repo.clone(),
+                        detail.core.id.clone(),
+                        detail.core.name.clone(),
+                    ],
+                );
+                // 系统包回填：先包管理器列表（deb/rpm 按 kind 分流），再 desktop Exec，最后 PATH/which。
+                let sys_found = match kind {
+                    crate::installer::AssetKind::Rpm => {
+                        crate::installer::executor::linux::resolve_rpm_installed_path(
+                            &pkg_names, &bin_names,
+                        )
+                    }
+                    _ => crate::installer::executor::linux::resolve_deb_installed_path(
+                        &pkg_names, &bin_names,
+                    ),
+                };
+                if let Some(found) = sys_found.or_else(|| {
+                    crate::installer::paths::linux_binary_candidates(&bin_names)
+                        .into_iter()
+                        .next()
+                }) {
+                    real_install_path = found;
+                }
+            }
+        }
+
+        let resolved_uninst = {
+            let (id, name, path) = (core_id, core_name, real_install_path.clone());
+            crate::installer::run_blocking(move || {
+                resolve_uninstaller_command(&name, &id, &path, None)
+            })
             .await?
-    };
+        };
 
-    let installed_app = InstalledApp {
-        app_id: detail.core.id.clone(),
-        app_name: detail.core.name.clone(),
-        version: detail.core.latest_version.clone(),
-        version_source: crate::models::VersionSource::Auto,
-        installed_at: crate::now_secs(),
-        install_method: asset.kind.clone(),
-        install_path: real_install_path,
-        asset_name: asset.name.clone(),
-        asset_sha256: actual_sha256,
-        uninstall_command: resolved_uninst,
-        icon: Some(detail.core.icon.clone()),
-        icon_bg: Some(detail.core.icon_bg.clone()),
-    };
+        let installed_app = InstalledApp {
+            app_id: detail.core.id.clone(),
+            app_name: detail.core.name.clone(),
+            version: detail.core.latest_version.clone(),
+            version_source: crate::models::VersionSource::Auto,
+            installed_at: crate::now_secs(),
+            install_method: asset.kind.clone(),
+            install_path: real_install_path,
+            asset_name: asset.name.clone(),
+            asset_sha256: actual_sha256,
+            uninstall_command: resolved_uninst,
+            icon: Some(detail.core.icon.clone()),
+            icon_bg: Some(detail.core.icon_bg.clone()),
+        };
 
-    {
-        let db = state.db()?;
-        crate::installer::managed::record_installed(&db, &installed_app)
-            .map_err(|e| e.to_string())?;
+        {
+            let db = state.db()?;
+            crate::installer::managed::record_installed(&db, &installed_app)
+                .map_err(|e| e.to_string())?;
+        }
+
+        Ok::<InstalledApp, crate::AppError>(installed_app)
     }
-
-    Ok(installed_app)
+    .await;
+    record_install_outcome(state, &app_id, &asset.name, checksum_verified, &outcome);
+    outcome
 }
 
 #[cfg(test)]

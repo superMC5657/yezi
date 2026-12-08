@@ -49,7 +49,8 @@ pub fn take_startup_warnings() -> Vec<String> {
 /// 外部 config.toml 候选（全绝对路径，消除 CWD 依赖——同一机器不同工作目录
 /// 读到同一份配置）：安装目录随包覆盖优先，其次用户配置目录（与数据目录同域）。
 /// 开发期覆写走嵌入文件（`include_str!` 随构建生效）或放置于 target 调试目录。
-fn external_config_candidates() -> Vec<std::path::PathBuf> {
+/// 用户配置目录按编译期 `[app]` 通道与标识解析（`stable` 不带 `.preview` 后缀）。
+fn external_config_candidates_for(app: &AppConfig) -> Vec<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -57,16 +58,19 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
     {
         candidates.push(dir.join("config.toml"));
     }
-    candidates.push(
-        crate::runtime::resolve_platform_app_data_dir(&AppConfig::default()).join("config.toml"),
-    );
+    candidates.push(crate::runtime::resolve_platform_app_data_dir(app).join("config.toml"));
     candidates
+}
+
+#[cfg(test)]
+fn external_config_candidates() -> Vec<std::path::PathBuf> {
+    external_config_candidates_for(&ProjectConfig::default().app)
 }
 
 pub fn get_project_config() -> &'static ProjectConfig {
     GLOBAL_CONFIG.get_or_init(|| {
         let compiled = ProjectConfig::default();
-        let candidates = external_config_candidates();
+        let candidates = external_config_candidates_for(&compiled.app);
         for path in &candidates {
             if !path.is_file() {
                 continue;
@@ -123,5 +127,26 @@ pub(crate) fn api_timeout_or(fallback: std::time::Duration) -> std::time::Durati
         std::time::Duration::from_secs(secs)
     } else {
         fallback
+    }
+}
+
+#[cfg(test)]
+mod channel_candidate_tests {
+    use super::*;
+
+    #[test]
+    fn external_config_candidates_follow_compiled_app_channel() {
+        let stable = AppConfig {
+            identifier: "com.yezi.app".to_string(),
+            channel: "stable".to_string(),
+        };
+        let user_cfg = external_config_candidates_for(&stable)
+            .pop()
+            .expect("user config candidate");
+        let parent = user_cfg.parent().unwrap().to_string_lossy().into_owned();
+        assert!(
+            parent.ends_with("com.yezi.app"),
+            "stable channel must not look up .preview config dir, got {parent}"
+        );
     }
 }
