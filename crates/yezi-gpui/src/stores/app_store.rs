@@ -1024,6 +1024,115 @@ impl AppStore {
         cx.notify();
     }
 
+    /// 标题栏提交目录搜索：仅在搜索词变化时清空在线结果，并触发本地检索与 `Home` 路由。
+    ///
+    /// 同词重复提交（如回车确认已防抖生效的查询）保留已加载的在线结果；本地检索仍在进行时才重新发起。
+    pub fn submit_catalog_search(&mut self, query: String, cx: &mut Context<Self>) {
+        let trimmed = query.trim().to_string();
+        let query_changed = self.catalog.search_query.trim() != trimmed;
+        if query_changed && !self.catalog.online_apps.is_empty() {
+            self.set_online_apps(Vec::new(), cx);
+        }
+        self.set_search_query(query, cx);
+        if trimmed.is_empty() {
+            return;
+        }
+        self.navigate(ViewType::Home, cx);
+        if query_changed || self.search.is_searching_local {
+            self.run_local_catalog_search(trimmed, cx);
+        }
+    }
+
+    /// 本地目录检索；结果仅在搜索世代未变时落地，失败时解除「正在搜索本地」态并记录日志。
+    fn run_local_catalog_search(&mut self, trimmed: String, cx: &mut Context<Self>) {
+        self.search.is_searching_local = true;
+        let seq = self.search.search_seq;
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
+            let lower = trimmed.to_lowercase();
+            let matched = self
+                .catalog
+                .full_catalog_apps
+                .iter()
+                .filter(|a| {
+                    a.core.name.to_lowercase().contains(&lower)
+                        || a.core.id.to_lowercase().contains(&lower)
+                        || a.core.owner.to_lowercase().contains(&lower)
+                        || a.core.description.to_lowercase().contains(&lower)
+                })
+                .cloned()
+                .collect();
+            self.set_search_local_apps(matched, cx);
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.catalog().search_apps(&trimmed, None, None).await },
+            move |this, res, cx| {
+                if this.search.search_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(apps) => this.set_search_local_apps(apps, cx),
+                    Err(err) => {
+                        log::warn!(target: "app", "Local catalog search failed: {err}");
+                        this.search.is_searching_local = false;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// 读取搜索历史的后台任务（无核心运行时返回 `None`）。
+    pub fn search_history_future(
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move { load_search_history(&core) })
+    }
+
+    /// 记录一条搜索历史并返回最新历史列表的后台任务。
+    pub fn record_search_query_future(
+        query: String,
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().record_search_query(&query) {
+                log::warn!(target: "app", "Failed to record search history: {err}");
+            }
+            load_search_history(&core)
+        })
+    }
+
+    /// 删除单条搜索历史的后台任务。
+    pub fn remove_search_query_future(
+        query: String,
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().remove_search_query(&query) {
+                log::warn!(target: "app", "Failed to remove search history item: {err}");
+            }
+        })
+    }
+
+    /// 清空搜索历史的后台任务。
+    pub fn clear_search_history_future(
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().clear_search_history() {
+                log::warn!(target: "app", "Failed to clear search history: {err}");
+            }
+        })
+    }
+
     pub fn clear_private_search_cache(&mut self) {
         self.search.clear_private_cache(&mut self.enrich_cache);
         self.starred_session.forget_private_queries();
@@ -2914,4 +3023,11 @@ impl AppStore {
             search_counts,
         )
     }
+}
+
+fn load_search_history(core: &yezi_core::runtime::CoreRuntime) -> Vec<String> {
+    core.social().get_search_history().unwrap_or_else(|err| {
+        log::warn!(target: "app", "Failed to load search history: {err}");
+        Vec::new()
+    })
 }

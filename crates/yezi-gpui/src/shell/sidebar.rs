@@ -4,7 +4,9 @@
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, CountBadge};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{AppStore, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES};
+use crate::stores::{
+    AppStore, AssetImageCache, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES,
+};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, Context, Entity, FontFeatures,
@@ -67,16 +69,20 @@ fn truncate_login(login: &str) -> String {
 pub struct Sidebar {
     app_store: Entity<AppStore>,
     is_collapsed: bool,
-    _sub: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Sidebar {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&app_store, |_, _, cx| cx.notify());
+        let mut subscriptions = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
+        // 账户头像经 `AssetImageCache` 落盘后需重绘。
+        if let Some(assets) = AssetImageCache::try_global(cx) {
+            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+        }
         Self {
             app_store,
             is_collapsed: false,
-            _sub: sub,
+            _subscriptions: subscriptions,
         }
     }
 

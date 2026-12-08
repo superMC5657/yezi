@@ -6,20 +6,19 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, ViewType};
-use crate::theme::{
-    set_theme_preference, ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD,
-};
+use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     actions, anchored, deferred, div, img, prelude::FluentBuilder as _, px, relative, Anchor, App,
     AppContext as _, AsyncApp, BorrowAppContext as _, Context, Entity, Focusable as _, Global,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Point,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, WindowControlArea, WindowId,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _, Point, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, WindowControlArea, WindowId,
 };
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, InteractiveElementExt as _};
-use std::sync::Arc;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// 标题栏固定高度（与 `layout-titlebar.css` `40px` 一致）。
@@ -97,7 +96,6 @@ pub struct TitleBar {
     draft_query: String,
     last_synced_query: String,
     last_locale: Locale,
-    search_seq: u64,
     debounce_task: Option<Task<()>>,
     on_toggle_sidebar: Option<SidebarToggleFn>,
     _subscriptions: Vec<Subscription>,
@@ -141,7 +139,7 @@ impl TitleBar {
             },
         );
 
-        let sub_store = cx.subscribe_in(&app_store, window, |this, store, _, window, cx| {
+        let sub_store = cx.observe_in(&app_store, window, |this, store, window, cx| {
             let store_query = store.read(cx).catalog.search_query.clone();
             if store_query != this.last_synced_query {
                 this.last_synced_query = store_query.clone();
@@ -165,7 +163,6 @@ impl TitleBar {
             draft_query: initial_query.clone(),
             last_synced_query: initial_query,
             last_locale: locale,
-            search_seq: 0,
             debounce_task: None,
             on_toggle_sidebar: None,
             _subscriptions: vec![sub_input, sub_store],
@@ -235,18 +232,13 @@ impl TitleBar {
     }
 
     fn load_search_history(&mut self, cx: &mut Context<Self>) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        let Some(fut) = AppStore::search_history_future(cx) else {
             return;
         };
-        let core = Arc::clone(&global.core);
-        spawn_core(
-            cx,
-            async move { core.social().get_search_history().unwrap_or_default() },
-            |this, history, cx| {
-                this.search_history = history;
-                cx.notify();
-            },
-        )
+        spawn_core(cx, fut, |this, history, cx| {
+            this.search_history = history;
+            cx.notify();
+        })
         .detach();
     }
 
@@ -255,57 +247,30 @@ impl TitleBar {
         if trimmed.is_empty() {
             return;
         }
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        let Some(fut) = AppStore::record_search_query_future(trimmed, cx) else {
             return;
         };
-        let core = Arc::clone(&global.core);
-        spawn_core(
-            cx,
-            async move {
-                let _ = core.social().record_search_query(&trimmed);
-                core.social().get_search_history().unwrap_or_default()
-            },
-            |this, history, cx| {
-                this.search_history = history;
-                cx.notify();
-            },
-        )
+        spawn_core(cx, fut, |this, history, cx| {
+            this.search_history = history;
+            cx.notify();
+        })
         .detach();
     }
 
     fn remove_history_item(&mut self, item: &str, cx: &mut Context<Self>) {
         self.search_history.retain(|x| x != item);
         cx.notify();
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return;
-        };
-        let core = Arc::clone(&global.core);
-        let item_owned = item.to_string();
-        spawn_core(
-            cx,
-            async move {
-                let _ = core.social().remove_search_query(&item_owned);
-            },
-            |_, _, _| {},
-        )
-        .detach();
+        if let Some(fut) = AppStore::remove_search_query_future(item.to_string(), cx) {
+            spawn_core(cx, fut, |_, _, _| {}).detach();
+        }
     }
 
     fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.search_history.clear();
         cx.notify();
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return;
-        };
-        let core = Arc::clone(&global.core);
-        spawn_core(
-            cx,
-            async move {
-                let _ = core.social().clear_search_history();
-            },
-            |_, _, _| {},
-        )
-        .detach();
+        if let Some(fut) = AppStore::clear_search_history_future(cx) {
+            spawn_core(cx, fut, |_, _, _| {}).detach();
+        }
     }
 
     fn handle_input_change(&mut self, state: &Entity<InputState>, cx: &mut Context<Self>) {
@@ -317,7 +282,7 @@ impl TitleBar {
         self.debounce_task = None;
 
         if val.trim().is_empty() {
-            self.commit_local_search(String::new(), false, cx);
+            self.commit_local_search(String::new(), cx);
             cx.notify();
             return;
         }
@@ -336,7 +301,7 @@ impl TitleBar {
                     .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
                     .await;
                 let _ = this.update(cx, |bar, cx| {
-                    bar.commit_local_search(query_for_debounce, false, cx);
+                    bar.commit_local_search(query_for_debounce, cx);
                 });
             },
         ));
@@ -352,7 +317,7 @@ impl TitleBar {
         self.is_dropdown_open = false;
         let query = self.search_input.read(cx).value().to_string();
         self.draft_query = query.clone();
-        self.commit_local_search(query.clone(), true, cx);
+        self.commit_local_search(query.clone(), cx);
         if !query.trim().is_empty() {
             self.record_search_query(&query, cx);
         }
@@ -367,121 +332,42 @@ impl TitleBar {
         self.search_input.update(cx, |state, cx| {
             state.set_value(query.clone(), window, cx);
         });
-        self.commit_local_search(query.clone(), true, cx);
+        self.commit_local_search(query.clone(), cx);
         self.record_search_query(&query, cx);
         cx.notify();
     }
 
-    fn commit_local_search(
-        &mut self,
-        query: String,
-        _explicit_submit: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn commit_local_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.last_synced_query = query.clone();
-        let trimmed = query.trim().to_string();
-
         self.app_store.update(cx, |store, cx| {
-            store.set_online_apps(Vec::new(), cx);
-            store.set_search_query(query.clone(), cx);
-            if !trimmed.is_empty() {
-                store.navigate(ViewType::Home, cx);
-            }
+            store.submit_catalog_search(query, cx);
         });
-
-        if trimmed.is_empty() {
-            return;
-        }
-
-        self.search_seq = self.search_seq.wrapping_add(1);
-        let seq = self.search_seq;
-
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
-            let lower = trimmed.to_lowercase();
-            self.app_store.update(cx, |store, cx| {
-                let matched = store
-                    .catalog
-                    .full_catalog_apps
-                    .iter()
-                    .filter(|a| {
-                        a.core.name.to_lowercase().contains(&lower)
-                            || a.core.id.to_lowercase().contains(&lower)
-                            || a.core.owner.to_lowercase().contains(&lower)
-                            || a.core.description.to_lowercase().contains(&lower)
-                    })
-                    .cloned()
-                    .collect();
-                store.set_search_local_apps(matched, cx);
-            });
-            return;
-        };
-
-        let core = Arc::clone(&global.core);
-        let app_store = self.app_store.clone();
-        spawn_core(
-            cx,
-            async move { core.catalog().search_apps(&trimmed, None, None).await },
-            move |this, res, cx| {
-                if this.search_seq != seq {
-                    return;
-                }
-                if let Ok(apps) = res {
-                    app_store.update(cx, |store, cx| {
-                        store.set_search_local_apps(apps, cx);
-                    });
-                }
-            },
-        )
-        .detach();
     }
 
-    /// 切换界面语言并持久化到 `yezi_core` 设置（静默生效，不弹 Toast）。
+    /// 切换界面语言并持久化到 `yezi_core` 设置；保存失败时保持原语言并提示错误。
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
         let next = Locale::current(cx).toggle();
-        Locale::set(cx, next);
-        self.app_store.update(cx, |store, cx| {
-            store.library.settings.language = next;
-            cx.notify();
+        let saved = self.app_store.update(cx, |store, cx| {
+            store.save_setting("language", next.as_str(), None, cx)
         });
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let core = Arc::clone(&global.core);
-            let val = next.as_str().to_string();
-            spawn_core(
-                cx,
-                async move {
-                    let _ = core.settings().save_setting("language", &val);
-                },
-                |_, _, _| {},
-            )
-            .detach();
+        if let Err(err) = saved {
+            log::warn!(target: "app", "Failed to persist language toggle: {err}");
         }
         cx.notify();
     }
 
-    /// 切换明暗主题并同步更新 `YeziTheme` / `gpui_component::Theme` 与设置持久化。
+    /// 切换明暗主题并持久化；保存失败时保持原主题并提示错误。
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if YeziTheme::global(cx).is_dark() {
             ThemePreference::Light
         } else {
             ThemePreference::Dark
         };
-        set_theme_preference(next, Some(window), cx);
-        self.app_store.update(cx, |store, cx| {
-            store.library.settings.theme = next;
-            cx.notify();
+        let saved = self.app_store.update(cx, |store, cx| {
+            store.save_setting("theme", next.as_str(), Some(window), cx)
         });
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let core = Arc::clone(&global.core);
-            let val = next.as_str().to_string();
-            spawn_core(
-                cx,
-                async move {
-                    let _ = core.settings().save_setting("theme", &val);
-                },
-                |_, _, _| {},
-            )
-            .detach();
+        if let Err(err) = saved {
+            log::warn!(target: "app", "Failed to persist theme toggle: {err}");
         }
         cx.notify();
     }
@@ -647,19 +533,44 @@ impl TitleBar {
     }
 }
 
-fn drag_spacer(id: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .h_full()
-        .flex_1()
-        .min_w(px(8.0))
+/// 标记窗口拖拽区：Windows 依赖 `WindowControlArea::Drag` 命中测试；macOS / Linux 的命中测试为空实现，
+/// 需在按下后首次拖动时显式调用 `start_window_move()` 交给系统窗口管理器。
+fn window_drag_area<E: InteractiveElement>(element: E) -> E {
+    let armed = Rc::new(Cell::new(false));
+    let on_down = Rc::clone(&armed);
+    let on_up = Rc::clone(&armed);
+    element
         .window_control_area(WindowControlArea::Drag)
-        .on_double_click(|_, window, _| {
+        .on_mouse_down(MouseButton::Left, move |ev, _, _| {
+            // 双击交给 `on_double_click` 处理（最大化 / 还原），不进入拖拽。
+            on_down.set(ev.click_count < 2);
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| on_up.set(false))
+        .on_mouse_move(move |ev, window, _| {
+            if armed.get() && ev.dragging() {
+                armed.set(false);
+                window.start_window_move();
+            }
+        })
+}
+
+fn drag_spacer(id: &'static str) -> impl IntoElement {
+    window_drag_area(div().id(id).h_full().flex_1().min_w(px(8.0))).on_double_click(
+        |_, window, _| {
             #[cfg(target_os = "macos")]
             window.titlebar_double_click();
             #[cfg(not(target_os = "macos"))]
             window.zoom_window();
-        })
+        },
+    )
+}
+
+/// 非 Windows 平台关闭按钮：`remove_window()` 不触发 `on_window_should_close`，需先显式保存窗口尺寸。
+fn close_main_window(window: &mut Window, cx: &mut App) {
+    if let Some(global) = YeziGlobal::try_global(cx) {
+        crate::window::persist_main_window_size(window, &global.core);
+    }
+    window.remove_window();
 }
 
 impl Render for TitleBar {
@@ -718,14 +629,13 @@ impl Render for TitleBar {
             .border_color(palette.border_subtle)
             .bg(palette.bg_panel)
             .when(is_macos, |this| {
-                this.child(
+                this.child(window_drag_area(
                     div()
                         .id("macos-traffic-light-spacer")
                         .w(px(MACOS_TRAFFIC_LIGHT_SPACER_WIDTH))
                         .h_full()
-                        .flex_shrink_0()
-                        .window_control_area(WindowControlArea::Drag),
-                )
+                        .flex_shrink_0(),
+                ))
             })
             // 左侧：侧栏折叠按钮 + 品牌徽标
             .child(
@@ -766,32 +676,33 @@ impl Render for TitleBar {
                     )
                     .when(!self.is_sidebar_collapsed, |this| {
                         this.child(
-                            h_flex()
-                                .id("titlebar-brand-badge")
-                                .flex_1()
-                                .h_full()
-                                .items_center()
-                                .gap(px(8.0))
-                                .window_control_area(WindowControlArea::Drag)
-                                .on_double_click(|_, window, _| {
-                                    #[cfg(target_os = "macos")]
-                                    window.titlebar_double_click();
-                                    #[cfg(not(target_os = "macos"))]
-                                    window.zoom_window();
-                                })
-                                .child(
-                                    img(YeziIcon::BrandSprout.path())
-                                        .size(px(22.0))
-                                        .rounded(px(5.0))
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(palette.text_primary)
-                                        .text_size(theme.typography.base)
-                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                        .child("YeZi"),
-                                ),
+                            window_drag_area(
+                                h_flex()
+                                    .id("titlebar-brand-badge")
+                                    .flex_1()
+                                    .h_full()
+                                    .items_center()
+                                    .gap(px(8.0)),
+                            )
+                            .on_double_click(|_, window, _| {
+                                #[cfg(target_os = "macos")]
+                                window.titlebar_double_click();
+                                #[cfg(not(target_os = "macos"))]
+                                window.zoom_window();
+                            })
+                            .child(
+                                img(YeziIcon::BrandSprout.path())
+                                    .size(px(22.0))
+                                    .rounded(px(5.0))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .text_color(palette.text_primary)
+                                    .text_size(theme.typography.base)
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .child("YeZi"),
+                            ),
                         )
                     }),
             )
@@ -1043,7 +954,9 @@ impl Render for TitleBar {
                                             d.window_control_area(WindowControlArea::Close)
                                         })
                                         .when(!is_windows, |d| {
-                                            d.on_click(|_, window, _| window.remove_window())
+                                            d.on_click(|_, window, cx| {
+                                                close_main_window(window, cx)
+                                            })
                                         })
                                         .child(
                                             Icon::new(YeziIcon::WindowClose)
@@ -1064,6 +977,7 @@ mod tests {
     use crate::theme;
     use gpui::{size, Keystroke, Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;
+    use std::sync::Arc;
     use yezi_core::models::{AppCore, AppSummary};
     use yezi_core::runtime::BootstrapOptions;
 
@@ -1096,6 +1010,45 @@ mod tests {
                 alternatives: Vec::new(),
             },
         }
+    }
+
+    #[gpui::test]
+    fn submit_catalog_search_keeps_online_results_on_same_query_and_unlocks_local_flag(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, _| {
+                s.catalog
+                    .set_full_catalog_apps(vec![sample_catalog_app("acme/rustdesk", "RustDesk")]);
+            });
+            store
+        });
+
+        store.update(cx, |s, cx| s.submit_catalog_search("rustdesk".into(), cx));
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.current_view(), ViewType::Home);
+            assert!(!s.search.is_searching_local);
+            assert_eq!(s.catalog.search_local_apps.len(), 1);
+        });
+
+        // Re-submitting the same query (Enter after debounce) must keep online results.
+        store.update(cx, |s, cx| {
+            s.set_online_apps(vec![sample_catalog_app("x/online", "Online")], cx);
+            s.submit_catalog_search("rustdesk ".into(), cx);
+        });
+        cx.read(|cx| assert_eq!(store.read(cx).catalog.online_apps.len(), 1));
+
+        // A different query clears stale online results.
+        store.update(cx, |s, cx| s.submit_catalog_search("other".into(), cx));
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert!(s.catalog.online_apps.is_empty());
+            assert!(!s.search.is_searching_local);
+        });
     }
 
     #[gpui::test]

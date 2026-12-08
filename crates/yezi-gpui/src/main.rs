@@ -37,18 +37,20 @@ fn main() -> ExitCode {
     let cli_arg_link = single_instance::find_cli_deep_link_arg();
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
-    let (_single_instance_guard, ipc_tx, mut ipc_rx) =
-        match single_instance::acquire_or_forward(&data_dir, cli_arg_link.as_deref()) {
-            Ok(AcquireOutcome::ForwardedToExisting) => {
-                return ExitCode::SUCCESS;
-            }
-            Ok(AcquireOutcome::Primary { guard, rx, tx }) => (Some(guard), Some(tx), Some(rx)),
-            Err(err) => {
-                log::warn!("Single-instance lock unavailable, continuing without IPC: {err}");
-                let (tx, rx) = ::tokio::sync::mpsc::unbounded_channel();
-                (None, Some(tx), Some(rx))
-            }
-        };
+    let (_single_instance_guard, ipc_tx, mut ipc_rx) = match single_instance::acquire_or_forward(
+        &data_dir,
+        cli_arg_link.as_deref(),
+    ) {
+        Ok(AcquireOutcome::ForwardedToExisting) => {
+            return ExitCode::SUCCESS;
+        }
+        Ok(AcquireOutcome::Primary { guard, rx, tx }) => (Some(guard), Some(tx), Some(rx)),
+        Err(err) => {
+            log::warn!(target: "app", "Single-instance lock unavailable, continuing without IPC: {err}");
+            let (tx, rx) = ::tokio::sync::mpsc::unbounded_channel();
+            (None, Some(tx), Some(rx))
+        }
+    };
 
     let core = match app_runtime::bootstrap_core(&tokio, opts) {
         Ok(core) => core,
@@ -72,10 +74,13 @@ fn main() -> ExitCode {
         });
     }
 
+    // 首帧前同步读取持久化语言，避免英文用户启动时先闪中文。
+    let initial_locale = initial_locale_from_settings(&core);
+
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
         window::init_components(cx);
-        i18n::Locale::init(cx, i18n::Locale::default());
+        i18n::Locale::init(cx, initial_locale);
         app_runtime::YeziGlobal::init(cx, core, tokio);
         theme::init(cx);
         app_runtime::spawn_core_event_pump(cx).detach();
@@ -130,8 +135,35 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// 从已持久化设置中读取界面语言；读取失败或缺失时回退默认语言。
+fn initial_locale_from_settings(core: &yezi_core::runtime::CoreRuntime) -> i18n::Locale {
+    match core.settings().get_settings() {
+        Ok(map) => locale_from_settings_map(&map),
+        Err(err) => {
+            log::warn!(target: "app", "Failed to read persisted language, using default: {err}");
+            i18n::Locale::default()
+        }
+    }
+}
+
+fn locale_from_settings_map(map: &std::collections::HashMap<String, String>) -> i18n::Locale {
+    map.get("language")
+        .map(|v| i18n::Locale::from_setting(v))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_locale_reads_persisted_language() {
+        let mut map = std::collections::HashMap::new();
+        assert_eq!(locale_from_settings_map(&map), i18n::Locale::ZhCn);
+        map.insert("language".to_string(), "en-US".to_string());
+        assert_eq!(locale_from_settings_map(&map), i18n::Locale::EnUs);
+    }
+
     #[test]
     fn crate_version_is_non_empty() {
         assert!(!env!("CARGO_PKG_VERSION").is_empty());

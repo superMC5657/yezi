@@ -55,7 +55,6 @@ pub fn bootstrap_core(
 /// 启动期致命错误原生提示（Release Windows 下无控制台，避免静默退出或 panic）。
 pub fn show_fatal_startup_error(title: &str, message: &str) {
     log::error!(target: "app", "{title}: {message}");
-    eprintln!("{title}: {message}");
 
     #[cfg(target_os = "windows")]
     {
