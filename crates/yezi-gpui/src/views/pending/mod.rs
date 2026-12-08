@@ -12,11 +12,14 @@ pub mod submit_flow;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    EmptyState, FilterEmptyState, InlineConfirmState, InlineNotice, SegmentedControl,
-    SegmentedOption, SegmentedSize, StatusTag,
+    EmptyState, FeedbackState, FilterEmptyState, InlineConfirmState, InlineNotice,
+    SegmentedControl, SegmentedOption, SegmentedSize, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{AppEvent, AppStore, PendingBucket, PlatformCounts, ViewType};
+use crate::stores::{
+    classify_pending_bucket, match_platform_set, AppEvent, AppStore, PendingBucket, PlatformCounts,
+    ViewType,
+};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use draft_form::PendingDraftForm;
 use draft_model::{
@@ -25,8 +28,8 @@ use draft_model::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, ClipboardItem, Context,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window,
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -44,13 +47,18 @@ pub struct PendingView {
     active_bucket: PendingBucket,
     initial_bucket_picked: bool,
     selected_id: Option<String>,
+    /// 当前载入草稿表单的条目 ID（与 `selected_id` 分离，避免在非草稿签切换时误覆盖表单）。
+    form_entry_id: Option<String>,
     is_new_draft_mode: bool,
+    /// 表单有未保存修改时首次切换仅提示，再次操作才放弃修改。
+    discard_armed: bool,
     preview_collapsed: bool,
     submitting_issue: bool,
-    submit_notice: Option<(NoticeTone, String)>,
+    notice: Entity<FeedbackState>,
     pr_url_input: Entity<InputState>,
     revert_confirm: Entity<InlineConfirmState>,
     withdraw_confirm: Entity<InlineConfirmState>,
+    delete_confirm: Entity<InlineConfirmState>,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
 }
@@ -64,10 +72,14 @@ impl PendingView {
         });
         let revert_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
         let withdraw_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
+        let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
+        let notice = cx.new(|_| FeedbackState::new());
 
         let sub_form = cx.observe(&draft_form, |_, _, cx| cx.notify());
         let sub_revert = cx.observe(&revert_confirm, |_, _, cx| cx.notify());
         let sub_withdraw = cx.observe(&withdraw_confirm, |_, _, cx| cx.notify());
+        let sub_delete = cx.observe(&delete_confirm, |_, _, cx| cx.notify());
+        let sub_notice = cx.observe(&notice, |_, _, cx| cx.notify());
         let sub_store = cx.observe(&app_store, |this, _, cx| {
             this.sync_route_and_counts(cx);
             cx.notify();
@@ -77,7 +89,7 @@ impl PendingView {
                 event,
                 AppEvent::CustomAppsChanged { .. } | AppEvent::DataImported
             ) {
-                this.submit_notice = None;
+                this.reconcile_after_library_change(cx);
                 this.sync_route_and_counts(cx);
                 cx.notify();
             }
@@ -89,15 +101,26 @@ impl PendingView {
             active_bucket: PendingBucket::Draft,
             initial_bucket_picked: false,
             selected_id: None,
+            form_entry_id: None,
             is_new_draft_mode: false,
+            discard_armed: false,
             preview_collapsed: false,
             submitting_issue: false,
-            submit_notice: None,
+            notice,
             pr_url_input,
             revert_confirm,
             withdraw_confirm,
+            delete_confirm,
             last_reported_counts: None,
-            _subscriptions: vec![sub_form, sub_revert, sub_withdraw, sub_store, sub_events],
+            _subscriptions: vec![
+                sub_form,
+                sub_revert,
+                sub_withdraw,
+                sub_delete,
+                sub_notice,
+                sub_store,
+                sub_events,
+            ],
         };
         view.sync_route_and_counts(cx);
         view
@@ -125,9 +148,11 @@ impl PendingView {
             return;
         }
 
-        let buckets = self.buckets(cx);
-        if !self.initial_bucket_picked {
+        // 收录池尚未加载（`None`）时不锁定默认分组，待首批数据到达再智能着陆。
+        let entries_loaded = self.app_store.read(cx).library.custom_app_entries.is_some();
+        if !self.initial_bucket_picked && entries_loaded {
             self.initial_bucket_picked = true;
+            let buckets = self.buckets(cx);
             self.active_bucket = pick_default_pending_bucket(&buckets);
         }
 
@@ -148,25 +173,96 @@ impl PendingView {
         }
     }
 
+    fn show_notice(&self, tone: NoticeTone, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice.update(cx, |n, cx| n.show(text, tone, cx));
+    }
+
+    fn clear_notice(&self, cx: &mut Context<Self>) {
+        self.notice.update(cx, |n, cx| n.clear(cx));
+    }
+
+    fn reset_confirms(&self, cx: &mut Context<Self>) {
+        self.revert_confirm.update(cx, |t, cx| t.reset(cx));
+        self.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
+        self.delete_confirm.update(cx, |t, cx| t.reset(cx));
+    }
+
+    /// 草稿表单有未保存修改时拦截一次离开操作并提示；再次触发才放行。
+    fn allow_leave_form(&mut self, cx: &mut Context<Self>) -> bool {
+        let editing = self.is_new_draft_mode || self.active_bucket == PendingBucket::Draft;
+        if !editing || !self.draft_form.read(cx).is_dirty() || self.discard_armed {
+            self.discard_armed = false;
+            return true;
+        }
+        self.discard_armed = true;
+        let msg = t(Locale::current(cx), "pending.unsaved_discard_hint");
+        self.draft_form.update(cx, |form, cx| {
+            form.show_feedback(NoticeTone::Warning, msg, cx)
+        });
+        false
+    }
+
+    /// 收录池变更后修正选中项：新草稿保存后退出新建模式，被删除项清空选中，状态迁移项跟随到新分组。
+    fn reconcile_after_library_change(&mut self, cx: &mut Context<Self>) {
+        if self.is_new_draft_mode {
+            let (form_is_new, form_id) = {
+                let form = self.draft_form.read(cx);
+                (form.is_new_draft(), form.current_item().id.clone())
+            };
+            if !form_is_new && !form_id.is_empty() {
+                self.is_new_draft_mode = false;
+                self.selected_id = Some(form_id.clone());
+                self.form_entry_id = Some(form_id);
+            }
+        }
+        let Some(sid) = self.selected_id.clone() else {
+            return;
+        };
+        let store = self.app_store.read(cx);
+        let entries = store.library.custom_app_entries.as_deref().unwrap_or(&[]);
+        match entries.iter().find(|e| e.id == sid) {
+            None => {
+                self.selected_id = None;
+                if self.form_entry_id.as_deref() == Some(sid.as_str()) {
+                    self.form_entry_id = None;
+                }
+            }
+            Some(entry) => {
+                let bucket = classify_pending_bucket(entry);
+                let visible = match_platform_set(
+                    &entry.item.platforms,
+                    &store.platform_filter.selected_platforms,
+                );
+                if bucket != self.active_bucket && visible {
+                    self.active_bucket = bucket;
+                    self.reset_confirms(cx);
+                }
+            }
+        }
+    }
+
     fn select_bucket(
         &mut self,
         bucket: PendingBucket,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_bucket == bucket {
+        if self.active_bucket == bucket && !self.is_new_draft_mode {
+            return;
+        }
+        if !self.allow_leave_form(cx) {
+            cx.notify();
             return;
         }
         self.active_bucket = bucket;
         self.is_new_draft_mode = false;
-        self.submit_notice = None;
-        self.revert_confirm.update(cx, |t, cx| t.reset(cx));
-        self.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
+        self.clear_notice(cx);
+        self.reset_confirms(cx);
 
         let buckets = self.buckets(cx);
         let list = buckets.entries_for(bucket);
         if let Some(first) = list.first() {
-            self.select_entry(first.clone(), window, cx);
+            self.load_entry(first.clone(), window, cx);
         } else {
             self.selected_id = None;
         }
@@ -175,12 +271,23 @@ impl PendingView {
     }
 
     fn select_entry(&mut self, entry: CustomAppEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_id.as_deref() == Some(entry.id.as_str()) && !self.is_new_draft_mode {
+            return;
+        }
+        if !self.allow_leave_form(cx) {
+            cx.notify();
+            return;
+        }
+        self.load_entry(entry, window, cx);
+    }
+
+    fn load_entry(&mut self, entry: CustomAppEntry, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_id = Some(entry.id.clone());
         self.is_new_draft_mode = false;
-        self.submit_notice = None;
-        self.revert_confirm.update(cx, |t, cx| t.reset(cx));
-        self.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
+        self.clear_notice(cx);
+        self.reset_confirms(cx);
         if self.active_bucket == PendingBucket::Draft {
+            self.form_entry_id = Some(entry.id.clone());
             self.draft_form.update(cx, |form, cx| {
                 form.load_item(entry.item.clone(), false, window, cx);
             });
@@ -193,10 +300,15 @@ impl PendingView {
     }
 
     fn start_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.allow_leave_form(cx) {
+            cx.notify();
+            return;
+        }
         self.active_bucket = PendingBucket::Draft;
         self.selected_id = None;
+        self.form_entry_id = None;
         self.is_new_draft_mode = true;
-        self.submit_notice = None;
+        self.clear_notice(cx);
         self.draft_form.update(cx, |form, cx| {
             form.load_item(make_blank_draft_item(), true, window, cx);
         });
@@ -213,13 +325,14 @@ impl PendingView {
         let cloned = duplicate_archived_as_draft(&source.item);
         self.active_bucket = PendingBucket::Draft;
         self.selected_id = None;
+        self.form_entry_id = None;
         self.is_new_draft_mode = true;
-        self.submit_notice = Some((
-            NoticeTone::Info,
-            t(Locale::current(cx), "pending.duplicated_hint").to_string(),
-        ));
+        self.discard_armed = false;
+        self.clear_notice(cx);
+        let hint = t(Locale::current(cx), "pending.duplicated_hint");
         self.draft_form.update(cx, |form, cx| {
             form.load_item(cloned, true, window, cx);
+            form.show_feedback(NoticeTone::Info, hint, cx);
         });
         self.sync_route_and_counts(cx);
         cx.notify();
@@ -231,7 +344,7 @@ impl PendingView {
         };
         let core = Arc::clone(&global.core);
         self.submitting_issue = true;
-        self.submit_notice = None;
+        self.clear_notice(cx);
         cx.notify();
 
         let id_owned = entry_id.clone();
@@ -267,10 +380,10 @@ impl PendingView {
                                     .map_err(|e| e.to_string())
                             },
                         );
-                        this.submit_notice = Some((feedback.tone, feedback.message));
+                        this.show_notice(feedback.tone, feedback.message, cx);
                     }
                     Err(err) => {
-                        this.submit_notice = Some((NoticeTone::Error, err.to_string()));
+                        this.show_notice(NoticeTone::Error, err.to_string(), cx);
                     }
                 }
                 cx.notify();
@@ -289,6 +402,8 @@ impl PendingView {
         let palette = &theme.palette;
         let revert_confirming = self.revert_confirm.read(cx).is_confirming();
         let withdraw_confirming = self.withdraw_confirm.read(cx).is_confirming();
+        let delete_confirming = self.delete_confirm.read(cx).is_confirming();
+        let id_for_delete = entry.id.clone();
         let id_for_submit = entry.id.clone();
         let id_for_mark = entry.id.clone();
         let id_for_revert = entry.id.clone();
@@ -347,8 +462,8 @@ impl PendingView {
                             .tone(NoticeTone::Success),
                     }),
             )
-            .when_some(self.submit_notice.clone(), |this, (tone, msg)| {
-                this.child(InlineNotice::new(tone, msg))
+            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                this.child(InlineNotice::new(entry.tone, entry.text))
             })
             .when(self.active_bucket == PendingBucket::Archived, |this| {
                 this.child(InlineNotice::new(
@@ -408,30 +523,29 @@ impl PendingView {
                                                 .trim()
                                                 .to_string();
                                             if !url.starts_with("https://") {
-                                                this.submit_notice = Some((
+                                                this.show_notice(
                                                     NoticeTone::Warning,
                                                     t(
                                                         Locale::current(cx),
                                                         "pending.errors.pr_url_scheme",
-                                                    )
-                                                    .to_string(),
-                                                ));
-                                                cx.notify();
+                                                    ),
+                                                    cx,
+                                                );
                                                 return;
                                             }
                                             let id = id_for_mark.clone();
                                             this.app_store.update(cx, |s, cx| {
                                                 s.mark_custom_submitted(&id, &url, cx);
                                             });
-                                            this.submit_notice = Some((
+                                            this.show_notice(
                                                 NoticeTone::Success,
                                                 t_args(
                                                     Locale::current(cx),
                                                     "pending.marked_submitted",
                                                     &[("id", id.as_str())],
                                                 ),
-                                            ));
-                                            cx.notify();
+                                                cx,
+                                            );
                                         })),
                                 ),
                         ),
@@ -519,7 +633,32 @@ impl PendingView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.handle_duplicate_as_draft(&entry_for_dup, window, cx);
                             })),
-                    ),
+                    )
+                    .when(self.active_bucket == PendingBucket::Archived, |this| {
+                        this.child(
+                            Button::new("pending-archived-delete-btn")
+                                .danger()
+                                .small()
+                                .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
+                                .label(if delete_confirming {
+                                    t(locale, "pending.confirm_delete")
+                                } else {
+                                    t(locale, "pending.delete")
+                                })
+                                .tooltip(t(locale, "pending.delete_hint"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.delete_confirm.read(cx).is_confirming() {
+                                        this.delete_confirm.update(cx, |t, cx| t.begin(cx));
+                                        return;
+                                    }
+                                    this.delete_confirm.update(cx, |t, cx| t.reset(cx));
+                                    let id = id_for_delete.clone();
+                                    this.app_store.update(cx, |s, cx| {
+                                        s.delete_custom_app(&id, cx);
+                                    });
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -534,25 +673,31 @@ impl Render for PendingView {
         let buckets = self.buckets(cx);
         let active_entries = buckets.entries_for(self.active_bucket);
 
-        // Keep selection valid within active bucket unless creating a new draft.
-        let selected_entry = if self.is_new_draft_mode {
-            None
-        } else if let Some(ref sid) = self.selected_id {
-            active_entries.iter().find(|e| e.id == *sid).cloned()
-        } else {
-            active_entries.first().cloned()
-        };
-
-        if let Some(ref entry) = selected_entry {
-            if self.selected_id.as_deref() != Some(entry.id.as_str()) {
-                self.selected_id = Some(entry.id.clone());
-                if self.active_bucket == PendingBucket::Draft {
+        // 选中项须属于当前分组：悬空（被删除/迁移/被平台筛掉）时回落到首项，并保证草稿表单载入的是选中项。
+        let selected_entry = resolve_selected_entry(
+            active_entries,
+            self.selected_id.as_deref(),
+            self.is_new_draft_mode,
+        );
+        match selected_entry {
+            Some(ref entry) => {
+                if self.selected_id.as_deref() != Some(entry.id.as_str()) {
+                    self.selected_id = Some(entry.id.clone());
+                }
+                if self.active_bucket == PendingBucket::Draft
+                    && self.form_entry_id.as_deref() != Some(entry.id.as_str())
+                {
+                    self.form_entry_id = Some(entry.id.clone());
                     let item = entry.item.clone();
                     self.draft_form.update(cx, |form, cx| {
                         form.load_item(item, false, window, cx);
                     });
                 }
             }
+            None if !self.is_new_draft_mode => {
+                self.selected_id = None;
+            }
+            None => {}
         }
 
         let tabs = vec![
@@ -573,6 +718,12 @@ impl Render for PendingView {
             PendingBucket::Archived => buckets.total_counts.archived,
         };
 
+        let platform_empty = self
+            .app_store
+            .read(cx)
+            .platform_filter
+            .selected_platforms
+            .is_empty();
         let store_reset = self.app_store.clone();
         let preview_item = if self.active_bucket == PendingBucket::Draft || self.is_new_draft_mode {
             Some(self.draft_form.read(cx).current_item().clone())
@@ -584,7 +735,7 @@ impl Render for PendingView {
         let entries_owned = active_entries.to_vec();
 
         let body: AnyElement = if active_entries.is_empty() && !self.is_new_draft_mode {
-            if total_for_active_bucket > 0 {
+            if platform_empty || total_for_active_bucket > 0 {
                 FilterEmptyState::new(
                     "pending-reset-platform",
                     t(locale, "pending.platform_empty_title"),
@@ -729,6 +880,21 @@ impl Render for PendingView {
     }
 }
 
+/// 解析当前分组内的有效选中项：新建草稿模式无选中；选中 ID 不在当前分组时回落到首项。
+pub fn resolve_selected_entry(
+    active_entries: &[CustomAppEntry],
+    selected_id: Option<&str>,
+    is_new_draft_mode: bool,
+) -> Option<CustomAppEntry> {
+    if is_new_draft_mode {
+        return None;
+    }
+    selected_id
+        .and_then(|sid| active_entries.iter().find(|e| e.id == sid))
+        .or_else(|| active_entries.first())
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +921,60 @@ mod tests {
             updated_at: 100,
             archived,
         }
+    }
+
+    #[test]
+    fn dangling_selection_falls_back_to_first_entry_in_bucket() {
+        let entries = vec![
+            sample_entry("acme/d1", "draft", false, &["windows"]),
+            sample_entry("acme/d2", "draft", false, &["windows"]),
+        ];
+        assert_eq!(
+            resolve_selected_entry(&entries, Some("acme/d2"), false).map(|e| e.id),
+            Some("acme/d2".to_string())
+        );
+        assert_eq!(
+            resolve_selected_entry(&entries, Some("acme/gone"), false).map(|e| e.id),
+            Some("acme/d1".to_string())
+        );
+        assert!(resolve_selected_entry(&entries, Some("acme/d1"), true).is_none());
+        assert!(resolve_selected_entry(&[], Some("acme/d1"), false).is_none());
+    }
+
+    #[gpui::test]
+    fn initial_bucket_waits_for_loaded_entries_before_locking(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        store.update(cx, |s, cx| {
+            s.library.custom_app_entries = None;
+            s.navigation.current_view = ViewType::Pending;
+            cx.notify();
+        });
+        let window = cx.add_window(|window, cx| PendingView::new(store.clone(), window, cx));
+        let view = window.root(cx).unwrap();
+        view.read_with(cx, |v, _| {
+            assert!(!v.initial_bucket_picked);
+            assert_eq!(v.active_bucket(), PendingBucket::Draft);
+        });
+
+        store.update(cx, |s, cx| {
+            s.library.custom_app_entries = Some(vec![sample_entry(
+                "acme/c1",
+                "collected",
+                false,
+                &["windows"],
+            )]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert!(v.initial_bucket_picked);
+            assert_eq!(v.active_bucket(), PendingBucket::ToSubmit);
+        });
     }
 
     #[gpui::test]
