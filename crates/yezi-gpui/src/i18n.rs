@@ -177,7 +177,7 @@ impl I18nCatalog {
 fn warn_missing_key(locale: Locale, key: &str, action: &str) {
     #[cfg(debug_assertions)]
     log::warn!(
-        target: "i18n",
+        target: "ui",
         "missing translation key `{key}` for locale {}; {action}",
         locale.as_str()
     );

@@ -35,6 +35,23 @@ impl DownloadTaskStatus {
     }
 }
 
+/// [`DownloadStore::mark_error`] 的收尾结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskFailureOutcome {
+    /// 记为 `Error`，调用方应提示失败。
+    Error,
+    /// 用户取消导致的失败，保持 `Cancelled`，调用方不应弹出失败提示。
+    Cancelled,
+    /// 无对应任务。
+    Missing,
+}
+
+impl TaskFailureOutcome {
+    pub const fn is_user_cancel(self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
+}
+
 /// 构造任务时的可选应用元数据。
 #[derive(Debug, Clone, Default)]
 pub struct DownloadTaskMeta {
@@ -168,12 +185,16 @@ impl DownloadStore {
         }
     }
 
+    /// 仅下载任务完成：记录落盘文件与校验结论；已被用户取消的任务保持 `Cancelled`。
     pub fn mark_completed(&mut self, id: &str, res: &DownloadAssetResult) {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
             return;
         };
         let item = &mut self.tasks[idx];
+        if item.status == DownloadTaskStatus::Cancelled {
+            return;
+        }
         if !res.file_name.is_empty() {
             item.asset_name = res.file_name.clone();
         }
@@ -183,6 +204,27 @@ impl DownloadStore {
         item.file_path = Some(PathBuf::from(&res.file_path));
         item.sha256 = Some(res.sha256.clone());
         item.verified = Some(res.verified);
+        item.finished_at_ms = Some(now_millis());
+    }
+
+    /// 安装 / 更新成功收尾：解除活跃态并标记 `Completed`；已被用户取消的任务保持 `Cancelled`。
+    pub fn mark_install_succeeded(&mut self, id: &str) {
+        let key = canonical_lookup_id(id);
+        let Some(&idx) = self.index_by_id.get(&key) else {
+            return;
+        };
+        let item = &mut self.tasks[idx];
+        if item.status == DownloadTaskStatus::Cancelled {
+            return;
+        }
+        item.status = DownloadTaskStatus::Completed;
+        item.speed_bytes_per_sec = 0;
+        item.is_cancelling = false;
+        item.message = None;
+        if item.total_bytes > 0 {
+            item.downloaded_bytes = item.total_bytes;
+        }
+        item.last_core_state = Some("completed".to_string());
         item.finished_at_ms = Some(now_millis());
     }
 
@@ -199,17 +241,25 @@ impl DownloadStore {
         item.finished_at_ms = Some(now_millis());
     }
 
-    pub fn mark_error(&mut self, id: &str, message: impl Into<String>) {
+    /// 失败收尾：用户已发起取消（`is_cancelling`）或核心已上报 `cancelled` 时记为 `Cancelled`，
+    /// 不被随后到达的失败结果覆写为 `Error`。
+    pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
-            return;
+            return TaskFailureOutcome::Missing;
         };
+        let item = &self.tasks[idx];
+        if item.status == DownloadTaskStatus::Cancelled || item.is_cancelling {
+            self.mark_cancelled(id);
+            return TaskFailureOutcome::Cancelled;
+        }
         let item = &mut self.tasks[idx];
         item.status = DownloadTaskStatus::Error;
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
         item.message = Some(message.into());
         item.finished_at_ms = Some(now_millis());
+        TaskFailureOutcome::Error
     }
 
     pub fn set_cancelling(&mut self, id: &str, cancelling: bool) {
@@ -288,7 +338,10 @@ impl DownloadStore {
         }
         item.last_core_state = Some(payload.state.clone());
 
+        let user_cancelled = item.status == DownloadTaskStatus::Cancelled;
         match payload.state.as_str() {
+            // 用户取消后迟到的进度帧不得把任务复活为活跃态。
+            "downloading" | "installing" | "error" | "tampered" if user_cancelled => {}
             "downloading" => {
                 item.status = DownloadTaskStatus::Downloading;
                 item.downloaded_bytes = payload.downloaded_bytes;
@@ -452,5 +505,101 @@ impl DownloadStore {
             };
             self.upsert(key, item);
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    fn progress(id: &str, state: &str) -> DownloadProgressPayload {
+        DownloadProgressPayload {
+            task_id: id.to_string(),
+            downloaded_bytes: 10,
+            total_bytes: 100,
+            speed_bytes_per_sec: 5,
+            state: state.to_string(),
+            message: Some("core failure".to_string()),
+            file_name: None,
+        }
+    }
+
+    fn begin(ds: &mut DownloadStore, id: &str, mode: DownloadTaskMode) {
+        ds.begin_task(id, mode, Some("app.zip"), None, DownloadTaskMeta::default());
+    }
+
+    #[test]
+    fn install_success_and_failure_release_active_state() {
+        let mut ds = DownloadStore::new();
+        begin(&mut ds, "acme/ok", DownloadTaskMode::Install);
+        ds.apply_progress(
+            &progress("acme/ok", "installing"),
+            DownloadTaskMeta::default(),
+        );
+        ds.mark_install_succeeded("acme/ok");
+        let task = ds.get("acme/ok").unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Completed);
+        assert_eq!(task.downloaded_bytes, task.total_bytes);
+
+        begin(&mut ds, "acme/bad", DownloadTaskMode::Update);
+        assert_eq!(ds.mark_error("acme/bad", "boom"), TaskFailureOutcome::Error);
+        assert_eq!(
+            ds.get("acme/bad").unwrap().status,
+            DownloadTaskStatus::Error
+        );
+        assert_eq!(ds.active_count(), 0);
+        assert_eq!(
+            ds.mark_error("acme/missing", "x"),
+            TaskFailureOutcome::Missing
+        );
+    }
+
+    #[test]
+    fn user_cancel_is_not_overwritten_by_error_or_late_frames() {
+        let mut ds = DownloadStore::new();
+        begin(&mut ds, "acme/a", DownloadTaskMode::Install);
+        ds.set_cancelling("acme/a", true);
+        let outcome = ds.mark_error("acme/a", "aborted");
+        assert!(outcome.is_user_cancel());
+        assert_eq!(
+            ds.get("acme/a").unwrap().status,
+            DownloadTaskStatus::Cancelled
+        );
+
+        // Core reported `cancelled` first, then the install future failed.
+        begin(&mut ds, "acme/b", DownloadTaskMode::Install);
+        ds.apply_progress(
+            &progress("acme/b", "cancelled"),
+            DownloadTaskMeta::default(),
+        );
+        assert!(ds.mark_error("acme/b", "aborted").is_user_cancel());
+        ds.apply_progress(
+            &progress("acme/b", "downloading"),
+            DownloadTaskMeta::default(),
+        );
+        ds.apply_progress(&progress("acme/b", "error"), DownloadTaskMeta::default());
+        ds.mark_install_succeeded("acme/b");
+        assert_eq!(
+            ds.get("acme/b").unwrap().status,
+            DownloadTaskStatus::Cancelled
+        );
+        assert_eq!(ds.active_count(), 0);
+
+        // Retrying restarts the lifecycle.
+        begin(&mut ds, "acme/b", DownloadTaskMode::Install);
+        assert_eq!(
+            ds.get("acme/b").unwrap().status,
+            DownloadTaskStatus::Downloading
+        );
+    }
+
+    #[test]
+    fn removing_gated_active_task_unlocks_card() {
+        let mut ds = DownloadStore::new();
+        begin(&mut ds, "acme/gated", DownloadTaskMode::Install);
+        ds.dismiss_task("acme/gated");
+        assert!(ds.get("acme/gated").is_some(), "dismiss keeps active tasks");
+        ds.remove_task("acme/gated");
+        assert!(ds.get("acme/gated").is_none());
     }
 }

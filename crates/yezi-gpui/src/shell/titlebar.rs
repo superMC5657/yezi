@@ -5,7 +5,7 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
-use crate::stores::{AppStore, ViewType};
+use crate::stores::AppStore;
 use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     actions, anchored, deferred, div, img, prelude::FluentBuilder as _, px, relative, Anchor, App,
@@ -974,6 +974,7 @@ impl Render for TitleBar {
 mod tests {
     use super::*;
     use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::stores::ViewType;
     use crate::theme;
     use gpui::{size, Keystroke, Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;

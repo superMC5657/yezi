@@ -1,12 +1,30 @@
 //! 双维设备平台筛选（6 平台集合、三态加载状态、`resolved_other_ids`、视图分布覆盖槽与 `ui_prefs` 持久化）。
 
+use crate::i18n::{t, Locale};
 use crate::stores::navigation::ViewType;
 use std::collections::{BTreeSet, HashSet};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 
-/// 平台筛选持久化键（SQLite `ui_prefs` 键空间，替代基线 `localStorage` `yezi:platform-filter:v2`）。
-pub const UI_PREF_PLATFORM_FILTER_KEY: &str = "ui.platform_filter.selected";
+/// 平台筛选持久化键：与 `yezi-core` 权威常量 [`yezi_core::db::UI_PREF_PLATFORM_FILTER`] 同源。
+pub const UI_PREF_PLATFORM_FILTER_KEY: &str = yezi_core::db::UI_PREF_PLATFORM_FILTER;
+
+/// 旧版 GPUI 平台筛选键：仅在权威键缺失时只读迁移，不再写入。
+pub const LEGACY_UI_PREF_PLATFORM_FILTER_KEY: &str = "ui.platform_filter.selected";
+
+/// 选择平台筛选持久化原始值：权威键优先，缺失时回退旧键；返回 `(raw, needs_migration)`。
+pub fn pick_platform_filter_pref(
+    authoritative: Option<String>,
+    legacy: Option<String>,
+) -> (Option<String>, bool) {
+    match authoritative {
+        Some(raw) => (Some(raw), false),
+        None => {
+            let migrated = legacy.is_some();
+            (legacy, migrated)
+        }
+    }
+}
 
 /// 平台加载落定超时（毫秒）：超时后仍未获平台信息则降级为已确认 Other，避免无限 shimmer。
 pub const LOADING_SETTLE_MS: u64 = 15_000;
@@ -55,7 +73,15 @@ impl PlatformId {
             Self::Linux => "Linux",
             Self::Ios => "iOS",
             Self::Android => "Android",
-            Self::Other => "其他",
+            Self::Other => "Other",
+        }
+    }
+
+    /// 按界面语言返回平台展示名（`Other` 走 i18n，其余为品牌名）。
+    pub fn label(self, locale: Locale) -> String {
+        match self {
+            Self::Other => t(locale, "nav.platforms_other").to_string(),
+            _ => self.default_label().to_string(),
         }
     }
 
@@ -77,7 +103,20 @@ impl PlatformId {
     }
 }
 
-/// 格式化平台展示名列表（未知平台原样保留）。
+/// 按界面语言格式化平台展示名列表（未知平台原样保留）。
+pub fn format_platform_labels_localized(platforms: &[String], locale: Locale) -> String {
+    platforms
+        .iter()
+        .map(|raw| {
+            PlatformId::parse(raw)
+                .map(|pid| pid.label(locale))
+                .unwrap_or_else(|| raw.clone())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 格式化平台品牌名列表（`Other` 为英文；界面展示应使用 [`format_platform_labels_localized`]）。
 pub fn format_platform_labels(platforms: &[String]) -> String {
     platforms
         .iter()
@@ -501,5 +540,34 @@ impl PlatformFilterStore {
             }
         }
         search_counts.unwrap_or(catalog_counts)
+    }
+}
+
+#[cfg(test)]
+mod pref_key_tests {
+    use super::*;
+
+    #[test]
+    fn platform_filter_key_matches_core_and_legacy_is_read_only_fallback() {
+        assert_eq!(UI_PREF_PLATFORM_FILTER_KEY, "ui.filter.platforms");
+        let new = Some(r#"["linux"]"#.to_string());
+        let old = Some(r#"["windows"]"#.to_string());
+        assert_eq!(
+            pick_platform_filter_pref(new.clone(), old.clone()),
+            (new, false)
+        );
+        assert_eq!(pick_platform_filter_pref(None, old.clone()), (old, true));
+        assert_eq!(pick_platform_filter_pref(None, None), (None, false));
+    }
+
+    #[test]
+    fn other_label_is_localized() {
+        assert_eq!(PlatformId::Other.label(Locale::EnUs), "Other");
+        assert_eq!(PlatformId::Other.label(Locale::ZhCn), "其他");
+        assert_eq!(PlatformId::Macos.label(Locale::ZhCn), "macOS");
+        assert_eq!(
+            format_platform_labels_localized(&["other".into(), "x".into()], Locale::EnUs),
+            "Other, x"
+        );
     }
 }

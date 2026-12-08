@@ -18,8 +18,9 @@ use crate::stores::navigation::{
     InstallConfirmKind, InstallConfirmRequest, OpenModal, ViewFocus, ViewType,
 };
 use crate::stores::platform_filter::{
-    select_list_lite_targets, PlatformCounts, PlatformFilterStore, PlatformId, LITE_BATCH_SIZE,
-    LITE_TARGET_CAP, UI_PREF_PLATFORM_FILTER_KEY,
+    pick_platform_filter_pref, select_list_lite_targets, PlatformCounts, PlatformFilterStore,
+    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_BATCH_SIZE, LITE_TARGET_CAP,
+    UI_PREF_PLATFORM_FILTER_KEY,
 };
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
@@ -35,7 +36,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedSt
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use yezi_core::db::{CustomAppEntry, UI_PREF_PLATFORM_FILTER, UI_PREF_RECENT_VIEWS_MASK};
+use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
 use yezi_core::events::CoreEvent;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::github::models::CatalogItem;
@@ -126,6 +127,8 @@ pub struct AppStore {
     custom_reload_seq: u64,
     installed_hydrate_seq: u64,
     batch_update_seq: u64,
+    /// 平台回填写回目录后递增，供持有本地列表副本的视图判断是否需重读。
+    pub platform_backfill_generation: u64,
     pub is_refreshing_watched: bool,
 }
 
@@ -173,6 +176,7 @@ impl AppStore {
             custom_reload_seq: 0,
             installed_hydrate_seq: 0,
             batch_update_seq: 0,
+            platform_backfill_generation: 0,
             is_refreshing_watched: false,
         };
 
@@ -238,17 +242,23 @@ impl AppStore {
 
     fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
         let settings = core.settings();
-        let raw_platform = settings
-            .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
-            .ok()
-            .flatten()
-            .or_else(|| {
-                settings
-                    .ui_prefs_get(UI_PREF_PLATFORM_FILTER)
-                    .ok()
-                    .flatten()
-            });
+        let (raw_platform, needs_migration) = pick_platform_filter_pref(
+            settings
+                .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
+                .ok()
+                .flatten(),
+            settings
+                .ui_prefs_get(LEGACY_UI_PREF_PLATFORM_FILTER_KEY)
+                .ok()
+                .flatten(),
+        );
         self.platform_filter.load_from_pref(raw_platform.as_deref());
+        if needs_migration {
+            let serialized = self.platform_filter.serialize_selected();
+            if let Err(err) = settings.ui_prefs_set(UI_PREF_PLATFORM_FILTER_KEY, &serialized) {
+                log::warn!(target: "app", "failed to migrate legacy platform filter ui_pref: {err}");
+            }
+        }
 
         let raw_mask = settings
             .ui_prefs_get(UI_PREF_RECENT_VIEWS_MASK)
@@ -374,6 +384,7 @@ impl AppStore {
 
                 this.preheat_top_30_icons(cx);
                 this.hydrate_missing_installed_platforms(cx);
+                this.hydrate_uncataloged_favorites(cx);
 
                 if snap.startup_catalog_synced && !this.live_catalog_sync_received {
                     this.reload_catalog_and_custom(cx);
@@ -820,7 +831,8 @@ impl AppStore {
     ) {
         self.remove_install_confirm_modal(cx);
         if matches!(request.kind, InstallConfirmKind::UnverifiedAsset { .. }) {
-            self.downloads.dismiss_task(&request.app_id);
+            // 门禁挂起的任务可能仍处于活跃态，`dismiss_task` 对活跃任务无效，需直接移除。
+            self.downloads.remove_task(&request.app_id);
         }
         cx.notify();
     }
@@ -915,6 +927,18 @@ impl AppStore {
         force_refresh: bool,
         cx: &mut Context<Self>,
     ) {
+        self.lazy_backfill_platforms_then(summaries, force_refresh, cx, |_, _, _| {});
+    }
+
+    /// 与 [`Self::lazy_backfill_platforms`] 相同，并在回填完成后回传结果，供持有本地列表副本的视图
+    /// （如 `Trends` / `Launchpad`）同步补丁；搜索世代已变时 `outcome.stale = true` 且不写回目录。
+    pub fn lazy_backfill_platforms_then(
+        &mut self,
+        summaries: &[AppSummary],
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+        on_done: impl FnOnce(&mut Self, &PlatformBackfillOutcome, &mut Context<Self>) + 'static,
+    ) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
@@ -970,6 +994,12 @@ impl AppStore {
                     this.platform_filter.inflight_backfill.remove(&key);
                 }
                 if this.platform_filter.backfill_seq != seq {
+                    let outcome = PlatformBackfillOutcome {
+                        patched,
+                        confirmed_other: confirmed_empty,
+                        stale: true,
+                    };
+                    on_done(this, &outcome, cx);
                     return;
                 }
                 let mut changed = false;
@@ -990,8 +1020,16 @@ impl AppStore {
                     changed = true;
                 }
                 if changed {
+                    this.platform_backfill_generation =
+                        this.platform_backfill_generation.wrapping_add(1);
                     cx.notify();
                 }
+                let outcome = PlatformBackfillOutcome {
+                    patched,
+                    confirmed_other: confirmed_empty,
+                    stale: false,
+                };
+                on_done(this, &outcome, cx);
             },
         )
         .detach();
@@ -1297,6 +1335,75 @@ impl AppStore {
         .detach();
     }
 
+    /// 记录一次应用浏览并在写入后刷新「最近浏览」（`RecentStrip`）。
+    pub fn record_app_view(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let id = app_id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                if let Err(err) = core.social().record_app_view(&id) {
+                    log::warn!(target: "app", "failed to record app view: {err}");
+                }
+                core.social().get_recently_viewed_apps().await
+            },
+            |this, res, cx| match res {
+                Ok(items) => {
+                    this.catalog.set_recently_viewed(items);
+                    cx.notify();
+                }
+                Err(err) => log::warn!(target: "app", "failed to reload recent views: {err}"),
+            },
+        )
+        .detach();
+    }
+
+    /// 冷启动即水合不在目录内的收藏 / 关注条目，使侧栏收藏计数无需先进入收藏页。
+    pub fn hydrate_uncataloged_favorites(&mut self, cx: &mut Context<Self>) {
+        use crate::views::favorites::uncataloged_join::{
+            find_missing_uncataloged_ids, hydrate_uncataloged_union,
+        };
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let catalog_apps = self.catalog.full_merged_catalog_apps.clone();
+        let missing = find_missing_uncataloged_ids(
+            &self.library.favorite_ids,
+            &self.library.watched_ids,
+            &catalog_apps,
+        );
+        if missing.is_empty() {
+            return;
+        }
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { hydrate_uncataloged_union(&core, missing, catalog_apps).await },
+            |this, rows, cx| {
+                if rows.is_empty() {
+                    return;
+                }
+                let mut by_id: HashMap<String, AppSummary> = this
+                    .catalog
+                    .uncataloged_extra_apps
+                    .iter()
+                    .map(|a| (canonical_lookup_id(&a.core.id), a.clone()))
+                    .collect();
+                for row in rows {
+                    by_id.insert(canonical_lookup_id(&row.core.id), row);
+                }
+                this.set_uncataloged_extra_apps(by_id.into_values().collect(), cx);
+            },
+        )
+        .detach();
+    }
+
     pub fn reload_recent_views(&mut self, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
@@ -1521,6 +1628,7 @@ impl AppStore {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(_) => {
+                        this.downloads.mark_install_succeeded(&raw_id);
                         if let Some(apps) = installed_opt {
                             this.library.set_installed_apps(apps);
                             this.hydrate_missing_installed_platforms(cx);
@@ -1545,6 +1653,8 @@ impl AppStore {
                         app_id,
                         asset_name: returned_asset,
                     }) => {
+                        // 门禁确认后会以新任务重试；挂起期间不保留活跃任务以免卡片锁死。
+                        this.downloads.remove_task(&raw_id);
                         let preserved_asset = (!returned_asset.is_empty())
                             .then_some(returned_asset)
                             .or(asset_name);
@@ -1561,14 +1671,17 @@ impl AppStore {
                         );
                     }
                     Err(err) => {
-                        this.downloads.mark_error(&raw_id, err.to_string());
-                        let toast_key = if is_update {
-                            "toast.update_failed"
-                        } else {
-                            "toast.install_failed"
-                        };
-                        let msg = t_args(locale, toast_key, &[("error", err.to_string().as_str())]);
-                        this.push_toast_internal(msg, NoticeTone::Error, cx);
+                        let outcome = this.downloads.mark_error(&raw_id, err.to_string());
+                        if !outcome.is_user_cancel() {
+                            let toast_key = if is_update {
+                                "toast.update_failed"
+                            } else {
+                                "toast.install_failed"
+                            };
+                            let msg =
+                                t_args(locale, toast_key, &[("error", err.to_string().as_str())]);
+                            this.push_toast_internal(msg, NoticeTone::Error, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1666,8 +1779,8 @@ impl AppStore {
         {
             let msg = t_args(
                 Locale::current(cx),
-                "custom.move_in_failed",
-                &[("error", format!("forge {forge} is not supported").as_str())],
+                "custom.move_in_forge_unsupported",
+                &[("forge", forge.as_str())],
             );
             self.push_toast_internal(msg, NoticeTone::Error, cx);
             return;
@@ -2177,6 +2290,7 @@ impl AppStore {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(_) => {
+                        this.downloads.mark_install_succeeded(&raw_id);
                         if let Some(apps) = installed_opt {
                             this.library.set_installed_apps(apps);
                             this.hydrate_missing_installed_platforms(cx);
@@ -2194,6 +2308,7 @@ impl AppStore {
                         );
                     }
                     Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name }) => {
+                        this.downloads.remove_task(&raw_id);
                         this.open_modal(
                             OpenModal::InstallConfirm(InstallConfirmRequest {
                                 app_id,
@@ -2207,15 +2322,18 @@ impl AppStore {
                         );
                     }
                     Err(err) => {
-                        this.push_toast_internal(
-                            t_args(
-                                locale,
-                                "toast.update_failed",
-                                &[("error", err.to_string().as_str())],
-                            ),
-                            NoticeTone::Error,
-                            cx,
-                        );
+                        let outcome = this.downloads.mark_error(&raw_id, err.to_string());
+                        if !outcome.is_user_cancel() {
+                            this.push_toast_internal(
+                                t_args(
+                                    locale,
+                                    "toast.update_failed",
+                                    &[("error", err.to_string().as_str())],
+                                ),
+                                NoticeTone::Error,
+                                cx,
+                            );
+                        }
                     }
                 }
                 cx.notify();
@@ -2257,18 +2375,35 @@ impl AppStore {
                 let mut success_count = 0usize;
                 let mut fail_count = 0usize;
                 let mut unverified: Vec<(String, String)> = Vec::new();
+                let mut outcomes: Vec<(String, BatchItemOutcome)> = Vec::new();
                 for item in &targets {
                     match core
                         .installer()
                         .install_app(&item.app_id, None, None, false)
                         .await
                     {
-                        Ok(_) => success_count += 1,
+                        Ok(_) => {
+                            success_count += 1;
+                            outcomes.push((item.app_id.clone(), BatchItemOutcome::Succeeded));
+                        }
                         Err(yezi_core::AppError::UnverifiedChecksum { app_id, asset_name }) => {
+                            let message = yezi_core::AppError::unverified_checksum(
+                                app_id.clone(),
+                                asset_name.clone(),
+                            )
+                            .to_string();
+                            outcomes
+                                .push((item.app_id.clone(), BatchItemOutcome::Unverified(message)));
                             unverified.push((app_id, asset_name));
                             fail_count += 1;
                         }
-                        Err(_) => fail_count += 1,
+                        Err(err) => {
+                            outcomes.push((
+                                item.app_id.clone(),
+                                BatchItemOutcome::Failed(err.to_string()),
+                            ));
+                            fail_count += 1;
+                        }
                     }
                 }
                 let installed = core.installer().get_installed_apps().await.ok();
@@ -2278,12 +2413,21 @@ impl AppStore {
                     success_count,
                     fail_count,
                     unverified,
+                    outcomes,
                     installed,
                     cached,
                 )
             },
             move |this,
-                  (targets, ok_count, fail_count, unverified, installed_opt, cached_opt),
+                  (
+                targets,
+                ok_count,
+                fail_count,
+                unverified,
+                outcomes,
+                installed_opt,
+                cached_opt,
+            ),
                   cx| {
                 if this.batch_update_seq != seq {
                     return;
@@ -2294,6 +2438,29 @@ impl AppStore {
                         .installing_app_ids
                         .remove(&canonical_lookup_id(&u.app_id));
                 }
+                let gate_app_id = unverified.first().map(|(id, _)| canonical_lookup_id(id));
+                let mut user_cancelled = 0usize;
+                for (app_id, outcome) in outcomes {
+                    match outcome {
+                        BatchItemOutcome::Succeeded => {
+                            this.downloads.mark_install_succeeded(&app_id)
+                        }
+                        // 首个未校验项交由门禁弹窗重试，其余未校验项按失败收尾。
+                        BatchItemOutcome::Unverified(_)
+                            if gate_app_id.as_deref()
+                                == Some(canonical_lookup_id(&app_id).as_str()) =>
+                        {
+                            this.downloads.remove_task(&app_id);
+                        }
+                        BatchItemOutcome::Unverified(message)
+                        | BatchItemOutcome::Failed(message) => {
+                            if this.downloads.mark_error(&app_id, message).is_user_cancel() {
+                                user_cancelled += 1;
+                            }
+                        }
+                    }
+                }
+                let fail_count = fail_count.saturating_sub(user_cancelled);
                 if let Some(apps) = installed_opt {
                     this.library.set_installed_apps(apps);
                     this.hydrate_missing_installed_platforms(cx);
@@ -3030,4 +3197,22 @@ fn load_search_history(core: &yezi_core::runtime::CoreRuntime) -> Vec<String> {
         log::warn!(target: "app", "Failed to load search history: {err}");
         Vec::new()
     })
+}
+
+/// 批量更新单项结果（主线程据此收尾 `DownloadStore` 任务）。
+enum BatchItemOutcome {
+    Succeeded,
+    Unverified(String),
+    Failed(String),
+}
+
+/// [`AppStore::lazy_backfill_platforms_then`] 回传的回填结果。
+#[derive(Debug, Clone, Default)]
+pub struct PlatformBackfillOutcome {
+    /// canonical id → 回填得到的平台列表。
+    pub patched: HashMap<String, Vec<String>>,
+    /// 确认无平台信息、归入 `Other` 的 canonical id。
+    pub confirmed_other: Vec<String>,
+    /// 回填期间搜索世代已变化，结果未写回目录。
+    pub stale: bool,
 }

@@ -592,7 +592,7 @@ pub fn resolve_installed_platform_rows(
                         infer_installed_fallback_platforms(&inst.install_method, host)
                     }
                 } else {
-                    catalog_entry.core.platforms.clone()
+                    infer_installed_fallback_platforms(&inst.install_method, host)
                 }
             } else if let Some(cached) = cached_details_by_id.get(&key) {
                 if !cached.core.platforms.is_empty() {
@@ -766,6 +766,24 @@ pub fn select_favorites_view_apps(
     out
 }
 
+/// 已装记录能否直接「启动」：需有可执行安装路径，或为 Node 包管理器纳管的 CLI。
+pub fn installed_app_can_launch(app: &InstalledApp) -> bool {
+    let path = app.install_path.trim().trim_matches('"');
+    !path.is_empty() || yezi_core::scanner::NodePm::from_method(&app.install_method).is_some()
+}
+
+/// 按 canonical id 查找已装记录并判断能否启动。
+pub fn can_launch_installed(installed_apps: &[InstalledApp], app_id: &str) -> bool {
+    let key = canonical_lookup_id(app_id);
+    if key.is_empty() {
+        return false;
+    }
+    installed_apps
+        .iter()
+        .find(|inst| canonical_lookup_id(&inst.app_id) == key)
+        .is_some_and(installed_app_can_launch)
+}
+
 /// 侧栏「星标/收藏」角标：当前 `selected_platforms` 下的去重收藏数（含未收录已水合条目，不受页内/顶栏搜索词影响）。
 pub fn sidebar_favorites_count(
     favorite_ids: &BTreeSet<String>,
@@ -864,4 +882,62 @@ pub fn select_pending_group_counts(
 /// 侧栏「收录」角标：当前 `selected_platforms` 下未归档（`draft + to_submit + submitted`）条目数。
 pub fn sidebar_pending_count(entries: &[CustomAppEntry], selected: &BTreeSet<PlatformId>) -> usize {
     select_pending_group_counts(entries, selected).unarchived_total()
+}
+
+#[cfg(test)]
+mod installed_rows_tests {
+    use super::*;
+    use yezi_core::models::VersionSource;
+
+    fn installed(id: &str, method: &str, path: &str) -> InstalledApp {
+        InstalledApp {
+            app_id: id.to_string(),
+            app_name: id.to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 0,
+            install_method: method.to_string(),
+            install_path: path.to_string(),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        }
+    }
+
+    #[test]
+    fn empty_catalog_platforms_without_cache_use_install_method_fallback() {
+        let inst = installed("acme/demo", "portable", "C:/apps/demo.exe");
+        let summary: AppSummary = serde_json::from_str(
+            r#"{"id":"acme/demo","name":"demo","owner":"acme","repo":"demo","icon":"",
+               "icon_bg":"","description":"","stars":0,"forks":0,"license":"",
+               "latest_version":"","category":"","category_name":"","is_verified":false,
+               "platforms":[]}"#,
+        )
+        .expect("minimal AppSummary json");
+        let apps_by_id = HashMap::from([(canonical_lookup_id("acme/demo"), summary)]);
+        let rows = resolve_installed_platform_rows(
+            std::slice::from_ref(&inst),
+            &apps_by_id,
+            &HashMap::new(),
+            PlatformId::Windows,
+        );
+        assert_eq!(
+            rows[0].platforms,
+            infer_installed_fallback_platforms("portable", PlatformId::Windows)
+        );
+        assert!(!rows[0].platforms.is_empty());
+    }
+
+    #[test]
+    fn can_launch_requires_install_path_or_node_pm() {
+        let apps = vec![
+            installed("acme/gui", "portable", "C:/apps/gui.exe"),
+            installed("acme/nopath", "portable", "  "),
+        ];
+        assert!(can_launch_installed(&apps, "ACME/gui"));
+        assert!(!can_launch_installed(&apps, "acme/nopath"));
+        assert!(!can_launch_installed(&apps, "acme/absent"));
+    }
 }
