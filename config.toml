@@ -115,8 +115,9 @@ endpoints_stable = [
   "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-cn.json",
   "https://github.com/superMC5657/yezi/releases/latest/download/latest.json",
 ]
-# 预览通道更新清单端点（按顺序尝试，首端点国内加速、次端点官方直连）
+# 预览通道更新清单端点（固定 tag `gpui-preview-latest`，由 release-gpui.yml 每次 preview 发版同步覆盖；GitHub `/releases/latest/` 不解析 prerelease）
+# 按顺序尝试，首端点国内加速、次端点官方直连
 endpoints_preview = [
-  "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-preview-cn.json",
-  "https://github.com/superMC5657/yezi/releases/latest/download/latest-preview.json",
+  "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview-cn.json",
+  "https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview.json",
 ]

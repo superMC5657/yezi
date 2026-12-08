@@ -1,29 +1,88 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use yezi_core::config::{AppConfig, ProjectConfig};
 use yezi_core::db::UI_PREF_PLATFORM_FILTER;
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
-#[tokio::test]
-async fn tauri_v0_2_4_database_fixture_opens_cleanly_and_preserves_all_domain_data() {
-    let fixture_db =
+/// Tauri v0.2.4 (`3ce119d`) schema version; GPUI migrates it to v10 (`ui_prefs`).
+const TAURI_V0_2_4_USER_VERSION: i64 = 9;
+const GPUI_USER_VERSION: i64 = 10;
+
+fn fixture_db() -> PathBuf {
+    let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tauri_v0_2_4_sanitized.db");
     assert!(
-        fixture_db.is_file(),
+        path.is_file(),
         "missing Tauri fixture DB at {}",
-        fixture_db.display()
+        path.display()
     );
+    path
+}
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let target_db = tmp.path().join("yezi.db");
-    std::fs::copy(&fixture_db, &target_db).expect("copy fixture yezi.db");
+fn user_version(db: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read user_version")
+}
 
+fn table_exists(db: &Path, table: &str) -> bool {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get::<_, i64>(0),
+    )
+    .expect("query sqlite_master")
+        > 0
+}
+
+fn column_exists(db: &Path, table: &str, column: &str) -> bool {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .expect("prepare table_info");
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("table_info rows")
+        .collect::<Result<_, _>>()
+        .expect("collect columns");
+    names.iter().any(|n| n == column)
+}
+
+fn row_count(db: &Path, table: &str) -> i64 {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .expect("count rows")
+}
+
+/// Copy the fixture into `data_dir/yezi.db`, asserting it is a genuine v0.2.4 (v9) database.
+fn stage_fixture(data_dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(data_dir).expect("create data dir");
+    let target_db = data_dir.join("yezi.db");
+    std::fs::copy(fixture_db(), &target_db).expect("copy fixture yezi.db");
+
+    assert_eq!(user_version(&target_db), TAURI_V0_2_4_USER_VERSION);
+    assert!(!table_exists(&target_db, "ui_prefs"));
+    assert!(!column_exists(
+        &target_db,
+        "installed_apps",
+        "install_scope"
+    ));
+    target_db
+}
+
+fn bootstrap(data_dir: &Path) -> Arc<CoreRuntime> {
     let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
-    opts.data_dir = Some(tmp.path().to_path_buf());
+    opts.data_dir = Some(data_dir.to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
     opts.register_protocol = false;
+    CoreRuntime::bootstrap(opts).expect("bootstrap CoreRuntime on Tauri DB")
+}
 
-    let rt = CoreRuntime::bootstrap(opts).expect("bootstrap CoreRuntime on Tauri DB");
-
+async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     // 1. Installed apps
     let installed = rt
         .installer()
@@ -80,7 +139,7 @@ async fn tauri_v0_2_4_database_fixture_opens_cleanly_and_preserves_all_domain_da
             && c.pr_url.as_deref() == Some("https://github.com/superMC5657/yezi-catalog/issues/999")
     }));
 
-    // 5. Settings
+    // 5. Settings (user value wins over the v0.2.4 seeded default of 60)
     let settings = rt.settings().get_settings().expect("get_settings");
     assert_eq!(
         settings.get("active_mirror").map(String::as_str),
@@ -118,7 +177,20 @@ async fn tauri_v0_2_4_database_fixture_opens_cleanly_and_preserves_all_domain_da
         .iter()
         .any(|r| r.app_id == "acme/hidden-app" && r.is_hidden));
 
-    // 8. GPUI ui_prefs table is idempotently initialized and writable without breaking Tauri tables
+    // 8. Search & view history
+    let searches = rt
+        .social()
+        .get_search_history()
+        .expect("get_search_history");
+    assert_eq!(searches.len(), 2);
+    assert!(searches.iter().any(|q| q == "localsend"));
+    assert!(searches.iter().any(|q| q == "rustdesk"));
+    assert_eq!(row_count(db, "view_history"), 2);
+    assert_eq!(row_count(db, "catalog_apps"), 1);
+
+    // 9. v9 -> v10 migration created GPUI `ui_prefs`, which is writable without breaking Tauri tables
+    assert_eq!(user_version(db), GPUI_USER_VERSION);
+    assert!(table_exists(db, "ui_prefs"));
     rt.settings()
         .ui_prefs_set(UI_PREF_PLATFORM_FILTER, r#"["windows"]"#)
         .expect("ui_prefs_set");
@@ -128,5 +200,78 @@ async fn tauri_v0_2_4_database_fixture_opens_cleanly_and_preserves_all_domain_da
             .expect("ui_prefs_get")
             .as_deref(),
         Some(r#"["windows"]"#)
+    );
+}
+
+#[tokio::test]
+async fn tauri_v0_2_4_database_migrates_v9_to_v10_and_preserves_all_domain_data() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = stage_fixture(tmp.path());
+
+    let rt = bootstrap(tmp.path());
+    assert_domain_data_preserved(&rt, &db).await;
+}
+
+/// Parse the repository `config.toml` as if compiled for the given channel.
+fn project_config_for_channel(channel: &str) -> ProjectConfig {
+    let raw =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml"))
+            .expect("read root config.toml");
+    let mut cfg: ProjectConfig = toml::from_str(&raw).expect("parse root config.toml");
+    cfg.app.channel = channel.to_string();
+    cfg
+}
+
+#[tokio::test]
+async fn stable_channel_reuses_tauri_data_dir_and_stable_manifests_while_preview_stays_isolated() {
+    let stable = project_config_for_channel("stable");
+    let preview = project_config_for_channel("preview");
+
+    // Stable resolves the exact Tauri v0.2.4 data directory name; preview never touches it.
+    assert_eq!(stable.app.effective_identifier(), "com.yezi.app");
+    assert_eq!(preview.app.effective_identifier(), "com.yezi.app.preview");
+    assert!(stable.app.is_stable());
+    assert!(!preview.app.is_stable());
+
+    // Stable pulls `latest*.json` from the GitHub "latest" release; preview manifests live on a
+    // fixed tag because `/releases/latest/` never resolves prereleases.
+    let stable_eps = stable.updater.endpoints_for_channel(&stable.app);
+    assert_eq!(stable_eps, stable.updater.endpoints_stable.as_slice());
+    assert!(stable_eps
+        .iter()
+        .all(|u| u.contains("/releases/latest/download/latest")));
+    assert!(stable_eps.iter().all(|u| !u.contains("latest-preview")));
+    let preview_eps = preview.updater.endpoints_for_channel(&preview.app);
+    assert_eq!(preview_eps, preview.updater.endpoints_preview.as_slice());
+    assert!(!preview_eps.is_empty());
+    assert!(preview_eps.iter().all(|u| u
+        .contains("/releases/download/gpui-preview-latest/latest-preview")
+        && !u.contains("/releases/latest/")));
+
+    // Compiled defaults agree with the shipped config.toml.
+    let defaults = AppConfig {
+        identifier: "com.yezi.app".to_string(),
+        channel: "stable".to_string(),
+    };
+    assert_eq!(
+        defaults.effective_identifier(),
+        stable.app.effective_identifier()
+    );
+    assert_eq!(
+        ProjectConfig::default().updater.endpoints_preview,
+        preview.updater.endpoints_preview
+    );
+
+    // Bootstrapping on the stable data directory upgrades the Tauri database in place.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let stable_dir = tmp.path().join(stable.app.effective_identifier());
+    let preview_dir = tmp.path().join(preview.app.effective_identifier());
+    let db = stage_fixture(&stable_dir);
+
+    let rt = bootstrap(&stable_dir);
+    assert_domain_data_preserved(&rt, &db).await;
+    assert!(
+        !preview_dir.exists(),
+        "stable bootstrap must not create the preview data dir"
     );
 }
