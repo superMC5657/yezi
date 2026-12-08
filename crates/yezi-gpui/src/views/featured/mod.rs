@@ -24,7 +24,7 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
 use crate::stores::selectors::annotate_is_cataloged;
 use crate::stores::{
-    build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, ViewFocus, ViewType,
+    build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, OpenModal, ViewFocus, ViewType,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
@@ -99,6 +99,10 @@ pub struct FeaturedView {
     interest_saving: bool,
     debounce_task: Option<Task<()>>,
     fetch_count_for_test: usize,
+    /// 最近浏览列表签名（`app_id@viewed_at`），变化时重绘 `RecentStrip`。
+    recent_sig: String,
+    /// 详情弹层栈签名，变化（打开/切换/关闭详情）时拉取最新浏览记录。
+    detail_sig: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,6 +116,7 @@ impl FeaturedView {
         });
 
         let (is_active, allowed_ids, sig) = Self::read_route_and_allowed(app_store.read(cx));
+        let (recent_sig, detail_sig) = Self::read_recent_signatures(app_store.read(cx));
         let mut view = Self {
             app_store,
             visit_seed: next_visit_seed(),
@@ -131,6 +136,8 @@ impl FeaturedView {
             interest_saving: false,
             debounce_task: None,
             fetch_count_for_test: 0,
+            recent_sig,
+            detail_sig,
             _subscriptions: vec![sub_store, sub_events],
         };
 
@@ -155,6 +162,47 @@ impl FeaturedView {
         ids.dedup();
         let sig = ids.join("\n");
         (active, ids, sig)
+    }
+
+    fn read_recent_signatures(store: &AppStore) -> (String, String) {
+        let recent = store
+            .catalog
+            .recently_viewed
+            .iter()
+            .map(|r| format!("{}@{}", r.summary.core.id, r.viewed_at))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let detail = store
+            .navigation
+            .modal_stack
+            .iter()
+            .filter_map(|m| match m {
+                OpenModal::AppDetail { app_id, .. } => Some(app_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        (recent, detail)
+    }
+
+    /// 详情打开/关闭后重新拉取浏览记录，浏览记录变化后重绘 `RecentStrip`。
+    fn sync_recent_strip(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+        let (recent_sig, detail_sig) = Self::read_recent_signatures(store.read(cx));
+        if detail_sig != self.detail_sig {
+            self.detail_sig = detail_sig;
+            let store = store.clone();
+            cx.defer(move |cx| store.update(cx, |s, cx| s.reload_recent_views(cx)));
+        }
+        if recent_sig != self.recent_sig {
+            self.recent_sig = recent_sig;
+            cx.notify();
+        }
     }
 
     pub fn visit_seed(&self) -> u32 {
@@ -262,6 +310,7 @@ impl FeaturedView {
         let (active, allowed_ids, sig) = Self::read_route_and_allowed(store.read(cx));
         let became_active = !self.was_route_active && active;
         self.was_route_active = active;
+        self.sync_recent_strip(&store, cx);
 
         if !active {
             self.debounce_task = None;
@@ -1062,6 +1111,44 @@ mod tests {
     #[test]
     fn shelf_size_matches_core_constant() {
         assert_eq!(SHELF_CARD_MAX, yezi_core::github::featured::SHELF_SIZE);
+    }
+
+    #[gpui::test]
+    fn featured_view_tracks_recent_views_and_detail_stack_for_recent_strip(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, view) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut view_slot = None;
+            let st_win = store.clone();
+            cx.open_window(Default::default(), |window, cx| {
+                let v = cx.new(|cx| FeaturedView::new(st_win, window, cx));
+                view_slot = Some(v.clone());
+                cx.new(|cx| Root::new(v, window, cx))
+            })
+            .unwrap();
+            (store, view_slot.unwrap())
+        });
+
+        store.update(cx, |s, cx| {
+            s.catalog
+                .set_recently_viewed(vec![yezi_core::services::history::RecentlyViewedApp {
+                    summary: sample_summary("acme/a", "App A", "dev", vec!["windows"]),
+                    viewed_at: 5,
+                }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).recent_sig, "acme/a@5"));
+
+        store.update(cx, |s, cx| {
+            s.replace_or_open_app_detail("acme/b".to_string(), false, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).detail_sig, "acme/b"));
     }
 
     #[gpui::test]

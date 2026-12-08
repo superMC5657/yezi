@@ -5,14 +5,14 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppRowList, CountBadge, EmptyState, FilterEmptyState, SegmentedControl,
-    SegmentedOption,
+    SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
 use crate::stores::{
     build_apps_by_id, select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType,
 };
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, Context, Entity, InteractiveElement as _,
     IntoElement, ListSizingBehavior, ParentElement as _, Render, SharedString, Styled as _,
@@ -552,27 +552,21 @@ impl Render for LatestView {
             })
             .when(self.error && !self.loading, |this| {
                 this.child(
-                    h_flex()
-                        .w_full()
-                        .py(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_color(palette.text_secondary)
-                                .text_size(theme.typography.sm)
-                                .child(t(locale, "latest.list_error").to_string()),
-                        )
-                        .child(
-                            Button::new("latest-retry-btn")
-                                .secondary()
-                                .xsmall()
-                                .label(t(locale, "latest.retry").to_string())
-                                .on_click(move |_, _, cx| {
-                                    let _ = view_retry.update(cx, |this, cx| this.retry(cx));
-                                }),
-                        ),
+                    StatusBanner::new(
+                        NoticeTone::Error,
+                        t(locale, "latest.list_error").to_string(),
+                    )
+                    .icon(YeziIcon::AlertTriangle)
+                    .action(
+                        Button::new("latest-retry-btn")
+                            .secondary()
+                            .xsmall()
+                            .compact()
+                            .label(t(locale, "latest.retry").to_string())
+                            .on_click(move |_, _, cx| {
+                                let _ = view_retry.update(cx, |this, cx| this.retry(cx));
+                            }),
+                    ),
                 )
             })
             .when(
