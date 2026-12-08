@@ -17,15 +17,15 @@ pub mod starred_store;
 mod tests;
 
 pub use app_event::{AppEvent, ToastSpec};
-pub use app_store::AppStore;
+pub use app_store::{AppCardState, AppStore};
 pub use catalog_store::{CatalogStore, RecentViewsMask};
 pub use download_store::{
     DownloadStore, DownloadTaskItem, DownloadTaskMeta, DownloadTaskMode, DownloadTaskStatus,
 };
 pub use icon_store::{
     compare_icon_priority, is_local_image_path, is_pure_level, is_remote_http_url,
-    normalize_icon_id, AdmitIconHitArgs, AdmitIconHitResult, AdmitRejectReason, AssetImageCache,
-    IconEntry, IconGateOverride, IconStore, ASSEMBLED_ROW_ICON_QUEUE_CAP, ASSET_CACHE_MAX_ENTRIES,
+    AdmitIconHitArgs, AdmitIconHitResult, AdmitRejectReason, AssetImageCache, IconEntry,
+    IconGateOverride, IconStore, ASSEMBLED_ROW_ICON_QUEUE_CAP, ASSET_CACHE_MAX_ENTRIES,
     ICON_PRELOAD_BACKOFF_SECS, ICON_STORE_MAX_ENTRIES,
 };
 pub use library_store::{AppSettings, LibraryStore, UpdateFrequency, WatchNotifyFrequency};

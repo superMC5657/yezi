@@ -218,6 +218,18 @@ impl RepoEnrichCache {
         Some(entry.summary.clone())
     }
 
+    /// 只读版 [`Self::peek_fresh_card`]：过期条目视为缺失但不淘汰。
+    pub fn fresh_card(&self, key: &str, now_ms: u64) -> Option<&AppSummary> {
+        let norm = canonical_lookup_id(key);
+        if norm.is_empty() {
+            return None;
+        }
+        self.cards
+            .get(&norm)
+            .filter(|entry| is_fresh(entry.timestamp_ms, now_ms, REPO_ENRICH_CACHE_TTL_MS))
+            .map(|entry| &entry.summary)
+    }
+
     pub fn mark_confirmed_other(&mut self, key: &str, now_ms: u64) {
         let norm = canonical_lookup_id(key);
         if norm.is_empty() {
@@ -272,6 +284,24 @@ impl RepoEnrichCache {
             return false;
         }
         true
+    }
+
+    /// 只读版 [`Self::is_confirmed_other_fresh`]：判定结果一致但不清理失效标记。
+    pub fn confirmed_other_fresh(&self, key: &str, now_ms: u64) -> bool {
+        let norm = canonical_lookup_id(key);
+        if norm.is_empty() {
+            return false;
+        }
+        if self
+            .cards
+            .get(&norm)
+            .is_some_and(|c| !c.summary.core.platforms.is_empty())
+        {
+            return false;
+        }
+        self.confirmed_other
+            .get(&norm)
+            .is_some_and(|&ts| is_fresh(ts, now_ms, REPO_ENRICH_CACHE_TTL_MS))
     }
 
     pub fn record_private_repos(&mut self, ids: &[String]) {

@@ -744,7 +744,7 @@ mod tests {
                 downloaded_bytes: 400,
                 total_bytes: 1000,
                 speed_bytes_per_sec: 100,
-                state: "downloading".to_string(),
+                state: crate::models::DownloadState::Downloading,
                 message: None,
                 file_name: Some("live.zip".to_string()),
             });
@@ -757,7 +757,7 @@ mod tests {
                 downloaded_bytes: 800,
                 total_bytes: 800,
                 speed_bytes_per_sec: 0,
-                state: "verified".to_string(),
+                state: crate::models::DownloadState::Verified,
                 message: Some("verified".to_string()),
                 file_name: Some("done.exe".to_string()),
             });
@@ -1001,7 +1001,7 @@ mod tests {
                     downloaded_bytes: 0,
                     total_bytes: 0,
                     speed_bytes_per_sec: 0,
-                    state: "installing".to_string(),
+                    state: crate::models::DownloadState::Installing,
                     message: None,
                     file_name: Some("pkg.exe".to_string()),
                 });

@@ -1,0 +1,418 @@
+//! 目录与搜索：顶栏搜索、搜索历史、目录/自定义条目重载、最近浏览掩码与详情回写。
+
+use super::*;
+
+impl AppStore {
+    // ── 目录与搜索隔离 ─────────────────────────────────────────────────────────
+
+    pub fn set_search_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        let q: String = query.into();
+        let prev_trimmed = self.catalog.search_query.trim().to_string();
+        let next_trimmed = q.trim().to_string();
+        if prev_trimmed != next_trimmed {
+            let seq = self.search.begin_query(&q);
+            if let Some(icon_store) = &self.icon_store {
+                let sid = self.search.current_search_id.clone();
+                icon_store.update(cx, |s, _| {
+                    s.advance_search_gate(Some(sid));
+                });
+            }
+            let _ = seq;
+        }
+        self.catalog.set_search_query(q);
+        self.platform_filter.advance_backfill_seq();
+        cx.notify();
+    }
+
+    pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.search.is_searching_local = false;
+        self.catalog.set_search_local_apps(apps);
+        cx.notify();
+    }
+
+    /// 标题栏提交目录搜索：仅在搜索词变化时清空在线结果，并触发本地检索与 `Home` 路由。
+    ///
+    /// 同词重复提交（如回车确认已防抖生效的查询）保留已加载的在线结果；本地检索仍在进行时才重新发起。
+    pub fn submit_catalog_search(&mut self, query: String, cx: &mut Context<Self>) {
+        let trimmed = query.trim().to_string();
+        let query_changed = self.catalog.search_query.trim() != trimmed;
+        if query_changed && !self.catalog.online_apps.is_empty() {
+            self.set_online_apps(Vec::new(), cx);
+        }
+        self.set_search_query(query, cx);
+        if trimmed.is_empty() {
+            return;
+        }
+        self.navigate(ViewType::Home, cx);
+        if query_changed || self.search.is_searching_local {
+            self.run_local_catalog_search(trimmed, cx);
+        }
+    }
+
+    /// 本地目录检索；结果仅在搜索世代未变时落地，失败时解除「正在搜索本地」态并记录日志。
+    fn run_local_catalog_search(&mut self, trimmed: String, cx: &mut Context<Self>) {
+        self.search.is_searching_local = true;
+        let seq = self.search.search_seq;
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
+            let lower = trimmed.to_lowercase();
+            let matched = self
+                .catalog
+                .full_catalog_apps
+                .iter()
+                .filter(|a| {
+                    a.core.name.to_lowercase().contains(&lower)
+                        || a.core.id.to_lowercase().contains(&lower)
+                        || a.core.owner.to_lowercase().contains(&lower)
+                        || a.core.description.to_lowercase().contains(&lower)
+                })
+                .cloned()
+                .collect();
+            self.set_search_local_apps(matched, cx);
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.catalog().search_apps(&trimmed, None, None).await },
+            move |this, res, cx| {
+                if this.search.search_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(apps) => this.set_search_local_apps(apps, cx),
+                    Err(err) => {
+                        log::warn!(target: "app", "Local catalog search failed: {err}");
+                        this.search.is_searching_local = false;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// 读取搜索历史的后台任务（无核心运行时返回 `None`）。
+    pub fn search_history_future(
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move { load_search_history(&core) })
+    }
+
+    /// 记录一条搜索历史并返回最新历史列表的后台任务。
+    pub fn record_search_query_future(
+        query: String,
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().record_search_query(&query) {
+                log::warn!(target: "app", "Failed to record search history: {err}");
+            }
+            load_search_history(&core)
+        })
+    }
+
+    /// 删除单条搜索历史的后台任务。
+    pub fn remove_search_query_future(
+        query: String,
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().remove_search_query(&query) {
+                log::warn!(target: "app", "Failed to remove search history item: {err}");
+            }
+        })
+    }
+
+    /// 清空搜索历史的后台任务。
+    pub fn clear_search_history_future(
+        cx: &App,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
+        Some(async move {
+            if let Err(err) = core.social().clear_search_history() {
+                log::warn!(target: "app", "Failed to clear search history: {err}");
+            }
+        })
+    }
+
+    pub fn clear_private_search_cache(&mut self) {
+        self.search.clear_private_cache(&mut self.enrich_cache);
+        self.starred_session.forget_private_queries();
+    }
+
+    pub fn set_online_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.catalog.set_online_apps(apps);
+        cx.notify();
+    }
+
+    pub fn set_uncataloged_extra_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
+        self.catalog.uncataloged_extra_apps = apps;
+        cx.notify();
+    }
+
+    pub fn mask_recent_views(&mut self, cx: &mut Context<Self>) {
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1);
+        self.catalog
+            .recent_views_mask
+            .mark_cleared(&self.catalog.recently_viewed, now_sec);
+        self.catalog.recently_viewed.clear();
+        self.persist_recent_views_mask(cx);
+        cx.notify();
+    }
+
+    pub fn unmask_recent_view(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(1);
+        if self.catalog.recent_views_mask.unmask_app(app_id, now_ms) {
+            self.persist_recent_views_mask(cx);
+        }
+    }
+
+    /// 详情拉取落定后写透 `CatalogStore`、`PlatformFilterStore`、`LibraryStore` 与 `IconStore`。
+    pub fn apply_detail_write_through(
+        &mut self,
+        detail: &yezi_core::models::AppDetail,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(&detail.core.id);
+        if key.is_empty() {
+            return;
+        }
+        self.catalog.patch_detail_summary(detail);
+        if let Some(hydrated) = self.library.installed_hydrated_by_id.get_mut(&key) {
+            hydrated.core = detail.core.clone();
+        }
+        if !detail.core.platforms.is_empty() {
+            self.platform_filter
+                .clear_resolved_other_for_patched([key.clone()]);
+        } else if detail.is_stale != Some(true) {
+            self.platform_filter
+                .confirm_other_ids(std::slice::from_ref(&key));
+        }
+        if let Some(icon_store) = &self.icon_store {
+            let raw_icon = detail.core.icon.trim();
+            if !raw_icon.is_empty() {
+                let path = PathBuf::from(raw_icon);
+                if is_local_image_path(&path) {
+                    icon_store.update(cx, |s, cx| {
+                        s.admit_icon_hit(AdmitIconHitArgs::local(&key, path), cx);
+                    });
+                } else if is_remote_http_url(raw_icon) {
+                    icon_store.update(cx, |s, cx| {
+                        s.admit_icon_hit(AdmitIconHitArgs::remote(&key, raw_icon), cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 同步重拉权威目录 `full_catalog_apps` 与 `custom_app_entries`，并重标最近浏览行。
+    pub fn reload_catalog_and_custom(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
+        let seq = self.catalog_load_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move {
+                let custom = core.custom().list_custom_apps(true).unwrap_or_default();
+                let catalog = core
+                    .catalog()
+                    .search_apps("", None, None)
+                    .await
+                    .unwrap_or_default();
+                (custom, catalog)
+            },
+            move |this, (custom_entries, catalog_apps), cx| {
+                if this.catalog_load_seq != seq {
+                    return;
+                }
+                this.library.set_custom_app_entries(custom_entries.clone());
+                this.catalog
+                    .sync_local_library_from_entries(&custom_entries);
+                this.catalog.set_full_catalog_apps(catalog_apps);
+                this.preheat_top_30_icons(cx);
+                this.hydrate_missing_installed_platforms(cx);
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_catalog_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
+        let seq = self.catalog_load_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move { core.catalog().search_apps("", None, None).await },
+            move |this, res, cx| {
+                if this.catalog_load_seq != seq {
+                    return;
+                }
+                if let Ok(next_apps) = res {
+                    this.catalog.set_full_catalog_apps(next_apps);
+                    this.preheat_top_30_icons(cx);
+                    this.hydrate_missing_installed_platforms(cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_custom_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
+        let seq = self.custom_reload_seq;
+        let core = Arc::clone(&global.core);
+
+        spawn_core(
+            cx,
+            async move { core.custom().list_custom_apps(true) },
+            move |this, res, cx| {
+                if this.custom_reload_seq != seq {
+                    return;
+                }
+                if let Ok(entries) = res {
+                    this.library.set_custom_app_entries(entries.clone());
+                    this.catalog.sync_local_library_from_entries(&entries);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// 记录一次应用浏览并在写入后刷新「最近浏览」（`RecentStrip`）。
+    pub fn record_app_view(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        let id = app_id.trim().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                if let Err(err) = core.social().record_app_view(&id) {
+                    log::warn!(target: "app", "failed to record app view: {err}");
+                }
+                core.social().get_recently_viewed_apps().await
+            },
+            |this, res, cx| match res {
+                Ok(items) => {
+                    this.catalog.set_recently_viewed(items);
+                    cx.notify();
+                }
+                Err(err) => log::warn!(target: "app", "failed to reload recent views: {err}"),
+            },
+        )
+        .detach();
+    }
+
+    /// 冷启动即水合不在目录内的收藏 / 关注条目，使侧栏收藏计数无需先进入收藏页。
+    pub fn hydrate_uncataloged_favorites(&mut self, cx: &mut Context<Self>) {
+        use crate::views::favorites::uncataloged_join::{
+            find_missing_uncataloged_ids, hydrate_uncataloged_union,
+        };
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let catalog_apps = self.catalog.full_merged_catalog_apps.clone();
+        let missing = find_missing_uncataloged_ids(
+            &self.library.favorite_ids,
+            &self.library.watched_ids,
+            &catalog_apps,
+        );
+        if missing.is_empty() {
+            return;
+        }
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { hydrate_uncataloged_union(&core, missing, catalog_apps).await },
+            |this, rows, cx| {
+                if rows.is_empty() {
+                    return;
+                }
+                let mut by_id: HashMap<String, AppSummary> = this
+                    .catalog
+                    .uncataloged_extra_apps
+                    .iter()
+                    .map(|a| (canonical_lookup_id(&a.core.id), a.clone()))
+                    .collect();
+                for row in rows {
+                    by_id.insert(canonical_lookup_id(&row.core.id), row);
+                }
+                this.set_uncataloged_extra_apps(by_id.into_values().collect(), cx);
+            },
+        )
+        .detach();
+    }
+
+    pub fn reload_recent_views(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.social().get_recently_viewed_apps().await },
+            |this, res, cx| {
+                if let Ok(items) = res {
+                    this.catalog.set_recently_viewed(items);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub(super) fn reload_after_data_import(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move {
+                let settings = core.settings().get_settings().unwrap_or_default();
+                let favorites = core.social().get_favorites().unwrap_or_default();
+                let watched = core.social().get_watched_apps().unwrap_or_default();
+                let custom = core.custom().list_custom_apps(true).unwrap_or_default();
+                (settings, favorites, watched, custom)
+            },
+            |this, (settings, favorites, watched, custom), cx| {
+                this.apply_persisted_settings_map(&settings, cx);
+                this.library.set_favorites_from_raw(&favorites);
+                this.library.set_watched_from_entries(&watched);
+                this.library.set_custom_app_entries(custom.clone());
+                this.catalog.sync_local_library_from_entries(&custom);
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+}

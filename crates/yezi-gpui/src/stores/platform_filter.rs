@@ -278,103 +278,23 @@ pub fn parse_selected_platforms_json(raw: Option<&str>) -> BTreeSet<PlatformId> 
     if trimmed.is_empty() {
         return PlatformId::all_set();
     }
-    match parse_json_string_array(trimmed) {
-        Some(items) => items
+    match serde_json::from_str::<Vec<String>>(trimmed) {
+        Ok(items) => items
             .into_iter()
             .filter_map(|s| PlatformId::parse(&s))
             .collect(),
-        None => PlatformId::all_set(),
+        Err(_) => PlatformId::all_set(),
     }
 }
 
 /// 将平台集合序列化为标准 JSON 字符串数组（按 `PLATFORM_IDS` 固定顺序）。
 pub fn serialize_selected_platforms_json(selected: &BTreeSet<PlatformId>) -> String {
-    let parts: Vec<String> = PLATFORM_IDS
+    let ids: Vec<&str> = PLATFORM_IDS
         .iter()
         .filter(|id| selected.contains(id))
-        .map(|id| format!("\"{}\"", id.as_str()))
+        .map(|id| id.as_str())
         .collect();
-    format!("[{}]", parts.join(","))
-}
-
-/// 轻量 JSON 字符串数组解析器（不引入额外依赖；非法格式或非数组返回 `None`）。
-fn parse_json_string_array(src: &str) -> Option<Vec<String>> {
-    let bytes = src.as_bytes();
-    let mut pos = 0usize;
-    let skip_ws = |pos: &mut usize| {
-        while let Some(&b) = bytes.get(*pos) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                *pos += 1;
-            } else {
-                break;
-            }
-        }
-    };
-
-    skip_ws(&mut pos);
-    if bytes.get(pos) != Some(&b'[') {
-        return None;
-    }
-    pos += 1;
-    skip_ws(&mut pos);
-
-    let mut out = Vec::new();
-    if bytes.get(pos) == Some(&b']') {
-        pos += 1;
-        skip_ws(&mut pos);
-        return (pos == bytes.len()).then_some(out);
-    }
-
-    loop {
-        skip_ws(&mut pos);
-        if bytes.get(pos) != Some(&b'"') {
-            return None;
-        }
-        pos += 1;
-        let mut item = String::new();
-        let mut closed = false;
-        while pos < bytes.len() {
-            let b = bytes[pos];
-            if b == b'"' {
-                pos += 1;
-                closed = true;
-                break;
-            }
-            if b == b'\\' {
-                pos += 1;
-                let esc = *bytes.get(pos)?;
-                pos += 1;
-                match esc {
-                    b'"' => item.push('"'),
-                    b'\\' => item.push('\\'),
-                    b'/' => item.push('/'),
-                    b'n' => item.push('\n'),
-                    b'r' => item.push('\r'),
-                    b't' => item.push('\t'),
-                    _ => item.push(esc as char),
-                }
-            } else {
-                let ch = src[pos..].chars().next()?;
-                item.push(ch);
-                pos += ch.len_utf8();
-            }
-        }
-        if !closed {
-            return None;
-        }
-        out.push(item);
-
-        skip_ws(&mut pos);
-        match bytes.get(pos) {
-            Some(&b',') => pos += 1,
-            Some(&b']') => {
-                pos += 1;
-                skip_ws(&mut pos);
-                return (pos == bytes.len()).then_some(out);
-            }
-            _ => return None,
-        }
-    }
+    serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// 待 `get_platforms_lite` 回填的目标条目。

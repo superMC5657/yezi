@@ -1,0 +1,292 @@
+//! 全局响应式根状态协调器（`AppStore`）：
+//! 统一装载启动快照、消费 10 类 `CoreEvent` 与 `Lagged` 快照重建、
+//! 分发 8 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
+
+mod catalog;
+mod events;
+mod install;
+mod library;
+mod navigation;
+mod platform;
+mod queries;
+mod settings;
+mod startup;
+
+pub use platform::PlatformBackfillOutcome;
+pub use queries::AppCardState;
+
+use crate::app_runtime::{
+    on_core_event, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
+};
+use crate::components::ToastStore;
+use crate::i18n::{t, t_args, Locale};
+use crate::stores::app_event::{AppEvent, ToastSpec};
+use crate::stores::catalog_store::CatalogStore;
+use crate::stores::download_store::{DownloadStore, DownloadTaskMeta};
+use crate::stores::icon_store::{
+    is_local_image_path, is_remote_http_url, AdmitIconHitArgs, IconStore,
+};
+use crate::stores::library_store::LibraryStore;
+use crate::stores::navigation::{
+    InstallConfirmKind, InstallConfirmRequest, OpenModal, ViewFocus, ViewType,
+};
+use crate::stores::platform_filter::{
+    pick_platform_filter_pref, select_list_lite_targets, PlatformCounts, PlatformFilterStore,
+    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_BATCH_SIZE, LITE_TARGET_CAP,
+    UI_PREF_PLATFORM_FILTER_KEY,
+};
+use crate::stores::repo_enrich_cache::RepoEnrichCache;
+use crate::stores::search_store::SearchStore;
+use crate::stores::selectors::{
+    build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
+    select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
+    select_platform_filtered_updates, sidebar_favorites_count, sidebar_pending_count,
+    sidebar_updates_count, PendingGroupCounts,
+};
+use crate::stores::starred_store::StarredSessionStore;
+use crate::theme::{apply_theme_settings, NoticeTone, YeziTheme};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
+use yezi_core::events::CoreEvent;
+use yezi_core::forge::canonical_lookup_id;
+use yezi_core::github::models::CatalogItem;
+use yezi_core::models::{
+    AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
+};
+use yezi_core::oauth::OAuthUser;
+use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
+use yezi_core::services::RecentlyViewedApp;
+
+#[derive(Clone)]
+struct GlobalAppStore(Entity<AppStore>);
+
+impl Global for GlobalAppStore {}
+
+/// 启动期一次性快照批次（后台线程装配，主线程一次性合入）。
+struct StartupSyncSnapshot {
+    settings: HashMap<String, String>,
+    favorites: Vec<String>,
+    watched: Vec<WatchedApp>,
+    watch_notifications: Vec<WatchUpdatedPayload>,
+    cached_updates: Vec<UpdateItem>,
+    update_rules: Vec<UpdateRule>,
+    custom_entries: Vec<CustomAppEntry>,
+    downloads: Vec<yezi_core::models::DownloadTask>,
+    catalog_apps: Vec<AppSummary>,
+    installed_apps: Vec<InstalledApp>,
+    recent_views: Vec<RecentlyViewedApp>,
+    oauth_user: Option<OAuthUser>,
+    host_quotas: Vec<yezi_core::models::HostQuotaEvent>,
+    startup_catalog_synced: bool,
+}
+
+/// 下载任务元数据解析（分离借用以兼容 `self.downloads` 可变更新）。
+fn resolve_download_meta_from(
+    catalog: &CatalogStore,
+    library: &LibraryStore,
+    key: &str,
+    raw_id: &str,
+) -> DownloadTaskMeta {
+    let lookup_key = canonical_lookup_id(key);
+    let summary = catalog
+        .full_merged_catalog_apps
+        .iter()
+        .find(|a| canonical_lookup_id(&a.core.id) == lookup_key)
+        .or_else(|| catalog.find_by_id(raw_id));
+    if let Some(s) = summary {
+        return DownloadTaskMeta {
+            app_name: s.core.name.clone(),
+            icon: (!s.core.icon.trim().is_empty()).then(|| s.core.icon.clone()),
+            icon_bg: (!s.core.icon_bg.trim().is_empty()).then(|| s.core.icon_bg.clone()),
+        };
+    }
+    if let Some(inst) = library
+        .installed_apps
+        .iter()
+        .find(|i| canonical_lookup_id(&i.app_id) == lookup_key)
+    {
+        return DownloadTaskMeta {
+            app_name: inst.app_name.clone(),
+            icon: inst.icon.clone(),
+            icon_bg: inst.icon_bg.clone(),
+        };
+    }
+    DownloadTaskMeta {
+        app_name: raw_id.split('/').next_back().unwrap_or(raw_id).to_string(),
+        icon: None,
+        icon_bg: None,
+    }
+}
+
+/// 应用全局响应式根状态 Store（GPUI `Entity<AppStore>` + `EventEmitter<AppEvent>`）。
+pub struct AppStore {
+    pub catalog: CatalogStore,
+    pub platform_filter: PlatformFilterStore,
+    pub library: LibraryStore,
+    pub downloads: DownloadStore,
+    pub navigation: crate::stores::navigation::NavigationStore,
+    pub search: SearchStore,
+    pub enrich_cache: RepoEnrichCache,
+    pub starred_session: StarredSessionStore,
+    toast_store: Option<Entity<ToastStore>>,
+    icon_store: Option<Entity<IconStore>>,
+    core_subs: Vec<CoreEventSubscription>,
+    startup_loaded: bool,
+    live_catalog_sync_received: bool,
+    catalog_load_seq: u64,
+    custom_reload_seq: u64,
+    installed_hydrate_seq: u64,
+    batch_update_seq: u64,
+    /// 平台回填写回目录后递增，供持有本地列表副本的视图判断是否需重读。
+    pub platform_backfill_generation: u64,
+    pub is_refreshing_watched: bool,
+}
+
+impl EventEmitter<AppEvent> for AppStore {}
+
+impl AppStore {
+    /// 构造 `AppStore` 并绑定全局 `IconStore` / `ToastStore`；不主动触发异步加载（供单测灵活控制）。
+    pub fn new(cx: &mut App) -> Self {
+        let icon_store = Some(match IconStore::try_global(cx) {
+            Some(existing) => existing,
+            None => {
+                let entity = cx.new(|_| IconStore::new());
+                IconStore::install_global(cx, entity.clone());
+                entity
+            }
+        });
+        let toast_store = Some(match ToastStore::try_global(cx) {
+            Some(existing) => existing,
+            None => {
+                let entity = cx.new(|_| ToastStore::new());
+                ToastStore::install_global(cx, entity.clone());
+                entity
+            }
+        });
+        if crate::stores::AssetImageCache::try_global(cx).is_none() {
+            let cache = cx.new(|_| crate::stores::AssetImageCache::new());
+            crate::stores::AssetImageCache::install_global(cx, cache);
+        }
+
+        let mut store = Self {
+            catalog: CatalogStore::new(),
+            platform_filter: PlatformFilterStore::new(),
+            library: LibraryStore::new(),
+            downloads: DownloadStore::new(),
+            navigation: crate::stores::navigation::NavigationStore::new(),
+            search: SearchStore::new(),
+            enrich_cache: RepoEnrichCache::new(),
+            starred_session: StarredSessionStore::new(),
+            toast_store,
+            icon_store,
+            core_subs: Vec::new(),
+            startup_loaded: false,
+            live_catalog_sync_received: false,
+            catalog_load_seq: 0,
+            custom_reload_seq: 0,
+            installed_hydrate_seq: 0,
+            batch_update_seq: 0,
+            platform_backfill_generation: 0,
+            is_refreshing_watched: false,
+        };
+
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            store.load_ui_prefs_sync(&global.core);
+        }
+        store
+    }
+
+    /// 初始化全局 `AppStore`、挂载 `CoreEvent` 与 `resync_snapshot` 监听器并开始装载启动快照。
+    pub fn init(cx: &mut App) -> Entity<Self> {
+        let entity = cx.new(|cx| Self::new(cx));
+        Self::install_global(cx, entity.clone());
+
+        let weak_ev = entity.downgrade();
+        let ev_sub = on_core_event(cx, move |event, cx| {
+            let _ = weak_ev.update(cx, |store, cx| {
+                store.handle_core_event(event, cx);
+            });
+        });
+
+        let weak_resync = entity.downgrade();
+        let resync_sub = on_resync_snapshot(cx, move |snapshot, cx| {
+            let _ = weak_resync.update(cx, |store, cx| {
+                store.handle_resync_snapshot(snapshot, cx);
+            });
+        });
+
+        entity.update(cx, |store, cx| {
+            store.core_subs.push(ev_sub);
+            store.core_subs.push(resync_sub);
+            if YeziGlobal::try_global(cx).is_some() {
+                store.load_startup_snapshot(cx);
+            }
+        });
+
+        entity
+    }
+
+    pub fn install_global(cx: &mut App, store: Entity<Self>) {
+        cx.set_global(GlobalAppStore(store));
+    }
+
+    pub fn global(cx: &App) -> &Entity<Self> {
+        &cx.global::<GlobalAppStore>().0
+    }
+
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalAppStore>().map(|g| g.0.clone())
+    }
+
+    pub fn toast_store(&self) -> Option<Entity<ToastStore>> {
+        self.toast_store.clone()
+    }
+
+    pub fn icon_store(&self) -> Option<Entity<IconStore>> {
+        self.icon_store.clone()
+    }
+
+    pub fn is_startup_loaded(&self) -> bool {
+        self.startup_loaded
+    }
+
+    fn resolve_download_meta(&self, key: &str, raw_id: &str) -> DownloadTaskMeta {
+        resolve_download_meta_from(&self.catalog, &self.library, key, raw_id)
+    }
+
+    fn push_toast_internal(
+        &self,
+        text: impl Into<SharedString>,
+        tone: NoticeTone,
+        cx: &mut Context<Self>,
+    ) {
+        let text: SharedString = text.into();
+        if let Some(toast_store) = &self.toast_store {
+            let text_clone = text.clone();
+            toast_store.update(cx, |store, cx| {
+                store.show(text_clone, tone, cx);
+            });
+        }
+        cx.emit(AppEvent::Toast(ToastSpec::new(text, tone)));
+    }
+
+    /// 对外投递 Toast 并广播 `AppEvent::Toast`。
+    pub fn emit_toast(
+        &mut self,
+        text: impl Into<SharedString>,
+        tone: NoticeTone,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast_internal(text, tone, cx);
+    }
+}
+
+fn load_search_history(core: &yezi_core::runtime::CoreRuntime) -> Vec<String> {
+    core.social().get_search_history().unwrap_or_else(|err| {
+        log::warn!(target: "app", "Failed to load search history: {err}");
+        Vec::new()
+    })
+}
