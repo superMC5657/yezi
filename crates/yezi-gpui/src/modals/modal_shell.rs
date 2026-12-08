@@ -194,6 +194,7 @@ impl RenderOnce for ModalShell {
                 .bg(palette.border_highlight.alpha(0.35))
         });
 
+        let body_id = body_scroll_id(&self.id);
         v_flex()
             .id(self.id)
             .when_some(self.focus_handle, |this, handle| this.track_focus(&handle))
@@ -271,7 +272,7 @@ impl RenderOnce for ModalShell {
                     let pad = self.padding.unwrap_or(px(18.0));
                     this.child(
                         div()
-                            .id("yezi-modal-shell-body")
+                            .id(body_id)
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -285,6 +286,7 @@ impl RenderOnce for ModalShell {
                 }
             })
             .when(has_footer, |this| {
+                let has_notice = self.footer_notice.is_some();
                 let pad = self.padding.unwrap_or(px(18.0));
                 this.child(
                     h_flex()
@@ -298,14 +300,36 @@ impl RenderOnce for ModalShell {
                         .border_t_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.card_bg_subtle)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when_some(self.footer_notice, |slot, notice| slot.child(notice)),
-                        )
-                        .when_some(self.footer, |row, footer| row.child(footer)),
+                        .when_some(self.footer_notice, |row, notice| {
+                            row.child(div().flex_1().min_w_0().child(notice))
+                        })
+                        .when_some(self.footer, |row, footer| {
+                            if has_notice {
+                                row.child(footer)
+                            } else {
+                                // 无提示槽时页脚独占整行，`.w_full()` 的页脚按钮组不被空占位挤压
+                                row.child(div().flex_1().min_w_0().child(footer))
+                            }
+                        }),
                 )
             })
+    }
+}
+
+/// 每个弹窗实例的滚动体 `ElementId` 派生自外壳 id，避免不同弹窗共享滚动状态。
+fn body_scroll_id(shell_id: &ElementId) -> ElementId {
+    ElementId::from((shell_id.clone(), "body"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_scroll_id_is_unique_per_shell() {
+        let a = body_scroll_id(&ElementId::from("app-detail"));
+        let b = body_scroll_id(&ElementId::from("collection-preview"));
+        assert_ne!(a, b);
+        assert_eq!(a, body_scroll_id(&ElementId::from("app-detail")));
     }
 }

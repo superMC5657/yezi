@@ -2,8 +2,9 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    localized_category_label, resolve_move_in_state, resolve_verified_badge_variant, AppIcon,
-    MoveInState, StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    is_app_cataloged, localized_category_label, resolve_move_in_state,
+    resolve_verified_badge_variant, AppIcon, MoveInState, StarTag, StatusTag, VerifiedBadge,
+    VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -70,6 +71,47 @@ fn forge_icon(forge: Option<&str>) -> YeziIcon {
     }
 }
 
+/// 顶栏收录态：图标轮换结果携带的 `is_cataloged` 最新，其次详情显式字段，
+/// 二者皆缺时按卡片层同一规则（`category != "external"`）兜底，不默认视为未收录。
+pub(crate) fn resolve_header_cataloged(
+    icon_cycle: Option<&IconCycleResult>,
+    explicit: Option<bool>,
+    category_fallback: bool,
+) -> bool {
+    icon_cycle
+        .map(|c| c.is_cataloged)
+        .or(explicit)
+        .unwrap_or(category_fallback)
+}
+
+/// 顶栏图标来源：`(本地路径, 远程 URL, 是否强制字母徽标)`。
+/// 轮换到 L5 或回退级别（`is_fallback`）却没有任何可用图片时，直接显示字母徽标。
+pub(crate) fn resolve_header_icon(
+    snap_icon: &str,
+    icon_cycle: Option<&IconCycleResult>,
+) -> (Option<PathBuf>, Option<String>, bool) {
+    match icon_cycle {
+        Some(c) if c.level == 5 => (None, None, true),
+        Some(c) => {
+            let local = c.path.clone().filter(|p| is_local_image_path(p));
+            let remote = (!c.remote_url.trim().is_empty() && is_remote_http_url(&c.remote_url))
+                .then(|| c.remote_url.clone());
+            let force = c.is_fallback && local.is_none() && remote.is_none();
+            (local, remote, force)
+        }
+        None => {
+            let trimmed = snap_icon.trim();
+            if is_remote_http_url(trimmed) {
+                (None, Some(trimmed.to_string()), false)
+            } else {
+                let p = PathBuf::from(trimmed);
+                let local = is_local_image_path(&p).then_some(p);
+                (local, None, false)
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_detail_header(
     snap: &DetailSnapshot,
@@ -94,28 +136,14 @@ pub fn render_detail_header(
     let is_logged_in = store_ref.library.oauth_user.is_some();
     let is_custom_existing = store_ref.library.is_custom_or_moved_in(&snap.id);
     let is_moving_in = store_ref.library.moved_in_ids.contains(&key);
-    let is_cataloged = snap.is_cataloged.unwrap_or(false);
+    let is_cataloged = resolve_header_cataloged(
+        icon_cycle,
+        snap.is_cataloged,
+        is_app_cataloged(&snap.summary),
+    );
     let icon_store = store_ref.icon_store();
 
-    let (local_icon, remote_icon, force_badge) = match icon_cycle {
-        Some(c) if c.level == 5 => (None, None, true),
-        Some(c) => {
-            let local = c.path.clone().filter(|p| is_local_image_path(p));
-            let remote = (!c.remote_url.trim().is_empty() && is_remote_http_url(&c.remote_url))
-                .then(|| c.remote_url.clone());
-            (local, remote, false)
-        }
-        None => {
-            let trimmed = snap.icon.trim();
-            if is_remote_http_url(trimmed) {
-                (None, Some(trimmed.to_string()), false)
-            } else {
-                let p = PathBuf::from(trimmed);
-                let local = is_local_image_path(&p).then_some(p);
-                (local, None, false)
-            }
-        }
-    };
+    let (local_icon, remote_icon, force_badge) = resolve_header_icon(&snap.icon, icon_cycle);
 
     let mut icon_el = AppIcon::new(snap.name.clone())
         .app_id(snap.id.clone())
@@ -595,7 +623,12 @@ pub fn render_detail_header(
                 .flex_wrap()
                 .child(StarTag::new(snap.stars))
                 .when(snap.forks > 0, |row| {
-                    row.child(StatusTag::new(format!("Forks {}", snap.forks)))
+                    let forks = snap.forks.to_string();
+                    row.child(StatusTag::new(t_args(
+                        locale,
+                        "modal_copy.forks_count",
+                        &[("count", forks.as_str())],
+                    )))
                 })
                 .when(
                     !snap.license.trim().is_empty() && snap.license != "...",
@@ -705,4 +738,53 @@ pub fn render_detail_header(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cycle(level: i32, path: Option<&str>, remote: &str, cataloged: bool) -> IconCycleResult {
+        IconCycleResult {
+            path: path.map(PathBuf::from),
+            remote_url: remote.to_string(),
+            level,
+            source: String::new(),
+            is_fallback: level > 1,
+            total_levels: 5,
+            is_cataloged: cataloged,
+        }
+    }
+
+    #[test]
+    fn header_cataloged_prefers_cycle_then_explicit_then_category() {
+        let c = cycle(2, None, "", true);
+        assert!(resolve_header_cataloged(Some(&c), Some(false), false));
+        assert!(!resolve_header_cataloged(None, Some(false), true));
+        // 缺显式字段时按分类兜底，不再默认视为未收录
+        assert!(resolve_header_cataloged(None, None, true));
+        assert!(!resolve_header_cataloged(None, None, false));
+    }
+
+    #[test]
+    fn header_icon_forces_badge_for_l5_and_empty_fallback_levels() {
+        assert_eq!(
+            resolve_header_icon("", Some(&cycle(5, None, "", false))),
+            (None, None, true)
+        );
+        assert_eq!(
+            resolve_header_icon("", Some(&cycle(3, None, "", false))),
+            (None, None, true)
+        );
+        let (local, remote, force) = resolve_header_icon(
+            "",
+            Some(&cycle(2, None, "https://example.com/i.png", false)),
+        );
+        assert!(local.is_none());
+        assert_eq!(remote.as_deref(), Some("https://example.com/i.png"));
+        assert!(!force);
+        let (_, remote, force) = resolve_header_icon("https://example.com/a.png", None);
+        assert_eq!(remote.as_deref(), Some("https://example.com/a.png"));
+        assert!(!force);
+    }
 }
