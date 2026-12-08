@@ -1,8 +1,9 @@
 //! 精选页冷启动兴趣选择器（`InterestPicker`）：10 个官方功能分类芯片多选并落库。
 
 use crate::assets::YeziIcon;
+use crate::components::InlineNotice;
 use crate::i18n::{t, Locale};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::featured::reasons::category_name;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, InteractiveElement as _, IntoElement,
@@ -172,12 +173,10 @@ impl RenderOnce for InterestPicker {
                             }),
                     )
                     .when(self.show_empty_error, |this| {
-                        this.child(
-                            div()
-                                .text_color(palette.status_danger)
-                                .text_size(theme.typography.sm)
-                                .child(t(locale, "featured.interest.pick_one").to_string()),
-                        )
+                        this.child(InlineNotice::new(
+                            NoticeTone::Error,
+                            t(locale, "featured.interest.pick_one").to_string(),
+                        ))
                     }),
             )
     }

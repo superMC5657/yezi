@@ -28,12 +28,22 @@ pub struct OnlineSectionProps<'a> {
     pub online_error: Option<OnlineSearchErrorKind>,
 }
 
+/// 在线结果数已落定（已检索、未在加载/本地检索中且无错误）时才展示 `CountBadge`；
+/// SWR 预绘的缓存行在重新校验期间也视为已就绪。
+fn online_count_ready(props: &OnlineSectionProps<'_>) -> bool {
+    !props.is_searching_local
+        && props.online_error.is_none()
+        && props.online_search_performed
+        && (!props.is_searching_online || props.raw_online_count > 0)
+}
+
 pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElement {
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
 
     let visible_count = props.online_filtered_apps.len();
+    let count_ready = online_count_ready(&props);
     let store_trigger = props.app_store.clone();
     let store_retry = props.app_store.clone();
     let store_more = props.app_store.clone();
@@ -296,7 +306,9 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child(t(locale, "search.online_results").to_string()),
                 )
-                .child(CountBadge::new(visible_count)),
+                .when(count_ready, |this| {
+                    this.child(CountBadge::new(visible_count))
+                }),
         )
         .when_some(error_banner, |this, b| this.child(b))
         .when(!cards.is_empty(), |this| {

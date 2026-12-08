@@ -49,6 +49,7 @@ impl SearchResultsView {
                 }
             }
         });
+        Self::kick_pending_local_search(&app_store, cx);
         Self {
             app_store,
             local_visible_count: SEARCH_LOCAL_PAGE,
@@ -58,13 +59,37 @@ impl SearchResultsView {
         }
     }
 
+    /// 外部（如 `yezi://search?q=` 深链）仅改写 `catalog.search_query` 时，`begin_query` 会把本地检索
+    /// 置为进行中但不会真正发起；在 `Home` 路由上补发一次 `submit_catalog_search` 完成本地检索。
+    fn kick_pending_local_search(store: &Entity<AppStore>, cx: &mut Context<Self>) {
+        let pending = {
+            let s = store.read(cx);
+            s.current_view() == ViewType::Home
+                && s.search.is_searching_local
+                && !s.catalog.search_query.trim().is_empty()
+        };
+        if !pending {
+            return;
+        }
+        let store = store.clone();
+        cx.defer(move |cx| {
+            store.update(cx, |s, cx| {
+                let q = s.catalog.search_query.clone();
+                if s.search.is_searching_local && !q.trim().is_empty() {
+                    s.submit_catalog_search(q, cx);
+                }
+            });
+        });
+    }
+
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
-        let s = store.read(cx);
-        let q = s.catalog.search_query.clone();
+        let q = store.read(cx).catalog.search_query.clone();
         if q != self.last_query {
             self.last_query = q;
             self.local_visible_count = SEARCH_LOCAL_PAGE;
+            Self::kick_pending_local_search(&store, cx);
         }
+        let s = store.read(cx);
         if s.current_view() == ViewType::Home && !s.catalog.search_query.trim().is_empty() {
             let local_slice: Vec<_> = s
                 .search_platform_filtered_apps()
@@ -115,6 +140,7 @@ impl Render for SearchResultsView {
         let (
             query,
             platform_empty,
+            local_unfiltered_count,
             local_filtered,
             online_filtered,
             raw_online_count,
@@ -129,6 +155,7 @@ impl Render for SearchResultsView {
             (
                 s.catalog.search_query.clone(),
                 s.platform_filter.is_empty(),
+                s.catalog.search_merged_apps().len(),
                 s.search_platform_filtered_apps(),
                 s.platform_filtered_online_apps(),
                 s.catalog.online_apps.len(),
@@ -163,6 +190,9 @@ impl Render for SearchResultsView {
         }
 
         let local_total = local_filtered.len();
+        let local_filtered_out =
+            !is_searching_local && local_total == 0 && local_unfiltered_count > 0;
+        let store_reset_local = self.app_store.clone();
         let local_has_more = self.local_visible_count < local_total;
         let local_cards: Vec<AnyElement> = local_filtered
             .into_iter()
@@ -218,12 +248,28 @@ impl Render for SearchResultsView {
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(t(locale, "search.local_results").to_string()),
                     )
-                    .child(CountBadge::new(local_total))
+                    .when(!is_searching_local, |this| {
+                        this.child(CountBadge::new(local_total))
+                    })
                     .when(!query.trim().is_empty(), |this| {
                         this.child(StatusTag::new(query.trim().to_string()).tone(NoticeTone::Info))
                     }),
             )
-            .when(local_cards.is_empty(), |this| {
+            .when(local_filtered_out, |this| {
+                this.child(
+                    FilterEmptyState::new(
+                        "search-local-filter-reset",
+                        t(locale, "featured.empty_title").to_string(),
+                        t(locale, "featured.reset_device_filter").to_string(),
+                        move |_, _, cx| {
+                            store_reset_local.update(cx, |s, cx| s.reset_platform_filter(cx));
+                        },
+                    )
+                    .icon(YeziIcon::Search)
+                    .description(t(locale, "featured.empty_desc").to_string()),
+                )
+            })
+            .when(local_cards.is_empty() && !local_filtered_out, |this| {
                 this.child(
                     div()
                         .id("search-local-empty")
@@ -383,6 +429,159 @@ mod tests {
         vcx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn external_search_query_rewrite_triggers_local_search(cx: &mut TestAppContext) {
+        let (store, _handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog.set_full_catalog_apps(vec![
+                    make_alt_app("acme/krita", "Krita", vec![], vec!["windows"]),
+                    make_alt_app("acme/other", "Other", vec![], vec!["windows"]),
+                ]);
+                s.navigate(ViewType::Home, cx);
+            });
+            let st_win = store.clone();
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
+                    cx.new(|cx| Root::new(v, window, cx))
+                })
+                .unwrap();
+            (store, handle)
+        });
+
+        // 模拟深链：仅改写搜索词，不经过标题栏提交。
+        store.update(cx, |s, cx| s.set_search_query("krita", cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert!(!s.search.is_searching_local);
+            let ids: Vec<String> = s
+                .search_platform_filtered_apps()
+                .into_iter()
+                .map(|a| a.core.id)
+                .collect();
+            assert_eq!(ids, vec!["acme/krita".to_string()]);
+        });
+        let _ = _handle;
+    }
+
+    /// 轮询推进前台执行器，直到条件成立（后台 tokio 任务经 oneshot 回传，需要真实等待）。
+    fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&gpui::App) -> bool) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if cx.read(|cx| done(cx)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("condition not reached in time");
+    }
+
+    fn seed_l2_page(
+        core: &yezi_core::runtime::CoreRuntime,
+        query: &str,
+        page: u32,
+        ids: &[&str],
+        has_more: bool,
+    ) {
+        let (key, norm) = crate::stores::build_search_list_db_key(
+            query,
+            page,
+            crate::stores::DEFAULT_ONLINE_PER_PAGE,
+        );
+        let env = crate::stores::SearchListIndexEnvelope {
+            v: 2,
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            has_more,
+        };
+        core.catalog()
+            .save_search_list_cache(&key, &norm, &env.to_json().unwrap(), false)
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn online_search_and_load_more_apply_l2_pages_in_index_order_without_reentrant_panic(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::app_runtime::YeziGlobal;
+        use std::sync::Arc;
+        use yezi_core::runtime::BootstrapOptions;
+
+        cx.executor().allow_parking();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+
+        let page1 = ["acme/zeta", "acme/alpha", "acme/mid"];
+        seed_l2_page(&core, "paint", 1, &page1, true);
+        seed_l2_page(&core, "paint", 2, &["acme/next"], false);
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            AppStore::init(cx)
+        });
+        // 先让启动快照落地，避免其覆盖下面注入的目录。
+        wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                s.catalog.set_full_catalog_apps(vec![
+                    make_alt_app("acme/alpha", "Alpha", vec![], vec!["windows"]),
+                    make_alt_app("acme/mid", "Mid", vec![], vec!["windows"]),
+                    make_alt_app("acme/zeta", "Zeta", vec![], vec!["windows"]),
+                    make_alt_app("acme/next", "Next", vec![], vec!["windows"]),
+                ]);
+                s.set_search_query("paint", cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| trigger_online_search(&store, false, cx));
+        wait_until(cx, |cx| !store.read(cx).search.is_searching_online);
+        cx.read(|cx| {
+            let s = store.read(cx);
+            let ids: Vec<&str> = s
+                .catalog
+                .online_apps
+                .iter()
+                .map(|a| a.core.id.as_str())
+                .collect();
+            assert_eq!(ids, page1.to_vec());
+            assert!(!s.search.is_searching_online);
+            assert!(s.search.online_has_more);
+            assert_eq!(s.search.online_page, 1);
+        });
+
+        cx.update(|cx| load_more_online(&store, cx));
+        wait_until(cx, |cx| !store.read(cx).search.is_loading_online_more);
+        cx.read(|cx| {
+            let s = store.read(cx);
+            let ids: Vec<&str> = s
+                .catalog
+                .online_apps
+                .iter()
+                .map(|a| a.core.id.as_str())
+                .collect();
+            assert_eq!(
+                ids,
+                vec!["acme/zeta", "acme/alpha", "acme/mid", "acme/next"]
+            );
+            assert!(!s.search.is_loading_online_more);
+            assert!(!s.search.online_has_more);
+            assert_eq!(s.search.online_page, 2);
         });
     }
 }

@@ -59,6 +59,7 @@ impl RenderOnce for FeedbackMenu {
         let app_for_cat = self.app;
         let cb_for_cat = self.on_dismiss;
 
+        let wrap_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "wrap".into());
         let trigger = Button::new(self.id)
             .ghost()
             .xsmall()
@@ -67,7 +68,7 @@ impl RenderOnce for FeedbackMenu {
             .tooltip(menu_tip);
 
         div()
-            .id("featured-feedback-menu-wrap")
+            .id(wrap_id)
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })

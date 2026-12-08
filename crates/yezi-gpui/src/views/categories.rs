@@ -4,14 +4,14 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     featured_grid_columns, AppCard, AppIconFrame, AppIconFrameSize, AppRowList, CountBadge,
-    FeaturedGridVariant, FilterEmptyState,
+    FeaturedGridVariant, FilterEmptyState, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::icon_store::{is_local_image_path, is_remote_http_url, AdmitIconHitArgs};
 use crate::stores::{
     build_apps_by_id, select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType,
 };
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::latest::allowed_ids_for_store;
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Context, Entity,
@@ -148,6 +148,22 @@ pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat
     (entries, max_count, total_count)
 }
 
+/// 大厅 Bento 行切分：每行 `cols` 张，余数（`n % cols`）放在首行加宽展示，避免末行留空槽。
+/// 4 列 × 10 张 → `[2, 4, 4]`（对应 12 栅格中 6+6 / 3+3+3+3 跨度）。
+pub fn bento_row_sizes(n: usize, cols: usize) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let cols = cols.max(1);
+    let rem = n % cols;
+    let mut rows = Vec::with_capacity(n.div_ceil(cols));
+    if rem > 0 {
+        rows.push(rem);
+    }
+    rows.extend(std::iter::repeat_n(cols, n / cols));
+    rows
+}
+
 pub struct CategoriesView {
     app_store: Entity<AppStore>,
     selected_category: Option<String>,
@@ -216,6 +232,7 @@ impl CategoriesView {
                 view.reset_and_fetch(cx);
             } else {
                 view.sync_sidebar_counts(cx);
+                view.queue_visible_icons(cx);
             }
         }
         view
@@ -230,21 +247,31 @@ impl CategoriesView {
             .map(|c| c.trim().to_ascii_lowercase())
             .filter(|c| !c.is_empty());
         if self.selected_category == normalized {
+            // 同分类重入（如离页后经 `category_focus` 再次进入）：侧栏计数槽可能已被其他视图覆盖。
+            self.sync_sidebar_counts(cx);
             return;
         }
         self.selected_category = normalized;
         if self.selected_category.is_some() {
             self.reset_and_fetch(cx);
         } else {
-            self.gen_seq = self.gen_seq.wrapping_add(1);
-            self.paged_ids.clear();
-            self.matched_ids = None;
-            self.has_more = false;
-            self.loading = false;
-            self.error = false;
+            self.reset_to_hall_state();
             self.sync_sidebar_counts(cx);
+            self.queue_visible_icons(cx);
             cx.notify();
         }
+    }
+
+    /// 清空单分类分页态并作废在途请求，回到大厅。
+    fn reset_to_hall_state(&mut self) {
+        self.selected_category = None;
+        self.gen_seq = self.gen_seq.wrapping_add(1);
+        self.paged_ids.clear();
+        self.matched_ids = None;
+        self.next_page = 2;
+        self.has_more = false;
+        self.loading = false;
+        self.error = false;
     }
 
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -437,10 +464,15 @@ impl CategoriesView {
             )
         };
         let became_active = !self.was_route_active && is_active;
+        let left_route = self.was_route_active && !is_active;
         self.was_route_active = is_active;
 
         if !is_active {
             self.last_reported_counts = None;
+            if left_route && self.selected_category.is_some() {
+                // 离页回大厅：下次从侧栏进入展示大厅，深链/货架入口经 `category_focus` 重新选中。
+                self.reset_to_hall_state();
+            }
             return;
         }
 
@@ -457,6 +489,7 @@ impl CategoriesView {
                 self.reset_and_fetch(cx);
             } else {
                 self.sync_sidebar_counts(cx);
+                self.queue_visible_icons(cx);
             }
             return;
         }
@@ -466,6 +499,7 @@ impl CategoriesView {
             if self.selected_category.is_some() {
                 self.reset_and_fetch(cx);
             } else {
+                self.queue_visible_icons(cx);
                 cx.notify();
             }
         }
@@ -593,7 +627,8 @@ impl Render for CategoriesView {
             });
 
         if selected_cat.is_none() {
-            // 分类大厅态：4 / 2 / 1 列 Bento 栅格
+            // 分类大厅态：12 栅格 Bento（4 列时 2+4+4，余数行置顶加宽，无空槽）
+            let stats_len = stats.len();
             let card_elements: Vec<AnyElement> = stats
                 .into_iter()
                 .map(|stat| {
@@ -792,21 +827,11 @@ impl Render for CategoriesView {
                 })
                 .collect();
 
-            let mut rows: Vec<Vec<Option<AnyElement>>> = Vec::new();
-            let mut cur: Vec<Option<AnyElement>> = Vec::with_capacity(cols);
-            for card in card_elements {
-                cur.push(Some(card));
-                if cur.len() == cols {
-                    rows.push(cur);
-                    cur = Vec::with_capacity(cols);
-                }
-            }
-            if !cur.is_empty() {
-                while cur.len() < cols {
-                    cur.push(None);
-                }
-                rows.push(cur);
-            }
+            let mut cards_iter = card_elements.into_iter();
+            let rows: Vec<Vec<AnyElement>> = bento_row_sizes(stats_len, cols)
+                .into_iter()
+                .map(|n| cards_iter.by_ref().take(n).collect())
+                .collect();
 
             return v_flex()
                 .id("categories-hall-view")
@@ -835,15 +860,9 @@ impl Render for CategoriesView {
                         .w_full()
                         .gap(px(10.0))
                         .children(rows.into_iter().map(|row| {
-                            h_flex()
-                                .w_full()
-                                .gap(px(10.0))
-                                .children(row.into_iter().map(|slot| match slot {
-                                    Some(el) => {
-                                        div().flex_1().min_w_0().child(el).into_any_element()
-                                    }
-                                    None => div().flex_1().min_w_0().into_any_element(),
-                                }))
+                            h_flex().w_full().gap(px(10.0)).children(
+                                row.into_iter().map(|el| div().flex_1().min_w_0().child(el)),
+                            )
                         })),
                 )
                 .into_any_element();
@@ -911,27 +930,21 @@ impl Render for CategoriesView {
             })
             .when(self.error && !self.loading, |this| {
                 this.child(
-                    h_flex()
-                        .w_full()
-                        .py(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_color(palette.text_secondary)
-                                .text_size(theme.typography.sm)
-                                .child(t(locale, "categories.list_error").to_string()),
-                        )
-                        .child(
-                            Button::new("categories-retry-btn")
-                                .secondary()
-                                .xsmall()
-                                .label(t(locale, "categories.retry").to_string())
-                                .on_click(move |_, _, cx| {
-                                    let _ = view_retry.update(cx, |this, cx| this.retry(cx));
-                                }),
-                        ),
+                    StatusBanner::new(
+                        NoticeTone::Error,
+                        t(locale, "categories.list_error").to_string(),
+                    )
+                    .icon(YeziIcon::AlertTriangle)
+                    .action(
+                        Button::new("categories-retry-btn")
+                            .secondary()
+                            .xsmall()
+                            .compact()
+                            .label(t(locale, "categories.retry").to_string())
+                            .on_click(move |_, _, cx| {
+                                let _ = view_retry.update(cx, |this, cx| this.retry(cx));
+                            }),
+                    ),
                 )
             })
             .when(!show_empty && self.has_more && settled, |this| {
@@ -959,6 +972,15 @@ mod tests {
     use gpui_component::Root;
     use yezi_core::github::models::CatalogItem;
     use yezi_core::runtime::BootstrapOptions;
+
+    #[test]
+    fn bento_rows_fill_twelve_column_grid_without_empty_slots() {
+        assert_eq!(bento_row_sizes(10, 4), vec![2, 4, 4]);
+        assert_eq!(bento_row_sizes(10, 2), vec![2, 2, 2, 2, 2]);
+        assert_eq!(bento_row_sizes(10, 1), vec![1; 10]);
+        assert_eq!(bento_row_sizes(8, 4), vec![4, 4]);
+        assert!(bento_row_sizes(0, 4).is_empty());
+    }
 
     #[gpui::test]
     fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
@@ -1118,5 +1140,27 @@ mod tests {
             assert_eq!(sb.windows, expected_all.windows);
             assert_eq!(sb.macos, expected_all.macos);
         });
+
+        // Same-category re-entry re-reports counts even when the slot was cleared meanwhile
+        view.update(&mut vcx, |v, cx| {
+            v.select_category(Some("dev".to_string()), cx);
+        });
+        cx.run_until_parked();
+        store.update(&mut vcx, |s, cx| {
+            s.report_view_platform_counts(ViewType::Categories, None, cx);
+        });
+        view.update(&mut vcx, |v, cx| {
+            v.last_reported_counts = None;
+            v.select_category(Some("dev".to_string()), cx);
+        });
+        cx.read(|cx| {
+            let sb = store.read(cx).sidebar_platform_counts();
+            assert_eq!(sb.windows, expected_dev.windows);
+        });
+
+        // Leaving the route drops back to the hall
+        store.update(&mut vcx, |s, cx| s.navigate(ViewType::Latest, cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).selected_category().is_none()));
     }
 }
