@@ -3,13 +3,15 @@
 //! 关注提醒频率、版本与隐藏规则弹窗入口。
 
 use crate::assets::YeziIcon;
-use crate::i18n::{t, Locale};
+use crate::components::{CountBadge, InlineNotice};
+use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, UpdateFrequency, WatchNotifyFrequency};
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::settings::client_update_row::ClientUpdateRow;
 use gpui::{
-    div, px, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -34,9 +36,17 @@ pub fn matches_updates_rules_search(query: &str, locale: Locale) -> bool {
     hay.contains(&q)
 }
 
+/// 自动检查更新频率选项（顺序即渲染顺序）。
+pub const UPDATE_FREQUENCY_OPTIONS: [(UpdateFrequency, &str); 3] = [
+    (UpdateFrequency::Startup, "settings.freq_startup"),
+    (UpdateFrequency::Daily, "settings.freq_daily"),
+    (UpdateFrequency::Manual, "settings.freq_manual"),
+];
+
 pub struct UpdatesRulesSection {
     app_store: Entity<AppStore>,
     client_update: Entity<ClientUpdateRow>,
+    save_error: Option<String>,
 }
 
 impl UpdatesRulesSection {
@@ -45,13 +55,19 @@ impl UpdatesRulesSection {
         Self {
             app_store,
             client_update,
+            save_error: None,
         }
     }
 
+    pub fn client_update(&self) -> &Entity<ClientUpdateRow> {
+        &self.client_update
+    }
+
     fn save(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
-        self.app_store.update(cx, |s, cx| {
-            let _ = s.save_setting(key, value, None, cx);
-        });
+        self.save_error = self
+            .app_store
+            .update(cx, |s, cx| s.save_setting(key, value, None, cx))
+            .err();
         cx.notify();
     }
 }
@@ -61,7 +77,10 @@ impl Render for UpdatesRulesSection {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let settings = self.app_store.read(cx).library.settings.clone();
+        let (settings, rules_count) = {
+            let s = self.app_store.read(cx);
+            (s.library.settings.clone(), s.library.update_rules.len())
+        };
         let store_rules = self.app_store.clone();
 
         v_flex()
@@ -81,6 +100,16 @@ impl Render for UpdatesRulesSection {
                     .text_color(palette.text_primary)
                     .child(t(locale, "settings.updates_rules").to_string()),
             )
+            .when_some(self.save_error.clone(), |this, err| {
+                this.child(InlineNotice::new(
+                    NoticeTone::Error,
+                    t_args(
+                        locale,
+                        "settings.persist_failed",
+                        &[("error", err.as_str())],
+                    ),
+                ))
+            })
             // Launch on startup
             .child(
                 h_flex()
@@ -146,29 +175,27 @@ impl Render for UpdatesRulesSection {
                             .child(t(locale, "settings.update_frequency").to_string()),
                     )
                     .child(
-                        h_flex().gap(px(6.0)).children(
-                            [
-                                (UpdateFrequency::Startup, "settings.freq_startup", "startup"),
-                                (UpdateFrequency::Manual, "settings.freq_manual", "manual"),
-                            ]
-                            .into_iter()
-                            .map(|(freq, label_key, raw)| {
-                                let active = settings.update_frequency == freq;
-                                let btn =
-                                    Button::new(SharedString::from(format!("upd-freq-{raw}")))
-                                        .xsmall()
-                                        .compact()
-                                        .label(t(locale, label_key))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.save("update_frequency", raw, cx);
-                                        }));
-                                if active {
-                                    btn.primary()
-                                } else {
-                                    btn.secondary()
-                                }
-                            }),
-                        ),
+                        h_flex()
+                            .gap(px(6.0))
+                            .children(UPDATE_FREQUENCY_OPTIONS.into_iter().map(
+                                |(freq, label_key)| {
+                                    let raw = freq.as_str();
+                                    let active = settings.update_frequency == freq;
+                                    let btn =
+                                        Button::new(SharedString::from(format!("upd-freq-{raw}")))
+                                            .xsmall()
+                                            .compact()
+                                            .label(t(locale, label_key))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.save("update_frequency", raw, cx);
+                                            }));
+                                    if active {
+                                        btn.primary()
+                                    } else {
+                                        btn.secondary()
+                                    }
+                                },
+                            )),
                     ),
             )
             // Embedded client self-update row
@@ -245,6 +272,7 @@ impl Render for UpdatesRulesSection {
                             .compact()
                             .icon(Icon::new(YeziIcon::Shield).size(px(12.0)))
                             .label(t(locale, "settings.rules_btn"))
+                            .child(CountBadge::new(rules_count).hide_zero(true))
                             .on_click(move |_, _, cx| {
                                 store_rules.update(cx, |s, cx| {
                                     s.open_modal(OpenModal::RulesManager, cx);

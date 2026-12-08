@@ -133,7 +133,11 @@
     "log_dir_label": "日志目录",
     "select_backup_export": "导出用户数据备份",
     "select_apps_export": "导出应用列表",
-    "select_logs_export": "导出脱敏诊断日志"
+    "select_logs_export": "导出脱敏诊断日志",
+    "freq_daily": "每日",
+    "open_dir_failed": "打开目录失败：{{error}}",
+    "catalog_advanced": "清单源高级设置",
+    "catalog_reset_default": "恢复官方源"
   },
   "oauth": {
     "title": "GitHub 账号",
@@ -209,7 +213,10 @@
     "download_failed": "下载更新失败: {{error}}",
     "open_releases_page": "前往发布页下载",
     "channel_label": "通道：{{channel}}",
-    "manual_install_deb": "已保存安装包至 {{path}}，请手动安装"
+    "manual_install_deb": "已保存安装包至 {{path}}，请手动安装",
+    "cancel_btn": "取消下载",
+    "cancelled": "已取消下载更新",
+    "relaunch_failed": "重启失败：{{error}}"
   },
   "app": {
     "get": "获取",
@@ -1121,7 +1128,16 @@
     "interest_seeds": "兴趣方向: {{items}}",
     "clear_feedback_btn": "清空推荐反馈",
     "clear_feedback_confirm": "确认清空？",
-    "clear_feedback_ok": "已清空 {{count}} 条推荐反馈"
+    "clear_feedback_ok": "已清空 {{count}} 条推荐反馈",
+    "label_favorites": "应用内收藏",
+    "label_watched": "版本关注",
+    "label_installed": "已安装",
+    "label_viewed": "浏览记录",
+    "label_searches": "搜索词",
+    "label_feedback": "推荐负反馈",
+    "label_starred": "GitHub Stars",
+    "label_forked": "GitHub Forks",
+    "label_owned": "自有仓库"
   },
   "developer_profile": {
     "close": "关闭开发者详情",

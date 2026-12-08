@@ -4,16 +4,17 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::InlineNotice;
+use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AsyncApp, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::z_log::{export_log_bundle, log_dir};
@@ -40,16 +41,24 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
 pub struct DataBackupSection {
     app_store: Entity<AppStore>,
     busy: bool,
-    notice: Option<(NoticeTone, String)>,
+    notice: Entity<FeedbackState>,
+    _sub: Subscription,
 }
 
 impl DataBackupSection {
-    pub fn new(app_store: Entity<AppStore>, _cx: &mut Context<Self>) -> Self {
+    pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let notice = cx.new(|_| FeedbackState::new());
+        let sub = cx.observe(&notice, |_, _, cx| cx.notify());
         Self {
             app_store,
             busy: false,
-            notice: None,
+            notice,
+            _sub: sub,
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy
     }
 
     fn export_backup(&mut self, cx: &mut Context<Self>) {
@@ -94,25 +103,31 @@ impl DataBackupSection {
                         let p = saved.display().to_string();
                         let fav_s = fav_count.to_string();
                         let watch_s = watch_count.to_string();
-                        this.notice = Some((
-                            NoticeTone::Success,
-                            t_args(
-                                locale,
-                                "backup.export_success",
-                                &[
-                                    ("fav", fav_s.as_str()),
-                                    ("watch", watch_s.as_str()),
-                                    ("path", p.as_str()),
-                                ],
-                            ),
-                        ));
+                        this.notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(
+                                    locale,
+                                    "backup.export_success",
+                                    &[
+                                        ("fav", fav_s.as_str()),
+                                        ("watch", watch_s.as_str()),
+                                        ("path", p.as_str()),
+                                    ],
+                                ),
+                                NoticeTone::Success,
+                                cx,
+                            )
+                        });
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        this.notice = Some((
-                            NoticeTone::Error,
-                            t_args(locale, "backup.export_failed", &[("error", msg.as_str())]),
-                        ));
+                        this.notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(locale, "backup.export_failed", &[("error", msg.as_str())]),
+                                NoticeTone::Error,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();
@@ -161,25 +176,31 @@ impl DataBackupSection {
                             let locale = Locale::current(cx);
                             match res {
                                 Ok(path) => {
-                                    this.notice = Some((
-                                        NoticeTone::Success,
-                                        t_args(
-                                            locale,
-                                            "backup.apps_export_success",
-                                            &[("path", path.as_str())],
-                                        ),
-                                    ));
+                                    this.notice.update(cx, |n, cx| {
+                                        n.show(
+                                            t_args(
+                                                locale,
+                                                "backup.apps_export_success",
+                                                &[("path", path.as_str())],
+                                            ),
+                                            NoticeTone::Success,
+                                            cx,
+                                        )
+                                    });
                                 }
                                 Err(err) => {
                                     let msg = err.to_string();
-                                    this.notice = Some((
-                                        NoticeTone::Error,
-                                        t_args(
-                                            locale,
-                                            "backup.export_failed",
-                                            &[("error", msg.as_str())],
-                                        ),
-                                    ));
+                                    this.notice.update(cx, |n, cx| {
+                                        n.show(
+                                            t_args(
+                                                locale,
+                                                "backup.export_failed",
+                                                &[("error", msg.as_str())],
+                                            ),
+                                            NoticeTone::Error,
+                                            cx,
+                                        )
+                                    });
                                 }
                             }
                             cx.notify();
@@ -241,18 +262,21 @@ impl DataBackupSection {
                         } else {
                             t(locale, "backup.settings_unchanged")
                         };
-                        this.notice = Some((
-                            NoticeTone::Success,
-                            t_args(
-                                locale,
-                                "backup.import_success",
-                                &[
-                                    ("fav", fav_s.as_str()),
-                                    ("watch", watch_s.as_str()),
-                                    ("settings", settings_label),
-                                ],
-                            ),
-                        ));
+                        this.notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(
+                                    locale,
+                                    "backup.import_success",
+                                    &[
+                                        ("fav", fav_s.as_str()),
+                                        ("watch", watch_s.as_str()),
+                                        ("settings", settings_label),
+                                    ],
+                                ),
+                                NoticeTone::Success,
+                                cx,
+                            )
+                        });
                         this.app_store.update(cx, |s, cx| {
                             s.reload_catalog_and_custom(cx);
                             s.trigger_app_event(AppEvent::DataImported, cx);
@@ -260,10 +284,13 @@ impl DataBackupSection {
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        this.notice = Some((
-                            NoticeTone::Error,
-                            t_args(locale, "backup.import_failed", &[("error", msg.as_str())]),
-                        ));
+                        this.notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(locale, "backup.import_failed", &[("error", msg.as_str())]),
+                                NoticeTone::Error,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();
@@ -279,14 +306,17 @@ impl DataBackupSection {
         let dir = log_dir(&global.core.paths);
         if let Err(err) = global.core.installer().open_folder(&dir) {
             let msg = err.to_string();
-            self.notice = Some((
-                NoticeTone::Error,
-                t_args(
-                    Locale::current(cx),
-                    "zlog.open_failed",
-                    &[("error", msg.as_str())],
-                ),
-            ));
+            self.notice.update(cx, |n, cx| {
+                n.show(
+                    t_args(
+                        Locale::current(cx),
+                        "zlog.open_failed",
+                        &[("error", msg.as_str())],
+                    ),
+                    NoticeTone::Error,
+                    cx,
+                )
+            });
             cx.notify();
         }
     }
@@ -318,25 +348,31 @@ impl DataBackupSection {
                             match res {
                                 Ok(saved) => {
                                     let p = saved.display().to_string();
-                                    this.notice = Some((
-                                        NoticeTone::Success,
-                                        t_args(
-                                            locale,
-                                            "zlog.export_success",
-                                            &[("path", p.as_str())],
-                                        ),
-                                    ));
+                                    this.notice.update(cx, |n, cx| {
+                                        n.show(
+                                            t_args(
+                                                locale,
+                                                "zlog.export_success",
+                                                &[("path", p.as_str())],
+                                            ),
+                                            NoticeTone::Success,
+                                            cx,
+                                        )
+                                    });
                                 }
                                 Err(err) => {
                                     let msg = err.to_string();
-                                    this.notice = Some((
-                                        NoticeTone::Error,
-                                        t_args(
-                                            locale,
-                                            "zlog.export_failed",
-                                            &[("error", msg.as_str())],
-                                        ),
-                                    ));
+                                    this.notice.update(cx, |n, cx| {
+                                        n.show(
+                                            t_args(
+                                                locale,
+                                                "zlog.export_failed",
+                                                &[("error", msg.as_str())],
+                                            ),
+                                            NoticeTone::Error,
+                                            cx,
+                                        )
+                                    });
                                 }
                             }
                             cx.notify();
@@ -375,8 +411,8 @@ impl Render for DataBackupSection {
                     .text_color(palette.text_primary)
                     .child(t(locale, "settings.data_management").to_string()),
             )
-            .when_some(self.notice.clone(), |this, (tone, msg)| {
-                this.child(InlineNotice::new(tone, msg))
+            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                this.child(InlineNotice::new(entry.tone, entry.text))
             })
             .child(
                 v_flex()
@@ -402,6 +438,7 @@ impl Render for DataBackupSection {
                                     .gap(px(6.0))
                                     .child(
                                         Button::new("settings-export-apps")
+                                            .disabled(self.busy)
                                             .secondary()
                                             .xsmall()
                                             .compact()
@@ -413,6 +450,7 @@ impl Render for DataBackupSection {
                                     )
                                     .child(
                                         Button::new("settings-export-backup")
+                                            .disabled(self.busy)
                                             .secondary()
                                             .xsmall()
                                             .compact()
@@ -424,6 +462,7 @@ impl Render for DataBackupSection {
                                     )
                                     .child(
                                         Button::new("settings-import-backup")
+                                            .disabled(self.busy)
                                             .primary()
                                             .xsmall()
                                             .compact()
@@ -488,6 +527,7 @@ impl Render for DataBackupSection {
                             )
                             .child(
                                 Button::new("settings-export-logs")
+                                    .disabled(self.busy)
                                     .secondary()
                                     .xsmall()
                                     .compact()
