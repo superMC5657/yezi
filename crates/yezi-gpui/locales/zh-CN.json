@@ -427,7 +427,8 @@
       "license_osi": "仅收录 OSI 认证开源协议",
       "license_gate_unavailable": "协议名单尚未加载，无法提交校验，请稍后重试",
       "pr_url_scheme": "提交链接必须为 https 链接",
-      "already_submitted": "已提交项不可重复提交：{{id}}"
+      "already_submitted": "已提交项不可重复提交：{{id}}",
+      "forge_unsupported": "草稿箱暂仅收录 GitHub owner/repo，非 GitHub 托管源暂不支持"
     },
     "sections": {
       "coords": "仓库与标识",
@@ -444,7 +445,12 @@
     "autofill_ok": "已从仓库补全基本信息",
     "field_forge": "托管源",
     "field_forge_host": "自托管域名（可选）",
-    "field_alternatives": "开源平替关键词（逗号分隔）"
+    "field_alternatives": "开源平替关键词（逗号分隔）",
+    "license_ok": "协议校验通过：{{license}}",
+    "field_publishers": "发布者（逗号分隔）",
+    "field_install_dirs": "安装目录（逗号分隔）",
+    "field_search_subdirs": "搜索子目录（逗号分隔）",
+    "unsaved_discard_hint": "草稿有未保存的修改，再次操作将放弃这些修改"
   },
   "installed": {
     "rules": "规则",
@@ -562,7 +568,9 @@
     "download_status_tampered": "已拦截篡改文件",
     "download_verified_badge": "SHA-256 已校验",
     "download_unverified_badge": "未校验",
-    "open_folder_failed": "打开目录失败：{{error}}"
+    "open_folder_failed": "打开目录失败：{{error}}",
+    "download_status_verifying": "正在进行 SHA-256 校验...",
+    "hidden_empty_title": "暂无已隐藏的应用"
   },
   "featured": {
     "empty_title": "暂无收录应用",

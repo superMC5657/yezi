@@ -1,5 +1,5 @@
 //! 我的应用视图（`InstalledView`）：合并展示已安装应用与可用更新（ADR-0022）、
-//! 4 个实时联动筛选签（`全部 / 更新 / 锁定 / 下载`）、流式更新检查横幅、
+//! 实时联动筛选签（`全部 / 更新 / 锁定 / 已隐藏 / 下载`，`已隐藏` 仅在存在隐藏项时出现）、流式更新检查横幅、
 //! 在途下载任务管理、行内版本编辑/探测、更新日志抽屉与批量更新。
 
 pub mod changelog_drawer;
@@ -36,7 +36,8 @@ use installed_row::{
 use manage_model::{
     build_catalog_lookup, build_rules_map, build_updates_map, compute_installed_stats,
     filter_and_sort_download_tasks, filter_and_sort_installed_apps, matches_installed_search,
-    select_updatable_installed, InstalledFilterTabId, InstalledSortOrder,
+    select_platform_scope_apps, select_updatable_installed, InstalledFilterTabId,
+    InstalledSortOrder,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -81,8 +82,8 @@ impl InstalledView {
             },
         );
 
-        let sub_store = cx.observe(&app_store, |this, _, cx| {
-            this.consume_updates_focus_if_pending(cx);
+        let sub_store = cx.observe_in(&app_store, window, |this, _, window, cx| {
+            this.consume_updates_focus_if_pending(window, cx);
             this.report_counts_if_needed(cx);
             cx.notify();
         });
@@ -110,7 +111,7 @@ impl InstalledView {
             last_reported_counts: None,
             _subscriptions: vec![sub_input, sub_store],
         };
-        view.consume_updates_focus_if_pending(cx);
+        view.consume_updates_focus_if_pending(window, cx);
         view.report_counts_if_needed(cx);
         view
     }
@@ -122,6 +123,7 @@ impl InstalledView {
     pub fn set_active_tab(&mut self, tab: InstalledFilterTabId, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.report_counts_if_needed(cx);
             cx.notify();
         }
     }
@@ -140,7 +142,7 @@ impl InstalledView {
         cx.notify();
     }
 
-    fn consume_updates_focus_if_pending(&mut self, cx: &mut Context<Self>) {
+    fn consume_updates_focus_if_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_focus = self.app_store.read(cx).navigation.view_focus == Some(ViewFocus::Updates);
         if has_focus {
             self.app_store.update(cx, |s, _| {
@@ -150,26 +152,26 @@ impl InstalledView {
             });
             self.active_tab = InstalledFilterTabId::Updatable;
             self.search_query.clear();
+            self.search_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+            });
         }
     }
 
     fn report_counts_if_needed(&mut self, cx: &mut Context<Self>) {
         let store = self.app_store.read(cx);
         if store.current_view() != ViewType::Installed {
+            // 离页时 store 已清空本视图上报；复位本地缓存，确保回到本页时重新上报。
+            self.last_reported_counts = None;
             return;
         }
         let rules_by_id = build_rules_map(&store.library.update_rules);
         let apps_by_id = build_apps_by_id(&store.catalog.full_merged_catalog_apps);
-        let visible_installed: Vec<_> = store
-            .library
-            .installed_apps
-            .iter()
-            .filter(|a| {
-                let k = canonical_lookup_id(&a.app_id);
-                !rules_by_id.get(&k).is_some_and(|r| r.is_hidden)
-            })
-            .cloned()
-            .collect();
+        let visible_installed = select_platform_scope_apps(
+            &store.library.installed_apps,
+            &rules_by_id,
+            self.active_tab,
+        );
         let rows = resolve_installed_platform_rows(
             &visible_installed,
             &apps_by_id,
@@ -311,6 +313,7 @@ impl Render for InstalledView {
             installing_ids,
             uninstalling_ids,
             load_error,
+            platform_empty,
         ) = {
             let store = self.app_store.read(cx);
             (
@@ -326,6 +329,7 @@ impl Render for InstalledView {
                 store.library.installing_app_ids.clone(),
                 store.library.uninstalling_app_ids.clone(),
                 store.library.install_load_error.clone(),
+                store.platform_filter.selected_platforms.is_empty(),
             )
         };
 
@@ -355,7 +359,9 @@ impl Render for InstalledView {
             self.sort_order,
         );
 
-        let is_platform_filtered_empty = filtered_installed.is_empty() && total_installed_count > 0;
+        // 0/6 全不选时恒给出重置入口（优先于「暂无已安装应用」引导）。
+        let is_platform_filtered_empty =
+            filtered_installed.is_empty() && (total_installed_count > 0 || platform_empty);
         let show_filter_bar = !filtered_installed.is_empty()
             || is_platform_filtered_empty
             || !download_tasks.is_empty();
@@ -535,6 +541,14 @@ impl Render for InstalledView {
                                 }),
                         ),
                 )
+                .into_any_element()
+        } else if visible_apps.is_empty()
+            && self.active_tab == InstalledFilterTabId::Hidden
+            && self.search_query.trim().is_empty()
+        {
+            EmptyState::new()
+                .title(t(locale, "installed.hidden_empty_title"))
+                .icon(YeziIcon::EyeOff)
                 .into_any_element()
         } else if visible_apps.is_empty()
             && self.active_tab == InstalledFilterTabId::Updatable
@@ -758,28 +772,44 @@ impl Render for InstalledView {
                             SegmentedControl::new(
                                 "installed-filter-tabs",
                                 self.active_tab.key(),
-                                vec![
-                                    SegmentedOption::new(
-                                        InstalledFilterTabId::All.key(),
-                                        t(locale, "installed.filter_all"),
-                                    )
-                                    .count(stats.all_count),
-                                    SegmentedOption::new(
-                                        InstalledFilterTabId::Updatable.key(),
-                                        t(locale, "installed.filter_updatable"),
-                                    )
-                                    .count(stats.updatable_count),
-                                    SegmentedOption::new(
-                                        InstalledFilterTabId::Frozen.key(),
-                                        t(locale, "installed.filter_frozen"),
-                                    )
-                                    .count(stats.frozen_count),
-                                    SegmentedOption::new(
-                                        InstalledFilterTabId::Downloads.key(),
-                                        t(locale, "installed.filter_downloads"),
-                                    )
-                                    .count(visible_downloads.len()),
-                                ],
+                                {
+                                    let mut tabs = vec![
+                                        SegmentedOption::new(
+                                            InstalledFilterTabId::All.key(),
+                                            t(locale, "installed.filter_all"),
+                                        )
+                                        .count(stats.all_count),
+                                        SegmentedOption::new(
+                                            InstalledFilterTabId::Updatable.key(),
+                                            t(locale, "installed.filter_updatable"),
+                                        )
+                                        .count(stats.updatable_count),
+                                        SegmentedOption::new(
+                                            InstalledFilterTabId::Frozen.key(),
+                                            t(locale, "installed.filter_frozen"),
+                                        )
+                                        .count(stats.frozen_count),
+                                    ];
+                                    if stats.hidden_count > 0
+                                        || self.active_tab == InstalledFilterTabId::Hidden
+                                    {
+                                        tabs.push(
+                                            SegmentedOption::new(
+                                                InstalledFilterTabId::Hidden.key(),
+                                                t(locale, "installed.hidden"),
+                                            )
+                                            .count(stats.hidden_count),
+                                        );
+                                    }
+                                    tabs.push(
+                                        SegmentedOption::new(
+                                            InstalledFilterTabId::Downloads.key(),
+                                            t(locale, "installed.filter_downloads"),
+                                        )
+                                        .count(visible_downloads.len()),
+                                    );
+                                    tabs
+                                },
                                 move |tab_key, _, cx| {
                                     let _ = view_weak_tab.update(cx, |v, cx| {
                                         v.set_active_tab(
@@ -929,6 +959,40 @@ mod tests {
         cx.read(|cx| {
             assert_eq!(view.read(cx).active_tab(), InstalledFilterTabId::Updatable);
             assert_eq!(store.read(cx).navigation.view_focus, None);
+        });
+
+        // Re-entering with ViewFocus::Updates clears both the query and the search InputState.
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_active_tab(InstalledFilterTabId::All, cx);
+                v.set_search_query_for_test("tool", window, cx);
+            });
+        });
+        store.update(&mut vcx, |s, cx| {
+            s.navigate_with_focus(ViewType::Installed, Some(ViewFocus::Updates), cx);
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.active_tab(), InstalledFilterTabId::Updatable);
+            assert!(v.search_query.is_empty());
+            assert!(v.search_input.read(cx).value().is_empty());
+        });
+
+        // Leaving the view resets the local report cache so re-entry reports again.
+        store.update(&mut vcx, |s, cx| s.navigate(ViewType::Home, cx));
+        cx.read(|cx| assert!(view.read(cx).last_reported_counts.is_none()));
+        store.update(&mut vcx, |s, cx| s.navigate(ViewType::Installed, cx));
+        cx.read(|cx| {
+            assert!(view.read(cx).last_reported_counts.is_some());
+            assert!(store
+                .read(cx)
+                .platform_filter
+                .view_platform_counts
+                .is_some());
         });
 
         // CoreEvent::DownloadProgress and UpdateCheckProgress update store and render cleanly.

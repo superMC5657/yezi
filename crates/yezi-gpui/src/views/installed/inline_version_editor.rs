@@ -12,6 +12,11 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, Icon, Sizable as _};
 use std::rc::Rc;
 
+/// 行内编辑器以 `Esc` 退出编辑（不保存）。
+pub fn is_escape_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("escape")
+}
+
 type SaveVersionCb = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 type CancelVersionCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -91,6 +96,7 @@ impl InlineVersionEditor {
         let on_save = Rc::clone(&self.on_save);
         let on_cancel_save = Rc::clone(&self.on_cancel);
         let on_cancel_btn = Rc::clone(&self.on_cancel);
+        let on_cancel_esc = Rc::clone(&self.on_cancel);
 
         h_flex()
             .id(SharedString::from(format!(
@@ -100,6 +106,12 @@ impl InlineVersionEditor {
             .items_center()
             .gap(px(4.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(move |ev, window, cx| {
+                if is_escape_key(&ev.keystroke.key) {
+                    cx.stop_propagation();
+                    on_cancel_esc(window, cx);
+                }
+            })
             .child(
                 div()
                     .w(px(128.0))
@@ -144,5 +156,16 @@ impl InlineVersionEditor {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_key_exits_editor() {
+        assert!(is_escape_key("escape"));
+        assert!(!is_escape_key("enter"));
     }
 }
