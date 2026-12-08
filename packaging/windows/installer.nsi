@@ -27,8 +27,10 @@ ${StrCase}
 ${StrLoc}
 ${UnStrLoc}
 
+; Matches tauri-bundler v2 (second identifier segment of `com.yezi.app`), so the
+; `HKCU\Software\yezi\YeZi` install-location key survives the Tauri v0.2.4 -> GPUI upgrade.
 !ifndef MANUFACTURER
-  !define MANUFACTURER "superMC"
+  !define MANUFACTURER "yezi"
 !endif
 !ifndef PRODUCTNAME
   !define PRODUCTNAME "YeZi"
@@ -91,6 +93,9 @@ ${UnStrLoc}
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUKEY "Software\${MANUFACTURER}"
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+; Install-location key written by early GPUI builds that used `superMC` as manufacturer.
+!define LEGACY_MANUKEY "Software\superMC"
+!define LEGACY_MANUPRODUCTKEY "${LEGACY_MANUKEY}\${PRODUCTNAME}"
 
 Var PassiveMode
 Var UpdateMode
@@ -167,13 +172,14 @@ Function PageReinstall
   ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
 
   compare_version:
-  StrCpy $R4 "$(older)"
   ${If} $WixMode = 1
     ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
-  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+  ; $R5 keeps the installed version for the page text; $R0 is replaced by the compare result.
+  StrCpy $R5 $R0
+  ${IfThen} $R5 == "" ${|} StrCpy $R5 "$(unknown)" ${|}
 
   Push "${VERSION}"
   Push $R0
@@ -245,7 +251,13 @@ Function PageReinstallUpdateSelection
 FunctionEnd
 
 Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
+  ; Passive mode never creates the dialog, so $R2 is label text rather than a radio HWND;
+  ; use the page default (first option checked).
+  ${If} $PassiveMode = 1
+    StrCpy $R1 ${BST_CHECKED}
+  ${Else}
+    ${NSD_GetState} $R2 $R1
+  ${EndIf}
 
   ${If} $WixMode = 1
     Goto reinst_uninstall
@@ -283,11 +295,12 @@ Function PageLeaveReinstall
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      Call ReadPreviousInstallDir
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|}
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|}
-      StrCpy $R1 "$R1 _?=$4"
+      ; `_?=` must be the last argument and requires a real directory.
+      ${IfThen} $4 != "" ${|} StrCpy $R1 "$R1 _?=$4" ${|}
       ExecWait '$R1' $0
     ${EndIf}
 
@@ -454,6 +467,12 @@ Section Install
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  !if "${MANUFACTURER}" != "superMC"
+    DeleteRegKey SHCTX "${LEGACY_MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${LEGACY_MANUKEY}"
+    DeleteRegKey HKCU "${LEGACY_MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${LEGACY_MANUKEY}"
+  !endif
 
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
   ${If} $OldMainBinaryName != ""
@@ -569,6 +588,8 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
+    ; BUNDLEID is the channel data identifier (`com.yezi.app.preview` for preview builds),
+    ; so a preview uninstall never touches stable data.
     SetShellVarContext current
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
@@ -580,10 +601,26 @@ Section Uninstall
   ${EndIf}
 SectionEnd
 
-Function RestorePreviousInstallLocation
+; Resolve the previous install directory into $4 (empty when none is recorded):
+; manufacturer key -> legacy `superMC` key -> uninstall `InstallLocation` (unquoted).
+Function ReadPreviousInstallDir
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $4 "" +2 0
-    StrCpy $INSTDIR $4
+  ${If} $4 == ""
+    ReadRegStr $4 SHCTX "${LEGACY_MANUPRODUCTKEY}" ""
+  ${EndIf}
+  ${If} $4 == ""
+    ReadRegStr $4 SHCTX "${UNINSTKEY}" "InstallLocation"
+    StrCpy $5 $4 1
+    ${If} $5 == "$\""
+      StrCpy $4 $4 "" 1
+      StrCpy $4 $4 -1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function RestorePreviousInstallLocation
+  Call ReadPreviousInstallDir
+  ${IfThen} $4 != "" ${|} StrCpy $INSTDIR $4 ${|}
 FunctionEnd
 
 Function Skip

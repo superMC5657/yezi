@@ -81,6 +81,9 @@ Function SemverCompare
   Exch $R9
 FunctionEnd
 
+; taskkill attempts (each re-checked after 500 ms) before unattended installs give up.
+!define /ifndef APP_KILL_MAX_ATTEMPTS 10
+
 !macro CheckIfAppIsRunning exeName productName
   Push "${exeName}"
   Call CheckIfAppIsRunningFn
@@ -91,7 +94,9 @@ Function CheckIfAppIsRunningFn
   Push $0
   Push $1
   Push $2
-  StrCpy $2 0
+  Push $3
+  StrCpy $2 0 ; grace polls before the first taskkill (passive/silent/update)
+  StrCpy $3 0 ; taskkill attempts, each followed by a re-check of the process list
 
   loop:
     nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq $R9" /NH'
@@ -108,18 +113,25 @@ Function CheckIfAppIsRunningFn
           Sleep 400
           Goto loop
         ${EndIf}
+        ${If} $3 >= ${APP_KILL_MAX_ATTEMPTS}
+          MessageBox MB_OK|MB_ICONSTOP "$(appCloseFailed)" /SD IDOK
+          Abort
+        ${EndIf}
+        IntOp $3 $3 + 1
         nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 400
+        Sleep 500
+        Goto loop
       ${Else}
         MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(appRunningClose)" IDYES kill_running
         Abort
         kill_running:
         nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 400
+        Sleep 500
         Goto loop
       ${EndIf}
     ${EndIf}
 
+  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -136,7 +148,9 @@ Function un.CheckIfAppIsRunningFn
   Push $0
   Push $1
   Push $2
-  StrCpy $2 0
+  Push $3
+  StrCpy $2 0 ; grace polls before the first taskkill (passive/silent/update)
+  StrCpy $3 0 ; taskkill attempts, each followed by a re-check of the process list
 
   loop:
     nsExec::ExecToStack 'cmd.exe /c tasklist /FI "IMAGENAME eq $R9" /NH'
@@ -147,23 +161,31 @@ Function un.CheckIfAppIsRunningFn
       ${If} $PassiveMode = 1
       ${OrIf} ${Silent}
       ${OrIf} $UpdateMode = 1
+        ; Give self-update caller a brief moment to exit cleanly before terminating.
         ${If} $2 < 4
           IntOp $2 $2 + 1
           Sleep 400
           Goto loop
         ${EndIf}
+        ${If} $3 >= ${APP_KILL_MAX_ATTEMPTS}
+          MessageBox MB_OK|MB_ICONSTOP "$(appCloseFailed)" /SD IDOK
+          Abort
+        ${EndIf}
+        IntOp $3 $3 + 1
         nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 400
+        Sleep 500
+        Goto loop
       ${Else}
         MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(appRunningClose)" IDYES kill_running
         Abort
         kill_running:
         nsExec::ExecToLog 'taskkill /F /IM "$R9"'
-        Sleep 400
+        Sleep 500
         Goto loop
       ${EndIf}
     ${EndIf}
 
+  Pop $3
   Pop $2
   Pop $1
   Pop $0

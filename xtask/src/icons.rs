@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Args)]
 pub struct IconsArgs {
-    /// Only validate/write SVGs without baking PNG/ICO/ICNS outputs (kept for parity with gen-app-icon).
+    /// Only parse and validate the source SVGs; writes nothing (no PNG/ICO/ICNS outputs).
     #[arg(long)]
     pub svg_only: bool,
     /// Override output directory (defaults to packaging/icons).
