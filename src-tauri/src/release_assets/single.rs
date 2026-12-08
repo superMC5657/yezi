@@ -225,13 +225,7 @@ impl SingleClassification {
 
 /// 判断 Windows `.exe` stem（已剥离 `.exe`）是否携带显式安装向导关键词。
 pub fn has_explicit_installer_keyword(stem_lower: &str) -> bool {
-    const KEYWORDS: &[&str] = &[
-        "setup",
-        "installer",
-        "install",
-        "bootstrapper",
-        "websetup",
-    ];
+    const KEYWORDS: &[&str] = &["setup", "installer", "install", "bootstrapper", "websetup"];
     if KEYWORDS.iter().any(|kw| contains_word(stem_lower, kw)) {
         return true;
     }

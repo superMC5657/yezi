@@ -144,7 +144,9 @@ pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String>
 }
 
 /// 按落盘路径反查所属系统包类型（`deb` / `rpm`）与清理后的静态版本。
-pub fn resolve_package_owner_by_path(install_path: &str) -> Option<(crate::installer::AssetKind, Option<String>)> {
+pub fn resolve_package_owner_by_path(
+    install_path: &str,
+) -> Option<(crate::installer::AssetKind, Option<String>)> {
     #[cfg(target_os = "linux")]
     {
         let clean = install_path.trim().trim_matches('"');
@@ -160,7 +162,7 @@ pub fn resolve_package_owner_by_path(install_path: &str) -> Option<(crate::insta
                     &String::from_utf8_lossy(&search.stdout),
                 );
                 if let Some(pkg) = owners.get(clean).or_else(|| owners.values().next()) {
-                    let ver = resolve_deb_installed_version(&[pkg.clone()])
+                    let ver = resolve_deb_installed_version(std::slice::from_ref(pkg))
                         .map(|v| crate::scanner::linux::clean_distro_package_version(&v));
                     return Some((crate::installer::AssetKind::Deb, ver));
                 }

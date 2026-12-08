@@ -75,11 +75,7 @@ pub(crate) fn is_windows_lock_error(err: &io::Error) -> bool {
 }
 
 /// 同卷目录/文件重命名（Windows 下短暂文件索引占用时有界重试）。
-pub(crate) fn rename_with_retry_using<F>(
-    from: &Path,
-    to: &Path,
-    mut rename_fn: F,
-) -> io::Result<()>
+pub(crate) fn rename_with_retry_using<F>(from: &Path, to: &Path, mut rename_fn: F) -> io::Result<()>
 where
     F: FnMut(&Path, &Path) -> io::Result<()>,
 {
@@ -670,6 +666,9 @@ fn unpack_zip_entries<R: Read + io::Seek>(
         if file.is_symlink() {
             continue;
         }
+        if is_unsafe_archive_path(Path::new(file.name())) {
+            continue;
+        }
         let outpath = match file.enclosed_name() {
             Some(path) => app_dir.join(path),
             None => continue,
@@ -701,6 +700,9 @@ fn is_unsafe_archive_path(entry_path: &Path) -> bool {
         return true;
     }
     let raw = entry_path.to_string_lossy();
+    if raw.starts_with(['/', '\\']) {
+        return true;
+    }
     let bytes = raw.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return true;

@@ -404,6 +404,7 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
             ("../escape1.txt", b"pwn1"),
             ("myapp/../../escape2.txt", b"pwn2"),
             ("/abs_escape.txt", b"pwn3"),
+            (r"\win_abs_escape.txt", b"pwn6"),
             (r"C:\evil_escape.txt", b"pwn4"),
             (r"..\win_escape.txt", b"pwn5"),
             ("myapp/safe.txt", b"safe"),
@@ -423,6 +424,13 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
     assert!(!base.path().join("escape2.txt").exists());
     assert!(!app_dir.join("abs_escape.txt").exists());
     assert!(!app_dir.join("evil_escape.txt").exists());
+    for entry in std::fs::read_dir(&app_dir).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.contains("escape"),
+            "unexpected escaped entry in app_dir: {name}"
+        );
+    }
 }
 
 #[test]

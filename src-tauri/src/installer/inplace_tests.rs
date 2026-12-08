@@ -226,8 +226,13 @@ fn overlay_external_dedicated_dir_accepts_hyphenated_dir_and_extra_tokens() {
         &[("myapp.exe", b"v2"), ("myapp-helper.exe", b"helper-v2")],
     );
 
-    overlay_external_dedicated_dir_for_app(&zip_path, &AssetKind::PortableZip, &app_dir, &["my-app"])
-        .unwrap();
+    overlay_external_dedicated_dir_for_app(
+        &zip_path,
+        &AssetKind::PortableZip,
+        &app_dir,
+        &["my-app"],
+    )
+    .unwrap();
     assert_eq!(std::fs::read(app_dir.join("myapp.exe")).unwrap(), b"v2");
     assert_eq!(
         std::fs::read(app_dir.join("myapp-helper.exe")).unwrap(),
