@@ -232,9 +232,16 @@ fn wait_for_ci_run(root: &Path, repo: &str, head_sha: &str) -> Result<(u64, Stri
     bail!("no ci.yml workflow run found for commit {head_sha}");
 }
 
+/// Upper bound for waiting on the CI gate; the full `ci.yml` matrix finishes well within this.
+const CI_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// Consecutive `gh run view` failures tolerated (transient network/API errors) before giving up.
+const CI_POLL_MAX_CONSECUTIVE_ERRORS: u32 = 5;
+
 fn poll_ci_completion(root: &Path, repo: &str, run_id: u64) -> Result<String> {
+    let started = Instant::now();
+    let mut consecutive_errors = 0u32;
     loop {
-        if let Ok(json_str) = run_capture(
+        let polled = run_capture(
             Command::new("gh").current_dir(root).args([
                 "run",
                 "view",
@@ -245,12 +252,33 @@ fn poll_ci_completion(root: &Path, repo: &str, run_id: u64) -> Result<String> {
                 "status,conclusion",
             ]),
             "gh run view",
-        ) {
-            if let Ok(view) = serde_json::from_str::<GhRunView>(&json_str) {
+        )
+        .and_then(|json_str| {
+            serde_json::from_str::<GhRunView>(&json_str)
+                .with_context(|| format!("parse gh run view output: {json_str}"))
+        });
+        match polled {
+            Ok(view) => {
+                consecutive_errors = 0;
                 if view.status == "completed" {
                     return Ok(view.conclusion.unwrap_or_else(|| "unknown".to_string()));
                 }
             }
+            Err(err) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= CI_POLL_MAX_CONSECUTIVE_ERRORS {
+                    return Err(err.context(format!(
+                        "gh run view failed {consecutive_errors} times in a row for run {run_id}"
+                    )));
+                }
+                eprintln!("warning: gh run view failed ({consecutive_errors}/{CI_POLL_MAX_CONSECUTIVE_ERRORS}): {err:#}");
+            }
+        }
+        if started.elapsed() >= CI_COMPLETION_TIMEOUT {
+            bail!(
+                "timed out after {} minutes waiting for CI run {run_id} to complete",
+                CI_COMPLETION_TIMEOUT.as_secs() / 60
+            );
         }
         sleep(Duration::from_secs(5));
     }

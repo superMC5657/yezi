@@ -1,4 +1,4 @@
-use crate::workspace::{repo_root, ReleaseChannel};
+use crate::workspace::{app_identity, repo_root, ReleaseChannel};
 use anyhow::{bail, Context, Result};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ pub struct LatestJsonArgs {
     /// Single output file path (when omitted, writes channel pair `latest*.json` & `latest*-cn.json` under `--dir`).
     #[arg(long)]
     pub output: Option<PathBuf>,
-    /// URL acceleration prefix (defaults to `https://gh-proxy.com/`; pass empty string for direct URLs).
+    /// URL acceleration prefix (defaults to `config.toml` `[network].default_mirror_url`; pass empty string for direct URLs).
     #[arg(long)]
     pub proxy_prefix: Option<String>,
     /// Include extended fields (`name`, `size`, `sha256`, `downloads`).
@@ -151,11 +151,12 @@ pub fn run(args: LatestJsonArgs) -> Result<()> {
             .context("format UTC timestamp")?,
     };
 
+    let prefix = match args.proxy_prefix {
+        Some(p) => p,
+        None => app_identity(&repo_root()?)?.mirror_prefix,
+    };
+
     if let Some(output) = args.output {
-        let prefix = args
-            .proxy_prefix
-            .as_deref()
-            .unwrap_or("https://gh-proxy.com/");
         let manifest = build_manifest(
             &args.name,
             &args.repo,
@@ -163,7 +164,7 @@ pub fn run(args: LatestJsonArgs) -> Result<()> {
             &assets,
             &downloads,
             &artifacts_dir,
-            prefix,
+            &prefix,
             args.extended,
             &pub_date,
         )?;
@@ -193,9 +194,7 @@ pub fn run(args: LatestJsonArgs) -> Result<()> {
             &assets,
             &downloads,
             &artifacts_dir,
-            args.proxy_prefix
-                .as_deref()
-                .unwrap_or("https://gh-proxy.com/"),
+            &prefix,
             args.extended,
             &pub_date,
         )?;

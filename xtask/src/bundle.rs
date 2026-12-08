@@ -1,7 +1,7 @@
 use crate::sign::{decode_secret_key, sign_file_with_key};
 use crate::workspace::{
-    active_channel, repo_root, run_checked, workspace_version, ReleaseChannel, BUNDLE_ID,
-    DEB_PACKAGE_NAME, HOMEPAGE, MAIN_BINARY_NAME, MANUFACTURER, PRODUCT_NAME,
+    app_identity, repo_root, run_checked, workspace_version, AppIdentity, ReleaseChannel,
+    DEB_PACKAGE_NAME, MAIN_BINARY_NAME, PRODUCT_NAME,
 };
 use anyhow::{bail, Context, Result};
 use clap::{Args, ValueEnum};
@@ -43,7 +43,8 @@ pub struct BundleArgs {
 pub fn run(args: BundleArgs) -> Result<()> {
     let root = repo_root()?;
     let version = workspace_version(&root)?;
-    let channel = active_channel(&root)?;
+    let identity = app_identity(&root)?;
+    let channel = identity.channel;
 
     let target = match args.target {
         Some(t) => t,
@@ -65,8 +66,8 @@ pub fn run(args: BundleArgs) -> Result<()> {
     };
 
     let produced = match target {
-        BundleTarget::Windows => bundle_windows(&root, &version, channel, &args)?,
-        BundleTarget::Macos => bundle_macos(&root, &version, channel, &args)?,
+        BundleTarget::Windows => bundle_windows(&root, &version, &identity, &args)?,
+        BundleTarget::Macos => bundle_macos(&root, &version, &identity, &args)?,
         BundleTarget::Linux => bundle_linux(&root, &version, channel, &args)?,
     };
 
@@ -96,7 +97,7 @@ pub struct BundleArtifact {
 fn bundle_windows(
     root: &Path,
     version: &str,
-    channel: ReleaseChannel,
+    identity: &AppIdentity,
     args: &BundleArgs,
 ) -> Result<Vec<BundleArtifact>> {
     let binary_path = match &args.binary {
@@ -134,17 +135,21 @@ fn bundle_windows(
 
     let binary_size_kb = std::fs::metadata(&binary_path)?.len().div_ceil(1024).max(1);
     let version_with_build = numeric_version_with_build(version);
-    let register_deeplink = if channel.is_stable() { "1" } else { "0" };
+    let register_deeplink = if identity.channel.is_stable() {
+        "1"
+    } else {
+        "0"
+    };
 
     let mut cmd = Command::new(&makensis);
     cmd.current_dir(&win_pkg_dir);
     cmd.arg("/V3");
     cmd.arg(format!("-DPACKAGING_WIN_DIR={}", win_pkg_dir.display()));
-    cmd.arg(format!("-DMANUFACTURER={MANUFACTURER}"));
+    cmd.arg(format!("-DMANUFACTURER={}", identity.manufacturer()));
     cmd.arg(format!("-DPRODUCTNAME={PRODUCT_NAME}"));
     cmd.arg(format!("-DVERSION={version}"));
     cmd.arg(format!("-DVERSIONWITHBUILD={version_with_build}"));
-    cmd.arg(format!("-DHOMEPAGE={HOMEPAGE}"));
+    cmd.arg(format!("-DHOMEPAGE={}", identity.homepage));
     cmd.arg("-DINSTALLMODE=currentUser");
     if license_path.is_file() {
         cmd.arg(format!("-DLICENSE={}", license_path.display()));
@@ -153,7 +158,7 @@ fn bundle_windows(
     cmd.arg(format!("-DUNINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!("-DMAINBINARYNAME={MAIN_BINARY_NAME}"));
     cmd.arg(format!("-DMAINBINARYSRCPATH={}", binary_path.display()));
-    cmd.arg(format!("-DBUNDLEID={BUNDLE_ID}"));
+    cmd.arg(format!("-DBUNDLEID={}", identity.effective_identifier()));
     cmd.arg(format!("-DCOPYRIGHT={}", crate::workspace::COPYRIGHT));
     cmd.arg(format!("-DOUTFILE={}", out_file.display()));
     cmd.arg("-DARCH=x64");
@@ -179,9 +184,10 @@ fn bundle_windows(
 fn bundle_macos(
     root: &Path,
     version: &str,
-    channel: ReleaseChannel,
+    identity: &AppIdentity,
     args: &BundleArgs,
 ) -> Result<Vec<BundleArtifact>> {
+    let channel = identity.channel;
     let arches: Vec<(&str, &str)> = match args.arch.as_deref().unwrap_or("all") {
         "aarch64" | "arm64" => vec![("aarch64-apple-darwin", "aarch64")],
         "x64" | "x86_64" => vec![("x86_64-apple-darwin", "x64")],
@@ -234,14 +240,9 @@ fn bundle_macos(
             .join("bundle");
         let macos_dir = bundle_base.join("macos");
         let app_dir = macos_dir.join(format!("{PRODUCT_NAME}.app"));
-        assemble_macos_app_bundle(
-            &app_dir,
-            &binary_path,
-            &icns_path,
-            &plist_template,
-            version,
-            channel,
-        )?;
+        let plist =
+            render_macos_info_plist_for(&plist_template, version, channel, &identity.identifier);
+        write_macos_app_bundle(&app_dir, &binary_path, &icns_path, &plist)?;
 
         if want_app {
             let tar_gz_path =
@@ -273,11 +274,28 @@ fn bundle_macos(
     Ok(artifacts)
 }
 
+/// Render `Info.plist` with the default `com.yezi.app` bundle identifier.
+#[cfg(test)]
 pub fn render_macos_info_plist(template: &str, version: &str, channel: ReleaseChannel) -> String {
+    render_macos_info_plist_for(
+        template,
+        version,
+        channel,
+        crate::workspace::DEFAULT_IDENTIFIER,
+    )
+}
+
+/// Render `Info.plist` with the `[app].identifier` read from `config.toml`.
+pub fn render_macos_info_plist_for(
+    template: &str,
+    version: &str,
+    channel: ReleaseChannel,
+    bundle_id: &str,
+) -> String {
     let short_version = version.split('-').next().unwrap_or(version);
     let url_types = if channel.is_stable() {
         format!(
-            "<key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{BUNDLE_ID}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n        <string>yezi</string>\n      </array>\n    </dict>\n  </array>"
+            "<key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{bundle_id}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n        <string>yezi</string>\n      </array>\n    </dict>\n  </array>"
         )
     } else {
         String::new()
@@ -286,12 +304,14 @@ pub fn render_macos_info_plist(template: &str, version: &str, channel: ReleaseCh
     template
         .replace("@PRODUCT_NAME@", PRODUCT_NAME)
         .replace("@EXECUTABLE@", MAIN_BINARY_NAME)
-        .replace("@BUNDLE_ID@", BUNDLE_ID)
+        .replace("@BUNDLE_ID@", bundle_id)
         .replace("@SHORT_VERSION@", short_version)
         .replace("@VERSION@", version)
         .replace("@URL_TYPES@", &url_types)
 }
 
+/// Assemble a `.app` bundle whose `Info.plist` uses the default bundle identifier.
+#[cfg(test)]
 pub fn assemble_macos_app_bundle(
     app_dir: &Path,
     binary_path: &Path,
@@ -299,6 +319,17 @@ pub fn assemble_macos_app_bundle(
     plist_template: &str,
     version: &str,
     channel: ReleaseChannel,
+) -> Result<()> {
+    let plist = render_macos_info_plist(plist_template, version, channel);
+    write_macos_app_bundle(app_dir, binary_path, icns_path, &plist)
+}
+
+/// Assemble a `.app` bundle from an already rendered `Info.plist`.
+pub fn write_macos_app_bundle(
+    app_dir: &Path,
+    binary_path: &Path,
+    icns_path: &Path,
+    plist_rendered: &str,
 ) -> Result<()> {
     if app_dir.exists() {
         std::fs::remove_dir_all(app_dir)?;
@@ -317,7 +348,6 @@ pub fn assemble_macos_app_bundle(
     std::fs::copy(icns_path, resources_dir.join("icon.icns"))
         .with_context(|| format!("copy icon.icns from {}", icns_path.display()))?;
 
-    let plist_rendered = render_macos_info_plist(plist_template, version, channel);
     std::fs::write(contents.join("Info.plist"), plist_rendered)?;
     Ok(())
 }
@@ -542,13 +572,10 @@ pub fn build_linux_deb(
         .context("read packaging/linux/deb/postinst")?;
     let prerm = std::fs::read_to_string(root.join("packaging/linux/deb/prerm"))
         .context("read packaging/linux/deb/prerm")?;
+    let postrm = std::fs::read_to_string(root.join("packaging/linux/deb/postrm"))
+        .context("read packaging/linux/deb/postrm")?;
 
-    let icon_entries: &[(&str, &str)] = &[
-        ("32x32/apps/yezi.png", "32x32.png"),
-        ("128x128/apps/yezi.png", "128x128.png"),
-        ("256x256@2/apps/yezi.png", "128x128@2x.png"),
-        ("512x512/apps/yezi.png", "icon.png"),
-    ];
+    let icon_entries = LINUX_HICOLOR_ICONS;
 
     let mut total_bytes = bin_bytes.len() as u64 + desktop_content.len() as u64;
     let mut loaded_icons = Vec::with_capacity(icon_entries.len());
@@ -606,6 +633,7 @@ pub fn build_linux_deb(
         append_tar_bytes(&mut tar, "./control", control.as_bytes(), 0o644)?;
         append_tar_bytes(&mut tar, "./postinst", postinst.as_bytes(), 0o755)?;
         append_tar_bytes(&mut tar, "./prerm", prerm.as_bytes(), 0o755)?;
+        append_tar_bytes(&mut tar, "./postrm", postrm.as_bytes(), 0o755)?;
         let enc = tar.into_inner()?;
         enc.finish()?;
     }
@@ -658,14 +686,17 @@ fn write_ar_member<W: Write>(out: &mut W, name: &str, data: &[u8]) -> Result<()>
     Ok(())
 }
 
+/// `hicolor` theme destinations (`<size>/apps/yezi.png`) and their `packaging/icons` sources;
+/// `128x128@2x.png` is a 256 px raster, so it belongs in the plain `256x256` bucket.
+const LINUX_HICOLOR_ICONS: &[(&str, &str)] = &[
+    ("32x32/apps/yezi.png", "32x32.png"),
+    ("128x128/apps/yezi.png", "128x128.png"),
+    ("256x256/apps/yezi.png", "128x128@2x.png"),
+    ("512x512/apps/yezi.png", "icon.png"),
+];
+
 fn copy_linux_hicolor_icons(root: &Path, hicolor_dir: &Path) -> Result<()> {
-    let mappings = [
-        ("32x32/apps/yezi.png", "32x32.png"),
-        ("128x128/apps/yezi.png", "128x128.png"),
-        ("256x256@2/apps/yezi.png", "128x128@2x.png"),
-        ("512x512/apps/yezi.png", "icon.png"),
-    ];
-    for (rel, src) in mappings {
+    for &(rel, src) in LINUX_HICOLOR_ICONS {
         let dest = hicolor_dir.join(rel);
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
