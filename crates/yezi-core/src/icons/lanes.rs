@@ -11,10 +11,49 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
-static TREND_GEN: AtomicU64 = AtomicU64::new(0);
-static STARRED_GEN: AtomicU64 = AtomicU64::new(0);
-static LAUNCHPAD_GEN: AtomicU64 = AtomicU64::new(0);
+/// 四路补图世代计数器集合：可独立构造（测试/多实例互不干扰），
+/// [`IconLane::advance`] / [`IconLane::current`] 使用进程默认实例。
+#[derive(Debug, Default)]
+pub struct LaneGenerations {
+    search: AtomicU64,
+    trend: AtomicU64,
+    starred: AtomicU64,
+    launchpad: AtomicU64,
+}
+
+impl LaneGenerations {
+    pub const fn new() -> Self {
+        Self {
+            search: AtomicU64::new(0),
+            trend: AtomicU64::new(0),
+            starred: AtomicU64::new(0),
+            launchpad: AtomicU64::new(0),
+        }
+    }
+
+    fn counter(&self, lane: IconLane) -> &AtomicU64 {
+        match lane {
+            IconLane::Search => &self.search,
+            IconLane::Trend => &self.trend,
+            IconLane::Starred => &self.starred,
+            IconLane::Launchpad => &self.launchpad,
+        }
+    }
+
+    /// 推进并返回 `lane` 的新世代。
+    pub fn advance(&self, lane: IconLane) -> u64 {
+        self.counter(lane).fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// `lane` 的当前世代。
+    pub fn current(&self, lane: IconLane) -> u64 {
+        self.counter(lane).load(Ordering::SeqCst)
+    }
+}
+
+/// 进程默认世代实例：世代仅用于判定在途探测是否过期，单调推进在多实例间共享
+/// 至多导致额外的过期抑制，不会误发事件。
+static PROCESS_GENERATIONS: LaneGenerations = LaneGenerations::new();
 
 /// 补图世代通道：每路世代独立推进，互不取消。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,23 +69,14 @@ pub enum IconLane {
 }
 
 impl IconLane {
-    fn counter(self) -> &'static AtomicU64 {
-        match self {
-            IconLane::Search => &SEARCH_GEN,
-            IconLane::Trend => &TREND_GEN,
-            IconLane::Starred => &STARRED_GEN,
-            IconLane::Launchpad => &LAUNCHPAD_GEN,
-        }
-    }
-
     /// 推进并返回新世代（上一世代的在途探测随之停发）。
     pub fn advance(self) -> u64 {
-        self.counter().fetch_add(1, Ordering::SeqCst) + 1
+        PROCESS_GENERATIONS.advance(self)
     }
 
     /// 当前世代。
     pub fn current(self) -> u64 {
-        self.counter().load(Ordering::SeqCst)
+        PROCESS_GENERATIONS.current(self)
     }
 
     /// 补探上下文所属通道与其携带的期望世代。
@@ -310,4 +340,20 @@ pub(crate) fn spawn_launchpad_icon_stream(
         coords,
         token,
     );
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::{IconLane, LaneGenerations};
+
+    #[test]
+    fn independent_lane_generations_do_not_interfere() {
+        let a = LaneGenerations::new();
+        let b = LaneGenerations::new();
+        assert_eq!(a.advance(IconLane::Search), 1);
+        assert_eq!(a.advance(IconLane::Search), 2);
+        assert_eq!(b.current(IconLane::Search), 0);
+        assert_eq!(b.advance(IconLane::Search), 1);
+        assert_eq!(a.current(IconLane::Trend), 0);
+    }
 }

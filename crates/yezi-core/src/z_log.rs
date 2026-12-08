@@ -126,19 +126,41 @@ fn rotate_locked(inner: &mut LoggerInner) {
         }
     }
 
-    if inner.active_path.is_file() {
+    // 仅在当前日志已成功归档（或不存在）时才截断；归档失败（如 Windows 共享锁）则续写原文件，
+    // 计数归零以便写满下一切片后再尝试轮转，不丢失未归档内容。
+    let archived = if inner.active_path.is_file() {
         let first_archive = inner.log_dir.join(format!("{}.1", ACTIVE_LOG_FILE_NAME));
-        let _ = std::fs::rename(&inner.active_path, &first_archive);
-    }
+        std::fs::rename(&inner.active_path, &first_archive).is_ok()
+    } else {
+        true
+    };
 
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true);
+    if archived {
+        opts.write(true).truncate(true);
+    } else {
+        opts.append(true);
+    }
+    // 打开失败时 `inner.file` 保持 `None`，由 `ensure_file_locked` 在后续写入时重试。
+    if let Ok(file) = opts.open(&inner.active_path) {
+        inner.file = Some(file);
+    }
+    inner.current_bytes = 0;
+}
+
+/// 文件句柄缺失（轮转后重开失败）时按追加模式重试打开，保证日志不会永久停写。
+fn ensure_file_locked(inner: &mut LoggerInner) {
+    if inner.file.is_some() {
+        return;
+    }
     if let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
-        .write(true)
-        .truncate(true)
+        .append(true)
         .open(&inner.active_path)
     {
+        inner.current_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
         inner.file = Some(file);
-        inner.current_bytes = 0;
     }
 }
 
@@ -197,6 +219,7 @@ impl StandaloneLogger {
             {
                 rotate_locked(&mut guard);
             }
+            ensure_file_locked(&mut guard);
             if let Some(ref mut file) = guard.file {
                 if writeln!(file, "{}", formatted).is_ok() {
                     guard.current_bytes = guard.current_bytes.saturating_add(payload_len);
@@ -339,7 +362,8 @@ pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
         level,
         max_single_file_bytes,
         rotation_keep_count,
-        cfg!(debug_assertions),
+        // dev 构建或 `YEZI_LOG=debug`（含 release）均同时输出 Stdout（docs/logging.md §2）。
+        cfg!(debug_assertions) || level >= log::LevelFilter::Debug,
     )?;
 
     match log::set_boxed_logger(Box::new(logger)) {
@@ -379,38 +403,29 @@ pub fn short_level(level: log::Level) -> &'static str {
     }
 }
 
-/// 将 Rust 模块路径统一映射为紧凑领域标签。
+/// 将 Rust 模块路径统一映射为紧凑领域标签（规范标签见 docs/logging.md §3）。
 pub fn domain_tag(target: &str) -> &str {
-    if target.starts_with("webview") {
-        return "ui";
-    }
     let stripped = target
         .strip_prefix("yezi_core::")
-        .or_else(|| target.strip_prefix("yezi_lib::"))
         .or_else(|| target.strip_prefix("yezi_gpui::"))
         .or_else(|| target.strip_prefix("yezi::"))
         .unwrap_or(target);
 
     match stripped {
-        "app" | "z_log" | "config" | "db::schema" | "lib" | "" | "commands::history"
-        | "commands::system" | "services::history" | "services::system" => "app",
+        // `i18n` / `yezi` / `single_instance` / `deeplink_router` 为 GPUI 壳层非规范目标，兜底归入 `app`。
+        "app" | "z_log" | "config" | "db::schema" | "lib" | "" | "yezi" | "i18n"
+        | "single_instance" | "deeplink_router" | "deeplink" | "services::history"
+        | "services::system" => "app",
         "catalog"
-        | "commands::catalog_sync"
-        | "commands::catalog_custom"
         | "services::catalog_sync"
         | "services::catalog_custom"
         | "github::catalog_service"
         | "db::custom_apps" => "catalog",
-        "launchpad"
-        | "commands::launchpad"
-        | "services::launchpad"
-        | "db::launchpad"
-        | "github::discussions" => "launchpad",
-        "search" | "commands::catalog_search" | "services::catalog_search" | "github::search" => {
-            "search"
+        "launchpad" | "services::launchpad" | "db::launchpad" | "github::discussions" => {
+            "launchpad"
         }
+        "search" | "services::catalog_search" | "github::search" => "search",
         "detail"
-        | "commands::catalog_detail"
         | "services::catalog_detail"
         | "github::detail_fetch"
         | "github::readme_fetch"
@@ -420,25 +435,24 @@ pub fn domain_tag(target: &str) -> &str {
         | "github::http" => "detail",
         "trends" => "trends",
         "download"
-        | "commands::installer_download"
         | "services::installer_download"
         | "installer::downloader_http"
         | "installer::downloader_progress" => "download",
         "installer"
-        | "commands::installer_install"
-        | "commands::installer_uninstall"
-        | "commands::installer_query"
         | "services::installer_install"
         | "services::installer_uninstall"
         | "services::installer_query"
         | "release_assets" => "installer",
-        "updater" | "commands::updates_check" | "services::updates_check" => "updater",
-        "scanner" | "commands::scanner" | "services::scanner" => "scanner",
-        "oauth" | "commands::oauth" | "services::oauth" => "oauth",
-        "network" | "commands::network" | "services::network" | "mirror" => "network",
+        "updater" | "services::updates_check" => "updater",
+        "self_update" => "self_update",
+        "scanner" | "services::scanner" => "scanner",
+        "oauth" | "services::oauth" => "oauth",
+        "network" | "services::network" | "mirror" => "network",
         "ui" => "ui",
         other => {
-            if other.starts_with("forge::") {
+            if other.starts_with("self_update::") {
+                "self_update"
+            } else if other.starts_with("forge::") {
                 "detail"
             } else if other.starts_with("installer::executor")
                 || other.starts_with("release_assets::")
@@ -450,6 +464,16 @@ pub fn domain_tag(target: &str) -> &str {
                 "network"
             } else if other.starts_with("icons::") {
                 "detail"
+            } else if other.starts_with("trends::") {
+                "trends"
+            } else if other.starts_with("launchpad::") {
+                "launchpad"
+            } else if other.starts_with("views::")
+                || other.starts_with("components::")
+                || other.starts_with("modals::")
+                || other.starts_with("shell::")
+            {
+                "ui"
             } else {
                 other.rsplit("::").next().unwrap_or(other)
             }
@@ -853,17 +877,22 @@ fn is_log_file_path(path: &Path) -> bool {
             return true;
         }
     }
-    path.extension()
-        .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
-        .unwrap_or(false)
+    false
 }
 
 /// 清理过期 / 超量日志：删除超过 `logging.keep_days` 的文件，总量超限时按 mtime 最旧先删。
 pub fn prune(log_dir: &Path) {
-    let logging = &crate::config::get_project_config().logging;
-    let keep_days = logging.keep_days.max(1);
-    let max_total_bytes = logging.max_total_mb.max(1) * 1024 * 1024;
+    let (keep_days, max_total_bytes) = effective_retention();
     prune_log_dir(log_dir, keep_days, max_total_bytes);
+}
+
+/// 运行期生效的保留策略 `(keep_days, max_total_bytes)`，取自 `config.toml [logging]`。
+fn effective_retention() -> (u64, u64) {
+    let logging = &crate::config::get_project_config().logging;
+    (
+        logging.keep_days.max(1),
+        logging.max_total_mb.max(1).saturating_mul(1024 * 1024),
+    )
 }
 
 fn prune_log_dir(log_dir: &Path, keep_days: u64, max_total_bytes: u64) {
@@ -974,9 +1003,10 @@ fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<PathBuf, Stri
     let identifier = crate::config::get_project_config()
         .app
         .effective_identifier();
+    let (keep_days, max_total_bytes) = effective_retention();
     let readme = format!(
         "YeZi log bundle\nidentifier={}\nkeep_days={}\nmax_total_bytes={}\n",
-        identifier, KEEP_DAYS, MAX_TOTAL_BYTES
+        identifier, keep_days, max_total_bytes
     );
     zip.start_file("README.txt", options)
         .map_err(|e| e.to_string())?;
