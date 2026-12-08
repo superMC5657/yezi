@@ -11,7 +11,7 @@
 找到之后，选包、校验、安装和更新也一并交给它。
 
 [![Release](https://img.shields.io/github/v/release/superMC5657/yezi?label=release&color=111111)](https://github.com/superMC5657/yezi/releases/latest) [![Stars](https://img.shields.io/github/stars/superMC5657/yezi?style=flat&color=111111)](https://github.com/superMC5657/yezi/stargazers) [![License](https://img.shields.io/badge/license-GPL--3.0--only-111111)](LICENSE)<br>
-![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(源码编译)-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white)
 
 **[下载](https://yezi-web.pages.dev/zh/download)** &nbsp;·&nbsp; **[在线体验](https://yezi-demo.pages.dev)** &nbsp;·&nbsp; **[文档](https://yezi-web.pages.dev/zh/docs)** &nbsp;·&nbsp; **[精选收录库](https://github.com/superMC5657/yezi-catalog)** &nbsp;·&nbsp; **[广场](https://github.com/superMC5657/yezi-launchpad)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
@@ -35,7 +35,7 @@ YeZi 把这两头连在了一起，而且不依赖任何中心服务器：
 
 **想找软件？**
 
-1. 先在浏览器里打开 **[在线体验](https://yezi-demo.pages.dev)** 逛一逛，或从 **[yezi-web.pages.dev](https://yezi-web.pages.dev/zh/download)** / **[GitHub Releases](https://github.com/superMC5657/yezi/releases)** 下载 **Windows**（`.exe`）或 **Linux**（`.AppImage` / `.deb`）安装包。macOS 用户目前请[从源码构建](#从源码构建)。
+1. 先在浏览器里打开 **[在线体验](https://yezi-demo.pages.dev)** 逛一逛，或从 **[yezi-web.pages.dev](https://yezi-web.pages.dev/zh/download)** / **[GitHub Releases](https://github.com/superMC5657/yezi/releases)** 下载 **Windows**（`.exe`）、**macOS**（`.dmg`）或 **Linux**（`.AppImage` / `.deb`）安装包。
 2. 打开即可浏览**精选**、**最新**、**趋势**、**广场**和**分类**。内置清单断网也能秒开，联网后会从 [yezi-catalog](https://github.com/superMC5657/yezi-catalog) 同步新收录。
 3. 按 `⌘K` / `Ctrl+K` 可同时搜索本地库和整个 GitHub；想用别人或团队维护的清单，在 **设置 → 收录清单** 填入自定义 `catalog.json` 地址即可。
 

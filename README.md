@@ -11,7 +11,7 @@ Discover trending tools, try fresh indie releases, and star or discuss them with
 then let YeZi install, verify, and keep them updated for you.
 
 [![Release](https://img.shields.io/github/v/release/superMC5657/yezi?label=release&color=111111)](https://github.com/superMC5657/yezi/releases/latest) [![Stars](https://img.shields.io/github/stars/superMC5657/yezi?style=flat&color=111111)](https://github.com/superMC5657/yezi/stargazers) [![License](https://img.shields.io/badge/license-GPL--3.0--only-111111)](LICENSE)<br>
-![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS_(source)-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white)
 
 **[Download](https://yezi-web.pages.dev/en/download)** &nbsp;·&nbsp; **[Live Demo](https://yezi-demo.pages.dev)** &nbsp;·&nbsp; **[Docs](https://yezi-web.pages.dev/en/docs)** &nbsp;·&nbsp; **[Catalog](https://github.com/superMC5657/yezi-catalog)** &nbsp;·&nbsp; **[Launchpad](https://github.com/superMC5657/yezi-launchpad)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
@@ -35,7 +35,7 @@ If you already know exactly what you want and are happy running `winget` or `bre
 
 **Looking for apps?**
 
-1. Try the **[Live Demo](https://yezi-demo.pages.dev)** in your browser, or download the **Windows** (`.exe`) or **Linux** (`.AppImage` / `.deb`) build from **[yezi-web.pages.dev](https://yezi-web.pages.dev/en/download)** or **[GitHub Releases](https://github.com/superMC5657/yezi/releases)**. On macOS, [build from source](#build-from-source) for now.
+1. Try the **[Live Demo](https://yezi-demo.pages.dev)** in your browser, or download the **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage` / `.deb`) build from **[yezi-web.pages.dev](https://yezi-web.pages.dev/en/download)** or **[GitHub Releases](https://github.com/superMC5657/yezi/releases)**.
 2. Browse **Featured**, **Latest**, **Trends**, **Launchpad**, or **Categories**. The built-in catalog opens instantly, even offline, and syncs new entries from [yezi-catalog](https://github.com/superMC5657/yezi-catalog).
 3. Press `⌘K` / `Ctrl+K` to search your catalog and all of GitHub at once, or switch to a community catalog URL under **Settings → Catalog**.
 
