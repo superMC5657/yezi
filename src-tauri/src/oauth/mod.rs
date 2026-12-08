@@ -440,6 +440,7 @@ pub fn revoke_oauth_session(
     let private_ids = collect_private_repo_ids(db);
     let _ = db.delete_private_app_details_and_ids(&private_ids);
     let _ = db.delete_repo_etags_for_ids(&private_ids);
+    crate::github::readme_fetch::clear_readme_memo_caches();
 
     if reason == RevokeReason::ManualLogout || fallback.is_none() {
         let _ = db.delete_starred_feed_cache_by_scope_prefix("@me:");

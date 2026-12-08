@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
-import type { AppDetail, AppDetailViewModel, AppSummary } from '../../types';
+import type { AppDetail, AppDetailViewModel, AppSummary, ReadmeVariant } from '../../types';
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { admitIconCycleResult, admitIconHit, getBufferedIcon } from '../../services/iconStore';
+import { clearReadmeVariantsCache } from '../../components/AppDetailModal/useDetailReadme';
 import type { CatalogListsStore } from './useCatalogLists';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatalogBase } from '../selectors';
 import { DEFAULT_ICON_BG } from '../../styles/tokens';
@@ -66,6 +67,25 @@ function isConcreteLicense(v: unknown): v is string {
   if (typeof v !== 'string') return false;
   const lower = v.trim().toLowerCase();
   return lower !== '' && lower !== '...' && lower !== 'unknown' && lower !== 'opensource';
+}
+
+function areReadmeVariantsEqual(
+  a?: readonly ReadmeVariant[] | null,
+  b?: readonly ReadmeVariant[] | null,
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    if (
+      listA[i].lang !== listB[i].lang ||
+      listA[i].path !== listB[i].path ||
+      listA[i].markdown !== listB[i].markdown
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** 选取收录库行：远端目录优先，本地收录在远端缺席时补位。 */
@@ -146,6 +166,7 @@ export function useDetailCacheSync({
   const activeDetailIdRef = useRef<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const detailReqSeqByIdRef = useRef<Map<string, number>>(new Map());
+  const readmeRefreshSeqRef = useRef(0);
   const selectedAppRef = useRef<AppDetailViewModel | null>(null);
   selectedAppRef.current = selectedApp;
   const localAppsRef = useRef<readonly AppSummary[] | undefined>(localApps);
@@ -157,11 +178,17 @@ export function useDetailCacheSync({
     if (typeof window === 'undefined') return;
     const clearCache = () => {
       evictDetailMemoryCache(appDetailMemoryCache.current);
+      clearReadmeVariantsCache();
     };
     const handleInvalidate = (evt: Event) => {
       const detail = (evt as CustomEvent<{ ids?: unknown }>).detail;
       if (!Array.isArray(detail?.ids)) return;
       evictDetailMemoryCache(appDetailMemoryCache.current, detail.ids);
+      for (const id of detail.ids) {
+        if (typeof id === 'string' && id.trim()) {
+          clearReadmeVariantsCache(id);
+        }
+      }
     };
     window.addEventListener('yezi:custom-apps-changed', clearCache);
     window.addEventListener('yezi:catalog-synced', clearCache);
@@ -195,7 +222,12 @@ export function useDetailCacheSync({
   }, [setRecentlyViewedApps, appsRef, fullCatalogAppsRef, localApps]);
 
   // 同步详情快照缓存与各卡片列表（字段无变化时保留原引用，避免全网格重渲染）
-  const patchDetailMemoryAndLists = useCallback((idClean: string, rawDetail: AppDetail, isBackgroundSilent = false) => {
+  const patchDetailMemoryAndLists = useCallback((
+    idClean: string,
+    rawDetail: AppDetail,
+    isBackgroundSilent = false,
+    readmeRefreshSeq?: number,
+  ) => {
     const detail = annotateEntry(rawDetail);
     // 用共享富卡池非占位简介兜底，避免占位文案进入内存快照
     const pooled = readPooledText(detail, [idClean]);
@@ -214,6 +246,52 @@ export function useDetailCacheSync({
             description_en: detailDescEnIsPlaceholder ? (enrichDescEn ?? '') : detail.description_en,
           }
         : detail;
+    const prevMem = appDetailMemoryCache.current.get(idClean);
+    const isSelectedTarget =
+      activeDetailIdRef.current?.toLowerCase() === detail.id.toLowerCase() ||
+      activeDetailIdRef.current?.toLowerCase() === idClean;
+    const prevSelectedForTarget =
+      isSelectedTarget &&
+      selectedAppRef.current &&
+      (selectedAppRef.current.id.toLowerCase() === detail.id.toLowerCase() ||
+        selectedAppRef.current.id.toLowerCase() === idClean)
+        ? selectedAppRef.current
+        : undefined;
+    const prevSnapshot = prevSelectedForTarget ?? prevMem;
+    const prevSnapshotLoading =
+      prevSnapshot && 'isLoading' in prevSnapshot ? Boolean(prevSnapshot.isLoading) : false;
+    const hasNoIncomingVariants = !detail.readme_variants || detail.readme_variants.length === 0;
+    const readmeOrVersionChanged = Boolean(
+      prevSnapshot &&
+        !prevSnapshotLoading &&
+        (prevSnapshot.readme_markdown !== detail.readme_markdown ||
+          !areReadmeVariantsEqual(prevSnapshot.readme_variants, detail.readme_variants) ||
+          prevSnapshot.latest_version !== detail.latest_version),
+    );
+    if (
+      !detail.is_stale &&
+      (readmeRefreshSeq !== undefined || readmeOrVersionChanged) &&
+      hasNoIncomingVariants
+    ) {
+      clearReadmeVariantsCache(idClean);
+      if (detail.id.toLowerCase() !== idClean) {
+        clearReadmeVariantsCache(detail.id);
+      }
+    }
+    const effectiveReadmeRefreshSeq =
+      readmeRefreshSeq !== undefined
+        ? readmeRefreshSeq
+        : isBackgroundSilent &&
+            !detail.is_stale &&
+            prevSelectedForTarget &&
+            !prevSelectedForTarget.isLoading &&
+            prevSelectedForTarget.readme_markdown !== '' &&
+            hasNoIncomingVariants &&
+            (prevSelectedForTarget.readme_markdown !== detail.readme_markdown ||
+              prevSelectedForTarget.latest_version !== detail.latest_version)
+          ? ++readmeRefreshSeqRef.current
+          : undefined;
+
     appDetailMemoryCache.current.set(idClean, detailForCache);
     if (detail.id.toLowerCase() !== idClean) {
       appDetailMemoryCache.current.set(detail.id.toLowerCase(), detailForCache);
@@ -224,7 +302,7 @@ export function useDetailCacheSync({
       appDetailMemoryCache.current.set(`github.com/${repoLower}`, detailForCache);
     }
 
-    if (activeDetailIdRef.current?.toLowerCase() === detail.id.toLowerCase() || activeDetailIdRef.current?.toLowerCase() === idClean) {
+    if (isSelectedTarget) {
       setSelectedApp((prev) => {
         let nextDesc = detail.description;
         let nextDescEn = detail.description_en;
@@ -236,13 +314,15 @@ export function useDetailCacheSync({
         }
         // 详情无主页时保留首帧已展示的主页（来自列表行/富卡，后端未必可见），避免入口闪现后消失
         const nextHomepage = nonBlankString(detail.homepage) ?? nonBlankString(prev?.homepage) ?? detail.homepage ?? null;
-        const healed = {
+        const nextRefreshSeq = effectiveReadmeRefreshSeq ?? prev?.readmeRefreshSeq;
+        const healed: AppDetailViewModel = {
           ...detail,
           description: nextDesc,
           description_en: nextDescEn,
           homepage: nextHomepage,
           isLoading: false,
           isRefreshing: false,
+          ...(nextRefreshSeq !== undefined ? { readmeRefreshSeq: nextRefreshSeq } : null),
         };
         if (!prev) return healed;
         if (
@@ -258,6 +338,10 @@ export function useDetailCacheSync({
           (prev.description_en ?? undefined) !== (nextDescEn ?? undefined) ||
           (prev.homepage ?? null) !== nextHomepage ||
           !arePlatformsEqual(prev.platforms, detail.platforms) ||
+          prev.readme_markdown !== detail.readme_markdown ||
+          !areReadmeVariantsEqual(prev.readme_variants, detail.readme_variants) ||
+          prev.changelog !== detail.changelog ||
+          (prev.is_stale ?? false) !== (detail.is_stale ?? false) ||
           detailDescIsPlaceholder ||
           detailDescEnIsPlaceholder
         ) {
@@ -531,13 +615,15 @@ export function useDetailCacheSync({
         return;
       }
     } else {
-      // 强制刷新：清理内存快照中的旧引用，确保直接穿透
+      // 强制刷新：清理内存快照与 README 变体缓存中的旧引用，确保直接穿透（即使中途切走/关闭弹窗）
       appDetailMemoryCache.current.delete(idClean);
+      clearReadmeVariantsCache(idClean);
       const selectedSnapshot = selectedAppRef.current;
       if (selectedSnapshot && selectedSnapshot.owner && selectedSnapshot.repo) {
         const repoLower = `${selectedSnapshot.owner}/${selectedSnapshot.repo}`.toLowerCase();
         appDetailMemoryCache.current.delete(repoLower);
         appDetailMemoryCache.current.delete(`github.com/${repoLower}`);
+        clearReadmeVariantsCache(repoLower);
       }
     }
 
@@ -622,7 +708,12 @@ export function useDetailCacheSync({
     try {
       const fullDetail = await tauriApi.getAppDetails(id, forceRefresh);
       if (detailReqSeqByIdRef.current.get(idClean) !== reqSeq) return;
-      patchDetailMemoryAndLists(idClean, fullDetail, false);
+      patchDetailMemoryAndLists(
+        idClean,
+        fullDetail,
+        false,
+        forceRefresh && !fullDetail.is_stale ? ++readmeRefreshSeqRef.current : undefined,
+      );
     } catch (e) {
       if (reqSeq !== detailReqSeqRef.current) return;
       if (activeDetailIdRef.current === id) {

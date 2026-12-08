@@ -176,6 +176,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(catalog.saveSearchListCache('q|1|20', 'q', '{}', true));
     await swallow(catalog.getPlatformsLite('o/r', true));
     await swallow(catalog.getReadmeVariants('o/r'));
+    await swallow(catalog.getReadmeVariants('o/r', true));
     await swallow(catalog.fetchOrCacheAssetUrl('https://example.com/x.png', 'o/r'));
     await swallow(catalog.getCategoryApps('dev', 1, 20));
     await swallow(catalog.getLatestCatalogApps(30, 1, 20));

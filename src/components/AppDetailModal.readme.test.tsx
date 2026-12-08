@@ -7,6 +7,9 @@ import '../i18n';
 
 const hooks = vi.hoisted(() => ({
   fetchStarredStatus: vi.fn(async (_id: string) => false),
+  getReadmeVariants: vi.fn(async (_id: string, _forceRefresh?: boolean) => ({
+    variants: [] as { lang: string; path: string; markdown: string }[],
+  })),
 }));
 
 vi.mock('../services/api', () => {
@@ -16,6 +19,8 @@ vi.mock('../services/api', () => {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
         if (prop === 'fetchStarredStatus') return (id: string) => hooks.fetchStarredStatus(id);
+        if (prop === 'getReadmeVariants')
+          return (id: string, forceRefresh?: boolean) => hooks.getReadmeVariants(id, forceRefresh);
         if (prop === 'openUrl') return async () => undefined;
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
@@ -26,11 +31,13 @@ vi.mock('../services/api', () => {
 });
 
 import { AppDetailModal } from './AppDetailModal';
+import { clearReadmeVariantsCache } from './AppDetailModal/useDetailReadme';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
 afterEach(() => {
   cleanup();
+  clearReadmeVariantsCache();
   vi.clearAllMocks();
 });
 
@@ -138,5 +145,147 @@ describe('readme characterization (real AppDetailModal path)', () => {
     if (namedTarget) {
       expect(scrollSpy).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('does not cache transient empty readme variants and retries on next open', async () => {
+    hooks.getReadmeVariants
+      .mockResolvedValueOnce({ variants: [] })
+      .mockResolvedValueOnce({
+        variants: [
+          { lang: 'zh-CN', path: 'README.zh-CN.md', markdown: '# 中文自述' },
+          { lang: 'en-US', path: 'README.md', markdown: '# English Readme' },
+        ],
+      });
+
+    const app = { ...fixtureApp('# English Readme'), id: 'superMC5657/yezi' };
+    const first = render(
+      <AppDetailModal
+        app={app}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(1);
+    });
+    expect(first.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('English Readme');
+    first.unmount();
+
+    const second = render(
+      <AppDetailModal
+        app={app}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(2);
+      expect(second.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('中文自述');
+    });
+  });
+
+  it('bypasses cached variants and re-fetches after manual refresh completes', async () => {
+    hooks.getReadmeVariants
+      .mockResolvedValueOnce({
+        variants: [{ lang: 'en-US', path: 'README.md', markdown: '# Old English' }],
+      })
+      .mockResolvedValueOnce({
+        variants: [
+          { lang: 'zh-CN', path: 'README.zh-CN.md', markdown: '# 刷新后的中文自述' },
+          { lang: 'en-US', path: 'README.md', markdown: '# New English' },
+        ],
+      });
+
+    const baseApp = { ...fixtureApp('# Old English'), id: 'superMC5657/yezi' };
+    const view = render(
+      <AppDetailModal
+        app={baseApp}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(1);
+      expect(hooks.getReadmeVariants).toHaveBeenLastCalledWith('supermc5657/yezi', false);
+    });
+
+    // 刷新进行中不抢跑
+    view.rerender(
+      <AppDetailModal
+        app={{ ...baseApp, isRefreshing: true }}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(1);
+
+    // 刷新完成且 readmeRefreshSeq 递增：穿透旧缓存重拉
+    view.rerender(
+      <AppDetailModal
+        app={{ ...baseApp, isRefreshing: false, readmeRefreshSeq: 1 }}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(2);
+      expect(hooks.getReadmeVariants).toHaveBeenLastCalledWith('supermc5657/yezi', true);
+      expect(view.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('刷新后的中文自述');
+    });
+  });
+
+  it('does not bleed refreshSeq force-bypass across apps when switching in modal', async () => {
+    hooks.getReadmeVariants.mockResolvedValue({
+      variants: [{ lang: 'en-US', path: 'README.md', markdown: '# First' }],
+    });
+    const appA = { ...fixtureApp('# First'), id: 'owner/app-a', readmeRefreshSeq: 2 };
+    const appB = {
+      ...fixtureApp('# Second'),
+      id: 'owner/app-b',
+      readmeRefreshSeq: 1,
+      readme_variants: [{ lang: 'en-US' as const, path: 'README.md', markdown: '# Second Preset' }],
+    };
+    const view = render(
+      <AppDetailModal
+        app={appA}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(1);
+    });
+
+    view.rerender(
+      <AppDetailModal
+        app={appB as unknown as AppDetailViewModel}
+        isInstalled={false}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onLaunch={() => {}}
+      />,
+    );
+    // appB 自带 readme_variants 且 refreshSeq 未在本 app 内递增：应直接复用 preset，不误触发强制重拉
+    expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('Second Preset');
   });
 });
