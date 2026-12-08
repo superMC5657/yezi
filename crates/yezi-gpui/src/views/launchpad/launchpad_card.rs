@@ -1,9 +1,11 @@
 //! 广场作品卡片组件（`LaunchpadCard`）：展示图标、认证标签、置顶徽章、作者头像、单行自荐语、7 日涨星与社区互动按钮。
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Entity};
+use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Entity, SharedString};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::Icon;
 use yezi_core::launchpad::LaunchpadEntry;
 
@@ -91,6 +93,24 @@ fn build_source_url(entry: &LaunchpadEntry) -> String {
     format!("https://{host}/{}", entry.summary.core.id)
 }
 
+/// 作品图标：透传 `core.icon`（远端 URL 作为补图提示，已落盘本地路径直接展示）与 `icon_bg`。
+fn launchpad_icon_frame(entry: &LaunchpadEntry) -> AppIconFrame {
+    let core = &entry.summary.core;
+    let mut frame = AppIconFrame::new(core.name.clone())
+        .app_id(core.id.clone())
+        .size(AppIconFrameSize::Md)
+        .icon_bg(core.icon_bg.clone());
+    let icon = core.icon.trim();
+    if !icon.is_empty() {
+        frame = if icon.starts_with("http://") || icon.starts_with("https://") {
+            frame.remote_url_hint(icon.to_string())
+        } else {
+            frame.local_path(Some(PathBuf::from(icon)))
+        };
+    }
+    frame
+}
+
 /// 渲染单张广场作品卡片。
 pub fn render_launchpad_card(
     props: LaunchpadCardProps<'_>,
@@ -123,6 +143,19 @@ pub fn render_launchpad_card(
         entry.summary.core.forge.as_deref(),
         &installed_set,
     );
+    let local_collected_ids: HashSet<String> = store
+        .catalog
+        .local_library_summaries
+        .iter()
+        .map(|a| normalize_id(&a.core.id))
+        .collect();
+    let is_local_collected = has_id_alias_match(
+        &entry.summary.core.id,
+        Some(&entry.summary.core.owner),
+        Some(&entry.summary.core.repo),
+        entry.summary.core.forge.as_deref(),
+        &local_collected_ids,
+    );
     let managed_ids = store.library.visible_managed_id_set();
     let is_managed = managed_ids.as_ref().map(|set| {
         has_id_alias_match(
@@ -150,15 +183,17 @@ pub fn render_launchpad_card(
     let maker_note = resolve_maker_note(entry, locale);
     let launched_label = format_launched_label(&entry.launched_at, now_ms, locale);
     let maker_login = entry.maker.login.clone();
-    let maker_tooltip = t_args(
+    let maker_tooltip: SharedString = t_args(
         locale,
         "launchpad.maker_profile",
         &[("login", &maker_login)],
-    );
+    )
+    .into();
 
     let card_id = format!("lp-card-{section}-{lower_id}");
     let summary = entry.summary.clone();
     let summary_id_detail = entry.summary.core.id.clone();
+    let summary_id_detail_btn = entry.summary.core.id.clone();
     let summary_id_install = entry.summary.core.id.clone();
     let summary_id_launch = entry.summary.core.id.clone();
     let summary_id_upvote = entry.summary.core.id.clone();
@@ -171,6 +206,7 @@ pub fn render_launchpad_card(
     let source_url = build_source_url(entry);
 
     let store_detail = app_store.clone();
+    let store_detail_btn = app_store.clone();
     let store_maker = app_store.clone();
     let store_disc = app_store.clone();
     let store_badge = app_store.clone();
@@ -231,11 +267,7 @@ pub fn render_launchpad_card(
                 .flex()
                 .items_start()
                 .gap(px(12.0))
-                .child(
-                    AppIconFrame::new(entry.summary.core.name.clone())
-                        .app_id(entry.summary.core.id.clone())
-                        .size(AppIconFrameSize::Md),
-                )
+                .child(launchpad_icon_frame(entry))
                 .child(
                     div()
                         .flex_1()
@@ -251,7 +283,7 @@ pub fn render_launchpad_card(
                                 .flex_wrap()
                                 .child(
                                     div()
-                                        .text_size(px(15.0))
+                                        .text_size(theme.typography.md)
                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(entry.summary.core.name.clone()),
@@ -259,6 +291,12 @@ pub fn render_launchpad_card(
                                 .when(entry.summary.core.is_verified, |this| {
                                     this.child(
                                         VerifiedBadge::new(VerifiedBadgeVariant::Verified)
+                                            .size(VerifiedBadgeSize::Sm),
+                                    )
+                                })
+                                .when(is_local_collected, |this| {
+                                    this.child(
+                                        VerifiedBadge::new(VerifiedBadgeVariant::Local)
                                             .size(VerifiedBadgeSize::Sm),
                                     )
                                 })
@@ -286,6 +324,9 @@ pub fn render_launchpad_card(
                                         .bg(palette.bg_fill_control)
                                         .hover(|s| s.bg(palette.bg_fill_control_hover))
                                         .cursor_pointer()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(maker_tooltip.clone()).build(window, cx)
+                                        })
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             if preview_disabled {
@@ -306,16 +347,16 @@ pub fn render_launchpad_card(
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(theme.typography.xs)
                                                 .text_color(palette.text_secondary)
                                                 .child(format!("@{}", entry.maker.login)),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(theme.typography.xs)
                                         .text_color(palette.text_tertiary)
-                                        .child(format!("{maker_tooltip} · {launched_label}")),
+                                        .child(launched_label),
                                 ),
                         ),
                 ),
@@ -328,7 +369,7 @@ pub fn render_launchpad_card(
                     .py(px(3.0))
                     .border_l_2()
                     .border_color(palette.border_default)
-                    .text_size(px(12.5))
+                    .text_size(theme.typography.sm)
                     .text_color(palette.text_secondary)
                     .child(maker_note),
             )
@@ -351,7 +392,7 @@ pub fn render_launchpad_card(
                             .py(px(2.0))
                             .rounded(px(999.0))
                             .bg(palette.status_success_bg)
-                            .text_size(px(11.0))
+                            .text_size(theme.typography.xs)
                             .font_weight(FONT_WEIGHT_MEDIUM)
                             .text_color(palette.status_success)
                             .child(delta),
@@ -400,7 +441,7 @@ pub fn render_launchpad_card(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .text_size(px(12.0))
+                                .text_size(theme.typography.sm)
                                 .font_weight(FONT_WEIGHT_MEDIUM)
                                 .text_color(if entry.viewer_has_upvoted {
                                     palette.brand_primary
@@ -447,7 +488,7 @@ pub fn render_launchpad_card(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .text_size(px(12.0))
+                                .text_size(theme.typography.sm)
                                 .text_color(palette.text_secondary)
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -500,7 +541,7 @@ pub fn render_launchpad_card(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .text_size(px(12.0))
+                                .text_size(theme.typography.sm)
                                 .text_color(if entry.viewer_has_starred {
                                     palette.brand_primary
                                 } else {
@@ -567,7 +608,7 @@ pub fn render_launchpad_card(
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .text_size(px(11.5))
+                                    .text_size(theme.typography.xs)
                                     .text_color(palette.text_secondary)
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
@@ -659,6 +700,21 @@ pub fn render_launchpad_card(
                                 entry.summary.core.platforms.clone(),
                                 InstallStatus::new(is_installed, is_managed, is_installing),
                             )
+                            .on_open_detail(move |_, _, cx| {
+                                if preview_disabled {
+                                    return;
+                                }
+                                let id = summary_id_detail_btn.clone();
+                                store_detail_btn.update(cx, |s, cx| {
+                                    s.open_modal(
+                                        OpenModal::AppDetail {
+                                            app_id: id,
+                                            force_refresh: false,
+                                        },
+                                        cx,
+                                    );
+                                });
+                            })
                             .on_quick_install(move |_, _, cx| {
                                 if preview_disabled {
                                     return;
