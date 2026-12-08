@@ -278,7 +278,9 @@ pub fn render_install_actions(
                                     AssetActionKind::Install => {
                                         t(locale, "detail.install.install").into()
                                     }
-                                    AssetActionKind::Portable => "Portable Install".into(),
+                                    AssetActionKind::Portable => {
+                                        t(locale, "modal_copy.portable_install").into()
+                                    }
                                     AssetActionKind::DownloadOnly => {
                                         t(locale, "detail.install.download").into()
                                     }

@@ -1,8 +1,10 @@
 //! 广场投稿预检向导弹窗（`LaunchpadSubmitModal`，对标 `main:src/views/LaunchpadView/LaunchpadSubmitModal.tsx`）。
 
-use crate::app_runtime::YeziGlobal;
+use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{InlineNotice, InlineNoticeSize, StatusBanner, StatusTag};
+use crate::components::{
+    localized_category_label, InlineNotice, InlineNoticeSize, StatusBanner, StatusTag,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::ModalShell;
 use crate::stores::AppStore;
@@ -186,38 +188,39 @@ impl LaunchpadSubmitModal {
         cx.notify();
 
         let wh = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let icon_arg = (!custom_icon.is_empty()).then_some(custom_icon);
-            let res = core
-                .launchpad()
-                .preflight_launchpad_submission(&raw_repo, icon_arg.as_deref())
-                .await;
-            let _ = wh.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    if this.preflight_seq != seq {
-                        return;
-                    }
-                    this.checking = false;
-                    match res {
-                        Ok(pf) => {
-                            let suggested_name = pf.repo_name.clone();
-                            this.preflight = Some(pf);
-                            this.checked_key = check_key;
-                            if this.app_name_text.trim().is_empty() && !suggested_name.is_empty() {
-                                this.app_name_text = suggested_name.clone();
-                                this.app_name_input.update(cx, |s, cx| {
-                                    s.set_value(suggested_name, window, cx);
-                                });
-                            }
-                        }
-                        Err(err) => {
-                            this.preflight_error = Some(err.to_string());
+        let icon_arg = (!custom_icon.is_empty()).then_some(custom_icon);
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .preflight_launchpad_submission(&raw_repo, icon_arg.as_deref())
+                    .await
+            },
+            move |this, res, cx| {
+                if this.preflight_seq != seq {
+                    return;
+                }
+                this.checking = false;
+                match res {
+                    Ok(pf) => {
+                        let suggested_name = pf.repo_name.clone();
+                        this.preflight = Some(pf);
+                        this.checked_key = check_key;
+                        if this.app_name_text.trim().is_empty() && !suggested_name.is_empty() {
+                            this.app_name_text = suggested_name.clone();
+                            let input = this.app_name_input.clone();
+                            let _ = wh.update(cx, |_, window, cx| {
+                                input.update(cx, |s, cx| s.set_value(suggested_name, window, cx));
+                            });
                         }
                     }
-                    cx.notify();
-                });
-            });
-        })
+                    Err(err) => {
+                        this.preflight_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            },
+        )
         .detach();
     }
 
@@ -343,7 +346,11 @@ impl Render for LaunchpadSubmitModal {
                     .when(!active, |b| b.secondary())
                     .xsmall()
                     .compact()
-                    .label(SharedString::from(cat.as_key()))
+                    .label(SharedString::from(localized_category_label(
+                        cat.as_key(),
+                        cat.as_key(),
+                        locale,
+                    )))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.category = cat_val;
                         cx.notify();
@@ -502,7 +509,11 @@ impl Render for LaunchpadSubmitModal {
                             .child(
                                 div()
                                     .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
+                                    .text_color(if note_en_val.length > MAKER_NOTE_MAX_LENGTH {
+                                        palette.status_danger
+                                    } else {
+                                        palette.text_tertiary
+                                    })
                                     .child(format!(
                                         "{}/{}",
                                         note_en_val.length, MAKER_NOTE_MAX_LENGTH

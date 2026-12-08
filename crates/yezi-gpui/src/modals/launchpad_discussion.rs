@@ -40,6 +40,9 @@ const REACTIONS: &[(ReactionContent, &str, &str)] = &[
     (ReactionContent::ThumbsDown, "THUMBS_DOWN", "👎"),
 ];
 
+/// 广场讨论托管于 GitHub Discussions，相对链接/图片按 github.com 解析。
+const LAUNCHPAD_FORGE_HOST: &str = "github.com";
+
 fn reaction_emoji(content: &str) -> &'static str {
     REACTIONS
         .iter()
@@ -53,6 +56,62 @@ fn reaction_from_name(name: &str) -> Option<ReactionContent> {
         .iter()
         .find(|(_, n, _)| *n == name)
         .map(|(rc, _, _)| *rc)
+}
+
+fn for_each_comment_mut(
+    detail: &mut LaunchpadDiscussionDetail,
+    mut f: impl FnMut(&mut LaunchpadDiscussionComment),
+) {
+    for c in &mut detail.comments {
+        f(c);
+        for r in &mut c.replies {
+            f(r);
+        }
+    }
+}
+
+fn apply_comment_upvote(
+    detail: &mut LaunchpadDiscussionDetail,
+    subject_id: &str,
+    viewer_has_upvoted: bool,
+    upvote_count: u64,
+) {
+    for_each_comment_mut(detail, |c| {
+        if c.id == subject_id {
+            c.viewer_has_upvoted = viewer_has_upvoted;
+            c.upvote_count = upvote_count;
+        }
+    });
+}
+
+fn apply_reaction_groups(
+    detail: &mut LaunchpadDiscussionDetail,
+    subject_id: &str,
+    groups: Vec<LaunchpadReactionGroup>,
+) {
+    if detail.id == subject_id {
+        detail.reaction_groups = groups;
+        return;
+    }
+    for_each_comment_mut(detail, |c| {
+        if c.id == subject_id {
+            c.reaction_groups = groups.clone();
+        }
+    });
+}
+
+/// 新评论：回复挂到父楼（找不到父楼时退化为顶层评论），并递增总数。
+fn insert_created_comment(
+    detail: &mut LaunchpadDiscussionDetail,
+    parent_id: Option<&str>,
+    created: LaunchpadDiscussionComment,
+) {
+    let parent = parent_id.and_then(|pid| detail.comments.iter_mut().find(|c| c.id == pid));
+    match parent {
+        Some(p) => p.replies.push(created),
+        None => detail.comments.push(created),
+    }
+    detail.comments_total += 1;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,9 +297,14 @@ impl LaunchpadDiscussionModal {
 
     fn markdown_repo_context(&self) -> MarkdownRepoContext {
         if let Some((owner, repo)) = self.discussion_repo.split_once('/') {
-            MarkdownRepoContext::new(owner, repo, "main", self.app_id.clone())
+            MarkdownRepoContext::new(owner, repo, LAUNCHPAD_FORGE_HOST, self.app_id.clone())
         } else {
-            MarkdownRepoContext::new("superMC5657", "yezi-launchpad", "main", self.app_id.clone())
+            MarkdownRepoContext::new(
+                "superMC5657",
+                "yezi-launchpad",
+                LAUNCHPAD_FORGE_HOST,
+                self.app_id.clone(),
+            )
         }
     }
 
@@ -278,12 +342,15 @@ impl LaunchpadDiscussionModal {
                     return;
                 }
                 this.loading_more = false;
-                if let Ok(next_page) = res {
-                    if let Some(cur) = this.detail.as_mut() {
-                        cur.comments.extend(next_page.comments);
-                        cur.has_next_page = next_page.has_next_page;
-                        cur.end_cursor = next_page.end_cursor;
+                match res {
+                    Ok(next_page) => {
+                        if let Some(cur) = this.detail.as_mut() {
+                            cur.comments.extend(next_page.comments);
+                            cur.has_next_page = next_page.has_next_page;
+                            cur.end_cursor = next_page.end_cursor;
+                        }
                     }
+                    Err(err) => this.toast_error(err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -333,11 +400,7 @@ impl LaunchpadDiscussionModal {
                             d.upvote_count = up.upvote_count;
                         }
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.app_store
-                            .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Error, cx));
-                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -386,21 +449,18 @@ impl LaunchpadDiscussionModal {
                 if this.req_seq != seq {
                     return;
                 }
-                if let Ok(up) = res {
-                    if let Some(d) = this.detail.as_mut() {
-                        for c in &mut d.comments {
-                            if c.id == up.subject_id {
-                                c.viewer_has_upvoted = up.viewer_has_upvoted;
-                                c.upvote_count = up.upvote_count;
-                            }
-                            for r in &mut c.replies {
-                                if r.id == up.subject_id {
-                                    r.viewer_has_upvoted = up.viewer_has_upvoted;
-                                    r.upvote_count = up.upvote_count;
-                                }
-                            }
+                match res {
+                    Ok(up) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            apply_comment_upvote(
+                                d,
+                                &up.subject_id,
+                                up.viewer_has_upvoted,
+                                up.upvote_count,
+                            );
                         }
                     }
+                    Err(err) => this.toast_error(err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -449,23 +509,13 @@ impl LaunchpadDiscussionModal {
                 if this.req_seq != seq {
                     return;
                 }
-                if let Ok(groups) = res {
-                    if let Some(d) = this.detail.as_mut() {
-                        if d.id == subject_id {
-                            d.reaction_groups = groups;
-                        } else {
-                            for c in &mut d.comments {
-                                if c.id == subject_id {
-                                    c.reaction_groups = groups.clone();
-                                }
-                                for r in &mut c.replies {
-                                    if r.id == subject_id {
-                                        r.reaction_groups = groups.clone();
-                                    }
-                                }
-                            }
+                match res {
+                    Ok(groups) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            apply_reaction_groups(d, &subject_id, groups);
                         }
                     }
+                    Err(err) => this.toast_error(err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -500,58 +550,71 @@ impl LaunchpadDiscussionModal {
         cx.notify();
 
         let wh = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let res = core
-                .launchpad()
-                .add_launchpad_comment(
-                    &repo,
-                    num,
-                    disc_id.as_deref(),
-                    &body,
-                    reply_to_id.as_deref(),
-                )
-                .await;
-            let _ = wh.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.sending_comment = false;
-                    if this.req_seq != seq {
-                        return;
-                    }
-                    match res {
-                        Ok(created) => {
-                            if let Some(d) = this.detail.as_mut() {
-                                if let Some(parent_id) = reply_target_clone.as_deref() {
-                                    if let Some(parent) =
-                                        d.comments.iter_mut().find(|c| c.id == parent_id)
-                                    {
-                                        parent.replies.push(created);
-                                    } else {
-                                        d.comments.push(created);
-                                    }
-                                } else {
-                                    d.comments.push(created);
-                                }
-                                d.comments_total += 1;
-                            }
-                            this.draft_text.clear();
-                            this.reply_to = None;
-                            this.composer_input
-                                .update(cx, |st, cx| st.set_value(String::new(), window, cx));
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            this.app_store
-                                .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Error, cx));
-                        }
-                    }
+        spawn_core(
+            cx,
+            async move {
+                core.launchpad()
+                    .add_launchpad_comment(
+                        &repo,
+                        num,
+                        disc_id.as_deref(),
+                        &body,
+                        reply_to_id.as_deref(),
+                    )
+                    .await
+            },
+            move |this, res, cx| {
+                this.sending_comment = false;
+                if this.req_seq != seq {
                     cx.notify();
-                });
-            });
-        })
+                    return;
+                }
+                match res {
+                    Ok(created) => {
+                        if let Some(d) = this.detail.as_mut() {
+                            insert_created_comment(d, reply_target_clone.as_deref(), created);
+                        }
+                        this.draft_text.clear();
+                        this.reply_to = None;
+                        let input = this.composer_input.clone();
+                        let _ = wh.update(cx, |_, window, cx| {
+                            input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
+                        });
+                    }
+                    Err(err) => this.toast_error(err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
         .detach();
     }
 
+    fn toast_error(&self, msg: String, cx: &mut Context<Self>) {
+        self.app_store
+            .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Error, cx));
+    }
+
+    /// 未登录（或匿名只读）时页面已常驻登录 `StatusBanner`，此时不再叠加全局 Toast。
+    fn shows_login_banner(&self, cx: &App) -> bool {
+        let logged_in = self
+            .app_store
+            .read(cx)
+            .library
+            .oauth_user
+            .as_ref()
+            .is_some_and(|u| !u.is_expired);
+        self.detail.is_some()
+            && (!logged_in
+                || self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.auth_required_for_write))
+    }
+
     pub fn nudge_login(&mut self, cx: &mut Context<Self>) {
+        if self.shows_login_banner(cx) {
+            return;
+        }
         let locale = Locale::current(cx);
         let msg = t(locale, "launchpad.login_required").to_string();
         self.app_store
@@ -561,9 +624,7 @@ impl LaunchpadDiscussionModal {
     pub fn open_account_settings(&mut self, cx: &mut Context<Self>) {
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);
-            s.navigation.navigate(ViewType::Settings);
-            s.navigation.view_focus = Some(ViewFocus::SettingsAccount);
-            cx.notify();
+            s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
         });
     }
 
@@ -1347,5 +1408,52 @@ mod tests {
                 assert!(m.can_write(cx));
             });
         });
+    }
+
+    #[test]
+    fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
+        let mut d = sample_discussion(false);
+        let template = d.comments[0].clone();
+        insert_created_comment(
+            &mut d,
+            Some("C_1"),
+            LaunchpadDiscussionComment {
+                id: "R_1".into(),
+                ..template.clone()
+            },
+        );
+        assert_eq!(d.comments.len(), 1);
+        assert_eq!(d.comments[0].replies.len(), 1);
+        assert_eq!(d.comments_total, 2);
+
+        insert_created_comment(
+            &mut d,
+            Some("missing"),
+            LaunchpadDiscussionComment {
+                id: "C_2".into(),
+                ..template.clone()
+            },
+        );
+        assert_eq!(d.comments.len(), 2);
+
+        apply_comment_upvote(&mut d, "R_1", true, 9);
+        assert!(d.comments[0].replies[0].viewer_has_upvoted);
+        assert_eq!(d.comments[0].replies[0].upvote_count, 9);
+        assert!(!d.comments[0].viewer_has_upvoted);
+
+        let groups = vec![LaunchpadReactionGroup {
+            content: "HEART".into(),
+            count: 1,
+            viewer_has_reacted: true,
+        }];
+        apply_reaction_groups(&mut d, "D_1", groups.clone());
+        assert_eq!(d.reaction_groups, groups);
+        apply_reaction_groups(&mut d, "C_1", groups.clone());
+        assert_eq!(d.comments[0].reaction_groups, groups);
+    }
+
+    #[test]
+    fn markdown_context_resolves_against_github_host() {
+        assert_eq!(LAUNCHPAD_FORGE_HOST, "github.com");
     }
 }

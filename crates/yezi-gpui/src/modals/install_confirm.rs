@@ -331,7 +331,12 @@ impl Render for InstallConfirmDialog {
                         cx,
                     ))
                     .when_some(fields.asset_name, |col, asset| {
-                        col.child(info_row("Asset:", asset, true, cx))
+                        col.child(info_row(
+                            t(locale, "modal_copy.asset_label"),
+                            asset,
+                            true,
+                            cx,
+                        ))
                     })
                     .when_some(fields.sha256, |col, sha| {
                         col.child(info_row(

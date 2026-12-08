@@ -262,7 +262,8 @@ impl AppDetailModal {
         &self.similar_items
     }
 
-    /// 原地切换弹窗目标应用（如点击底部「相似开源项目」或热启动替换详情），递增请求序号并重置滚动条。
+    /// 原地切换弹窗目标应用（如点击底部「相似开源项目」），同步改写 `modal_stack` 栈顶条目；
+    /// `ModalHost` 发现栈顶仍为同一详情实例时复用本实体，不会重建或重复请求。
     pub fn switch_app(
         &mut self,
         next_app_id: String,
@@ -270,7 +271,20 @@ impl AppDetailModal {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.app_id = next_app_id.clone();
+        self.reset_for_app(next_app_id.clone(), force_refresh, cx);
+        self.app_store.update(cx, |s, cx| {
+            s.replace_or_open_app_detail(next_app_id, force_refresh, cx);
+        });
+    }
+
+    /// 重置为新目标应用并发起一次加载（不触碰 `modal_stack`；供 `ModalHost` 外部替换复用）。
+    pub fn reset_for_app(
+        &mut self,
+        next_app_id: String,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_id = next_app_id;
         self.detail = None;
         self.load_error = None;
         self.selected_asset_name = None;
@@ -285,10 +299,6 @@ impl AppDetailModal {
         self.similar_items.clear();
         self.target_alternatives.clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
-
-        self.app_store.update(cx, |s, cx| {
-            s.replace_or_open_app_detail(next_app_id, force_refresh, cx);
-        });
         self.begin_load_for_current(force_refresh, cx);
         cx.notify();
     }
@@ -391,47 +401,66 @@ impl AppDetailModal {
             cx,
             async move { core.icons().cycle_app_icon(&id_owned).await },
             move |this, res, cx| {
-                if this.req_seq != seq {
-                    return;
-                }
-                this.is_cycling_icon = false;
-                let locale = Locale::current(cx);
-                match res {
-                    Ok(cycle) => {
-                        if let Some(icon_store) = this.app_store.read(cx).icon_store() {
-                            let id_for_store = this.app_id.clone();
-                            icon_store.update(cx, |s, cx| {
-                                s.admit_icon_cycle_result(&id_for_store, &cycle, cx);
-                            });
-                        }
-                        if let Some(path) = cycle.path.as_ref() {
-                            let path_str = path.to_string_lossy().to_string();
-                            let id_for_cat = this.app_id.clone();
-                            this.app_store.update(cx, |s, cx| {
-                                s.catalog.patch_icons(&id_for_cat, &path_str);
-                                cx.notify();
-                            });
-                        }
-                        this.icon_cycle = Some(cycle);
-                    }
-                    Err(err) => {
-                        this.app_store.update(cx, |s, cx| {
-                            s.emit_toast(
-                                t_args(
-                                    locale,
-                                    "toast.icon_cycle_failed",
-                                    &[("error", err.to_string().as_str())],
-                                ),
-                                NoticeTone::Error,
-                                cx,
-                            );
-                        });
-                    }
-                }
-                cx.notify();
+                this.apply_icon_cycle_result(seq, res.map_err(|e| e.to_string()), cx);
             },
         )
         .detach();
+    }
+
+    /// 写回图标轮换结果（`seq` 过期则丢弃）：成功时同步 `IconStore` 与目录图标，失败弹错误 Toast。
+    pub fn apply_icon_cycle_result(
+        &mut self,
+        seq: u64,
+        res: Result<IconCycleResult, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.req_seq != seq {
+            return false;
+        }
+        self.is_cycling_icon = false;
+        let locale = Locale::current(cx);
+        match res {
+            Ok(cycle) => {
+                if let Some(icon_store) = self.app_store.read(cx).icon_store() {
+                    let id_for_store = self.app_id.clone();
+                    icon_store.update(cx, |s, cx| {
+                        s.admit_icon_cycle_result(&id_for_store, &cycle, cx);
+                    });
+                }
+                if let Some(path) = cycle.path.as_ref() {
+                    let path_str = path.to_string_lossy().to_string();
+                    let id_for_cat = self.app_id.clone();
+                    self.app_store.update(cx, |s, cx| {
+                        s.catalog.patch_icons(&id_for_cat, &path_str);
+                        cx.notify();
+                    });
+                }
+                self.icon_cycle = Some(cycle);
+            }
+            Err(err) => {
+                self.app_store.update(cx, |s, cx| {
+                    s.emit_toast(
+                        t_args(
+                            locale,
+                            "toast.icon_cycle_failed",
+                            &[("error", err.as_str())],
+                        ),
+                        NoticeTone::Error,
+                        cx,
+                    );
+                });
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn icon_cycle(&self) -> Option<&IconCycleResult> {
+        self.icon_cycle.as_ref()
+    }
+
+    pub fn is_cycling_icon(&self) -> bool {
+        self.is_cycling_icon
     }
 
     pub fn toggle_github_star(&mut self, cx: &mut Context<Self>) {
@@ -786,3 +815,69 @@ impl Render for AppDetailModal {
 
 #[allow(dead_code)]
 fn _keep_hashmap_import(_: HashMap<String, String>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    fn cycle(level: i32) -> IconCycleResult {
+        IconCycleResult {
+            path: None,
+            remote_url: format!("https://example.com/l{level}.png"),
+            level,
+            source: String::new(),
+            is_fallback: level > 1,
+            total_levels: 5,
+            is_cataloged: false,
+        }
+    }
+
+    #[gpui::test]
+    fn cycle_icon_result_applies_current_seq_and_drops_stale(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
+                modal_entity = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(!m.apply_icon_cycle_result(seq + 7, Ok(cycle(3)), cx));
+            assert!(m.icon_cycle().is_none());
+
+            assert!(m.apply_icon_cycle_result(seq, Ok(cycle(3)), cx));
+            assert_eq!(m.icon_cycle().map(|c| c.level), Some(3));
+            assert!(!m.is_cycling_icon());
+
+            // 失败时保留上一级结果，仅解除忙碌态
+            assert!(m.apply_icon_cycle_result(seq, Err("boom".into()), cx));
+            assert_eq!(m.icon_cycle().map(|c| c.level), Some(3));
+            assert!(!m.is_cycling_icon());
+        });
+
+        // 原地切换应用会清空轮换结果并使旧序号失效
+        vcx.update(|_, cx| {
+            modal.update(cx, |m, cx| m.reset_for_app("acme/beta".into(), false, cx));
+        });
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.icon_cycle().is_none());
+            assert!(!m.apply_icon_cycle_result(seq, Ok(cycle(4)), cx));
+        });
+    }
+}

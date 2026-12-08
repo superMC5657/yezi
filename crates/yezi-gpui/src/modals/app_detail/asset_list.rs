@@ -111,7 +111,7 @@ pub fn render_asset_list(
 
             let kind_badge = match action_kind {
                 AssetActionKind::Install => t(locale, "detail.install.install"),
-                AssetActionKind::Portable => "Portable",
+                AssetActionKind::Portable => t(locale, "modal_copy.portable"),
                 AssetActionKind::DownloadOnly => t(locale, "detail.install.download"),
             };
 
@@ -254,7 +254,7 @@ pub fn render_asset_list(
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .child(t(locale, "detail.assets_title")),
                         )
-                        .child(CountBadge::new(sorted.all_sorted.len()))
+                        .child(CountBadge::new(sorted.visible.len()))
                         .child(
                             div()
                                 .text_color(palette.text_tertiary)
