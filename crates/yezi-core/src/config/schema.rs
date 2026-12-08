@@ -495,10 +495,11 @@ fn default_updater_endpoints_stable() -> Vec<String> {
     ]
 }
 
+/// 预览清单托管在固定 tag `gpui-preview-latest`：GitHub `/releases/latest/` 永不解析 prerelease。
 fn default_updater_endpoints_preview() -> Vec<String> {
     vec![
-        "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/latest/download/latest-preview-cn.json".to_string(),
-        "https://github.com/superMC5657/yezi/releases/latest/download/latest-preview.json".to_string(),
+        "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview-cn.json".to_string(),
+        "https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview.json".to_string(),
     ]
 }
 
