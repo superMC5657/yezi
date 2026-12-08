@@ -1349,5 +1349,11 @@
       "copy_failed": "Copy failed — please copy manually",
       "markdown_heading_fallback": "Recommended Open-Source Apps"
     }
+  },
+  "modal_copy": {
+    "forks_count": "{{count}} forks",
+    "portable": "Portable",
+    "portable_install": "Portable Install",
+    "asset_label": "Asset:"
   }
 }

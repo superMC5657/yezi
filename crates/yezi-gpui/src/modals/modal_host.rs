@@ -21,7 +21,10 @@ use gpui::{
 };
 use gpui_component::input::Escape as InputEscape;
 
-actions!(yezi_modal, [ModalEscape]);
+actions!(yezi_modal, [ModalEscape, ModalFocusNext, ModalFocusPrev]);
+
+/// 焦点陷阱单次循环的最大跳数（防止弹窗内无可聚焦元素时无限遍历窗口 tab 序列）。
+const MAX_TAB_HOPS: usize = 128;
 
 #[derive(Default)]
 struct ModalKeybindingsInitialized;
@@ -33,7 +36,11 @@ pub fn init_keybindings(cx: &mut App) {
         return;
     }
     cx.set_global(ModalKeybindingsInitialized);
-    cx.bind_keys([KeyBinding::new("escape", ModalEscape, Some("YeziModal"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", ModalEscape, Some("YeziModal")),
+        KeyBinding::new("tab", ModalFocusNext, Some("YeziModal")),
+        KeyBinding::new("shift-tab", ModalFocusPrev, Some("YeziModal")),
+    ]);
 }
 
 /// 弹窗种类标识（9 个业务弹窗 + 1 个阻塞型安全门禁弹窗）。
@@ -222,6 +229,10 @@ impl ModalStack {
                 if let Some(existing) = old_slots[pos].take() {
                     next_entries.push(existing);
                 }
+            } else if let Some(reused) =
+                take_reusable_app_detail(&mut old_slots, next_entries.len(), spec, cx)
+            {
+                next_entries.push(reused);
             } else {
                 next_entries.push(build_modal_entry(spec.clone(), app_store, window, cx));
             }
@@ -231,6 +242,38 @@ impl ModalStack {
         let next_top = self.entries.last().map(|e| &e.spec);
         prev_top.as_ref() != next_top
     }
+}
+
+/// 同一层级的 `AppDetail` 仅换了目标应用时复用原实体原地切换，避免整弹窗重建与重复请求。
+fn take_reusable_app_detail(
+    old_slots: &mut [Option<ModalEntry>],
+    index: usize,
+    spec: &OpenModal,
+    cx: &mut App,
+) -> Option<ModalEntry> {
+    let OpenModal::AppDetail {
+        app_id,
+        force_refresh,
+    } = spec
+    else {
+        return None;
+    };
+    let slot = old_slots.get_mut(index)?;
+    if !matches!(
+        slot.as_ref().map(|e| &e.view),
+        Some(ModalViewInstance::AppDetail(_))
+    ) {
+        return None;
+    }
+    let mut entry = slot.take()?;
+    if let ModalViewInstance::AppDetail(entity) = &entry.view {
+        if entity.read(cx).current_app_id() != app_id {
+            let (next, force) = (app_id.clone(), *force_refresh);
+            entity.update(cx, |m, cx| m.reset_for_app(next, force, cx));
+        }
+    }
+    entry.spec = spec.clone();
+    Some(entry)
 }
 
 fn build_modal_entry(
@@ -397,6 +440,25 @@ impl ModalHost {
         });
     }
 
+    /// `Tab` / `Shift+Tab` 焦点陷阱：沿窗口 tab 序列前进/后退，跳过栈顶弹窗以外的焦点；
+    /// 若遍历上限内找不到弹窗内的 tab stop，则回落到弹窗根焦点。
+    fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.stack.top().map(|top| top.focus_handle(cx)) else {
+            return;
+        };
+        for _ in 0..MAX_TAB_HOPS {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if root.contains_focused(window, cx) && !root.is_focused(window) {
+                return;
+            }
+        }
+        window.focus(&root, cx);
+    }
+
     fn handle_backdrop_click(&mut self, cx: &mut Context<Self>) {
         let pressed = self.mouse_down_on_backdrop;
         self.mouse_down_on_backdrop = false;
@@ -440,6 +502,12 @@ impl Render for ModalHost {
                     .on_action(cx.listener(|this, _: &InputEscape, _, cx| {
                         this.handle_escape(cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ModalFocusNext, window, cx| {
+                        this.cycle_focus(true, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ModalFocusPrev, window, cx| {
+                        this.cycle_focus(false, window, cx);
+                    }))
                     .absolute()
                     .inset_0()
                     .flex()
@@ -480,7 +548,92 @@ impl Render for ModalHost {
             .id("yezi-modal-host")
             .absolute()
             .inset_0()
+            // 遮罩挡住背景视图的滚轮/悬停；弹窗内部滚动体先于此处消费滚轮事件
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .children(layers)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Locale;
+    use crate::theme;
+    use gpui::{Entity, EntityId, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    fn app_detail_entity(host: &ModalHost) -> Entity<AppDetailModal> {
+        match &host.stack().top().expect("top modal").view {
+            ModalViewInstance::AppDetail(e) => e.clone(),
+            _ => panic!("top modal is not AppDetail"),
+        }
+    }
+
+    #[gpui::test]
+    fn modal_host_switches_app_detail_in_place_without_rebuilding(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut host_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let host = cx.new(|cx| ModalHost::new(st, window, cx));
+                host_entity = Some(host.clone());
+                cx.new(|cx| Root::new(host, window, cx))
+            })
+            .unwrap()
+        });
+        let host = host_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let sync = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| host.update(cx, |h, cx| h.sync_stack(window, cx)));
+        };
+
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: "acme/alpha".into(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+        sync(&mut vcx);
+        let first = host.read_with(&vcx, |h, _| app_detail_entity(h));
+        let first_id: EntityId = first.entity_id();
+        let seq0 = first.read_with(&vcx, |m, _| m.req_seq());
+
+        // 详情内部原地切换：仅递增一次请求序号，宿主复用同一实体
+        vcx.update(|window, cx| {
+            first.update(cx, |m, cx| {
+                m.switch_app("acme/beta".into(), false, window, cx)
+            });
+        });
+        sync(&mut vcx);
+        let after_switch = host.read_with(&vcx, |h, _| app_detail_entity(h));
+        assert_eq!(after_switch.entity_id(), first_id);
+        after_switch.read_with(&vcx, |m, _| {
+            assert_eq!(m.current_app_id(), "acme/beta");
+            assert_eq!(m.req_seq(), seq0 + 1);
+        });
+        host.read_with(&vcx, |h, _| assert_eq!(h.stack().len(), 1));
+
+        // 外部替换（深链 / 开发者主页）：同一实体重置到新应用
+        store.update(&mut vcx, |s, cx| {
+            s.replace_or_open_app_detail("acme/gamma".into(), false, cx);
+        });
+        sync(&mut vcx);
+        let after_replace = host.read_with(&vcx, |h, _| app_detail_entity(h));
+        assert_eq!(after_replace.entity_id(), first_id);
+        after_replace.read_with(&vcx, |m, _| {
+            assert_eq!(m.current_app_id(), "acme/gamma");
+            assert_eq!(m.req_seq(), seq0 + 2);
+        });
     }
 }

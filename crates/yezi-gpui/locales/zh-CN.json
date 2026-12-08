@@ -1349,5 +1349,11 @@
       "copy_failed": "复制失败，请手动复制",
       "markdown_heading_fallback": "开源应用推荐清单"
     }
+  },
+  "modal_copy": {
+    "forks_count": "{{count}} 个复刻",
+    "portable": "便携版",
+    "portable_install": "便携安装",
+    "asset_label": "安装包："
   }
 }

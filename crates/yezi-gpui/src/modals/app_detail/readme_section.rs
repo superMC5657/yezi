@@ -3,7 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{
     skeleton_box, MarkdownRepoContext, MarkdownView, SegmentedControl, SegmentedOption,
-    SegmentedSize, SegmentedVariant,
+    SegmentedSize, SegmentedVariant, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -70,45 +70,21 @@ pub fn render_readme_section(
     let palette = &theme.palette;
 
     if let Some(err) = load_error {
-        return v_flex()
-            .w_full()
-            .py(px(28.0))
-            .px(px(16.0))
-            .items_center()
-            .justify_center()
-            .gap(px(10.0))
-            .rounded(theme.radii.md)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_color(NoticeTone::Warning.colors(palette).text)
-                    .text_size(theme.typography.base)
-                    .child(
-                        Icon::new(YeziIcon::AlertTriangle)
-                            .size(px(15.0))
-                            .text_color(NoticeTone::Warning.colors(palette).icon),
-                    )
-                    .child(t_args(
-                        locale,
-                        "detail.readme.load_failed",
-                        &[("error", err)],
-                    )),
-            )
-            .child(
-                Button::new("detail-readme-retry")
-                    .secondary()
-                    .small()
-                    .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
-                    .label(SharedString::from(t(locale, "detail.readme.retry")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.force_refresh(cx);
-                    })),
-            )
-            .into_any_element();
+        return StatusBanner::new(
+            NoticeTone::Error,
+            t_args(locale, "detail.readme.load_failed", &[("error", err)]),
+        )
+        .action(
+            Button::new("detail-readme-retry")
+                .secondary()
+                .xsmall()
+                .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
+                .label(SharedString::from(t(locale, "detail.readme.retry")))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.force_refresh(cx);
+                })),
+        )
+        .into_any_element();
     }
 
     let has_zh = variants
