@@ -96,9 +96,18 @@ pub(crate) fn record_install_outcome<T, E: std::fmt::Display>(
     outcome: &Result<T, E>,
 ) {
     let (state_str, message) = match outcome {
-        Ok(_) if checksum_verified => ("verified", "安装完成".to_string()),
-        Ok(_) => ("completed_unverified", "安装完成".to_string()),
-        Err(e) => ("error", crate::log_support::short_reason(&e.to_string())),
+        Ok(_) if checksum_verified => (
+            crate::models::DownloadState::Verified,
+            "安装完成".to_string(),
+        ),
+        Ok(_) => (
+            crate::models::DownloadState::CompletedUnverified,
+            "安装完成".to_string(),
+        ),
+        Err(e) => (
+            crate::models::DownloadState::Error,
+            crate::log_support::short_reason(&e.to_string()),
+        ),
     };
     state
         .downloads
@@ -107,7 +116,7 @@ pub(crate) fn record_install_outcome<T, E: std::fmt::Display>(
             downloaded_bytes: 0,
             total_bytes: 0,
             speed_bytes_per_sec: 0,
-            state: state_str.to_string(),
+            state: state_str,
             message: Some(message),
             file_name: Some(file_name.to_string()),
         });
@@ -182,7 +191,7 @@ async fn install_app_inner(
         downloaded_bytes: 0,
         total_bytes: 0,
         speed_bytes_per_sec: 0,
-        state: "installing".to_string(),
+        state: crate::models::DownloadState::Installing,
         message: Some("正在安装...".to_string()),
         file_name: Some(asset.name.clone()),
     };

@@ -7,7 +7,7 @@ use crate::components::{
     StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{get_app_description, t, t_args, Locale};
-use crate::stores::{is_summary_platform_loading, AppStore, OpenModal, PlatformId};
+use crate::stores::{AppStore, OpenModal, PlatformId};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, uniform_list, AnyElement, App,
@@ -18,7 +18,6 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::models::AppSummary;
@@ -546,44 +545,13 @@ impl AppCard {
 
     /// 绑定 `AppStore`：自动读取已装/纳管/收藏/关注/下载进度与平台加载态，并自动派发弹窗与收藏操作。
     pub fn bind_app_store(mut self, store: Entity<AppStore>, cx: &App) -> Self {
-        let s = store.read(cx);
-        let id = &self.app.core.id;
-        let canon = yezi_core::forge::canonical_lookup_id(id);
-        let installed_set = s.library.installed_id_set();
-        let is_installed = installed_set.contains(id) || installed_set.contains(&canon);
-        let is_managed = if s.library.installed_loaded {
-            Some(is_installed)
-        } else {
-            None
-        };
-        let dl_task = s.downloads.get(id);
-        let is_dl_active = dl_task.is_some_and(|t| t.status.is_active());
-        let pct = dl_task.and_then(|t| {
-            if t.status.is_active() && t.total_bytes > 0 {
-                Some(((t.downloaded_bytes.saturating_mul(100)) / t.total_bytes).min(100) as u8)
-            } else {
-                None
-            }
-        });
-        let is_installing = s.library.installing_app_ids.contains(id)
-            || s.library.installing_app_ids.contains(&canon)
-            || is_dl_active;
-        let is_uninstalling = s.library.uninstalling_app_ids.contains(id)
-            || s.library.uninstalling_app_ids.contains(&canon);
-
-        let can_launch = is_installed
-            && crate::stores::selectors::can_launch_installed(&s.library.installed_apps, id);
-
-        self.install_status = InstallStatus::new(is_installed, is_managed, is_installing)
-            .uninstalling(is_uninstalling)
-            .progress_pct(pct)
-            .can_launch(can_launch);
-        self.is_favorite = s.library.favorite_ids.contains(&canon);
-        self.is_watched = s.library.watched_ids.contains(&canon);
-        self.platform_loading =
-            is_summary_platform_loading(&self.app, &s.platform_filter.resolved_other_ids);
-        self.is_custom_existing = s.library.custom_ids().contains(&canon);
-        self.is_moving_in = s.library.moved_in_ids.contains(&canon);
+        let state = store.read(cx).app_card_state(&self.app);
+        self.install_status = state.install_status;
+        self.is_favorite = state.is_favorite;
+        self.is_watched = state.is_watched;
+        self.platform_loading = state.platform_loading;
+        self.is_custom_existing = state.is_custom_existing;
+        self.is_moving_in = state.is_moving_in;
         if self.on_move_in.is_none() {
             let store_for_move_in = store.clone();
             self.on_move_in = Some(Rc::new(move |app, _, cx| {
@@ -1504,11 +1472,6 @@ impl RenderOnce for FeaturedCardGrid {
                     }))
             }))
     }
-}
-
-/// 从 `AppStore` 构造已装 ID 集合的辅助函数（供外部视图复用）。
-pub fn installed_id_set_from_store(store: &AppStore) -> HashSet<String> {
-    store.library.installed_id_set()
 }
 
 #[cfg(test)]

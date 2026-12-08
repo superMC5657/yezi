@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{DownloadProgressPayload, DownloadTask};
+use yezi_core::models::{DownloadProgressPayload, DownloadState, DownloadTask};
 use yezi_core::services::DownloadAssetResult;
 
 /// 下载任务发起模式。
@@ -80,7 +80,8 @@ pub struct DownloadTaskItem {
     pub file_path: Option<PathBuf>,
     pub sha256: Option<String>,
     pub verified: Option<bool>,
-    pub last_core_state: Option<String>,
+    /// 最近一次收到的核心侧状态（进度帧或 resync 快照）。
+    pub last_core_state: Option<DownloadState>,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
 }
@@ -170,7 +171,7 @@ impl DownloadStore {
             file_path: None,
             sha256: None,
             verified: None,
-            last_core_state: Some("downloading".to_string()),
+            last_core_state: Some(DownloadState::Downloading),
             started_at_ms: now_millis(),
             finished_at_ms: None,
         };
@@ -224,7 +225,6 @@ impl DownloadStore {
         if item.total_bytes > 0 {
             item.downloaded_bytes = item.total_bytes;
         }
-        item.last_core_state = Some("completed".to_string());
         item.finished_at_ms = Some(now_millis());
     }
 
@@ -336,13 +336,17 @@ impl DownloadStore {
                 item.asset_name = name.clone();
             }
         }
-        item.last_core_state = Some(payload.state.clone());
+        item.last_core_state = Some(payload.state);
 
         let user_cancelled = item.status == DownloadTaskStatus::Cancelled;
-        match payload.state.as_str() {
+        match payload.state {
             // 用户取消后迟到的进度帧不得把任务复活为活跃态。
-            "downloading" | "installing" | "error" | "tampered" if user_cancelled => {}
-            "downloading" => {
+            DownloadState::Downloading
+            | DownloadState::Installing
+            | DownloadState::Error
+            | DownloadState::Tampered
+                if user_cancelled => {}
+            DownloadState::Downloading => {
                 item.status = DownloadTaskStatus::Downloading;
                 item.downloaded_bytes = payload.downloaded_bytes;
                 item.total_bytes = payload.total_bytes;
@@ -351,20 +355,20 @@ impl DownloadStore {
                     item.message = payload.message.clone();
                 }
             }
-            "installing" => {
+            DownloadState::Installing => {
                 item.status = DownloadTaskStatus::Installing;
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
                 item.message = payload.message.clone();
             }
-            "cancelled" => {
+            DownloadState::Cancelled => {
                 item.status = DownloadTaskStatus::Cancelled;
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
                 item.message = payload.message.clone();
                 item.finished_at_ms = Some(now);
             }
-            "error" | "tampered" => {
+            DownloadState::Error | DownloadState::Tampered => {
                 item.status = DownloadTaskStatus::Error;
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
@@ -372,8 +376,8 @@ impl DownloadStore {
                 item.finished_at_ms = Some(now);
             }
             // verified / completed_unverified：记录校验结论；若尚在途则保留进度直至收尾或 resync 接管。
-            "verified" | "completed_unverified" => {
-                item.verified = Some(payload.state == "verified");
+            DownloadState::Verified | DownloadState::CompletedUnverified => {
+                item.verified = Some(payload.state == DownloadState::Verified);
                 if payload.downloaded_bytes > 0 {
                     item.downloaded_bytes = payload.downloaded_bytes;
                 }
@@ -385,7 +389,6 @@ impl DownloadStore {
                     item.message = payload.message.clone();
                 }
             }
-            _ => {}
         }
 
         self.upsert(key, item);
@@ -410,46 +413,26 @@ impl DownloadStore {
                 .cloned();
             let now = now_millis();
 
-            let (status, verified, finished_at_ms) = match task.state.as_str() {
-                "downloading" => (DownloadTaskStatus::Downloading, None, None),
-                "installing" => (DownloadTaskStatus::Installing, None, None),
-                "verified" => (
-                    DownloadTaskStatus::Completed,
-                    Some(true),
-                    Some(
-                        (task.updated_at.max(0) as u64)
-                            .saturating_mul(1000)
-                            .max(now),
-                    ),
-                ),
-                "completed_unverified" => (
+            let finished_at = (task.updated_at.max(0) as u64)
+                .saturating_mul(1000)
+                .max(now);
+            let (status, verified, finished_at_ms) = match task.state {
+                DownloadState::Downloading => (DownloadTaskStatus::Downloading, None, None),
+                DownloadState::Installing => (DownloadTaskStatus::Installing, None, None),
+                DownloadState::Verified => {
+                    (DownloadTaskStatus::Completed, Some(true), Some(finished_at))
+                }
+                DownloadState::CompletedUnverified => (
                     DownloadTaskStatus::Completed,
                     Some(false),
-                    Some(
-                        (task.updated_at.max(0) as u64)
-                            .saturating_mul(1000)
-                            .max(now),
-                    ),
+                    Some(finished_at),
                 ),
-                "cancelled" => (
-                    DownloadTaskStatus::Cancelled,
-                    None,
-                    Some(
-                        (task.updated_at.max(0) as u64)
-                            .saturating_mul(1000)
-                            .max(now),
-                    ),
-                ),
-                "error" | "tampered" => (
-                    DownloadTaskStatus::Error,
-                    None,
-                    Some(
-                        (task.updated_at.max(0) as u64)
-                            .saturating_mul(1000)
-                            .max(now),
-                    ),
-                ),
-                _ => (DownloadTaskStatus::Downloading, None, None),
+                DownloadState::Cancelled => {
+                    (DownloadTaskStatus::Cancelled, None, Some(finished_at))
+                }
+                DownloadState::Error | DownloadState::Tampered => {
+                    (DownloadTaskStatus::Error, None, Some(finished_at))
+                }
             };
 
             let app_name = existing
@@ -496,7 +479,7 @@ impl DownloadStore {
                 file_path: existing.as_ref().and_then(|e| e.file_path.clone()),
                 sha256: existing.as_ref().and_then(|e| e.sha256.clone()),
                 verified: verified.or_else(|| existing.as_ref().and_then(|e| e.verified)),
-                last_core_state: Some(task.state.clone()),
+                last_core_state: Some(task.state),
                 started_at_ms: existing
                     .as_ref()
                     .map(|e| e.started_at_ms)
@@ -512,13 +495,13 @@ impl DownloadStore {
 mod lifecycle_tests {
     use super::*;
 
-    fn progress(id: &str, state: &str) -> DownloadProgressPayload {
+    fn progress(id: &str, state: DownloadState) -> DownloadProgressPayload {
         DownloadProgressPayload {
             task_id: id.to_string(),
             downloaded_bytes: 10,
             total_bytes: 100,
             speed_bytes_per_sec: 5,
-            state: state.to_string(),
+            state,
             message: Some("core failure".to_string()),
             file_name: None,
         }
@@ -533,7 +516,7 @@ mod lifecycle_tests {
         let mut ds = DownloadStore::new();
         begin(&mut ds, "acme/ok", DownloadTaskMode::Install);
         ds.apply_progress(
-            &progress("acme/ok", "installing"),
+            &progress("acme/ok", DownloadState::Installing),
             DownloadTaskMeta::default(),
         );
         ds.mark_install_succeeded("acme/ok");
@@ -569,15 +552,18 @@ mod lifecycle_tests {
         // Core reported `cancelled` first, then the install future failed.
         begin(&mut ds, "acme/b", DownloadTaskMode::Install);
         ds.apply_progress(
-            &progress("acme/b", "cancelled"),
+            &progress("acme/b", DownloadState::Cancelled),
             DownloadTaskMeta::default(),
         );
         assert!(ds.mark_error("acme/b", "aborted").is_user_cancel());
         ds.apply_progress(
-            &progress("acme/b", "downloading"),
+            &progress("acme/b", DownloadState::Downloading),
             DownloadTaskMeta::default(),
         );
-        ds.apply_progress(&progress("acme/b", "error"), DownloadTaskMeta::default());
+        ds.apply_progress(
+            &progress("acme/b", DownloadState::Error),
+            DownloadTaskMeta::default(),
+        );
         ds.mark_install_succeeded("acme/b");
         assert_eq!(
             ds.get("acme/b").unwrap().status,

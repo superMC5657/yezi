@@ -48,7 +48,8 @@ pub fn render_download_task_row(
     let is_completed = task.status == DownloadTaskStatus::Completed;
     let is_cancelled = task.status == DownloadTaskStatus::Cancelled;
     let is_error = task.status == DownloadTaskStatus::Error;
-    let is_tampered = is_error && task.last_core_state.as_deref() == Some("tampered");
+    let is_tampered =
+        is_error && task.last_core_state == Some(yezi_core::models::DownloadState::Tampered);
 
     let progress_pct: f32 = if task.total_bytes > 0 {
         ((task.downloaded_bytes as f64 / task.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
@@ -393,7 +394,7 @@ mod tests {
             file_path: None,
             sha256: None,
             verified,
-            last_core_state: Some("downloading".to_string()),
+            last_core_state: Some(yezi_core::models::DownloadState::Downloading),
             started_at_ms: 0,
             finished_at_ms: None,
         }

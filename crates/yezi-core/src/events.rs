@@ -212,7 +212,7 @@ mod tests {
                 downloaded_bytes: 512,
                 total_bytes: 1024,
                 speed_bytes_per_sec: 512,
-                state: "downloading".to_string(),
+                state: crate::models::DownloadState::Downloading,
                 message: None,
                 file_name: Some("tool.exe".to_string()),
             }),

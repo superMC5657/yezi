@@ -2,22 +2,11 @@
 
 use crate::i18n::Locale;
 use crate::utils::app_helper::build_app_repo_url;
-use yezi_core::deeplink::{
-    build_collection_deeplink, BuiltCollectionDeepLink, MAX_COLLECTION_APPS, MAX_DEEPLINK_LEN,
-};
+use yezi_core::deeplink::{MAX_COLLECTION_APPS, MAX_DEEPLINK_LEN};
 use yezi_core::models::AppSummary;
 
 pub const COLLECTION_DEFAULT_PRESELECT: usize = 15;
 pub const COLLECTION_WARN_DEEPLINK_LEN: usize = 1900;
-
-/// 构建 `yezi://collection?...` 分享链接。
-pub fn encode_collection_deeplink<'a>(
-    title: &str,
-    note: Option<&str>,
-    app_ids: impl IntoIterator<Item = &'a str>,
-) -> BuiltCollectionDeepLink {
-    build_collection_deeplink(title, note, app_ids)
-}
 
 /// 剥除控制字符并将竖线转义为 `\|`，避免破坏 Markdown 表格列结构。
 pub fn escape_markdown_cell(raw: &str, max_chars: usize) -> String {
@@ -182,7 +171,11 @@ mod tests {
                 alternatives: vec![],
             },
         };
-        let built = encode_collection_deeplink("Dev Stack", Some("Daily tools"), ["acme/demo"]);
+        let built = yezi_core::deeplink::build_collection_deeplink(
+            "Dev Stack",
+            Some("Daily tools"),
+            ["acme/demo"],
+        );
         let md = build_collection_markdown(
             "Dev Stack",
             "Daily tools",
