@@ -4,15 +4,17 @@ pub mod feed_state;
 pub mod launchpad_card;
 pub mod sort;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight,
-    IntoElement, Render, Subscription, Window,
+    canvas, div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight,
+    IntoElement, Pixels, Render, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Icon, Sizable as _};
+use yezi_core::icons::IconLane;
 use yezi_core::launchpad::LaunchpadFeedResponse;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
@@ -25,7 +27,10 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::app_store::AppStore;
 use crate::stores::navigation::{OpenModal, ViewFocus, ViewType};
 use crate::stores::platform_filter::PlatformCounts;
+use crate::stores::AppEvent;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::trends::queue_summary_icons;
+use crate::views::view_shell::ViewShell;
 
 use feed_state::LaunchpadFeedState;
 use launchpad_card::{render_launchpad_card, LaunchpadCardHandlers, LaunchpadCardProps};
@@ -45,6 +50,78 @@ fn sort_label_key(mode: LaunchpadSortMode) -> &'static str {
     }
 }
 
+/// 广场卡片栅格单列最小宽度（对齐基线 `grid-template-columns: repeat(auto-fill, minmax(320px, 1fr))`）。
+pub const LAUNCHPAD_CARD_MIN_WIDTH: f32 = 320.0;
+const LAUNCHPAD_GRID_GAP: f32 = 12.0;
+
+/// 按容器宽度计算 `minmax(320px, 1fr)` 自适应列数（至少 1 列）。
+pub fn launchpad_grid_columns(width_px: f32) -> usize {
+    let cols =
+        ((width_px + LAUNCHPAD_GRID_GAP) / (LAUNCHPAD_CARD_MIN_WIDTH + LAUNCHPAD_GRID_GAP)).floor();
+    (cols.max(1.0)) as usize
+}
+
+/// 自适应列宽卡片栅格：每行 `cols` 个等宽槽位，末行以空槽补齐保持列宽一致。
+fn adaptive_card_grid(
+    id: &'static str,
+    items: Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let initial = launchpad_grid_columns(f32::from(window.viewport_size().width));
+    let cols_state = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, _| initial);
+    let cols = (*cols_state.read(cx)).max(1);
+    let probe = canvas(
+        move |bounds, _, cx| {
+            let next = launchpad_grid_columns(f32::from(bounds.size.width));
+            if *cols_state.read(cx) != next {
+                let st = cols_state.clone();
+                cx.defer(move |cx| {
+                    st.update(cx, |c, cx| {
+                        if *c != next {
+                            *c = next;
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h(px(0.0));
+
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut iter = items.into_iter().peekable();
+    while iter.peek().is_some() {
+        let mut row: Vec<AnyElement> = iter
+            .by_ref()
+            .take(cols)
+            .map(|el| div().flex_1().min_w_0().child(el).into_any_element())
+            .collect();
+        while row.len() < cols {
+            row.push(div().flex_1().min_w_0().into_any_element());
+        }
+        rows.push(
+            div()
+                .w_full()
+                .flex()
+                .gap(px(LAUNCHPAD_GRID_GAP))
+                .children(row)
+                .into_any_element(),
+        );
+    }
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(LAUNCHPAD_GRID_GAP))
+        .child(probe)
+        .children(rows)
+        .into_any_element()
+}
+
 fn open_external_url(url: &str, cx: &App) {
     if let Some(global) = YeziGlobal::try_global(cx) {
         let _ = global.core.system().open_url(url);
@@ -58,8 +135,12 @@ pub struct LaunchpadView {
     initial_load_started: bool,
     highlighted_id: Option<String>,
     focus_clear_seq: u64,
+    /// 深链高亮卡片顶部的窗口坐标（由卡片前置零高 `canvas` 在 prepaint 写入），供主内容区锚点滚动。
+    focus_anchor_top: Rc<Cell<Option<Pixels>>>,
     last_reported_counts: Option<PlatformCounts>,
-    _store_sub: Subscription,
+    /// 上一次观测到的路由活跃态，用于离页时推进图标水位并清空侧栏计数槽。
+    was_active: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl LaunchpadView {
@@ -74,18 +155,39 @@ impl LaunchpadView {
         })
         .detach();
         let store_sub = cx.observe(&app_store, |this, _, cx| {
+            this.sync_route(cx);
             this.report_counts_if_needed(cx);
             cx.notify();
         });
+        // 登录态变化后 viewer 的 Star/顶帖状态随之改变，需强刷清单与讨论脉冲。
+        let event_sub = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
+            if matches!(event, AppEvent::OAuthChanged) && this.initial_load_started {
+                this.load_feed(true, cx);
+            }
+        });
+        let was_active = app_store.read(cx).current_view() == ViewType::Launchpad;
         Self {
             app_store,
             state: LaunchpadFeedState::default(),
             initial_load_started: false,
             highlighted_id: None,
             focus_clear_seq: 0,
+            focus_anchor_top: Rc::new(Cell::new(None)),
             last_reported_counts: None,
-            _store_sub: store_sub,
+            was_active,
+            _subscriptions: vec![store_sub, event_sub],
         }
+    }
+
+    /// 离页时推进广场图标水位（丢弃在途补图）并清空侧栏计数槽；在 store 观察回调中执行，
+    /// 不依赖本视图离屏后不再触发的 `render`。
+    fn sync_route(&mut self, cx: &mut Context<Self>) {
+        let active = self.app_store.read(cx).current_view() == ViewType::Launchpad;
+        if self.was_active && !active {
+            self.last_reported_counts = None;
+            self.advance_icon_gate(cx);
+        }
+        self.was_active = active;
     }
 
     /// 供测试注入广场响应并校验排序、高亮与 ADR-0029 隔离约束。
@@ -98,10 +200,21 @@ impl LaunchpadView {
         cx.notify();
     }
 
-    fn update_icon_gate(&self, gen: u64, cx: &mut Context<Self>) {
+    /// 新一轮加载：推进水位丢弃上一轮在途补图，并在 core 分配 `IconLane::Launchpad` 世代前放开期望世代。
+    fn begin_icon_gate(&self, cx: &mut Context<Self>) {
         if let Some(icon_store) = self.app_store.read(cx).icon_store() {
             icon_store.update(cx, |s, _| {
-                s.set_launchpad_gate(Some(gen));
+                s.advance_launchpad_gate();
+                s.set_launchpad_gate(None);
+            });
+        }
+    }
+
+    /// 绑定 core `get_launchpad_feed` 实际推进的 `IconLane::Launchpad` 世代。
+    fn pin_icon_gate(&self, lane_gen: u64, cx: &mut Context<Self>) {
+        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
+            icon_store.update(cx, |s, _| {
+                s.set_launchpad_gate(Some(lane_gen));
             });
         }
     }
@@ -117,7 +230,7 @@ impl LaunchpadView {
     fn load_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         self.initial_load_started = true;
         let gen = self.state.begin_load(force_refresh);
-        self.update_icon_gate(gen, cx);
+        self.begin_icon_gate(cx);
         cx.notify();
 
         let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
@@ -127,13 +240,17 @@ impl LaunchpadView {
         };
         spawn_core(
             cx,
-            async move { core.launchpad().get_launchpad_feed(force_refresh).await },
-            move |this, res, cx| {
+            async move {
+                let res = core.launchpad().get_launchpad_feed(force_refresh).await;
+                (res, IconLane::Launchpad.current())
+            },
+            move |this, (res, lane_gen), cx| {
                 if gen != this.state.feed_gen {
                     return;
                 }
                 match res {
                     Ok(feed) => {
+                        this.pin_icon_gate(lane_gen, cx);
                         this.state.apply_feed_response(gen, feed);
                         this.consume_focus_id_if_ready(cx);
                         this.preheat_and_backfill(cx);
@@ -181,23 +298,24 @@ impl LaunchpadView {
         if dedup.is_empty() {
             return;
         }
-        // ADR-0029：绝不写入 full_catalog_apps / 亲和力，仅用于本页平台标签懒补齐与图标下载。
+        // ADR-0029：绝不写入 full_catalog_apps / 亲和力，仅用于本页平台标签懒补齐与图标下载；
+        // 回填结果写回本页 Feed 副本。
+        let weak_view = cx.entity().downgrade();
+        let gen = self.state.feed_gen;
         self.app_store.update(cx, |s, cx| {
-            s.lazy_backfill_platforms(&dedup, false, cx);
-        });
-        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
-            let owned_pairs: Vec<(String, String)> = dedup
-                .iter()
-                .map(|app| (app.core.id.clone(), app.core.icon.clone()))
-                .collect();
-            icon_store.update(cx, |s, cx| {
-                let refs: Vec<(&str, &str)> = owned_pairs
-                    .iter()
-                    .map(|(id, icon)| (id.as_str(), icon.as_str()))
-                    .collect();
-                s.queue_assembled_row_icons(&refs, cx);
+            s.lazy_backfill_platforms_then(&dedup, false, cx, move |_, outcome, cx| {
+                let patched = outcome.patched.clone();
+                cx.defer(move |cx| {
+                    let _ = weak_view.update(cx, |view, cx| {
+                        if view.state.apply_platform_backfill(gen, &patched) {
+                            view.report_counts_if_needed(cx);
+                            cx.notify();
+                        }
+                    });
+                });
             });
-        }
+        });
+        queue_summary_icons(&self.app_store, &dedup, cx);
     }
 
     fn consume_focus_id_if_ready(&mut self, cx: &mut Context<Self>) {
@@ -221,6 +339,7 @@ impl LaunchpadView {
         }
 
         self.highlighted_id = Some(normalize_id(&focus_id));
+        self.request_focus_scroll(cx);
         self.focus_clear_seq = self.focus_clear_seq.saturating_add(1);
         let seq = self.focus_clear_seq;
         cx.spawn(async move |this, cx| {
@@ -233,6 +352,19 @@ impl LaunchpadView {
             });
         })
         .detach();
+    }
+
+    /// 请求主内容区在高亮卡片完成布局后滚动定位到该卡片。
+    fn request_focus_scroll(&self, cx: &mut Context<Self>) {
+        self.focus_anchor_top.set(None);
+        let anchor = Rc::clone(&self.focus_anchor_top);
+        cx.defer(move |cx| {
+            if let Some(shell) = ViewShell::try_global(cx) {
+                shell.update(cx, |shell, cx| {
+                    shell.scroll_to_anchor_after_render(move |_, _| anchor.get(), cx);
+                });
+            }
+        });
     }
 
     fn require_login_or_proceed(&self, cx: &mut Context<Self>) -> bool {
@@ -401,10 +533,6 @@ impl LaunchpadView {
     fn ensure_active_load(&mut self, cx: &mut Context<Self>) {
         let is_active = self.app_store.read(cx).current_view() == ViewType::Launchpad;
         if !is_active {
-            if self.last_reported_counts.is_some() {
-                self.last_reported_counts = None;
-                self.advance_icon_gate(cx);
-            }
             return;
         }
         if !self.initial_load_started {
@@ -511,8 +639,32 @@ impl LaunchpadView {
     }
 }
 
+/// 为深链高亮卡片前置零高探针，在 prepaint 记录卡片顶部窗口坐标供锚点滚动使用。
+fn with_focus_anchor(
+    card: AnyElement,
+    focused: bool,
+    anchor: &Rc<Cell<Option<Pixels>>>,
+) -> AnyElement {
+    if !focused {
+        return card;
+    }
+    let anchor = Rc::clone(anchor);
+    div()
+        .w_full()
+        .child(
+            canvas(
+                move |bounds, _, _| anchor.set(Some(bounds.origin.y)),
+                |_, _, _, _| {},
+            )
+            .w_full()
+            .h(px(0.0)),
+        )
+        .child(card)
+        .into_any_element()
+}
+
 impl Render for LaunchpadView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_active_load(cx);
 
         let locale = self.app_store.read(cx).library.settings.language;
@@ -548,7 +700,8 @@ impl Render for LaunchpadView {
             preview_disabled: false,
         };
 
-        let show_recent_count = !self.state.loading && self.state.error.is_none();
+        let counts_ready = !self.state.loading && self.state.error.is_none();
+        let platform_empty = self.app_store.read(cx).platform_filter.is_empty();
 
         let sort_options: Vec<SegmentedOption<LaunchpadSortMode>> = SORT_MODES
             .iter()
@@ -595,7 +748,7 @@ impl Render for LaunchpadView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(20.0))
+                                    .text_size(theme.typography.xl)
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(palette.text_primary)
                                     .child(t(locale, "launchpad.title")),
@@ -603,7 +756,7 @@ impl Render for LaunchpadView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(theme.typography.sm)
                             .text_color(palette.text_tertiary)
                             .child(t(locale, "launchpad.subtitle")),
                     ),
@@ -630,6 +783,16 @@ impl Render for LaunchpadView {
         let stale_banner = is_stale.then(|| {
             StatusBanner::new(NoticeTone::Warning, t(locale, "launchpad.stale_notice"))
                 .icon(YeziIcon::WifiOff)
+                .action(
+                    Button::new("launchpad-stale-refresh")
+                        .secondary()
+                        .xsmall()
+                        .compact()
+                        .label(t(locale, "launchpad.refresh"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_feed(true, cx);
+                        })),
+                )
         });
 
         let error_banner = self.state.error.as_ref().map(|err_msg| {
@@ -666,16 +829,12 @@ impl Render for LaunchpadView {
                         })),
                 )
                 .into_any_element()
-        } else if total_unfiltered == 0 {
-            EmptyState::new()
-                .icon(YeziIcon::Rocket)
-                .title(t(locale, "launchpad.empty_title"))
-                .description(t(locale, "launchpad.empty_desc"))
-                .into_any_element()
-        } else if spotlight.is_empty() && recent_items.is_empty() {
+        } else if platform_empty
+            || (total_unfiltered > 0 && spotlight.is_empty() && recent_items.is_empty())
+        {
             FilterEmptyState::new(
+                "launchpad-filter-reset",
                 t(locale, "launchpad.filter_empty_title"),
-                t(locale, "launchpad.filter_empty_desc"),
                 t(locale, "launchpad.reset_device_filter"),
                 cx.listener(|this, _, _, cx| {
                     this.app_store.update(cx, |s, cx| {
@@ -683,7 +842,15 @@ impl Render for LaunchpadView {
                     });
                 }),
             )
+            .icon(YeziIcon::Rocket)
+            .description(t(locale, "launchpad.filter_empty_desc"))
             .into_any_element()
+        } else if total_unfiltered == 0 {
+            EmptyState::new()
+                .icon(YeziIcon::Rocket)
+                .title(t(locale, "launchpad.empty_title"))
+                .description(t(locale, "launchpad.empty_desc"))
+                .into_any_element()
         } else {
             let store_ref = &self.app_store;
             let spotlight_cards: Vec<AnyElement> = spotlight
@@ -693,7 +860,7 @@ impl Render for LaunchpadView {
                         .highlighted_id
                         .as_deref()
                         .is_some_and(|h| h == normalize_id(&entry.summary.core.id));
-                    render_launchpad_card(
+                    let card = render_launchpad_card(
                         LaunchpadCardProps {
                             entry,
                             section: "spotlight",
@@ -704,7 +871,8 @@ impl Render for LaunchpadView {
                         store_ref,
                         &handlers,
                         cx,
-                    )
+                    );
+                    with_focus_anchor(card, focused, &self.focus_anchor_top)
                 })
                 .collect();
 
@@ -715,7 +883,7 @@ impl Render for LaunchpadView {
                         .highlighted_id
                         .as_deref()
                         .is_some_and(|h| h == normalize_id(&entry.summary.core.id));
-                    render_launchpad_card(
+                    let card = render_launchpad_card(
                         LaunchpadCardProps {
                             entry,
                             section: "recent",
@@ -726,20 +894,28 @@ impl Render for LaunchpadView {
                         store_ref,
                         &handlers,
                         cx,
-                    )
+                    );
+                    with_focus_anchor(card, focused, &self.focus_anchor_top)
                 })
                 .collect();
 
             let text_tertiary = palette.text_tertiary;
             let text_primary = palette.text_primary;
+            let section_title_size = theme.typography.md;
+            let spotlight_count = spotlight_cards.len();
+            let recent_count = recent_cards.len();
+            let spotlight_grid = (!spotlight_cards.is_empty()).then(|| {
+                adaptive_card_grid("launchpad-spotlight-grid", spotlight_cards, window, cx)
+            });
+            let recent_grid = (!recent_cards.is_empty())
+                .then(|| adaptive_card_grid("launchpad-recent-grid", recent_cards, window, cx));
 
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(20.0))
-                .when(!spotlight_cards.is_empty(), |this| {
-                    let count = spotlight_cards.len();
+                .when_some(spotlight_grid, |this, grid| {
                     this.child(
                         div()
                             .w_full()
@@ -758,21 +934,19 @@ impl Render for LaunchpadView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(15.0))
+                                            .text_size(section_title_size)
                                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                                             .text_color(text_primary)
                                             .child(t(locale, "launchpad.spotlight_title")),
                                     )
-                                    .child(CountBadge::new(count)),
+                                    .when(counts_ready, |this| {
+                                        this.child(CountBadge::new(spotlight_count))
+                                    }),
                             )
-                            .child(
-                                FeaturedCardGrid::new("launchpad-spotlight-grid", spotlight_cards)
-                                    .variant(FeaturedGridVariant::Standard),
-                            ),
+                            .child(grid),
                     )
                 })
-                .when(!recent_cards.is_empty(), |this| {
-                    let count = recent_cards.len();
+                .when_some(recent_grid, |this, grid| {
                     this.child(
                         div()
                             .w_full()
@@ -794,21 +968,18 @@ impl Render for LaunchpadView {
                                             .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(15.0))
+                                                    .text_size(section_title_size)
                                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                                                     .text_color(text_primary)
                                                     .child(t(locale, "launchpad.recent_title")),
                                             )
-                                            .when(show_recent_count, |this| {
-                                                this.child(CountBadge::new(count))
+                                            .when(counts_ready, |this| {
+                                                this.child(CountBadge::new(recent_count))
                                             }),
                                     )
                                     .child(sort_tabs),
                             )
-                            .child(
-                                FeaturedCardGrid::new("launchpad-recent-grid", recent_cards)
-                                    .variant(FeaturedGridVariant::Standard),
-                            ),
+                            .child(grid),
                     )
                 })
                 .into_any_element()
@@ -953,6 +1124,127 @@ mod tests {
         );
         view.read_with(cx, |v, _| {
             assert!(!v.state.feed.as_ref().unwrap().items[0].viewer_has_starred);
+        });
+    }
+    #[test]
+    fn launchpad_grid_columns_follow_minmax_320() {
+        assert_eq!(launchpad_grid_columns(200.0), 1);
+        assert_eq!(launchpad_grid_columns(651.0), 1);
+        assert_eq!(launchpad_grid_columns(652.0), 2);
+        assert_eq!(launchpad_grid_columns(1000.0), 3);
+        assert_eq!(launchpad_grid_columns(1600.0), 4);
+    }
+
+    #[test]
+    fn feed_state_keeps_pulse_node_id_backfills_platforms_and_drops_stale_gen() {
+        use yezi_core::launchpad::LaunchpadPulseItem;
+        let mut state = LaunchpadFeedState::default();
+        let stale_gen = state.begin_load(false);
+        let gen = state.begin_load(false);
+        let feed = LaunchpadFeedResponse {
+            spotlight: vec![],
+            items: vec![make_entry("alice/tool-one", false, &[])],
+            discussions_repo: String::new(),
+            submit_issue_url: String::new(),
+            submit_web_url: String::new(),
+            generated_at: None,
+            cached_at: None,
+            is_stale: false,
+        };
+        assert!(!state.apply_feed_response(stale_gen, feed.clone()));
+        assert!(state.apply_feed_response(gen, feed));
+
+        let pulse = LaunchpadPulseItem {
+            id: "alice/tool-one".to_string(),
+            discussion_repo: "yezi/discussions".to_string(),
+            discussion_number: 5,
+            discussion_node_id: Some("D_node".to_string()),
+            discussion_upvotes: Some(9),
+            discussion_comments_count: None,
+            viewer_has_upvoted: None,
+            stars: None,
+            forks: None,
+            latest_version: None,
+            viewer_has_starred: None,
+        };
+        assert!(state.apply_pulse_items(gen, &[pulse], &state.capture_mutation_versions()));
+        let entry = &state.feed.as_ref().unwrap().items[0];
+        assert_eq!(entry.discussion_node_id.as_deref(), Some("D_node"));
+        assert_eq!(entry.discussion_upvotes, 9);
+
+        let mut patched = std::collections::HashMap::new();
+        patched.insert("alice/tool-one".to_string(), vec!["windows".to_string()]);
+        assert!(!state.apply_platform_backfill(stale_gen, &patched));
+        assert!(state.apply_platform_backfill(gen, &patched));
+        assert_eq!(
+            state.feed.as_ref().unwrap().items[0].summary.core.platforms,
+            vec!["windows".to_string()]
+        );
+    }
+
+    #[gpui::test]
+    fn launchpad_view_renders_spotlight_stale_and_filter_empty_and_cleans_up_off_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{size, VisualTestContext};
+        use gpui_component::Root;
+
+        let (store, view, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| s.open_launchpad_item("alice/tool-one", cx));
+            let mut slot = None;
+            let st = store.clone();
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let v = cx.new(|cx| LaunchpadView::new(st, cx));
+                    slot = Some(v.clone());
+                    cx.new(|cx| Root::new(v, window, cx))
+                })
+                .unwrap();
+            (store, slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1200.0), px(800.0)));
+        view.update(&mut vcx, |v, cx| {
+            v.set_test_feed(
+                LaunchpadFeedResponse {
+                    spotlight: vec![make_entry("alice/tool-spotlight", true, &["windows"])],
+                    items: vec![make_entry("alice/tool-one", false, &["windows"])],
+                    discussions_repo: "yezi/discussions".to_string(),
+                    submit_issue_url: String::new(),
+                    submit_web_url: String::new(),
+                    generated_at: None,
+                    cached_at: None,
+                    is_stale: true,
+                },
+                cx,
+            );
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(&mut vcx);
+        view.read_with(&vcx, |v, _| {
+            assert_eq!(v.highlighted_id.as_deref(), Some("alice/tool-one"));
+            assert!(v.focus_anchor_top.get().is_some());
+        });
+
+        store.update(&mut vcx, |s, cx| {
+            s.set_selected_platforms(std::collections::BTreeSet::new(), cx);
+        });
+        draw(&mut vcx);
+
+        store.update(&mut vcx, |s, cx| s.navigate(ViewType::Trends, cx));
+        vcx.run_until_parked();
+        view.read_with(&vcx, |v, _| {
+            assert!(!v.was_active);
+            assert!(v.last_reported_counts.is_none());
         });
     }
 }
