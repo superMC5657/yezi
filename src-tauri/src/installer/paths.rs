@@ -780,9 +780,7 @@ fn collect_windows_uninstall_candidates() -> Vec<RegUninstallCandidate> {
                 display_name: app_key
                     .get_value::<String, _>("DisplayName")
                     .unwrap_or_default(),
-                install_location: app_key
-                    .get_value::<String, _>("InstallLocation")
-                    .ok(),
+                install_location: app_key.get_value::<String, _>("InstallLocation").ok(),
                 display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
                 uninstall_string: uninst,
             });

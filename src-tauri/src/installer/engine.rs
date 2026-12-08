@@ -346,7 +346,12 @@ impl InstallEngine {
                 },
             ) if ex.version_source == VersionSource::Auto && !ex.version.trim().is_empty() => {
                 let path = ex.install_path.clone();
-                let pkg_names = linux_package_candidates(state, &detail.core.id, &detail.core.repo, &detail.core.name);
+                let pkg_names = linux_package_candidates(
+                    state,
+                    &detail.core.id,
+                    &detail.core.repo,
+                    &detail.core.name,
+                );
                 let kind_c = kind.clone();
                 super::run_blocking(move || {
                     read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
@@ -762,8 +767,7 @@ impl InstallEngine {
                 if *verify_static_version {
                     let after_static = if !resolved_path.is_empty() {
                         let p = resolved_path.clone();
-                        let pkg_names =
-                            linux_package_candidates(state, &app_id, &repo, &app_name);
+                        let pkg_names = linux_package_candidates(state, &app_id, &repo, &app_name);
                         let kind_c = kind.clone();
                         super::run_blocking(move || {
                             read_static_version_for_app(&p, Some(&kind_c), &pkg_names)
