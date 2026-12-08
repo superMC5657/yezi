@@ -8,7 +8,7 @@ use crate::mirror::MirrorManager;
 use crate::{models, now_secs, z_log, AppState};
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
 tokio::task_local! {
@@ -25,6 +25,8 @@ pub(crate) struct RuntimeSignals {
 }
 
 impl RuntimeSignals {
+    /// 仅事件总线、无落库/吊销通道的信号路由（单测内手工构造 `AppState` 使用）。
+    #[cfg(test)]
     pub(crate) fn with_hub(events: Arc<EventHub>) -> Self {
         Self {
             events,
@@ -79,7 +81,8 @@ pub struct BootstrapOptions {
     pub log_dir: Option<PathBuf>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
-    /// 是否启动后台协程（配额落库、401 吊销、静默清单同步、限额探针与画像同步）。
+    /// 是否启动联网后台协程（静默清单同步、限额探针与画像同步）。
+    /// 配额落库与 401 吊销信号协程不受此开关影响，始终随运行时启动，避免信号静默空转。
     pub background_tasks: bool,
     /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
     pub register_protocol: bool,
@@ -238,6 +241,8 @@ pub struct CoreRuntime {
     pub channel: String,
     signals: RuntimeSignals,
     protocol_registered: bool,
+    /// 关停信号：随 `CoreRuntime` Drop 关闭，联网后台协程据此提前退出并释放 `AppState`。
+    _shutdown: tokio::sync::watch::Sender<()>,
     _logger_guard: Option<z_log::LoggerGuard>,
 }
 
@@ -321,16 +326,10 @@ impl CoreRuntime {
         let mirror_summary = mirror.active_summary();
 
         let events = Arc::new(EventHub::default());
-        let (signals, worker_rxs) = if opts.background_tasks {
-            let (quota_tx, quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
-            let (auth_tx, auth_rx) = mpsc::unbounded_channel::<()>();
-            (
-                RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx),
-                Some((quota_rx, auth_rx)),
-            )
-        } else {
-            (RuntimeSignals::with_hub(Arc::clone(&events)), None)
-        };
+        let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
+        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<()>();
+        let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
@@ -370,7 +369,9 @@ impl CoreRuntime {
             false
         };
 
-        if let Some((mut quota_rx, mut auth_rx)) = worker_rxs {
+        // 信号工作协程：发送端仅存于 `AppState`/`CoreRuntime` 的 `RuntimeSignals`，
+        // 二者释放后通道关闭、协程退出；吊销协程只持 `Weak<AppState>`，不构成引用环。
+        {
             let quota_hub = Arc::clone(&events);
             let db_for_quota = Arc::clone(&db_arc);
             opts.tokio.spawn(async move {
@@ -388,75 +389,83 @@ impl CoreRuntime {
             });
 
             let auth_hub = Arc::clone(&events);
-            let db_for_auth = Arc::clone(&db_arc);
-            let state_for_auth = Arc::clone(&state);
+            let weak_state: Weak<AppState> = Arc::downgrade(&state);
             opts.tokio.spawn(async move {
                 while auth_rx.recv().await.is_some() {
-                    if let Ok(db) = db_for_auth.lock() {
+                    let Some(state) = weak_state.upgrade() else {
+                        break;
+                    };
+                    if let Ok(db) = state.db.lock() {
                         let _ = crate::oauth::revoke_oauth_session(
                             &db,
-                            &state_for_auth.github_token,
+                            &state.github_token,
                             crate::oauth::RevokeReason::AuthExpired401,
                         );
                     }
+                    drop(state);
                     auth_hub.emit(CoreEvent::OAuthExpired);
                 }
             });
+        }
 
+        if opts.background_tasks {
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
             let signals_for_sync = signals.clone();
+            let mut shutdown_sync = shutdown_rx.clone();
             opts.tokio.spawn(async move {
-                signals_for_sync
-                    .scope(async move {
-                        if let Ok(res) =
-                            crate::services::run_sync_catalog(&state_for_sync, false).await
-                        {
-                            if res.updated {
-                                state_for_sync
-                                    .startup_catalog_synced
-                                    .store(true, std::sync::atomic::Ordering::Release);
-                                sync_hub.emit(CoreEvent::CatalogSynced);
-                            }
+                let work = signals_for_sync.scope(async move {
+                    if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await
+                    {
+                        if res.updated {
+                            state_for_sync
+                                .startup_catalog_synced
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            sync_hub.emit(CoreEvent::CatalogSynced);
                         }
-                    })
-                    .await;
+                    }
+                });
+                tokio::select! {
+                    _ = work => {}
+                    _ = shutdown_sync.changed() => {}
+                }
             });
 
             let init_token = saved_token;
             let db_for_startup_affinity = Arc::clone(&db_arc);
             let signals_for_probe = signals.clone();
+            let mut shutdown_probe = shutdown_rx;
             opts.tokio.spawn(async move {
-                signals_for_probe
-                    .clone()
-                    .scope(async move {
-                        crate::probe_and_announce_rate_limit_with(
-                            Some(&signals_for_probe),
-                            init_token.as_deref(),
-                        )
-                        .await;
-                        if let Some(ref tok) = init_token {
-                            let should_sync = db_for_startup_affinity
-                                .lock()
-                                .ok()
-                                .map(|db| {
-                                    CatalogService::should_sync_affinity(&db, crate::now_secs())
-                                })
-                                .unwrap_or(false);
-                            if should_sync
-                                && CatalogService::sync_github_affinity_signals_bg(
-                                    &db_for_startup_affinity,
-                                    tok,
-                                    None,
-                                )
-                                .await
-                                .is_ok()
-                            {
-                                signals_for_probe.notify_affinity_updated();
-                            }
-                        }
-                    })
+                let probe_scope = signals_for_probe.clone();
+                let work = probe_scope.scope(async move {
+                    crate::probe_and_announce_rate_limit_with(
+                        Some(&signals_for_probe),
+                        init_token.as_deref(),
+                    )
                     .await;
+                    if let Some(ref tok) = init_token {
+                        let should_sync = db_for_startup_affinity
+                            .lock()
+                            .ok()
+                            .map(|db| CatalogService::should_sync_affinity(&db, crate::now_secs()))
+                            .unwrap_or(false);
+                        if should_sync
+                            && CatalogService::sync_github_affinity_signals_bg(
+                                &db_for_startup_affinity,
+                                tok,
+                                None,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            signals_for_probe.notify_affinity_updated();
+                        }
+                    }
+                });
+                tokio::select! {
+                    _ = work => {}
+                    _ = shutdown_probe.changed() => {}
+                }
             });
         }
 
@@ -467,6 +476,7 @@ impl CoreRuntime {
             channel,
             signals,
             protocol_registered,
+            _shutdown: shutdown_tx,
             _logger_guard: logger_guard,
         }))
     }
@@ -919,6 +929,90 @@ mod tests {
         }
         assert!(saw_expired, "expected CoreEvent::OAuthExpired");
         assert!(saw_quota, "expected CoreEvent::QuotaUpdated");
+    }
+
+    #[tokio::test]
+    async fn dropping_core_runtime_stops_background_tasks_and_releases_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), true)).unwrap();
+        let weak_state = Arc::downgrade(&rt.state);
+        let weak_db = Arc::downgrade(&rt.state.db);
+        let weak_events = Arc::downgrade(&rt.events);
+        drop(rt);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while weak_db.strong_count() > 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(weak_state.strong_count(), 0, "AppState must be released");
+        assert_eq!(
+            weak_events.strong_count(),
+            0,
+            "signal workers must exit and release EventHub"
+        );
+        assert_eq!(
+            weak_db.strong_count(),
+            0,
+            "SQLite handle must be released after CoreRuntime drop"
+        );
+    }
+
+    #[tokio::test]
+    async fn signals_are_handled_even_without_background_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        {
+            let db = rt.state.db().unwrap();
+            crate::oauth::save_oauth_session(&db, "gho_no_bg", None);
+        }
+        *rt.state.github_token.lock().unwrap() = Some("gho_no_bg".to_string());
+        let mut rec = EventRecorder::new(&rt.events);
+
+        rt.notify_auth_expired();
+        let ev = rec.recv_timeout(Duration::from_millis(500)).await;
+        assert!(matches!(ev, Some(CoreEvent::OAuthExpired)));
+        assert!(rt.state.github_token.lock().unwrap().is_none());
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "7".parse().unwrap());
+        headers.insert("x-ratelimit-limit", "60".parse().unwrap());
+        rt.notify_rate_limit("api.github.com", &headers);
+        let ev = rec.recv_timeout(Duration::from_millis(500)).await;
+        assert!(
+            matches!(ev, Some(CoreEvent::QuotaUpdated(q)) if q.rate_limit_remaining == Some(7))
+        );
+    }
+
+    #[tokio::test]
+    async fn finished_install_is_terminal_and_not_revived_by_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+
+        for (id, outcome, expected) in [
+            ("acme/ok", Ok::<(), String>(()), "verified"),
+            ("acme/bad", Err("installer exited 1".to_string()), "error"),
+        ] {
+            let (guard, _rx) = rt.state.downloads.register(id);
+            rt.state
+                .downloads
+                .record_progress(&DownloadProgressPayload {
+                    task_id: id.to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    speed_bytes_per_sec: 0,
+                    state: "installing".to_string(),
+                    message: None,
+                    file_name: Some("pkg.exe".to_string()),
+                });
+            drop(guard);
+            crate::services::installer_install::record_install_outcome(
+                &rt.state, id, "pkg.exe", true, &outcome,
+            );
+            let snap = rt.resync_snapshot();
+            let task = snap.downloads.iter().find(|d| d.task_id == id).unwrap();
+            assert_eq!(task.state, expected);
+            assert!(task.is_terminal(), "{id} must be terminal after install");
+        }
     }
 
     #[tokio::test]
