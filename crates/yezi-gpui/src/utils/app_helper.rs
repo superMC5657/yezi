@@ -2,7 +2,6 @@
 
 use crate::assets::YeziIcon;
 use crate::stores::PlatformId;
-use std::cmp::Ordering;
 use yezi_core::models::ReleaseAsset;
 
 /// 平台枚举到内置 SVG 图标的映射。
@@ -400,7 +399,7 @@ pub fn format_homepage_display(url: &str) -> String {
         .to_string()
 }
 
-/// 比较版本或排序时辅助：与 `std::cmp::Ordering` 搭配使用。
+/// 将 Unix 秒级时间戳格式化为 UTC `HH:MM`。
 pub fn format_cached_time_hhmm(epoch_secs: i64) -> String {
     let secs_in_day = epoch_secs.rem_euclid(86_400);
     let h = secs_in_day / 3600;
@@ -415,11 +414,6 @@ pub fn strip_version_prefix(v: &str) -> &str {
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed)
-}
-
-#[allow(dead_code)]
-fn _cmp_dummy() -> Ordering {
-    Ordering::Equal
 }
 
 #[cfg(test)]

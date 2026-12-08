@@ -24,7 +24,6 @@ use gpui::{
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::v_flex;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
@@ -812,9 +811,6 @@ impl Render for AppDetailModal {
             .body(body)
     }
 }
-
-#[allow(dead_code)]
-fn _keep_hashmap_import(_: HashMap<String, String>) {}
 
 #[cfg(test)]
 mod tests {

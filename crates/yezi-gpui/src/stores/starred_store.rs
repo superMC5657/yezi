@@ -4,7 +4,7 @@
 //! - 登出、401 失效或切换账号时立即清空所有 `@me:` 私有内存缓存及关联卡片；
 //! - 持久化选项改存 SQLite `ui_prefs`（`ui.starred.opts`）。
 
-use crate::stores::search_store::{SearchListCache, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS};
+use crate::stores::search_store::{SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use yezi_core::db::UI_PREF_STARRED_OPTS;
@@ -216,8 +216,6 @@ pub struct StarredSessionStore {
     last_seen_login: Option<String>,
     page_cache: HashMap<String, StarredPageEntry>,
     cards: HashMap<String, AppSummary>,
-    /// 供 `SearchListCache` 保持同语义的辅助计数（可选，主要通过 `page_cache` 维护）。
-    _marker: std::marker::PhantomData<SearchListCache>,
 }
 
 impl StarredSessionStore {

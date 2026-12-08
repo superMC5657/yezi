@@ -6,7 +6,7 @@ pub async fn get_trend_board(
     board: crate::trends::models::TrendBoardId,
     language: Option<String>,
     category: Option<String>,
-    force_refresh: Option<bool>,
+    force_refresh: bool,
 ) -> crate::AppResult<crate::trends::models::TrendBoardResponse> {
     state
         .scope(crate::trends::get_trend_board(
@@ -14,7 +14,7 @@ pub async fn get_trend_board(
             board.as_str(),
             language.as_deref(),
             category.as_deref(),
-            force_refresh.unwrap_or(false),
+            force_refresh,
         ))
         .await
 }
@@ -43,13 +43,13 @@ pub fn save_search_list_cache(
     cache_key: String,
     norm_query: String,
     payload_json: String,
-    has_private: Option<bool>,
+    has_private: bool,
 ) -> crate::AppResult<()> {
     let db = state.db()?;
     Ok(db.save_search_list_cache(
         &cache_key,
         &norm_query,
         &payload_json,
-        has_private.unwrap_or(false),
+        has_private,
     )?)
 }

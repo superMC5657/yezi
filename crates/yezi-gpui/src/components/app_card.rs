@@ -11,7 +11,7 @@ use crate::stores::{is_summary_platform_loading, AppStore, OpenModal, PlatformId
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, uniform_list, AnyElement, App,
-    ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
+    ElementId, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, UniformListScrollHandle, Window,
 };
@@ -1510,10 +1510,6 @@ impl RenderOnce for FeaturedCardGrid {
 pub fn installed_id_set_from_store(store: &AppStore) -> HashSet<String> {
     store.library.installed_id_set()
 }
-
-/// 占位保留的 ClickEvent 辅助签名，避免未使用导入警告。
-#[allow(dead_code)]
-fn _touch_click(_: &ClickEvent) {}
 
 #[cfg(test)]
 mod tests {

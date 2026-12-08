@@ -7,7 +7,6 @@ use thiserror::Error;
 pub enum AppErrorKind {
     UnverifiedChecksum,
     InvalidInput,
-    NotFound,
     Database,
     Io,
     Json,
@@ -26,9 +25,6 @@ pub enum AppError {
 
     #[error("{0}")]
     InvalidInput(String),
-
-    #[error("{0}")]
-    NotFound(String),
 
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
@@ -59,15 +55,10 @@ impl AppError {
         Self::InvalidInput(msg.into())
     }
 
-    pub fn not_found(msg: impl Into<String>) -> Self {
-        Self::NotFound(msg.into())
-    }
-
     pub fn kind(&self) -> AppErrorKind {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
-            Self::NotFound(_) => AppErrorKind::NotFound,
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
             Self::Json(_) => AppErrorKind::Json,
