@@ -26,11 +26,6 @@ pub const ASSET_CACHE_MAX_ENTRIES: usize = 120;
 /// 远端图标获取失败退避时长（秒）。
 pub const ICON_PRELOAD_BACKOFF_SECS: u64 = 30;
 
-/// 归一化图标应用标识（委托 `yezi_core::forge::canonical_lookup_id`）。
-pub fn normalize_icon_id(id: &str) -> String {
-    canonical_lookup_id(id)
-}
-
 /// 仅 `http://` 与 `https://` 视为可交由后端落盘的远端链接。
 pub fn is_remote_http_url(raw: &str) -> bool {
     let lower = raw.trim().to_ascii_lowercase();
@@ -335,7 +330,7 @@ impl IconStore {
 
     /// 读取规范化后的图标缓存条目。
     pub fn entry(&self, id: &str) -> Option<&IconEntry> {
-        let key = normalize_icon_id(id);
+        let key = canonical_lookup_id(id);
         if key.is_empty() {
             return None;
         }
@@ -373,7 +368,7 @@ impl IconStore {
         if !is_remote_http_url(trimmed) {
             return false;
         }
-        if let Some(id) = app_id.map(normalize_icon_id).filter(|s| !s.is_empty()) {
+        if let Some(id) = app_id.map(canonical_lookup_id).filter(|s| !s.is_empty()) {
             if self.is_explicit_badge(&id) {
                 return false;
             }
@@ -581,7 +576,7 @@ impl IconStore {
         args: AdmitIconHitArgs,
         cx: &mut Context<Self>,
     ) -> AdmitIconHitResult {
-        let target_id = normalize_icon_id(&args.id);
+        let target_id = canonical_lookup_id(&args.id);
         if target_id.is_empty() {
             return AdmitIconHitResult::rejected(target_id, AdmitRejectReason::EmptyId, 0);
         }
@@ -830,7 +825,7 @@ impl IconStore {
             }
             return self.admit_icon_hit(args, cx);
         }
-        AdmitIconHitResult::rejected(normalize_icon_id(app_id), AdmitRejectReason::EmptyNoop, 0)
+        AdmitIconHitResult::rejected(canonical_lookup_id(app_id), AdmitRejectReason::EmptyNoop, 0)
     }
 
     /// 针对已有远端图标 URL 的列表行触发按需落盘（同 URL 自动防重与单飞）。
@@ -844,7 +839,7 @@ impl IconStore {
         if !is_remote_http_url(trimmed) {
             return false;
         }
-        let norm_id = app_id.map(normalize_icon_id).unwrap_or_default();
+        let norm_id = app_id.map(canonical_lookup_id).unwrap_or_default();
         if !norm_id.is_empty() && self.is_explicit_badge(&norm_id) {
             return false;
         }
@@ -899,7 +894,7 @@ impl IconStore {
 
     /// 当已入库路径在磁盘被 core LRU 淘汰或 GPUI 解码失败时，清除坏条目并仅重请一次。
     pub fn report_decode_failure(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let key = normalize_icon_id(id);
+        let key = canonical_lookup_id(id);
         if key.is_empty() {
             return false;
         }

@@ -10,8 +10,7 @@ use crate::modals::ModalShell;
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::collection_share::{
-    build_collection_markdown, encode_collection_deeplink, COLLECTION_DEFAULT_PRESELECT,
-    COLLECTION_WARN_DEEPLINK_LEN,
+    build_collection_markdown, COLLECTION_DEFAULT_PRESELECT, COLLECTION_WARN_DEEPLINK_LEN,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem, Context,
@@ -350,7 +349,7 @@ impl Render for CollectionShareModal {
         let selected_apps = self.selected_apps();
         let selected_ids_vec: Vec<&str> =
             selected_apps.iter().map(|a| a.core.id.as_str()).collect();
-        let deep_link = encode_collection_deeplink(
+        let deep_link = yezi_core::deeplink::build_collection_deeplink(
             &self.title_text,
             Some(self.note_text.as_str()),
             selected_ids_vec,

@@ -264,13 +264,94 @@ pub struct UpdateItem {
     pub icon_bg: Option<String>,
 }
 
+/// 下载/安装任务在核心侧的生命周期状态；序列化为 snake_case 字符串（IPC 与快照契约）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadState {
+    Downloading,
+    Installing,
+    Verified,
+    CompletedUnverified,
+    Cancelled,
+    Error,
+    Tampered,
+}
+
+impl DownloadState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Downloading => "downloading",
+            Self::Installing => "installing",
+            Self::Verified => "verified",
+            Self::CompletedUnverified => "completed_unverified",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+            Self::Tampered => "tampered",
+        }
+    }
+
+    /// 是否为终态（`verified` / `completed_unverified` / `cancelled` / `error` / `tampered`）。
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::Downloading | Self::Installing)
+    }
+
+    /// 是否为成功完成态（`verified` / `completed_unverified`）。
+    pub const fn is_completed(self) -> bool {
+        matches!(self, Self::Verified | Self::CompletedUnverified)
+    }
+
+    /// 是否为失败态（`error` / `tampered`）。
+    pub const fn is_failure(self) -> bool {
+        matches!(self, Self::Error | Self::Tampered)
+    }
+}
+
+impl std::fmt::Display for DownloadState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<&str> for DownloadState {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+#[cfg(test)]
+mod download_state_tests {
+    use super::DownloadState;
+
+    #[test]
+    fn download_state_serializes_as_legacy_snake_case_strings() {
+        for (state, wire) in [
+            (DownloadState::Downloading, "downloading"),
+            (DownloadState::Installing, "installing"),
+            (DownloadState::Verified, "verified"),
+            (DownloadState::CompletedUnverified, "completed_unverified"),
+            (DownloadState::Cancelled, "cancelled"),
+            (DownloadState::Error, "error"),
+            (DownloadState::Tampered, "tampered"),
+        ] {
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            assert_eq!(serde_json::from_str::<DownloadState>(&json).unwrap(), state);
+            assert_eq!(state.as_str(), wire);
+            assert_eq!(
+                state.is_terminal(),
+                !matches!(wire, "downloading" | "installing")
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadProgressPayload {
     pub task_id: String,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
-    pub state: String,
+    pub state: DownloadState,
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
@@ -283,7 +364,7 @@ pub struct DownloadTask {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
-    pub state: String,
+    pub state: DownloadState,
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
@@ -293,10 +374,7 @@ pub struct DownloadTask {
 impl DownloadTask {
     /// 任务是否已进入终态（`verified` / `completed_unverified` / `cancelled` / `error` / `tampered`）。
     pub fn is_terminal(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "verified" | "completed_unverified" | "cancelled" | "error" | "tampered"
-        )
+        self.state.is_terminal()
     }
 }
 
@@ -308,7 +386,7 @@ impl DownloadProgressPayload {
     pub fn emit_state(
         hub: &crate::events::EventHub,
         task_id: &str,
-        state: &str,
+        state: DownloadState,
         message: Option<String>,
         file_name: Option<String>,
     ) {
@@ -317,7 +395,7 @@ impl DownloadProgressPayload {
             downloaded_bytes: 0,
             total_bytes: 0,
             speed_bytes_per_sec: 0,
-            state: state.to_string(),
+            state,
             message,
             file_name,
         }

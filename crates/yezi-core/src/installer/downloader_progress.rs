@@ -65,14 +65,17 @@ pub fn should_skip_download(local_len: u64, local_hash: &str, expected_sha256: &
 }
 
 /// 根据期望 SHA-256 是否存在生成下载终态（`verified` 或 `completed_unverified`）及说明文案。
-pub fn verify_terminal_state(expected_sha256: Option<&str>, actual_hash: &str) -> (String, String) {
+pub fn verify_terminal_state(
+    expected_sha256: Option<&str>,
+    actual_hash: &str,
+) -> (crate::models::DownloadState, String) {
     match expected_sha256 {
         Some(expected) if !expected.trim().is_empty() => (
-            "verified".to_string(),
+            crate::models::DownloadState::Verified,
             format!("已通过官方 SHA-256 完整性校验: {actual_hash}"),
         ),
         _ => (
-            "completed_unverified".to_string(),
+            crate::models::DownloadState::CompletedUnverified,
             format!("上游未提供官方校验清单，已记录本地计算 SHA-256: {actual_hash}"),
         ),
     }
@@ -116,10 +119,10 @@ pub struct SkipDone<'a> {
 impl<'a> SkipDone<'a> {
     pub fn finish_with(
         self,
-        mut emit: impl FnMut(u64, u64, u64, &str, Option<String>),
+        mut emit: impl FnMut(u64, u64, u64, crate::models::DownloadState, Option<String>),
     ) -> Result<(PathBuf, String), String> {
         let (verified_state, verified_msg) = verify_terminal_state(self.expected, &self.hash);
-        emit(self.size, self.size, 0, &verified_state, Some(verified_msg));
+        emit(self.size, self.size, 0, verified_state, Some(verified_msg));
         let mut ev = self.meta.wide_event("skipped", true);
         ev.field("bytes", self.size)
             .dev("host", self.meta.dl_host)

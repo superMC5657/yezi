@@ -463,7 +463,7 @@ mod tests {
                     downloaded_bytes: 500,
                     total_bytes: 1000,
                     speed_bytes_per_sec: 128,
-                    state: "downloading".to_string(),
+                    state: yezi_core::models::DownloadState::Downloading,
                     message: None,
                     file_name: Some("alpha-win-x64.msi".to_string()),
                 },

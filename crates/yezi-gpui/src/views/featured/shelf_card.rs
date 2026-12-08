@@ -1,8 +1,8 @@
 //! 精选页货架单卡（`ShelfCard`）：含可解释推荐理由注脚与右上角负反馈菜单。
 
 use crate::components::{
-    card_description, AppIconFrame, AppIconFrameSize, InstallActionButton, InstallStatus, StarTag,
-    VerifiedBadge, VerifiedBadgeSize,
+    card_description, AppIconFrame, AppIconFrameSize, InstallActionButton, StarTag, VerifiedBadge,
+    VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -18,7 +18,6 @@ use gpui_component::{h_flex, v_flex};
 use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
-use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 
 /// 每个推荐货架展示的卡片数上限，与后端 `SHELF_SIZE = 4` 对齐。
@@ -76,31 +75,7 @@ impl RenderOnce for ShelfCard {
         )
         .map(|b| b.size(VerifiedBadgeSize::Sm));
 
-        let install_status = {
-            let s = self.app_store.read(cx);
-            let id = &self.app.core.id;
-            let canon = canonical_lookup_id(id);
-            let installed_set = s.library.installed_id_set();
-            let is_installed = installed_set.contains(id) || installed_set.contains(&canon);
-            let is_managed = s.library.installed_loaded.then_some(is_installed);
-            let dl_task = s.downloads.get(id);
-            let is_dl_active = dl_task.is_some_and(|t| t.status.is_active());
-            let pct = dl_task.and_then(|t| {
-                if t.status.is_active() && t.total_bytes > 0 {
-                    Some(((t.downloaded_bytes.saturating_mul(100)) / t.total_bytes).min(100) as u8)
-                } else {
-                    None
-                }
-            });
-            let is_installing = s.library.installing_app_ids.contains(id)
-                || s.library.installing_app_ids.contains(&canon)
-                || is_dl_active;
-            let is_uninstalling = s.library.uninstalling_app_ids.contains(id)
-                || s.library.uninstalling_app_ids.contains(&canon);
-            InstallStatus::new(is_installed, is_managed, is_installing)
-                .uninstalling(is_uninstalling)
-                .progress_pct(pct)
-        };
+        let install_status = self.app_store.read(cx).install_status(&self.app.core.id);
 
         let mut icon = AppIconFrame::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())

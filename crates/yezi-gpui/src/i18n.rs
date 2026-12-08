@@ -221,203 +221,70 @@ fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
-/// 零外部依赖的嵌套 JSON 对象解析器，直接扁平化为点分字符串表。
-struct LocaleJsonParser<'a> {
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
-    label: &'a str,
+/// `serde_json` 流式种子：把嵌套 locale 对象扁平化为点分键表；叶子只允许字符串，键重复时报错。
+struct FlattenSeed<'a> {
+    prefix: String,
+    out: &'a mut HashMap<String, String>,
 }
 
-impl<'a> LocaleJsonParser<'a> {
-    fn new(src: &'a str, label: &'a str) -> Self {
-        let trimmed = src.strip_prefix('\u{feff}').unwrap_or(src);
-        Self {
-            src: trimmed,
-            bytes: trimmed.as_bytes(),
-            pos: 0,
-            label,
+impl<'de> serde::de::DeserializeSeed<'de> for FlattenSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for FlattenSeed<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "string or object at key `{}`", self.prefix)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<(), E> {
+        if self.prefix.is_empty() {
+            return Err(E::custom("root must be a JSON object"));
         }
-    }
-
-    fn err(&self, msg: &str) -> String {
-        format!("{} JSON error at byte {}: {msg}", self.label, self.pos)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos += 1;
-            } else {
-                break;
-            }
+        if self
+            .out
+            .insert(self.prefix.clone(), v.to_string())
+            .is_some()
+        {
+            return Err(E::custom(format!("duplicate key `{}`", self.prefix)));
         }
+        Ok(())
     }
 
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn expect_byte(&mut self, expected: u8) -> Result<(), String> {
-        match self.peek() {
-            Some(b) if b == expected => {
-                self.pos += 1;
-                Ok(())
-            }
-            Some(b) => Err(self.err(&format!(
-                "expected '{}', found '{}'",
-                expected as char, b as char
-            ))),
-            None => Err(self.err(&format!("expected '{}', found EOF", expected as char))),
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, String> {
-        let end = self.pos + 4;
-        if end > self.bytes.len() {
-            return Err(self.err("unterminated \\uXXXX escape"));
-        }
-        let hex = &self.src[self.pos..end];
-        let code = u16::from_str_radix(hex, 16)
-            .map_err(|_| self.err(&format!("invalid hex in \\u escape: {hex}")))?;
-        self.pos = end;
-        Ok(code)
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        self.expect_byte(b'"')?;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = self
-                    .bytes
-                    .get(self.pos)
-                    .copied()
-                    .ok_or_else(|| self.err("unterminated escape"))?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                return Err(self.err("unpaired high surrogate"));
-                            }
-                            self.pos += 2;
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err(self.err("invalid low surrogate"));
-                            }
-                            let combined = 0x10000
-                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-                            let ch = char::from_u32(combined)
-                                .ok_or_else(|| self.err("invalid Unicode scalar"))?;
-                            out.push(ch);
-                        } else {
-                            let ch = char::from_u32(u32::from(code))
-                                .ok_or_else(|| self.err("invalid Unicode scalar"))?;
-                            out.push(ch);
-                        }
-                    }
-                    other => {
-                        return Err(self.err(&format!("invalid escape \\{}", other as char)));
-                    }
-                }
-            } else if b < 0x20 {
-                return Err(self.err("unescaped control character in string"));
-            } else {
-                let ch = self.src[self.pos..].chars().next().unwrap();
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err(self.err("unterminated string"))
-    }
-
-    fn parse_object_into(
-        &mut self,
-        prefix: &str,
-        out: &mut HashMap<String, String>,
-    ) -> Result<(), String> {
-        self.expect_byte(b'{')?;
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(());
-        }
-
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            let full_key = if prefix.is_empty() {
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            let full_key = if self.prefix.is_empty() {
                 key
             } else {
-                format!("{prefix}.{key}")
+                format!("{}.{key}", self.prefix)
             };
-
-            self.skip_ws();
-            self.expect_byte(b':')?;
-            self.skip_ws();
-
-            match self.peek() {
-                Some(b'{') => self.parse_object_into(&full_key, out)?,
-                Some(b'"') => {
-                    let val = self.parse_string()?;
-                    if out.insert(full_key.clone(), val).is_some() {
-                        return Err(self.err(&format!("duplicate key `{full_key}`")));
-                    }
-                }
-                Some(other) => {
-                    return Err(self.err(&format!(
-                        "key `{full_key}` must be string or object, found '{}'",
-                        other as char
-                    )));
-                }
-                None => return Err(self.err("unexpected EOF in object value")),
-            }
-
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(());
-                }
-                Some(other) => {
-                    return Err(
-                        self.err(&format!("expected ',' or '}}', found '{}'", other as char))
-                    );
-                }
-                None => return Err(self.err("unterminated JSON object")),
-            }
+            map.next_value_seed(FlattenSeed {
+                prefix: full_key,
+                out: &mut *self.out,
+            })?;
         }
+        Ok(())
     }
 }
 
 fn parse_and_flatten(raw: &str, label: &str) -> Result<HashMap<String, String>, String> {
-    let mut parser = LocaleJsonParser::new(raw, label);
-    parser.skip_ws();
+    use serde::de::DeserializeSeed;
+
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut out = HashMap::new();
-    parser.parse_object_into("", &mut out)?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(parser.err("trailing tokens after root JSON object"));
+    let mut de = serde_json::Deserializer::from_str(trimmed);
+    FlattenSeed {
+        prefix: String::new(),
+        out: &mut out,
     }
+    .deserialize(&mut de)
+    .and_then(|()| de.end())
+    .map_err(|e| format!("{label} JSON error: {e}"))?;
     Ok(out)
 }
 

@@ -22,20 +22,26 @@ impl RecentViewsMask {
         let Some(src) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Self::default();
         };
-        parse_recent_mask_json(src).unwrap_or_default()
+        let Ok(wire) = serde_json::from_str::<RecentViewsMaskWire>(src) else {
+            return Self::default();
+        };
+        Self {
+            cleared_at_sec: wire.cleared_at_sec.max(0),
+            reopened_at_ms: wire
+                .reopened_at
+                .into_iter()
+                .map(|(app_id, ts)| (canonical_lookup_id(&app_id), ts))
+                .filter(|(key, ts)| !key.is_empty() && *ts > 0)
+                .collect(),
+        }
     }
 
     pub fn to_json(&self) -> String {
-        let entries: Vec<String> = self
-            .reopened_at_ms
-            .iter()
-            .map(|(k, v)| format!("\"{}\":{}", escape_json_str(k), v))
-            .collect();
-        format!(
-            "{{\"clearedAtSec\":{},\"reopenedAt\":{{{}}}}}",
-            self.cleared_at_sec,
-            entries.join(",")
-        )
+        let wire = RecentViewsMaskWire {
+            cleared_at_sec: self.cleared_at_sec,
+            reopened_at: self.reopened_at_ms.clone(),
+        };
+        serde_json::to_string(&wire).unwrap_or_default()
     }
 
     pub fn mark_cleared(&mut self, items: &[RecentlyViewedApp], now_sec: i64) {
@@ -86,153 +92,14 @@ impl RecentViewsMask {
     }
 }
 
-fn escape_json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn parse_recent_mask_json(src: &str) -> Option<RecentViewsMask> {
-    let bytes = src.as_bytes();
-    let mut pos = 0usize;
-    let skip_ws = |p: &mut usize| {
-        while let Some(&b) = bytes.get(*p) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                *p += 1;
-            } else {
-                break;
-            }
-        }
-    };
-    let parse_str = |p: &mut usize| -> Option<String> {
-        skip_ws(p);
-        if bytes.get(*p) != Some(&b'"') {
-            return None;
-        }
-        *p += 1;
-        let mut out = String::new();
-        while *p < bytes.len() {
-            let b = bytes[*p];
-            if b == b'"' {
-                *p += 1;
-                return Some(out);
-            }
-            if b == b'\\' {
-                *p += 1;
-                let esc = *bytes.get(*p)?;
-                *p += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    _ => out.push(esc as char),
-                }
-            } else {
-                let ch = src[*p..].chars().next()?;
-                out.push(ch);
-                *p += ch.len_utf8();
-            }
-        }
-        None
-    };
-    let parse_i64 = |p: &mut usize| -> Option<i64> {
-        skip_ws(p);
-        let start = *p;
-        if bytes.get(*p) == Some(&b'-') {
-            *p += 1;
-        }
-        while let Some(&b) = bytes.get(*p) {
-            if b.is_ascii_digit() {
-                *p += 1;
-            } else {
-                break;
-            }
-        }
-        if *p == start {
-            return None;
-        }
-        src[start..*p].parse::<i64>().ok()
-    };
-
-    skip_ws(&mut pos);
-    if bytes.get(pos) != Some(&b'{') {
-        return None;
-    }
-    pos += 1;
-    let mut mask = RecentViewsMask::default();
-    skip_ws(&mut pos);
-    if bytes.get(pos) == Some(&b'}') {
-        return Some(mask);
-    }
-
-    loop {
-        let key = parse_str(&mut pos)?;
-        skip_ws(&mut pos);
-        if bytes.get(pos) != Some(&b':') {
-            return None;
-        }
-        pos += 1;
-        skip_ws(&mut pos);
-
-        match key.as_str() {
-            "clearedAtSec" => {
-                mask.cleared_at_sec = parse_i64(&mut pos)?.max(0);
-            }
-            "reopenedAt" => {
-                if bytes.get(pos) != Some(&b'{') {
-                    return None;
-                }
-                pos += 1;
-                skip_ws(&mut pos);
-                if bytes.get(pos) != Some(&b'}') {
-                    loop {
-                        let app_key = canonical_lookup_id(&parse_str(&mut pos)?);
-                        skip_ws(&mut pos);
-                        if bytes.get(pos) != Some(&b':') {
-                            return None;
-                        }
-                        pos += 1;
-                        let ts = parse_i64(&mut pos)?;
-                        if !app_key.is_empty() && ts > 0 {
-                            mask.reopened_at_ms.insert(app_key, ts);
-                        }
-                        skip_ws(&mut pos);
-                        match bytes.get(pos) {
-                            Some(&b',') => pos += 1,
-                            Some(&b'}') => {
-                                pos += 1;
-                                break;
-                            }
-                            _ => return None,
-                        }
-                    }
-                } else {
-                    pos += 1;
-                }
-            }
-            _ => return None,
-        }
-
-        skip_ws(&mut pos);
-        match bytes.get(pos) {
-            Some(&b',') => pos += 1,
-            Some(&b'}') => break,
-            _ => return None,
-        }
-    }
-    Some(mask)
+/// `ui.recent.views_mask` 的 JSON 线格式（camelCase；出现未知字段时整体视为非法并回退默认掩码）。
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecentViewsMaskWire {
+    #[serde(default)]
+    cleared_at_sec: i64,
+    #[serde(default)]
+    reopened_at: HashMap<String, i64>,
 }
 
 /// 全局目录与搜索隔离容器。

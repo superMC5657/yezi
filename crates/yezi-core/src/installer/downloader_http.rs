@@ -70,7 +70,7 @@ impl DownloadRegistry {
                     downloaded_bytes: 0,
                     total_bytes: 0,
                     speed_bytes_per_sec: 0,
-                    state: "downloading".to_string(),
+                    state: crate::models::DownloadState::Downloading,
                     message: None,
                     file_name: None,
                     updated_at: crate::now_secs(),
@@ -105,7 +105,7 @@ impl DownloadRegistry {
                 downloaded_bytes: payload.downloaded_bytes,
                 total_bytes: payload.total_bytes,
                 speed_bytes_per_sec: payload.speed_bytes_per_sec,
-                state: payload.state.clone(),
+                state: payload.state,
                 message: payload.message.clone(),
                 file_name,
                 updated_at: crate::now_secs(),
@@ -299,7 +299,7 @@ async fn download_with_event_hub(
                 downloaded_bytes: downloaded,
                 total_bytes: total,
                 speed_bytes_per_sec: speed,
-                state: status.to_string(),
+                state: status,
                 message: msg,
                 file_name: Some(asset_name.to_string()),
             };
@@ -342,7 +342,7 @@ pub async fn download_with_progress_tracked(
 #[cfg(test)]
 async fn download_with_progress_core(
     req: DownloadRequest<'_>,
-    emit: impl FnMut(u64, u64, u64, &str, Option<String>),
+    emit: impl FnMut(u64, u64, u64, crate::models::DownloadState, Option<String>),
 ) -> Result<(PathBuf, String), String> {
     download_with_progress_inner(req, None, emit).await
 }
@@ -351,7 +351,7 @@ fn cancelled_download_err(
     meta: DownloadTraceMeta<'_>,
     downloaded: u64,
     total_bytes: u64,
-    emit: &mut impl FnMut(u64, u64, u64, &str, Option<String>),
+    emit: &mut impl FnMut(u64, u64, u64, crate::models::DownloadState, Option<String>),
 ) -> String {
     let msg = "下载已取消".to_string();
     let mut ev = meta.wide_event("cancelled", true);
@@ -359,14 +359,20 @@ fn cancelled_download_err(
         .field("bytes", downloaded)
         .dev_url("url", meta.download_url);
     ev.info();
-    emit(downloaded, total_bytes, 0, "cancelled", Some(msg.clone()));
+    emit(
+        downloaded,
+        total_bytes,
+        0,
+        crate::models::DownloadState::Cancelled,
+        Some(msg.clone()),
+    );
     format!("{DOWNLOAD_CANCELLED_MARKER} {msg}")
 }
 
 async fn download_with_progress_inner(
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
-    mut emit: impl FnMut(u64, u64, u64, &str, Option<String>),
+    mut emit: impl FnMut(u64, u64, u64, crate::models::DownloadState, Option<String>),
 ) -> Result<(PathBuf, String), String> {
     let DownloadRequest {
         task_id,
@@ -470,7 +476,13 @@ async fn download_with_progress_inner(
             if !r.status().is_success() {
                 let err_msg = format!("下载请求失败，HTTP 状态码: {}", r.status());
                 log_download_fail(trace_meta, &short_reason(&err_msg));
-                emit(0, 0, 0, "error", Some(err_msg.clone()));
+                emit(
+                    0,
+                    0,
+                    0,
+                    crate::models::DownloadState::Error,
+                    Some(err_msg.clone()),
+                );
                 return Err(err_msg);
             }
             r
@@ -480,7 +492,13 @@ async fn download_with_progress_inner(
             let reason = http_err_reason(&e);
             let err_msg = format!("无法连接下载服务器: {}", reason);
             log_download_fail(trace_meta, &reason);
-            emit(0, 0, 0, "error", Some(err_msg.clone()));
+            emit(
+                0,
+                0,
+                0,
+                crate::models::DownloadState::Error,
+                Some(err_msg.clone()),
+            );
             return Err(err_msg);
         }
     };
@@ -520,7 +538,13 @@ async fn download_with_progress_inner(
                 let elapsed_secs = last_emit.elapsed().as_secs_f64().max(0.001);
                 let speed = ((downloaded - last_bytes) as f64 / elapsed_secs) as u64;
 
-                emit(downloaded, total_bytes, speed, "downloading", None);
+                emit(
+                    downloaded,
+                    total_bytes,
+                    speed,
+                    crate::models::DownloadState::Downloading,
+                    None,
+                );
 
                 last_emit = Instant::now();
                 last_bytes = downloaded;
@@ -543,14 +567,26 @@ async fn download_with_progress_inner(
         Err(PersistError::Create(e)) => {
             let err_msg = format!("创建临时文件失败: {}", e);
             log_download_fail(trace_meta, &short_reason(&err_msg));
-            emit(0, 0, 0, "error", Some(err_msg.clone()));
+            emit(
+                0,
+                0,
+                0,
+                crate::models::DownloadState::Error,
+                Some(err_msg.clone()),
+            );
             return Err(err_msg);
         }
         Err(PersistError::Stream { downloaded, source }) => {
             let reason = http_err_reason(&source);
             let err_msg = format!("下载数据流中断: {}", reason);
             log_download_fail(trace_meta, &reason);
-            emit(downloaded, total_bytes, 0, "error", Some(err_msg.clone()));
+            emit(
+                downloaded,
+                total_bytes,
+                0,
+                crate::models::DownloadState::Error,
+                Some(err_msg.clone()),
+            );
             return Err(err_msg);
         }
         Err(PersistError::Timeout { downloaded }) => {
@@ -559,7 +595,13 @@ async fn download_with_progress_inner(
                 net_conf.chunk_timeout_seconds
             );
             log_download_fail(trace_meta, &short_reason(&err_msg));
-            emit(downloaded, total_bytes, 0, "error", Some(err_msg.clone()));
+            emit(
+                downloaded,
+                total_bytes,
+                0,
+                crate::models::DownloadState::Error,
+                Some(err_msg.clone()),
+            );
             return Err(err_msg);
         }
         Err(PersistError::Write {
@@ -568,7 +610,13 @@ async fn download_with_progress_inner(
         }) => {
             let err_msg = format!("写入磁盘失败: {}", e);
             log_download_fail(trace_meta, &short_reason(&err_msg));
-            emit(downloaded, total_bytes, 0, "error", Some(err_msg.clone()));
+            emit(
+                downloaded,
+                total_bytes,
+                0,
+                crate::models::DownloadState::Error,
+                Some(err_msg.clone()),
+            );
             return Err(err_msg);
         }
         Err(PersistError::Tampered {
@@ -580,7 +628,7 @@ async fn download_with_progress_inner(
                 downloaded,
                 downloaded,
                 0,
-                "tampered",
+                crate::models::DownloadState::Tampered,
                 Some(format!("哈希不符！期望: {}, 实际: {}", expected, actual)),
             );
             let mut ev = trace_meta.wide_event("verify failed", true);
@@ -619,7 +667,13 @@ async fn download_with_progress_inner(
                 .unwrap_or_else(|| "未知错误".to_string())
         );
         log_download_fail(trace_meta, &short_reason(&err_msg));
-        emit(downloaded, total_bytes, 0, "error", Some(err_msg.clone()));
+        emit(
+            downloaded,
+            total_bytes,
+            0,
+            crate::models::DownloadState::Error,
+            Some(err_msg.clone()),
+        );
         return Err(err_msg);
     }
 
@@ -629,7 +683,7 @@ async fn download_with_progress_inner(
         downloaded,
         downloaded,
         0,
-        &verified_state,
+        verified_state,
         Some(verified_msg),
     );
 
@@ -637,7 +691,10 @@ async fn download_with_progress_inner(
     done_ev
         .field("bytes", downloaded)
         .dev("host", &dl_host)
-        .dev("verified", verified_state == "verified")
+        .dev(
+            "verified",
+            verified_state == crate::models::DownloadState::Verified,
+        )
         .dev_url("url", download_url);
     done_ev.info();
     Ok((final_path, actual_hash))
@@ -932,7 +989,7 @@ mod tests {
             downloaded_bytes: 256,
             total_bytes: 1024,
             speed_bytes_per_sec: 128,
-            state: "downloading".to_string(),
+            state: crate::models::DownloadState::Downloading,
             message: None,
             file_name: Some("inflight.zip".to_string()),
         });
@@ -943,7 +1000,7 @@ mod tests {
             downloaded_bytes: 512,
             total_bytes: 512,
             speed_bytes_per_sec: 0,
-            state: "verified".to_string(),
+            state: crate::models::DownloadState::Verified,
             message: Some("ok".to_string()),
             file_name: Some("finished.exe".to_string()),
         });

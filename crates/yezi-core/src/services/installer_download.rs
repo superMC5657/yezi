@@ -99,7 +99,7 @@ pub(crate) async fn download_asset_with_fallback(
                 downloaded_bytes: 0,
                 total_bytes: 0,
                 speed_bytes_per_sec: 0,
-                state: "downloading".to_string(),
+                state: crate::models::DownloadState::Downloading,
                 message: Some(msg.to_string()),
                 file_name: Some(asset.name.clone()),
             };

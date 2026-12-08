@@ -1012,7 +1012,7 @@ mod tests {
                     downloaded_bytes: 512,
                     total_bytes: 1024,
                     speed_bytes_per_sec: 1024 * 1024,
-                    state: "downloading".to_string(),
+                    state: yezi_core::models::DownloadState::Downloading,
                     message: None,
                     file_name: Some("tool.zip".to_string()),
                 }),
