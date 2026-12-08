@@ -57,7 +57,7 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
     {
         candidates.push(dir.join("config.toml"));
     }
-    candidates.push(crate::resolve_default_app_data_dir().join("config.toml"));
+    candidates.push(crate::app_dirs::resolve_default_config_dir().join("config.toml"));
     candidates
 }
 

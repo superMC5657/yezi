@@ -253,7 +253,7 @@ pub(crate) fn get_similar_apps_sync(
     )?;
 
     if !jobs.is_empty() {
-        let icons_dir = crate::get_app_data_dir().join("icons");
+        let icons_dir = crate::get_app_config_dir().join("icons");
         let (icons, heals) = crate::icons::materialize_icons(&icons_dir, &jobs);
         if !heals.is_empty() {
             if let Ok(db) = state.db() {

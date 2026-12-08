@@ -708,7 +708,7 @@ fn asset_abs_candidates(assets_dir: &std::path::Path, local_path: &str) -> Vec<s
         .or_else(|| trimmed.strip_prefix("cache/assets"))
         .unwrap_or(trimmed);
     let mut out = vec![assets_dir.join(stripped)];
-    let via_app_dir = crate::get_app_data_dir().join(trimmed);
+    let via_app_dir = crate::get_app_config_dir().join(trimmed);
     if via_app_dir != out[0] {
         out.push(via_app_dir);
     }

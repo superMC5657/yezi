@@ -183,7 +183,7 @@ export function handleImportUserData(): ImportUserDataCounts {
   };
 }
 
-const DEMO_EXPORT_DIR = 'C:\\Users\\Demo\\AppData\\Local\\com.yezi.app\\logs';
+const DEMO_EXPORT_DIR = 'C:\\Users\\Demo\\AppData\\Roaming\\com.yezi.app\\logs';
 
 export function handleExportBackupFile(a: InvokeArgs): string | null {
   const fileName = argStr(a, 'fileName') || 'export.json';

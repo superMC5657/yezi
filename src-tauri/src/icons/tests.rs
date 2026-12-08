@@ -8,7 +8,7 @@ fn resolve_confirmed_icon_from_db(
     owner: &str,
     repo: &str,
 ) -> Option<String> {
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let jobs = plan_pending_icons(db, &[PendingIcon::confirmed(app_id, owner, repo)]);
     materialize_icons_inline(db, &icons_dir, &jobs)
         .pop()
@@ -330,7 +330,7 @@ async fn test_resolve_confirmed_icon_from_db_scenarios() {
         Some("https://example.com/icon.png".to_string())
     );
 
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let _ = std::fs::create_dir_all(&icons_dir);
     let test_filename = "testowner_testrepo_l1.png";
     let test_file_path = icons_dir.join(test_filename);
@@ -401,7 +401,7 @@ fn search_resolve_falls_back_to_selected_url_and_level4_requires_disk_file() {
 
     let l4_url = "https://example.com/m2_on_disk_l4.png";
     let fname = hash_icon_filename(l4_url, "png");
-    let icons_dir = crate::get_app_data_dir().join("icons");
+    let icons_dir = crate::get_app_config_dir().join("icons");
     let _ = std::fs::create_dir_all(&icons_dir);
     let disk_path = icons_dir.join(&fname);
     std::fs::write(&disk_path, b"\x89PNG\r\n\x1a\n12345678").unwrap();

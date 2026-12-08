@@ -1,7 +1,6 @@
-//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 LogDir（dev 模式附加 Stdout 与 Webview）。
+//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 `<配置目录>/logs`（dev 模式附加 Stdout 与 Webview）。
 
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
 
 /// 日志保留天数。
 pub const KEEP_DAYS: u64 = 14;
@@ -112,13 +111,27 @@ pub fn is_dev_mode() -> bool {
     log::log_enabled!(log::Level::Debug)
 }
 
-/// 初始化日志插件（写盘前统一经 `redact` 脱敏，Release 仅写 LogDir，Dev 附加 Stdout 与 Webview）。
+static ACTIVE_LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 返回当前日志目录（`<配置目录>/logs`）：优先使用 `z_log::init()` 实际绑定的目录，
+/// 测试或未初始化时回退到 `crate::get_app_config_dir().join("logs")`。
+pub fn get_log_dir() -> PathBuf {
+    ACTIVE_LOG_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| crate::get_app_config_dir().join("logs"))
+}
+
+/// 初始化日志插件（写盘前统一经 `redact` 脱敏，Release 仅写 `<配置目录>/logs`，Dev 附加 Stdout 与 Webview）。
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
     let logging = &crate::config::get_project_config().logging;
     let max_file_size = (logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
     let keep_count = logging.rotation_keep_count.max(1);
+    let log_dir = ACTIVE_LOG_DIR
+        .get_or_init(|| crate::get_app_config_dir().join("logs"))
+        .clone();
 
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     let builder = Builder::default()
@@ -158,7 +171,10 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             .level(resolve_level(log::LevelFilter::Debug))
             .targets([
                 Target::new(TargetKind::Stdout),
-                Target::new(TargetKind::LogDir { file_name: None }),
+                Target::new(TargetKind::Folder {
+                    path: log_dir,
+                    file_name: None,
+                }),
                 Target::new(TargetKind::Webview),
             ])
             .build()
@@ -167,7 +183,10 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     {
         builder
             .level(resolve_level(log::LevelFilter::Info))
-            .targets([Target::new(TargetKind::LogDir { file_name: None })])
+            .targets([Target::new(TargetKind::Folder {
+                path: log_dir,
+                file_name: None,
+            })])
             .build()
     }
 }
@@ -630,13 +649,10 @@ pub fn install_panic_hook() {
     });
 }
 
-/// 获取 LogDir 路径（前端设置页 / 问题反馈用）。
+/// 获取日志目录路径（`<配置目录>/logs`，前端设置页 / 问题反馈用）。
 #[tauri::command]
-pub fn zlog_get_dir(app: AppHandle) -> crate::AppResult<String> {
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
+pub fn zlog_get_dir() -> crate::AppResult<String> {
+    let dir = get_log_dir();
     let _ = std::fs::create_dir_all(&dir);
     Ok(dir.to_string_lossy().to_string())
 }
@@ -696,13 +712,10 @@ fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, Strin
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 导出日志包：弹出系统保存文件对话框（默认目录指向 `LogDir`），把 `LogDir` 内日志脱敏打成 zip 并返回文件路径；取消时返回 `None`。
+/// 导出日志包：弹出系统保存文件对话框（默认目录指向日志目录），把日志目录内日志脱敏打成 zip 并返回文件路径；取消时返回 `None`。
 #[tauri::command]
-pub async fn zlog_export_bundle(app: AppHandle) -> crate::AppResult<Option<String>> {
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| crate::AppError::new(e.to_string()))?;
+pub async fn zlog_export_bundle() -> crate::AppResult<Option<String>> {
+    let log_dir = get_log_dir();
     std::fs::create_dir_all(&log_dir)?;
     let stamp = crate::now_secs();
     let default_name = format!("yezi-logs-{}.zip", stamp);

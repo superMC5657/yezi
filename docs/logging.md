@@ -5,21 +5,21 @@
 
 ## 1. 落盘目录（OS 路径）
 
-后端 `app.path().app_log_dir()`（tauri-plugin-log v2 `TargetKind::LogDir`），identifier `com.yezi.app`：
+日志目录位于各平台配置目录（`app.path().app_config_dir()`）下的 `logs` 子目录（tauri-plugin-log v2 `TargetKind::Folder`），identifier `com.yezi.app`；WebView 运行目录（Windows `%LOCALAPPDATA%/com.yezi.app`、Linux `~/.local/share/com.yezi.app`）仅保留 WebView 缓存，其余业务数据（`yezi.db`、`icons/`、`cache/`、`config.toml`）与日志统一放在配置目录（启动时幂等迁移旧目录数据与日志）：
 
-| OS | LogDir |
+| OS | 日志目录（`<配置目录>/logs`） |
 |---|---|
-| Windows | `%LOCALAPPDATA%/com.yezi.app/logs` |
-| macOS | `~/Library/Logs/com.yezi.app` |
-| Linux | `~/.local/share/com.yezi.app/logs`（XDG） |
+| Windows | `%APPDATA%/com.yezi.app/logs` |
+| macOS | `~/Library/Application Support/com.yezi.app/logs` |
+| Linux | `~/.config/com.yezi.app/logs`（`$XDG_CONFIG_HOME/com.yezi.app/logs`） |
 
-查询命令：`zlog_get_dir`（透出 `app_log_dir` 绝对路径，供设置页 / 问题反馈用）。
+查询命令：`zlog_get_dir`（透出 `<配置目录>/logs` 绝对路径，供设置页 / 问题反馈用）。
 
 ## 2. dev / release 矩阵
 
 | | release | dev（`debug_assertions` / `YEZI_LOG=debug`） |
 |---|---|---|
-| 后端 targets（`z_log::init`） | 仅 `LogDir`（Level::Info） | `Stdout` + `LogDir` + `Webview`（Level::Debug） |
+| 后端 targets（`z_log::init`） | 仅 `Folder(<配置目录>/logs)`（Level::Info） | `Stdout` + `Folder(<配置目录>/logs)` + `Webview`（Level::Debug） |
 | 宽事件诊断扩展（`WideEvent`） | 仅输出核心字段（操作/对象/结果/耗时/短原因） | **不增加行数**，在同一行追加 `steps=`、`url=`、`rate=`、缓存与淘汰原因 |
 | 单文件与轮转 | 单文件 5MB 滚动（`KeepSome(5)`） | 同左 |
 | 时区策略 | 本地时区（`TimezoneStrategy::UseLocal`） | 同左 |
@@ -69,7 +69,7 @@
 ## 6. 保留、清理与导出（prune 14d / 25MB）
 
 - `z_log::prune` 在 `setup` 中执行：`KEEP_DAYS = 14`、`MAX_TOTAL_BYTES = 25MB`、`MAX_SINGLE_FILE_BYTES = 5MB`、`ROTATION_KEEP_COUNT = 5`。仅清理 `*.log` / `*.log.bak`，不动 `.zip`、`.json` 与业务 SQLite（`yezi.db`）。
-- 导出命令：`zlog_get_dir` / `zlog_export_bundle`（打包前再过一次 `redact()`）；`zlog_export_bundle` 与备份命令 `export_backup_file` 均通过系统保存文件对话框（`rfd::FileDialog`）以 `app_log_dir` 作为初始默认目录，允许用户改选保存位置，取消时返回 `None`。
+- 导出命令：`zlog_get_dir` / `zlog_export_bundle`（打包前再过一次 `redact()`）；`zlog_export_bundle` 与备份命令 `export_backup_file` 均通过系统保存文件对话框（`rfd::FileDialog`）以日志目录（`<配置目录>/logs`）作为初始默认目录，允许用户改选保存位置，取消时返回 `None`。
 - 禁止将日志写入业务 SQLite；`yezi.db` 打开失败回退内存库时在 `setup()` 中记一条 `[ERR][app] db open failed fallback to in-memory`。
 
 ## 7. 静默策略（禁止刷屏点位）
