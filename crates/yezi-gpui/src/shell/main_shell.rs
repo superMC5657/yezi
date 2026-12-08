@@ -6,6 +6,7 @@ use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar};
 use crate::stores::{AppStore, AssetImageCache, IconStore, OpenModal};
+use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
@@ -194,6 +195,7 @@ impl Render for MainShellView {
             }))
             .relative()
             .size_full()
+            .font(ui_font_with_fallbacks(theme.ui_font_family.clone()))
             .bg(palette.bg_canvas)
             .text_color(palette.text_primary)
             .child(self.titlebar.clone())
