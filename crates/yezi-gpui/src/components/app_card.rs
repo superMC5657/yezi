@@ -571,15 +571,25 @@ impl AppCard {
         let is_uninstalling = s.library.uninstalling_app_ids.contains(id)
             || s.library.uninstalling_app_ids.contains(&canon);
 
+        let can_launch = is_installed
+            && crate::stores::selectors::can_launch_installed(&s.library.installed_apps, id);
+
         self.install_status = InstallStatus::new(is_installed, is_managed, is_installing)
             .uninstalling(is_uninstalling)
-            .progress_pct(pct);
+            .progress_pct(pct)
+            .can_launch(can_launch);
         self.is_favorite = s.library.favorite_ids.contains(&canon);
         self.is_watched = s.library.watched_ids.contains(&canon);
         self.platform_loading =
             is_summary_platform_loading(&self.app, &s.platform_filter.resolved_other_ids);
         self.is_custom_existing = s.library.custom_ids().contains(&canon);
         self.is_moving_in = s.library.moved_in_ids.contains(&canon);
+        if self.on_move_in.is_none() {
+            let store_for_move_in = store.clone();
+            self.on_move_in = Some(Rc::new(move |app, _, cx| {
+                store_for_move_in.update(cx, |s, cx| s.move_in_to_draft(app.clone(), cx));
+            }));
+        }
         self.app_store = Some(store);
         self
     }
@@ -643,6 +653,7 @@ impl AppCard {
         let mut frame = AppIconFrame::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())
             .size(AppIconFrameSize::Md)
+            .icon_bg(self.app.core.icon_bg.clone())
             .local_path(self.local_icon_path.clone());
         let icon_str = self.app.core.icon.trim();
         if !icon_str.is_empty() {
@@ -1205,6 +1216,7 @@ impl RenderOnce for AppCard {
                                         }),
                                 ),
                         )
+                        .when_some(watch_btn, |this, wb| this.child(wb))
                         .when_some(fav_btn, |this, fb| this.child(fb)),
                 )
                 .child(
@@ -1228,9 +1240,20 @@ impl RenderOnce for AppCard {
                                 .gap(px(4.0))
                                 .min_w_0()
                                 .child(StarTag::new(self.app.core.stars))
-                                .child(platform_badge),
+                                .when_some(custom_tag, |this, tag| this.child(tag))
+                                .when_some(trend_tag, |this, tag| this.child(tag))
+                                .when_some(alt_tag, |this, tag| this.child(tag))
+                                .child(platform_badge)
+                                .when_some(forge_tag, |this, tag| this.child(tag)),
                         )
-                        .child(install_btn),
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when_some(move_in_btn, |this, btn| this.child(btn))
+                                .child(install_btn),
+                        ),
                 )
                 .into_any_element(),
         }

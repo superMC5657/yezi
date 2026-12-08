@@ -1,6 +1,6 @@
 //! Linear 排版字体家族、字重标准（400/500/600）、字阶与 `ui_scale` / `font_size` 缩放体系。
 
-use gpui::{px, App, FontFallbacks, FontWeight, Pixels, SharedString, Window};
+use gpui::{font, px, App, Font, FontFallbacks, FontWeight, Pixels, SharedString, Window};
 use yezi_core::window_size::ui_zoom_factor;
 
 /// Linear 字重标准：仅使用 400 / 500 / 600，禁止 700+ 粗体。
@@ -61,6 +61,14 @@ pub fn ui_font_fallbacks() -> FontFallbacks {
             .map(|name| (*name).to_string())
             .collect(),
     )
+}
+
+/// 运行期界面默认字体：首选 `family`，并挂载系统中文回退栈，供窗口根元素 `.font(...)` 使用。
+pub fn ui_font_with_fallbacks(family: SharedString) -> Font {
+    Font {
+        fallbacks: Some(ui_font_fallbacks()),
+        ..font(family)
+    }
 }
 
 fn first_installed_font(candidates: &[&str], installed: &[String], fallback: &str) -> SharedString {
@@ -226,4 +234,17 @@ pub fn rem_size_for(ui_scale: UiScale) -> Pixels {
 /// 立即更新给定 `Window` 的 `rem_size`，驱动基于 `rems` 的控件同步无失真缩放。
 pub fn apply_window_rem_size(window: &mut Window, ui_scale: UiScale) {
     window.set_rem_size(rem_size_for(ui_scale));
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn ui_font_with_fallbacks_carries_cjk_stack() {
+        let font = ui_font_with_fallbacks("Inter".into());
+        assert_eq!(font.family.as_ref(), "Inter");
+        let fallbacks = font.fallbacks.expect("fallback stack attached");
+        assert_eq!(fallbacks.fallback_list().len(), platform_ui_fonts().len());
+    }
 }
