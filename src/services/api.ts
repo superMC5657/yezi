@@ -1,4 +1,4 @@
-import type { AppSettings, AppSummary } from '../types';
+import type { AppSettings, AppSummary, ReadmeVariant } from '../types';
 import { PROJECT_CONFIG } from '../config/projectConfig';
 import * as catalogApi from './api/catalog';
 import * as installerApi from './api/installer';
@@ -9,6 +9,7 @@ import { isTauri, tauriInvoke } from './api/client';
 
 export { isTauri, tauriInvoke };
 export { UNVERIFIED_ASSET_MARKER, DOWNLOAD_CANCELLED_MARKER, isCancelledDownloadError } from './api/installer';
+export type { ReadmeVariant };
 
 /** 分类页 / 最新入库页的后端分页结果。 */
 export interface FeedPageResult {
@@ -25,12 +26,6 @@ export type FeedPageRaw = {
   has_more?: boolean;
   matched_ids?: string[];
 } | null | undefined;
-
-export interface ReadmeVariant {
-  lang: 'zh-CN' | 'en-US';
-  path: string;
-  markdown: string;
-}
 
 export interface ReadmeVariantsResult {
   variants: ReadmeVariant[];

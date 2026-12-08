@@ -54,6 +54,21 @@ function readmeCacheKey(appId: string): string {
   return normalizeId(appId);
 }
 
+/** 清理 README 变体内存缓存（传 appId 精准清理，否则全清）。 */
+export function clearReadmeVariantsCache(appId?: string): void {
+  if (appId) {
+    readmeVariantsCache.delete(readmeCacheKey(appId));
+  } else {
+    readmeVariantsCache.clear();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('yezi:oauth-changed', () => {
+    readmeVariantsCache.clear();
+  });
+}
+
 function normalizeReadmeVariants(input: unknown): ReadmeVariant[] {
   const list = Array.isArray(input)
     ? (input as ReadmeVariant[])
@@ -83,10 +98,25 @@ export function useDetailReadme(opts: {
   readmeVariants?: ReadmeVariant[];
   /** 缓存 TTL，默认复用详情 30min。 */
   variantsTtlMs?: number;
+  /** 详情手动刷新进行中：暂缓变体请求，避免抢跑在后端清空旧缓存之前。 */
+  isRefreshing?: boolean;
+  /** 手动强制刷新完成序号：递增时穿透并更新变体缓存。 */
+  refreshSeq?: number;
 }) {
-  const { readmeMarkdown, owner, repo, forgeHost, appId, readmeVariants, variantsTtlMs } = opts;
+  const {
+    readmeMarkdown,
+    owner,
+    repo,
+    forgeHost,
+    appId,
+    readmeVariants,
+    variantsTtlMs,
+    isRefreshing = false,
+    refreshSeq,
+  } = opts;
   const { t, i18n } = useTranslation();
   const uiLang = i18n?.language;
+  const cacheKey = appId ? readmeCacheKey(appId) : '';
 
   const [variants, setVariants] = useState<ReadmeVariant[]>([]);
   const [variantsLoading, setVariantsLoading] = useState(false);
@@ -95,35 +125,50 @@ export function useDetailReadme(opts: {
   );
   // 用户手动切换后保持当前选择而不被自动归一化覆盖；appId / 界面语言变化时重置
   const hasUserSelectedRef = useRef(false);
+  const lastRefreshRef = useRef<{ key: string; seq: number | undefined }>({
+    key: cacheKey,
+    seq: refreshSeq,
+  });
 
   // appId 切换重置 + 界面语言切换默认跟随（局部 state，不动全局 i18n）
   useEffect(() => {
     hasUserSelectedRef.current = false;
     setReadmeLangState(defaultLangFromI18n(uiLang));
-  }, [appId, uiLang]);
+  }, [cacheKey, uiLang]);
 
   // 变体拉取：AppDetail 自带 / 内存缓存命中（30min 内）直接复用，不调接口；
-  // 失败静默回退主文档，不弹错；语言切换只改 activeMarkdown，不进此 effect
+  // 空结果不入缓存（避免瞬时超时或限流在 30min 内持续锁死语言切换）；
+  // 手动强制刷新完成后穿透缓存重拉；语言切换只改 activeMarkdown，不进此 effect。
   useEffect(() => {
     let cancelled = false;
-    if (!appId) {
+    if (!cacheKey) {
       setVariants([]);
       setVariantsLoading(false);
       return;
     }
-    const ttl = variantsTtlMs ?? README_VARIANTS_TTL_MS;
-    const key = readmeCacheKey(appId);
-    // 1. AppDetail 已带变体 → 直接复用并回填缓存
-    const preset = normalizeReadmeVariants(readmeVariants);
-    if (preset.length > 0) {
-      setVariants(preset);
-      setVariantsLoading(false);
-      readmeVariantsCache.set(key, { variants: preset, mtime: Date.now() });
+    if (isRefreshing) {
       return;
     }
-    // 2. 内存缓存命中且未过期 → 直接复用（主 readme 已有且刚拉过同样走这里）
-    const cached = readmeVariantsCache.get(key);
-    if (cached && Date.now() - cached.mtime < ttl) {
+    if (lastRefreshRef.current.key !== cacheKey) {
+      lastRefreshRef.current = { key: cacheKey, seq: refreshSeq };
+    }
+    const forceBypass = refreshSeq !== undefined && refreshSeq !== lastRefreshRef.current.seq;
+    if (forceBypass) {
+      lastRefreshRef.current = { key: cacheKey, seq: refreshSeq };
+      readmeVariantsCache.delete(cacheKey);
+    }
+    const ttl = variantsTtlMs ?? README_VARIANTS_TTL_MS;
+    // 1. AppDetail 已带变体 → 直接复用并回填缓存
+    const preset = normalizeReadmeVariants(readmeVariants);
+    if (!forceBypass && preset.length > 0) {
+      setVariants(preset);
+      setVariantsLoading(false);
+      readmeVariantsCache.set(cacheKey, { variants: preset, mtime: Date.now() });
+      return;
+    }
+    // 2. 内存缓存命中且未过期 → 直接复用（仅缓存非空变体）
+    const cached = readmeVariantsCache.get(cacheKey);
+    if (!forceBypass && cached && cached.variants.length > 0 && Date.now() - cached.mtime < ttl) {
       setVariants(cached.variants);
       setVariantsLoading(false);
       return;
@@ -134,8 +179,8 @@ export function useDetailReadme(opts: {
     (async () => {
       try {
         const res = (await (tauriApi as unknown as {
-          getReadmeVariants?: (id: string) => Promise<unknown>;
-        }).getReadmeVariants?.(appId)) as
+          getReadmeVariants?: (id: string, forceRefresh?: boolean) => Promise<unknown>;
+        }).getReadmeVariants?.(cacheKey, forceBypass)) as
           | { variants?: ReadmeVariant[] }
           | ReadmeVariant[]
           | null
@@ -143,7 +188,9 @@ export function useDetailReadme(opts: {
         if (cancelled) return;
         const list = normalizeReadmeVariants(res);
         setVariants(list);
-        readmeVariantsCache.set(key, { variants: list, mtime: Date.now() });
+        if (list.length > 0) {
+          readmeVariantsCache.set(cacheKey, { variants: list, mtime: Date.now() });
+        }
       } catch {
         if (!cancelled) setVariants([]);
       } finally {
@@ -153,7 +200,7 @@ export function useDetailReadme(opts: {
     return () => {
       cancelled = true;
     };
-  }, [appId, readmeVariants, variantsTtlMs]);
+  }, [cacheKey, readmeVariants, variantsTtlMs, isRefreshing, refreshSeq]);
 
   const hasZhVariant = useMemo(
     () => variants.some((v) => v.lang === 'zh-CN'),

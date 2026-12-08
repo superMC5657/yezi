@@ -15,6 +15,7 @@ import {
 } from '../../services/trends';
 import { __resetIconStoreForTests, patchAppIconList } from '../../services/iconStore';
 import { subscribeRepoCardHeals, type RepoCardHeal } from '../../services/repoEnrichCache';
+import * as useDetailReadmeMod from '../../components/AppDetailModal/useDetailReadme';
 
 const mocks = vi.hoisted(() => ({
   getAppDetails: vi.fn(),
@@ -1013,5 +1014,77 @@ describe('useDetailCacheSync：官方主页同步', () => {
       window.dispatchEvent(new CustomEvent('yezi:detail-cache-invalidate', { detail: {} }));
     });
     expect(result.current.appDetailMemoryCache.current.has('beta/bravo')).toBe(true);
+  });
+
+  it('后台静默刷新仅 README/变体变化时也更新 selectedApp 并清理旧变体缓存', async () => {
+    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    const cachedSnapshot = makeDetail({
+      id: 'acme/atlas',
+      readme_markdown: '# Old README',
+    });
+    const updatedFromNet = makeDetail({
+      id: 'acme/atlas',
+      readme_markdown: '# Updated README',
+    });
+    mocks.getAppDetails.mockResolvedValueOnce(updatedFromNet);
+
+    const { result, params } = renderSync({
+      selectedApp: { ...cachedSnapshot, isLoading: false },
+    });
+    result.current.appDetailMemoryCache.current.set('acme/atlas', cachedSnapshot);
+
+    await act(async () => {
+      await result.current.handleOpenDetail('acme/atlas', false);
+    });
+
+    const nextSelected = resolveSetter<AppDetailViewModel | null>(
+      params.setSelectedApp,
+      { ...cachedSnapshot, isLoading: false },
+    );
+    expect(nextSelected?.readme_markdown).toBe('# Updated README');
+    expect(nextSelected?.readmeRefreshSeq).toBeTypeOf('number');
+    expect(clearSpy).toHaveBeenCalledWith('acme/atlas');
+    clearSpy.mockRestore();
+  });
+
+  it('强制刷新立即清理变体缓存；但若后端回退 is_stale=true 则不递增 readmeRefreshSeq', async () => {
+    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    const staleFallback = makeDetail({
+      id: 'acme/atlas',
+      readme_markdown: '# Stale README',
+      is_stale: true,
+    });
+    mocks.getAppDetails.mockResolvedValueOnce(staleFallback);
+
+    const { result, params } = renderSync({
+      selectedApp: { ...makeDetail({ id: 'acme/atlas', readme_markdown: '# Stale README' }), isLoading: false },
+    });
+
+    await act(async () => {
+      await result.current.handleOpenDetail('acme/atlas', true);
+    });
+
+    expect(clearSpy).toHaveBeenCalledWith('acme/atlas');
+    const nextSelected = resolveSetter<AppDetailViewModel | null>(params.setSelectedApp, null);
+    expect(nextSelected?.is_stale).toBe(true);
+    expect(nextSelected?.readmeRefreshSeq).toBeUndefined();
+    clearSpy.mockRestore();
+  });
+
+  it('yezi:detail-cache-invalidate / catalog-synced / custom-apps-changed 同步清理 README 变体缓存', () => {
+    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    renderSync();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('yezi:detail-cache-invalidate', { detail: { ids: ['acme/atlas'] } }),
+      );
+      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
+      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
+    });
+
+    expect(clearSpy).toHaveBeenCalledWith('acme/atlas');
+    expect(clearSpy).toHaveBeenCalledWith();
+    clearSpy.mockRestore();
   });
 });

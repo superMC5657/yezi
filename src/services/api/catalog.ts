@@ -322,11 +322,14 @@ export async function getPlatformsLite(
   }
 }
 
-export async function getReadmeVariants(appId: string): Promise<ReadmeVariantsResult> {
+export async function getReadmeVariants(
+  appId: string,
+  forceRefresh = false,
+): Promise<ReadmeVariantsResult> {
   try {
     const raw = await tauriInvoke<ReadmeVariantsResult | ReadmeVariant[] | null>(
       CMD.getReadmeVariants,
-      { appId },
+      { appId, forceRefresh },
     );
     if (!raw) return { variants: [] };
     if (Array.isArray(raw)) return { variants: raw };

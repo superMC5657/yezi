@@ -43,6 +43,12 @@ export interface ReleaseAsset {
   recommended?: boolean;
 }
 
+export interface ReadmeVariant {
+  lang: 'zh-CN' | 'en-US';
+  path: string;
+  markdown: string;
+}
+
 export interface AppDetail {
   id: string;
   name: string;
@@ -59,6 +65,7 @@ export interface AppDetail {
   changelog: string;
   is_verified: boolean;
   readme_markdown: string;
+  readme_variants?: ReadmeVariant[] | null;
   releases: ReleaseAsset[];
   category: string;
   category_name: string;
@@ -85,6 +92,8 @@ export interface AppDetail {
 export interface AppDetailViewModel extends AppDetail {
   isLoading?: boolean;
   isRefreshing?: boolean;
+  /** 手动强制刷新完成后的递增序号，驱动 README 变体同步重拉。 */
+  readmeRefreshSeq?: number;
   loadError?: string;
   isAuthExpired?: boolean;
 }

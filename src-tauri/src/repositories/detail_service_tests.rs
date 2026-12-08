@@ -1083,3 +1083,115 @@ async fn corrupt_304_payload_never_renews_stale_app_detail_ttl() {
         "unverified 304 with corrupt ETag payload must never renew app_details.cached_at"
     );
 }
+
+#[tokio::test]
+async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
+    let state = test_state();
+    let old_variants = vec![crate::models::ReadmeVariant {
+        lang: "en-US".to_string(),
+        path: "README.md".to_string(),
+        markdown: "# Stale Variant".to_string(),
+    }];
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/rv", "acme", "rv");
+        old.readme_variants = Some(old_variants.clone());
+        db.save_app_detail("acme/rv", &old).unwrap();
+    }
+    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+
+    let srv = serve(|req| {
+        if req.contains("GET /repos/acme/rv ") {
+            Reply::ok(r#"{"default_branch":"main"}"#)
+        } else if req.contains("/contents?ref=main") {
+            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+        } else if req.contains("/contents/README.md?ref=main") {
+            Reply::ok("# Fresh Variant")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    // 1. 非强制且 TTL > 0：直接命中 DB 缓存，不触网。
+    let cached = resolve_readme_variants(&state, github(&srv.base), "acme/rv", false)
+        .await
+        .unwrap();
+    assert_eq!(cached[0].markdown, "# Stale Variant");
+    assert_eq!(srv.hits(), 0);
+
+    // 2. force_refresh = true：跳过 DB 与内存备忘直探远端，并写回新变体。
+    let fresh = resolve_readme_variants(&state, github(&srv.base), "acme/rv", true)
+        .await
+        .unwrap();
+    assert_eq!(fresh[0].markdown, "# Fresh Variant");
+    assert!(srv.hits() > 0);
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/rv", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.readme_variants.as_ref().unwrap()[0].markdown,
+        "# Fresh Variant"
+    );
+
+    // 3. 用户设置 detail_ttl_minutes = 0：非强制也跳过 DB 与内存备忘重验远端。
+    state
+        .db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    let hits_before = srv.hits();
+    let revalidated = resolve_readme_variants(&state, github(&srv.base), "acme/rv", false)
+        .await
+        .unwrap();
+    assert_eq!(revalidated[0].markdown, "# Fresh Variant");
+    assert!(srv.hits() > hits_before);
+}
+
+#[tokio::test]
+async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() {
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut row = detail("acme/race", "acme", "race");
+        row.readme_variants = None;
+        db.save_app_detail("acme/race", &row).unwrap();
+    }
+    crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
+
+    let srv = serve(|req| {
+        if req.contains("GET /repos/acme/race ") {
+            // 模拟在途请求期间触发了强制刷新失效，推进 epoch
+            crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
+            Reply::ok(r#"{"default_branch":"main"}"#)
+        } else if req.contains("/contents?ref=main") {
+            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+        } else if req.contains("/contents/README.md?ref=main") {
+            Reply::ok("# Pre-Refresh Stale")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let res = resolve_readme_variants(&state, github(&srv.base), "acme/race", false)
+        .await
+        .unwrap();
+    assert_eq!(res[0].markdown, "# Pre-Refresh Stale");
+    // 在途期间发生失效：绝不回写到 memo 或 DB，避免污染后续请求。
+    assert!(
+        crate::github::readme_fetch::cached_readme_variants_since("acme/race", 3600, None)
+            .is_none()
+    );
+    let db_row = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/race", None)
+        .unwrap()
+        .unwrap();
+    assert!(db_row.readme_variants.is_none());
+}
