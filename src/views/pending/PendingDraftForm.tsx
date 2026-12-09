@@ -13,8 +13,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { InlineConfirmButton } from '../../components/InlineConfirmButton';
+import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 import {
-  PENDING_OFFICIAL_CATEGORIES,
   errorText,
   type CustomDraftEntry,
   type PendingDraftErrors,
@@ -305,14 +305,14 @@ function CoreSection({
           onBlur={onFieldBlur}
           aria-invalid={Boolean(formErrors.category) || undefined}
         >
-          {!PENDING_OFFICIAL_CATEGORIES.includes(
-            form.category as (typeof PENDING_OFFICIAL_CATEGORIES)[number],
+          {!OFFICIAL_CATEGORIES.includes(
+            form.category as OfficialCategory,
           ) && (
             <option value={form.category} disabled>
               {form.category || t('pending.placeholders.category')}
             </option>
           )}
-          {PENDING_OFFICIAL_CATEGORIES.map((cat) => (
+          {OFFICIAL_CATEGORIES.map((cat) => (
             <option key={cat} value={cat}>
               {t(`categories.cat_${cat}_name`)}
             </option>
