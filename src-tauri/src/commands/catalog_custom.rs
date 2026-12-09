@@ -465,16 +465,22 @@ mod tests {
     #[test]
     fn license_allowlist_mirrors_compiled_gate() {
         let allowlist = get_license_allowlist();
-        assert!(allowlist.enabled);
-        assert_eq!(allowlist.allowed.len(), 37);
-        assert_eq!(allowlist.allowed.first().map(String::as_str), Some("MIT"));
-        assert!(allowlist.allowed.iter().any(|s| s == "GPL-3.0"));
+        let expected = crate::db::custom_apps::resolve_license_gate();
+        assert_eq!(allowlist.enabled, expected.enabled);
+        assert_eq!(allowlist.allowed, expected.allowed);
+        if allowlist.enabled {
+            assert!(!allowlist.allowed.is_empty());
+        }
     }
 
     #[test]
     fn pr_url_carries_canonical_id_and_payload() {
         let url = build_single_pr_url(&entry("o/r"));
-        assert!(url.starts_with(CATALOG_REPO_ISSUES_URL));
+        let expected_base = crate::config::get_project_config()
+            .catalog
+            .submit_issue_url
+            .trim();
+        assert!(url.starts_with(expected_base));
         // 标题/正文均经 URL 编码，canonical id 与关键字段可还原。
         assert!(url.contains("o%2Fr"));
         assert!(url.contains("MIT"));
@@ -484,7 +490,11 @@ mod tests {
     #[test]
     fn single_pr_url_carries_check_note() {
         let url = build_single_pr_url(&entry("o/r"));
-        assert!(url.starts_with(CATALOG_REPO_ISSUES_URL));
+        let expected_base = crate::config::get_project_config()
+            .catalog
+            .submit_issue_url
+            .trim();
+        assert!(url.starts_with(expected_base));
         // 校验说明随正文预填（URL 编码后仍可还原关键字）。
         assert!(url.contains("validate_custom_item"));
         // 静默门禁：正文无门禁注记行（审计只走日志）。

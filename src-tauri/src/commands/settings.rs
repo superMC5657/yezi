@@ -380,6 +380,7 @@ mod setting_gate_tests {
         );
         assert_eq!(state.mirror.lock().unwrap().active_mirror_prefix(), None);
         super::save_setting_inner(&state, "active_mirror", "ghproxy").unwrap();
+        let expected_mirror = crate::mirror::default_mirror_url();
         assert_eq!(
             state
                 .mirror
@@ -387,7 +388,7 @@ mod setting_gate_tests {
                 .unwrap()
                 .active_mirror_prefix()
                 .as_deref(),
-            Some(crate::mirror::DEFAULT_GH_PROXY)
+            Some(expected_mirror.as_str())
         );
         assert_eq!(
             state
