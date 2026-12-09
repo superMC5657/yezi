@@ -352,19 +352,11 @@ describe('FeaturedView: platform filter empty state', () => {
     expect(tauriApi.getFeaturedPage).not.toHaveBeenCalled();
   });
 
-  it('HeroBanner 右侧展示同分类星数最高的 3 个同类应用，点击只打开对应详情', async () => {
-    const onOpenDetail = vi.fn();
-    renderView({ onOpenDetail });
+  it('HeroBanner 展示区块标题与星数', async () => {
+    renderView();
     const hero = await screen.findByTestId('featured-hero');
     expect(hero.textContent).toContain('今日为你');
     expect(screen.getByTestId('featured-hero-stars').textContent).toContain('10.0k');
-    // App0 属于 dev：同类为 App4 / App8 / App12（按星数降序，不含自身）
-    const peers = Array.from(screen.getByTestId('featured-hero-peers').querySelectorAll('button'));
-    expect(peers.map((b) => b.getAttribute('title'))).toEqual(['App4', 'App8', 'App12']);
-    expect(peers[0].getAttribute('aria-label')).toBe('App4：查看详情');
-    fireEvent.click(peers[1]);
-    expect(onOpenDetail).toHaveBeenCalledTimes(1);
-    expect(onOpenDetail).toHaveBeenCalledWith(APPS[8].id);
   });
 
   it('HeroBanner 嵌套按钮键盘事件不冒泡触发 onOpenDetail，直接按 Space 阻止滚动并打开详情', async () => {
@@ -376,9 +368,6 @@ describe('FeaturedView: platform filter empty state', () => {
 
     fireEvent.keyDown(dismissBtn, { key: 'Enter' });
     fireEvent.keyDown(dismissBtn, { key: ' ' });
-    const peerBtn = screen.getByTestId(`featured-hero-peer-${APPS[4].id}`);
-    fireEvent.keyDown(peerBtn, { key: 'Enter' });
-    fireEvent.keyDown(peerBtn, { key: ' ' });
     expect(onOpenDetail).not.toHaveBeenCalled();
 
     const ev = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });

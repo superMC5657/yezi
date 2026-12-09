@@ -28,7 +28,7 @@ import { useRowAnnotator, useRowIconBackfill } from './shared/useRowAnnotations'
 import { useFeaturedPage } from './FeaturedView/useFeaturedPage';
 import { InterestPicker } from './FeaturedView/InterestPicker';
 import { categoryName, formatReasons, seedDisplayName, seedPhrase } from './FeaturedView/reasons';
-import { HeroBanner, pickHeroPeers } from './FeaturedView/HeroBanner';
+import { HeroBanner } from './FeaturedView/HeroBanner';
 import { SHELF_CARD_MAX, ShelfCard } from './FeaturedView/ShelfCard';
 import { RecentStrip } from './FeaturedView/RecentStrip';
 
@@ -127,7 +127,6 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   useRowIconBackfill(iconRows);
 
   const mainHeroRow = mainHero ? toRow(mainHero) : undefined;
-  const heroPeers = useMemo(() => (mainHeroRow ? pickHeroPeers(mainHeroRow, apps) : []), [mainHeroRow, apps]);
   const heroTitle = personalized ? t('featured.hero_title') : t('featured.hero_title_editorial');
 
   const handleDismiss = useCallback(
@@ -308,7 +307,6 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
             <HeroBanner
               app={mainHeroRow}
               eyebrow={heroTitle}
-              peers={heroPeers}
               reasonText={formatReasons(t, mainHero.reasons, appById)}
               install={installStatus(mainHeroRow.id)}
               actions={appActions}

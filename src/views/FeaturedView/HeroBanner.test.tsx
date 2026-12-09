@@ -1,26 +1,14 @@
-/** 测试精选顶部大卡：同类小图标的分类匹配口径，以及主操作与卡片共用的安装状态判定。 */
+/** 测试精选顶部大卡的主操作与卡片共用的安装状态判定。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import '../../i18n';
-import { HeroBanner, pickHeroPeers } from './HeroBanner';
+import { HeroBanner } from './HeroBanner';
 import { makeApp } from '../test-utils/filterFixture';
 
 afterEach(cleanup);
 
 const HERO = makeApp({ id: 'octo/hero', name: 'Hero', category: 'dev', platforms: ['windows'], stars: 100 });
-
-describe('pickHeroPeers', () => {
-  it('matches categories ignoring case and surrounding whitespace, excluding the hero itself', () => {
-    const apps = [
-      HERO,
-      makeApp({ id: 'a/upper', name: 'Upper', category: ' Dev ', stars: 50 }),
-      makeApp({ id: 'a/same', name: 'Same', category: 'dev', stars: 80 }),
-      makeApp({ id: 'a/other', name: 'Other', category: 'media', stars: 999 }),
-    ];
-    expect(pickHeroPeers(HERO, apps).map((a) => a.id)).toEqual(['a/same', 'a/upper']);
-  });
-});
 
 function renderHero(install: React.ComponentProps<typeof HeroBanner>['install'], app = HERO) {
   const onOpenDetail = vi.fn();
@@ -29,7 +17,6 @@ function renderHero(install: React.ComponentProps<typeof HeroBanner>['install'],
     <HeroBanner
       app={app}
       eyebrow="今日为你"
-      peers={[]}
       install={install}
       actions={{ onOpenDetail, onQuickInstall }}
     />,
