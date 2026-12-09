@@ -5,10 +5,89 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// 磁盘缓存有效期（秒）：30 天，命中且未过期直接复用。
 const ASSET_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+/// 动态徽章内存缓存有效期（秒）：5 分钟，不落盘不入库。
+const DYNAMIC_ASSET_TTL_SECS: i64 = 5 * 60;
+/// 动态徽章内存缓存条目上限。
+const DYNAMIC_ASSET_MAX_ENTRIES: usize = 256;
+/// 动态徽章内存缓存字节上限（8MB）。
+const DYNAMIC_ASSET_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// 单文件上限：5MB，超限丢弃并回退原地址。
 const MAX_ASSET_BYTES: usize = 5 * 1024 * 1024;
 
-/// 动态徽章域名：命中直接返回原地址，不下载。
+#[derive(Clone)]
+struct DynamicCacheEntry {
+    data_uri: String,
+    expires_at: i64,
+    inserted_seq: u64,
+}
+
+#[derive(Default)]
+struct DynamicAssetCache {
+    entries: std::collections::HashMap<String, DynamicCacheEntry>,
+    total_bytes: usize,
+    seq: u64,
+}
+
+impl DynamicAssetCache {
+    fn remove_entry(&mut self, key: &str) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.data_uri.len());
+        }
+    }
+
+    fn get(&mut self, key: &str, now: i64) -> Option<String> {
+        if let Some(entry) = self.entries.get(key) {
+            if entry.expires_at > now {
+                return Some(entry.data_uri.clone());
+            }
+        }
+        self.remove_entry(key);
+        None
+    }
+
+    fn insert(&mut self, key: String, data_uri: String, now: i64) {
+        if data_uri.len() > DYNAMIC_ASSET_MAX_BYTES {
+            return;
+        }
+        let expired_keys: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|(k, v)| (v.expires_at <= now).then(|| k.clone()))
+            .collect();
+        for k in expired_keys {
+            self.remove_entry(&k);
+        }
+        self.remove_entry(&key);
+        while self.entries.len() >= DYNAMIC_ASSET_MAX_ENTRIES
+            || self.total_bytes + data_uri.len() > DYNAMIC_ASSET_MAX_BYTES
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.inserted_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.remove_entry(&oldest_key);
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.total_bytes += data_uri.len();
+        self.entries.insert(
+            key,
+            DynamicCacheEntry {
+                data_uri,
+                expires_at: now + DYNAMIC_ASSET_TTL_SECS,
+                inserted_seq: self.seq,
+            },
+        );
+    }
+}
+
+static DYNAMIC_ASSET_CACHE: LazyLock<Mutex<DynamicAssetCache>> =
+    LazyLock::new(|| Mutex::new(DynamicAssetCache::default()));
+
+/// 动态徽章域名：命中后走短时内存代理，不落盘不入库。
 fn is_dynamic_asset_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.contains("shields.io")
@@ -249,6 +328,14 @@ pub(crate) async fn fetch_or_cache_asset_url_in(
     fetch_or_cache_asset_url_with(root, db.as_ref(), url, app_id).await
 }
 
+/// 是否为需要短时内存代理的动态徽章 URL（http(s) + 动态关键词 + 扩展名白名单）。
+fn is_dynamic_proxy_candidate(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && is_dynamic_asset_url(trimmed)
+        && url_ext_allowed(trimmed)
+}
+
 /// 下载网关内核：`data:` URI 或原地址。
 pub(crate) async fn fetch_or_cache_asset_url_with(
     root: &std::path::Path,
@@ -257,6 +344,9 @@ pub(crate) async fn fetch_or_cache_asset_url_with(
     app_id: &str,
 ) -> String {
     let trimmed = url.trim();
+    if is_dynamic_proxy_candidate(trimmed) {
+        return fetch_dynamic_asset_inner(trimmed).await;
+    }
     if !should_cache_asset(trimmed) {
         return trimmed.to_string();
     }
@@ -339,6 +429,47 @@ async fn fetch_asset_inner(job: &AssetJob<'_>) -> String {
         }
     };
     store_fresh_asset(job, &dir, existing, fetched).await
+}
+
+/// 动态徽章短时内存代理：不落盘不入库，TTL 5 分钟，并发单飞去重，失败回退原地址。
+async fn fetch_dynamic_asset_inner(url: &str) -> String {
+    let normalized = normalize_asset_url(url);
+    let now = crate::now_secs();
+    if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+        if let Some(hit) = guard.get(&normalized, now) {
+            return hit;
+        }
+    }
+    let flight = ASSET_FLIGHTS.join(format!("dynamic|{}", cache_stem(&normalized)));
+    let url_owned = url.to_string();
+    let normalized_owned = normalized.clone();
+    flight
+        .cell()
+        .get_or_init(|| async move {
+            let now = crate::now_secs();
+            if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+                if let Some(hit) = guard.get(&normalized_owned, now) {
+                    return hit;
+                }
+            }
+            let fetched = match fetch_remote_asset(&url_owned, None, None).await {
+                Ok(ConditionalResult::Fresh(fresh)) if is_valid_image(&fresh.bytes) => fresh,
+                _ => return url_owned,
+            };
+            let bytes = fetched.bytes;
+            let data_uri = blocking(move || crate::icons::bytes_to_data_uri(&bytes))
+                .await
+                .unwrap_or_default();
+            if data_uri.is_empty() {
+                return url_owned;
+            }
+            if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+                guard.insert(normalized_owned, data_uri.clone(), crate::now_secs());
+            }
+            data_uri
+        })
+        .await
+        .clone()
 }
 
 /// 新字节校验落盘并同步数据库记录，返回 `data:` URI（落盘失败仍以内存字节渲染）。
@@ -663,17 +794,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_and_failed_urls_fall_back_to_original() {
+    async fn dynamic_urls_use_memory_proxy_without_disk_cache_and_failed_fall_back() {
         let root = tempfile::tempdir().unwrap();
-        let badge = "https://img.shields.io/badge/x-y-green";
-        assert_eq!(
-            fetch_or_cache_asset_url_in(root.path(), badge, "").await,
-            badge
-        );
+        let server = serve_images().await;
+        let badge = format!("{}/badge/x-y-green.png", server.base);
+        let first = fetch_or_cache_asset_url_in(root.path(), &badge, "").await;
+        assert!(first.starts_with("data:image/png;base64,"), "{first}");
+        assert_eq!(server.hits(), 1);
+        // 第二次命中内存短缓存，不重复请求上游，且不写磁盘。
+        let second = fetch_or_cache_asset_url_in(root.path(), &badge, "").await;
+        assert_eq!(second, first);
+        assert_eq!(server.hits(), 1);
+        assert!(!root.path().join("cache").join("assets").exists());
+
         let dead = format!("http://{}/gone.png", crate::test_support::dead_addr());
         assert_eq!(
             fetch_or_cache_asset_url_in(root.path(), &dead, "").await,
             dead
+        );
+        let dead_badge = format!("http://{}/badge/gone.svg", crate::test_support::dead_addr());
+        assert_eq!(
+            fetch_or_cache_asset_url_in(root.path(), &dead_badge, "").await,
+            dead_badge
         );
     }
 
