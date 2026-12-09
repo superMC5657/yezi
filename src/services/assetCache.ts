@@ -29,7 +29,7 @@ function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
-/** 动态徽章：每次请求内容可能不同，与后端 `is_dynamic_asset_url` 同口径，保持直连。 */
+/** 动态徽章：由后端提供短时内存缓存，前端不进长驻内存缓存。 */
 function isDynamicAssetUrl(url: string): boolean {
   const lower = url.toLowerCase();
   return (
@@ -40,10 +40,9 @@ function isDynamicAssetUrl(url: string): boolean {
   );
 }
 
-/** 可经后端缓存的远端图片候选。 */
+/** 可经后端代理/缓存的远端图片候选（含动态徽章，禁止 WebView 直连）。 */
 function isCacheableAssetUrl(url: string): boolean {
-  const t = url.trim();
-  return isHttpUrl(t) && !isDynamicAssetUrl(t);
+  return isHttpUrl(url.trim());
 }
 
 function remember(url: string, uri: string): void {
@@ -73,15 +72,18 @@ export function resolveCachedAssetUri(url: string, appId?: string): Promise<stri
   if (!key || !isRealTauriRuntime() || !isCacheableAssetUrl(key)) {
     return Promise.resolve(url);
   }
-  const hit = resolvedAssetMemCache.get(key);
-  if (hit) return Promise.resolve(hit);
+  const isDynamic = isDynamicAssetUrl(key);
+  if (!isDynamic) {
+    const hit = resolvedAssetMemCache.get(key);
+    if (hit) return Promise.resolve(hit);
+  }
   const inflight = inflightAssetPromises.get(key);
   if (inflight) return inflight;
   const p = tauriApi
     .fetchOrCacheAssetUrl(key, appId ?? '')
     .then((res) => {
       if (typeof res === 'string' && res.startsWith('data:')) {
-        remember(key, res);
+        if (!isDynamic) remember(key, res);
         return res;
       }
       return '';

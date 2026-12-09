@@ -21,7 +21,10 @@ const PNG = 'https://raw.githubusercontent.com/o/r/main/demo.png';
 const GIF = 'https://raw.githubusercontent.com/o/r/main/demo.gif';
 const BADGE = 'https://img.shields.io/badge/x-y-green';
 
+const SVG_BADGE = 'data:image/svg+xml;base64,PHN2Zy8+';
+
 function dataFor(url: string): string {
+  if (url === BADGE) return SVG_BADGE;
   return url.endsWith('.gif') ? 'data:image/gif;base64,R0lG' : 'data:image/png;base64,iVBO';
 }
 
@@ -51,7 +54,7 @@ afterEach(() => {
 });
 
 describe('useResolvedMarkdownImages（真实 Tauri）', () => {
-  it('首屏不暴露远端 src（含 .gif），解析后回填 data:，动态徽章保持直连', async () => {
+  it('首屏不暴露远端 src（含 .gif 与动态徽章），解析后经后端回填 data:，动态徽章不进前端长驻内存缓存', async () => {
     const pending = new Map<string, (v: string) => void>();
     api.fetchOrCacheAssetUrl.mockImplementation(
       (url: string) => new Promise<string>((r) => pending.set(url, r)),
@@ -62,22 +65,25 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     const first = imgSrcs(result.current);
     expect(first[0]).toBe(ASSET_PLACEHOLDER_SRC);
     expect(first[1]).toBe(ASSET_PLACEHOLDER_SRC);
-    expect(first[2]).toBe(BADGE);
+    expect(first[2]).toBe(ASSET_PLACEHOLDER_SRC);
     expect(first).not.toContain(PNG);
+    expect(first).not.toContain(BADGE);
 
     await flush();
-    expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(2);
+    expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(3);
     await act(async () => {
       pending.get(PNG)!(dataFor(PNG));
       pending.get(GIF)!(dataFor(GIF));
+      pending.get(BADGE)!(dataFor(BADGE));
     });
     await flush();
     const after = imgSrcs(result.current);
-    expect(after).toEqual([dataFor(PNG), dataFor(GIF), BADGE]);
+    expect(after).toEqual([dataFor(PNG), dataFor(GIF), dataFor(BADGE)]);
     expect(result.current).not.toContain('data-yezi-src');
-    // 内存缓存命中：再次渲染同步直填，零 IPC。
+    // 静态图片命中前端内存缓存：再次渲染同步直填，零 IPC；动态徽章不进前端长驻内存缓存。
     expect(prepareInitialHtml(`<img src="${PNG}">`).pending).toEqual([]);
     expect(getSyncCachedAssetUri(PNG)).toBe(dataFor(PNG));
+    expect(getSyncCachedAssetUri(BADGE)).toBeUndefined();
   });
 
   it('并发 ≤ 4 且同 URL 单飞', async () => {

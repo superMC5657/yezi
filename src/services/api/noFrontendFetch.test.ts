@@ -1,4 +1,4 @@
-/** 架构守卫：前端源码禁止直接发起网络请求，且 Tauri CSP `connect-src` 禁止放行外网。 */
+/** 架构守卫：前端源码禁止直接发起网络请求，且 Tauri CSP 禁止放行外网。 */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,23 +50,24 @@ describe('frontend network lockdown and CSP connect-src', () => {
     expect(violations).toEqual([]);
   });
 
-  it('tauri.conf.json 的 CSP connect-src 仅允许本机与 Tauri IPC，不放行外网', () => {
+  it('tauri.conf.json 的 CSP connect-src/img-src/font-src 不放行外网', () => {
     const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8')) as {
       app?: { security?: { csp?: string } };
     };
     const csp = conf.app?.security?.csp ?? '';
-    const connectDirective = csp
-      .split(';')
-      .map((s) => s.trim())
-      .find((s) => s.startsWith('connect-src'));
-    expect(connectDirective).toBeDefined();
-    const tokens = (connectDirective ?? '').split(/\s+/).slice(1);
-    expect(tokens.length).toBeGreaterThan(0);
-    expect(tokens).not.toContain('https:');
-    expect(tokens).not.toContain('http:');
-    for (const tok of tokens) {
-      if (tok.startsWith('http://') || tok.startsWith('https://')) {
-        expect(tok).toBe('http://ipc.localhost');
+    const directives = csp.split(';').map((s) => s.trim());
+
+    for (const name of ['connect-src', 'img-src', 'font-src']) {
+      const directive = directives.find((s) => s.startsWith(name));
+      expect(directive, `missing ${name}`).toBeDefined();
+      const tokens = (directive ?? '').split(/\s+/).slice(1);
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens).not.toContain('https:');
+      expect(tokens).not.toContain('http:');
+      for (const tok of tokens) {
+        if (tok.startsWith('http://') || tok.startsWith('https://')) {
+          expect(tok).toBe('http://ipc.localhost');
+        }
       }
     }
   });
