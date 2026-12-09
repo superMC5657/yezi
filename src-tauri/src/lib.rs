@@ -303,6 +303,7 @@ pub fn get_app_config_dir() -> std::path::PathBuf {
 pub fn run() {
     z_log::install_panic_hook();
     app_dirs::migrate_legacy_dirs();
+    config::ensure_user_config_file();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
