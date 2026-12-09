@@ -90,13 +90,15 @@ mod tests {
         let min_bytes = crate::config::ProjectConfig::default()
             .limits
             .installer_min_size_bytes();
-        // 1. <= 配置门禁（默认 500KB）占位包与小文件被过滤，超过门禁（如 620KB 安装包）放行
+        // <= 配置门禁占位包与小文件被过滤，超过门禁安装包放行
         assert!(!is_valid_installer_asset("app-setup.exe", min_bytes));
-        assert!(!is_valid_installer_asset("app-setup.exe", 500_000));
+        if min_bytes > 0 {
+            assert!(!is_valid_installer_asset("app-setup.exe", min_bytes - 1));
+        }
         assert!(!is_valid_installer_asset("app.deb", 1024));
         assert!(is_valid_installer_asset(
             "WinThumbsPreloader-1.0.1-setup.exe",
-            620 * 1024
+            min_bytes + 120 * 1024
         ));
 
         // 2. 校验和、签名、元数据被过滤
@@ -181,12 +183,18 @@ mod tests {
         ];
         assert!(strict_platforms(&docs_only).is_empty());
 
+        let min_bytes = crate::config::ProjectConfig::default()
+            .limits
+            .installer_min_size_bytes();
         // 占位包 (<= 配置门禁)：platforms 必须置空
-        let stub_only = vec![make_asset("app-setup.exe", 500_000)];
+        let stub_only = vec![make_asset("app-setup.exe", min_bytes)];
         assert!(strict_platforms(&stub_only).is_empty());
 
-        // 超过 500KB 的轻量 Windows 安装包（如 620KB）正确推导为 windows
-        let lightweight_win = vec![make_asset("WinThumbsPreloader-1.0.1-setup.exe", 620 * 1024)];
+        // 超过配置门禁的轻量 Windows 安装包正确推导为 windows
+        let lightweight_win = vec![make_asset(
+            "WinThumbsPreloader-1.0.1-setup.exe",
+            min_bytes + 120 * 1024,
+        )];
         assert_eq!(
             strict_platforms(&lightweight_win),
             vec!["windows".to_string()]

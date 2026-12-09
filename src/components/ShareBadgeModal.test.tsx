@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import i18n from '../i18n';
 import { ModalShell } from './ModalShell';
 import { ShareBadgeModal } from './ShareBadgeModal';
+import { DEFAULT_SHARE_LANDING_URL } from '../utils/shareBadge';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
@@ -51,8 +52,8 @@ describe('ShareBadgeModal', () => {
 
     expect(screen.getByTestId('share-code-deeplink').textContent).toBe('yezi://launchpad/acme/hyper-term');
     expect(screen.getByTestId('share-code-markdown').textContent).toContain('YeZi-acme%2Fhyper--term-111111');
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://yezi-web.pages.dev)');
-    expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="https://yezi-web.pages.dev">');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain(`](${DEFAULT_SHARE_LANDING_URL})`);
+    expect(screen.getByTestId('share-code-html').textContent).toContain(`<a href="${DEFAULT_SHARE_LANDING_URL}">`);
 
     // Preview shows only the real shields.io badge
     expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toContain('-111111?');
@@ -79,7 +80,7 @@ describe('ShareBadgeModal', () => {
     expect(screen.getByTestId('share-code-html').textContent).toContain('<a href="yezi://launchpad/acme/hyper-term">');
 
     fireEvent.click(screen.getByRole('tab', { name: '官网着陆页 (推荐)' }));
-    expect(screen.getByTestId('share-code-markdown').textContent).toContain('](https://yezi-web.pages.dev)');
+    expect(screen.getByTestId('share-code-markdown').textContent).toContain(`](${DEFAULT_SHARE_LANDING_URL})`);
 
     // Copy deep link
     await act(async () => {

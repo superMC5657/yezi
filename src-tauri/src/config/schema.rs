@@ -16,7 +16,6 @@ fn default_compile_locks() -> Vec<String> {
         "launchpad".to_string(),
         "trends".to_string(),
         "site".to_string(),
-        "catalog.submit_issue_url".to_string(),
     ]
 }
 

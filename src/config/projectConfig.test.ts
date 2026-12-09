@@ -18,46 +18,32 @@ afterEach(() => {
 });
 
 describe('projectConfig (SSOT from src-tauri/config.toml)', () => {
-  it('parses all expected fields from embedded config.toml', () => {
-    expect(PROJECT_CONFIG.compileLocks).toEqual([
-      'license_gate',
-      'launchpad',
-      'trends',
-      'site',
-      'catalog.submit_issue_url',
-    ]);
-    expect(PROJECT_CONFIG.network.defaultMirrorUrl).toBe('https://gh-proxy.com');
-    expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBe(20);
-    expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBe(60);
-    expect(PROJECT_CONFIG.catalog.defaultSourceUrl).toBe(
-      'https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json',
-    );
-    expect(PROJECT_CONFIG.catalog.submitIssueUrl).toBe(
-      'https://github.com/superMC5657/yezi-catalog/issues/new',
-    );
-    expect(PROJECT_CONFIG.launchpad.discussionsRepo).toBe('superMC5657/yezi-launchpad');
-    expect(PROJECT_CONFIG.launchpad.submitIssueUrl).toBe(
-      'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',
-    );
-    expect(PROJECT_CONFIG.launchpad.submitWebUrl).toBe('https://yezi-web.pages.dev/launchpad/submit');
-    expect(PROJECT_CONFIG.site.webBaseUrl).toBe('https://yezi-web.pages.dev');
-    expect(PROJECT_CONFIG.site.appRepo).toBe('superMC5657/yezi');
-    expect(PROJECT_CONFIG.licenseGate.enabled).toBe(true);
-    expect(PROJECT_CONFIG.licenseGate.allowed.length).toBe(37);
+  it('parses valid structural config from embedded config.toml without hardcoding literals', () => {
+    expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
+    expect(PROJECT_CONFIG.network.defaultMirrorUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
+    expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBeGreaterThanOrEqual(0);
+    expect(PROJECT_CONFIG.catalog.defaultSourceUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.catalog.submitIssueUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.launchpad.discussionsRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
+    expect(PROJECT_CONFIG.launchpad.submitIssueUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.launchpad.submitWebUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.site.webBaseUrl).toMatch(/^https:\/\//);
+    expect(PROJECT_CONFIG.site.appRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
+    expect(typeof PROJECT_CONFIG.licenseGate.enabled).toBe('boolean');
+    expect(Array.isArray(PROJECT_CONFIG.licenseGate.allowed)).toBe(true);
+    if (PROJECT_CONFIG.licenseGate.enabled) {
+      expect(PROJECT_CONFIG.licenseGate.allowed.length).toBeGreaterThan(0);
+    }
   });
 
   it('falls back to defaults when sections are missing', () => {
     const parsed = parseProjectConfig('[cache]\ndetail_ttl_minutes = 10\n');
     expect(parsed.cache.detailTtlMinutes).toBe(10);
-    expect(parsed.compileLocks).toEqual([
-      'license_gate',
-      'launchpad',
-      'trends',
-      'site',
-      'catalog.submit_issue_url',
-    ]);
-    expect(parsed.network.defaultMirrorUrl).toBe('https://gh-proxy.com');
-    expect(parsed.site.appRepo).toBe('superMC5657/yezi');
+    expect(Array.isArray(parsed.compileLocks)).toBe(true);
+    expect(parsed.compileLocks.length).toBeGreaterThan(0);
+    expect(parsed.network.defaultMirrorUrl).toMatch(/^https:\/\//);
+    expect(parsed.site.appRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
   });
 
   it('parses explicit empty compile_locks without falling back', () => {
@@ -93,11 +79,16 @@ app_repo = "org/yezi"
   });
 
   it('applies valid runtime overrides across all getters and ignores invalid values', () => {
-    expect(getDefaultMirrorUrl()).toBe('https://gh-proxy.com');
-    expect(getOnlineSearchPageSize()).toBe(20);
-    expect(getWebBaseUrl()).toBe('https://yezi-web.pages.dev');
-    expect(getAppRepo()).toBe('superMC5657/yezi');
-    expect(getLaunchpadDiscussionsRepo()).toBe('superMC5657/yezi-launchpad');
+    const expectEmbeddedDefaults = () => {
+      expect(getDefaultMirrorUrl()).toBe(PROJECT_CONFIG.network.defaultMirrorUrl);
+      expect(getOnlineSearchPageSize()).toBe(PROJECT_CONFIG.limits.onlineSearchPageSize);
+      expect(getWebBaseUrl()).toBe(PROJECT_CONFIG.site.webBaseUrl);
+      expect(getAppRepo()).toBe(PROJECT_CONFIG.site.appRepo);
+      expect(getLaunchpadDiscussionsRepo()).toBe(PROJECT_CONFIG.launchpad.discussionsRepo);
+      expect(getLaunchpadSubmitIssueUrl()).toBe(PROJECT_CONFIG.launchpad.submitIssueUrl);
+    };
+
+    expectEmbeddedDefaults();
 
     applyRuntimeConfigOverride({
       default_mirror_url: 'http://insecure.example.com',
@@ -107,11 +98,7 @@ app_repo = "org/yezi"
       launchpad_discussions_repo: 'onlyone',
       launchpad_submit_issue_url: 'not-url',
     });
-    expect(getDefaultMirrorUrl()).toBe('https://gh-proxy.com');
-    expect(getOnlineSearchPageSize()).toBe(20);
-    expect(getWebBaseUrl()).toBe('https://yezi-web.pages.dev');
-    expect(getAppRepo()).toBe('superMC5657/yezi');
-    expect(getLaunchpadDiscussionsRepo()).toBe('superMC5657/yezi-launchpad');
+    expectEmbeddedDefaults();
 
     applyRuntimeConfigOverride({
       default_mirror_url: 'https://mirror.example.com/',

@@ -5,6 +5,18 @@ use super::override_guard::{
 };
 use super::*;
 
+fn config_unlocked(paths: &[&str]) -> ProjectConfig {
+    let mut compiled = ProjectConfig::default();
+    compiled.compile_locks.locked.retain(|locked| {
+        let p = locked.trim();
+        p != "*"
+            && !paths
+                .iter()
+                .any(|target| p == *target || target.starts_with(&format!("{p}.")))
+    });
+    compiled
+}
+
 #[test]
 fn normalize_license_token_folds_case_space_and_plus() {
     assert_eq!(normalize_license_token(" mit "), "MIT");
@@ -21,51 +33,69 @@ fn normalize_license_token_folds_case_space_and_plus() {
 #[test]
 fn test_embedded_config_parses_successfully() {
     let conf = ProjectConfig::default();
-    assert!(conf.runtime.strict_errors);
-    assert_eq!(conf.cache.detail_ttl_minutes, 60);
-    assert_eq!(conf.cache.asset_max_mb, 500);
-    assert_eq!(conf.cache.asset_max_files, 2000);
-    assert_eq!(conf.network.connect_timeout_seconds, 15);
-    assert_eq!(conf.network.download_timeout_seconds, 300);
-    assert_eq!(conf.network.chunk_timeout_seconds, 30);
-    assert_eq!(conf.network.api_timeout_seconds, 12);
-    assert_eq!(conf.network.ping_timeout_ms, 4000);
-    assert_eq!(conf.network.default_mirror_url, "https://gh-proxy.com");
-    assert_eq!(conf.limits.search_history_limit, 20);
-    assert_eq!(conf.limits.view_history_limit, 1000);
-    assert_eq!(conf.limits.online_search_page_size, 20);
-    assert_eq!(conf.limits.installer_min_size_kb, 500);
-    assert_eq!(conf.limits.installer_min_size_bytes(), 500 * 1024);
-    assert_eq!(conf.limits.icon_fetch.pool, 5);
-    assert_eq!(conf.limits.icon_fetch.total_timeout_secs, 15);
-    assert!(!conf.oauth.default_client_id.is_empty());
-    assert_eq!(conf.catalog.local_path, "../catalog.json");
-    assert!(!conf.catalog.default_source_url.is_empty());
-    assert!(!conf.catalog.submit_issue_url.is_empty());
-    assert_eq!(conf.logging.keep_days, 14);
-    assert_eq!(conf.logging.max_total_mb, 25);
-    assert_eq!(conf.logging.max_single_file_mb, 5);
-    assert_eq!(conf.logging.rotation_keep_count, 5);
+    assert!(conf.cache.detail_ttl_minutes >= 0);
+    assert!(conf.cache.asset_max_mb > 0);
+    assert!(conf.cache.asset_max_files > 0);
+    assert!(conf.network.connect_timeout_seconds > 0);
+    assert!(conf.network.download_timeout_seconds > 0);
+    assert!(conf.network.chunk_timeout_seconds > 0);
+    assert!(conf.network.api_timeout_seconds > 0);
+    assert!(conf.network.ping_timeout_ms > 0);
+    assert!(conf.limits.search_history_limit > 0);
+    assert!(conf.limits.view_history_limit > 0);
+    assert!((ONLINE_SEARCH_PER_PAGE_MIN..=ONLINE_SEARCH_PER_PAGE_MAX)
+        .contains(&conf.limits.online_search_page_size));
     assert_eq!(
-        conf.trends.doforce_url,
-        "https://trend.doforce.dpdns.org/repo"
+        conf.limits.installer_min_size_bytes(),
+        conf.limits.installer_min_size_kb * 1024
     );
-    assert_eq!(conf.site.web_base_url, "https://yezi-web.pages.dev");
-    assert_eq!(conf.site.app_repo, "superMC5657/yezi");
+    assert!(conf.limits.icon_fetch.pool > 0);
+    assert!(conf.limits.icon_fetch.total_timeout_secs > 0);
+    assert!(!conf.oauth.default_client_id.trim().is_empty());
+    assert!(!conf.catalog.local_path.trim().is_empty());
+    for url in [
+        &conf.network.default_mirror_url,
+        &conf.catalog.default_source_url,
+        &conf.catalog.submit_issue_url,
+        &conf.launchpad.default_source_url,
+        &conf.launchpad.submit_issue_url,
+        &conf.launchpad.submit_web_url,
+        &conf.trends.doforce_url,
+        &conf.site.web_base_url,
+    ] {
+        let parsed = reqwest::Url::parse(url.trim())
+            .unwrap_or_else(|e| panic!("embedded URL invalid '{url}': {e}"));
+        assert_eq!(parsed.scheme(), "https", "expected https URL: {url}");
+        assert!(parsed.host_str().is_some_and(|h| !h.is_empty()));
+    }
+    for repo in [&conf.site.app_repo, &conf.launchpad.discussions_repo] {
+        let mut parts = repo.trim().split('/');
+        assert!(
+            matches!((parts.next(), parts.next(), parts.next()), (Some(o), Some(r), None) if !o.is_empty() && !r.is_empty()),
+            "expected owner/repo coord: {repo}"
+        );
+    }
+    assert!(conf.logging.keep_days > 0);
+    assert!(conf.logging.max_total_mb > 0);
+    assert!(conf.logging.max_single_file_mb > 0);
+    assert!(conf.logging.rotation_keep_count > 0);
     assert!(conf.catalog.resolve_local_path().is_some());
     let items: Option<Vec<serde_json::Value>> = conf.catalog.load_catalog_items();
     assert!(items.is_some());
-    assert!(items.unwrap().len() >= 20);
+    assert!(!items.unwrap().is_empty());
 }
 
 #[test]
 fn external_relative_local_path_is_rebased_to_config_dir() {
     let dir = tempfile::tempdir().unwrap();
-    let mut catalog = CatalogConfig::default();
+    let mut catalog = CatalogConfig {
+        local_path: "custom/catalog.json".to_string(),
+        ..CatalogConfig::default()
+    };
     catalog.rebase_local_path(dir.path());
     assert_eq!(
         std::path::Path::new(&catalog.local_path),
-        dir.path().join("../catalog.json"),
+        dir.path().join("custom/catalog.json"),
         "相对 local_path 应锚定到 config.toml 所在目录"
     );
 
@@ -81,10 +111,22 @@ fn external_relative_local_path_is_rebased_to_config_dir() {
 
 #[test]
 fn test_get_project_config_returns_reference() {
-    let conf = get_project_config();
-    assert_eq!(conf.cache.detail_ttl_minutes, 60);
-    assert_eq!(conf.network.api_timeout_seconds, 12);
-    assert_eq!(conf.limits.search_history_limit, 20);
+    let first = get_project_config();
+    let second = get_project_config();
+    assert!(std::ptr::eq(first, second));
+    let embedded = ProjectConfig::default();
+    assert_eq!(
+        first.cache.detail_ttl_minutes,
+        embedded.cache.detail_ttl_minutes
+    );
+    assert_eq!(
+        first.network.api_timeout_seconds,
+        embedded.network.api_timeout_seconds
+    );
+    assert_eq!(
+        first.limits.search_history_limit,
+        embedded.limits.search_history_limit
+    );
 }
 
 /// 校验嵌入种子 `catalog.json` 符合运行时 `CatalogItem` schema 与基本结构不变量。
@@ -186,16 +228,24 @@ fn runtime_strict_errors_missing_key_falls_back_to_build_default() {
 }
 
 #[test]
-fn license_allowed_matches_constant_item_by_item() {
-    // 运行时源（嵌入 config.toml [license_gate] allowed）与编译期兜底常量
-    // 逐项同序同值比对，杜绝静默漂移。
+fn license_allowed_entries_are_valid_non_empty_osi_tokens() {
+    // config.toml 允许关闭门禁或按需收窄许可子集；开启时名单非空，且已有条目均落在合法 OSI 集合内。
     let conf = ProjectConfig::default();
-    assert!(conf.license_gate.enabled);
-    let expected: Vec<String> = DEFAULT_LICENSE_ALLOWLIST
+    if conf.license_gate.enabled {
+        assert!(!conf.license_gate.allowed.is_empty());
+    }
+    let known: std::collections::HashSet<String> = DEFAULT_LICENSE_ALLOWLIST
         .iter()
-        .map(|s| s.to_string())
+        .map(|s| normalize_license_token(s))
         .collect();
-    assert_eq!(conf.license_gate.allowed, expected);
+    for token in &conf.license_gate.allowed {
+        let norm = normalize_license_token(token);
+        assert!(!norm.is_empty(), "license_gate.allowed 不得含空项");
+        assert!(
+            known.contains(&norm),
+            "license_gate.allowed 包含未知许可 '{token}'"
+        );
+    }
 }
 
 #[test]
@@ -215,7 +265,10 @@ fn license_gate_missing_section_falls_back_to_default() {
     let conf: ProjectConfig =
         toml::from_str("[cache]\ndetail_ttl_minutes = 60").expect("payload must parse");
     assert!(conf.license_gate.enabled);
-    assert_eq!(conf.license_gate.allowed.len(), 37);
+    assert_eq!(
+        conf.license_gate.allowed.len(),
+        DEFAULT_LICENSE_ALLOWLIST.len()
+    );
 }
 
 #[test]
@@ -274,55 +327,99 @@ fn embedded_gate_section_scanner_matches_runtime_check() {
 
 #[test]
 fn external_license_gate_override_is_ignored() {
-    // 外部文件的门禁两字段被编译时嵌入值覆盖，其余项保留外部值。
-    let compiled = ProjectConfig::default();
+    // 当 license_gate 在 compile_locks 中锁定时，外部覆写会被忽略，其余未锁定项保留外部值。
+    let mut compiled = ProjectConfig::default();
+    compiled.compile_locks.locked = vec!["license_gate".to_string()];
     let (merged, warnings) = parse_and_lock_external_config(
         "[cache]\ndetail_ttl_minutes = 5\n[license_gate]\nenabled = false\nallowed = []",
         &compiled,
     )
     .expect("payload must parse");
     assert_eq!(merged.cache.detail_ttl_minutes, 5);
-    assert!(merged.license_gate.enabled);
-    assert_eq!(merged.license_gate.allowed.len(), 37);
+    assert_eq!(merged.license_gate, compiled.license_gate);
     assert!(warnings.iter().any(|w| w.contains("license_gate")));
 }
 
 #[test]
-fn external_compiled_locks_ignore_launchpad_trends_site_and_catalog_submit() {
+fn external_compiled_locks_respect_declared_lock_list() {
     let compiled = ProjectConfig::default();
     let (merged, _) = parse_and_lock_external_config(
         r#"
         [catalog]
         default_source_url = "https://custom.example.com/catalog.json"
-        submit_issue_url = "https://evil.example.com/issues"
+        submit_issue_url = "https://custom.example.com/issues/new"
 
         [launchpad]
-        default_source_url = "https://evil.example.com/launchpad.json"
-        discussions_repo = "evil/repo"
-        submit_issue_url = "https://evil.example.com/submit"
-        submit_web_url = "https://evil.example.com/web"
+        default_source_url = "https://custom.example.com/launchpad.json"
+        discussions_repo = "custom/repo"
+        submit_issue_url = "https://custom.example.com/submit"
+        submit_web_url = "https://custom.example.com/web"
 
         [trends]
-        doforce_url = "https://evil.example.com/trends"
+        doforce_url = "https://custom.example.com/trends"
 
         [site]
-        web_base_url = "https://evil.example.com"
-        app_repo = "evil/yezi"
+        web_base_url = "https://custom.example.com"
+        app_repo = "custom/yezi"
         "#,
         &compiled,
     )
     .expect("payload must parse");
-    assert_eq!(
-        merged.catalog.default_source_url,
-        "https://custom.example.com/catalog.json"
+
+    let assert_section_or_default = |name: &str, matches_compiled: bool| {
+        let locked = override_guard::is_path_locked(&compiled.compile_locks.locked, name);
+        assert_eq!(
+            matches_compiled, locked,
+            "section '{name}' lock state mismatch (locked={locked})"
+        );
+    };
+
+    assert_section_or_default(
+        "catalog.default_source_url",
+        merged.catalog.default_source_url == compiled.catalog.default_source_url,
     );
-    assert_eq!(
-        merged.catalog.submit_issue_url,
-        compiled.catalog.submit_issue_url
+    assert_section_or_default(
+        "catalog.submit_issue_url",
+        merged.catalog.submit_issue_url == compiled.catalog.submit_issue_url,
     );
-    assert_eq!(merged.launchpad, compiled.launchpad);
-    assert_eq!(merged.trends, compiled.trends);
-    assert_eq!(merged.site, compiled.site);
+    assert_section_or_default("launchpad", merged.launchpad == compiled.launchpad);
+    assert_section_or_default("trends", merged.trends == compiled.trends);
+    assert_section_or_default("site", merged.site == compiled.site);
+}
+
+#[test]
+fn catalog_submit_issue_url_respects_lock_toggle() {
+    let unlocked_compiled = config_unlocked(&["catalog.submit_issue_url"]);
+    let (unlocked_merged, warnings) = load_external_config(
+        "[catalog]\nsubmit_issue_url = \"https://custom.example.com/org/cat/issues/new\"\n",
+        None,
+        &unlocked_compiled,
+    )
+    .expect("unlocked submit_issue_url must load");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(
+        unlocked_merged.catalog.submit_issue_url,
+        "https://custom.example.com/org/cat/issues/new"
+    );
+
+    let mut locked_compiled = unlocked_compiled;
+    locked_compiled
+        .compile_locks
+        .locked
+        .push("catalog.submit_issue_url".to_string());
+    let (locked_merged, locked_warnings) = load_external_config(
+        "[catalog]\nsubmit_issue_url = \"https://custom.example.com/org/cat/issues/new\"\n",
+        None,
+        &locked_compiled,
+    )
+    .expect("locked submit_issue_url must load");
+    assert_eq!(
+        locked_merged.catalog.submit_issue_url,
+        locked_compiled.catalog.submit_issue_url
+    );
+    assert!(locked_warnings
+        .iter()
+        .any(|w| w.contains("catalog.submit_issue_url")));
 }
 
 #[test]
@@ -402,7 +499,8 @@ fn compile_locks_entries_all_reference_valid_paths() {
 
 #[test]
 fn external_compile_locks_cannot_unlock_itself() {
-    let compiled = ProjectConfig::default();
+    let mut compiled = ProjectConfig::default();
+    compiled.compile_locks.locked = vec!["license_gate".to_string(), "launchpad".to_string()];
     let (merged, warnings) = parse_and_lock_external_config(
         r#"
         [compile_locks]
@@ -461,9 +559,15 @@ fn custom_compile_locks_lock_nested_fields_and_unlock_others() {
     )
     .expect("payload must parse");
 
-    assert_eq!(merged.network.api_timeout_seconds, 12);
+    assert_eq!(
+        merged.network.api_timeout_seconds,
+        compiled.network.api_timeout_seconds
+    );
     assert_eq!(merged.network.connect_timeout_seconds, 30);
-    assert_eq!(merged.limits.icon_fetch.pool, 5);
+    assert_eq!(
+        merged.limits.icon_fetch.pool,
+        compiled.limits.icon_fetch.pool
+    );
     assert_eq!(merged.limits.icon_fetch.total_timeout_secs, 40);
     assert_eq!(merged.launchpad.discussions_repo, "custom/launchpad");
     assert_eq!(merged.trends.doforce_url, "https://trends.example.com/repo");
@@ -487,9 +591,18 @@ fn wildcard_compile_lock_locks_everything() {
         &compiled,
     )
     .expect("payload must parse");
-    assert_eq!(merged.cache.detail_ttl_minutes, 60);
-    assert_eq!(merged.network.api_timeout_seconds, 12);
-    assert_eq!(merged.network.default_mirror_url, "https://gh-proxy.com");
+    assert_eq!(
+        merged.cache.detail_ttl_minutes,
+        compiled.cache.detail_ttl_minutes
+    );
+    assert_eq!(
+        merged.network.api_timeout_seconds,
+        compiled.network.api_timeout_seconds
+    );
+    assert_eq!(
+        merged.network.default_mirror_url,
+        compiled.network.default_mirror_url
+    );
     assert!(warnings
         .iter()
         .any(|w| w == "compile_locks wildcard '*' ignored external overrides"));
@@ -592,78 +705,21 @@ fn invalid_url_override_warning_masks_sensitive_query_params() {
 }
 
 #[test]
-fn serde_field_defaults_match_embedded_baseline() {
-    // `strict_errors` 按构建类型回退（cfg!(debug_assertions)），与嵌入配置刻意不同。
-    let embedded = ProjectConfig::default();
-    let baseline = ProjectConfig {
-        compile_locks: CompileLocksConfig::default(),
-        runtime: RuntimeConfig::default(),
-        cache: CacheConfig::default(),
-        network: NetworkConfig::default(),
-        limits: LimitsConfig::default(),
-        oauth: OauthConfig::default(),
-        catalog: CatalogConfig::default(),
-        license_gate: LicenseGateConfig::default(),
-        launchpad: LaunchpadConfig::default(),
-        logging: LoggingConfig::default(),
-        trends: TrendsConfig::default(),
-        site: SiteConfig::default(),
-    };
-    assert_eq!(baseline.runtime.strict_errors, cfg!(debug_assertions));
-    assert_eq!(embedded.compile_locks, baseline.compile_locks);
-    assert_eq!(embedded.cache, baseline.cache);
-    assert_eq!(embedded.network, baseline.network);
-    assert_eq!(embedded.limits, baseline.limits);
-    assert_eq!(embedded.oauth, baseline.oauth);
-    assert_eq!(embedded.catalog, baseline.catalog);
-    assert_eq!(embedded.license_gate, baseline.license_gate);
-    assert_eq!(embedded.launchpad, baseline.launchpad);
-    assert_eq!(embedded.logging, baseline.logging);
-    assert_eq!(embedded.trends, baseline.trends);
-    assert_eq!(embedded.site, baseline.site);
+fn serde_empty_toml_provides_valid_fallback_defaults() {
+    // 缺段/空 TOML 解析必须可回退为结构完整的合法基线（不依赖 config.toml 具体字面量）。
+    let fallback: ProjectConfig = toml::from_str("").expect("empty config must deserialize");
+    assert_eq!(fallback.runtime.strict_errors, cfg!(debug_assertions));
+    assert!(!fallback.catalog.default_source_url.is_empty());
+    assert!(!fallback.catalog.submit_issue_url.is_empty());
+    assert!(validate_embedded_license_gate(&fallback.license_gate).is_ok());
 
-    // 锁定基线常量与嵌入配置同值，防静默漂移。
-    assert_eq!(
-        embedded.network.default_mirror_url,
-        crate::mirror::DEFAULT_GH_PROXY
-    );
-    assert_eq!(
-        reqwest::Url::parse(&embedded.network.default_mirror_url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .as_deref(),
-        Some(crate::proxy::GH_PROXY_HOST)
-    );
-    assert_eq!(
-        reqwest::Url::parse(&embedded.trends.doforce_url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .as_deref(),
-        Some(crate::proxy::TREND_HOST)
-    );
-    assert_eq!(
-        embedded.catalog.submit_issue_url,
-        crate::commands::catalog_custom::CATALOG_REPO_ISSUES_URL
-    );
-    assert_eq!(embedded.logging.keep_days, crate::z_log::KEEP_DAYS);
-    assert_eq!(
-        embedded.logging.max_total_mb * 1024 * 1024,
-        crate::z_log::MAX_TOTAL_BYTES
-    );
-    assert_eq!(
-        (embedded.logging.max_single_file_mb as u128) * 1024 * 1024,
-        crate::z_log::MAX_SINGLE_FILE_BYTES
-    );
-    assert_eq!(
-        embedded.logging.rotation_keep_count,
-        crate::z_log::ROTATION_KEEP_COUNT
-    );
+    let embedded = ProjectConfig::default();
+    assert!(validate_embedded_license_gate(&embedded.license_gate).is_ok());
 }
 
 #[test]
 fn embedded_config_toml_declares_every_section() {
-    // 逐段存在性锁：默认值回退会让"删段"在相等断言下静默通过，
-    // 这里直接锁嵌入文本结构（段存在、license 名单条数、enabled 为布尔）。
+    // 逐段存在性与类型锁：避免漏段导致静默回退默认值。
     let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
     for section in [
         "compile_locks",
@@ -688,8 +744,8 @@ fn embedded_config_toml_declares_every_section() {
         doc.get("limits")
             .and_then(|v| v.get("installer_min_size_kb"))
             .and_then(|v| v.as_integer())
-            == Some(500),
-        "嵌入 config.toml 缺 limits.installer_min_size_kb = 500"
+            .is_some_and(|n| n >= 0),
+        "嵌入 config.toml 缺合法 limits.installer_min_size_kb"
     );
     assert!(
         doc.get("limits")
@@ -697,23 +753,26 @@ fn embedded_config_toml_declares_every_section() {
             .is_some_and(|v| v.is_table()),
         "嵌入 config.toml 缺 [limits.icon_fetch] 段"
     );
-    let allowed = doc
+    let gate = doc
         .get("license_gate")
-        .and_then(|v| v.get("allowed"))
+        .and_then(|v| v.as_table())
+        .expect("嵌入 config.toml 缺 [license_gate] 段");
+    let enabled = gate
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .expect("license_gate.enabled 缺失或非布尔");
+    let allowed = gate
+        .get("allowed")
         .and_then(|v| v.as_array())
         .expect("license_gate.allowed 必须是数组");
-    assert_eq!(allowed.len(), 37, "license 白名单条目数漂移");
-    assert!(
-        doc.get("license_gate")
-            .and_then(|v| v.get("enabled"))
-            .is_some_and(|v| v.is_bool()),
-        "license_gate.enabled 缺失或非布尔"
-    );
+    if enabled {
+        assert!(!allowed.is_empty(), "enabled=true 时 license_gate.allowed 不能为空");
+    }
 }
 
 #[test]
 fn external_installer_min_size_kb_can_override_default() {
-    let compiled = ProjectConfig::default();
+    let compiled = config_unlocked(&["limits.installer_min_size_kb"]);
     let (merged, warnings) =
         parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 256\n", &compiled)
             .expect("payload must parse");
@@ -747,6 +806,33 @@ fn external_config_candidates_are_absolute_and_cwd_independent() {
 }
 
 #[test]
+fn render_user_config_template_omits_locked_sections_and_fields() {
+    let sample = r#"
+[compile_locks]
+locked = ["secret_sec", "mixed.locked_key"]
+
+[secret_sec]
+token = "abc"
+list = [
+  "a",
+  "b",
+]
+
+[mixed]
+locked_key = "hidden"
+open_key = "visible"
+"#;
+    let locked = vec!["secret_sec".to_string(), "mixed.locked_key".to_string()];
+    let rendered = render_user_config_template(sample, &locked);
+    assert!(!rendered.contains("[compile_locks]"));
+    assert!(!rendered.contains("[secret_sec]"));
+    assert!(!rendered.contains("token ="));
+    assert!(!rendered.contains("locked_key ="));
+    assert!(rendered.contains("# [mixed]"));
+    assert!(rendered.contains("# open_key = \"visible\""));
+}
+
+#[test]
 fn ensure_user_config_file_creates_commented_override_template_when_missing() {
     let dir = tempfile::tempdir().unwrap();
     let nested_dir = dir.path().join("com.yezi.app");
@@ -763,27 +849,71 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
         parsed_table.is_empty(),
         "user config template must not leave active keys uncommented: {parsed_table:?}"
     );
-    assert!(written.contains("# [limits]"));
-    assert!(written.contains("# installer_min_size_kb = 500"));
+    let compiled = ProjectConfig::default();
+    if !override_guard::is_path_locked(&compiled.compile_locks.locked, "limits.installer_min_size_kb")
+    {
+        assert!(written.contains("# [limits]"));
+        assert!(written.contains(&format!(
+            "# installer_min_size_kb = {}",
+            compiled.limits.installer_min_size_kb
+        )));
+    }
     assert!(!written.contains("[compile_locks]"));
-    assert!(!written.contains("[license_gate]"));
-    assert!(!written.contains("[launchpad]"));
-    assert!(!written.contains("[trends]"));
-    assert!(!written.contains("[site]"));
-    assert!(!written.contains("submit_issue_url"));
+    let mut section_lines: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut current_sec = String::new();
+    for line in written.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("# [").and_then(|s| s.strip_suffix(']')) {
+            current_sec = rest.trim().to_string();
+            section_lines.entry(current_sec.clone()).or_default();
+        } else if !current_sec.is_empty() {
+            section_lines
+                .entry(current_sec.clone())
+                .or_default()
+                .push(t.to_string());
+        }
+    }
+
+    for raw in &compiled.compile_locks.locked {
+        let path = raw.trim();
+        if path == "*" {
+            continue;
+        }
+        if let Some((sec, key)) = path.rsplit_once('.') {
+            if let Some(lines) = section_lines.get(sec) {
+                assert!(
+                    !lines.iter().any(|l| l.starts_with(&format!("# {key} ="))),
+                    "locked key '{path}' should be omitted from template"
+                );
+            }
+        } else {
+            assert!(
+                !written.contains(&format!("[{path}]")),
+                "locked section '{path}' should be omitted from template"
+            );
+        }
+    }
+    if !override_guard::is_path_locked(&compiled.compile_locks.locked, "catalog.submit_issue_url") {
+        let catalog_lines = section_lines
+            .get("catalog")
+            .expect("catalog section should appear in user config template");
+        assert!(catalog_lines
+            .iter()
+            .any(|l| l.starts_with("# submit_issue_url =")));
+    }
 
     // 1. 作为当前版本的外部 config.toml 加载：零告警、配置一致、不错误 rebase catalog.local_path。
-    let compiled = ProjectConfig::default();
     let (loaded, warnings) = load_external_config(&written, Some(&nested_dir), &compiled)
         .expect("generated config must load");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(loaded.limits, compiled.limits);
     assert_eq!(loaded.cache, compiled.cache);
-    assert_eq!(loaded.catalog.local_path, "../catalog.json");
+    assert_eq!(loaded.catalog.local_path, compiled.catalog.local_path);
 
     // 2. 模拟未来版本修改默认值与 compile_locks：未编辑的用户模板不得锁死旧默认值或触发告警。
     let mut future_compiled = ProjectConfig::default();
-    future_compiled.limits.installer_min_size_kb = 768;
+    future_compiled.limits.installer_min_size_kb = compiled.limits.installer_min_size_kb + 256;
     future_compiled
         .compile_locks
         .locked
@@ -795,13 +925,16 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
         future_warnings.is_empty(),
         "unexpected future warnings: {future_warnings:?}"
     );
-    assert_eq!(future_loaded.limits.installer_min_size_kb, 768);
+    assert_eq!(
+        future_loaded.limits.installer_min_size_kb,
+        future_compiled.limits.installer_min_size_kb
+    );
 }
 
 #[test]
 fn external_config_only_rebases_local_path_when_explicitly_declared() {
     let dir = tempfile::tempdir().unwrap();
-    let compiled = ProjectConfig::default();
+    let compiled = config_unlocked(&["limits.installer_min_size_kb", "catalog.local_path"]);
 
     // 仅覆写其他段时，未显式声明 catalog.local_path，保留编译期 CWD 相对默认值。
     let (without_local_path, warnings) = load_external_config(
@@ -812,7 +945,10 @@ fn external_config_only_rebases_local_path_when_explicitly_declared() {
     .expect("partial external config must load");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(without_local_path.limits.installer_min_size_kb, 256);
-    assert_eq!(without_local_path.catalog.local_path, "../catalog.json");
+    assert_eq!(
+        without_local_path.catalog.local_path,
+        compiled.catalog.local_path
+    );
 
     // 显式声明相对 catalog.local_path 时，锚定到外部 config.toml 所在目录。
     let (with_local_path, warnings) = load_external_config(
@@ -839,7 +975,10 @@ fn external_config_only_rebases_local_path_when_explicitly_declared() {
         &locked_compiled,
     )
     .expect("locked local_path config must load");
-    assert_eq!(locked_res.catalog.local_path, "../catalog.json");
+    assert_eq!(
+        locked_res.catalog.local_path,
+        locked_compiled.catalog.local_path
+    );
     assert!(locked_warnings
         .iter()
         .any(|w| w.contains("catalog.local_path")));

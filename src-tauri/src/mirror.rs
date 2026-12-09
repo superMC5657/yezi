@@ -388,12 +388,15 @@ mod tests {
         assert_eq!(wrap_gh_proxy_resolved(cb).bypass_proxy_host, None);
 
         // 镜像改写：仅豁免镜像 host。
+        let expected_mirror = default_mirror_url();
+        let expected_host = url_host(&expected_mirror).expect("default mirror host");
         let r2 = mm.rewrite_installer_asset_url_resolved(gh);
-        assert!(r2
-            .url
-            .starts_with("https://gh-proxy.com/https://github.com/"));
-        assert_eq!(r2.bypass_proxy_host.as_deref(), Some("gh-proxy.com"));
-        assert_eq!(mm.active_mirror_prefix().as_deref(), Some(DEFAULT_GH_PROXY));
+        assert!(r2.url.starts_with(&format!("{expected_mirror}/{gh}")));
+        assert_eq!(r2.bypass_proxy_host.as_deref(), Some(expected_host.as_str()));
+        assert_eq!(
+            mm.active_mirror_prefix().as_deref(),
+            Some(expected_mirror.as_str())
+        );
         mm.set_active_mirror("https://mirror.example.com/");
         assert_eq!(
             mm.rewrite_installer_asset_url_resolved(gh)
@@ -403,8 +406,8 @@ mod tests {
         );
 
         let w = wrap_gh_proxy_resolved(gh);
-        assert_eq!(w.url, format!("{DEFAULT_GH_PROXY}/{gh}"));
-        assert_eq!(w.bypass_proxy_host.as_deref(), Some("gh-proxy.com"));
+        assert_eq!(w.url, format!("{expected_mirror}/{gh}"));
+        assert_eq!(w.bypass_proxy_host.as_deref(), Some(expected_host.as_str()));
     }
 
     #[test]
@@ -457,11 +460,11 @@ mod tests {
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("ghproxy")).unwrap(),
-            (DEFAULT_GH_PROXY.to_string(), true)
+            (default_mirror_url(), true)
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("  ghproxy  ")).unwrap(),
-            (DEFAULT_GH_PROXY.to_string(), true)
+            (default_mirror_url(), true)
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("https://mirror.example.com/")).unwrap(),
