@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, X } from 'lucide-react';
-import { PENDING_OFFICIAL_CATEGORIES } from '../pending/draftModel';
-import { categoryName } from './reasons';
+import { X } from 'lucide-react';
+import { InterestChips, orderedCategories, toggleCategory } from '../../components/InterestChips';
 
 interface InterestPickerProps {
   /** 保存选中的分类；返回 false 表示保存失败（保持卡片，可重试）。 */
@@ -19,12 +18,7 @@ export const InterestPicker: React.FC<InterestPickerProps> = ({ onSave, onSkip }
 
   const toggle = (cat: string) => {
     setError(false);
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(cat)) next.delete(cat);
-      else next.add(cat);
-      return next;
-    });
+    setSelected((prev) => toggleCategory(prev, cat));
   };
 
   const save = async () => {
@@ -33,7 +27,7 @@ export const InterestPicker: React.FC<InterestPickerProps> = ({ onSave, onSkip }
       return;
     }
     setSaving(true);
-    const ok = await onSave(PENDING_OFFICIAL_CATEGORIES.filter((c) => selected.has(c)));
+    const ok = await onSave(orderedCategories(selected));
     setSaving(false);
     if (!ok) setError(false);
   };
@@ -56,24 +50,12 @@ export const InterestPicker: React.FC<InterestPickerProps> = ({ onSave, onSkip }
           <X size={14} aria-hidden="true" />
         </button>
       </div>
-      <div className="interest-chips" role="group" aria-label={t('featured.interest.title')}>
-        {PENDING_OFFICIAL_CATEGORIES.map((cat) => {
-          const on = selected.has(cat);
-          return (
-            <button
-              key={cat}
-              type="button"
-              className={`interest-chip${on ? ' active' : ''}`}
-              aria-pressed={on}
-              data-testid={`interest-chip-${cat}`}
-              onClick={() => toggle(cat)}
-            >
-              {on && <Check size={12} aria-hidden="true" />}
-              <span>{categoryName(t, cat)}</span>
-            </button>
-          );
-        })}
-      </div>
+      <InterestChips
+        selected={selected}
+        onToggle={toggle}
+        ariaLabel={t('featured.interest.title')}
+        disabled={saving}
+      />
       <div className="interest-picker-actions">
         <button
           type="button"

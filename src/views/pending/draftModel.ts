@@ -9,6 +9,7 @@ import {
 } from '../../services/custom';
 import { isCollectedStatus } from '../../app/selectors';
 import type { LicenseAllowlistResult } from '../../services/api/catalog';
+import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 
 /** 草稿领域形状（唯一定义见 `services/custom.ts`）。 */
 export type PendingDraftItem = DraftItem;
@@ -48,21 +49,6 @@ export function resolvePendingDraftDescription(
   if (isEn) return en || zh;
   return zh || en;
 }
-
-export const PENDING_OFFICIAL_CATEGORIES = [
-  'system',
-  'network',
-  'media',
-  'security',
-  'dev',
-  'graphics',
-  'office',
-  'reading',
-  'ops',
-  'games',
-] as const;
-
-type PendingOfficialCategory = (typeof PENDING_OFFICIAL_CATEGORIES)[number];
 
 export const PENDING_EMPTY_DRAFT: PendingDraftItem = {
   id: '',
@@ -160,7 +146,7 @@ export function validatePendingDraft(
   const category = item.category.trim();
   if (!category) {
     errors.category = 'category_required';
-  } else if (!PENDING_OFFICIAL_CATEGORIES.includes(category as PendingOfficialCategory)) {
+  } else if (!OFFICIAL_CATEGORIES.includes(category as OfficialCategory)) {
     errors.category = 'category_invalid';
   }
   const homepage = item.homepage.trim();

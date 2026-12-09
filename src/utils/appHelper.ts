@@ -107,6 +107,22 @@ export function getAppDescription(
   return app.description;
 }
 
+/** 官方支持的 10 个标准应用分类（与后端 `OFFICIAL_CATEGORIES` 一致）。 */
+export const OFFICIAL_CATEGORIES = [
+  'system',
+  'network',
+  'media',
+  'security',
+  'dev',
+  'graphics',
+  'office',
+  'reading',
+  'ops',
+  'games',
+] as const;
+
+export type OfficialCategory = (typeof OFFICIAL_CATEGORIES)[number];
+
 /**
  * 根据当前语言和分类代码获取本地化分类名称
  */

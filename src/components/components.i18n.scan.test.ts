@@ -10,6 +10,7 @@ import enUS from '../locales/en-US.json';
 const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
 
 const MIGRATED_FILES = [
+  'AffinityInterestsRow.tsx',
   'AffinityPrivacyRow.tsx',
   'AppCard.tsx',
   'AppIcon.tsx',
@@ -28,6 +29,7 @@ const MIGRATED_FILES = [
   'ErrorBoundary.tsx',
   'FlyoutMenu.tsx',
   'InlineConfirmButton.tsx',
+  'InterestChips.tsx',
   'OAuthAccountCard.tsx',
   'ResizeHandles.tsx',
   'RulesManagerModal.tsx',

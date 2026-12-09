@@ -231,8 +231,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const showAffinity = matchGroup([
     t('settings.affinity_profile'),
     t('affinity_privacy.title'),
-    '画像', '推荐', '偏好', '隐私', 'GitHub', 'Stars', 'Forks', '兴趣', '语言', '分类',
-    'profile', 'affinity', 'recommendation', 'personalized', 'privacy', 'interests',
+    t('affinity_privacy.interests_title'),
+    '画像', '推荐', '偏好', '隐私', 'GitHub', 'Stars', 'Forks', '兴趣', '方向', '重新选择', '语言', '分类',
+    'profile', 'affinity', 'recommendation', 'personalized', 'privacy', 'interests', 'directions', 'reselect',
   ]);
 
   const showData = matchGroup([

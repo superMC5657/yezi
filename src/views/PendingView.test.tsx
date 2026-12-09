@@ -3,9 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import i18n from '../i18n';
+import { OFFICIAL_CATEGORIES } from '../utils/appHelper';
 import {
   PENDING_EMPTY_DRAFT,
-  PENDING_OFFICIAL_CATEGORIES,
   canonicalDraftId,
   isOsiApprovedLicense,
   normalizeLicense,
@@ -74,7 +74,7 @@ describe('PendingView validation (backend validate_custom_item UI mirror)', () =
     expect(validatePendingDraft({ ...base, category: '' }, 'submit', gate).category).toBe('category_required');
 
     // 10 个官方分类在 submit 档均通过
-    for (const cat of PENDING_OFFICIAL_CATEGORIES) {
+    for (const cat of OFFICIAL_CATEGORIES) {
       expect(validatePendingDraft({ ...base, category: cat }, 'submit', gate).category).toBeUndefined();
     }
   });

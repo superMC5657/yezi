@@ -271,6 +271,10 @@
   margin: 14px 0;
 }
 
+.interest-chips.interest-chips-inline {
+  margin: 0;
+}
+
 .interest-chip {
   all: unset;
   box-sizing: border-box;
@@ -285,8 +289,13 @@
   cursor: pointer;
 }
 
-.interest-chip:hover {
+.interest-chip:hover:not(:disabled) {
   background: var(--bg-acrylic-hover);
+}
+
+.interest-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .interest-chip:focus-visible {

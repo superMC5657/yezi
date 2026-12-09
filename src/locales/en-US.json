@@ -547,7 +547,7 @@
     },
     "interest": {
       "title": "Pick a few areas you're into",
-      "desc": "Stored on this device only and used to choose your picks. Clear it anytime in Settings.",
+      "desc": "Stored on this device only and used to choose your picks. Change or clear it anytime in Settings.",
       "save": "Start picking",
       "skip": "Not now",
       "pick_one": "Pick at least one area",
@@ -1069,6 +1069,12 @@
     "stat_searches": "Search terms: {{count}}",
     "stat_feedback": "Hidden picks: {{count}}",
     "interest_seeds": "Interests: {{items}}",
+    "interests_title": "Interests",
+    "select_interests_btn": "Choose",
+    "reselect_interests_btn": "Reselect",
+    "clear_interests_btn": "Clear",
+    "interests_saved": "Interests updated",
+    "interests_cleared": "Interests cleared",
     "clear_feedback_btn": "Clear feedback",
     "clear_feedback_confirm": "Clear all?",
     "clear_feedback_ok": "Cleared {{count}} feedback entries"
