@@ -1,6 +1,25 @@
 fn main() {
+    configure_windows_stack();
     #[cfg(target_os = "windows")]
     windows::embed_resources();
+}
+
+/// Align Windows main-thread stack reserve (default 1 MiB) with macOS/Linux (8 MiB) so
+/// unoptimized GPUI debug render trees and modals do not hit `STATUS_STACK_OVERFLOW`.
+fn configure_windows_stack() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    const STACK_RESERVE_BYTES: usize = 8 * 1024 * 1024;
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => {
+            println!("cargo:rustc-link-arg-bin=yezi=/STACK:{STACK_RESERVE_BYTES}");
+        }
+        Ok("gnu") => {
+            println!("cargo:rustc-link-arg-bin=yezi=-Wl,--stack,{STACK_RESERVE_BYTES}");
+        }
+        _ => {}
+    }
 }
 
 #[cfg(target_os = "windows")]

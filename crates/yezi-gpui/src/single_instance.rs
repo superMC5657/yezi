@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+#[cfg(target_os = "windows")]
 use yezi_core::config::get_project_config;
 use yezi_core::deeplink::MAX_DEEPLINK_LEN;
 

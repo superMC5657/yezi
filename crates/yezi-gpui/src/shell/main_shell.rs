@@ -259,4 +259,75 @@ mod tests {
             assert!(shell.read(cx).modal_stack(cx).is_empty());
         });
     }
+
+    #[test]
+    fn main_shell_navigating_to_installed_view_fits_1mb_stack() {
+        std::thread::Builder::new()
+            .name("installed-1mb-stack".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
+                let (store, handle) = cx.update(|cx| {
+                    gpui_component::init(cx);
+                    crate::shell::titlebar::init_keybindings(cx);
+                    Locale::init(cx, Locale::ZhCn);
+                    theme::init(cx);
+                    let store = AppStore::init(cx);
+                    store.update(cx, |s, cx| {
+                        s.library
+                            .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                                app_id: "acme/tool".to_string(),
+                                app_name: "Tool".to_string(),
+                                version: "1.0.0".to_string(),
+                                version_source: yezi_core::models::VersionSource::Manual,
+                                installed_at: 1000,
+                                install_method: "portable_zip".to_string(),
+                                install_path: "C:\\Apps\\Tool.exe".to_string(),
+                                asset_name: "Tool.zip".to_string(),
+                                asset_sha256: String::new(),
+                                uninstall_command: None,
+                                icon: None,
+                                icon_bg: None,
+                            }]);
+                        s.library.updates = vec![yezi_core::models::UpdateItem {
+                            app_id: "acme/tool".to_string(),
+                            app_name: "Tool".to_string(),
+                            current_version: "1.0.0".to_string(),
+                            latest_version: "1.1.0".to_string(),
+                            changelog: "Bug fixes".to_string(),
+                            icon: None,
+                            icon_bg: None,
+                        }];
+                        cx.notify();
+                    });
+
+                    let st_win = store.clone();
+                    let handle = cx
+                        .open_window(Default::default(), |window, cx| {
+                            let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
+                            cx.new(|cx| Root::new(s, window, cx))
+                        })
+                        .unwrap();
+                    (store, handle)
+                });
+
+                let mut vcx = VisualTestContext::from_window(handle.into(), &cx);
+                vcx.simulate_resize(size(px(1280.0), px(860.0)));
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+
+                store.update(&mut vcx, |s, cx| {
+                    s.navigate(crate::stores::ViewType::Installed, cx);
+                });
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            })
+            .expect("spawn 1 MiB stack thread")
+            .join()
+            .expect("InstalledView should render within a 1 MiB stack");
+    }
 }
