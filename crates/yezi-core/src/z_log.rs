@@ -256,85 +256,37 @@ impl log::Log for StandaloneLogger {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_default_log_dir_for_os(
     os: &str,
     identifier: &str,
-    local_app_data: Option<&str>,
-    xdg_data_home: Option<&str>,
+    app_data: Option<&str>,
+    xdg_config_home: Option<&str>,
     home: Option<&str>,
     user_profile: Option<&str>,
 ) -> PathBuf {
-    let trimmed = identifier.trim();
-    let id = if trimmed.is_empty() {
-        crate::config::get_project_config()
-            .app
-            .effective_identifier()
-    } else {
-        trimmed.to_string()
-    };
-
-    match os {
-        "windows" => {
-            if let Some(local) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
-                return PathBuf::from(local).join(&id).join("logs");
-            }
-            if let Some(profile) = user_profile.map(str::trim).filter(|s| !s.is_empty()) {
-                return PathBuf::from(profile)
-                    .join("AppData")
-                    .join("Local")
-                    .join(&id)
-                    .join("logs");
-            }
-        }
-        "macos" => {
-            if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
-                return PathBuf::from(h).join("Library").join("Logs").join(&id);
-            }
-        }
-        "linux" => {
-            if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
-                return PathBuf::from(xdg).join(&id).join("logs");
-            }
-            if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
-                return PathBuf::from(h)
-                    .join(".local")
-                    .join("share")
-                    .join(&id)
-                    .join("logs");
-            }
-        }
-        _ => {}
-    }
-
-    if let Some(h) = home
-        .or(user_profile)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return PathBuf::from(h).join(format!(".{}", id)).join("logs");
-    }
-    std::env::temp_dir().join(id).join("logs")
+    crate::app_dirs::resolve_platform_log_dir_for_os(
+        os,
+        identifier,
+        crate::app_dirs::PlatformEnv {
+            app_data,
+            xdg_config_home,
+            home,
+            user_profile,
+            ..Default::default()
+        },
+    )
 }
 
-/// 按应用标识解析平台默认日志目录（与 Tauri 稳定版目录布局一致，覆盖升级后沿用同一日志目录）：
-/// - Windows：`%LOCALAPPDATA%\<id>\logs`
-/// - macOS：`~/Library/Logs/<id>`
-/// - Linux：`$XDG_DATA_HOME/<id>/logs` 或 `~/.local/share/<id>/logs`
+/// 按应用标识解析平台默认日志目录（与 Tauri 稳定版配置目录布局一致，统一放在 `<配置目录>/logs`）：
+/// - Windows：`%APPDATA%\<id>\logs`
+/// - macOS：`~/Library/Application Support/<id>/logs`
+/// - Linux：`$XDG_CONFIG_HOME/<id>/logs` 或 `~/.config/<id>/logs`
 ///
 /// 传入空串时回退当前配置通道标识（`preview` 为 `com.yezi.app.preview`）。
 pub fn resolve_default_log_dir(identifier: &str) -> PathBuf {
-    let local_app_data = std::env::var("LOCALAPPDATA").ok();
-    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
-    let home = std::env::var("HOME").ok();
-    let user_profile = std::env::var("USERPROFILE").ok();
-    resolve_default_log_dir_for_os(
-        std::env::consts::OS,
-        identifier,
-        local_app_data.as_deref(),
-        xdg_data_home.as_deref(),
-        home.as_deref(),
-        user_profile.as_deref(),
-    )
+    let env = crate::app_dirs::OwnedPlatformEnv::from_process();
+    crate::app_dirs::resolve_platform_log_dir_for_os(std::env::consts::OS, identifier, env.as_ref())
 }
 
 /// 初始化独立滚动日志器并注册为全局 `log` 后端。

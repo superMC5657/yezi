@@ -7,11 +7,13 @@
 
 由 `yezi_core::z_log::log_dir(&rt.paths)` 解析，遵循 `[app].channel` 隔离规则（`preview` 为 `com.yezi.app.preview`，`stable` 为 `com.yezi.app`）：
 
-| OS | LogDir（`<data_dir>/logs` 或平台标准日志目录） |
+| OS | LogDir（`<配置目录>/logs`） |
 |---|---|
-| Windows | `%LOCALAPPDATA%/<effective_id>/logs`（或 `<YEZI_DATA_DIR>/logs`） |
-| macOS | `~/Library/Logs/<effective_id>` |
-| Linux | `$XDG_DATA_HOME/<effective_id>/logs` 或 `~/.local/share/<effective_id>/logs` |
+| Windows | `%APPDATA%/<effective_id>/logs`（或 `<YEZI_DATA_DIR>/logs`） |
+| macOS | `~/Library/Application Support/<effective_id>/logs` |
+| Linux | `$XDG_CONFIG_HOME/<effective_id>/logs` 或 `~/.config/<effective_id>/logs` |
+
+首次启动时幂等将历史日志目录（Windows `%LOCALAPPDATA%/<effective_id>/logs`、macOS `~/Library/Logs/<effective_id>`、Linux `$XDG_DATA_HOME/<effective_id>/logs`）与 Linux 旧数据目录（`config.toml`、`yezi.db*`、`icons/`、`cache/`）静默迁入配置目录。
 
 运行时路径通过 `CoreRuntime.paths.log_dir` 获取（供设置页定位与日志打包导出）。
 
