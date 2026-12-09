@@ -1,7 +1,8 @@
 /** 测试演示站精选页负反馈（「少推这类」）对页面货架的过滤行为。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FeaturedPage } from '../../types';
-import { handleClearFeedFeedback, handleDismissFeatured, handleGetFeaturedPage } from './featured';
+import { handleClearFeedFeedback, handleDismissFeatured, handleGetFeaturedPage, handleSaveInterestSeeds } from './featured';
+import { handleGetAffinityProfileSummary } from './catalog';
 
 function allPicks(page: FeaturedPage) {
   return [...page.hero, ...page.shelves.flatMap((s) => s.items)];
@@ -32,5 +33,22 @@ describe('handleDismissFeatured category scope', () => {
     expect(pageCategories(after)).not.toContain(category);
     expect(allPicks(after).map((p) => p.app.id.toLowerCase())).not.toContain(card.toLowerCase());
     expect(handleClearFeedFeedback()).toBe(2);
+  });
+});
+
+describe('handleSaveInterestSeeds + handleGetAffinityProfileSummary', () => {
+  afterEach(() => {
+    handleSaveInterestSeeds({ categories: [] });
+  });
+
+  it('reflects saved and cleared interest seeds in profile summary', () => {
+    handleSaveInterestSeeds({ categories: ['dev', 'games'] });
+    expect(handleGetAffinityProfileSummary().interest_seeds).toEqual(['dev', 'games']);
+
+    handleSaveInterestSeeds({ categories: ['media'] });
+    expect(handleGetAffinityProfileSummary().interest_seeds).toEqual(['media']);
+
+    handleSaveInterestSeeds({ categories: [] });
+    expect(handleGetAffinityProfileSummary().interest_seeds).toEqual([]);
   });
 });

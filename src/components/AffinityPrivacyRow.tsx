@@ -9,6 +9,7 @@ import { getCategoryLabel } from '../utils/appHelper';
 import { InlineNotice } from './InlineNotice';
 import { useFeedbackState } from './useFeedbackState';
 import { SegmentedControl } from './SegmentedControl';
+import { AffinityInterestsRow } from './AffinityInterestsRow';
 
 const EMPTY_SUMMARY: AffinityProfileSummary = {
   enabled: true,
@@ -36,7 +37,7 @@ const sourceTagStyle = (on: boolean): React.CSSProperties | undefined =>
 export const AffinityPrivacyRow: React.FC = () => {
   const { t } = useTranslation();
   const [summary, setSummary] = useState<AffinityProfileSummary>(EMPTY_SUMMARY);
-  const [busyAction, setBusyAction] = useState<'toggle' | 'sync' | 'clear_feedback' | null>(null);
+  const [busyAction, setBusyAction] = useState<'toggle' | 'sync' | 'clear_feedback' | 'interests' | null>(null);
   const [confirmClearFeedback, setConfirmClearFeedback] = useState(false);
   const { feedback, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
 
@@ -126,6 +127,29 @@ export const AffinityPrivacyRow: React.FC = () => {
     { key: 'feedback', value: summary.feedback_count, label: 'affinity_privacy.stat_feedback', local: false },
   ];
   const interestSeeds = summary.interest_seeds ?? [];
+
+  const handleSaveInterests = async (categories: string[]): Promise<boolean> => {
+    if (busyAction !== null) return false;
+    setBusyAction('interests');
+    try {
+      await tauriApi.saveInterestSeeds(categories);
+      setSummary((prev) => ({ ...prev, interest_seeds: categories }));
+      await loadSummary();
+      window.dispatchEvent(new CustomEvent('yezi:affinity-updated'));
+      showSuccess(
+        categories.length > 0
+          ? t('affinity_privacy.interests_saved')
+          : t('affinity_privacy.interests_cleared'),
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showError(t('affinity_privacy.action_failed', { error: msg }));
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const sources = [
     {
@@ -251,6 +275,12 @@ export const AffinityPrivacyRow: React.FC = () => {
           />
         </div>
       ))}
+
+      <AffinityInterestsRow
+        interestSeeds={interestSeeds}
+        busy={busyAction !== null}
+        onSaveInterests={handleSaveInterests}
+      />
 
       <div
         data-testid="affinity-privacy-stats"

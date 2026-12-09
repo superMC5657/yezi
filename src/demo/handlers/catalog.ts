@@ -81,7 +81,8 @@ export function handleSearchApps(a: InvokeArgs): AppSummary[] {
 }
 
 export function handleGetAffinityProfileSummary(): AffinityProfileSummary {
-  const saved = demoStore().settings;
+  const store = demoStore();
+  const saved = store.settings;
   const on = (key: string) => saved[key] !== 'false' && saved[key] !== '0';
   const localEnabled = on('enable_local_affinity');
   const githubEnabled = on('enable_github_affinity');
@@ -97,6 +98,7 @@ export function handleGetAffinityProfileSummary(): AffinityProfileSummary {
     top_categories: [],
     top_languages: [],
     last_synced_at: null,
+    interest_seeds: [...store.featured.interestSeeds],
   };
 }
 
