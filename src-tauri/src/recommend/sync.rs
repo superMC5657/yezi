@@ -109,22 +109,16 @@ pub async fn sync_github_affinity_signals_bg(
     };
 
     let (starred_res, repos_res) = tokio::join!(
-        fetch_paginated_repo_signals(
-            &starred_ctx,
-            affinity_starred_page_endpoint,
-            |_| RepoRelation::Starred,
-        ),
-        fetch_paginated_repo_signals(
-            &repos_ctx,
-            affinity_owner_repos_page_endpoint,
-            |r| {
-                if r.fork.unwrap_or(false) {
-                    RepoRelation::Forked
-                } else {
-                    RepoRelation::Owned
-                }
-            },
-        )
+        fetch_paginated_repo_signals(&starred_ctx, affinity_starred_page_endpoint, |_| {
+            RepoRelation::Starred
+        },),
+        fetch_paginated_repo_signals(&repos_ctx, affinity_owner_repos_page_endpoint, |r| {
+            if r.fork.unwrap_or(false) {
+                RepoRelation::Forked
+            } else {
+                RepoRelation::Owned
+            }
+        },)
     );
 
     let db = db_mutex.lock().map_err(|e| e.to_string())?;

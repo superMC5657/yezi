@@ -569,17 +569,15 @@ mod tests {
     fn test_merged_no_proxy_extra_snapshot_and_dedup() {
         let mirror_host = default_mirror_host();
         let mirror_lower = mirror_host.to_ascii_lowercase();
-        let extra = vec!["Mirror.Example.COM".to_string(), mirror_host.to_ascii_uppercase()];
+        let extra = vec![
+            "Mirror.Example.COM".to_string(),
+            mirror_host.to_ascii_uppercase(),
+        ];
         let merged = merged_no_proxy_for(&proxied("http://127.0.0.1:7890"), &extra);
         let lower = merged.to_ascii_lowercase();
         assert!(lower.contains("mirror.example.com"), "merged={}", merged);
         assert!(lower.contains(".corp.local"), "merged={}", merged);
-        assert_eq!(
-            lower.matches(&mirror_lower).count(),
-            1,
-            "merged={}",
-            merged
-        );
+        assert_eq!(lower.matches(&mirror_lower).count(), 1, "merged={}", merged);
         // 空/unknown 豁免不入列。
         let merged2 = merged_no_proxy_for(
             &ProxySnapshot::direct(),

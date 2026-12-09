@@ -52,7 +52,8 @@ impl DynamicAssetCache {
         let expired_keys: Vec<String> = self
             .entries
             .iter()
-            .filter_map(|(k, v)| (v.expires_at <= now).then(|| k.clone()))
+            .filter(|(_, v)| v.expires_at <= now)
+            .map(|(k, _)| k.clone())
             .collect();
         for k in expired_keys {
             self.remove_entry(&k);

@@ -5,10 +5,10 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-use crate::recommend::CatalogIdf;
 use crate::github::models::{AppRepoCoordinates, CatalogItem};
 use crate::github::CatalogService;
 use crate::models::AppSummary;
+use crate::recommend::CatalogIdf;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 

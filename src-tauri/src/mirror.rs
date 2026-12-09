@@ -392,7 +392,10 @@ mod tests {
         let expected_host = url_host(&expected_mirror).expect("default mirror host");
         let r2 = mm.rewrite_installer_asset_url_resolved(gh);
         assert!(r2.url.starts_with(&format!("{expected_mirror}/{gh}")));
-        assert_eq!(r2.bypass_proxy_host.as_deref(), Some(expected_host.as_str()));
+        assert_eq!(
+            r2.bypass_proxy_host.as_deref(),
+            Some(expected_host.as_str())
+        );
         assert_eq!(
             mm.active_mirror_prefix().as_deref(),
             Some(expected_mirror.as_str())

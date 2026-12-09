@@ -250,8 +250,7 @@ pub fn get_affinity_profile_summary(
 pub async fn sync_affinity_signals(state: State<'_, AppState>) -> crate::AppResult<usize> {
     let token = crate::commands::resolve_active_github_token(&state)
         .ok_or_else(|| "请先在「设置」中登录 GitHub 账号".to_string())?;
-    let count =
-        crate::recommend::sync_github_affinity_signals_bg(&state.db, &token, None).await?;
+    let count = crate::recommend::sync_github_affinity_signals_bg(&state.db, &token, None).await?;
     crate::notify_affinity_updated();
     Ok(count)
 }
@@ -366,8 +365,7 @@ mod tests {
 
         // 清空 GitHub 账号信号：仓库特征信号、user_stars 与同步时间戳归零，本地收藏与 Watch 保留
         db.clear_github_account_signals().unwrap();
-        let after_clear =
-            build_affinity_profile_summary(&db, &catalog_svc, 1_700_001_000).unwrap();
+        let after_clear = build_affinity_profile_summary(&db, &catalog_svc, 1_700_001_000).unwrap();
         assert_eq!(after_clear.starred_repo_count, 0);
         assert_eq!(after_clear.forked_repo_count, 0);
         assert_eq!(after_clear.owned_repo_count, 0);
