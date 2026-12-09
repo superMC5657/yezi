@@ -45,6 +45,8 @@ search_history_limit = 20
 view_history_limit = 1000
 # 在线 GitHub 搜索单页结果数量
 online_search_page_size = 20
+# 有效安装包资产最小体积门禁（KB，按 1024 字节换算；用于过滤 0 字节或极小占位包/辅助脚本）
+installer_min_size_kb = 500
 
 [limits.icon_fetch]
 # 图标补探并发槽位数

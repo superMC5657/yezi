@@ -162,6 +162,9 @@ pub struct LimitsConfig {
     pub view_history_limit: usize,
     #[serde(default = "default_online_search_page_size")]
     pub online_search_page_size: usize,
+    /// 有效安装包资产最小体积门禁（KB，默认 500KB，按 1024 字节换算）。
+    #[serde(default = "default_installer_min_size_kb")]
+    pub installer_min_size_kb: u64,
     /// 统一图标补探配置（搜索与趋势共用收敛，与趋势 `buffered(5)` 对齐）。
     #[serde(default)]
     pub icon_fetch: IconFetchConfig,
@@ -203,6 +206,9 @@ fn default_view_history_limit() -> usize {
 fn default_online_search_page_size() -> usize {
     20
 }
+fn default_installer_min_size_kb() -> u64 {
+    500
+}
 
 /// 在线搜索分页钳制边界：前后端统一钳制 1-50。
 pub const ONLINE_SEARCH_PER_PAGE_MIN: usize = 1;
@@ -224,6 +230,11 @@ impl LimitsConfig {
             Some(n) => n,
         }
     }
+
+    /// 有效安装包资产最小体积门禁（字节，按 `1 KB = 1024 B` 换算）。
+    pub fn installer_min_size_bytes(&self) -> u64 {
+        self.installer_min_size_kb.saturating_mul(1024)
+    }
 }
 
 impl Default for LimitsConfig {
@@ -232,6 +243,7 @@ impl Default for LimitsConfig {
             search_history_limit: default_search_history_limit(),
             view_history_limit: default_view_history_limit(),
             online_search_page_size: default_online_search_page_size(),
+            installer_min_size_kb: default_installer_min_size_kb(),
             icon_fetch: IconFetchConfig::default(),
         }
     }

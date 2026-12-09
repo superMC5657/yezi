@@ -1,6 +1,7 @@
 use super::license_gate::{embedded_gate_section_valid, validate_embedded_license_gate};
 use super::override_guard::{
-    get_json_path, parse_and_lock_external_config, sanitize_external_overrides,
+    get_json_path, load_external_config, parse_and_lock_external_config,
+    sanitize_external_overrides,
 };
 use super::*;
 
@@ -33,6 +34,8 @@ fn test_embedded_config_parses_successfully() {
     assert_eq!(conf.limits.search_history_limit, 20);
     assert_eq!(conf.limits.view_history_limit, 1000);
     assert_eq!(conf.limits.online_search_page_size, 20);
+    assert_eq!(conf.limits.installer_min_size_kb, 500);
+    assert_eq!(conf.limits.installer_min_size_bytes(), 500 * 1024);
     assert_eq!(conf.limits.icon_fetch.pool, 5);
     assert_eq!(conf.limits.icon_fetch.total_timeout_secs, 15);
     assert!(!conf.oauth.default_client_id.is_empty());
@@ -683,6 +686,13 @@ fn embedded_config_toml_declares_every_section() {
     }
     assert!(
         doc.get("limits")
+            .and_then(|v| v.get("installer_min_size_kb"))
+            .and_then(|v| v.as_integer())
+            == Some(500),
+        "嵌入 config.toml 缺 limits.installer_min_size_kb = 500"
+    );
+    assert!(
+        doc.get("limits")
             .and_then(|v| v.get("icon_fetch"))
             .is_some_and(|v| v.is_table()),
         "嵌入 config.toml 缺 [limits.icon_fetch] 段"
@@ -702,6 +712,27 @@ fn embedded_config_toml_declares_every_section() {
 }
 
 #[test]
+fn external_installer_min_size_kb_can_override_default() {
+    let compiled = ProjectConfig::default();
+    let (merged, warnings) =
+        parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 256\n", &compiled)
+            .expect("payload must parse");
+    assert_eq!(merged.limits.installer_min_size_kb, 256);
+    assert_eq!(merged.limits.installer_min_size_bytes(), 256 * 1024);
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+    let (zero_merged, zero_warnings) =
+        parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 0\n", &compiled)
+            .expect("zero payload must parse");
+    assert_eq!(zero_merged.limits.installer_min_size_kb, 0);
+    assert_eq!(zero_merged.limits.installer_min_size_bytes(), 0);
+    assert!(
+        zero_warnings.is_empty(),
+        "unexpected warnings: {zero_warnings:?}"
+    );
+}
+
+#[test]
 fn external_config_candidates_are_absolute_and_cwd_independent() {
     // 候选全为绝对路径：不同工作目录解析到同一份配置。
     let candidates = external_config_candidates();
@@ -713,4 +744,114 @@ fn external_config_candidates_are_absolute_and_cwd_independent() {
             Some("config.toml".into())
         );
     }
+}
+
+#[test]
+fn ensure_user_config_file_creates_commented_override_template_when_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested_dir = dir.path().join("com.yezi.app");
+    let target = nested_dir.join("config.toml");
+
+    assert!(ensure_user_config_file_in(&nested_dir));
+    assert!(target.is_file());
+
+    let written = std::fs::read_to_string(&target).unwrap();
+    // 模板必须为全注释空表：既提供可取消注释的示例，又不冻结未来版本的默认基线。
+    let parsed_table: toml::Table =
+        toml::from_str(&written).expect("generated template must be valid TOML");
+    assert!(
+        parsed_table.is_empty(),
+        "user config template must not leave active keys uncommented: {parsed_table:?}"
+    );
+    assert!(written.contains("# [limits]"));
+    assert!(written.contains("# installer_min_size_kb = 500"));
+    assert!(!written.contains("[compile_locks]"));
+    assert!(!written.contains("[license_gate]"));
+    assert!(!written.contains("[launchpad]"));
+    assert!(!written.contains("[trends]"));
+    assert!(!written.contains("[site]"));
+    assert!(!written.contains("submit_issue_url"));
+
+    // 1. 作为当前版本的外部 config.toml 加载：零告警、配置一致、不错误 rebase catalog.local_path。
+    let compiled = ProjectConfig::default();
+    let (loaded, warnings) = load_external_config(&written, Some(&nested_dir), &compiled)
+        .expect("generated config must load");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(loaded.limits, compiled.limits);
+    assert_eq!(loaded.cache, compiled.cache);
+    assert_eq!(loaded.catalog.local_path, "../catalog.json");
+
+    // 2. 模拟未来版本修改默认值与 compile_locks：未编辑的用户模板不得锁死旧默认值或触发告警。
+    let mut future_compiled = ProjectConfig::default();
+    future_compiled.limits.installer_min_size_kb = 768;
+    future_compiled
+        .compile_locks
+        .locked
+        .push("runtime".to_string());
+    let (future_loaded, future_warnings) =
+        load_external_config(&written, Some(&nested_dir), &future_compiled)
+            .expect("generated config must load against future baseline");
+    assert!(
+        future_warnings.is_empty(),
+        "unexpected future warnings: {future_warnings:?}"
+    );
+    assert_eq!(future_loaded.limits.installer_min_size_kb, 768);
+}
+
+#[test]
+fn external_config_only_rebases_local_path_when_explicitly_declared() {
+    let dir = tempfile::tempdir().unwrap();
+    let compiled = ProjectConfig::default();
+
+    // 仅覆写其他段时，未显式声明 catalog.local_path，保留编译期 CWD 相对默认值。
+    let (without_local_path, warnings) = load_external_config(
+        "[limits]\ninstaller_min_size_kb = 256\n",
+        Some(dir.path()),
+        &compiled,
+    )
+    .expect("partial external config must load");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(without_local_path.limits.installer_min_size_kb, 256);
+    assert_eq!(without_local_path.catalog.local_path, "../catalog.json");
+
+    // 显式声明相对 catalog.local_path 时，锚定到外部 config.toml 所在目录。
+    let (with_local_path, warnings) = load_external_config(
+        "[catalog]\nlocal_path = \"custom/catalog.json\"\n",
+        Some(dir.path()),
+        &compiled,
+    )
+    .expect("explicit local_path config must load");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(
+        std::path::Path::new(&with_local_path.catalog.local_path),
+        dir.path().join("custom/catalog.json")
+    );
+
+    // 若 catalog.local_path 被编译期锁定，外部显式声明应被忽略且不 rebase。
+    let mut locked_compiled = ProjectConfig::default();
+    locked_compiled
+        .compile_locks
+        .locked
+        .push("catalog.local_path".to_string());
+    let (locked_res, locked_warnings) = load_external_config(
+        "[catalog]\nlocal_path = \"custom/catalog.json\"\n",
+        Some(dir.path()),
+        &locked_compiled,
+    )
+    .expect("locked local_path config must load");
+    assert_eq!(locked_res.catalog.local_path, "../catalog.json");
+    assert!(locked_warnings
+        .iter()
+        .any(|w| w.contains("catalog.local_path")));
+}
+
+#[test]
+fn ensure_user_config_file_preserves_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("config.toml");
+    let custom = "[limits]\ninstaller_min_size_kb = 128\n";
+    std::fs::write(&target, custom).unwrap();
+
+    assert!(!ensure_user_config_file_in(dir.path()));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), custom);
 }
