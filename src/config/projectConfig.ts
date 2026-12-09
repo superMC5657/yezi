@@ -41,7 +41,7 @@ export interface ProjectConfigSnapshot {
 }
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
-  compileLocks: ['license_gate', 'launchpad', 'trends', 'site', 'catalog.submit_issue_url'],
+  compileLocks: ['license_gate', 'launchpad', 'trends', 'site'],
   network: {
     defaultMirrorUrl: 'https://gh-proxy.com',
   },

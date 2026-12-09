@@ -119,7 +119,8 @@ fn auth_headers_only_for_github_api_host() {
     assert!(trends_auth_headers("api.github.com", None)
         .get(AUTHORIZATION)
         .is_none());
-    for host in ["github.com", "trend.doforce.dpdns.org"] {
+    let active_trend_host = crate::proxy::trend_host();
+    for host in ["github.com", active_trend_host.as_str()] {
         assert!(
             trends_auth_headers(host, Some("tok123")).is_empty(),
             "{} must stay credential-free",
@@ -130,8 +131,9 @@ fn auth_headers_only_for_github_api_host() {
 
 #[test]
 fn allowlist_accepts_trends_origins() {
+    let active_doforce = &crate::config::get_project_config().trends.doforce_url;
     assert!(check_trends_text_url("https://github.com/trending?since=daily").is_ok());
-    assert!(check_trends_text_url("https://trend.doforce.dpdns.org/repo").is_ok());
+    assert!(check_trends_text_url(active_doforce).is_ok());
     assert!(check_trends_text_url("https://api.github.com/search/repositories?q=x").is_ok());
 }
 

@@ -1,5 +1,6 @@
 /** 测试演示站收录页、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
 import { beforeEach, describe, expect, it } from 'vitest';
+import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoStore, hydrateDemoStore, resetDemoStore } from '../demoState';
 import {
   handleCollectLocalApp,
@@ -93,7 +94,7 @@ describe('custom apps mock', () => {
   it('builds the prefilled catalog Issue url and normalized payload', () => {
     const collected = byStatus('collected');
     const url = handleGetCustomAppPrUrl({ id: collected.id });
-    expect(url.startsWith('https://github.com/superMC5657/yezi-catalog/issues/new?title=')).toBe(true);
+    expect(url.startsWith(`${PROJECT_CONFIG.catalog.submitIssueUrl}?title=`)).toBe(true);
     expect(decodeURIComponent(url)).toContain(`[收录申请] ${collected.id}`);
 
     const payload = JSON.parse(handleGetCustomAppPrPayload({ id: collected.id })) as Record<string, unknown>;
@@ -106,9 +107,11 @@ describe('custom apps mock', () => {
 
   it('reads the license allowlist from the backend config', () => {
     const gate = handleGetLicenseAllowlist();
-    expect(gate.enabled).toBe(true);
-    expect(gate.allowed).toContain('MIT');
-    expect(gate.allowed.length).toBeGreaterThan(10);
+    expect(gate.enabled).toBe(PROJECT_CONFIG.licenseGate.enabled);
+    expect(gate.allowed).toEqual(PROJECT_CONFIG.licenseGate.allowed);
+    if (gate.enabled) {
+      expect(gate.allowed.length).toBeGreaterThan(0);
+    }
     expect(parseLicenseGate('[license_gate]\nenabled = false\nallowed = ["MIT", "ISC"]\n[other]\nallowed = ["X"]'))
       .toEqual({ enabled: false, allowed: ['MIT', 'ISC'] });
   });

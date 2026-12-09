@@ -320,11 +320,14 @@ fn preflight_blocks_missing_or_source_only_releases() {
     let repo = preflight_repo(Some("Apache-2.0"));
     let allowed = crate::config::LicenseGateConfig::default().allowed;
 
+    let min_bytes = crate::config::get_project_config()
+        .limits
+        .installer_min_size_bytes();
     let src_only = preflight_release(
         "v0.1.0",
         vec![
             preflight_asset("app-0.1.0-source.tar.gz", 20_000_000),
-            preflight_asset("tiny.exe", 500_000),
+            preflight_asset("tiny.exe", min_bytes),
         ],
     );
     let res1 = evaluate_launchpad_preflight(LaunchpadPreflightInput {

@@ -14,6 +14,7 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
 }));
 
 import { ClientUpdateRow } from './ClientUpdateRow';
+import { getAppRepo } from '../config/projectConfig';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
@@ -39,7 +40,7 @@ describe('ClientUpdateRow fallback download link', () => {
 
     const link = await waitFor(() => screen.getByRole('link', { name: '前往发布页下载' }));
     expect(link).toBeTruthy();
-    expect(link.getAttribute('href')).toBe('https://github.com/superMC5657/yezi/releases/latest');
+    expect(link.getAttribute('href')).toBe(`https://github.com/${getAppRepo()}/releases/latest`);
     expect(screen.getByText(/检查客户端更新失败/)).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
   });

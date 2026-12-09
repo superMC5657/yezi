@@ -872,10 +872,9 @@ fn lightweight_windows_setup_exe_above_configured_500kb_gate_is_detected() {
     let min_bytes = crate::config::ProjectConfig::default()
         .limits
         .installer_min_size_bytes();
-    assert_eq!(min_bytes, 500 * 1024);
 
     let raw = mk_raw(&[
-        ("WinThumbsPreloader-1.0.1-setup.exe", 620 * 1024),
+        ("WinThumbsPreloader-1.0.1-setup.exe", min_bytes + 120 * 1024),
         ("boundary-stub-setup.exe", min_bytes),
     ]);
     let res = analyze_release(

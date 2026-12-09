@@ -646,9 +646,9 @@ mod tests {
         let direct = ProxySnapshot::direct();
         let proxied = proxied_snapshot("http://127.0.0.1:7890");
         let none: Vec<String> = Vec::new();
-        // 自定义镜像 host 才改变豁免集合（`gh-proxy.com` 已在默认豁免中，同池复用）。
+        // 自定义镜像 host 才改变豁免集合（默认镜像 host 已在默认豁免中，同池复用）。
         let mirror = vec!["mirror.example.com".to_string()];
-        let gh_proxy = vec!["gh-proxy.com".to_string()];
+        let default_mirror = vec![crate::proxy::default_mirror_host()];
         assert_eq!(
             download_pool_key(&direct, &none),
             download_pool_key(&direct, &none)
@@ -663,7 +663,7 @@ mod tests {
         );
         assert_eq!(
             download_pool_key(&proxied, &none),
-            download_pool_key(&proxied, &gh_proxy)
+            download_pool_key(&proxied, &default_mirror)
         );
         // 官方直连（无豁免）的键不含上游 forge host。
         assert!(!download_pool_key(&proxied, &none).contains("github.com"));

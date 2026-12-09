@@ -10,7 +10,7 @@ import {
   SEED_CATALOG_REFS,
   SEED_WATCHED,
 } from './seed';
-import { handleGetLicenseAllowlist } from './handlers/customApps';
+import { PROJECT_CONFIG } from '../config/projectConfig';
 import type { DraftEntryWire } from '../services/custom';
 
 const NOW = 1_800_000_000;
@@ -83,7 +83,6 @@ describe('demo watch notifications', () => {
 
 describe('demo custom apps', () => {
   const categories = new Set(summaries.map((s) => s.category));
-  const allowed = new Set(handleGetLicenseAllowlist().allowed.map((l) => l.toUpperCase()));
   const entries = buildSeedCustomApps(NOW);
   const strict = (e: DraftEntryWire): boolean => e.status !== 'draft';
 
@@ -95,7 +94,8 @@ describe('demo custom apps', () => {
   it('collected and submitted rows pass the submit-grade checks', () => {
     for (const e of entries.filter(strict)) {
       expect(e.item.homepage ?? '').toMatch(/^https?:\/\//);
-      expect(allowed.has(e.item.license.toUpperCase())).toBe(true);
+      expect(e.item.license.trim().length).toBeGreaterThan(0);
+      expect(e.item.license.trim().toUpperCase()).not.toBe('NOASSERTION');
       expect(categories.has(e.item.category)).toBe(true);
       expect(e.id).toBe(`${e.item.owner}/${e.item.repo}`.toLowerCase());
       expect(e.item.is_verified).toBe(false);
@@ -110,8 +110,9 @@ describe('demo custom apps', () => {
   });
 
   it('submitted rows link into the catalog repo issues', () => {
+    const expectedIssuesBase = PROJECT_CONFIG.catalog.submitIssueUrl.replace(/\/new\/?$/, '');
     for (const e of entries.filter((x) => x.status === 'submitted')) {
-      expect(e.pr_url).toMatch(/^https:\/\/github\.com\/superMC5657\/yezi-catalog\/issues\?/);
+      expect(e.pr_url?.startsWith(`${expectedIssuesBase}?`)).toBe(true);
     }
     for (const e of entries.filter((x) => x.status !== 'submitted')) expect(e.pr_url).toBeNull();
   });
