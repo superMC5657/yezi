@@ -3,10 +3,10 @@
 - 状态：Accepted
 - 日期：2026-11-14
 - 关联：ADR-0023（精选页推荐货架；本 ADR 修订其 §2.1、§2.4、§2.5、§2.6 的部分细则）、ADR-0031（修订本 ADR §2.4 的种子相似度与 §2.5 的货架采样种子）
-- 范围：后端（`affinity_text` 文本底座、`UserAffinityProfile` 打分、GitHub 画像同步时间戳、`app_details` 概要回退、`featured.rs` 货架组装、`dismiss_featured` 命令）；前端（`dismissFeatured` 附带 `appId`、演示站 mock、删除前端画像打分器）
+- 范围：后端（`recommend/text.rs` 文本底座、`UserAffinityProfile` 打分、GitHub 画像同步时间戳、`app_details` 概要回退、`recommend/featured.rs` 货架组装、`dismiss_featured` 命令）；前端（`dismissFeatured` 附带 `appId`、演示站 mock、删除前端画像打分器）
 - 落地计划：`.scratch/023-affinity-algorithm-v2/`
-- 实现：`src-tauri/src/github/affinity_text.rs`、`src-tauri/src/github/affinity.rs`、`src-tauri/src/github/featured.rs`、`src-tauri/src/db/affinity.rs`、`src-tauri/src/commands/catalog_feed.rs`
-- 回归门禁：`src-tauri/src/github/affinity_eval_tests.rs`（加载仓库根目录 `catalog.json`）
+- 实现：`src-tauri/src/recommend/text.rs`、`src-tauri/src/recommend/`、`src-tauri/src/recommend/featured.rs`、`src-tauri/src/db/affinity.rs`、`src-tauri/src/commands/recommend.rs`
+- 回归门禁：`src-tauri/src/recommend/eval_tests.rs`（加载仓库根目录 `catalog.json`）
 
 ## 1. 背景
 
@@ -23,11 +23,11 @@
 
 ### 2.1 文本底座：双语分词、目录 IDF、词边界分类推断
 
-`affinity_text.rs` 是画像与相似度的唯一文本入口：
+`recommend/text.rs` 是画像与相似度的唯一文本入口：
 
 - **分词** `extract_tokens`：先剥离 `http(s)://` 片段；英文按非字母数字切分（`-`、`/`、`.`、`_` 都切开，保留词内 `+` 如 `c++`），长度 ≥ 3 或命中短技术词白名单（`ai`、`ui`、`3d`、`db`、`os`、`vm` 等），过滤停用词与纯数字；连续汉字按双字滑窗切分，功能字与泛化双字词（`开源`、`软件`、`工具`、`跨平` 等）作为分隔，不在其两侧拼出跨词碎片。
 - **目录 IDF** `CatalogIdf`：每条目录项的名称、仓库、中英简介、别名为一个文档，`idf(t) = clamp(ln((N+1)/(df+1)) / ln(N+1), 0.15, 1.0)`；空目录或目录中未出现的词为 `1.0`。另提供按 IDF 加权的余弦相似度。
-- **分类推断** `infer_categories`：英文关键词按整词匹配（带简单复数还原），多词短语按词边界匹配，中文关键词按子串匹配，匹配文本只取 `full_name` 与描述；编程语言只用于高区分度领域语言提示（`gdscript`、`glsl` 系、`hcl`/`nix`/shell 系、`tex`/`typst`），不参与关键词匹配（否则 `Shell`、`Vim Script` 会命中 dev 的 `shell`、`vim`），也没有「有语言就归 `dev`」的兜底。在真实目录上 Top-1 准确率需 ≥ 72%，`dev` 预测数不超过真实数的 1.35 倍（门禁见 `affinity_eval_tests.rs`）。
+- **分类推断** `infer_categories`：英文关键词按整词匹配（带简单复数还原），多词短语按词边界匹配，中文关键词按子串匹配，匹配文本只取 `full_name` 与描述；编程语言只用于高区分度领域语言提示（`gdscript`、`glsl` 系、`hcl`/`nix`/shell 系、`tex`/`typst`），不参与关键词匹配（否则 `Shell`、`Vim Script` 会命中 dev 的 `shell`、`vim`），也没有「有语言就归 `dev`」的兜底。在真实目录上 Top-1 准确率需 ≥ 72%，`dev` 预测数不超过真实数的 1.35 倍（门禁见 `recommend/eval_tests.rs`）。
 
 ### 2.2 画像：两个通道各自归一化后融合
 

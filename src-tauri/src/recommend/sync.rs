@@ -1,9 +1,8 @@
-use super::super::developer_profile::EtagGetOutcome;
-use super::super::models::GitHubRepoResponse;
-use super::super::CatalogService;
-use super::super::{GITHUB_API_BASE, GITHUB_STARRED_MAX_PAGE_SIZE};
 use super::{is_github_affinity_enabled, should_sync_affinity_on_startup};
 use crate::db::{Database, RepoRelation, UserRepoSignal};
+use crate::github::http::{bearer_headers, get_with_etag_with_link, EtagGetOutcome};
+use crate::github::models::GitHubRepoResponse;
+use crate::github::{GITHUB_API_BASE, GITHUB_STARRED_MAX_PAGE_SIZE};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -20,146 +19,144 @@ pub const SETTING_AFFINITY_GITHUB_SYNCED_AT: &str = "affinity_github_synced_at";
 /// 设置项键：Star 列表已完成 `star+json` 格式同步（后续可正常使用 ETag 条件请求）。
 pub const SETTING_AFFINITY_STARRED_FORMAT_UPGRADED: &str = "affinity_starred_format_upgraded";
 
-impl CatalogService {
-    /// 用户 GitHub Star 仓库画像同步端点（按页生成 canonical ETag 缓存键）。
-    pub fn affinity_starred_page_endpoint(page: u32) -> String {
-        format!(
-            "{}/user/starred?per_page={}&page={}",
-            GITHUB_API_BASE,
-            GITHUB_STARRED_MAX_PAGE_SIZE,
-            page.max(1)
-        )
-    }
+/// 用户 GitHub Star 仓库画像同步端点（按页生成 canonical ETag 缓存键）。
+pub fn affinity_starred_page_endpoint(page: u32) -> String {
+    format!(
+        "{}/user/starred?per_page={}&page={}",
+        GITHUB_API_BASE,
+        GITHUB_STARRED_MAX_PAGE_SIZE,
+        page.max(1)
+    )
+}
 
-    /// 用户个人及 Fork 仓库画像同步端点（按页生成 canonical ETag 缓存键）。
-    pub fn affinity_owner_repos_page_endpoint(page: u32) -> String {
-        format!(
-            "{}/user/repos?type=owner&sort=updated&per_page={}&page={}",
-            GITHUB_API_BASE,
-            GITHUB_STARRED_MAX_PAGE_SIZE,
-            page.max(1)
-        )
-    }
+/// 用户个人及 Fork 仓库画像同步端点（按页生成 canonical ETag 缓存键）。
+pub fn affinity_owner_repos_page_endpoint(page: u32) -> String {
+    format!(
+        "{}/user/repos?type=owner&sort=updated&per_page={}&page={}",
+        GITHUB_API_BASE,
+        GITHUB_STARRED_MAX_PAGE_SIZE,
+        page.max(1)
+    )
+}
 
-    /// 检查本地 `affinity_github_synced_at` 是否已过冷却期。
-    pub fn should_sync_affinity(db: &Database, now_secs: i64) -> bool {
-        let last = db
-            .get_setting(SETTING_AFFINITY_GITHUB_SYNCED_AT)
-            .ok()
-            .flatten()
-            .and_then(|s| s.trim().parse::<i64>().ok());
-        should_sync_affinity_on_startup(last, now_secs)
-    }
+/// 检查本地 `affinity_github_synced_at` 是否已过冷却期。
+pub fn should_sync_affinity(db: &Database, now_secs: i64) -> bool {
+    let last = db
+        .get_setting(SETTING_AFFINITY_GITHUB_SYNCED_AT)
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    should_sync_affinity_on_startup(last, now_secs)
+}
 
-    /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 `yezi://affinity-updated`。
-    pub fn spawn_github_affinity_sync(db: Arc<Mutex<Database>>, token: String) {
-        let clean = token.trim().to_string();
-        if clean.is_empty() {
-            return;
+/// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 `yezi://affinity-updated`。
+pub fn spawn_github_affinity_sync(db: Arc<Mutex<Database>>, token: String) {
+    let clean = token.trim().to_string();
+    if clean.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        if sync_github_affinity_signals_bg(&db, &clean, None)
+            .await
+            .is_ok()
+        {
+            crate::notify_affinity_updated();
         }
-        tauri::async_runtime::spawn(async move {
-            if Self::sync_github_affinity_signals_bg(&db, &clean, None)
-                .await
-                .is_ok()
-            {
-                crate::notify_affinity_updated();
-            }
-        });
+    });
+}
+
+/// ETag 感知的 GitHub 画像信号分页同步，仅在两个端点均成功时更新同步时间戳。
+pub async fn sync_github_affinity_signals_bg(
+    db_mutex: &Mutex<Database>,
+    token: &str,
+    api_base: Option<&str>,
+) -> Result<usize, String> {
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err("GitHub Token 为空，跳过画像同步".to_string());
     }
-
-    /// ETag 感知的 GitHub 画像信号分页同步，仅在两个端点均成功时更新同步时间戳。
-    pub async fn sync_github_affinity_signals_bg(
-        db_mutex: &Mutex<Database>,
-        token: &str,
-        api_base: Option<&str>,
-    ) -> Result<usize, String> {
-        let clean_token = token.trim();
-        if clean_token.is_empty() {
-            return Err("GitHub Token 为空，跳过画像同步".to_string());
-        }
-        let github_enabled = {
-            let db = db_mutex.lock().map_err(|e| e.to_string())?;
-            is_github_affinity_enabled(&db)
-        };
-        if !github_enabled {
-            return Err("推荐偏好已关闭 GitHub 用户信息，未同步".to_string());
-        }
-
-        let starred_rels = [RepoRelation::Starred.as_str()];
-        let owner_rels = [RepoRelation::Forked.as_str(), RepoRelation::Owned.as_str()];
-
-        let client = crate::shared_http_client();
-        let headers = super::super::http::bearer_headers(Some(clean_token));
-        let mut starred_headers = headers.clone();
-        starred_headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static(STARRED_ACCEPT),
-        );
-        let now = crate::now_secs();
-        let starred_ctx = PageFetchCtx {
-            db_mutex,
-            client: &client,
-            headers: &starred_headers,
-            api_base,
-            now,
-            time_source: SignalTimeSource::StarredAt,
-        };
-        let repos_ctx = PageFetchCtx {
-            headers: &headers,
-            time_source: SignalTimeSource::RepoActivity,
-            ..starred_ctx
-        };
-
-        let (starred_res, repos_res) = tokio::join!(
-            fetch_paginated_repo_signals(
-                &starred_ctx,
-                Self::affinity_starred_page_endpoint,
-                |_| RepoRelation::Starred,
-            ),
-            fetch_paginated_repo_signals(
-                &repos_ctx,
-                Self::affinity_owner_repos_page_endpoint,
-                |r| {
-                    if r.fork.unwrap_or(false) {
-                        RepoRelation::Forked
-                    } else {
-                        RepoRelation::Owned
-                    }
-                },
-            )
-        );
-
+    let github_enabled = {
         let db = db_mutex.lock().map_err(|e| e.to_string())?;
-
-        let starred_ok = apply_paginated_signal_outcome(
-            &db,
-            &starred_rels,
-            Self::affinity_starred_page_endpoint,
-            starred_res,
-            now,
-        );
-        let repos_ok = apply_paginated_signal_outcome(
-            &db,
-            &owner_rels,
-            Self::affinity_owner_repos_page_endpoint,
-            repos_res,
-            now,
-        );
-
-        if !starred_ok && !repos_ok {
-            return Err("GitHub 画像信号同步失败：无法获取 Star 或个人仓库列表".to_string());
-        }
-
-        if starred_ok {
-            let _ = db.set_setting(SETTING_AFFINITY_STARRED_FORMAT_UPGRADED, "true");
-        }
-        if starred_ok && repos_ok {
-            let _ = db.set_setting(SETTING_AFFINITY_GITHUB_SYNCED_AT, &now.to_string());
-        }
-
-        let final_count = db.get_user_repo_signals().map(|v| v.len()).unwrap_or(0);
-        Ok(final_count)
+        is_github_affinity_enabled(&db)
+    };
+    if !github_enabled {
+        return Err("推荐偏好已关闭 GitHub 用户信息，未同步".to_string());
     }
+
+    let starred_rels = [RepoRelation::Starred.as_str()];
+    let owner_rels = [RepoRelation::Forked.as_str(), RepoRelation::Owned.as_str()];
+
+    let client = crate::shared_http_client();
+    let headers = bearer_headers(Some(clean_token));
+    let mut starred_headers = headers.clone();
+    starred_headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static(STARRED_ACCEPT),
+    );
+    let now = crate::now_secs();
+    let starred_ctx = PageFetchCtx {
+        db_mutex,
+        client: &client,
+        headers: &starred_headers,
+        api_base,
+        now,
+        time_source: SignalTimeSource::StarredAt,
+    };
+    let repos_ctx = PageFetchCtx {
+        headers: &headers,
+        time_source: SignalTimeSource::RepoActivity,
+        ..starred_ctx
+    };
+
+    let (starred_res, repos_res) = tokio::join!(
+        fetch_paginated_repo_signals(
+            &starred_ctx,
+            affinity_starred_page_endpoint,
+            |_| RepoRelation::Starred,
+        ),
+        fetch_paginated_repo_signals(
+            &repos_ctx,
+            affinity_owner_repos_page_endpoint,
+            |r| {
+                if r.fork.unwrap_or(false) {
+                    RepoRelation::Forked
+                } else {
+                    RepoRelation::Owned
+                }
+            },
+        )
+    );
+
+    let db = db_mutex.lock().map_err(|e| e.to_string())?;
+
+    let starred_ok = apply_paginated_signal_outcome(
+        &db,
+        &starred_rels,
+        affinity_starred_page_endpoint,
+        starred_res,
+        now,
+    );
+    let repos_ok = apply_paginated_signal_outcome(
+        &db,
+        &owner_rels,
+        affinity_owner_repos_page_endpoint,
+        repos_res,
+        now,
+    );
+
+    if !starred_ok && !repos_ok {
+        return Err("GitHub 画像信号同步失败：无法获取 Star 或个人仓库列表".to_string());
+    }
+
+    if starred_ok {
+        let _ = db.set_setting(SETTING_AFFINITY_STARRED_FORMAT_UPGRADED, "true");
+    }
+    if starred_ok && repos_ok {
+        let _ = db.set_setting(SETTING_AFFINITY_GITHUB_SYNCED_AT, &now.to_string());
+    }
+
+    let final_count = db.get_user_repo_signals().map(|v| v.len()).unwrap_or(0);
+    Ok(final_count)
 }
 
 struct CachedPageWrite {
@@ -325,7 +322,7 @@ where
             (etag, payload)
         };
 
-        let (outcome, has_next) = super::super::http::get_with_etag_with_link(
+        let (outcome, has_next) = get_with_etag_with_link(
             ctx.client,
             &ep,
             ctx.api_base,

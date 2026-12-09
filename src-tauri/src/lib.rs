@@ -15,6 +15,7 @@ pub mod mirror;
 pub mod models;
 pub mod oauth;
 pub mod proxy;
+pub mod recommend;
 pub mod release_assets;
 pub mod repositories;
 pub mod scanner;
@@ -490,10 +491,10 @@ pub fn run() {
                     let should_sync = db_for_startup_affinity
                         .lock()
                         .ok()
-                        .map(|db| CatalogService::should_sync_affinity(&db, crate::now_secs()))
+                        .map(|db| crate::recommend::should_sync_affinity(&db, crate::now_secs()))
                         .unwrap_or(false);
                     if should_sync
-                        && CatalogService::sync_github_affinity_signals_bg(
+                        && crate::recommend::sync_github_affinity_signals_bg(
                             &db_for_startup_affinity,
                             tok,
                             None,

@@ -69,7 +69,7 @@ pub async fn oauth_device_poll(
                 *t = Some(clean_token.clone());
             }
             crate::probe_and_announce_rate_limit(Some(&clean_token)).await;
-            crate::github::CatalogService::spawn_github_affinity_sync(
+            crate::recommend::spawn_github_affinity_sync(
                 std::sync::Arc::clone(&state.db),
                 clean_token,
             );

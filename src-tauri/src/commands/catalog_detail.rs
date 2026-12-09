@@ -124,7 +124,7 @@ pub async fn get_readme_variants(
 pub struct SimilarAppItem {
     pub app: AppSummary,
     pub similarity: f64,
-    pub reasons: Vec<crate::github::affinity::Reason>,
+    pub reasons: Vec<crate::recommend::Reason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<String>,
 }
@@ -427,7 +427,7 @@ mod repo_card_hydration_tests {
             items: vec![SimilarAppItem {
                 app: card("o/peer", &["windows"], false).summary,
                 similarity: 0.72,
-                reasons: vec![crate::github::affinity::Reason::Category {
+                reasons: vec![crate::recommend::Reason::Category {
                     category: "dev".to_string(),
                 }],
                 alternatives: Vec::new(),
@@ -502,7 +502,7 @@ mod repo_card_hydration_tests {
         assert!(curated_res.items[0]
             .reasons
             .iter()
-            .any(|r| matches!(r, crate::github::affinity::Reason::Owner { .. })));
+            .any(|r| matches!(r, crate::recommend::Reason::Owner { .. })));
 
         // 2. 未收录动态 seed：利用入参元数据匹配同赛道目录项
         let ext_res = get_similar_apps_sync(

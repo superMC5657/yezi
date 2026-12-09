@@ -1,6 +1,5 @@
 pub mod catalog_custom;
 pub mod catalog_detail;
-pub mod catalog_featured;
 pub mod catalog_feed;
 pub mod catalog_search;
 pub mod catalog_sync;
@@ -14,6 +13,7 @@ pub mod installer_uninstall;
 pub mod launchpad;
 pub mod network;
 pub mod oauth;
+pub mod recommend;
 pub mod scanner;
 pub mod settings;
 pub mod system;
@@ -26,7 +26,6 @@ mod tests;
 
 pub use catalog_custom::*;
 pub use catalog_detail::*;
-pub use catalog_featured::*;
 pub use catalog_feed::*;
 pub use catalog_search::*;
 pub use catalog_sync::*;
@@ -40,6 +39,7 @@ pub use installer_uninstall::*;
 pub use launchpad::*;
 pub use network::*;
 pub use oauth::*;
+pub use recommend::*;
 pub use scanner::*;
 pub use settings::*;
 pub use system::*;
@@ -84,4 +84,38 @@ pub(crate) fn resolve_oauth_client_id_from_db(state: &AppState) -> String {
             .flatten()
     });
     crate::oauth::resolve_oauth_client_id(override_id.as_deref())
+}
+
+#[cfg(test)]
+pub(crate) fn test_catalog_item(
+    id: &str,
+    owner: &str,
+    repo: &str,
+) -> crate::github::models::CatalogItem {
+    crate::github::models::CatalogItem {
+        id: id.to_string(),
+        name: "Feed App".to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        icon: String::new(),
+        icon_bg: String::new(),
+        description: String::new(),
+        description_en: None,
+        category: "dev".to_string(),
+        category_name: "开发工具".to_string(),
+        aliases: vec![],
+        alternatives: Vec::new(),
+        default_version: "v1.0.0".to_string(),
+        added_at: None,
+        license: "MIT".to_string(),
+        stars: 0,
+        forks: 0,
+        is_verified: false,
+        homepage: None,
+        identifiers: std::collections::HashMap::new(),
+        install_dirs: vec![],
+        search_subdirs: vec![],
+        publishers: vec![],
+        platforms: Vec::new(),
+    }
 }
