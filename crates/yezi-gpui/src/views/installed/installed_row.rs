@@ -407,63 +407,112 @@ fn render_row_actions(
     state: RowActionFlags,
     locale: Locale,
 ) -> AnyElement {
+    if let Some(confirm_kind) = props.pending_confirm {
+        return render_pending_confirm_actions(
+            props.app,
+            confirm_kind,
+            callbacks,
+            app_store,
+            locale,
+        );
+    }
+
+    let menu_items = build_row_menu_items(props, callbacks, &app_store, state, locale);
+    let mut row = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    if props.update.is_some() {
+        row = row.child(render_update_action_buttons(
+            props,
+            callbacks,
+            app_store.clone(),
+            locale,
+        ));
+    }
+
+    row.child(render_launch_button(
+        props.app,
+        props.is_uninstalling,
+        state.is_node_pm,
+        app_store,
+        locale,
+    ))
+    .child(render_more_menu_button(props.app, menu_items, locale))
+    .into_any_element()
+}
+
+fn render_pending_confirm_actions(
+    app: &InstalledApp,
+    confirm_kind: ConfirmActionKind,
+    callbacks: &InstalledRowCallbacks,
+    app_store: Entity<AppStore>,
+    locale: Locale,
+) -> AnyElement {
+    let confirm_label = match confirm_kind {
+        ConfirmActionKind::Uninstall => t(locale, "installed.confirm_uninstall"),
+        ConfirmActionKind::Unmanage => t(locale, "installed.confirm_unmanage"),
+        ConfirmActionKind::Probe => t(locale, "installed.confirm_probe_version"),
+    };
+    let app_id_run = app.app_id.clone();
+    let on_cancel = Rc::clone(&callbacks.on_cancel_confirm);
+
+    let btn = Button::new(SharedString::from(format!("confirm-act-{}", app.app_id)))
+        .xsmall()
+        .compact()
+        .label(confirm_label);
+    let btn = match confirm_kind {
+        ConfirmActionKind::Probe => btn.warning(),
+        ConfirmActionKind::Uninstall | ConfirmActionKind::Unmanage => btn.danger(),
+    }
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        on_cancel(cx);
+        app_store.update(cx, |s, cx| match confirm_kind {
+            ConfirmActionKind::Uninstall => s.uninstall_app(&app_id_run, cx),
+            ConfirmActionKind::Unmanage => s.unmanage_app(&app_id_run, cx),
+            ConfirmActionKind::Probe => s.probe_app_version(&app_id_run, cx),
+        });
+    });
+
+    let on_cancel_btn = Rc::clone(&callbacks.on_cancel_confirm);
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(btn)
+        .child(
+            Button::new(SharedString::from(format!("confirm-cancel-{}", app.app_id)))
+                .ghost()
+                .xsmall()
+                .compact()
+                .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                .tooltip(t(locale, "installed.cancel_confirm_tooltip"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    on_cancel_btn(cx);
+                }),
+        )
+        .into_any_element()
+}
+
+fn build_row_menu_items(
+    props: &InstalledRowProps<'_>,
+    callbacks: &InstalledRowCallbacks,
+    app_store: &Entity<AppStore>,
+    state: RowActionFlags,
+    locale: Locale,
+) -> Vec<FlyoutMenuItem> {
     let RowActionFlags {
         is_frozen,
         is_hidden,
         can_edit_version,
-        is_node_pm,
+        ..
     } = state;
     let app = props.app;
-    if let Some(confirm_kind) = props.pending_confirm {
-        let confirm_label = match confirm_kind {
-            ConfirmActionKind::Uninstall => t(locale, "installed.confirm_uninstall"),
-            ConfirmActionKind::Unmanage => t(locale, "installed.confirm_unmanage"),
-            ConfirmActionKind::Probe => t(locale, "installed.confirm_probe_version"),
-        };
-        let app_id_run = app.app_id.clone();
-        let store_run = app_store.clone();
-        let on_cancel = Rc::clone(&callbacks.on_cancel_confirm);
-
-        let btn = Button::new(SharedString::from(format!("confirm-act-{}", app.app_id)))
-            .xsmall()
-            .compact()
-            .label(confirm_label);
-        let btn = match confirm_kind {
-            ConfirmActionKind::Probe => btn.warning(),
-            ConfirmActionKind::Uninstall | ConfirmActionKind::Unmanage => btn.danger(),
-        }
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            on_cancel(cx);
-            store_run.update(cx, |s, cx| match confirm_kind {
-                ConfirmActionKind::Uninstall => s.uninstall_app(&app_id_run, cx),
-                ConfirmActionKind::Unmanage => s.unmanage_app(&app_id_run, cx),
-                ConfirmActionKind::Probe => s.probe_app_version(&app_id_run, cx),
-            });
-        });
-
-        let on_cancel_btn = Rc::clone(&callbacks.on_cancel_confirm);
-        return h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(btn)
-            .child(
-                Button::new(SharedString::from(format!("confirm-cancel-{}", app.app_id)))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                    .tooltip(t(locale, "installed.cancel_confirm_tooltip"))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        on_cancel_btn(cx);
-                    }),
-            )
-            .into_any_element();
-    }
-
     let mut menu_items: Vec<FlyoutMenuItem> = Vec::new();
     {
         let id = app.app_id.clone();
@@ -615,93 +664,110 @@ fn render_row_actions(
         );
     }
 
-    let launch_id = app.app_id.clone();
-    let store_launch = app_store.clone();
+    menu_items
+}
 
+fn render_update_action_buttons(
+    props: &InstalledRowProps<'_>,
+    callbacks: &InstalledRowCallbacks,
+    app_store: Entity<AppStore>,
+    locale: Locale,
+) -> AnyElement {
+    let app = props.app;
+    let upd_id = app.app_id.clone();
+    let log_id = app.app_id.clone();
+    let on_log = Rc::clone(&callbacks.on_toggle_changelog);
     h_flex()
-        .flex_shrink_0()
         .items_center()
         .gap(px(6.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .when_some(props.update, |this, _upd| {
-            let upd_id = app.app_id.clone();
-            let store_upd = app_store.clone();
-            let log_id = app.app_id.clone();
-            let on_log = Rc::clone(&callbacks.on_toggle_changelog);
-            this.child(
-                Button::new(SharedString::from(format!("row-upd-{}", app.app_id)))
-                    .primary()
-                    .xsmall()
-                    .compact()
-                    .disabled(props.is_updating_row || props.is_checking_or_updating_all)
-                    .icon(Icon::new(YeziIcon::Download).size(px(12.0)))
-                    .label(if props.is_updating_row {
-                        t(locale, "installed.updating")
-                    } else {
-                        t(locale, "installed.update_now")
-                    })
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        store_upd.update(cx, |s, cx| {
-                            s.apply_update(&upd_id, cx);
-                        });
-                    }),
-            )
-            .child(
-                Button::new(SharedString::from(format!("row-log-{}", app.app_id)))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::FileText).size(px(13.0)))
-                    .tooltip(if props.is_changelog_open {
-                        t(locale, "installed.collapse_changelog")
-                    } else {
-                        t(locale, "installed.view_changelog")
-                    })
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        on_log(&log_id, cx);
-                    }),
-            )
-        })
         .child(
-            Button::new(SharedString::from(format!("row-launch-{}", app.app_id)))
-                .secondary()
+            Button::new(SharedString::from(format!("row-upd-{}", app.app_id)))
+                .primary()
                 .xsmall()
                 .compact()
-                .disabled(props.is_uninstalling)
-                .icon(
-                    Icon::new(if is_node_pm {
-                        YeziIcon::Terminal
-                    } else {
-                        YeziIcon::Play
-                    })
-                    .size(px(12.0)),
-                )
-                .label(if props.is_uninstalling {
-                    t(locale, "installed.uninstalling")
+                .disabled(props.is_updating_row || props.is_checking_or_updating_all)
+                .icon(Icon::new(YeziIcon::Download).size(px(12.0)))
+                .label(if props.is_updating_row {
+                    t(locale, "installed.updating")
                 } else {
-                    t(locale, "installed.launch")
+                    t(locale, "installed.update_now")
                 })
-                .tooltip(t(locale, "installed.launch_tooltip"))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    store_launch.update(cx, |s, cx| {
-                        s.launch_app(&launch_id, cx);
+                    app_store.update(cx, |s, cx| {
+                        s.apply_update(&upd_id, cx);
                     });
                 }),
         )
         .child(
-            FlyoutMenu::new(
-                Button::new(SharedString::from(format!("row-more-{}", app.app_id)))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
-                    .tooltip(t(locale, "installed.more_options_tooltip")),
-            )
-            .anchor(Anchor::TopRight)
-            .items(menu_items),
+            Button::new(SharedString::from(format!("row-log-{}", app.app_id)))
+                .ghost()
+                .xsmall()
+                .compact()
+                .icon(Icon::new(YeziIcon::FileText).size(px(13.0)))
+                .tooltip(if props.is_changelog_open {
+                    t(locale, "installed.collapse_changelog")
+                } else {
+                    t(locale, "installed.view_changelog")
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    on_log(&log_id, cx);
+                }),
         )
         .into_any_element()
+}
+
+fn render_launch_button(
+    app: &InstalledApp,
+    is_uninstalling: bool,
+    is_node_pm: bool,
+    app_store: Entity<AppStore>,
+    locale: Locale,
+) -> AnyElement {
+    let launch_id = app.app_id.clone();
+    Button::new(SharedString::from(format!("row-launch-{}", app.app_id)))
+        .secondary()
+        .xsmall()
+        .compact()
+        .disabled(is_uninstalling)
+        .icon(
+            Icon::new(if is_node_pm {
+                YeziIcon::Terminal
+            } else {
+                YeziIcon::Play
+            })
+            .size(px(12.0)),
+        )
+        .label(if is_uninstalling {
+            t(locale, "installed.uninstalling")
+        } else {
+            t(locale, "installed.launch")
+        })
+        .tooltip(t(locale, "installed.launch_tooltip"))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            app_store.update(cx, |s, cx| {
+                s.launch_app(&launch_id, cx);
+            });
+        })
+        .into_any_element()
+}
+
+fn render_more_menu_button(
+    app: &InstalledApp,
+    menu_items: Vec<FlyoutMenuItem>,
+    locale: Locale,
+) -> AnyElement {
+    FlyoutMenu::new(
+        Button::new(SharedString::from(format!("row-more-{}", app.app_id)))
+            .ghost()
+            .xsmall()
+            .compact()
+            .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
+            .tooltip(t(locale, "installed.more_options_tooltip")),
+    )
+    .anchor(Anchor::TopRight)
+    .items(menu_items)
+    .into_any_element()
 }
