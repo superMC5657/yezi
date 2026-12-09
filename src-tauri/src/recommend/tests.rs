@@ -1,14 +1,13 @@
-use super::super::affinity_text::CatalogIdf;
-use super::super::models::CatalogItem;
-use super::super::CatalogService;
 use super::profile::{compute_effective_view_weight, time_decay_with, SHORT_DECAY_HALF_LIFE_DAYS};
 use super::similarity::{phrase_contains, shared_high_idf_keywords, SIM_CATEGORY_BONUS};
 use super::sync::{parse_repo_signals_page, parse_rfc3339_secs, SignalTimeSource};
+use super::text::CatalogIdf;
 use super::*;
 use crate::db::{Database, FeedbackScope, RawAffinitySignals, RepoRelation, UserRepoSignal};
 use crate::github::developer_starred::test_support::{
     spawn_mock, spawn_mock_routes, MockResp, MockRoute,
 };
+use crate::github::models::CatalogItem;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -102,7 +101,7 @@ async fn sync_skips_network_when_github_source_disabled() {
         .unwrap();
     let db_mutex = Mutex::new(db);
     // 不可达地址：若真的发请求会得到网络错误而非开关错误
-    let res = CatalogService::sync_github_affinity_signals_bg(
+    let res = sync_github_affinity_signals_bg(
         &db_mutex,
         "token",
         Some("http://127.0.0.1:9"),
@@ -182,7 +181,7 @@ async fn sync_github_affinity_signals_sends_etag_and_persists_relations() {
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
 
     // 首轮同步：200 OK，写入 3 条信号（1 starred, 1 forked, 1 owned）并记录 ETag 与时间戳
-    let count = CatalogService::sync_github_affinity_signals_bg(
+    let count = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -210,7 +209,7 @@ async fn sync_github_affinity_signals_sends_etag_and_persists_relations() {
     }
 
     // 第二轮同步：携带 If-None-Match 命中 304 Not Modified，不报错且保留 3 条信号
-    let count2 = CatalogService::sync_github_affinity_signals_bg(
+    let count2 = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -350,7 +349,7 @@ async fn sync_github_affinity_signals_paginates_all_pages_and_recovers_on_304() 
     let srv = spawn_mock_routes(routes).await;
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
 
-    let total = CatalogService::sync_github_affinity_signals_bg(
+    let total = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -379,7 +378,7 @@ async fn sync_github_affinity_signals_paginates_all_pages_and_recovers_on_304() 
         .unwrap()
         .clear_github_account_signals()
         .unwrap();
-    let restored = CatalogService::sync_github_affinity_signals_bg(
+    let restored = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -460,7 +459,7 @@ async fn sync_github_affinity_signals_preserves_existing_on_partial_page_failure
         }])
         .unwrap();
 
-    let total = CatalogService::sync_github_affinity_signals_bg(
+    let total = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -488,7 +487,7 @@ async fn sync_github_affinity_signals_prunes_stale_trailing_page_etag_when_shrin
         let db = db_mutex.lock().unwrap();
         // 模拟历史曾同步过第 2 页缓存
         db.save_etag(
-            &CatalogService::affinity_starred_page_endpoint(2),
+            &affinity_starred_page_endpoint(2),
             "\"old-p2\"",
             "[]",
             1_700_000_000,
@@ -525,7 +524,7 @@ async fn sync_github_affinity_signals_prunes_stale_trailing_page_etag_when_shrin
     );
 
     let srv = spawn_mock_routes(routes).await;
-    let count = CatalogService::sync_github_affinity_signals_bg(
+    let count = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -537,13 +536,13 @@ async fn sync_github_affinity_signals_prunes_stale_trailing_page_etag_when_shrin
     {
         let db = db_mutex.lock().unwrap();
         assert!(db
-            .get_etag(&CatalogService::affinity_starred_page_endpoint(2))
+            .get_etag(&affinity_starred_page_endpoint(2))
             .unwrap()
             .is_none());
     }
 
     // 二次同步（page=1 返回 304）不应再去探已被清理的 page=2
-    let count2 = CatalogService::sync_github_affinity_signals_bg(
+    let count2 = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -619,7 +618,7 @@ async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_a
     let srv = spawn_mock_routes(routes).await;
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
 
-    let count1 = CatalogService::sync_github_affinity_signals_bg(
+    let count1 = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -631,9 +630,9 @@ async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_a
     // 模拟 page=2 缓存被 LRU 淘汰且 page=1 时间戳老化；304 响应不带 Link 头时仍必须续拉 page=2 恢复全量 135 条
     {
         let db = db_mutex.lock().unwrap();
-        db.touch_etag(&CatalogService::affinity_starred_page_endpoint(1), 100)
+        db.touch_etag(&affinity_starred_page_endpoint(1), 100)
             .unwrap();
-        db.delete_etag(&CatalogService::affinity_starred_page_endpoint(2))
+        db.delete_etag(&affinity_starred_page_endpoint(2))
             .unwrap();
         db.save_etag(
             "https://api.github.com/repos/other/older",
@@ -644,7 +643,7 @@ async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_a
         .unwrap();
     }
 
-    let count2 = CatalogService::sync_github_affinity_signals_bg(
+    let count2 = sync_github_affinity_signals_bg(
         &db_mutex,
         "gho_test_token",
         Some(&srv.base),
@@ -664,11 +663,11 @@ async fn sync_github_affinity_signals_recovers_when_trailing_page_etag_evicted_a
         // page=1 与 repos?page=1 命中 304 后均刷新了 last_checked_at，保留最近 3 条时只淘汰 older 行
         db.prune_api_etag_cache(3).unwrap();
         assert!(db
-            .get_etag(&CatalogService::affinity_starred_page_endpoint(1))
+            .get_etag(&affinity_starred_page_endpoint(1))
             .unwrap()
             .is_some());
         assert!(db
-            .get_etag(&CatalogService::affinity_starred_page_endpoint(2))
+            .get_etag(&affinity_starred_page_endpoint(2))
             .unwrap()
             .is_some());
         assert!(db
@@ -727,7 +726,7 @@ async fn starred_sync_uses_star_json_and_real_timestamps() {
     .to_string();
     let srv = spawn_mock_routes(single_page_routes(starred, repos)).await;
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
-    CatalogService::sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
+    sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
         .await
         .unwrap();
 
@@ -777,7 +776,7 @@ fn bare_starred_page_falls_back_to_decreasing_index_timestamps() {
 #[tokio::test]
 async fn legacy_starred_cache_skips_if_none_match_and_upgrades() {
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
-    let ep = CatalogService::affinity_starred_page_endpoint(1);
+    let ep = affinity_starred_page_endpoint(1);
     db_mutex
         .lock()
         .unwrap()
@@ -794,7 +793,7 @@ async fn legacy_starred_cache_skips_if_none_match_and_upgrades() {
         mk_repo_json(vec![]),
     ))
     .await;
-    CatalogService::sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
+    sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
         .await
         .unwrap();
 
@@ -816,7 +815,7 @@ async fn legacy_starred_cache_skips_if_none_match_and_upgrades() {
 #[tokio::test]
 async fn legacy_upgrade_happens_once_even_if_server_keeps_bare_format() {
     let db_mutex = Mutex::new(Database::open_in_memory().unwrap());
-    let ep = CatalogService::affinity_starred_page_endpoint(1);
+    let ep = affinity_starred_page_endpoint(1);
     let bare = mk_repo_json(vec![("org/old".to_string(), false, "Rust")]);
     db_mutex
         .lock()
@@ -826,7 +825,7 @@ async fn legacy_upgrade_happens_once_even_if_server_keeps_bare_format() {
     let srv = spawn_mock_routes(single_page_routes(bare, mk_repo_json(vec![]))).await;
     let path = "/user/starred?per_page=100&page=1";
 
-    CatalogService::sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
+    sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
         .await
         .unwrap();
     assert_eq!(
@@ -834,7 +833,7 @@ async fn legacy_upgrade_happens_once_even_if_server_keeps_bare_format() {
         None
     );
 
-    CatalogService::sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
+    sync_github_affinity_signals_bg(&db_mutex, "t", Some(&srv.base))
         .await
         .unwrap();
     assert_eq!(

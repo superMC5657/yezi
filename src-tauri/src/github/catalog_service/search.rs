@@ -1,4 +1,4 @@
-use super::super::catalog_feed_score::feed_stars_forks_base;
+use crate::recommend::feed_stars_forks_base;
 use super::super::models::CatalogItem;
 use super::super::CatalogService;
 use super::{MergedOrigin, SimilarAppMatch, SimilarAppSeed, SimilarAppsPlan};
@@ -59,7 +59,7 @@ pub(crate) fn category_matches(item: &CatalogItem, cat_lower: &str) -> bool {
     item.category.to_lowercase() == cat_lower || item.category_name.to_lowercase() == cat_lower
 }
 
-/// 详情页相似项目的最低相似度；相似度由关键词相关度主导（见 `affinity::similarity_from_tokens`）。
+/// 详情页相似项目的最低相似度；相似度由关键词相关度主导（见 `recommend::similarity_from_tokens`）。
 const SIMILAR_MIN_SIMILARITY: f64 = 0.20;
 /// 星数 + Fork 基线在排序里只作同等相关度下的轻微偏好（2 个数量级星数差约合 0.03 相似度）。
 const SIMILAR_POPULARITY_TIEBREAK: f64 = 0.005;
@@ -209,7 +209,7 @@ impl CatalogService {
         let target_alternatives = seed_summary.core.alternatives.clone();
 
         let seed_tokens =
-            crate::github::affinity::similarity_tokens(&seed_summary, Some(&*derived.aliases));
+            crate::recommend::similarity_tokens(&seed_summary, Some(&*derived.aliases));
 
         let cap = limit
             .unwrap_or(SIMILAR_DEFAULT_LIMIT)
@@ -223,8 +223,8 @@ impl CatalogService {
             }
             let cand_summary = Self::project_merged_summary(item, origin);
             let cand_tokens =
-                crate::github::affinity::similarity_tokens(&cand_summary, Some(&*derived.aliases));
-            let sim = crate::github::affinity::similarity_from_tokens(
+                crate::recommend::similarity_tokens(&cand_summary, Some(&*derived.aliases));
+            let sim = crate::recommend::similarity_from_tokens(
                 &seed_tokens,
                 &cand_tokens,
                 &derived.idf,
@@ -248,7 +248,7 @@ impl CatalogService {
         let items = scored
             .into_iter()
             .map(|(_, _, sim, app)| {
-                let reasons = crate::github::affinity::explain_similarity_reasons(
+                let reasons = crate::recommend::explain_similarity_reasons(
                     &seed_tokens,
                     &app,
                     &derived.idf,

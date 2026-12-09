@@ -5,7 +5,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-use crate::github::affinity_text::CatalogIdf;
+use crate::recommend::CatalogIdf;
 use crate::github::models::{AppRepoCoordinates, CatalogItem};
 use crate::github::CatalogService;
 use crate::models::AppSummary;
@@ -190,7 +190,7 @@ struct StoreAffinityView<'a> {
     derived: Arc<CatalogDerived>,
 }
 
-impl crate::github::affinity::AffinityCatalog for StoreAffinityView<'_> {
+impl crate::recommend::AffinityCatalog for StoreAffinityView<'_> {
     fn item(&self, id_lower: &str) -> Option<&CatalogItem> {
         self.store.get(id_lower)
     }
@@ -437,14 +437,14 @@ impl CatalogService {
         &self,
         raw: &crate::db::RawAffinitySignals,
         now_secs: i64,
-        sources: crate::github::affinity::AffinitySources,
-    ) -> crate::github::affinity::UserAffinityProfile {
+        sources: crate::recommend::AffinitySources,
+    ) -> crate::recommend::UserAffinityProfile {
         let store = self.read_store();
         let view = StoreAffinityView {
             derived: store.derived(),
             store: &store,
         };
-        crate::github::affinity::UserAffinityProfile::from_catalog(raw, &view, now_secs, sources)
+        crate::recommend::UserAffinityProfile::from_catalog(raw, &view, now_secs, sources)
     }
 
     #[cfg(test)]
@@ -627,7 +627,7 @@ pub struct SimilarAppSeed<'a> {
 pub struct SimilarAppMatch {
     pub app: AppSummary,
     pub similarity: f64,
-    pub reasons: Vec<crate::github::affinity::Reason>,
+    pub reasons: Vec<crate::recommend::Reason>,
 }
 
 /// `CatalogService::find_similar_apps` 计算产物。

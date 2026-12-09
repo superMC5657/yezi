@@ -1,6 +1,6 @@
 //! 推荐画像的文本底座：中英双语分词、目录级 IDF 与词边界分类推断。
 
-use super::models::CatalogItem;
+use crate::github::models::CatalogItem;
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 

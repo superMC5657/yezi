@@ -1,4 +1,4 @@
-use super::super::affinity_text::{self, CatalogIdf};
+use super::text::{self, CatalogIdf};
 use super::profile::Reason;
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
@@ -249,9 +249,9 @@ pub(crate) fn similarity_tokens(
         }
     }
     SimilarityTokens {
-        text: affinity_text::extract_summary_tokens(app, aliases),
-        cjk_chains: affinity_text::summary_cjk_chains(app, aliases),
-        keywords: affinity_text::extract_tokens_from_parts(curated()),
+        text: text::extract_summary_tokens(app, aliases),
+        cjk_chains: text::summary_cjk_chains(app, aliases),
+        keywords: text::extract_tokens_from_parts(curated()),
         phrases,
         category: app.core.category.trim().to_lowercase(),
         owner: app.core.owner.trim().to_lowercase(),
