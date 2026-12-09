@@ -2,7 +2,6 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, Play, Sparkles, ThumbsDown, Zap } from 'lucide-react';
 import { AppIcon } from '../../components/AppIcon';
-import { AppIconFrame } from '../../components/AppIconFrame';
 import {
   isInstallActionDisabled,
   resolveInstallAction,
@@ -17,40 +16,21 @@ import { cardActivationKeyDown, cardDescription } from '../../components/cardDis
 import type { AppSummary, FeedbackScope } from '../../types';
 import { categoryName } from './reasons';
 
-/** 顶部大卡右侧"同类"小图标数量。 */
-const HERO_PEER_MAX = 3;
-
-/** 分类按后端口径比较：去首尾空白、忽略大小写。 */
-const categoryKey = (category: string) => category.trim().toLowerCase();
-
-/** 与 `app` 同分类、星数最高的应用（不含自身），供顶部大卡右侧"同类"小图标使用。 */
-export function pickHeroPeers(app: AppSummary, apps: Iterable<AppSummary>): AppSummary[] {
-  const selfId = app.id.toLowerCase();
-  const category = categoryKey(app.category);
-  const peers: AppSummary[] = [];
-  for (const a of apps) {
-    if (categoryKey(a.category) === category && a.id.toLowerCase() !== selfId) peers.push(a);
-  }
-  return peers.sort((a, b) => b.stars - a.stars).slice(0, HERO_PEER_MAX);
-}
-
 interface HeroBannerProps {
   app: AppSummary;
   /** 卡片顶部的区块标题（今日为你 / 今日精选）。 */
   eyebrow: string;
   reasonText?: string;
-  peers: AppSummary[];
   install: InstallStatus;
   actions: AppActionHandlers;
   onDismiss?: (app: AppSummary, scope: FeedbackScope) => void;
 }
 
-/** 精选页顶部宽卡：左侧文字与操作，右侧大图标 + 同类小图标；整卡可点击打开详情。 */
+/** 精选页顶部宽卡：左侧文字与操作，右侧大图标；整卡可点击打开详情。 */
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   app,
   eyebrow,
   reasonText,
-  peers,
   install,
   actions,
   onDismiss,
@@ -159,27 +139,6 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             loading="eager"
           />
         </div>
-        {peers.length > 0 && (
-          <div className="featured-hero-peers" data-testid="featured-hero-peers">
-            <span className="featured-hero-peers-label">{t('detail.similar.reason_category', { category })}</span>
-            {peers.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className="featured-hero-peer"
-                data-testid={`featured-hero-peer-${p.id}`}
-                title={p.name}
-                aria-label={t('app.icon_action_label', { name: p.name, action: openDetailAction })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenDetail(p.id);
-                }}
-              >
-                <AppIconFrame icon={p.icon} name={p.name} appId={p.id} iconBg={p.icon_bg} size="sm" loading="eager" />
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );
