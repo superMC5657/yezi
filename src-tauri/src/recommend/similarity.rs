@@ -1,5 +1,5 @@
-use super::text::{self, CatalogIdf};
 use super::profile::Reason;
+use super::text::{self, CatalogIdf};
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 

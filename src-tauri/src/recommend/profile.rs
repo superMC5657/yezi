@@ -1,13 +1,13 @@
-use super::text::{self, CatalogIdf};
-use crate::github::models::CatalogItem;
 use super::similarity::{
     seed_similarity_with_idf, shared_high_idf_keywords, similarity_from_tokens, similarity_tokens,
     SimilarityTokens,
 };
+use super::text::{self, CatalogIdf};
 use super::AffinitySources;
 use crate::db::{
     FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal,
 };
+use crate::github::models::CatalogItem;
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
