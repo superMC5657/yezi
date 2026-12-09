@@ -86,40 +86,6 @@
   flex-wrap: wrap;
 }
 
-.featured-hero-peers {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 240px;
-}
-
-.featured-hero-peers-label {
-  min-width: 0;
-  margin-right: 2px;
-  font-size: var(--font-sm);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.featured-hero-peer {
-  all: unset;
-  display: inline-flex;
-  flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.featured-hero-peer:hover .app-icon-frame {
-  border-color: var(--border-highlight);
-}
-
-.featured-hero-peer:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .featured-hero-category {
   color: var(--text-secondary);
   font-weight: var(--font-weight-medium);
