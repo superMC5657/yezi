@@ -248,14 +248,14 @@ fn test_resolve_default_log_dir_matches_os_and_channel() {
     let win = resolve_default_log_dir_for_os(
         "windows",
         "com.yezi.app.preview",
-        Some(r"C:\Users\alice\AppData\Local"),
+        Some(r"C:\Users\alice\AppData\Roaming"),
         None,
         None,
         None,
     );
     assert_eq!(
         win,
-        PathBuf::from(r"C:\Users\alice\AppData\Local")
+        PathBuf::from(r"C:\Users\alice\AppData\Roaming")
             .join("com.yezi.app.preview")
             .join("logs")
     );
@@ -270,7 +270,7 @@ fn test_resolve_default_log_dir_matches_os_and_channel() {
     );
     assert_eq!(
         mac,
-        PathBuf::from("/Users/alice/Library/Logs/com.yezi.app.preview")
+        PathBuf::from("/Users/alice/Library/Application Support/com.yezi.app.preview/logs")
     );
 
     let linux_xdg = resolve_default_log_dir_for_os(
@@ -296,7 +296,7 @@ fn test_resolve_default_log_dir_matches_os_and_channel() {
     );
     assert_eq!(
         linux_home,
-        PathBuf::from("/home/alice/.local/share/com.yezi.app.preview/logs")
+        PathBuf::from("/home/alice/.config/com.yezi.app.preview/logs")
     );
 
     // 空标识回退到当前配置通道的有效标识（默认 preview -> com.yezi.app.preview）。

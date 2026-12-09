@@ -131,56 +131,40 @@ pub enum BootstrapError {
     InMemoryDatabase(String),
 }
 
-/// 按 `[app]` 配置解析平台默认应用数据目录：
+#[cfg(test)]
+pub(crate) fn resolve_platform_app_data_dir_for_os(
+    os: &str,
+    identifier: &str,
+    app_data: Option<&str>,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    user_profile: Option<&str>,
+) -> PathBuf {
+    crate::app_dirs::resolve_platform_config_dir_for_os(
+        os,
+        identifier,
+        crate::app_dirs::PlatformEnv {
+            app_data,
+            xdg_config_home,
+            home,
+            user_profile,
+            ..Default::default()
+        },
+    )
+}
+
+/// 按 `[app]` 配置解析平台默认应用数据（配置）目录：
 /// - Windows：`%APPDATA%/<effective_id>`
 /// - macOS：`~/Library/Application Support/<effective_id>`
-/// - Linux：`$XDG_DATA_HOME/<effective_id>` 或 `~/.local/share/<effective_id>`
+/// - Linux：`$XDG_CONFIG_HOME/<effective_id>` 或 `~/.config/<effective_id>`
 /// - 回退：`$HOME/.<effective_id>` / `%USERPROFILE%/.<effective_id>` / `temp_dir/<effective_id>`
 pub(crate) fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
-    let identifier = app.effective_identifier();
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            if !app_data.trim().is_empty() {
-                return PathBuf::from(app_data).join(&identifier);
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.trim().is_empty() {
-                return PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join(&identifier);
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join(&identifier);
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.trim().is_empty() {
-                return PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join(&identifier);
-            }
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home).join(format!(".{}", identifier));
-        }
-    }
-    std::env::temp_dir().join(identifier)
+    let env = crate::app_dirs::OwnedPlatformEnv::from_process();
+    crate::app_dirs::resolve_platform_config_dir_for_os(
+        std::env::consts::OS,
+        &app.effective_identifier(),
+        env.as_ref(),
+    )
 }
 
 pub(crate) fn resolve_app_data_dir_with_env(
@@ -262,6 +246,25 @@ impl CoreRuntime {
             log_dir: log_dir.clone(),
             cache_dir: cache_dir.clone(),
         };
+
+        let data_overridden = opts
+            .data_dir
+            .as_ref()
+            .is_some_and(|p| !p.as_os_str().is_empty())
+            || env_dir
+                .as_deref()
+                .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+        let log_overridden = opts
+            .log_dir
+            .as_ref()
+            .is_some_and(|p| !p.as_os_str().is_empty());
+        if !data_overridden {
+            crate::app_dirs::migrate_legacy_dirs_for_identifier(
+                &cfg.app.effective_identifier(),
+                true,
+                !log_overridden,
+            );
+        }
 
         // 先清理过期日志再打开 `yezi.log`，避免删除已被日志器持有的活动文件。
         z_log::prune(&log_dir);
@@ -1130,5 +1133,31 @@ mod tests {
             "bootstrap step 1 must prune expired logs"
         );
         assert!(fresh_log.exists(), "fresh logs must remain");
+    }
+
+    #[test]
+    fn linux_platform_data_dir_prefers_xdg_config_home_and_falls_back_to_dot_config() {
+        assert_eq!(
+            resolve_platform_app_data_dir_for_os(
+                "linux",
+                "com.yezi.app.preview",
+                None,
+                Some("/tmp/yezi-xdg-cfg"),
+                Some("/home/alice"),
+                None,
+            ),
+            PathBuf::from("/tmp/yezi-xdg-cfg/com.yezi.app.preview")
+        );
+        assert_eq!(
+            resolve_platform_app_data_dir_for_os(
+                "linux",
+                "com.yezi.app.preview",
+                None,
+                Some("  "),
+                Some("/home/alice"),
+                None,
+            ),
+            PathBuf::from("/home/alice/.config/com.yezi.app.preview")
+        );
     }
 }
