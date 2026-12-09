@@ -59,8 +59,8 @@
 
 ### 2.7 前端远端图片收敛
 
-- `fetch_or_cache_asset_url` 命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的 `data:<mime>;base64,...`（落盘失败仍以内存字节返回）；非候选（动态徽章 shields/camo/badge/workflow、非白名单扩展名）、超过 5MB 或下载失败且无旧盘文件时返回原 URL。
-- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）；后端失败或返回非 `data:` 时保持透明占位且不回填远端 URL。README（`useDetailReadme`）、已安装页 `ChangelogDrawer` 与广场讨论区 `DiscussionMarkdown` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
+- `fetch_or_cache_asset_url` 命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的 `data:<mime>;base64,...`（落盘失败仍以内存字节返回）；动态徽章（`shields`/`camo`/`badge`/`workflow` 且扩展名在白名单内）改走进程内短时内存代理（5 分钟 TTL、256 条 / 8MB 上限、单飞去重，不落盘不入库）；非白名单扩展名、超过 5MB 或下载失败且无旧盘文件时返回原 URL。
+- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的远端图片（含 ≤5MB 的 `.gif` 与动态徽章）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新，动态徽章不进前端长驻内存缓存）；后端失败或返回非 `data:` 时保持透明占位且不回填远端 URL。README（`useDetailReadme`）、已安装页 `ChangelogDrawer`、`DiscussionMarkdown` 与 `ShareBadgeModal` 预览图均经该路径收敛，`tauri.conf.json` CSP 的 `connect-src`/`img-src`/`font-src` 全面禁止放行 `http:`/`https:` 外网。jsdom 单测与官网 Demo 原样直出。
 - `<AppIcon>`：真实 Tauri 运行时下，远端 http(s) 图标未命中 `data:` 且后端 `get_or_fetch_icon` 不在失败退避期时，只渲染空底板、不挂远端 `<img>`，由后端单飞读盘/下载后经 `subscribeIconDataReady` 切入 `data:`；后端失败（含返回非 `data:`）即设退避并唤醒等待组件，直接定格首字母徽章且不重复请求后端、不回退 WebView 直连 `<img>`。
 - `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `resolveCachedAssetUri`（即 `fetch_or_cache_asset_url`，30 天落盘）渲染；等待、无头像、后端失败或加载失败均显示首字母圆形徽章。
 

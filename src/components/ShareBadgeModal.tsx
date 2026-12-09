@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, X } from 'lucide-react';
 import '../i18n';
@@ -6,6 +6,8 @@ import { ModalShell, type ModalLayer } from './ModalShell';
 import { SegmentedControl } from './SegmentedControl';
 import { InlineNotice } from './InlineNotice';
 import { useFeedbackState } from './useFeedbackState';
+import { resolveCachedAssetUri } from '../services/assetCache';
+import { isRealTauriRuntime } from '../services/tauriRuntime';
 import { copyTextToClipboard } from '../utils/appHelper';
 import {
   buildShareBadgeArtifacts,
@@ -38,14 +40,37 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   const [linkTarget, setLinkTarget] = useState<ShareBadgeLinkTarget>('landing');
   const [copiedKind, setCopiedKind] = useState<CopiedKind>(null);
   const feedback = useFeedbackState({ successDurationMs: 3000 });
-  // 预览只显示 shields.io 真图；该地址加载失败（如离线）时才换成本地仿制徽章。
-  const [failedBadgeUrl, setFailedBadgeUrl] = useState<string | null>(null);
+  // 真实 Tauri 下经后端代理拉取 shields.io 预览图（禁止 WebView 直连）；未就绪或失败时显示本地仿制徽章。
+  const [failedBadgeSrc, setFailedBadgeSrc] = useState<string | null>(null);
+  const [resolvedBadge, setResolvedBadge] = useState<{ url: string; uri: string }>({
+    url: '',
+    uri: '',
+  });
+  const realTauri = isRealTauriRuntime();
 
   const artifacts = useMemo(
     () => buildShareBadgeArtifacts({ id, name, kind, style, linkTarget }),
     [id, name, kind, style, linkTarget],
   );
-  const badgeImgFailed = failedBadgeUrl === artifacts.shieldsBadgeUrl;
+  const badgeUrl = artifacts.shieldsBadgeUrl;
+
+  useEffect(() => {
+    if (!realTauri || !badgeUrl) return;
+    let cancelled = false;
+    void resolveCachedAssetUri(badgeUrl).then((uri) => {
+      if (!cancelled) setResolvedBadge({ url: badgeUrl, uri });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [realTauri, badgeUrl]);
+
+  const previewImgSrc = !realTauri
+    ? badgeUrl
+    : resolvedBadge.url === badgeUrl
+      ? resolvedBadge.uri
+      : '';
+  const badgeImgFailed = !previewImgSrc || failedBadgeSrc === previewImgSrc;
 
   const styleOptions = [
     { value: 'dark' as const, label: t('share_badge.style_dark') },
@@ -156,10 +181,10 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
             <img
               className="share-badge-preview-img"
               data-testid="share-badge-preview-img"
-              src={artifacts.shieldsBadgeUrl}
+              src={previewImgSrc}
               alt={t('share_badge.preview_alt', { name: displayTitle })}
               loading="lazy"
-              onError={() => setFailedBadgeUrl(artifacts.shieldsBadgeUrl)}
+              onError={() => setFailedBadgeSrc(previewImgSrc)}
             />
           )}
         </div>

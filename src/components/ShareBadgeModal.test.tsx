@@ -10,6 +10,14 @@ const clipboardMock = vi.hoisted(() => ({
   copyTextToClipboard: vi.fn(async () => true),
 }));
 
+const apiMock = vi.hoisted(() => ({
+  fetchOrCacheAssetUrl: vi.fn(),
+}));
+
+vi.mock('../services/api', () => ({
+  tauriApi: apiMock,
+}));
+
 vi.mock('../utils/appHelper', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/appHelper')>();
   return {
@@ -20,10 +28,14 @@ vi.mock('../utils/appHelper', async (importOriginal) => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];
   await i18n.changeLanguage('zh-CN');
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];
+  cleanup();
+});
 
 describe('ShareBadgeModal', () => {
   it('toggles monochrome dark/light style and copies deep link, Markdown, and HTML snippets', async () => {
@@ -126,5 +138,38 @@ describe('ShareBadgeModal', () => {
       </ModalShell>,
     );
     await waitFor(() => expect(screen.getAllByRole('dialog')).toHaveLength(1));
+  });
+
+  it('in real Tauri runtime fetches shields.io preview via backend proxy without exposing remote URL', async () => {
+    (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = { invoke: vi.fn() };
+    apiMock.fetchOrCacheAssetUrl.mockResolvedValueOnce('data:image/svg+xml;base64,PHN2Zy8+');
+
+    render(
+      <ShareBadgeModal
+        id="acme/hyper-term"
+        name="HyperTerm"
+        kind="launchpad"
+        layer="base"
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Before backend resolves: local pill fallback, never direct remote <img>
+    expect(screen.queryByTestId('share-badge-preview-img')).toBeNull();
+    expect(screen.getByTestId('share-badge-preview-pill')).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('share-badge-preview-img').getAttribute('src')).toBe(
+        'data:image/svg+xml;base64,PHN2Zy8+',
+      );
+    });
+    expect(apiMock.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(1);
+
+    // Switching style when backend fails keeps local pill fallback
+    apiMock.fetchOrCacheAssetUrl.mockResolvedValueOnce('https://img.shields.io/fallback-rejected');
+    fireEvent.click(screen.getByRole('tab', { name: '浅色 #f4f4f5' }));
+    await waitFor(() => expect(apiMock.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('share-badge-preview-img')).toBeNull();
+    expect(screen.getByTestId('share-badge-preview-pill').getAttribute('data-style')).toBe('light');
   });
 });
