@@ -7,9 +7,9 @@ mod profile;
 mod score;
 mod similarity;
 mod sync;
-mod text;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use crate::db::{Database, RawAffinitySignals};
 use std::collections::HashMap;

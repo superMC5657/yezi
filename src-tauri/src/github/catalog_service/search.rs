@@ -1,8 +1,8 @@
-use crate::recommend::feed_stars_forks_base;
 use super::super::models::CatalogItem;
 use super::super::CatalogService;
 use super::{MergedOrigin, SimilarAppMatch, SimilarAppSeed, SimilarAppsPlan};
 use crate::models::AppSummary;
+use crate::recommend::feed_stars_forks_base;
 
 const SEARCH_SCORE_EXACT_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_EXACT_MATCH;
 const SEARCH_SCORE_PREFIX_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_PREFIX_MATCH;
@@ -224,11 +224,8 @@ impl CatalogService {
             let cand_summary = Self::project_merged_summary(item, origin);
             let cand_tokens =
                 crate::recommend::similarity_tokens(&cand_summary, Some(&*derived.aliases));
-            let sim = crate::recommend::similarity_from_tokens(
-                &seed_tokens,
-                &cand_tokens,
-                &derived.idf,
-            );
+            let sim =
+                crate::recommend::similarity_from_tokens(&seed_tokens, &cand_tokens, &derived.idf);
             if sim < SIMILAR_MIN_SIMILARITY {
                 continue;
             }

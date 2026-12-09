@@ -766,7 +766,10 @@ fn embedded_config_toml_declares_every_section() {
         .and_then(|v| v.as_array())
         .expect("license_gate.allowed 必须是数组");
     if enabled {
-        assert!(!allowed.is_empty(), "enabled=true 时 license_gate.allowed 不能为空");
+        assert!(
+            !allowed.is_empty(),
+            "enabled=true 时 license_gate.allowed 不能为空"
+        );
     }
 }
 
@@ -850,8 +853,10 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
         "user config template must not leave active keys uncommented: {parsed_table:?}"
     );
     let compiled = ProjectConfig::default();
-    if !override_guard::is_path_locked(&compiled.compile_locks.locked, "limits.installer_min_size_kb")
-    {
+    if !override_guard::is_path_locked(
+        &compiled.compile_locks.locked,
+        "limits.installer_min_size_kb",
+    ) {
         assert!(written.contains("# [limits]"));
         assert!(written.contains(&format!(
             "# installer_min_size_kb = {}",
