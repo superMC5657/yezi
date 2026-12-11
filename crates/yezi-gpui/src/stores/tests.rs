@@ -1292,7 +1292,11 @@ async fn app_store_home_search_counts_and_toggle_favorite_failure_keeps_state(
 }
 
 #[test]
-fn install_mode_mapping_and_installed_scope_retention() {
+fn install_mode_mapping_and_install_scope_consumption() {
+    use crate::stores::selectors::{installed_app_can_launch, is_node_pm_app};
+    use crate::views::installed::manage_model::is_installed_version_editable;
+    use yezi_core::models::InstallScope;
+
     assert_eq!(
         app_store::install_mode_for_update_flag(true),
         yezi_core::models::InstallMode::Update
@@ -1302,26 +1306,82 @@ fn install_mode_mapping_and_installed_scope_retention() {
         yezi_core::models::InstallMode::Install
     );
 
-    let mut lib = LibraryStore::default();
-    let mut portable = make_installed("acme/port", "portable_zip");
-    portable.install_scope = Some(yezi_core::models::InstallScope::YeziPortable);
-    let mut external = make_installed("acme/ext", "portable_binary");
-    external.install_scope = Some(yezi_core::models::InstallScope::ExternalInplace);
-    lib.set_installed_apps(vec![portable, external]);
+    // `install_scope = NodePm` 是 Node 全局包的权威信号：无安装路径仍可启动、版本号不可手改。
+    let mut node = make_installed("acme/cli", "npm");
+    node.install_scope = Some(InstallScope::NodePm);
+    node.install_path = String::new();
+    node.version_source = VersionSource::Manual;
+    assert!(is_node_pm_app(&node));
+    assert!(installed_app_can_launch(&node));
+    assert!(!is_installed_version_editable(&node));
 
-    assert_eq!(
-        lib.installed_apps
-            .iter()
-            .find(|a| a.app_id == "acme/port")
-            .and_then(|a| a.install_scope),
-        Some(yezi_core::models::InstallScope::YeziPortable)
-    );
+    // 存量记录缺失 `install_scope` 时回退按 `install_method` 判定。
+    let mut legacy = make_installed("acme/legacy-cli", "pnpm");
+    legacy.install_scope = None;
+    assert!(is_node_pm_app(&legacy));
+
+    // 非 NodePm 归属域即使无安装路径也不可启动。
+    let mut portable = make_installed("acme/port", "portable_zip");
+    portable.install_scope = Some(InstallScope::YeziPortable);
+    portable.install_path = String::new();
+    assert!(!is_node_pm_app(&portable));
+    assert!(!installed_app_can_launch(&portable));
+
+    // LibraryStore 原样保留核心层下发的 `install_scope`。
+    let mut lib = LibraryStore::default();
+    let mut external = make_installed("acme/ext", "portable_binary");
+    external.install_scope = Some(InstallScope::ExternalInplace);
+    lib.set_installed_apps(vec![node, external]);
     assert_eq!(
         lib.installed_apps
             .iter()
             .find(|a| a.app_id == "acme/ext")
             .and_then(|a| a.install_scope),
-        Some(yezi_core::models::InstallScope::ExternalInplace)
+        Some(InstallScope::ExternalInplace)
+    );
+}
+
+#[test]
+fn requested_asset_survives_progress_updates() {
+    let mut ds = DownloadStore::new();
+    ds.begin_task(
+        "acme/pick",
+        DownloadTaskMode::Update,
+        Some("pick-portable.zip"),
+        None,
+        DownloadTaskMeta::default(),
+    );
+    ds.begin_task(
+        "acme/auto",
+        DownloadTaskMode::Update,
+        None,
+        None,
+        DownloadTaskMeta::default(),
+    );
+    for (id, file) in [
+        ("acme/pick", "pick-portable.zip"),
+        ("acme/auto", "auto-setup.exe"),
+    ] {
+        ds.apply_progress(
+            &DownloadProgressPayload {
+                task_id: id.to_string(),
+                downloaded_bytes: 1,
+                total_bytes: 2,
+                speed_bytes_per_sec: 1,
+                state: yezi_core::models::DownloadState::Downloading,
+                message: None,
+                file_name: Some(file.to_string()),
+            },
+            DownloadTaskMeta::default(),
+        );
+    }
+    let pick = ds.get("acme/pick").unwrap();
+    assert_eq!(pick.requested_asset.as_deref(), Some("pick-portable.zip"));
+    let auto = ds.get("acme/auto").unwrap();
+    assert_eq!(auto.asset_name, "auto-setup.exe");
+    assert_eq!(
+        auto.requested_asset, None,
+        "auto-selected asset must not become an explicit pick on retry"
     );
 }
 
@@ -1513,13 +1573,57 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         }
         store.update(cx, |s, cx| {
             s.cancel_install_confirm(&req, cx);
+        });
+    });
 
-            // 验证 retry_download_task 对 Update / Install 保留各自模式与 custom_install_dir
+    // 4. 门禁确认重试沿用 is_update=true：以 InstallMode::Update 重新提交，命中 Scoop 保护
+    //   （若误用 InstallMode::Install 则会改走新装选包路径，不会出现 Scoop 升级提示）。
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.downloads.dismiss_task("acme/jbgit");
+            s.confirm_install_from_gate(
+                &InstallConfirmRequest {
+                    app_id: "acme/jbgit".to_string(),
+                    kind: InstallConfirmKind::UnverifiedAsset {
+                        asset_name: None,
+                        custom_install_dir: None,
+                        is_update: true,
+                    },
+                },
+                cx,
+            );
+            assert_eq!(
+                s.downloads.get("acme/jbgit").map(|t| t.mode),
+                Some(DownloadTaskMode::Update)
+            );
+        });
+    });
+    cx.condition(&store, |s, _| {
+        !s.library.installing_app_ids.contains("acme/jbgit")
+    })
+    .await;
+    cx.update(|cx| {
+        let s = store.read(cx);
+        let task = s.downloads.get("acme/jbgit").expect("gate retry task");
+        assert_eq!(task.mode, DownloadTaskMode::Update);
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert!(
+            task.message
+                .as_deref()
+                .is_some_and(|m| m.contains("scoop update jbgit")),
+            "expected Scoop protection error after gate retry, got {:?}",
+            task.message
+        );
+    });
+
+    // 5. retry_download_task 对 Update / Install 保留各自模式、custom_install_dir 与显式选包
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
             let custom_dir = dir.path().join("custom-retry");
             s.downloads.begin_task(
                 "acme/retry-inst",
                 DownloadTaskMode::Install,
-                None,
+                Some("retry-inst-portable.zip"),
                 Some(custom_dir.clone()),
                 DownloadTaskMeta::default(),
             );
@@ -1531,6 +1635,10 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             assert_eq!(
                 retried.custom_install_dir.as_deref(),
                 Some(custom_dir.as_path())
+            );
+            assert_eq!(
+                retried.requested_asset.as_deref(),
+                Some("retry-inst-portable.zip")
             );
 
             s.downloads.begin_task(

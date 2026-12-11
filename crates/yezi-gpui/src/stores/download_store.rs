@@ -69,6 +69,8 @@ pub struct DownloadTaskItem {
     pub icon: Option<String>,
     pub icon_bg: Option<String>,
     pub asset_name: String,
+    /// 发起任务时用户显式指定的资产；自动选包的任务为 `None`，安装/更新重试据此原样复现选包。
+    pub requested_asset: Option<String>,
     pub mode: DownloadTaskMode,
     pub status: DownloadTaskStatus,
     pub downloaded_bytes: u64,
@@ -160,6 +162,9 @@ impl DownloadStore {
             icon: meta.icon,
             icon_bg: meta.icon_bg,
             asset_name: asset_name.unwrap_or_default().to_string(),
+            requested_asset: asset_name
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
             mode,
             status: DownloadTaskStatus::Downloading,
             downloaded_bytes: 0,
@@ -314,6 +319,7 @@ impl DownloadStore {
                     icon: meta.icon,
                     icon_bg: meta.icon_bg,
                     asset_name: payload.file_name.clone().unwrap_or_default(),
+                    requested_asset: None,
                     mode: DownloadTaskMode::Install,
                     status: DownloadTaskStatus::Downloading,
                     downloaded_bytes: 0,
@@ -462,6 +468,7 @@ impl DownloadStore {
                     .clone()
                     .or_else(|| existing.as_ref().map(|e| e.asset_name.clone()))
                     .unwrap_or_default(),
+                requested_asset: existing.as_ref().and_then(|e| e.requested_asset.clone()),
                 mode: existing
                     .as_ref()
                     .map(|e| e.mode)

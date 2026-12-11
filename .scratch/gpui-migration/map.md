@@ -2,7 +2,7 @@
 
 > 状态：Implemented — 6 组 Spec、30 个 Issue 已全部落地，`gpui-review-2026-12-07` 复审工单 01–17 已收口；§6 真机实测基准待人工工单 18 补录。
 > 关联契约：`CONTEXT.md`（D1–D10 架构原则与领域词汇表）、`docs/count-display.md`、`docs/notifications.md`、`docs/logging.md`、`docs/adr/0001`–`0034`。
-> **ADR 冲突声明**：_Contradicts ADR-0001 (Tauri 2 + React 19 desktop frontend architecture), worth reopening because native Rust + GPUI removes WebView/JSON-IPC/base64-icon overhead and unifies domain types in one Cargo workspace; superseded on the `gpui` branch by `ADR-0035`._
+> **ADR 冲突声明**：_Contradicts ADR-0001 (Tauri 2 + React 19 desktop frontend architecture), worth reopening because native Rust + GPUI removes WebView/JSON-IPC/base64-icon overhead and unifies domain types in one Cargo workspace; superseded on the `gpui` branch by `ADR-0036`._
 
 ---
 
@@ -74,7 +74,7 @@ yezi/
  (5 issues)            (4 issues)             (6 issues)
        └────────┬────────┴──────────────────────┘
                 ▼
-[Group 6: gpui-06-packaging-and-release]    (4: xtask 打包签名、CI/发版流水线、通道切换与 Tauri→GPUI 升级桥、ADR-0035 与回归门禁)
+[Group 6: gpui-06-packaging-and-release]    (4: xtask 打包签名、CI/发版流水线、通道切换与 Tauri→GPUI 升级桥、ADR-0036 与回归门禁)
 ```
 
 | 组 | 目录 | 核心主题 | Issue | 前置 |
@@ -84,7 +84,7 @@ yezi/
 | 3 | [`gpui-03-discovery-views`](../gpui-03-discovery-views/spec.md) | 精选 / 搜索 / 最新 / 分类 / 趋势 / 广场 | 5 | Group 2 |
 | 4 | [`gpui-04-management-and-settings`](../gpui-04-management-and-settings/spec.md) | 我的应用 / 收藏关注 Star / 收录页 / 设置 6 分组 | 4 | Group 2 |
 | 5 | [`gpui-05-modals-and-rich-flows`](../gpui-05-modals-and-rich-flows/spec.md) | 9 弹窗 + 安装门禁、Markdown、深链与单实例 | 6 | Group 2（深链联动 3/4） |
-| 6 | [`gpui-06-packaging-cutover-and-verification`](../gpui-06-packaging-cutover-and-verification/spec.md) | xtask 三平台打包签名、CI/CD、通道切换、ADR-0035 与回归 | 4 | Group 3、4、5 |
+| 6 | [`gpui-06-packaging-cutover-and-verification`](../gpui-06-packaging-cutover-and-verification/spec.md) | xtask 三平台打包签名、CI/CD、通道切换、ADR-0036 与回归 | 4 | Group 3、4、5 |
 
 ---
 
@@ -109,6 +109,6 @@ yezi/
   - 常驻工作集内存（`YEZI_DATA_DIR` 隔离环境）：初启空闲 `91.82 MiB`、2.6s 后台预热后 `126.17 MiB`（**未达标** `<= 80 MB`，超出 `11.82–46.17 MiB`；主因为 GPUI DirectX/Direct2D GPU 表面与字体/SVG 光栅缓存、Tokio 多线程运行时及内嵌 `catalog.json`/SQLite 缓冲区）
   - macOS / Linux 实机体积、冷启动、RSS 与 400 行滚动帧率待对应 CI / 平台机器实测补录。
 - **治理与升级桥验证**：
-  - `ADR-0035` 已发布并取代 `ADR-0001`；`CONTEXT.md`、`AGENTS.md`、`README*.md`、`CONTRIBUTING.md`、`docs/{count-display,notifications,logging}.md` 已同步为 `gpui` 分支现状（零死链）。
+  - `ADR-0036` 已发布并取代 `ADR-0001`；`CONTEXT.md`、`AGENTS.md`、`README*.md`、`CONTRIBUTING.md`、`docs/{count-display,notifications,logging}.md` 已同步为 `gpui` 分支现状（零死链）。
   - `parity-ledger.md` 视图账本（238 项）与测试账本（158 项）零 `todo` 行；已记录 `3ce119d..main`（`045-unified-installer-update-engine`）前端差异。
   - Tauri v0.2.4 脱敏数据库夹具（`crates/yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.db`）经 `crates/yezi-core/tests/tauri_upgrade_bridge.rs` 验证全部领域数据可读、`ui_prefs` 幂等建表兼容；`[app].channel` 保持 `"preview"`，待维护者执行 Issue 03 实机升级桥验证后决定是否切换 `stable`。

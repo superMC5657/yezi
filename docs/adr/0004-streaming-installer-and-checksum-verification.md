@@ -1,6 +1,6 @@
 # ADR-0004: 流式安装引擎与零信任 SHA-256 完整性校验
 
-- **状态**: Accepted
+- **状态**: Accepted（多平台执行与便携落盘条款经 [ADR-0035](0035-unified-installer-and-inplace-update-engine.md) 修订）
 - **日期**: 2026-09-03
 - **决策者**: 架构与安全团队
 

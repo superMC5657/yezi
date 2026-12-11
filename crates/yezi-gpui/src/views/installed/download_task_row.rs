@@ -372,6 +372,7 @@ mod tests {
             icon: None,
             icon_bg: None,
             asset_name: "tool.zip".to_string(),
+            requested_asset: None,
             mode: DownloadTaskMode::Install,
             status: DownloadTaskStatus::Downloading,
             downloaded_bytes: downloaded,

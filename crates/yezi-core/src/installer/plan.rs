@@ -622,7 +622,7 @@ fn looks_like_file_path(path: &Path) -> bool {
         || !lower.contains('.')
 }
 
-/// 按确定性优先级判定现有安装实例的磁盘布局（参见 ADR-0035）。
+/// 按确定性优先级判定现有安装实例的磁盘布局（优先级与各布局的更新落盘规则见 ADR-0035）。
 pub fn inspect_existing_layout(
     existing: &InstalledApp,
     ctx: &LayoutProbeContext,
@@ -658,20 +658,23 @@ pub fn inspect_existing_layout(
         }
     }
 
-    let method_lower = existing.install_method.trim().to_ascii_lowercase();
-    let is_explicit_system_pkg = matches!(
-        method_lower.as_str(),
-        "msi" | "setup_exe" | "pkg" | "deb" | "rpm"
-    );
+    let method_kind = AssetKind::from_str_opt(&existing.install_method);
+    let is_system_import = existing
+        .install_method
+        .trim()
+        .eq_ignore_ascii_case("system_import");
     let has_uninstaller = existing
         .uninstall_command
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
 
     // 显式系统包（尤其是 macOS .pkg）优先于 .app 包判断，避免把 .pkg 安装的应用切到 DMG。
-    if is_explicit_system_pkg {
+    if method_kind
+        .as_ref()
+        .is_some_and(AssetKind::is_system_package)
+    {
         return InstalledLayout::SystemInstaller {
-            kind_hint: AssetKind::from_str_opt(&method_lower),
+            kind_hint: method_kind,
             install_path: path,
             has_uninstaller,
         };
@@ -700,7 +703,7 @@ pub fn inspect_existing_layout(
         };
     }
 
-    if method_lower == "system_import" {
+    if is_system_import {
         if has_uninstaller {
             return InstalledLayout::SystemInstaller {
                 kind_hint: None,
@@ -734,7 +737,7 @@ pub fn inspect_existing_layout(
         return InstalledLayout::YeziPortableDir {
             app_dir,
             entry_path: path,
-            kind_hint: AssetKind::from_str_opt(&method_lower),
+            kind_hint: method_kind,
         };
     }
 
@@ -786,32 +789,29 @@ pub fn infer_legacy_scope(app: &InstalledApp, owned_portable_dirs: &[PathBuf]) -
         && owned_portable_dirs
             .iter()
             .any(|owned| dir_contains_path_cross(path, owned, TargetHost::current().os));
-    let is_portable_method = matches!(
-        app.install_method.as_str(),
-        "portable_zip" | "portable_tarball" | "portable_binary"
-    );
-    if is_portable_method && in_owned {
-        return InstallScope::YeziPortable;
+    let method_kind = AssetKind::from_str_opt(&app.install_method);
+    if method_kind.as_ref().is_some_and(AssetKind::is_portable) {
+        return if in_owned {
+            InstallScope::YeziPortable
+        } else {
+            InstallScope::ExternalInplace
+        };
     }
-    if is_portable_method {
+    if method_kind == Some(AssetKind::Dmg) {
+        return InstallScope::MacosApp;
+    }
+    if path_to_slash(path).to_ascii_lowercase().ends_with(".app") {
         return InstallScope::ExternalInplace;
     }
-    if app.install_method == "dmg" || path_to_slash(path).to_ascii_lowercase().ends_with(".app") {
-        if app.install_method == "dmg" {
-            return InstallScope::MacosApp;
-        }
-        return InstallScope::ExternalInplace;
-    }
-    if app.install_method == "appimage" && in_owned {
+    if method_kind == Some(AssetKind::AppImage) && in_owned {
         return InstallScope::YeziPortable;
     }
-    if app.install_method == "system_import"
-        && app
-            .uninstall_command
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
+    if app
+        .install_method
+        .trim()
+        .eq_ignore_ascii_case("system_import")
     {
-        return InstallScope::ExternalInplace;
+        return InstallScope::for_system_import(app.uninstall_command.as_deref());
     }
     InstallScope::SystemInstaller
 }
@@ -826,12 +826,16 @@ fn asset_matches_host_os(asset: &ReleaseAsset, host: TargetHost) -> bool {
 fn is_explicit_mac_app_archive(asset: &ReleaseAsset) -> bool {
     let lower = asset.name.to_ascii_lowercase();
     asset.os == "macos"
-        && ((asset.kind == "portable_zip" && lower.ends_with(".app.zip"))
-            || (asset.kind == "portable_tarball" && is_app_bundle_tarball(&lower)))
+        && match AssetKind::from_str_opt(&asset.kind) {
+            Some(AssetKind::PortableZip) => lower.ends_with(".app.zip"),
+            Some(AssetKind::PortableTarball) => is_app_bundle_tarball(&lower),
+            _ => false,
+        }
 }
 
 fn is_mac_app_archive(asset: &ReleaseAsset) -> bool {
-    (asset.kind == "portable_zip" && asset.os == "macos") || is_explicit_mac_app_archive(asset)
+    (AssetKind::from_str_opt(&asset.kind) == Some(AssetKind::PortableZip) && asset.os == "macos")
+        || is_explicit_mac_app_archive(asset)
 }
 
 fn affinity_bonus_for_layout(
@@ -843,43 +847,43 @@ fn affinity_bonus_for_layout(
     let stem_lower = name_lower
         .strip_suffix(".exe")
         .unwrap_or(name_lower.as_str());
+    let asset_kind = AssetKind::from_str_opt(&asset.kind)?;
 
     match layout {
         InstalledLayout::SystemInstaller { kind_hint, .. } => match host.os {
             DetectedOs::Windows => {
-                if !matches!(asset.kind.as_str(), "msi" | "setup_exe") {
+                if !matches!(asset_kind, AssetKind::Msi | AssetKind::SetupExe) {
                     return None;
                 }
-                let exact_match = kind_hint
-                    .as_ref()
-                    .is_some_and(|h| h.as_str() == asset.kind.as_str());
+                let exact_match = kind_hint.as_ref() == Some(&asset_kind);
                 Some(if exact_match { 200 } else { 150 })
             }
-            DetectedOs::MacOS => match asset.kind.as_str() {
-                "pkg" => Some(200),
-                "dmg" if kind_hint.as_ref() == Some(&AssetKind::Pkg) => Some(150),
+            DetectedOs::MacOS => match asset_kind {
+                AssetKind::Pkg => Some(200),
+                AssetKind::Dmg if kind_hint.as_ref() == Some(&AssetKind::Pkg) => Some(150),
                 _ => None,
             },
-            DetectedOs::Linux => match kind_hint {
-                Some(AssetKind::Deb) if asset.kind == "deb" => Some(200),
-                Some(AssetKind::Rpm) if asset.kind == "rpm" => Some(200),
+            DetectedOs::Linux => match (kind_hint, asset_kind) {
+                (Some(AssetKind::Deb), AssetKind::Deb) | (Some(AssetKind::Rpm), AssetKind::Rpm) => {
+                    Some(200)
+                }
                 _ => None,
             },
             _ => None,
         },
         InstalledLayout::ExternalSingleBinary { .. } => {
-            match asset.kind.as_str() {
-                "portable_binary" => Some(300),
+            match asset_kind {
+                AssetKind::PortableBinary => Some(300),
                 // Windows 未促销的裸 `.exe`（无 installer 关键词）允许入围，交由下载后 PE sniffer 裁决。
-                "setup_exe"
+                AssetKind::SetupExe
                     if host.os == DetectedOs::Windows
                         && name_lower.ends_with(".exe")
                         && !has_explicit_installer_keyword(stem_lower) =>
                 {
                     Some(280)
                 }
-                "portable_zip" => Some(200),
-                "portable_tarball" => Some(150),
+                AssetKind::PortableZip => Some(200),
+                AssetKind::PortableTarball => Some(150),
                 _ => None,
             }
         }
@@ -888,23 +892,12 @@ fn affinity_bonus_for_layout(
                 InstalledLayout::YeziPortableDir { kind_hint, .. } => kind_hint.as_ref(),
                 _ => None,
             };
-            match asset.kind.as_str() {
-                "portable_zip" => Some(if kind_hint == Some(&AssetKind::PortableZip) {
-                    250
-                } else {
-                    200
-                }),
-                "portable_tarball" => Some(if kind_hint == Some(&AssetKind::PortableTarball) {
-                    250
-                } else {
-                    180
-                }),
-                "portable_binary" => Some(if kind_hint == Some(&AssetKind::PortableBinary) {
-                    250
-                } else {
-                    160
-                }),
-                "setup_exe"
+            let same_kind = kind_hint == Some(&asset_kind);
+            match asset_kind {
+                AssetKind::PortableZip => Some(if same_kind { 250 } else { 200 }),
+                AssetKind::PortableTarball => Some(if same_kind { 250 } else { 180 }),
+                AssetKind::PortableBinary => Some(if same_kind { 250 } else { 160 }),
+                AssetKind::SetupExe
                     if host.os == DetectedOs::Windows
                         && name_lower.ends_with(".exe")
                         && !has_explicit_installer_keyword(stem_lower) =>
@@ -915,10 +908,10 @@ fn affinity_bonus_for_layout(
             }
         }
         InstalledLayout::MacAppBundle { .. } => {
-            if asset.kind == "dmg" {
+            if asset_kind == AssetKind::Dmg {
                 Some(300)
             } else if is_mac_app_archive(asset) {
-                if name_lower.ends_with(".app.zip") || asset.kind == "portable_zip" {
+                if name_lower.ends_with(".app.zip") || asset_kind == AssetKind::PortableZip {
                     Some(220)
                 } else {
                     Some(200)
@@ -928,7 +921,7 @@ fn affinity_bonus_for_layout(
             }
         }
         InstalledLayout::LinuxAppImage { .. } => {
-            if asset.kind == "appimage" {
+            if asset_kind == AssetKind::AppImage {
                 Some(300)
             } else {
                 None
