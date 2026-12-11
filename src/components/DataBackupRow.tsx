@@ -262,7 +262,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     <div
       className="settings-row"
       data-testid="data-export-unified-row"
-      style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}
+      style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
     >
       <div
         style={{
@@ -270,7 +270,7 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: '10px',
+          gap: '8px',
         }}
       >
         <span style={{ fontWeight: 510, whiteSpace: 'nowrap' }}>

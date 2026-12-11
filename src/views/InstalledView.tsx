@@ -757,7 +757,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       : undefined,
                   }
                 : undefined;
-            const iconInfo = resolveAppIconInfo(app.app_id, apps, app.icon, app.icon_bg);
+            const iconInfo = resolveAppIconInfo(app.app_id, apps, app.icon);
             const appDisplayName = resolveInstalledAppName(app, apps);
             const methodLabel = formatInstallMethodLabel(app.install_method);
             const isProbing = probingIds.has(app.app_id);
@@ -812,8 +812,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       size="md"
                       icon={iconInfo.icon}
                       name={appDisplayName}
-                      appId={app.app_id}
-                      iconBg={iconInfo.iconBg}
+                      appId={app.app_id}
                       onClick={onOpenDetail ? () => onOpenDetail(app.app_id) : undefined}
                       title={onOpenDetail ? t('app.view_details') : undefined}
                     />

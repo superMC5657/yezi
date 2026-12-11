@@ -12,6 +12,7 @@ import { PlatformIcon, ForgeIcon, WatchEyeIcon } from './icons/PlatformIcons';
 import { PLATFORM_META, type PlatformId } from '../lib/platformFilter';
 import { arePlatformsEqual, getCategoryLabel } from '../utils/appHelper';
 import { resolveMoveInState } from './moveInState';
+import { BookmarkGlyph } from './icons/AccentGlyphs';
 
 interface AppCardProps {
   app: AppSummary;
@@ -164,7 +165,6 @@ export const AppCard: React.FC<AppCardProps> = memo(({
           icon={app.icon}
           name={displayName}
           appId={app.id}
-          iconBg={app.icon_bg}
           loading={eager ? 'eager' : 'lazy'}
         />
         <div className="app-meta">
@@ -204,9 +204,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
             title={isFavorite ? t('app.fav_active') : t('app.fav_inactive')}
             aria-label={isFavorite ? t('app.fav_active') : t('app.fav_inactive')}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill={isFavorite ? '#eab308' : 'none'} stroke={isFavorite ? '#eab308' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-            </svg>
+            <BookmarkGlyph size={14} active={isFavorite} />
           </button>
         ) : (
           <span className="btn-fav-card btn-fav-placeholder" aria-hidden="true" />

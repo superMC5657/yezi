@@ -19,7 +19,7 @@ export const RecentStrip: React.FC<RecentStripProps> = ({ apps, onOpenDetail, on
     <section className="featured-recent-section" data-testid="featured-recent">
       <div className="section-header">
         <h3 className="section-title">
-          <Eye size={16} aria-hidden="true" />
+          <Eye size={16} strokeWidth={1.5} aria-hidden="true" />
           <span>{title}</span>
         </h3>
         {onClear && (
@@ -31,7 +31,7 @@ export const RecentStrip: React.FC<RecentStripProps> = ({ apps, onOpenDetail, on
             aria-label={t('featured.clear_recent')}
             title={t('featured.clear_recent')}
           >
-            <Trash2 size={12} aria-hidden="true" />
+            <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t('featured.clear_recent')}</span>
           </button>
         )}
@@ -49,7 +49,7 @@ export const RecentStrip: React.FC<RecentStripProps> = ({ apps, onOpenDetail, on
               onClick={() => onOpenDetail(app.id)}
               onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })}
             >
-              <AppIconFrame icon={app.icon} name={app.name} appId={app.id} iconBg={app.icon_bg} size="md" />
+              <AppIconFrame icon={app.icon} name={app.name} appId={app.id} size="md" />
               <span className="featured-recent-name">{app.name}</span>
             </button>
           </li>

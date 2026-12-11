@@ -9,15 +9,18 @@
   /* Linear 品牌基色 - 克制 Linear 紫 */
   --brand-primary: #5E6AD2;
   --brand-subtle: rgba(94, 106, 210, 0.08);
-  --brand-glow: rgba(94, 106, 210, 0.20);
 
   /* 语义化状态色彩 */
-  --status-success: #16A34A;
-  --status-success-bg: rgba(22, 163, 74, 0.08);
-  --status-warning: #D97706;
-  --status-warning-bg: rgba(217, 119, 6, 0.08);
-  --status-danger: #DC2626;
-  --status-danger-bg: rgba(220, 38, 38, 0.08);
+  /* 语义状态色：低饱和，只承担状态提示，不与主色抢焦点 */
+  --status-success: #1F7A4D;
+  --status-success-bg: rgba(31, 122, 77, 0.08);
+  --status-warning: #B7791F;
+  --status-warning-bg: rgba(183, 121, 31, 0.08);
+  --status-danger: #C93C37;
+  --status-danger-bg: rgba(201, 60, 55, 0.08);
+
+  /* 星标/收藏图标色：低饱和琥珀，仅用于星形图标本身，数字保持中性 */
+  --accent-star: #C28A1E;
 
   /* 浅色模式表面（Linear Light：Canvas #F7F8F8, Panel #FFFFFF, Elevated #FFFFFF） */
   --bg-canvas: #F7F8F8;
@@ -80,6 +83,8 @@
   --shadow-rest: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-hover: 0 2px 5px rgba(0, 0, 0, 0.06);
   --shadow-modal: 0 20px 40px -15px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  /* 聚焦环：与品牌色描边叠成 2px 实线，不加外发光 */
+  --shadow-focus: 0 0 0 1px var(--brand-primary);
 
   /* Linear 严格圆角规范：control 6px / card 8px / modal 8px / tag 4px / pill 9999px */
   --radius-xs: 4px;
@@ -90,6 +95,8 @@
   --radius-pill: 9999px;
 
   /* Linear 精确字重标准：只用 400, 510, 590，禁用 700+ */
+  /* 西文与数字优先走现代无衬线（Inter / 系统 UI 字体），中文回落到现代黑体 */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
   --font-weight-regular: 400;
   --font-weight-medium: 510;
@@ -149,15 +156,16 @@
   /* Linear 深黑灰骨架（Dark Mode） */
   --brand-primary: #5E6AD2;
   --brand-subtle: rgba(94, 106, 210, 0.15);
-  --brand-glow: rgba(94, 106, 210, 0.25);
 
   /* 语义化状态色彩 */
   --status-success: #4CB782;
   --status-success-bg: rgba(76, 183, 130, 0.12);
-  --status-warning: #F5A524;
-  --status-warning-bg: rgba(245, 165, 36, 0.12);
-  --status-danger: #EF4444;
-  --status-danger-bg: rgba(239, 68, 68, 0.12);
+  --status-warning: #D9A441;
+  --status-warning-bg: rgba(217, 164, 65, 0.12);
+  --status-danger: #E5534B;
+  --status-danger-bg: rgba(229, 83, 75, 0.12);
+
+  --accent-star: var(--status-warning);
 
   /* 冷调炭灰层级：Canvas / Panel #1A1A1E（侧栏与内容区同色，靠边框分隔），Elevated #232327 */
   --bg-canvas: #1A1A1E;

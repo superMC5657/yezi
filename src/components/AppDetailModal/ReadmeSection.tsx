@@ -46,7 +46,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
       {app.loadError ? (
         <div style={{ padding: '36px 20px', textAlign: 'center' }}>
           <div style={{ fontSize: 'calc(15px * var(--font-scale))', color: 'var(--status-warning)', marginBottom: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-            <AlertTriangle size={15} />
+            <AlertTriangle size={15} strokeWidth={1.5} />
             <span>{t('detail.readme.load_failed', { error: app.loadError })}</span>
           </div>
           {onRetry && (
@@ -55,7 +55,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
               className="btn-fluent btn-secondary btn-compact"
               onClick={() => onRetry(app.id)}
             >
-              <RotateCcw size={13} />
+              <RotateCcw size={13} strokeWidth={1.5} />
               <span>{t('detail.readme.retry')}</span>
             </button>
           )}
@@ -105,7 +105,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
             >
               <button
                 type="button"
-                className={`btn-fluent btn-compact ${readmeLang === 'zh-CN' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn-fluent btn-compact ${readmeLang === 'zh-CN' ? 'btn-fill' : 'btn-ghost'}`}
                 onClick={() => setReadmeLang('zh-CN')}
                 disabled={!hasZhVariant || isVariantsLoading}
                 aria-pressed={readmeLang === 'zh-CN'}
@@ -116,7 +116,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
               </button>
               <button
                 type="button"
-                className={`btn-fluent btn-compact ${readmeLang === 'en-US' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn-fluent btn-compact ${readmeLang === 'en-US' ? 'btn-fill' : 'btn-ghost'}`}
                 onClick={() => setReadmeLang('en-US')}
                 disabled={!hasEnVariant || isVariantsLoading}
                 aria-pressed={readmeLang === 'en-US'}
@@ -129,13 +129,13 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
           </div>
           {app.isLoading && !readmeHtml ? (
             showSkeleton ? (
-              <div style={{ padding: '28px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ padding: '28px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div className="skeleton-box" style={{ width: '38%', height: '24px' }} />
                 <div className="skeleton-box" style={{ width: '95%', height: '14px' }} />
                 <div className="skeleton-box" style={{ width: '82%', height: '14px' }} />
                 <div className="skeleton-box" style={{ width: '88%', height: '14px' }} />
                 <div className="skeleton-box" style={{ width: '60%', height: '14px' }} />
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '14px', color: 'var(--text-tertiary)', fontSize: 'var(--font-base)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '12px', color: 'var(--text-tertiary)', fontSize: 'var(--font-base)' }}>
                   <span className="spinner-icon" />
                   <span>{t('detail.readme.loading_doc')}</span>
                 </div>

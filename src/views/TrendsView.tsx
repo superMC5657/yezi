@@ -42,6 +42,8 @@ import {
   matchPlatformSet,
   type PlatformId,
 } from '../lib/platformFilter';
+import { BookmarkGlyph } from '../components/icons/AccentGlyphs';
+import { StarTag } from '../components/StarTag';
 
 /** 趋势榜视图：展示榜单切换、平台筛选、目录匹配及未收录仓库富卡。 */
 interface TrendsViewProps extends ViewAppActions {
@@ -164,7 +166,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
     <ViewShell viewClass="trends-view">
       <div className="section-header trends-header">
         <h3 className="section-title">
-          <TrendingUp size={18} />
+          <TrendingUp size={18} strokeWidth={1.5} />
           <span>{t('trends.title')}</span>
           {!isLoading && !errorKind && <CountBadge value={displayItems.length} />}
         </h3>
@@ -197,7 +199,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
             title={t('trends.refresh')}
           >
             <RefreshCw
-              size={14}
+              size={14} strokeWidth={1.5}
               aria-hidden="true"
               className={isLoading || isRefreshing ? 'icon-spin' : ''}
             />
@@ -337,12 +339,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                 </div>
                 <div className="app-card-footer trend-uncataloged-side">
                   <div className="app-tags">
-                    <span className="app-tag app-tag-star">
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="#eab308" stroke="#eab308" strokeWidth="1">
-                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                      </svg>
-                      <span>{formatStars(item.repo.stars)}</span>
-                    </span>
+                    <StarTag stars={item.repo.stars} />
                     {gainText && (
                       <span className="app-tag trend-gain" title={gainText}>
                         {gainText}
@@ -376,9 +373,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                         title={bareFavorite ? t('app.fav_active') : t('app.fav_inactive')}
                         aria-label={bareFavorite ? t('app.fav_active') : t('app.fav_inactive')}
                       >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill={bareFavorite ? '#eab308' : 'none'} stroke={bareFavorite ? '#eab308' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-                        </svg>
+                        <BookmarkGlyph size={14} active={bareFavorite} />
                       </button>
                     )}
                     {!bareExisting && (

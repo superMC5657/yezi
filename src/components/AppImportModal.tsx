@@ -4,7 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ShieldCheck,
-  Sparkles,
+  ShieldHalf,
   Terminal,
   Folder,
   FolderPlus,
@@ -87,27 +87,16 @@ function isHighConfidence(r: AppMatchResult): boolean {
   return r.confidence_tier === 'high' || r.confidence >= HIGH_CONFIDENCE_THRESHOLD;
 }
 
+/** 置信度徽章按档位只换底色与文字色；描边统一透明占位，由 `background` 成形。 */
 const TIER_BADGE_STYLE: Record<AppMatchResult['confidence_tier'], React.CSSProperties> = {
-  high: {
-    background: 'var(--status-success-bg)',
-    color: 'var(--status-success)',
-    border: '1px solid var(--status-success-bg)',
-  },
-  medium: {
-    background: 'var(--bg-acrylic-hover)',
-    color: 'var(--text-secondary)',
-    border: '1px solid var(--border-subtle)',
-  },
-  low: {
-    background: 'var(--status-warning-bg)',
-    color: 'var(--status-warning)',
-    border: '1px solid var(--status-warning-bg)',
-  },
+  high: { background: 'var(--status-success-bg)', color: 'var(--status-success)' },
+  medium: { background: 'var(--bg-fill-control)', color: 'var(--text-secondary)' },
+  low: { background: 'var(--status-warning-bg)', color: 'var(--status-warning)' },
 };
 
 const TIER_ICON: Record<AppMatchResult['confidence_tier'], typeof ShieldCheck> = {
   high: ShieldCheck,
-  medium: Sparkles,
+  medium: ShieldHalf,
   low: AlertTriangle,
 };
 
@@ -253,7 +242,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       <div
         className="modal-header"
         style={{
-          padding: '18px 24px 14px',
+          padding: '16px 24px 12px',
           borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'flex-start',
@@ -264,7 +253,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       >
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <ScanLine size={18} strokeWidth={1.5} style={{ color: 'var(--brand-primary)' }} />
+            <ScanLine size={18} strokeWidth={1.5} />
             <h3 id={titleId} style={{ margin: 0, fontSize: 'var(--font-xl)', fontWeight: 590, color: 'var(--text-primary)', letterSpacing: '-0.018em' }}>
               {t('import_modal.title')}
             </h3>
@@ -316,7 +305,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
               fontWeight: 500,
             }}
           >
-            {isScopeExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            {isScopeExpanded ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
             <span>{t('import_modal.scan_scope_title')}</span>
             <CountBadge value={customDirs.length} hideZero />
           </button>
@@ -380,7 +369,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                         alignItems: 'center',
                       }}
                     >
-                      <Trash2 size={11} />
+                      <Trash2 size={11} strokeWidth={1.5} />
                     </button>
                   </div>
                 ))}
@@ -397,7 +386,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '10px 24px',
+            padding: '8px 24px',
             background: 'var(--bg-acrylic)',
             borderBottom: '1px solid var(--border-color)',
             fontSize: 'var(--font-base)',
@@ -443,10 +432,10 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
           >
             <div
               style={{
-                width: '40px',
-                height: '40px',
+                width: '32px',
+                height: '32px',
                 borderRadius: '50%',
-                border: '3px solid var(--border-color)',
+                border: '2px solid var(--border-color)',
                 borderTopColor: 'var(--brand-primary)',
                 animation: 'spin 1s linear infinite',
               }}
@@ -470,7 +459,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             title={t('import_modal.empty_title')}
           />
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {matches.map((item) => {
               const isSelected = selectedIds.has(item.catalog_id);
               const {
@@ -495,12 +484,11 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '14px',
-                    padding: '14px 16px',
+                    gap: '12px',
+                    padding: '12px 16px',
                     background: isSelected ? 'var(--brand-subtle)' : undefined,
-                    border: `1px solid ${isSelected ? 'var(--brand-primary)' : 'var(--border-color)'}`,
+                    border: `1px solid ${isSelected ? 'color-mix(in srgb, var(--brand-primary) 45%, transparent)' : 'var(--border-subtle)'}`,
                     cursor: 'pointer',
-                    boxShadow: isSelected ? '0 0 0 1px var(--brand-primary), var(--shadow-rest)' : undefined,
                   }}
                 >
                   <input
@@ -515,7 +503,6 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                     icon={item.icon}
                     name={item.name}
                     appId={item.catalog_id}
-                    iconBg={item.icon_bg || 'var(--brand-subtle)'}
                     size="md"
                   />
 
@@ -532,11 +519,12 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                           fontSize: 'var(--font-xs)',
                           padding: '2px 6px',
                           borderRadius: 'var(--radius-xs)',
+                          border: '1px solid transparent',
                           ...TIER_BADGE_STYLE[tier],
                           fontWeight: 510,
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '3px',
+                          gap: '4px',
                         }}
                       >
                         <TierIcon size={11} strokeWidth={1.5} />
@@ -546,13 +534,6 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                         <span
                           className="status-tag"
                           data-source={sourceKind}
-                          style={{
-                            fontSize: 'var(--font-xs)',
-                            padding: '1px 6px',
-                            borderRadius: 'var(--radius-xs)',
-                            border: '1px solid var(--border-subtle)',
-                            color: 'var(--text-secondary)',
-                          }}
                         >
                           {t(`import_modal.sources.${sourceKind}`)}
                         </span>
@@ -566,15 +547,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                             e.stopPropagation();
                             handleSelectSource(item.catalog_id, Number(e.target.value));
                           }}
-                          style={{
-                            fontSize: 'var(--font-xs)',
-                            padding: '1px 6px',
-                            borderRadius: 'var(--radius-xs)',
-                            border: '1px solid var(--border-subtle)',
-                            background: 'var(--bg-acrylic)',
-                            color: 'var(--text-primary)',
-                            cursor: 'pointer',
-                          }}
+                          className="select-fluent select-fluent-compact"
                         >
                           {candidates.map((cand, idx) => {
                             const sk = cand.scanned.source_kind ?? 'registry';
@@ -622,13 +595,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                           <span
                             key={r}
                             data-reason={r}
-                            style={{
-                              fontSize: 'var(--font-xs)',
-                              padding: '1px 6px',
-                              borderRadius: 'var(--radius-xs)',
-                              border: '1px solid var(--border-subtle)',
-                              color: 'var(--text-tertiary)',
-                            }}
+                            className="status-tag"
                           >
                             {t(`import_modal.reasons.${r}`)}
                           </span>
@@ -660,18 +627,18 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                         style={{
                           fontSize: 'var(--font-xs)',
                           color: 'var(--text-tertiary)',
-                          marginTop: '3px',
+                          marginTop: '4px',
                         }}
                         title={displayPath}
                       >
                         {active.resolved_executable_path ? (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <Terminal size={11} />
+                            <Terminal size={11} strokeWidth={1.5} />
                             <span>{t('import_modal.executable', { path: active.resolved_executable_path })}</span>
                           </span>
                         ) : (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <Folder size={11} />
+                            <Folder size={11} strokeWidth={1.5} />
                             <span>{t('import_modal.location', { path: active.scanned.install_location })}</span>
                           </span>
                         )}
@@ -703,13 +670,13 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             marginRight: '16px',
             display: 'inline-flex',
             alignItems: 'center',
-            gap: '5px',
+            gap: '4px',
           }}
         >
-          <Info size={13} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} />
+          <Info size={13} strokeWidth={1.5} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
           <span>{t('import_modal.hint')}</span>
         </span>
-        <div style={{ display: 'flex', gap: '10px', flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
           <button
             type="button"
             className="btn-fluent btn-secondary"

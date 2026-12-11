@@ -276,7 +276,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       <div className="section-header launchpad-header">
         <div>
           <h3 className="section-title">
-            <Megaphone size={18} />
+            <Megaphone size={18} strokeWidth={1.5} />
             <span>{t('launchpad.title')}</span>
           </h3>
           <p className="launchpad-subtitle">{t('launchpad.subtitle')}</p>
@@ -329,7 +329,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
         />
       ) : rawEmpty ? (
         <div className="empty-state-card launchpad-empty">
-          <Rocket size={32} aria-hidden="true" />
+          <Rocket size={32} strokeWidth={1.5} aria-hidden="true" />
           <h4>{t('launchpad.empty_title')}</h4>
           <p>{t('launchpad.empty_desc')}</p>
           {submitButton('empty', 'primary', 'center')}
@@ -339,7 +339,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
           {visibleSpotlight.length > 0 && (
             <section className="launchpad-section" aria-labelledby="launchpad-spotlight-title">
               <h3 className="section-title launchpad-section-title" id="launchpad-spotlight-title">
-                <Pin size={15} aria-hidden="true" />
+                <Pin size={15} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t('launchpad.spotlight_title')}</span>
                 <CountBadge value={visibleSpotlight.length} />
               </h3>

@@ -1,51 +1,16 @@
-/* components-categories.css · 分类浏览大厅（Bento 矩阵卡片 + 实时应用图标坞 + 馆藏光谱条） */
+/* components-categories.css · 分类浏览大厅（Bento 矩阵卡片 + 应用图标坞）。
+ * 全部分类共用中性卡面与单一主色，分类之间以图标与名称区分。 */
 
-/* 顶部大厅标题栏与分类光谱分布条 */
+/* 顶部大厅标题栏 */
 .categories-view .categories-hall-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 16px;
   margin-block-start: 16px;
-  margin-block-end: 14px;
+  margin-block-end: 16px;
 }
-
-.categories-spectrum-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-rest);
-  max-inline-size: 100%;
-}
-
-[data-theme="dark"] .categories-spectrum-bar {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-.categories-spectrum-track {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  inline-size: clamp(120px, 18vw, 220px);
-  block-size: 6px;
-  border-radius: var(--radius-pill);
-  overflow: clip;
-  background: var(--border-subtle);
-}
-
-.categories-spectrum-segment {
-  display: block;
-  block-size: 100%;
-  min-inline-size: 4px;
-  background: var(--seg-color, var(--brand-primary));
-  opacity: 0.78;
-}
-
 
 /* 12 列 Bento 矩阵网格：
  * 桌面端首行 2 张旗舰大卡（各跨 6 列）+ 下方 2 行标准卡（每行 4 张，各跨 3 列），
@@ -54,15 +19,13 @@
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   grid-auto-rows: auto 1fr auto;
-  column-gap: 12px;
+  column-gap: 16px;
   row-gap: 0;
   inline-size: 100%;
   margin-block-end: 24px;
 }
 
 .categories-bento-grid > .app-card.category-bento-card {
-  --cat-glow-size: 220px;
-  --cat-glow-alpha: 7%;
   grid-column: span 3;
   grid-row: span 3;
   display: grid;
@@ -72,8 +35,8 @@
   grid-template-rows: auto 1fr auto;
   grid-template-rows: subgrid;
   row-gap: 12px;
-  margin-block-end: 12px;
-  padding: 18px;
+  margin-block-end: 16px;
+  padding: 16px;
   min-block-size: 148px;
   align-items: start;
   justify-content: stretch;
@@ -81,14 +44,8 @@
   position: relative;
   overflow: clip;
   border-radius: var(--radius-lg);
-  background:
-    radial-gradient(
-      var(--cat-glow-size) circle at 100% 0%,
-      color-mix(in srgb, var(--cat-accent, var(--brand-primary)) var(--cat-glow-alpha), transparent),
-      transparent 72%
-    ),
-    var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  background: var(--bg-acrylic-card);
+  border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-rest);
   transition:
     border-color 0.16s var(--ease-smooth),
@@ -97,10 +54,8 @@
 }
 
 .categories-bento-grid > .app-card.category-bento-card.is-featured {
-  --cat-glow-size: 320px;
-  --cat-glow-alpha: 10%;
   grid-column: span 6;
-  padding: 20px 18px;
+  padding: 20px;
   min-block-size: 156px;
 }
 
@@ -109,27 +64,17 @@
 }
 
 [data-theme="dark"] .categories-bento-grid > .app-card.category-bento-card {
-  --cat-glow-alpha: 12%;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-[data-theme="dark"] .categories-bento-grid > .app-card.category-bento-card.is-featured {
-  --cat-glow-alpha: 15%;
-}
-
 .categories-bento-grid > .app-card.category-bento-card:hover {
-  --cat-glow-size: 260px;
-  --cat-glow-alpha: 13%;
-  border-color: color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 38%, var(--border-highlight));
+  border-color: var(--border-highlight);
   box-shadow: var(--shadow-hover);
 }
 
 [data-theme="dark"] .categories-bento-grid > .app-card.category-bento-card:hover {
-  --cat-glow-alpha: 18%;
-  border-color: color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 45%, var(--border-highlight));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 6px 18px rgba(0, 0, 0, 0.45);
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-acrylic-card));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 /* 第一轨：图标容器 + 标题 + 右上角计数胶囊与箭头 */
@@ -149,7 +94,7 @@
 .category-card-identity {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-inline-size: 0;
   flex: 1 1 auto;
 }
@@ -159,30 +104,28 @@
 }
 
 .category-icon-tile {
-  inline-size: 38px;
-  block-size: 38px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 10%, var(--bg-acrylic-card));
-  border: 1px solid color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 24%, var(--border-color));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-fill-control);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--cat-accent, var(--brand-primary));
+  color: var(--text-secondary);
   transition:
     background 0.16s var(--ease-smooth),
-    border-color 0.16s var(--ease-smooth);
+    color 0.16s var(--ease-smooth);
 }
 
 .category-bento-card.is-featured .category-icon-tile {
-  inline-size: 42px;
-  block-size: 42px;
+  inline-size: 48px;
+  block-size: 48px;
 }
 
 .category-bento-card:hover .category-icon-tile {
-  background: color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 16%, var(--bg-acrylic-card));
-  border-color: color-mix(in srgb, var(--cat-accent, var(--brand-primary)) 38%, var(--border-color));
+  background: var(--bg-fill-control-hover);
+  color: var(--text-primary);
 }
 
 .category-title-wrap {
@@ -258,7 +201,7 @@
 
 .category-bento-card:hover .category-arrow-icon {
   transform: translate(2px, -2px);
-  color: var(--cat-accent, var(--brand-primary));
+  color: var(--text-primary);
   opacity: 1;
 }
 
@@ -287,7 +230,7 @@
   gap: 12px;
   inline-size: 100%;
   min-inline-size: 0;
-  padding-block-start: 10px;
+  padding-block-start: 12px;
   border-block-start: 1px solid var(--border-subtle);
   align-self: end;
 }
@@ -332,7 +275,7 @@
 }
 
 .category-bento-card:hover .category-dock-item + .category-dock-item {
-  margin-inline-start: -3px;
+  margin-inline-start: -4px;
 }
 
 .category-dock-names {
@@ -374,8 +317,8 @@
 .category-density-fill {
   block-size: 100%;
   border-radius: var(--radius-pill);
-  background: var(--cat-accent, var(--brand-primary));
-  opacity: 0.78;
+  background: var(--brand-primary);
+  opacity: 0.7;
   transition: inline-size 0.25s var(--ease-smooth), opacity 0.16s var(--ease-smooth);
 }
 
@@ -389,7 +332,7 @@
   .categories-bento-grid > .app-card.category-bento-card,
   .categories-bento-grid > .app-card.category-bento-card.is-featured {
     grid-column: span 6;
-    padding: 18px;
+    padding: 16px;
   }
 
   .category-bento-card.is-featured .category-card-top {
@@ -397,7 +340,7 @@
   }
 
   .category-bento-card.is-featured .category-card-identity {
-    gap: 10px;
+    gap: 8px;
   }
 
   .category-bento-card.is-featured .category-card-meta-right {
@@ -409,9 +352,5 @@
   .categories-bento-grid > .app-card.category-bento-card,
   .categories-bento-grid > .app-card.category-bento-card.is-featured {
     grid-column: span 12;
-  }
-
-  .categories-spectrum-bar {
-    display: none;
   }
 }

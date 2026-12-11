@@ -9,7 +9,6 @@ interface AppIconFrameProps {
   icon: string;
   name: string;
   appId?: string;
-  iconBg?: string;
   /** `sm` 28px 紧凑列表；`md` 36px 常规列表行；`lg` 48px 详情头部。 */
   size?: AppIconFrameSize;
   /** 所在列表项处于选中态时加亮描边。 */
@@ -26,7 +25,6 @@ export const AppIconFrame: React.FC<AppIconFrameProps> = ({
   icon,
   name,
   appId,
-  iconBg,
   size = 'md',
   selected = false,
   iconOverride,
@@ -51,7 +49,6 @@ export const AppIconFrame: React.FC<AppIconFrameProps> = ({
       icon={icon}
       name={name}
       appId={appId}
-      iconBg={iconBg}
       iconOverride={iconOverride}
       loading={loading}
       className="app-icon-frame-inner"

@@ -183,7 +183,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
     <ViewShell viewClass="home-view search-results-view">
       <div className="section-header" data-testid="search-local-section">
         <h3 className="section-title">
-          <Package size={16} />
+          <Package size={16} strokeWidth={1.5} />
           <span>{t('search.local_results')}</span>
           <CountBadge value={apps.length} />
         </h3>
@@ -216,7 +216,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
 
       <div className="section-header" style={{ marginTop: '28px' }} data-testid="search-online-section">
         <h3 className="section-title">
-          <Globe size={16} />
+          <Globe size={16} strokeWidth={1.5} />
           <span>{t('search.online_results')}</span>
           <CountBadge value={annotatedOnlineApps.length} />
         </h3>
@@ -243,14 +243,14 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
                   : t('search.online_prompt')}
           </div>
           {!isSearchingLocal && !isSearchingOnline && onSearchOnline && (
-            <div className="feed-more-row" style={{ paddingTop: '10px', paddingBottom: 0 }}>
+            <div className="feed-more-row" style={{ paddingTop: '8px', paddingBottom: 0 }}>
               <button
                 type="button"
                 data-testid="search-online-trigger"
                 className={`btn-fluent ${onlineSearchPerformed ? 'btn-secondary' : 'btn-primary'}`}
                 onClick={() => onSearchOnline({ forceRefresh: onlineSearchPerformed })}
               >
-                <Globe size={14} />
+                <Globe size={14} strokeWidth={1.5} />
                 <span>{onlineSearchPerformed ? t('search.retry_online') : t('search.search_online_btn')}</span>
               </button>
             </div>
@@ -279,13 +279,13 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
           data-loading={isSearchingOnline || isLoadingOnlineMore ? 'true' : 'false'}
         >
           <div className="online-armed-line">
-            <ChevronsDown size={15} aria-hidden="true" />
+            <ChevronsDown size={15} strokeWidth={1.5} aria-hidden="true" />
             <span>
               {isSearchingOnline || isLoadingOnlineMore
                 ? t('search.online_loading_more')
                 : t('search.online_armed_more')}
             </span>
-            <ChevronsDown size={15} aria-hidden="true" />
+            <ChevronsDown size={15} strokeWidth={1.5} aria-hidden="true" />
           </div>
           <div className="online-armed-sub">
             {t('search.online_armed_hint', { count: annotatedOnlineApps.length })}

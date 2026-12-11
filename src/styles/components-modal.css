@@ -225,7 +225,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: var(--radius-xs);
   border: 1px solid transparent;
   background: transparent;
@@ -276,12 +276,20 @@
   font-size: var(--font-xs);
   font-weight: 510;
   letter-spacing: -0.011em;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--radius-xs);
-  background: var(--bg-acrylic-hover);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-fill-control);
+  /* 透明描边只占位：标签靠浅填充成形 */
+  border: 1px solid transparent;
   color: var(--text-secondary);
   line-height: 1.2;
+}
+
+.modal-tag-star {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-primary);
 }
 
 /* 标签栏内的官方主页外链：与收录草稿预览卡同形（地球图标 + 域名），单色悬停 */
@@ -291,7 +299,7 @@
   gap: 4px;
   text-decoration: none;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s var(--ease-smooth), background 0.15s var(--ease-smooth);
 }
 
 .modal-homepage-tag svg {
@@ -307,7 +315,7 @@
 
 .modal-homepage-tag:hover {
   color: var(--text-primary);
-  border-color: var(--border-highlight);
+  background: var(--bg-fill-control-hover);
 }
 
 .modal-homepage-tag:focus-visible {
@@ -317,12 +325,12 @@
 
 /* 标准弹窗底栏 */
 .modal-footer {
-  padding: 14px 24px;
-  border-top: 1px solid var(--border-color);
+  padding: 16px 24px;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
   background: var(--bg-acrylic-dialog);
   flex-shrink: 0;
   box-sizing: border-box;
@@ -333,7 +341,6 @@
   align-items: center;
   gap: 4px;
   background: var(--brand-subtle);
-  border-color: var(--border-nav-active);
   color: var(--brand-primary);
   font-weight: 510;
 }
@@ -343,7 +350,6 @@
   align-items: center;
   gap: 4px;
   background: var(--status-success-bg);
-  border-color: rgba(76, 183, 130, 0.25);
   color: var(--status-success);
   font-weight: 510;
 }
@@ -353,7 +359,6 @@
   align-items: center;
   gap: 4px;
   background: var(--status-danger-bg);
-  border-color: rgba(239, 68, 68, 0.25);
   color: var(--status-danger);
   font-weight: 510;
 }
@@ -372,7 +377,7 @@
 }
 
 .modal-body {
-  padding: 18px 20px;
+  padding: 20px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -431,13 +436,13 @@
 
 .install-action-bar {
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   padding: 12px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   box-shadow: var(--shadow-rest);
 }
 
@@ -506,7 +511,7 @@
   .install-action-bar {
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: 8px;
   }
   .install-action-buttons {
     flex-wrap: wrap;
@@ -531,18 +536,18 @@
 
 .trust-hash {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control);
   padding: 2px 6px;
   border-radius: var(--radius-xs);
   font-size: var(--font-xs);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
 }
 
 .readme-preview {
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 18px;
+  padding: 20px;
   font-size: var(--font-base);
   line-height: 1.6;
   color: var(--text-secondary);
@@ -558,17 +563,16 @@
 
 .readme-preview code {
   background: var(--bg-acrylic-hover);
-  padding: 2px 5px;
+  padding: 2px 4px;
   border-radius: var(--radius-xs);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(11.5px * var(--font-scale));
-  border: 1px solid var(--border-subtle);
 }
 
 /* 规则管理行：名称/ID 一行、状态标签+生效时间一行，操作区固定在右侧不换行；
    超长版本号与 ID 截断为省略号（悬停 title 显示全文），保证每行等高 */
 .fluent-list-row.rules-row {
-  padding: 10px 12px !important;
+  padding: 12px !important;
   justify-content: flex-start !important;
   gap: 12px !important;
 }
@@ -672,7 +676,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px 14px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-acrylic-dialog);
   flex-shrink: 0;
@@ -695,7 +699,7 @@
 
 .share-badge-body {
   padding: 16px 20px;
-  gap: 14px;
+  gap: 16px;
 }
 
 .share-badge-style-row {
@@ -716,7 +720,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   padding: 16px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
@@ -771,10 +775,10 @@
 .share-badge-snippet {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
 }
 
@@ -803,10 +807,10 @@
   width: 100%;
   box-sizing: border-box;
   margin: 0;
-  padding: 7px 9px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-input);
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--bg-fill-control);
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--font-xs);
@@ -838,7 +842,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px 14px;
+  padding: 16px 20px 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-acrylic-dialog);
   flex-shrink: 0;
@@ -869,7 +873,7 @@
 
 .collection-modal-note {
   margin: 6px 0 0;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-left: 2px solid var(--border-highlight);
   background: var(--bg-acrylic-card);
   border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
@@ -879,7 +883,7 @@
 }
 
 .collection-modal-body {
-  padding: 14px 20px;
+  padding: 16px 20px;
   gap: 12px;
 }
 
@@ -893,9 +897,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
   transition: background 0.12s var(--ease-smooth), border-color 0.12s var(--ease-smooth);
 }
@@ -906,7 +910,6 @@
 }
 
 .collection-row.is-selected {
-  border-color: var(--border-highlight);
   background: var(--bg-acrylic-hover);
 }
 
@@ -932,7 +935,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .collection-row-top {
@@ -997,7 +1000,7 @@
 .collection-footer {
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
 }
 
 .collection-footer-left,
@@ -1016,13 +1019,13 @@
 .collection-share-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .collection-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .collection-field-head {
@@ -1045,7 +1048,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -1082,8 +1085,8 @@
 .collection-picker-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 8px;
+  padding: 8px 8px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   background: var(--bg-acrylic-card);
@@ -1104,7 +1107,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--bg-acrylic-card);
@@ -1130,7 +1133,7 @@
 }
 
 .detail-similar-title {
-  margin: 0 0 10px 0;
+  margin: 0 0 8px 0;
   font-size: var(--font-md);
   font-weight: 590;
   color: var(--text-primary);
@@ -1158,8 +1161,8 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px;
-  border-radius: var(--radius-md);
+  padding: 12px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
   background: var(--bg-acrylic-card);
   color: var(--text-primary);
@@ -1217,10 +1220,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.detail-similar-card-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .detail-similar-card-platforms {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   color: var(--text-tertiary);
 }
 

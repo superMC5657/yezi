@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  LoaderCircle,
   Lock,
   MinusCircle,
   MoreHorizontal,
@@ -121,7 +122,8 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
           disabled
           title={t('installed.uninstalling_tooltip')}
         >
-          {t('installed.uninstalling')}
+          <LoaderCircle size={13} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />
+          <span>{t('installed.uninstalling')}</span>
         </button>
       </div>
     );
