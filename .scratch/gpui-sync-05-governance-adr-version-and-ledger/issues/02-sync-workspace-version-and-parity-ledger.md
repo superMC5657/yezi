@@ -1,6 +1,6 @@
 # Issue 02: 工作区版本对齐 `0.2.7`、对照账本与 `.scratch/README.md` 刷新
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, gpui-sync-01/06, gpui-sync-02/03, gpui-sync-03/04, gpui-sync-04/03
 
 ## Summary
@@ -36,8 +36,10 @@ Blocked by: 01, gpui-sync-01/06, gpui-sync-02/03, gpui-sync-03/04, gpui-sync-04/
 
 ## Acceptance Criteria
 
-- [ ] `Cargo.toml` workspace version 为 `"0.2.7"` 且 `config.toml` `[app].channel` 仍为 `"preview"`；
-- [ ] `parity-ledger.md` 覆盖至 `75eb5895`（`v0.2.7`）且全表零 `todo` / 未闭环项；
-- [ ] `cargo check --workspace` 与 `cargo test -p xtask` 全部通过。
+- [x] `Cargo.toml` workspace version 为 `"0.2.7"` 且 `config.toml` `[app].channel` 仍为 `"preview"`；
+- [x] `parity-ledger.md` 覆盖至 `75eb5895`（`v0.2.7`）且全表零 `todo` / 未闭环项；
+- [x] `cargo check --workspace` 与 `cargo test -p xtask` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved in `gpui-sync-05` governance closure (`v0.2.7` parity with `main` `75eb5895`).

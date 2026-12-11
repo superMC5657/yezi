@@ -1,6 +1,6 @@
 # Issue 03: `yezi-gpui` 共享 `InterestChips` 与设置页重选/清空兴趣方向
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -47,9 +47,11 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `InterestChips` 被 `FeaturedView::InterestPicker` 与 `AffinityPrivacySection` 共同复用；
-- [ ] 设置页「用户画像」支持选择、重选、脏检查保存、取消及一键清空兴趣方向，保存/清空后同步落库并触发 `AppEvent::AffinityUpdated`；
-- [ ] `i18n::tests::locales_parse_and_have_exact_key_parity`、`source_i18n_keys_exist_in_both_locales`、`theme::tests::static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_table` 以及新增的 `affinity_privacy` 单元测试全部通过；
-- [ ] `cargo test -p yezi-gpui` 与 `cargo clippy -p yezi-gpui --all-targets -- -D warnings` 全部通过。
+- [x] `InterestChips` 被 `FeaturedView::InterestPicker` 与 `AffinityPrivacySection` 共同复用；
+- [x] 设置页「用户画像」支持选择、重选、脏检查保存、取消及一键清空兴趣方向，保存/清空后同步落库并触发 `AppEvent::AffinityUpdated`；
+- [x] `i18n::tests::locales_parse_and_have_exact_key_parity`、`source_i18n_keys_exist_in_both_locales`、`theme::tests::static_guard_forbids_hardcoded_literal_colors_outside_palette_and_language_table` 以及新增的 `affinity_privacy` 单元测试全部通过；
+- [x] `cargo test -p yezi-gpui` 与 `cargo clippy -p yezi-gpui --all-targets -- -D warnings` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `2179bfa`, `b16ee1f`.

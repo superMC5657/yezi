@@ -1,6 +1,6 @@
 # Issue 04: Windows / macOS / Linux 跨平台安装与更新执行器
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 02, 03
 
 ## Summary
@@ -40,8 +40,10 @@ Blocked by: 02, 03
 
 ## Acceptance Criteria
 
-- [ ] 旧文件 `executor.rs`、`executor_windows.rs`、`executor_macos.rs`、`executor_linux.rs` 已彻底移除且无残留引用；
-- [ ] `cargo test -p yezi-core installer::platform` 与 `cargo test -p yezi-core installer::tests` 全部通过（含 MSIX 命令构造、`rpm -U` 参数校验、AppImage 托管与原地更新、macOS `~/Applications` 降级与原路径保留）；
-- [ ] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
+- [x] 旧文件 `executor.rs`、`executor_windows.rs`、`executor_macos.rs`、`executor_linux.rs` 已彻底移除且无残留引用；
+- [x] `cargo test -p yezi-core installer::platform` 与 `cargo test -p yezi-core installer::tests` 全部通过（含 MSIX 命令构造、`rpm -U` 参数校验、AppImage 托管与原地更新、macOS `~/Applications` 降级与原路径保留）；
+- [x] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).

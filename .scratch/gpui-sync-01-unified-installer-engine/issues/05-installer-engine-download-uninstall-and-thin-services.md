@@ -1,6 +1,6 @@
 # Issue 05: 统一引擎、下载/卸载收口与 `services/installer_*` 瘦身
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03, 04
 
 ## Summary
@@ -45,9 +45,11 @@ Blocked by: 03, 04
 
 ## Acceptance Criteria
 
-- [ ] `executor_uninstall.rs` 已移除；`services/scanner.rs` 不再引用 `services/installer_uninstall`；
-- [ ] `engine_e2e_tests.rs` 全部通过，端到端覆盖：单体便携工具（`jbgit`）原地更新、便携目录保留用户配置、外部安装器保留原路径、macOS `.app` 与 Linux AppImage 原地更新、Scoop/Homebrew 保护、非破坏性卸载与并发锁互斥；
-- [ ] `DownloadRegistry` 终态快照与 `CoreEvent::DownloadProgress` 既有测试保持全部通过；
-- [ ] `cargo test -p yezi-core` 与 `cargo clippy --workspace --all-targets -- -D warnings` 全部通过。
+- [x] `executor_uninstall.rs` 已移除；`services/scanner.rs` 不再引用 `services/installer_uninstall`；
+- [x] `engine_e2e_tests.rs` 全部通过，端到端覆盖：单体便携工具（`jbgit`）原地更新、便携目录保留用户配置、外部安装器保留原路径、macOS `.app` 与 Linux AppImage 原地更新、Scoop/Homebrew 保护、非破坏性卸载与并发锁互斥；
+- [x] `DownloadRegistry` 终态快照与 `CoreEvent::DownloadProgress` 既有测试保持全部通过；
+- [x] `cargo test -p yezi-core` 与 `cargo clippy --workspace --all-targets -- -D warnings` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).

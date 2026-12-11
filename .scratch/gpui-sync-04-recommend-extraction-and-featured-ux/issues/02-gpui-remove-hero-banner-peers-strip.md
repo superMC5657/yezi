@@ -1,6 +1,6 @@
 # Issue 02: `yezi-gpui` 移除精选页 `HeroBanner` 同类应用小图标条
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -29,7 +29,9 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `rg -n "pick_hero_peers|HERO_PEER_MAX|hero-peer-" crates/yezi-gpui/` 返回空；
-- [ ] `HeroBanner` 渲染干净无死代码告警，`cargo test -p yezi-gpui views::featured` 与 `cargo clippy -p yezi-gpui --all-targets -- -D warnings` 全部通过。
+- [x] `rg -n "pick_hero_peers|HERO_PEER_MAX|hero-peer-" crates/yezi-gpui/` 返回空；
+- [x] `HeroBanner` 渲染干净无死代码告警，`cargo test -p yezi-gpui views::featured` 与 `cargo clippy -p yezi-gpui --all-targets -- -D warnings` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `2179bfa`, `b16ee1f`.

@@ -1,6 +1,6 @@
 # Issue 02: 可配置 500KB 安装包体积门禁与 `detail_cache_ttl_minutes` 兜底修复
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -37,8 +37,10 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `ONE_MB_BYTES` 彻底移除；默认 `500KB` 门禁下 620KB 安装包被识别为有效资产，`<= 500KB` 占位包被拦截，`AllowUnknownZero` 仍放行 `0` 字节 GitLab 链接；
-- [ ] 全新初始化的 `Database` 中 `user_settings` 不预置 `detail_cache_ttl_minutes`，`get_detail_cache_ttl_minutes()` 直接回落至 `config.toml` 配置值；
-- [ ] `cargo test -p yezi-core release_assets::`、`cargo test -p yezi-core github::detail_assets`、`cargo test -p yezi-core db::` 全部通过。
+- [x] `ONE_MB_BYTES` 彻底移除；默认 `500KB` 门禁下 620KB 安装包被识别为有效资产，`<= 500KB` 占位包被拦截，`AllowUnknownZero` 仍放行 `0` 字节 GitLab 链接；
+- [x] 全新初始化的 `Database` 中 `user_settings` 不预置 `detail_cache_ttl_minutes`，`get_detail_cache_ttl_minutes()` 直接回落至 `config.toml` 配置值；
+- [x] `cargo test -p yezi-core release_assets::`、`cargo test -p yezi-core github::detail_assets`、`cargo test -p yezi-core db::` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `56c3d17`, `fbd3e42`.

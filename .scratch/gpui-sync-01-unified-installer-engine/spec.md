@@ -1,6 +1,6 @@
 # Feature Spec: 统一安装与原地更新引擎同步（Unified Installer & In-Place Update Engine）
 
-> 状态：Ready for Implementation
+> 状态：Implemented
 > 对标 `main` 提交：`df4630dd`、`9d098a38`、`6d14c8ad`（`v0.2.5`，原 `.scratch/045-unified-installer-update-engine/`；其中 `f2e18129` 已先行合入 zip-slip 守卫）
 > 关联契约：`CONTEXT.md`（构建资产、已安装应用、我的应用、便携版应用、SHA-256 完整性校验、存量应用管理、自定义扫描路径、Node 全局包、规范应用标识；D1–D5）、ADR-0004、ADR-0010、ADR-0022、ADR-0028、ADR-0033、ADR-0035（见 `gpui-sync-05` 编号消歧）
 
@@ -59,12 +59,12 @@
 
 | 编号 | 工单 | 依赖 | 状态 |
 | --- | --- | --- | --- |
-| `01` | [领域模型、SQLite v11 双分支兼容迁移与 Windows PE 嗅探](./issues/01-domain-model-db-v11-migration-and-exe-classification.md) | — | `ready-for-agent` |
-| `02` | [统一安装/更新规划器与资产形态亲和选包](./issues/02-install-update-planner-and-asset-affinity.md) | `01` | `ready-for-agent` |
-| `03` | [原子原地落盘引擎与便携清单数据保留](./issues/03-atomic-inplace-placement-and-portable-manifest.md) | `02` | `ready-for-agent` |
-| `04` | [Windows / macOS / Linux 跨平台安装与更新执行器](./issues/04-cross-platform-executors-windows-macos-linux.md) | `02`, `03` | `ready-for-agent` |
-| `05` | [统一引擎、下载/卸载收口与 `services/installer_*` 瘦身](./issues/05-installer-engine-download-uninstall-and-thin-services.md) | `03`, `04` | `ready-for-agent` |
-| `06` | [GPUI 前端 `InstallMode` 透传、门禁重试与回归测试](./issues/06-gpui-update-mode-wiring-and-regression-tests.md) | `05` | `ready-for-agent` |
+| `01` | [领域模型、SQLite v11 双分支兼容迁移与 Windows PE 嗅探](./issues/01-domain-model-db-v11-migration-and-exe-classification.md) | — | `resolved` |
+| `02` | [统一安装/更新规划器与资产形态亲和选包](./issues/02-install-update-planner-and-asset-affinity.md) | `01` | `resolved` |
+| `03` | [原子原地落盘引擎与便携清单数据保留](./issues/03-atomic-inplace-placement-and-portable-manifest.md) | `02` | `resolved` |
+| `04` | [Windows / macOS / Linux 跨平台安装与更新执行器](./issues/04-cross-platform-executors-windows-macos-linux.md) | `02`, `03` | `resolved` |
+| `05` | [统一引擎、下载/卸载收口与 `services/installer_*` 瘦身](./issues/05-installer-engine-download-uninstall-and-thin-services.md) | `03`, `04` | `resolved` |
+| `06` | [GPUI 前端 `InstallMode` 透传、门禁重试与回归测试](./issues/06-gpui-update-mode-wiring-and-regression-tests.md) | `05` | `resolved` |
 
 ---
 

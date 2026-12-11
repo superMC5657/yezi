@@ -79,10 +79,10 @@
 | 2 | `src/App.tsx` | Group 2 Issue 01 / 06 | `crates/yezi-gpui/src/shell/main_shell.rs`（`MainShellView`）+ `window.rs` + `main.rs` | `3ce119d` | done |
 | 3 | `src/main.tsx` | Group 2 Issue 01 | `crates/yezi-gpui/src/main.rs` | `3ce119d` | done |
 | 4 | `src/vite-env.d.ts` | 不迁移 | Vite 构建声明，纯 Rust 无对应物 | `3ce119d` | retired |
-| 5 | `src/types/index.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/models.rs` + `crates/yezi-gpui/src/stores/{navigation,library_store,download_store}.rs` | `3ce119d` | done |
+| 5 | `src/types/index.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/models.rs` + `crates/yezi-gpui/src/stores/{navigation,library_store,download_store}.rs`（含 `InstallMode` / `InstallScope`、`ReadmeVariantsResponse`、`AffinityProfileSummary.interest_seeds`） | `75eb5895` | done |
 | 6 | `src/i18n.ts` | Group 2 Issue 03 | `crates/yezi-gpui/src/i18n.rs` | `3ce119d` | done |
-| 7 | `src/locales/en-US.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/en-US.json` | `3ce119d` | done |
-| 8 | `src/locales/zh-CN.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/zh-CN.json` | `3ce119d` | done |
+| 7 | `src/locales/en-US.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/en-US.json` | `75eb5895` | done |
+| 8 | `src/locales/zh-CN.json` | Group 1 Issue 01 / Group 2 Issue 03 | `crates/yezi-gpui/locales/zh-CN.json` | `75eb5895` | done |
 | 9 | `src/useAppSettings.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs`（`AppSettings`）+ `app_store.rs` | `3ce119d` | done |
 | 10 | `src/useToasts.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`ToastStore`） | `3ce119d` | done |
 | 11 | `src/app/AppContext.tsx` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs`（`AppStore`） | `3ce119d` | done |
@@ -97,28 +97,28 @@
 | 20 | `src/app/hooks/useCustomApps.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/` + `stores/library_store.rs` + `stores/app_store.rs` | `3ce119d` | done |
 | 21 | `src/app/hooks/useCustomScanDirs.ts` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/storage.rs` | `3ce119d` | done |
 | 22 | `src/app/hooks/useDeepLink.ts` | Group 5 Issue 06 | `crates/yezi-gpui/src/{deeplink_router.rs,single_instance.rs,main.rs}` | `3ce119d` | done |
-| 23 | `src/app/hooks/useDetailCacheSync.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` + `repo_enrich_cache.rs` | `3ce119d` | done |
+| 23 | `src/app/hooks/useDetailCacheSync.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` + `repo_enrich_cache.rs`（含刷新世代门控与详情缓存同步） | `75eb5895` | done |
 | 24 | `src/app/hooks/useDownloadTasks.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/download_store.rs` | `3ce119d` | done |
-| 25 | `src/app/hooks/useInstallState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store.rs` + `download_store.rs` | `3ce119d` | done |
+| 25 | `src/app/hooks/useInstallState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/app_store/install.rs` + `download_store.rs`（强类型 `InstallMode`） | `75eb5895` | done |
 | 26 | `src/app/hooks/useMoveInToDraft.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/stores/app_store.rs` + `crates/yezi-gpui/src/views/pending/` | `3ce119d` | done |
 | 27 | `src/app/hooks/useMyAppsState.ts` | Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/mod.rs` + `manage_model.rs` | `3ce119d` | done |
 | 28 | `src/app/hooks/usePlatformBackfill.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
 | 29 | `src/app/hooks/usePlatformFilter.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` | `3ce119d` | done |
 | 30 | `src/app/hooks/useReportPlatformCounts.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/platform_filter.rs` + `app_store.rs` | `3ce119d` | done |
 | 31 | `src/app/hooks/useSearchState.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/search_controller.rs` + `stores/search_store.rs` | `3ce119d` | done |
-| 32 | `src/app/hooks/useUpdatesState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
+| 32 | `src/app/hooks/useUpdatesState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store/install.rs`（更新恒传 `InstallMode::Update`） | `75eb5895` | done |
 | 33 | `src/app/hooks/useViewScrollMemory.ts` | Group 2 Issue 06 | `crates/yezi-gpui/src/stores/navigation.rs`（`NavigationStore::scroll_offsets`）+ `views/view_shell.rs` | `3ce119d` | done |
 | 34 | `src/app/hooks/useWatchState.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/library_store.rs` + `app_store.rs` | `3ce119d` | done |
-| 35 | `src/components/AffinityPrivacyRow.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/affinity_privacy.rs` | `3ce119d` | done |
+| 35 | `src/components/AffinityPrivacyRow.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/affinity_privacy.rs` + `affinity_interests_row.rs` + `components/interest_chips.rs` | `75eb5895` | done |
 | 36 | `src/components/AppCard.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/components/app_card.rs`（`AppCard` / `AppRowList` / `FeaturedCardGrid`） | `3ce119d` | done |
 | 37 | `src/components/AppDetailModal/AssetList.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/asset_list.rs` | `3ce119d` | done |
 | 38 | `src/components/AppDetailModal/Header.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/header.rs` | `3ce119d` | done |
 | 39 | `src/components/AppDetailModal/IconLevelBadge.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/header.rs`（L1–L5 循环徽标） | `3ce119d` | done |
 | 40 | `src/components/AppDetailModal/InstallActions.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/install_actions.rs` | `3ce119d` | done |
-| 41 | `src/components/AppDetailModal/ReadmeSection.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/readme_section.rs` + `components/markdown_view.rs` | `3ce119d` | done |
+| 41 | `src/components/AppDetailModal/ReadmeSection.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/readme_section.rs` + `components/markdown_view.rs` | `75eb5895` | done |
 | 42 | `src/components/AppDetailModal/SimilarAppsSection.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/similar_apps.rs` | `3ce119d` | done |
 | 43 | `src/components/AppDetailModal/index.tsx` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/mod.rs` | `3ce119d` | done |
-| 44 | `src/components/AppDetailModal/useDetailReadme.ts` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/readme_section.rs` + `mod.rs` | `3ce119d` | done |
+| 44 | `src/components/AppDetailModal/useDetailReadme.ts` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/readme_section.rs` + `mod.rs`（含缓存世代与刷新竞态保护） | `75eb5895` | done |
 | 45 | `src/components/AppDetailModal/useDetailStarVerify.ts` | Group 5 Issue 02 | `crates/yezi-gpui/src/modals/app_detail/header.rs` + `mod.rs` | `3ce119d` | done |
 | 46 | `src/components/AppIcon.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/app_icon.rs` | `3ce119d` | done |
 | 47 | `src/components/AppIconFrame.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/app_icon.rs` | `3ce119d` | done |
@@ -148,7 +148,7 @@
 | 71 | `src/components/ResizeHandles.tsx` | Group 2 Issue 01 | `crates/yezi-gpui/src/shell/titlebar.rs` + `window.rs`（GPUI 原生边缘缩放） | `3ce119d` | done |
 | 72 | `src/components/RulesManagerModal.tsx` | Group 5 Issue 04 | `crates/yezi-gpui/src/modals/rules_manager.rs` | `3ce119d` | done |
 | 73 | `src/components/SegmentedControl.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/segmented.rs` | `3ce119d` | done |
-| 74 | `src/components/ShareBadgeModal.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/share_badge.rs` | `3ce119d` | done |
+| 74 | `src/components/ShareBadgeModal.tsx` | Group 5 Issue 05 | `crates/yezi-gpui/src/modals/share_badge.rs`（动态徽章预览经 `AssetImageCache` / Rust 短时代理） | `75eb5895` | done |
 | 75 | `src/components/Sidebar.tsx` | Group 2 Issue 06 | `crates/yezi-gpui/src/shell/sidebar.rs` | `3ce119d` | done |
 | 76 | `src/components/StarTag.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/status_tag.rs`（`StarTag`） | `3ce119d` | done |
 | 77 | `src/components/StatusBanner.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`StatusBanner`） | `3ce119d` | done |
@@ -160,7 +160,7 @@
 | 83 | `src/components/moveInState.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/stores/app_store.rs` + `crates/yezi-gpui/src/views/pending/draft_model.rs` | `3ce119d` | done |
 | 84 | `src/components/useFeedbackState.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/feedback.rs`（`FeedbackState`） | `3ce119d` | done |
 | 85 | `src/components/useModalA11y.ts` | Group 5 Issue 01 | `crates/yezi-gpui/src/modals/modal_host.rs` | `3ce119d` | done |
-| 86 | `src/config/projectConfig.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/config/mod.rs`（直接读取 `config.toml`） | `3ce119d` | done |
+| 86 | `src/config/projectConfig.ts` | Group 1 / Group 2 Issue 05 | `crates/yezi-core/src/config/mod.rs`（直接读取 `config.toml`，含 500KB 门禁与用户模板） | `75eb5895` | done |
 | 87 | `src/data/builtin-alternatives.json` | Group 1 Issue 01 | 迁入 `crates/yezi-core/src/github/builtin-alternatives.json`（由 `alternatives.rs` 嵌入） | `3ce119d` | done |
 | 88 | `src/demo/alternatives.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
 | 89 | `src/demo/demoState.ts` | 不迁移 | Live Demo 与 Tauri mock 已取消 | `3ce119d` | retired |
@@ -184,14 +184,14 @@
 | 107 | `src/lib/serializedKeyWriter.ts` | 不迁移 | SQLite `ui_prefs` 事务单写与 GPUI 主线程顺序派发替代浏览器 `localStorage` 串行队列 | `3ce119d` | retired |
 | 108 | `src/lib/utf8.ts` | 不迁移 | Rust 原生 UTF-8 字符串切片 | `3ce119d` | retired |
 | 109 | `src/lib/z-log.ts` | Group 1 Issue 04 | `crates/yezi-core/src/z_log.rs`（纯 Rust 独立滚动日志，不再经过 WebView 转发） | `3ce119d` | done |
-| 110 | `src/services/api.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-core/src/services/facades.rs`（进程内直接调用） | `3ce119d` | done |
-| 111 | `src/services/api/catalog.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`CatalogFacade` / `DetailFacade` / `CustomAppsFacade` / `TrendsFacade`） | `3ce119d` | done |
+| 110 | `src/services/api.ts` | Group 1 Issue 03 / Group 2 Issue 05 | `crates/yezi-core/src/services/facades.rs`（进程内直接调用） | `75eb5895` | done |
+| 111 | `src/services/api/catalog.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`CatalogFacade` / `DetailFacade` / `CustomAppsFacade` / `TrendsFacade`） | `75eb5895` | done |
 | 112 | `src/services/api/client.ts` | 不迁移 | Tauri JSON-IPC 客户端已消除 | `3ce119d` | retired |
-| 113 | `src/services/api/installer.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`InstallerFacade` / `UpdatesFacade` / `ScannerFacade`） | `3ce119d` | done |
+| 113 | `src/services/api/installer.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`InstallerFacade` / `UpdatesFacade` / `ScannerFacade`，`InstallRequest`） | `75eb5895` | done |
 | 114 | `src/services/api/launchpad.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`LaunchpadFacade`） | `3ce119d` | done |
 | 115 | `src/services/api/settings.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`SettingsFacade` / `NetworkFacade` / `SystemFacade`） | `3ce119d` | done |
 | 116 | `src/services/api/social.ts` | Group 1 Issue 03 | `crates/yezi-core/src/services/facades.rs`（`SocialFacade` / `OAuthFacade` / `ForgeFacade` / `IconsFacade`） | `3ce119d` | done |
-| 117 | `src/services/assetCache.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/stores/icon_store.rs`（`AssetImageCache`） | `3ce119d` | done |
+| 117 | `src/services/assetCache.ts` | Group 2 Issue 04 | `crates/yezi-gpui/src/stores/icon_store.rs`（`AssetImageCache`，含动态徽章 5 分钟 TTL 过期校验） | `75eb5895` | done |
 | 118 | `src/services/custom.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/{mod.rs,draft_form.rs}` + `stores/app_store.rs` | `3ce119d` | done |
 | 119 | `src/services/desktop.ts` | 不迁移 | Tauri 桌面桥接，改由 GPUI 与 `yezi-core` 直接调用 | `3ce119d` | retired |
 | 120 | `src/services/feed.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/stores/catalog_store.rs` + `yezi_core::services::CatalogFacade` | `3ce119d` | done |
@@ -219,11 +219,11 @@
 | 142 | `src/styles/components-categories.css` | Group 3 Issue 03 | `crates/yezi-gpui/src/views/categories.rs` | `3ce119d` | done |
 | 143 | `src/styles/components-count-badge.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/count_badge.rs` | `3ce119d` | done |
 | 144 | `src/styles/components-developer-profile.css` | Group 5 Issue 03 | `crates/yezi-gpui/src/modals/developer_profile/` | `3ce119d` | done |
-| 145 | `src/styles/components-featured.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `3ce119d` | done |
+| 145 | `src/styles/components-featured.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/` | `75eb5895` | done |
 | 146 | `src/styles/components-feed.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/components/app_card.rs` + `views/` | `3ce119d` | done |
 | 147 | `src/styles/components-feedback.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/{feedback,empty_state}.rs` | `3ce119d` | done |
 | 148 | `src/styles/components-flyout.css` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/flyout_menu.rs` | `3ce119d` | done |
-| 149 | `src/styles/components-hero.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `3ce119d` | done |
+| 149 | `src/styles/components-hero.css` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `75eb5895` | done |
 | 150 | `src/styles/components-inputs.css` | Group 2 Issue 02 / 04 | `crates/yezi-gpui/src/theme/` + `gpui-component` 输入框覆写 | `3ce119d` | done |
 | 151 | `src/styles/components-launchpad.css` | Group 3 Issue 05 | `crates/yezi-gpui/src/views/launchpad/` | `3ce119d` | done |
 | 152 | `src/styles/components-list-row.css` | Group 2 Issue 06 | `crates/yezi-gpui/src/components/app_card.rs`（`AppRowList` / `AppCardVariant::CompactRow`） | `3ce119d` | done |
@@ -246,7 +246,7 @@
 | 169 | `src/test-utils/cardGrid.ts` | 不迁移 | Vitest 测试工具 | `3ce119d` | retired |
 | 170 | `src/test-utils/rustSource.ts` | 不迁移 | Vitest 读 Rust 源码工具，Rust 内直接测试替代 | `3ce119d` | retired |
 | 171 | `src/test-utils/sourceFiles.ts` | Group 2 Issue 03 / 04 | Rust 守卫测试（`components/mod.rs`, `theme/tests.rs`, `i18n.rs`） | `3ce119d` | done |
-| 172 | `src/utils/appHelper.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/utils/app_helper.rs` | `3ce119d` | done |
+| 172 | `src/utils/appHelper.ts` | Group 2 Issue 05 | `crates/yezi-gpui/src/utils/app_helper.rs` | `75eb5895` | done |
 | 173 | `src/utils/browserLockdown.ts` | 不迁移 | WebView 右键/快捷键禁用，原生 GPUI 无 WebView | `3ce119d` | retired |
 | 174 | `src/utils/collectionShare.ts` | Group 5 Issue 05 | `crates/yezi-gpui/src/utils/collection_share.rs` + `crates/yezi-core/src/deeplink.rs` | `3ce119d` | done |
 | 175 | `src/utils/density.ts` | Group 2 Issue 02 | `crates/yezi-gpui/src/theme/scale.rs` | `3ce119d` | done |
@@ -258,9 +258,9 @@
 | 181 | `src/views/FavoritesView/StarredFeed.tsx` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/starred_feed.rs` | `3ce119d` | done |
 | 182 | `src/views/FavoritesView/WatchReleasesPanel.tsx` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/watch_releases_panel.rs` | `3ce119d` | done |
 | 183 | `src/views/FavoritesView/useStarredFeed.ts` | Group 4 Issue 02 | `crates/yezi-gpui/src/views/favorites/starred_feed.rs` + `stores/starred_store.rs` | `3ce119d` | done |
-| 184 | `src/views/FeaturedView.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/mod.rs` | `3ce119d` | done |
-| 185 | `src/views/FeaturedView/HeroBanner.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs` | `3ce119d` | done |
-| 186 | `src/views/FeaturedView/InterestPicker.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/interest_picker.rs` | `3ce119d` | done |
+| 184 | `src/views/FeaturedView.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/mod.rs` | `75eb5895` | done |
+| 185 | `src/views/FeaturedView/HeroBanner.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/hero_banner.rs`（已移除同分类 `heroPeers` 条） | `75eb5895` | done |
+| 186 | `src/views/FeaturedView/InterestPicker.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/interest_picker.rs`（复用 `components/interest_chips.rs`） | `75eb5895` | done |
 | 187 | `src/views/FeaturedView/RecentStrip.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/recent_strip.rs` | `3ce119d` | done |
 | 188 | `src/views/FeaturedView/ShelfCard.tsx` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/shelf_card.rs` | `3ce119d` | done |
 | 189 | `src/views/FeaturedView/reasons.ts` | Group 3 Issue 01 | `crates/yezi-gpui/src/views/featured/reasons.rs` | `3ce119d` | done |
@@ -286,7 +286,7 @@
 | 209 | `src/views/PendingView.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/mod.rs` | `3ce119d` | done |
 | 210 | `src/views/SearchResultsView.tsx` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/mod.rs` | `3ce119d` | done |
 | 211 | `src/views/SearchResultsView/useOnlinePullToLoadMore.ts` | Group 3 Issue 02 | `crates/yezi-gpui/src/views/search/search_controller.rs` + `views/view_shell.rs` | `3ce119d` | done |
-| 212 | `src/views/SettingsView.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/mod.rs` | `3ce119d` | done |
+| 212 | `src/views/SettingsView.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/mod.rs` | `75eb5895` | done |
 | 213 | `src/views/SettingsView/sections/AppearanceSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/appearance.rs` | `3ce119d` | done |
 | 214 | `src/views/SettingsView/sections/DataManagementSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/data_backup.rs` | `3ce119d` | done |
 | 215 | `src/views/SettingsView/sections/NetworkDataSection.tsx` | Group 4 Issue 04 | `crates/yezi-gpui/src/views/settings/network_account.rs` | `3ce119d` | done |
@@ -302,11 +302,11 @@
 | 225 | `src/views/manage/ManageMenuItem.tsx` | Group 2 Issue 04 | `crates/yezi-gpui/src/components/flyout_menu.rs` | `3ce119d` | done |
 | 226 | `src/views/manage/manageModel.ts` | Group 2 Issue 06 / Group 4 Issue 01 | `crates/yezi-gpui/src/views/installed/manage_model.rs` | `3ce119d` | done |
 | 227 | `src/views/manage/rowClick.ts` | Group 4 Issue 01 / Group 2 Issue 06 | `crates/yezi-gpui/src/views/installed/installed_row.rs` + `components/app_card.rs` | `3ce119d` | done |
-| 228 | `src/views/pending/PendingDraftForm.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/draft_form.rs` | `3ce119d` | done |
+| 228 | `src/views/pending/PendingDraftForm.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/draft_form.rs` | `75eb5895` | done |
 | 229 | `src/views/pending/PendingListColumn.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/list_column.rs` | `3ce119d` | done |
 | 230 | `src/views/pending/PendingPreviewLane.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/preview_lane.rs` | `3ce119d` | done |
 | 231 | `src/views/pending/PendingRichCard.tsx` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/mod.rs` | `3ce119d` | done |
-| 232 | `src/views/pending/draftModel.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/draft_model.rs` | `3ce119d` | done |
+| 232 | `src/views/pending/draftModel.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/draft_model.rs` | `75eb5895` | done |
 | 233 | `src/views/pending/pendingTestHarness.tsx` | 不迁移 | Vitest 测试夹具 | `3ce119d` | retired |
 | 234 | `src/views/pending/submitPrefillFlow.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/submit_flow.rs` | `3ce119d` | done |
 | 235 | `src/views/pending/usePendingDraftEditor.ts` | Group 4 Issue 03 | `crates/yezi-gpui/src/views/pending/draft_form.rs` | `3ce119d` | done |
@@ -334,22 +334,22 @@
 | 12 | `src/app/hooks/useAppSubscriptions.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` & `lagged_core_event_pump_preserves_terminal_downloads_in_app_store`） | done |
 | 13 | `src/app/hooks/useCustomApps.test.tsx` | Group 4 Issue 03（`views::pending::tests::pending_tab_counts_match_buckets_and_sidebar_pending_count`） | done |
 | 14 | `src/app/hooks/useDeepLink.test.tsx` | Group 5 Issue 06（`deeplink_router::tests::deeplink_router_covers_all_seven_routes_and_queues_during_blocking_gate` + `single_instance::tests`） | done |
-| 15 | `src/app/hooks/useDetailCacheSync.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` + `stores::repo_enrich_cache::tests::repo_enrich_cache_merges_non_destructively_and_evicts_private_on_logout`） | done |
-| 16 | `src/app/hooks/useInstallState.test.tsx` | Group 2 Issue 05（`stores::tests::download_store_terminal_states_and_active_protection` + `lagged_core_event_pump_preserves_terminal_downloads_in_app_store`） | done |
+| 15 | `src/app/hooks/useDetailCacheSync.test.tsx` | Group 2 Issue 05 + `gpui-sync-03`（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` + `stores::repo_enrich_cache::tests` + 刷新世代与缓存一致回归，对标 `75eb5895`） | done |
+| 16 | `src/app/hooks/useInstallState.test.tsx` | Group 2 Issue 05 + `gpui-sync-01`（`stores::tests::download_store_terminal_states_and_active_protection` + `stores::app_store::install` `InstallMode` 回归，对标 `75eb5895`） | done |
 | 17 | `src/app/hooks/useMyAppsState.test.tsx` | Group 4 Issue 01（`views::installed::manage_model::tests`） | done |
 | 18 | `src/app/hooks/usePlatformBackfill.test.tsx` | Group 2 Issue 05（`stores::tests::lazy_backfill_platforms_confirms_cached_empty_as_other`） | done |
 | 19 | `src/app/hooks/useReportPlatformCounts.test.tsx` | Group 2 Issue 05（`stores::tests::navigation_and_view_platform_counts_slot_reset_on_switch`） | done |
 | 20 | `src/app/hooks/useSearchState.test.tsx` | Group 3 Issue 02（`stores::search_store::tests::search_generation_rejects_out_of_order_responses` & `search_list_envelope_roundtrip_and_query_normalization`） | done |
-| 21 | `src/app/hooks/useUpdatesState.test.tsx` | Group 2 Issue 05（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` & `sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_chain`） | done |
+| 21 | `src/app/hooks/useUpdatesState.test.tsx` | Group 2 Issue 05 + `gpui-sync-01`（`stores::tests::app_store_handles_all_10_core_events_and_8_app_events` + `sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_chain` + `InstallMode::Update` 回归，对标 `75eb5895`） | done |
 | 22 | `src/app/hooks/useViewScrollMemory.test.tsx` | Group 2 Issue 06（`views::view_shell::tests::view_scroll_memory_saves_and_restores_per_view_and_resets_home_search` & `view_shell_restores_scroll_offset_across_view_switches_in_headless_window`） | done |
 | 23 | `src/app/hooks/useWatchState.test.tsx` | Group 2 Issue 05 + Group 4 Issue 02（`views::favorites::watch_releases_panel::tests::watch_releases_panel_filters_by_platform_and_search_with_matching_count` + `stores::tests::app_store_handles_all_10_core_events_and_8_app_events`） | done |
 | 24 | `src/app/navigation.test.ts` | Group 2 Issue 06（`shell::sidebar::tests::sidebar_covers_all_9_view_types_without_duplicates` & `stores::tests::navigation_and_view_platform_counts_slot_reset_on_switch`） | done |
 | 25 | `src/app/selectors.localBadge.test.tsx` | Group 2 Issue 05（`stores::tests::catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation`） | done |
 | 26 | `src/app/selectors.platformCounts.test.tsx` | Group 2 Issue 05（`stores::tests::search_query_never_trims_full_catalog_favorites_or_installed_counts`, `sidebar_pending_count_equals_draft_plus_to_submit_plus_submitted`, `app_store_home_search_counts_and_toggle_favorite_failure_keeps_state`） | done |
-| 27 | `src/components/AffinityPrivacyRow.test.tsx` | Group 3 Issue 01 + Group 4 Issue 04（`views::featured::tests::featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh` + `views::settings::affinity_privacy`） | done |
+| 27 | `src/components/AffinityPrivacyRow.test.tsx` | Group 3 Issue 01 + Group 4 Issue 04 + `gpui-sync-04`（`views::featured::tests` + `views::settings::affinity_privacy` + `affinity_interests_row` + `components::interest_chips`，对标 `75eb5895`） | done |
 | 28 | `src/components/AppCard.a11y.test.tsx` | Group 2 Issue 06（`components::app_card::tests::app_card_clicks_dispatch_app_detail_and_developer_profile_modals` & `app_row_list_virtualizes_400_rows_and_only_renders_visible_subset`） | done |
 | 29 | `src/components/AppCard.movein.test.tsx` | Group 2 Issue 06 + Group 4 Issue 03（`components::app_card::tests::app_card_clicks_dispatch_app_detail_and_developer_profile_modals` + `resolve_move_in_state`） | done |
-| 30 | `src/components/AppDetailModal.readme.test.tsx` | Group 5 Issue 02（`components::markdown_view::tests` + `modals::tests::app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`） | done |
+| 30 | `src/components/AppDetailModal.readme.test.tsx` | Group 5 Issue 02 + `gpui-sync-03`（`components::markdown_view::tests` + `modals::tests::app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads` + README 缓存世代一致性测试，对标 `75eb5895`） | done |
 | 31 | `src/components/AppDetailModal.starVerify.test.tsx` | Group 5 Issue 02（`modals::tests::app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`） | done |
 | 32 | `src/components/AppDetailModal/AppDetailModal.i18n.test.tsx` | Group 5 Issue 02（`i18n::tests` + `modals::tests::app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`） | done |
 | 33 | `src/components/AppDetailModal/AppDetailModal.switch.test.tsx` | Group 5 Issue 02（`modals::tests::app_detail_modal_loads_switches_drops_stale_responses_and_tracks_downloads`） | done |
@@ -382,7 +382,7 @@
 | 60 | `src/components/OAuthAccountCard.test.tsx` | Group 4 Issue 04（`views::settings::oauth_account_card::tests::scope_alert_reports_missing_user_and_org_scopes`） | done |
 | 61 | `src/components/RulesManagerModal.test.tsx` | Group 5 Issue 04（`modals::rules_manager::tests::{rules_five_tab_filtering_and_counts_close,rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_catalog}`） | done |
 | 62 | `src/components/SettingsComponents.i18n.test.tsx` | Group 4 Issue 04（`i18n::tests::locales_parse_and_have_exact_key_parity` + `source_i18n_keys_exist_in_both_locales`） | done |
-| 63 | `src/components/ShareBadgeModal.test.tsx` | Group 5 Issue 05（`modals::share_badge::tests::share_badge_modal_copies_without_writing_global_toast`） | done |
+| 63 | `src/components/ShareBadgeModal.test.tsx` | Group 5 Issue 05 + `gpui-sync-03`（`modals::share_badge::tests::share_badge_modal_copies_without_writing_global_toast` + 动态徽章 Rust 代理预览，对标 `75eb5895`） | done |
 | 64 | `src/components/Sidebar.test.tsx` | Group 2 Issue 06（`shell::sidebar::tests::sidebar_badges_follow_hide_zero_and_platform_chips_filter_and_reset`） | done |
 | 65 | `src/components/TitleBar.test.tsx` | Group 2 Issue 06（`shell::titlebar::tests::titlebar_shortcut_ime_guard_and_submit_route_to_home_search` & `titlebar_debounce_history_and_theme_lang_toggles_work`） | done |
 | 66 | `src/components/useModalA11y.test.tsx` | Group 5 Issue 01（`modals::tests::modal_host_pops_layered_modals_on_escape_and_blocks_ctrl_k`） | done |
@@ -404,7 +404,7 @@
 | 82 | `src/services/api/noFrontendFetch.test.ts` | 失效原因：WebView（禁止 React 调 `fetch`）；由 `components::tests::static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client` 替代 | retired |
 | 83 | `src/services/api/revertCollectedApp.test.ts` | Group 4 Issue 03（`yezi_core::db::custom_apps_tests::revert_collected_to_draft_roundtrip` & `revert_collected_rejects_non_collected`） | done |
 | 84 | `src/services/api/settings.openUrl.test.ts` | Group 1 Issue 03（`yezi_core::services::system::open_external_url` URL 校验测试） | done |
-| 85 | `src/services/assetCache.test.ts` | Group 2 Issue 04（`stores::icon_store::tests::asset_image_cache_enforces_lru_and_rejects_non_local_paths`） | done |
+| 85 | `src/services/assetCache.test.ts` | Group 2 Issue 04 + `gpui-sync-03`（`stores::icon_store::tests::asset_image_cache_enforces_lru_and_rejects_non_local_paths` + 动态徽章 5 分钟 TTL 过期校验，对标 `75eb5895`） | done |
 | 86 | `src/services/custom.test.ts` | Group 4 Issue 03（`yezi_core::db::custom_apps_tests` + `views::pending::draft_model::tests::gpui_draft_validation_matches_core_fixture_parity_cases`） | done |
 | 87 | `src/services/feed.test.ts` | Group 2 Issue 05（`stores::tests::catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation`） | done |
 | 88 | `src/services/iconStore.bounds.test.ts` | Group 2 Issue 04（`stores::icon_store::tests::icon_store_retries_decode_failure_once_and_bounds_entries`） | done |
@@ -446,8 +446,8 @@
 | 124 | `src/views/CategoriesView.test.tsx` | Group 3 Issue 03（`views::categories::tests::categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back`） | done |
 | 125 | `src/views/FavoritesView.test.tsx` | Group 4 Issue 02（`views::favorites::tests::switching_favorites_tabs_updates_sidebar_platform_counts_and_clears_on_leave`） | done |
 | 126 | `src/views/FavoritesView/StarredFeed.test.tsx` | Group 4 Issue 02（`views::favorites::starred_feed::tests::private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired`） | done |
-| 127 | `src/views/FeaturedView.test.tsx` | Group 3 Issue 01（`views::featured::tests::featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh`） | done |
-| 128 | `src/views/FeaturedView/HeroBanner.test.tsx` | Group 3 Issue 01（`views::featured::tests::six_featured_reasons_format_in_both_locales` + `featured/hero_banner.rs`） | done |
+| 127 | `src/views/FeaturedView.test.tsx` | Group 3 Issue 01 + `gpui-sync-04`（`views::featured::tests::featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh`，对标 `75eb5895`） | done |
+| 128 | `src/views/FeaturedView/HeroBanner.test.tsx` | Group 3 Issue 01 + `gpui-sync-04`（`views::featured::tests::six_featured_reasons_format_in_both_locales` + `featured/hero_banner.rs`，已移除同分类 peers 条，对标 `75eb5895`） | done |
 | 129 | `src/views/FeaturedView/ShelfCard.test.tsx` | Group 3 Issue 01（`views::featured::tests::six_featured_reasons_format_in_both_locales` & `featured/shelf_card.rs`） | done |
 | 130 | `src/views/FeaturedView/shelfSize.parity.test.ts` | Group 3 Issue 01（`views::featured::tests::shelf_size_matches_core_constant`） | done |
 | 131 | `src/views/HomeView.search-icon.test.tsx` | Group 3 Issue 02（`views::search::tests::search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty`） | done |
@@ -483,7 +483,7 @@
 
 ## 6. 后端 Tauri 命令 → `CoreRuntime` 领域门面映射账本（111 项全覆盖）
 
-> 对标基线 `3ce119d`（`src-tauri/src/lib.rs` `invoke_handler`，109 个 `commands::*` + 2 个 `z_log::*` = 111 项），另补充 GPUI 运行时需要的 `InstallerFacade::downloads_snapshot` 与 `SettingsFacade::ui_prefs_*`。
+> 对标基线 `3ce119d` 并同步对齐至 `main` `75eb5895`（`v0.2.7`）（`src-tauri/src/lib.rs` `invoke_handler`，109 个 `commands::*` + 2 个 `z_log::*` = 111 项），另补充 GPUI 运行时需要的 `InstallerFacade::downloads_snapshot` 与 `SettingsFacade::ui_prefs_*`。
 
 | # | `3ce119d` 命令 | 目标领域门面方法 / 删除原因 | 状态 |
 |---|---|---|---|
@@ -492,20 +492,20 @@
 | 3 | `commands::enrich_trend_repos` | `rt.catalog().enrich_trend_repos(repos, board, force_refresh)` | done |
 | 4 | `commands::get_category_apps` | `rt.catalog().get_category_apps(category, page, per_page, allowed_ids)` | done |
 | 5 | `commands::get_latest_catalog_apps` | `rt.catalog().get_latest_catalog_apps(window, page, per_page, allowed_ids)` | done |
-| 6 | `commands::get_featured_page` | `rt.catalog().get_featured_page(visit_seed, allowed_ids)` | done |
+| 6 | `commands::get_featured_page` | `rt.catalog().get_featured_page(visit_seed, allowed_ids)`（底层经 `services::recommend` 委托 `crate::recommend`） | done |
 | 7 | `commands::sync_catalog` | `rt.catalog().sync_catalog(force)` | done |
 | 8 | `commands::consume_startup_catalog_synced` | `rt.catalog().consume_startup_catalog_synced()` | done |
 | 9 | `commands::get_search_list_cache` | `rt.catalog().get_search_list_cache(cache_key)` | done |
 | 10 | `commands::save_search_list_cache` | `rt.catalog().save_search_list_cache(cache_key, norm_query, payload_json, has_private)` | done |
 | 11 | `commands::get_app_details` | `rt.detail().get_app_details(id, force_refresh)` | done |
-| 12 | `commands::get_similar_apps` | `rt.detail().get_similar_apps(query)` | done |
+| 12 | `commands::get_similar_apps` | `rt.detail().get_similar_apps(query)`（相似度计算由 `crate::recommend` 提供） | done |
 | 13 | `commands::resolve_collection_apps` | `rt.detail().resolve_collection_apps(app_ids)` | done |
 | 14 | `commands::get_platforms_lite` | `rt.detail().get_platforms_lite(id, force_refresh)` | done |
 | 15 | `commands::get_cached_app_details_batch` | `rt.detail().get_cached_app_details_batch(ids)` | done |
 | 16 | `commands::get_confirmed_icons_batch` | `rt.detail().get_confirmed_icons_batch(ids)` | done |
 | 17 | `commands::get_repo_cards_batch` | `rt.detail().get_repo_cards_batch(ids)` | done |
-| 18 | `commands::get_readme_variants` | `rt.detail().get_readme_variants(app_id)` | done |
-| 19 | `commands::fetch_or_cache_asset_url` | `rt.detail().fetch_or_cache_asset(url, app_id)`（返回本地绝对路径 `PathBuf`） | done |
+| 18 | `commands::get_readme_variants` | `rt.detail().get_readme_variants(app_id, force_refresh)` | done |
+| 19 | `commands::fetch_or_cache_asset_url` | `rt.detail().fetch_or_cache_asset(url, app_id)`（返回本地绝对路径 `PathBuf`；动态徽章经 `cache/assets-dynamic/` 5 分钟短时代理，不入 `asset_cache`） | done |
 | 20 | `commands::list_custom_apps` | `rt.custom().list_custom_apps(include_archived)` | done |
 | 21 | `commands::save_custom_app` | `rt.custom().save_custom_app(item)` | done |
 | 22 | `commands::delete_custom_app` | `rt.custom().delete_custom_app(id)` | done |
@@ -517,7 +517,7 @@
 | 28 | `commands::get_custom_app_pr_payload` | `rt.custom().get_custom_app_pr_payload(id)` | done |
 | 29 | `commands::get_license_allowlist` | `rt.custom().get_license_allowlist()` | done |
 | 30 | `commands::get_installed_apps` | `rt.installer().get_installed_apps()` | done |
-| 31 | `commands::install_app` | `rt.installer().install_app(app_id, asset_name, custom_install_dir, allow_unverified)` | done |
+| 31 | `commands::install_app` | `rt.installer().install_app(req: InstallRequest)`（强类型 `InstallMode`：`Install` / `Update` / `Auto`） | done |
 | 32 | `commands::download_asset` | `rt.installer().download_asset(app_id, asset_name)` | done |
 | 33 | `commands::cancel_download` | `rt.installer().cancel_download(app_id)` | done |
 | 34 | `commands::show_file_in_folder` | `rt.installer().show_file_in_folder(path)` | done |
@@ -554,11 +554,11 @@
 | 65 | `commands::dismiss_watch_notification` | `rt.social().dismiss_watch_notification(app_id)` | done |
 | 66 | `commands::get_dismissed_watch_notifications` | `rt.social().get_dismissed_watch_notifications()` | done |
 | 67 | `commands::restore_watch_notification` | `rt.social().restore_watch_notification(app_id)` | done |
-| 68 | `commands::get_affinity_profile_summary` | `rt.social().get_affinity_profile_summary()` | done |
-| 69 | `commands::save_interest_seeds` | `rt.social().save_interest_seeds(categories)` | done |
-| 70 | `commands::dismiss_featured` | `rt.social().dismiss_featured(target, scope, app_id)` | done |
-| 71 | `commands::clear_feed_feedback` | `rt.social().clear_feed_feedback()` | done |
-| 72 | `commands::sync_affinity_signals` | `rt.social().sync_affinity_signals()` | done |
+| 68 | `commands::get_affinity_profile_summary` | `rt.social().get_affinity_profile_summary()`（`services::recommend` / `crate::recommend`） | done |
+| 69 | `commands::save_interest_seeds` | `rt.social().save_interest_seeds(categories)`（`services::recommend` / `crate::recommend`） | done |
+| 70 | `commands::dismiss_featured` | `rt.social().dismiss_featured(target, scope, app_id)`（`services::recommend` / `crate::recommend`） | done |
+| 71 | `commands::clear_feed_feedback` | `rt.social().clear_feed_feedback()`（`services::recommend` / `crate::recommend`） | done |
+| 72 | `commands::sync_affinity_signals` | `rt.social().sync_affinity_signals()`（`services::recommend` / `crate::recommend`） | done |
 | 73 | `commands::import_user_data` | `rt.social().import_user_data(json)` | done |
 | 74 | `commands::export_backup_file` | `rt.social().export_backup_to(path)`（另保留 `export_raw_backup_to(path, content)` 供纯 JSON 写出） | done |
 | 75 | `commands::get_developer_profile` | `rt.forge().get_developer_profile(developer)` | done |
@@ -601,16 +601,29 @@
 
 ---
 
-## 7. `main` 最新提交前端差异比对（`3ce119d..main`）
+## 7. `main` 跨分支同步比对（`b9820787..75eb5895` / `v0.2.7`）
 
-比对命令：`git diff --stat 3ce119d..main -- src/`（当前 `main` 最新提交为 `03e3ce4`）。
+比对命令：`git log --oneline --reverse b9820787..75eb5895`（`v0.2.7` 标签指向 `75eb5895`，共 13 笔提交，已全部完成同步或明确标注 N/A，零未闭环缺口）。
 
-自基线 `3ce119d` 分叉后，`main` 分支新增了 `045-unified-installer-update-engine`（`df4630d`、`03e3ce4`），涉及前端 `src/` 10 个文件（`+94 / -17` 行）：
+### 7.1 `main` 提交逐笔同步账本（13 / 13 已闭环）
 
-| `main` 改动路径 | 差异内容 | `gpui` 分支处理结论 |
-|---|---|---|
-| `src/types/index.ts` | 新增 `InstallMode`（`'install' \| 'update'`）与 `InstallScope` 类型，并在 `InstalledApp` 新增可选字段 `install_scope?` | 留待后续跨分支同步 Issue 合入 `yezi-core` 统一安装引擎与 `yezi-gpui` 模型（Group 6 Issue 04 不修改业务实现） |
-| `src/services/api/installer.ts` | `installApp(...)` 新增可选 `mode?: InstallMode` 参数 | 同上，同步 `InstallerFacade::install_app` 签名时一并对齐 |
-| `src/app/hooks/useInstallState.ts`、`src/app/hooks/useUpdatesState.ts` | 更新动作向后端传递 `mode: 'update'` | 同上，后续 `AppStore` 更新派发一并传入 `InstallMode::Update` |
-| `src/App.deepLinkInstallGuard.test.tsx`、`src/app/hooks/{useInstallState,useMyAppsState,useUpdatesState}.test.tsx` | 更新调用参数断言适配 `mode` | 同步后在对应 Rust 单元测试中补充断言 |
-| `src/demo/handlers/{installer.ts,demoStore.test.ts}` | Live Demo 模拟器适配 `install_scope` / `mode` | `gpui` 分支已移除 `src/demo/`，无需移植 |
+| `main` 提交 | 改动摘要 | `gpui` 分支同步结论 | 状态 |
+|---|---|---|---|
+| `df4630d`、`9d098a3`、`6d14c8a` | 统一安装与原位更新引擎、`InstallMode` / `InstallScope`、PE 静态嗅探、zip-slip 守卫与 ADR-0035 | 已随 `gpui-sync-01`（`dc2d168`、`6b44db0`、`f2e1812`）与 SQLite v11 同步闭环；`src/demo/` 为 N/A | done |
+| `ccb0e75` | 统一应用数据与日志到配置目录，WebView 目录仅留缓存 | 已随 `44f74c1` 同步闭环（GPUI 无 WebView 缓存目录） | done |
+| `7f7ecd9` | README 缓存世代一致性、TTL 旁路、OAuth 清理与刷新竞态修复 | 已随 `gpui-sync-03`（`e831cd9`、`84149df`）同步闭环 | done |
+| `0b8de1d` | README macOS 徽标与 `.dmg` 下载说明 | 已随 `40809b9` 同步闭环 | done |
+| `fa279c1`、`f1840dc` | 500KB 安装包体积门禁、用户配置模板自动生成、解锁 `catalog.submit_issue_url`、详情 TTL 兜底与 `config.toml` 测试解耦 | 已随 `gpui-sync-02`（`56c3d17`、`fbd3e42`）同步闭环 | done |
+| `dae3e38`、`254bc1c`、`7616add` | `recommend/` 推荐引擎抽离、移除 `HeroBanner` 同分类 peers 条、设置页重选/清空兴趣方向（`InterestChips` / `AffinityInterestsRow`） | 已随 `gpui-sync-04`（`2179bfa`、`b16ee1f`）同步闭环 | done |
+| `1a17b7e` | 动态徽章 Rust 短时代理与前端 CSP 收紧 | 动态徽章后端短时代理（`DynamicAssetCache` / `cache/assets-dynamic/`）与 `ShareBadgeModal` 预览已随 `gpui-sync-03`（`e831cd9`、`84149df`）同步闭环；Tauri WebView CSP 对原生 GPUI 为 N/A（由 `static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client` 静态守卫保证） | done |
+| `75eb589` | `asset_fetch` clippy `filter_map_bool_then` 与全仓 `rustfmt` 清理 | 已随 `gpui-sync-02/03/04` 同步闭环 | done |
+
+### 7.2 基线后 `main` 新增前端文件映射（`3ce119d..75eb5895`）
+
+| `main` 新增路径 | 目标 GPUI 模块 / 处理方式 | 对标 SHA | 状态 |
+|---|---|---|---|
+| `src/components/InterestChips.tsx` | `crates/yezi-gpui/src/components/interest_chips.rs` | `75eb5895` | done |
+| `src/components/AffinityInterestsRow.tsx` | `crates/yezi-gpui/src/views/settings/affinity_interests_row.rs` | `75eb5895` | done |
+| `src/demo/**` 同步改动 | Live Demo 与 Tauri mock 在 `gpui` 分支已移除，无需移植 | `75eb5895` | retired |
+
+> 注：`main` 在 `v0.2.7`（`75eb5895`）之后新增了独立样式提交 `14b943a`（`style(ui): remove AI-template look across all pages`），位于本轮 `gpui-sync-01..05`（对标 `v0.2.7` / `75eb5895`）基线之后，留待下一同步周期评估。

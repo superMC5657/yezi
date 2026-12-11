@@ -1,6 +1,6 @@
 # Feature Spec: 推荐引擎模块抽离与精选/设置画像体验对齐
 
-> 状态：Ready for Implementation
+> 状态：Implemented
 > 对标 `main` 提交：`254bc1c0`、`dae3e38e`、`7616add3`、`75eb5895`（`recommend` 模块 clippy/fmt 清理）
 > 关联契约：`CONTEXT.md`（本地亲和度画像、推荐货架、兴趣种子、本地隐私数据看板、相似开源项目）、ADR-0023、ADR-0024、ADR-0030、ADR-0031
 
@@ -26,9 +26,9 @@
 
 | 编号 | 工单 | 依赖 | 状态 |
 | --- | --- | --- | --- |
-| `01` | [`yezi-core` 抽离独立 `recommend/` 模块与 `services/recommend.rs`](./issues/01-core-extract-recommend-module-and-service.md) | — | `ready-for-agent` |
-| `02` | [`yezi-gpui` 移除精选页 `HeroBanner` 同类应用小图标条](./issues/02-gpui-remove-hero-banner-peers-strip.md) | — | `ready-for-agent` |
-| `03` | [`yezi-gpui` 共享 `InterestChips` 与设置页重选/清空兴趣方向](./issues/03-gpui-settings-interest-directions-and-shared-chips.md) | — | `ready-for-agent` |
+| `01` | [`yezi-core` 抽离独立 `recommend/` 模块与 `services/recommend.rs`](./issues/01-core-extract-recommend-module-and-service.md) | — | `resolved` |
+| `02` | [`yezi-gpui` 移除精选页 `HeroBanner` 同类应用小图标条](./issues/02-gpui-remove-hero-banner-peers-strip.md) | — | `resolved` |
+| `03` | [`yezi-gpui` 共享 `InterestChips` 与设置页重选/清空兴趣方向](./issues/03-gpui-settings-interest-directions-and-shared-chips.md) | — | `resolved` |
 
 > 注：本 Spec 下 3 个工单互不阻塞，可并行推进（仅注意 Issue 01 若调整了 `AffinityProfileSummary` 导出路径，Issue 03 同步导入路径即可）。
 
