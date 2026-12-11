@@ -17,6 +17,7 @@ pub mod fixtures {
             version_source: VersionSource::Auto,
             installed_at: 1700000000,
             install_method: "msi".to_string(),
+            install_scope: None,
             install_path: "C:\\Program Files\\RustDesk".to_string(),
             asset_name: "rustdesk-1.2.6.msi".to_string(),
             asset_sha256: "abcdef1234567890".to_string(),

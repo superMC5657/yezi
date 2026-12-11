@@ -283,7 +283,7 @@ pub struct DownloadRequest<'a> {
 }
 
 async fn download_with_event_hub(
-    hub: &crate::events::EventHub,
+    hub: Option<&crate::events::EventHub>,
     registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
@@ -306,7 +306,9 @@ async fn download_with_event_hub(
             if let Some(reg) = registry {
                 reg.record_progress(&payload);
             }
-            payload.emit(hub);
+            if let Some(hub) = hub {
+                payload.emit(hub);
+            }
         },
     )
     .await
@@ -317,7 +319,7 @@ pub async fn download_with_progress(
     hub: &crate::events::EventHub,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, None, req, None).await
+    download_with_event_hub(Some(hub), None, req, None).await
 }
 
 /// 支持协同取消的下载通道（供服务层登记句柄后调用）。
@@ -326,7 +328,7 @@ pub async fn download_with_progress_cancellable(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, None, req, Some(cancel_rx)).await
+    download_with_event_hub(Some(hub), None, req, Some(cancel_rx)).await
 }
 
 /// 支持协同取消与 [`DownloadRegistry::snapshot`] 同步追踪的下载通道。
@@ -336,7 +338,17 @@ pub async fn download_with_progress_tracked(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, Some(registry), req, Some(cancel_rx)).await
+    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx)).await
+}
+
+/// 支持可选 [`EventHub`] 与 [`DownloadRegistry`] 的下载入口（供 `InstallEngine` 与无事件测试共用）。
+pub(crate) async fn download_with_progress_opt(
+    hub: Option<&crate::events::EventHub>,
+    registry: Option<&DownloadRegistry>,
+    req: DownloadRequest<'_>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<(PathBuf, String), String> {
+    download_with_event_hub(hub, registry, req, cancel_rx).await
 }
 
 #[cfg(test)]

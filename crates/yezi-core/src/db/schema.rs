@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 10;
+const CURRENT_USER_VERSION: i64 = 11;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -63,6 +63,7 @@ impl Database {
                 version_source TEXT NOT NULL DEFAULT 'auto',
                 installed_at INTEGER NOT NULL,
                 install_method TEXT NOT NULL,
+                install_scope TEXT NOT NULL DEFAULT '',
                 install_path TEXT NOT NULL,
                 asset_name TEXT NOT NULL,
                 asset_sha256 TEXT NOT NULL,
@@ -466,6 +467,11 @@ impl Database {
             "ALTER TABLE installed_apps ADD COLUMN version_source TEXT NOT NULL DEFAULT 'auto'",
         )?;
         self.ensure_column(
+            "installed_apps",
+            "install_scope",
+            "ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
             "app_details",
             "is_private",
             "ALTER TABLE app_details ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
@@ -502,6 +508,7 @@ impl Database {
                 7 => self.migrate_v7_to_v8()?,
                 8 => self.migrate_v8_to_v9()?,
                 9 => self.migrate_v9_to_v10()?,
+                10 => self.migrate_v10_to_v11()?,
                 other => {
                     return Err(rusqlite::Error::SqliteFailure(
                         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -628,6 +635,24 @@ impl Database {
 
     /// v9 → v10：新增独立 `ui_prefs` 键空间表（幂等建表，基底 DDL 已同步声明）。
     fn migrate_v9_to_v10(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ui_prefs (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+    }
+
+    /// v10 → v11：双分支兼容收口。
+    /// `main`（Tauri v0.2.5–v0.2.7）用 v10 新增 `install_scope`，`gpui` preview 用 v10 新增 `ui_prefs`；
+    /// 此迁移幂等确保二者同时存在，使两条 v10 支路均无损汇聚至 v11。
+    fn migrate_v10_to_v11(&self) -> Result<()> {
+        self.ensure_column(
+            "installed_apps",
+            "install_scope",
+            "ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT ''",
+        )?;
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS ui_prefs (
                 key TEXT PRIMARY KEY,

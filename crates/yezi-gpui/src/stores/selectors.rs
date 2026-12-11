@@ -910,6 +910,7 @@ mod installed_rows_tests {
             version_source: VersionSource::Auto,
             installed_at: 0,
             install_method: method.to_string(),
+            install_scope: None,
             install_path: path.to_string(),
             asset_name: String::new(),
             asset_sha256: String::new(),

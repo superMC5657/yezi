@@ -151,6 +151,51 @@ pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
     default_portable_base_dir().join(sanitize_dir_name(app_id))
 }
 
+/// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
+pub fn resolve_owned_portable_dirs(
+    app_id: &str,
+    custom_portable_dir: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(base) = custom_portable_dir {
+        let trimmed = base.trim();
+        if !trimmed.is_empty() {
+            dirs.push(dirs_or_fallback_with_base(app_id, Some(trimmed)));
+        }
+    }
+    let default_dir = dirs_or_fallback(app_id);
+    if !dirs.contains(&default_dir) {
+        dirs.push(default_dir);
+    }
+    dirs
+}
+
+/// 校验候选目录是否位于 YeZi 自建的隔离便携目录内（规范化后逐级路径比较）。
+pub fn is_owned_portable_dir(candidate: &std::path::Path, owned_dir: &std::path::Path) -> bool {
+    let Ok(canon_candidate) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(canon_owned) = std::fs::canonicalize(owned_dir) else {
+        return false;
+    };
+    if canon_candidate.starts_with(&canon_owned) {
+        return true;
+    }
+    if cfg!(target_os = "windows") {
+        let cand = canon_candidate.to_string_lossy().to_lowercase();
+        let mut owned = canon_owned.to_string_lossy().to_lowercase();
+        while owned.ends_with('\\') || owned.ends_with('/') {
+            owned.pop();
+        }
+        if cand == owned {
+            return true;
+        }
+        cand.starts_with(&owned) && cand[owned.len()..].starts_with(['\\', '/'])
+    } else {
+        false
+    }
+}
+
 /// 当前用户桌面目录（`%USERPROFILE%\Desktop`，缺失时回退公共桌面）。
 #[cfg(target_os = "windows")]
 pub fn user_desktop_dir() -> PathBuf {
@@ -635,7 +680,7 @@ fn candidate_matches_install_path(cand: &RegUninstallCandidate, install_path: &s
     }
 
     // 3. UninstallString 主可执行文件父目录
-    let (uninst_exe, _) = super::executor::parse_uninstaller_command(&cand.uninstall_string);
+    let (uninst_exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
     if let Some(norm_exe) = normalize_win_path(&uninst_exe) {
         if let Some(uninst_dir) = parent_dir_of_norm(&norm_exe) {
             if dirs_overlap_strictly(&install_dir, &uninst_dir) {
@@ -695,6 +740,89 @@ fn select_uninstaller_from_candidates(
         .map(|c| c.uninstall_string.trim().to_string())
 }
 
+#[cfg(target_os = "windows")]
+fn collect_windows_uninstall_candidates() -> Vec<RegUninstallCandidate> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let targets = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+
+    let mut collected = Vec::new();
+    for (hive, subpath) in targets {
+        let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
+            continue;
+        };
+        for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
+            let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
+                continue;
+            };
+            let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
+                continue;
+            };
+            let uninst = uninst.trim().to_string();
+            if uninst.is_empty() {
+                continue;
+            }
+            collected.push(RegUninstallCandidate {
+                display_name: app_key
+                    .get_value::<String, _>("DisplayName")
+                    .unwrap_or_default(),
+                install_location: app_key.get_value::<String, _>("InstallLocation").ok(),
+                display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
+                uninstall_string: uninst,
+            });
+        }
+    }
+    collected
+}
+
+/// 探测 `system_import` 路径是否由系统安装包托管（Windows 卸载注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
+pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super::AssetKind>> {
+    let clean = install_path.trim().trim_matches('"');
+    if clean.is_empty() {
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = collect_windows_uninstall_candidates();
+        if let Some(hit) = candidates
+            .into_iter()
+            .find(|c| candidate_matches_install_path(c, clean))
+        {
+            let lower = hit.uninstall_string.to_ascii_lowercase();
+            let kind_hint = if lower.contains("msiexec") {
+                Some(super::AssetKind::Msi)
+            } else {
+                Some(super::AssetKind::SetupExe)
+            };
+            return Some(kind_hint);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((kind, _)) = super::platform::linux::resolve_package_owner_by_path(clean) {
+            return Some(Some(kind));
+        }
+    }
+
+    None
+}
+
 /// 自动嗅探或构造已安装应用的系统卸载命令行
 pub fn resolve_uninstaller_command(
     app_name: &str,
@@ -733,24 +861,6 @@ pub fn resolve_uninstaller_command_in(
     // 2. Windows 平台：动态查询注册表中的 UninstallString（优先 install_path 锚定，再安全 DisplayName 回退）
     #[cfg(target_os = "windows")]
     {
-        use winreg::enums::*;
-        use winreg::RegKey;
-
-        let targets = [
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-        ];
-
         let candidates: Vec<RegUninstallCandidate> = match registry {
             Some(entries) => entries
                 .iter()
@@ -767,37 +877,7 @@ pub fn resolve_uninstaller_command_in(
                     })
                 })
                 .collect(),
-            None => {
-                let mut collected = Vec::new();
-                for (hive, subpath) in targets {
-                    let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
-                        continue;
-                    };
-                    for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
-                        let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
-                            continue;
-                        };
-                        let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
-                            continue;
-                        };
-                        let uninst = uninst.trim().to_string();
-                        if uninst.is_empty() {
-                            continue;
-                        }
-                        collected.push(RegUninstallCandidate {
-                            display_name: app_key
-                                .get_value::<String, _>("DisplayName")
-                                .unwrap_or_default(),
-                            install_location: app_key
-                                .get_value::<String, _>("InstallLocation")
-                                .ok(),
-                            display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
-                            uninstall_string: uninst,
-                        });
-                    }
-                }
-                collected
-            }
+            None => collect_windows_uninstall_candidates(),
         };
 
         if let Some(hit) =
