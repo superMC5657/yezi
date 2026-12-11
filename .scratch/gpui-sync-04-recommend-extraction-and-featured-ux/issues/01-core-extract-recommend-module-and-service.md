@@ -1,6 +1,6 @@
 # Issue 01: `yezi-core` 抽离独立 `recommend/` 模块与 `services/recommend.rs`
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -39,8 +39,10 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `crates/yezi-core/src/github/affinity/`、`github/featured.rs`、`github/affinity_text.rs`、`github/catalog_feed_score.rs` 与 `services/catalog_featured.rs` 均已彻底迁出并删除；
-- [ ] `cargo test -p yezi-core recommend::`、`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过；
-- [ ] `CONTEXT.md` 与 ADR-0023 / 0024 / 0030 / 0031 中无失效的 `github/affinity` 旧路径。
+- [x] `crates/yezi-core/src/github/affinity/`、`github/featured.rs`、`github/affinity_text.rs`、`github/catalog_feed_score.rs` 与 `services/catalog_featured.rs` 均已彻底迁出并删除；
+- [x] `cargo test -p yezi-core recommend::`、`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过；
+- [x] `CONTEXT.md` 与 ADR-0023 / 0024 / 0030 / 0031 中无失效的 `github/affinity` 旧路径。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `2179bfa`, `b16ee1f`.

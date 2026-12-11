@@ -1,6 +1,6 @@
 # Issue 03: 全仓测试与 `config.toml` 字面量解耦
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 02
 
 ## Summary
@@ -39,7 +39,9 @@ Blocked by: 01, 02
 
 ## Acceptance Criteria
 
-- [ ] `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过；
-- [ ] `rg -n "gh-proxy\.com|37\)" crates/yezi-core/src/` 中不再残留脆弱的 `config.toml` 默认值硬编码测试断言（显式测试自定义镜像 URL 除外）。
+- [x] `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过；
+- [x] `rg -n "gh-proxy\.com|37\)" crates/yezi-core/src/` 中不再残留脆弱的 `config.toml` 默认值硬编码测试断言（显式测试自定义镜像 URL 除外）。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `56c3d17`, `fbd3e42`.

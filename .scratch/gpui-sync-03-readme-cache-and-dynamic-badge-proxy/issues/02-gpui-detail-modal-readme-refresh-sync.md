@@ -1,6 +1,6 @@
 # Issue 02: `yezi-gpui` 应用详情弹窗强制刷新与 README 变体协同防竞态
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## Summary
@@ -33,8 +33,10 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] `AppDetailModal` 触发 `force_refresh()` 时不会在主详情加载期间并发发出非强制 `get_readme_variants(false)`，主详情返回后正确触发 `get_readme_variants(true)`；
-- [ ] 空变体结果不锁死后续语言变体重试；切应用、OAuth 登出或 `DetailCacheInvalidate` 后无陈旧变体残留；
-- [ ] 新增 GPUI 单元/headless 测试覆盖上述刷新时序与竞态守卫，`cargo test -p yezi-gpui` 全部通过。
+- [x] `AppDetailModal` 触发 `force_refresh()` 时不会在主详情加载期间并发发出非强制 `get_readme_variants(false)`，主详情返回后正确触发 `get_readme_variants(true)`；
+- [x] 空变体结果不锁死后续语言变体重试；切应用、OAuth 登出或 `DetailCacheInvalidate` 后无陈旧变体残留；
+- [x] 新增 GPUI 单元/headless 测试覆盖上述刷新时序与竞态守卫，`cargo test -p yezi-gpui` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `e831cd9`, `84149df`.

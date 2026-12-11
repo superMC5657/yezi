@@ -1,6 +1,6 @@
 # Issue 03: `yezi-core` 动态徽章短时代理（5 分钟 TTL、有界临时缓存、不入库）
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -35,12 +35,14 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `asset_fetch.rs` 新增/更新单测覆盖：
+- [x] `asset_fetch.rs` 新增/更新单测覆盖：
   - 动态徽章 URL（含无后缀 `img.shields.io/badge/...` 返回 SVG 及带 `.png` 后缀）首次请求命中上游并返回 `cache/assets-dynamic/` 本地有效文件路径；
   - 5 分钟 TTL 内二次请求零上游命中，且 `cache/assets/` 持久目录与 `asset_cache` DB 表零写入；
   - 并发同 URL 请求仅触发 1 次上游拉取（单飞去重）；
   - TTL 过期、超过条目/字节上限淘汰及失败 URL 正确清理与返回错误；
   - 启动期 `purge_dynamic_asset_dir` 清理遗留临时文件；
-- [ ] `cargo test -p yezi-core github::asset_fetch` 与 `cargo clippy -p yezi-core --all-targets -- -D warnings` 全部通过。
+- [x] `cargo test -p yezi-core github::asset_fetch` 与 `cargo clippy -p yezi-core --all-targets -- -D warnings` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `e831cd9`, `84149df`.

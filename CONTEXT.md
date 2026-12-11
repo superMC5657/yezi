@@ -1,6 +1,6 @@
 # CONTEXT.md: YeZi 领域模型与核心契约
 
-本项目为 **YeZi**，一个基于 **Rust + GPUI** 构建的轻量级跨平台开源应用商店（Workspace 为 `crates/yezi-core` + `crates/yezi-gpui` + `xtask`；界面遵循 Linear 去彩单色设计体系，依托 `gpui` / `gpui-component` 与嵌入式单色矢量 SVG 图标，不要求 Acrylic/品牌蓝）。
+本项目为 **YeZi**，一个基于 **Rust + GPUI** 构建的轻量级跨平台开源应用商店（Workspace 为 `crates/yezi-core` + `crates/yezi-gpui` + `xtask`；界面遵循 Linear 去彩单色设计体系，依托 `gpui` / `gpui-component` 与嵌入式单色矢量 SVG 图标，不要求 Acrylic/品牌蓝，详见 ADR-0036）。
 
 ---
 
@@ -97,7 +97,7 @@
    - 本地 SQLite (`yezi.db`) 维护 TTL 与 HTTP ETag 304 条件请求缓存（ADR-0007）；趋势榜、Star 列表与在线搜索的 SQLite 列表快照仅存有序 id 索引，未收录应用的卡片与平台由 `repo_card_cache` 跨重启承接（表结构以 `db/schema.rs::init_schema` 为准）；账号私有快照与凭据相关 ETag 随登出或 401 失效经 `oauth::revoke_oauth_session` 清除（ADR-0026、ADR-0027）。
    - 网络层运行期动态读取操作系统代理（Windows 注册表 / GNOME / macOS），按代理签名复用并热重建连接池，传输失败时自动重探（ADR-0025）；下载加速镜像仅重写资产下载 URL（官方默认清单为唯一非安装包回退例外），校验清单 `checksums.txt` 绝不经镜像。
    - 本地状态（已安装记录、设置、界面偏好 `ui_prefs`、主机速率、令牌 `host_tokens`、更新规则、关注、仓库信号与足迹）均保存在本地 SQLite，令牌威胁模型见 ADR-0020；文档不记具体实现数值与阈值，以配置和源码常量为准。
-   - `yezi-gpui` 经 `CoreRuntime` 门面与强类型 `CoreEvent` 事件总线与 `yezi-core` 进程内直接通信，界面视图层禁止直接引入 `reqwest` 或绕过 `AppStore` 发起网络调用。
+   - `yezi-gpui` 经 `CoreRuntime` 门面与强类型 `CoreEvent` 事件总线与 `yezi-core` 进程内直接通信，界面视图层禁止直接引入 `reqwest` 或绕过 `AppStore` 发起网络调用（详见 ADR-0036）。
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）；客户端自更新包强制校验 minisign 签名（`yezi_core::self_update::verify`）。
 4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
@@ -118,5 +118,5 @@
    - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
     - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `crates/yezi-core/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，统一经 `CoreEvent::IconReady` 发射（level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
-    - 前端图标写入收口于 `crates/yezi-gpui/src/stores/icon_store.rs`（`AppStore` 单一订阅 `CoreEvent::IconReady` 后按通道门控并扇出列表与镜像）；未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以本地绝对路径渲染（`IconStore` / `AssetImageCache`），失败直接回退首字母徽章或透明占位，严禁客户端直接发起远端图片请求（ADR-0025）。
+    - 前端图标写入收口于 `crates/yezi-gpui/src/stores/icon_store.rs`（`AppStore` 单一订阅 `CoreEvent::IconReady` 后按通道门控并扇出列表与镜像）；未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以本地绝对路径渲染（`IconStore` / `AssetImageCache`），动态徽章（`shields.io` / `camo` / `workflow` 等）经后端 `DynamicAssetCache` 落盘至 `cache/assets-dynamic/` 短时临时代理（绝不写入持久 `asset_cache` 表），失败直接回退首字母徽章、仿制徽章或透明占位，严禁客户端直接发起远端图片请求（ADR-0025）。
     - `SearchStore` 与 `RepoEnrichCache` 协同维护有序分页 id 索引与共享富卡池（持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsert_from_detail` 单点合入）；详情页走全层级（L1–L4）图标探测。

@@ -1,6 +1,6 @@
 # YeZi Feature Specs & Issue Tracker 目录索引
 
-> 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **44 个特性与治理专题**及其演进取舍。
+> 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **44 个主线特性与治理专题**、**GPUI 原生桌面迁移专题（6 组 + 复审）** 以及 **`main` `v0.2.7` 跨分支同步专题（`gpui-sync-01..05`）**。
 
 ---
 
@@ -62,6 +62,27 @@
 | **#42** | Phase 9: 全仓审计与纳管重塑 | [`042-custom-scan-paths-and-node-pm`](./042-custom-scan-paths-and-node-pm/spec.md) | 自定义本地扫描路径、内置便携回扫与 Node 全局包管理器纳管 | 2026-12-01 | `b315d97` | ADR-0004, 0028, 0033 | 6 / 6 已落地（工单仍标 `ready-for-agent`） |
 | **#43** | Phase 9: 全仓审计与纳管重塑 | [`043-developer-profile-redesign`](./043-developer-profile-redesign/spec.md) | 开发者主页二级视图重设计、GitHub 关注与账号权限分化 | 2026-12-04 | `ab2b0be` | ADR-0008, 0020 | 5 / 5 Resolved |
 | **#44** | Phase 10: 下载管理 | [`044-my-apps-downloads-tab-and-cancel`](./044-my-apps-downloads-tab-and-cancel/spec.md) | 「我的应用」下载分页与「应用详情」协同取消下载 | 2026-12-05 | `dc3088d` | ADR-0001, 0004, 0010, 0022 | 5 / 5 Resolved |
+
+---
+
+## GPUI 原生迁移与 `main` `v0.2.7` 跨分支同步专题
+
+> 总路线图见 [`gpui-migration/map.md`](./gpui-migration/map.md)，前端/后端/测试全量对照账本见 [`gpui-migration/parity-ledger.md`](./gpui-migration/parity-ledger.md)（已对标 `main` `75eb5895` / `v0.2.7`）。另：`main` 提交 `ccb0e75`（配置与日志目录统一）已直接以 `44f74c1` 合入 `gpui` 分支。
+
+| 专题标识 | 阶段 | Spec 目录 | 主题说明 | 核心 Commit | 关联决策 (ADR) | 状态 |
+| :---: | :--- | :--- | :--- | :---: | :---: | :---: |
+| **GPUI-01** | GPUI 迁移 | [`gpui-01-core-decoupling`](./gpui-01-core-decoupling/spec.md) | 仓库瘦身、`yezi-core` 解耦、事件总线、服务门面、日志与自更新 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0036 | 5 / 5 Resolved |
+| **GPUI-02** | GPUI 迁移 | [`gpui-02-design-system-and-shell`](./gpui-02-design-system-and-shell/spec.md) | GPUI 能力验证、D4 主题、i18n/SVG、共享原语、Store 与壳层 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0036 | 6 / 6 Resolved |
+| **GPUI-03** | GPUI 迁移 | [`gpui-03-discovery-views`](./gpui-03-discovery-views/spec.md) | 精选 / 搜索 / 最新 / 分类 / 趋势 / 广场视图 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0021, 0023, 0029 | 5 / 5 Resolved |
+| **GPUI-04** | GPUI 迁移 | [`gpui-04-management-and-settings`](./gpui-04-management-and-settings/spec.md) | 我的应用 / 收藏关注 Star / 收录页 / 设置 6 分组 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0008, 0017, 0022 | 4 / 4 Resolved |
+| **GPUI-05** | GPUI 迁移 | [`gpui-05-modals-and-rich-flows`](./gpui-05-modals-and-rich-flows/spec.md) | 9 弹窗 + 安装门禁、Markdown、深链与单实例 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0030, 0036 | 6 / 6 Resolved |
+| **GPUI-06** | GPUI 迁移 | [`gpui-06-packaging-cutover-and-verification`](./gpui-06-packaging-cutover-and-verification/spec.md) | `xtask` 三平台打包签名、CI/CD、通道切换与升级桥 | 见 [`map.md`](./gpui-migration/map.md) | ADR-0032, 0036 | 4 / 4 Resolved |
+| **GPUI-REV** | GPUI 复审 | [`gpui-review-2026-12-07`](./gpui-review-2026-12-07/execution-plan.md) | GPUI 全仓复审与 17 项代码/文档修复（工单 18 为人工实机基准） | `63f400d..9d82d1b` | ADR-0036 | 17 / 18 Resolved |
+| **SYNC-01** | `v0.2.7` 同步 | [`gpui-sync-01-unified-installer-engine`](./gpui-sync-01-unified-installer-engine/spec.md) | 统一安装与原位更新引擎、`InstallMode`/`InstallScope`、PE 嗅探与 SQLite v11 | `dc2d168`, `6b44db0` | ADR-0004, 0035 | 6 / 6 Resolved |
+| **SYNC-02** | `v0.2.7` 同步 | [`gpui-sync-02-config-ttl-and-size-gate`](./gpui-sync-02-config-ttl-and-size-gate/spec.md) | 用户配置模板自动生成、500KB 安装包门禁、TTL 兜底与测试解耦 | `56c3d17`, `fbd3e42` | ADR-0007, 0034 | 3 / 3 Resolved |
+| **SYNC-03** | `v0.2.7` 同步 | [`gpui-sync-03-readme-cache-and-dynamic-badge-proxy`](./gpui-sync-03-readme-cache-and-dynamic-badge-proxy/spec.md) | README 缓存世代一致性、刷新竞态保护与动态徽章 Rust 短时代理 | `e831cd9`, `84149df` | ADR-0007, 0025 | 4 / 4 Resolved |
+| **SYNC-04** | `v0.2.7` 同步 | [`gpui-sync-04-recommend-extraction-and-featured-ux`](./gpui-sync-04-recommend-extraction-and-featured-ux/spec.md) | `recommend/` 引擎抽离、HeroBanner 简化与设置页重选/清空兴趣方向 | `2179bfa`, `b16ee1f` | ADR-0023, 0024, 0030, 0031 | 3 / 3 Resolved |
+| **SYNC-05** | `v0.2.7` 同步 | [`gpui-sync-05-governance-adr-version-and-ledger`](./gpui-sync-05-governance-adr-version-and-ledger/spec.md) | ADR-0035/0036 编号消歧、工作区对齐 `0.2.7`、账本刷新与全量回归签收 | 本次收口提交 | ADR-0035, 0036 | 3 / 3 Resolved |
 
 ---
 

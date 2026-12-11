@@ -1,6 +1,6 @@
 # Feature Spec: 配置覆写模板自动生成、安装包 500KB 门禁、TTL 兜底修复与测试解耦
 
-> 状态：Ready for Implementation
+> 状态：Implemented
 > 对标 `main` 提交：`fa279c1c`、`f1840dce`、`75eb5895`（部分配置与测试清理）
 > 关联契约：`CONTEXT.md`（统一配置中枢、缓存生存时效、构建资产）、ADR-0007、ADR-0034
 
@@ -40,9 +40,9 @@
 
 | 编号 | 工单 | 依赖 | 状态 |
 | --- | --- | --- | --- |
-| `01` | [用户 `config.toml` 覆写模板生成、条件重定基与解锁 `catalog.submit_issue_url`](./issues/01-user-config-template-and-conditional-rebase.md) | — | `ready-for-agent` |
-| `02` | [可配置 500KB 安装包体积门禁与 `detail_cache_ttl_minutes` 兜底修复](./issues/02-configurable-installer-size-gate-and-detail-ttl-fix.md) | — | `ready-for-agent` |
-| `03` | [全仓测试与 `config.toml` 字面量解耦](./issues/03-decouple-config-toml-test-literals.md) | `01`, `02` | `ready-for-agent` |
+| `01` | [用户 `config.toml` 覆写模板生成、条件重定基与解锁 `catalog.submit_issue_url`](./issues/01-user-config-template-and-conditional-rebase.md) | — | `resolved` |
+| `02` | [可配置 500KB 安装包体积门禁与 `detail_cache_ttl_minutes` 兜底修复](./issues/02-configurable-installer-size-gate-and-detail-ttl-fix.md) | — | `resolved` |
+| `03` | [全仓测试与 `config.toml` 字面量解耦](./issues/03-decouple-config-toml-test-literals.md) | `01`, `02` | `resolved` |
 
 ---
 

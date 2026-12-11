@@ -1,6 +1,6 @@
 # Issue 01: 用户 `config.toml` 覆写模板生成、条件重定基与解锁 `catalog.submit_issue_url`
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -41,9 +41,11 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `render_user_config_template` 生成的模板可被 `toml::from_str` 解析为空表、不含 `[compile_locks]`/`[app]`/`[updater]`/`[license_gate]`/`[launchpad]`/`[trends]`/`[site]`，且包含可覆写的 `# submit_issue_url = ...`；
-- [ ] `ensure_user_config_file_in` 对不存在目录能建目录写文件，对已存在文件零覆写；
-- [ ] 外部 `config.toml` 未显式写 `catalog.local_path` 时保持编译期默认相对路径不被重定基；显式声明且未锁定时正确锚定至 `config_dir`；
-- [ ] `cargo test -p yezi-core config::` 全部通过。
+- [x] `render_user_config_template` 生成的模板可被 `toml::from_str` 解析为空表、不含 `[compile_locks]`/`[app]`/`[updater]`/`[license_gate]`/`[launchpad]`/`[trends]`/`[site]`，且包含可覆写的 `# submit_issue_url = ...`；
+- [x] `ensure_user_config_file_in` 对不存在目录能建目录写文件，对已存在文件零覆写；
+- [x] 外部 `config.toml` 未显式写 `catalog.local_path` 时保持编译期默认相对路径不被重定基；显式声明且未锁定时正确锚定至 `config_dir`；
+- [x] `cargo test -p yezi-core config::` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `56c3d17`, `fbd3e42`.

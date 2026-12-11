@@ -1,7 +1,7 @@
 # YeZi 桌面端迁移至纯 GPUI 总路线图（GPUI Migration Master Map）
 
 > 状态：Implemented — 6 组 Spec、30 个 Issue 已全部落地，`gpui-review-2026-12-07` 复审工单 01–17 已收口；§6 真机实测基准待人工工单 18 补录。
-> 关联契约：`CONTEXT.md`（D1–D10 架构原则与领域词汇表）、`docs/count-display.md`、`docs/notifications.md`、`docs/logging.md`、`docs/adr/0001`–`0034`。
+> 关联契约：`CONTEXT.md`（D1–D10 架构原则与领域词汇表）、`docs/count-display.md`、`docs/notifications.md`、`docs/logging.md`、`docs/adr/0001`–`0036`。
 > **ADR 冲突声明**：_Contradicts ADR-0001 (Tauri 2 + React 19 desktop frontend architecture), worth reopening because native Rust + GPUI removes WebView/JSON-IPC/base64-icon overhead and unifies domain types in one Cargo workspace; superseded on the `gpui` branch by `ADR-0036`._
 
 ---
@@ -110,5 +110,5 @@ yezi/
   - macOS / Linux 实机体积、冷启动、RSS 与 400 行滚动帧率待对应 CI / 平台机器实测补录。
 - **治理与升级桥验证**：
   - `ADR-0036` 已发布并取代 `ADR-0001`；`CONTEXT.md`、`AGENTS.md`、`README*.md`、`CONTRIBUTING.md`、`docs/{count-display,notifications,logging}.md` 已同步为 `gpui` 分支现状（零死链）。
-  - `parity-ledger.md` 视图账本（238 项）与测试账本（158 项）零 `todo` 行；已记录 `3ce119d..main`（`045-unified-installer-update-engine`）前端差异。
-  - Tauri v0.2.4 脱敏数据库夹具（`crates/yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.db`）经 `crates/yezi-core/tests/tauri_upgrade_bridge.rs` 验证全部领域数据可读、`ui_prefs` 幂等建表兼容；`[app].channel` 保持 `"preview"`，待维护者执行 Issue 03 实机升级桥验证后决定是否切换 `stable`。
+  - `parity-ledger.md` 视图账本（238 项）与测试账本（158 项）零 `todo` 行；§7 已刷新至 `main` `75eb5895`（`v0.2.7`）并登记全部跨分支同步闭环结论。
+  - Tauri v0.2.4 脱敏数据库夹具（`crates/yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.db`）经 `crates/yezi-core/tests/tauri_upgrade_bridge.rs` 验证 `v9`、`v10-main`（含 `install_scope` 无 `ui_prefs`）与 `v10-gpui`（含 `ui_prefs` 无 `install_scope`）三路径无损升级至 `v11`，全部领域数据可读、`ui_prefs` 与 `installed_apps.install_scope` 幂等收敛；`[app].channel` 保持 `"preview"`，待维护者执行实机升级桥验证后决定是否切换 `stable`。

@@ -1,6 +1,6 @@
 # Issue 02: 统一安装/更新规划器与资产形态亲和选包
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## Summary
@@ -32,8 +32,10 @@ Blocked by: 01
 
 ## Acceptance Criteria
 
-- [ ] `installer/plan.rs` 零阻塞 I/O 或全局状态依赖，全部跨平台分支（Windows / macOS / Linux）在任意宿主机均可运行单测；
-- [ ] `cargo test -p yezi-core installer::plan` 与 `cargo test -p yezi-core installer::paths` 全部通过（覆盖新装、原地更新、共享目录保护、Scoop/Homebrew 保护、资产形态亲和选包与跨平台路径分隔符）；
-- [ ] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
+- [x] `installer/plan.rs` 零阻塞 I/O 或全局状态依赖，全部跨平台分支（Windows / macOS / Linux）在任意宿主机均可运行单测；
+- [x] `cargo test -p yezi-core installer::plan` 与 `cargo test -p yezi-core installer::paths` 全部通过（覆盖新装、原地更新、共享目录保护、Scoop/Homebrew 保护、资产形态亲和选包与跨平台路径分隔符）；
+- [x] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).
