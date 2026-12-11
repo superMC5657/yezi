@@ -223,6 +223,20 @@ impl SingleClassification {
     }
 }
 
+/// 判断 Windows `.exe` stem（已剥离 `.exe`）是否携带显式安装向导关键词。
+pub fn has_explicit_installer_keyword(stem_lower: &str) -> bool {
+    const KEYWORDS: &[&str] = &["setup", "installer", "install", "bootstrapper", "websetup"];
+    if KEYWORDS.iter().any(|kw| contains_word(stem_lower, kw)) {
+        return true;
+    }
+    if stem_lower.ends_with(".paf") || stem_lower.contains(".paf.") {
+        return true;
+    }
+    stem_lower
+        .split(['-', '_', '.'])
+        .any(|seg| seg.ends_with("setup") || seg.ends_with("installer"))
+}
+
 /// 阶段 1：对单个资产文件名做纯词法分类与置信度标注。
 pub fn classify_single(filename: &str) -> SingleClassification {
     let name_lower = filename.to_lowercase();
@@ -242,15 +256,25 @@ pub fn classify_single(filename: &str) -> SingleClassification {
             arch_match.explicit,
         )
     } else if n.ends_with(".exe") {
+        let is_explicit_portable = !has_explicit_installer_keyword(stem)
+            && (stem.ends_with("-portable")
+                || stem.ends_with("_portable")
+                || stem.ends_with(".portable")
+                || contains_word(stem, "portable"));
+        let exe_kind = if is_explicit_portable {
+            AssetKind::PortableBinary
+        } else {
+            AssetKind::SetupExe
+        };
         (
-            AssetKind::SetupExe,
+            exe_kind,
             false,
             DetectedOs::Windows,
             OsConfidence::Hard,
             arch_match.arch,
             arch_match.explicit,
         )
-    } else if n.ends_with(".msix") {
+    } else if n.ends_with(".msix") || n.ends_with(".msixbundle") {
         (
             AssetKind::Other,
             true,

@@ -12,6 +12,8 @@ mod queries;
 mod settings;
 mod startup;
 
+#[cfg(test)]
+pub(crate) use install::install_mode_for_update_flag;
 pub use platform::PlatformBackfillOutcome;
 pub use queries::AppCardState;
 

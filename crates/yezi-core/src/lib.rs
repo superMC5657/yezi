@@ -49,6 +49,8 @@ pub struct AppState {
     pub startup_catalog_synced: std::sync::atomic::AtomicBool,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
     pub downloads: crate::installer::DownloadRegistry,
+    /// 按 canonical `app_id` 的安装/更新/卸载并发互斥锁。
+    pub install_locks: crate::installer::InstallLockRegistry,
     /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析）。
     pub data_dir: PathBuf,
     /// 实例级强类型领域事件总线。
@@ -75,6 +77,7 @@ impl AppState {
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
+            install_locks: crate::installer::InstallLockRegistry::new(),
             data_dir,
             events,
             signals,

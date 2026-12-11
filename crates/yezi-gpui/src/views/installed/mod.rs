@@ -1037,6 +1037,7 @@ mod tests {
             version_source: VersionSource::Manual,
             installed_at: 1000,
             install_method: "portable_zip".to_string(),
+            install_scope: None,
             install_path: format!("C:\\Apps\\{name}.exe"),
             asset_name: format!("{name}.zip"),
             asset_sha256: String::new(),

@@ -380,6 +380,7 @@ mod tests {
             version_source: source,
             installed_at,
             install_method: method.to_string(),
+            install_scope: None,
             install_path: format!("C:\\Apps\\{name}.exe"),
             asset_name: format!("{name}.zip"),
             asset_sha256: String::new(),

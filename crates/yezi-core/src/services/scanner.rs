@@ -144,9 +144,9 @@ impl ImportKind {
             let install_path = req.install_path.as_deref().unwrap_or("");
             let path = std::path::Path::new(install_path.trim().trim_matches('"'));
             let in_owned_dir =
-                super::installer_uninstall::resolve_owned_portable_dirs(app_id, portable_dir)
+                crate::installer::paths::resolve_owned_portable_dirs(app_id, portable_dir)
                     .iter()
-                    .any(|owned| super::installer_uninstall::is_owned_portable_dir(path, owned));
+                    .any(|owned| crate::installer::paths::is_owned_portable_dir(path, owned));
             if in_owned_dir {
                 return Ok(Self::Portable);
             }
@@ -190,8 +190,14 @@ fn prepare_import_records(
     for (app_id, kind, req) in validated {
         let (icon, icon_bg) = lookup_icon(&app_id);
         let raw_install_path = req.install_path.unwrap_or_default();
-        let (install_method, install_path, asset_name, asset_sha256, uninstall_command) = match kind
-        {
+        let (
+            install_method,
+            install_scope,
+            install_path,
+            asset_name,
+            asset_sha256,
+            uninstall_command,
+        ) = match kind {
             ImportKind::NodePm { pm, pkg } => {
                 let uninst = req
                     .uninstall_command
@@ -199,6 +205,7 @@ fn prepare_import_records(
                     .unwrap_or_else(|| pm.manual_uninstall_command(&pkg));
                 (
                     pm.as_method().to_string(),
+                    Some(crate::installer::InstallScope::NodePm),
                     normalize_node_pm_install_path(&raw_install_path),
                     pkg,
                     "package_manager_managed".to_string(),
@@ -207,18 +214,31 @@ fn prepare_import_records(
             }
             ImportKind::Portable => (
                 "portable_zip".to_string(),
+                Some(crate::installer::InstallScope::YeziPortable),
                 raw_install_path,
                 "portable_detected".to_string(),
                 "system_verified".to_string(),
                 req.uninstall_command,
             ),
-            ImportKind::System => (
-                "system_import".to_string(),
-                raw_install_path,
-                "system_detected".to_string(),
-                "system_verified".to_string(),
-                req.uninstall_command,
-            ),
+            ImportKind::System => {
+                let scope = if req
+                    .uninstall_command
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    crate::installer::InstallScope::SystemInstaller
+                } else {
+                    crate::installer::InstallScope::ExternalInplace
+                };
+                (
+                    "system_import".to_string(),
+                    Some(scope),
+                    raw_install_path,
+                    "system_detected".to_string(),
+                    "system_verified".to_string(),
+                    req.uninstall_command,
+                )
+            }
         };
         let installed_at = req
             .installed_at
@@ -245,6 +265,7 @@ fn prepare_import_records(
             version_source,
             installed_at,
             install_method,
+            install_scope,
             install_path,
             asset_name,
             asset_sha256,

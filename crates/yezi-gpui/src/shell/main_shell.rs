@@ -282,6 +282,7 @@ mod tests {
                                 version_source: yezi_core::models::VersionSource::Manual,
                                 installed_at: 1000,
                                 install_method: "portable_zip".to_string(),
+                                install_scope: None,
                                 install_path: "C:\\Apps\\Tool.exe".to_string(),
                                 asset_name: "Tool.zip".to_string(),
                                 asset_sha256: String::new(),

@@ -388,6 +388,7 @@ pub fn domain_tag(target: &str) -> &str {
         "trends" => "trends",
         "download"
         | "services::installer_download"
+        | "installer::download"
         | "installer::downloader_http"
         | "installer::downloader_progress" => "download",
         "installer"
@@ -406,9 +407,7 @@ pub fn domain_tag(target: &str) -> &str {
                 "self_update"
             } else if other.starts_with("forge::") {
                 "detail"
-            } else if other.starts_with("installer::executor")
-                || other.starts_with("release_assets::")
-            {
+            } else if other.starts_with("installer::") || other.starts_with("release_assets::") {
                 "installer"
             } else if other.starts_with("oauth::") {
                 "oauth"

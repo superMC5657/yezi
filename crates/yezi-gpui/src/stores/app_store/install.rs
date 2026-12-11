@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// 根据前端更新语义映射核心层强类型 [`yezi_core::models::InstallMode`]。
+pub(crate) fn install_mode_for_update_flag(is_update: bool) -> yezi_core::models::InstallMode {
+    if is_update {
+        yezi_core::models::InstallMode::Update
+    } else {
+        yezi_core::models::InstallMode::Install
+    }
+}
+
 /// 批量更新单项结果（主线程据此收尾 `DownloadStore` 任务）。
 enum BatchItemOutcome {
     Succeeded,
@@ -52,6 +61,7 @@ impl AppStore {
         let id_owned = app_id.to_string();
         let asset_for_core = asset_name.clone();
         let dir_for_core = custom_install_dir.clone();
+        let install_mode = install_mode_for_update_flag(is_update);
         spawn_core(
             cx,
             async move {
@@ -62,6 +72,7 @@ impl AppStore {
                         asset_for_core.as_deref(),
                         dir_for_core.as_deref(),
                         allow_unverified,
+                        Some(install_mode),
                     )
                     .await;
                 let installed = if res.is_ok() {
@@ -368,7 +379,13 @@ impl AppStore {
                 for item in &targets {
                     match core
                         .installer()
-                        .install_app(&item.app_id, None, None, false)
+                        .install_app(
+                            &item.app_id,
+                            None,
+                            None,
+                            false,
+                            Some(yezi_core::models::InstallMode::Update),
+                        )
                         .await
                     {
                         Ok(_) => {
@@ -543,7 +560,16 @@ impl AppStore {
                 self.start_download_only(&raw_id, asset_name, meta, cx);
             }
             crate::stores::DownloadTaskMode::Update => self.apply_update(&raw_id, cx),
-            crate::stores::DownloadTaskMode::Install => self.quick_install(&raw_id, cx),
+            crate::stores::DownloadTaskMode::Install => {
+                self.install_app_with_options(
+                    &raw_id,
+                    None,
+                    task.custom_install_dir,
+                    false,
+                    false,
+                    cx,
+                );
+            }
         }
     }
 
