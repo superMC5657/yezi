@@ -1,18 +1,17 @@
 use super::license_gate::{embedded_gate_section_valid, validate_embedded_license_gate};
 use super::override_guard::{
     get_json_path, load_external_config, parse_and_lock_external_config,
-    sanitize_external_overrides,
+    sanitize_external_overrides, ParsedExternalConfig,
 };
 use super::*;
 
 fn config_unlocked(paths: &[&str]) -> ProjectConfig {
     let mut compiled = ProjectConfig::default();
     compiled.compile_locks.locked.retain(|locked| {
-        let p = locked.trim();
-        p != "*"
+        locked.trim() != "*"
             && !paths
                 .iter()
-                .any(|target| p == *target || target.starts_with(&format!("{p}.")))
+                .any(|target| override_guard::is_path_locked(std::slice::from_ref(locked), target))
     });
     compiled
 }
@@ -61,16 +60,26 @@ fn test_embedded_config_parses_successfully() {
     assert!(conf.limits.icon_fetch.total_timeout_secs > 0);
     assert!(!conf.oauth.default_client_id.trim().is_empty());
     assert!(!conf.catalog.local_path.trim().is_empty());
+    assert!(!conf.updater.endpoints_stable.is_empty());
+    assert!(!conf.updater.endpoints_preview.is_empty());
     for url in [
-        &conf.network.default_mirror_url,
-        &conf.catalog.default_source_url,
-        &conf.catalog.submit_issue_url,
-        &conf.launchpad.default_source_url,
-        &conf.launchpad.submit_issue_url,
-        &conf.launchpad.submit_web_url,
-        &conf.trends.doforce_url,
-        &conf.site.web_base_url,
-    ] {
+        conf.network.default_mirror_url.as_str(),
+        conf.catalog.default_source_url.as_str(),
+        conf.catalog.submit_issue_url.as_str(),
+        conf.launchpad.default_source_url.as_str(),
+        conf.launchpad.submit_issue_url.as_str(),
+        conf.launchpad.submit_web_url.as_str(),
+        conf.trends.doforce_url.as_str(),
+        conf.site.web_base_url.as_str(),
+    ]
+    .into_iter()
+    .chain(
+        conf.updater
+            .endpoints_stable
+            .iter()
+            .chain(conf.updater.endpoints_preview.iter())
+            .map(String::as_str),
+    ) {
         let parsed = reqwest::Url::parse(url.trim())
             .unwrap_or_else(|e| panic!("embedded URL invalid '{url}': {e}"));
         assert_eq!(parsed.scheme(), "https", "expected https URL: {url}");
@@ -87,19 +96,6 @@ fn test_embedded_config_parses_successfully() {
         );
     }
     assert!(crate::self_update::verify::decode_public_key(&conf.updater.pubkey).is_ok());
-    assert!(!conf.updater.endpoints_stable.is_empty());
-    assert!(!conf.updater.endpoints_preview.is_empty());
-    for url in conf
-        .updater
-        .endpoints_stable
-        .iter()
-        .chain(conf.updater.endpoints_preview.iter())
-    {
-        let parsed = reqwest::Url::parse(url.trim())
-            .unwrap_or_else(|e| panic!("embedded updater URL invalid '{url}': {e}"));
-        assert_eq!(parsed.scheme(), "https", "expected https URL: {url}");
-        assert!(parsed.host_str().is_some_and(|h| !h.is_empty()));
-    }
     assert!(conf.logging.keep_days > 0);
     assert!(conf.logging.max_total_mb > 0);
     assert!(conf.logging.max_single_file_mb > 0);
@@ -355,7 +351,11 @@ fn external_license_gate_override_is_ignored() {
     // 当 license_gate 在 compile_locks 中锁定时，外部覆写会被忽略，其余未锁定项保留外部值。
     let mut compiled = ProjectConfig::default();
     compiled.compile_locks.locked = vec!["license_gate".to_string()];
-    let (merged, warnings) = parse_and_lock_external_config(
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config(
         "[cache]\ndetail_ttl_minutes = 5\n[license_gate]\nenabled = false\nallowed = []",
         &compiled,
     )
@@ -402,7 +402,7 @@ fn external_compiled_locks_respect_declared_lock_list() {
         endpoints_preview = ["https://custom.example.com/latest-preview.json"]
         "#
     );
-    let (merged, _) =
+    let ParsedExternalConfig { config: merged, .. } =
         parse_and_lock_external_config(&payload, &compiled).expect("payload must parse");
 
     let assert_section_or_default = |name: &str, matches_compiled: bool| {
@@ -542,7 +542,11 @@ fn compile_locks_entries_all_reference_valid_paths() {
 fn external_compile_locks_cannot_unlock_itself() {
     let mut compiled = ProjectConfig::default();
     compiled.compile_locks.locked = vec!["license_gate".to_string(), "launchpad".to_string()];
-    let (merged, warnings) = parse_and_lock_external_config(
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config(
         r#"
         [compile_locks]
         locked = []
@@ -572,7 +576,7 @@ fn custom_compile_locks_lock_nested_fields_and_unlock_others() {
         "network.api_timeout_seconds".to_string(),
         "limits.icon_fetch.pool".to_string(),
     ];
-    let (merged, _) = parse_and_lock_external_config(
+    let ParsedExternalConfig { config: merged, .. } = parse_and_lock_external_config(
         r#"
         [network]
         api_timeout_seconds = 99
@@ -621,7 +625,11 @@ fn custom_compile_locks_lock_nested_fields_and_unlock_others() {
 fn wildcard_compile_lock_locks_everything() {
     let mut compiled = ProjectConfig::default();
     compiled.compile_locks.locked = vec!["*".to_string()];
-    let (merged, warnings) = parse_and_lock_external_config(
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config(
         r#"
         [cache]
         detail_ttl_minutes = 5
@@ -654,9 +662,12 @@ fn partial_external_toml_preserves_custom_locks_and_strict_errors_without_false_
     let mut compiled = ProjectConfig::default();
     compiled.compile_locks.locked = vec!["network.api_timeout_seconds".to_string()];
     compiled.runtime.strict_errors = !cfg!(debug_assertions);
-    let (merged, warnings) =
-        parse_and_lock_external_config("[cache]\ndetail_ttl_minutes = 30\n", &compiled)
-            .expect("payload must parse");
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config("[cache]\ndetail_ttl_minutes = 30\n", &compiled)
+        .expect("payload must parse");
     assert_eq!(merged.cache.detail_ttl_minutes, 30);
     assert_eq!(merged.compile_locks, compiled.compile_locks);
     assert_eq!(merged.runtime.strict_errors, compiled.runtime.strict_errors);
@@ -665,9 +676,12 @@ fn partial_external_toml_preserves_custom_locks_and_strict_errors_without_false_
     let mut wildcard_compiled = ProjectConfig::default();
     wildcard_compiled.compile_locks.locked = vec!["*".to_string()];
     wildcard_compiled.runtime.strict_errors = !cfg!(debug_assertions);
-    let (wc_merged, wc_warnings) =
-        parse_and_lock_external_config("# empty overrides\n", &wildcard_compiled)
-            .expect("payload must parse");
+    let ParsedExternalConfig {
+        config: wc_merged,
+        warnings: wc_warnings,
+        ..
+    } = parse_and_lock_external_config("# empty overrides\n", &wildcard_compiled)
+        .expect("payload must parse");
     assert_eq!(
         wc_merged.runtime.strict_errors,
         wildcard_compiled.runtime.strict_errors
@@ -824,16 +838,22 @@ fn embedded_config_toml_declares_every_section() {
 #[test]
 fn external_installer_min_size_kb_can_override_default() {
     let compiled = config_unlocked(&["limits.installer_min_size_kb"]);
-    let (merged, warnings) =
-        parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 256\n", &compiled)
-            .expect("payload must parse");
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 256\n", &compiled)
+        .expect("payload must parse");
     assert_eq!(merged.limits.installer_min_size_kb, 256);
     assert_eq!(merged.limits.installer_min_size_bytes(), 256 * 1024);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
-    let (zero_merged, zero_warnings) =
-        parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 0\n", &compiled)
-            .expect("zero payload must parse");
+    let ParsedExternalConfig {
+        config: zero_merged,
+        warnings: zero_warnings,
+        ..
+    } = parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 0\n", &compiled)
+        .expect("zero payload must parse");
     assert_eq!(zero_merged.limits.installer_min_size_kb, 0);
     assert_eq!(zero_merged.limits.installer_min_size_bytes(), 0);
     assert!(
@@ -844,7 +864,8 @@ fn external_installer_min_size_kb_can_override_default() {
 
 #[test]
 fn external_compile_locks_reject_app_channel_and_identifier_override() {
-    let compiled = ProjectConfig::default();
+    let mut compiled = ProjectConfig::default();
+    compiled.compile_locks.locked = vec!["app".to_string()];
     let flipped_channel = if compiled.app.is_preview() {
         "stable"
     } else {
@@ -857,8 +878,11 @@ fn external_compile_locks_reject_app_channel_and_identifier_override() {
         channel = "{flipped_channel}"
         "#
     );
-    let (merged, warnings) =
-        parse_and_lock_external_config(&payload, &compiled).expect("payload must parse");
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config(&payload, &compiled).expect("payload must parse");
     assert_eq!(merged.app, compiled.app);
     assert!(
         warnings.iter().any(|w| w.contains("app")),
@@ -882,8 +906,13 @@ fn external_config_candidates_are_absolute_and_cwd_independent() {
 
 #[test]
 fn external_compile_locks_reject_updater_override() {
-    let compiled = ProjectConfig::default();
-    let (merged, warnings) = parse_and_lock_external_config(
+    let mut compiled = ProjectConfig::default();
+    compiled.compile_locks.locked = vec!["updater".to_string()];
+    let ParsedExternalConfig {
+        config: merged,
+        warnings,
+        ..
+    } = parse_and_lock_external_config(
         r#"
         [updater]
         pubkey = "evil-pubkey"

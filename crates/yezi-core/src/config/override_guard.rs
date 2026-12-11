@@ -56,13 +56,18 @@ fn deep_merge_known_json(dst: &mut serde_json::Value, src: &serde_json::Value) {
     }
 }
 
+pub(super) struct ParsedExternalConfig {
+    pub config: ProjectConfig,
+    pub warnings: Vec<String>,
+    pub has_explicit_local_path: bool,
+}
+
 /// 解析外部 `config.toml` 并按编译期 `[compile_locks].locked` 清单将指定段/字段强制覆写为编译期嵌入值；
 /// 外部未显式声明的段/字段沿用 `compiled` 基线，`[compile_locks]` 段自身恒锁，外部不一致直接忽略并记告警。
-/// 返回 `(锁定后配置, 告警列表, 外部文件是否显式声明了 catalog.local_path)`。
-fn parse_and_lock_external_config_inner(
+pub(super) fn parse_and_lock_external_config(
     content: &str,
     compiled: &ProjectConfig,
-) -> Result<(ProjectConfig, Vec<String>, bool), String> {
+) -> Result<ParsedExternalConfig, String> {
     let ext_table: toml::Table = toml::from_str(content).map_err(|e| e.to_string())?;
     let mut ext_val = serde_json::to_value(ext_table).map_err(|e| e.to_string())?;
     let has_explicit_local_path = get_json_path(&ext_val, "catalog.local_path").is_some();
@@ -94,7 +99,11 @@ fn parse_and_lock_external_config_inner(
         if merged != compiled_val {
             warnings.push("compile_locks wildcard '*' ignored external overrides".to_string());
         }
-        return Ok((compiled.clone(), warnings, false));
+        return Ok(ParsedExternalConfig {
+            config: compiled.clone(),
+            warnings,
+            has_explicit_local_path: false,
+        });
     }
 
     for raw in &compiled.compile_locks.locked {
@@ -115,17 +124,12 @@ fn parse_and_lock_external_config_inner(
         }
     }
 
-    let cfg = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
-    Ok((cfg, warnings, has_explicit_local_path))
-}
-
-#[cfg(test)]
-pub(super) fn parse_and_lock_external_config(
-    content: &str,
-    compiled: &ProjectConfig,
-) -> Result<(ProjectConfig, Vec<String>), String> {
-    let (cfg, warnings, _) = parse_and_lock_external_config_inner(content, compiled)?;
-    Ok((cfg, warnings))
+    let config = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
+    Ok(ParsedExternalConfig {
+        config,
+        warnings,
+        has_explicit_local_path,
+    })
 }
 
 /// 完整加载外部 `config.toml`：按 `[compile_locks]` 合并、执行 fail-closed 防呆校验，
@@ -135,8 +139,11 @@ pub(super) fn load_external_config(
     config_dir: Option<&std::path::Path>,
     compiled: &ProjectConfig,
 ) -> Result<(ProjectConfig, Vec<String>), String> {
-    let (locked, mut warnings, has_explicit_local_path) =
-        parse_and_lock_external_config_inner(content, compiled)?;
+    let ParsedExternalConfig {
+        config: locked,
+        mut warnings,
+        has_explicit_local_path,
+    } = parse_and_lock_external_config(content, compiled)?;
     let mut effective = sanitize_external_overrides(locked, compiled, &mut warnings);
     if has_explicit_local_path
         && !is_path_locked(&compiled.compile_locks.locked, "catalog.local_path")
