@@ -84,6 +84,14 @@ impl AssetKind {
         )
     }
 
+    /// 由系统安装程序 / 包管理器落盘、更新须重新调起外部安装器的形态（`.dmg` 走 `.app` 包替换，不在此列）。
+    pub fn is_system_package(&self) -> bool {
+        matches!(
+            self,
+            AssetKind::Msi | AssetKind::SetupExe | AssetKind::Pkg | AssetKind::Deb | AssetKind::Rpm
+        )
+    }
+
     pub fn from_str_opt(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "msi" => Some(Self::Msi),

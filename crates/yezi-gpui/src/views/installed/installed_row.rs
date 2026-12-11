@@ -4,13 +4,14 @@ use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
 use crate::i18n::{t, t_args, Locale};
+use crate::stores::selectors::is_node_pm_app;
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::changelog_drawer::render_changelog_drawer;
 use crate::views::installed::inline_version_editor::InlineVersionEditor;
 use crate::views::installed::manage_model::{
-    format_install_method_label, is_installed_version_editable, is_node_pm_source,
-    resolve_installed_app_name, split_path_for_display,
+    format_install_method_label, is_installed_version_editable, resolve_installed_app_name,
+    split_path_for_display,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClipboardItem, Entity,
@@ -84,7 +85,7 @@ pub fn render_installed_row(
     let is_frozen = props.rule.is_some_and(|r| r.is_frozen);
     let is_hidden = props.rule.is_some_and(|r| r.is_hidden);
     let can_edit_version = is_installed_version_editable(app);
-    let is_node_pm = is_node_pm_source(&app.install_method);
+    let is_node_pm = is_node_pm_app(app);
     let is_editing_this = props
         .active_editor
         .is_some_and(|e| e.read(cx).app_id() == app.app_id);

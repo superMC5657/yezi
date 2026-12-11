@@ -279,6 +279,15 @@ impl InstallScope {
         }
     }
 
+    /// `system_import` 纳管记录的归属域：带官方卸载命令视为系统安装，否则为外部原地应用。
+    pub fn for_system_import(uninstall_command: Option<&str>) -> Self {
+        if uninstall_command.is_some_and(|s| !s.trim().is_empty()) {
+            Self::SystemInstaller
+        } else {
+            Self::ExternalInplace
+        }
+    }
+
     pub fn from_db(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "yezi_portable" => Some(Self::YeziPortable),
