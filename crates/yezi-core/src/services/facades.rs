@@ -243,8 +243,13 @@ impl DetailFacade {
         super::catalog_detail::get_repo_cards_batch(&self.state, ids).await
     }
 
-    pub async fn get_readme_variants(&self, app_id: &str) -> AppResult<ReadmeVariantsResponse> {
-        super::catalog_detail::get_readme_variants(&self.state, app_id.to_string()).await
+    pub async fn get_readme_variants(
+        &self,
+        app_id: &str,
+        force_refresh: bool,
+    ) -> AppResult<ReadmeVariantsResponse> {
+        super::catalog_detail::get_readme_variants(&self.state, app_id.to_string(), force_refresh)
+            .await
     }
 
     pub async fn fetch_or_cache_asset(

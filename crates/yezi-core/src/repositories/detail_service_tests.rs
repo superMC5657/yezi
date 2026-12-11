@@ -1083,3 +1083,267 @@ async fn corrupt_304_payload_never_renews_stale_app_detail_ttl() {
         "unverified 304 with corrupt ETag payload must never renew app_details.cached_at"
     );
 }
+
+#[tokio::test]
+async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+        .lock()
+        .await;
+    let state = test_state();
+    let old_variants = vec![crate::models::ReadmeVariant {
+        lang: "en-US".to_string(),
+        path: "README.md".to_string(),
+        markdown: "# Stale Variant".to_string(),
+    }];
+    {
+        let db = state.db().unwrap();
+        let mut old = detail("acme/rv", "acme", "rv");
+        old.readme_variants = Some(old_variants.clone());
+        db.save_app_detail("acme/rv", &old).unwrap();
+    }
+    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+
+    let srv = serve(|req| {
+        if req.contains("GET /repos/acme/rv ") {
+            Reply::ok(r#"{"default_branch":"main"}"#)
+        } else if req.contains("/contents?ref=main") {
+            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+        } else if req.contains("/contents/README.md?ref=main") {
+            Reply::ok("# Fresh Variant")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    // 1. 非强制且 TTL > 0：直接命中 DB 缓存，不触网。
+    let cached = resolve_readme_variants(&state, github(&srv.base), "acme/rv", false)
+        .await
+        .unwrap();
+    assert_eq!(cached[0].markdown, "# Stale Variant");
+    assert_eq!(srv.hits(), 0);
+
+    // 2. force_refresh = true：跳过 DB 与内存备忘直探远端，并写回新变体。
+    let fresh = resolve_readme_variants(&state, github(&srv.base), "acme/rv", true)
+        .await
+        .unwrap();
+    assert_eq!(fresh[0].markdown, "# Fresh Variant");
+    assert!(srv.hits() > 0);
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/rv", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.readme_variants.as_ref().unwrap()[0].markdown,
+        "# Fresh Variant"
+    );
+
+    // 3. 用户设置 detail_ttl_minutes = 0：非强制也跳过 DB 与内存备忘重验远端，且不回写内存备忘。
+    state
+        .db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    crate::github::readme_fetch::invalidate_readme_cache("acme", "rv", "acme/rv");
+    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    let hits_before = srv.hits();
+    let revalidated = resolve_readme_variants(&state, github(&srv.base), "acme/rv", false)
+        .await
+        .unwrap();
+    assert_eq!(revalidated[0].markdown, "# Fresh Variant");
+    assert!(srv.hits() > hits_before);
+    assert_eq!(
+        crate::github::readme_fetch::cached_readme_variants_since("acme/rv", 3600, None).unwrap()
+            [0]
+        .markdown,
+        "# Stale Variant",
+        "detail_ttl_minutes=0 must not overwrite memo"
+    );
+}
+
+#[tokio::test]
+async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+        .lock()
+        .await;
+    let state = test_state();
+    {
+        let db = state.db().unwrap();
+        let mut row = detail("acme/race", "acme", "race");
+        row.readme_variants = None;
+        db.save_app_detail("acme/race", &row).unwrap();
+    }
+    crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
+
+    let srv = serve(|req| {
+        if req.contains("GET /repos/acme/race ") {
+            // 模拟在途请求期间触发了强制刷新失效，推进 epoch
+            crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
+            Reply::ok(r#"{"default_branch":"main"}"#)
+        } else if req.contains("/contents?ref=main") {
+            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+        } else if req.contains("/contents/README.md?ref=main") {
+            Reply::ok("# Pre-Refresh Stale")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let res = resolve_readme_variants(&state, github(&srv.base), "acme/race", false)
+        .await
+        .unwrap();
+    assert_eq!(res[0].markdown, "# Pre-Refresh Stale");
+    // 在途期间发生失效：绝不回写到 memo 或 DB，避免污染后续请求。
+    assert!(
+        crate::github::readme_fetch::cached_readme_variants_since("acme/race", 3600, None)
+            .is_none()
+    );
+    let db_row = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/race", None)
+        .unwrap()
+        .unwrap();
+    assert!(db_row.readme_variants.is_none());
+
+    // 模拟在途期间发生 OAuth 吊销（clear_readme_memo_caches）：同样禁止写回 DB 或内存备忘。
+    let srv_oauth = serve(|req| {
+        if req.contains("GET /repos/acme/race ") {
+            crate::github::readme_fetch::clear_readme_memo_caches();
+            Reply::ok(r#"{"default_branch":"main"}"#)
+        } else if req.contains("/contents?ref=main") {
+            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+        } else if req.contains("/contents/README.md?ref=main") {
+            Reply::ok("# Pre-Logout Secret")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let res_oauth = resolve_readme_variants(&state, github(&srv_oauth.base), "acme/race", false)
+        .await
+        .unwrap();
+    assert_eq!(res_oauth[0].markdown, "# Pre-Logout Secret");
+    assert!(
+        crate::github::readme_fetch::cached_readme_variants_since("acme/race", 3600, None)
+            .is_none()
+    );
+    let db_row_after = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/race", None)
+        .unwrap()
+        .unwrap();
+    assert!(db_row_after.readme_variants.is_none());
+}
+
+#[tokio::test]
+async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_old_version() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+        .lock()
+        .await;
+    // 1. 同版本并发：get_readme_variants 先写入内存备忘后，resolve_github_detail 落盘应保留变体而非覆写为 NULL。
+    let state_same = test_state();
+    {
+        let db = state_same.db().unwrap();
+        let mut old = detail("acme/same", "acme", "same");
+        old.core.latest_version = "v1.0.0".to_string();
+        old.readme_variants = None;
+        db.save_app_detail("acme/same", &old).unwrap();
+        db.exec_write("UPDATE app_details SET cached_at = 1", [])
+            .unwrap();
+    }
+    crate::github::readme_fetch::invalidate_readme_cache("acme", "same", "acme/same");
+    let concurrent_variants = vec![crate::models::ReadmeVariant {
+        lang: "zh-CN".to_string(),
+        path: "README.zh-CN.md".to_string(),
+        markdown: "# 并发变体".to_string(),
+    }];
+    let srv_same = serve(move |req| {
+        if req.contains("GET /repos/acme/same ") {
+            // 模拟并发的 resolve_readme_variants 在详情网络请求期间完成了备忘写入
+            crate::github::readme_fetch::store_readme_variants_memo(
+                "acme/same",
+                &concurrent_variants,
+                3600,
+            );
+            Reply::ok(r#"{"stargazers_count":9,"forks_count":1,"description":"Same"}"#)
+        } else if req.contains("/releases/latest") {
+            Reply::ok(r#"{"tag_name":"v1.0.0","body":"notes","assets":[]}"#)
+        } else if req.contains("/readme") {
+            Reply::ok("# Base")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let fetched = resolve_app_detail(&state_same, github(&srv_same.base), "acme/same", false)
+        .await
+        .unwrap();
+    assert!(srv_same.hits() > 0);
+    assert_eq!(
+        fetched.readme_variants.as_ref().unwrap()[0].markdown,
+        "# 并发变体"
+    );
+    let db_same = state_same
+        .db()
+        .unwrap()
+        .get_app_detail("acme/same", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db_same.readme_variants.as_ref().unwrap()[0].markdown,
+        "# 并发变体"
+    );
+
+    // 2. 版本切换：早于本次详情请求开始的旧版本备忘不得被回填到新版本详情中。
+    let state_bump = test_state();
+    {
+        let db = state_bump.db().unwrap();
+        let mut old = detail("acme/bump", "acme", "bump");
+        old.core.latest_version = "v1.0.0".to_string();
+        old.readme_variants = None;
+        db.save_app_detail("acme/bump", &old).unwrap();
+        db.exec_write("UPDATE app_details SET cached_at = 1", [])
+            .unwrap();
+    }
+    crate::github::readme_fetch::invalidate_readme_cache("acme", "bump", "acme/bump");
+    let stale_old_ver_variants = vec![crate::models::ReadmeVariant {
+        lang: "en-US".to_string(),
+        path: "README.md".to_string(),
+        markdown: "# Old Version Variant".to_string(),
+    }];
+    let older_ts = crate::github::http::now_secs().saturating_sub(60);
+    crate::github::readme_fetch::store_readme_variants_memo_at(
+        "acme/bump",
+        &stale_old_ver_variants,
+        3600,
+        older_ts,
+    );
+    let srv_bump = serve(|req| {
+        if req.contains("GET /repos/acme/bump ") {
+            Reply::ok(r#"{"stargazers_count":10,"forks_count":2,"description":"Bumped"}"#)
+        } else if req.contains("/releases/latest") {
+            Reply::ok(r#"{"tag_name":"v2.0.0","body":"v2 notes","assets":[]}"#)
+        } else if req.contains("/readme") {
+            Reply::ok("# V2 Base")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+
+    let bumped = resolve_app_detail(&state_bump, github(&srv_bump.base), "acme/bump", false)
+        .await
+        .unwrap();
+    assert_eq!(bumped.core.latest_version, "v2.0.0");
+    assert!(
+        bumped.readme_variants.is_none(),
+        "pre-request memo from v1.0.0 must not be backfilled onto v2.0.0"
+    );
+}
