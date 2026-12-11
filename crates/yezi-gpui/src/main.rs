@@ -172,4 +172,9 @@ mod tests {
     fn crate_version_is_non_empty() {
         assert!(!env!("CARGO_PKG_VERSION").is_empty());
     }
+
+    #[test]
+    fn gpui_tests_isolate_host_external_config() {
+        assert_eq!(yezi_core::config::config_source_summary(), "embedded");
+    }
 }

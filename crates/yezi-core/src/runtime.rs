@@ -210,7 +210,7 @@ pub(crate) fn resolve_log_dir_with_env(
         .data_dir
         .as_ref()
         .is_some_and(|p| !p.as_os_str().is_empty())
-        || yezi_data_dir.is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+        || crate::app_dirs::is_non_empty_os_str(yezi_data_dir);
     if data_overridden {
         return data_dir.join("logs");
     }
@@ -251,9 +251,7 @@ impl CoreRuntime {
             .data_dir
             .as_ref()
             .is_some_and(|p| !p.as_os_str().is_empty())
-            || env_dir
-                .as_deref()
-                .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+            || crate::app_dirs::is_non_empty_os_str(env_dir.as_deref());
         let log_overridden = opts
             .log_dir
             .as_ref()
