@@ -598,7 +598,7 @@ fn eval_clash_verge_and_maccy_and_gitlab_zero_size() {
     assert_eq!(maccy.platforms, vec!["macos"]);
     assert_eq!(find_asset(&maccy, "Maccy.app.zip").os, "macos");
 
-    // GitLab 链接体积未知 (size_bytes == 0) 在 AllowUnknownZero 门禁下放行，1..=1MB 占位仍拒绝
+    // GitLab 链接体积未知 (size_bytes == 0) 在 AllowUnknownZero 门禁下放行，1..=min_bytes 占位仍拒绝
     let gitlab_raw = mk_raw(&[
         ("Inkscape-1.4-x86_64.AppImage", 0),
         ("Inkscape-1.4-stub.exe", 512),
@@ -865,4 +865,36 @@ fn windows_standalone_exe_disambiguation_across_stage1_and_stage2() {
         find_asset(&res, "tool-portable.exe").kind,
         "portable_binary"
     );
+}
+
+#[test]
+fn lightweight_windows_setup_exe_above_configured_500kb_gate_is_detected() {
+    let min_bytes = crate::config::ProjectConfig::default()
+        .limits
+        .installer_min_size_bytes();
+
+    let raw = mk_raw(&[
+        ("WinThumbsPreloader-1.0.1-setup.exe", min_bytes + 120 * 1024),
+        ("boundary-stub-setup.exe", min_bytes),
+    ]);
+    let res = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "WinThumbsPreloader",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(res.platforms, vec!["windows"]);
+    assert_eq!(res.assets.len(), 1);
+    assert_eq!(res.assets[0].name, "WinThumbsPreloader-1.0.1-setup.exe");
+    assert_eq!(res.assets[0].kind, "setup_exe");
+    assert_eq!(res.assets[0].os, "windows");
+
+    // 自定义门禁阈值边界校验（含 0 字节门禁仍拦截空包）
+    assert!(!SizeGate::Strict.allows_with_min(256 * 1024, 256 * 1024));
+    assert!(SizeGate::Strict.allows_with_min(256 * 1024 + 1, 256 * 1024));
+    assert!(!SizeGate::Strict.allows_with_min(0, 0));
+    assert!(SizeGate::Strict.allows_with_min(1, 0));
+    assert!(SizeGate::AllowUnknownZero.allows_with_min(0, 256 * 1024));
+    assert!(!SizeGate::AllowUnknownZero.allows_with_min(256 * 1024, 256 * 1024));
 }

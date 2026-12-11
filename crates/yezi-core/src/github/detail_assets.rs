@@ -78,7 +78,7 @@ mod tests {
     use super::*;
     use crate::release_assets::{
         checksum_asset_platform_eligible_for, is_checksum_manifest_asset, is_valid_installer_asset,
-        platforms_from_assets_with_gate, SizeGate, ONE_MB_BYTES,
+        platforms_from_assets_with_gate, SizeGate,
     };
 
     fn strict_platforms(assets: &[ReleaseAsset]) -> Vec<String> {
@@ -87,10 +87,19 @@ mod tests {
 
     #[test]
     fn test_is_valid_installer_asset_filters() {
-        // 1. <= 1MB 占位包与小文件被过滤
-        assert!(!is_valid_installer_asset("app-setup.exe", ONE_MB_BYTES));
-        assert!(!is_valid_installer_asset("app-setup.exe", 500_000));
+        let min_bytes = crate::config::ProjectConfig::default()
+            .limits
+            .installer_min_size_bytes();
+        // 1. <= 配置门禁占位包与小文件被过滤，超过门禁安装包放行
+        assert!(!is_valid_installer_asset("app-setup.exe", min_bytes));
+        if min_bytes > 0 {
+            assert!(!is_valid_installer_asset("app-setup.exe", min_bytes - 1));
+        }
         assert!(!is_valid_installer_asset("app.deb", 1024));
+        assert!(is_valid_installer_asset(
+            "WinThumbsPreloader-1.0.1-setup.exe",
+            min_bytes + 120 * 1024
+        ));
 
         // 2. 校验和、签名、元数据被过滤
         assert!(!is_valid_installer_asset("app.exe.sha256", 5_000_000));
@@ -174,9 +183,22 @@ mod tests {
         ];
         assert!(strict_platforms(&docs_only).is_empty());
 
-        // 占位包 (<= 1MB)：platforms 必须置空
-        let stub_only = vec![make_asset("app-setup.exe", 500_000)];
+        let min_bytes = crate::config::ProjectConfig::default()
+            .limits
+            .installer_min_size_bytes();
+        // 占位包 (<= 配置门禁)：platforms 必须置空
+        let stub_only = vec![make_asset("app-setup.exe", min_bytes)];
         assert!(strict_platforms(&stub_only).is_empty());
+
+        // 超过配置门禁的轻量 Windows 安装包正确推导为 windows
+        let lightweight_win = vec![make_asset(
+            "WinThumbsPreloader-1.0.1-setup.exe",
+            min_bytes + 120 * 1024,
+        )];
+        assert_eq!(
+            strict_platforms(&lightweight_win),
+            vec!["windows".to_string()]
+        );
 
         // 空资产列表：platforms 必须置空
         assert!(strict_platforms(&[]).is_empty());
@@ -197,13 +219,16 @@ mod tests {
             }
         }
 
+        let min_bytes = crate::config::ProjectConfig::default()
+            .limits
+            .installer_min_size_bytes();
         let mixed = vec![
             make_asset("app-setup.exe", 20_000_000),
             make_asset("app_amd64.deb", 25_000_000),
             make_asset("app.dmg", 30_000_000),
             make_asset("app.tar.gz", 15_000_000), // 源码包，被过滤
             make_asset("app.sig", 5_000),         // 签名，被过滤
-            make_asset("stub.exe", 500_000),      // <= 1MB，被过滤
+            make_asset("stub.exe", min_bytes),    // <= 配置门禁，被过滤
         ];
 
         let plats = strict_platforms(&mixed);

@@ -437,15 +437,19 @@ fn test_app_details_cache_crud() {
 #[test]
 fn test_detail_cache_ttl_config_baseline() {
     let db = fixtures::test_db();
-    // 1. 未设置数据库配置时，返回 config.toml 基线配置
+    // 1. 全新数据库未预置 detail_cache_ttl_minutes，直接回落至 config.toml 基线配置
+    assert!(db
+        .get_setting("detail_cache_ttl_minutes")
+        .unwrap()
+        .is_none());
     assert_eq!(
         db.get_detail_cache_ttl_minutes(),
         crate::config::get_project_config().cache.detail_ttl_minutes
     );
 
-    // 2. 存在数据库配置时，返回规范化后的设置值
-    db.set_setting("detail_cache_ttl_minutes", "60").unwrap();
-    assert_eq!(db.get_detail_cache_ttl_minutes(), 60);
+    // 2. 存在数据库配置时，优先返回规范化后的设置值
+    db.set_setting("detail_cache_ttl_minutes", "360").unwrap();
+    assert_eq!(db.get_detail_cache_ttl_minutes(), 360);
 }
 
 #[test]
