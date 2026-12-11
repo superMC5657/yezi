@@ -76,7 +76,7 @@ async fn oauth_device_poll_inner(
             }
             crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&clean_token))
                 .await;
-            crate::github::CatalogService::spawn_github_affinity_sync(
+            crate::recommend::spawn_github_affinity_sync(
                 std::sync::Arc::clone(&state.db),
                 std::sync::Arc::clone(&state.events),
                 state.signals.clone(),

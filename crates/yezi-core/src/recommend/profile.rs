@@ -1,13 +1,13 @@
-use super::super::affinity_text::{self, CatalogIdf};
-use super::super::models::CatalogItem;
 use super::similarity::{
     seed_similarity_with_idf, shared_high_idf_keywords, similarity_from_tokens, similarity_tokens,
     SimilarityTokens,
 };
+use super::text::{self, CatalogIdf};
 use super::AffinitySources;
 use crate::db::{
     FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal,
 };
+use crate::github::models::CatalogItem;
 use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -283,19 +283,19 @@ fn fuse_channels(
     out
 }
 
-/// 从文本中提取画像词元（中英双语，见 `affinity_text::extract_tokens`）。
+/// 从文本中提取画像词元（中英双语，见 `text::extract_tokens`）。
 pub fn extract_affinity_tokens(text: &str) -> Vec<String> {
-    affinity_text::extract_tokens(text)
+    text::extract_tokens(text)
 }
 
 /// 将目录外仓库按 `language`、`description` 与 `full_name` 映射到标准分类
-/// （词边界匹配，见 `affinity_text::infer_categories`）。
+/// （词边界匹配，见 `text::infer_categories`）。
 pub fn infer_categories_from_repo(
     language: &str,
     description: &str,
     full_name: &str,
 ) -> Vec<(&'static str, f64)> {
-    affinity_text::infer_categories(language, description, full_name)
+    text::infer_categories(language, description, full_name)
 }
 
 /// 单个信号通道（本地应用信息或 GitHub 用户信息）的原始累加器。
@@ -336,7 +336,7 @@ impl ChannelAcc {
     fn add_catalog_item(&mut self, item: &CatalogItem, w: f64, idf: &CatalogIdf) {
         self.add_category(&item.category, w);
         self.add_owner(&item.owner, w);
-        self.add_token_list(affinity_text::extract_catalog_item_tokens(item), w, idf);
+        self.add_token_list(text::extract_catalog_item_tokens(item), w, idf);
     }
 
     /// 未命中目录的本地应用：优先用 `app_details` 概要，否则只凭 `owner/repo`。
@@ -350,7 +350,7 @@ impl ChannelAcc {
         let (owner_part, repo_part) = id_lower.split_once('/').unwrap_or(("", id_lower));
         match brief {
             Some(b) => {
-                let text = affinity_text::app_text(
+                let text = text::app_text(
                     &b.name,
                     &b.repo,
                     &b.description,
@@ -358,7 +358,7 @@ impl ChannelAcc {
                     &[],
                 );
                 let cat = b.category.trim().to_lowercase();
-                if affinity_text::is_standard_category(&cat) {
+                if text::is_standard_category(&cat) {
                     self.add_category(&cat, w);
                 } else {
                     for (c, conf) in infer_categories_from_repo("", &text, id_lower) {
@@ -821,7 +821,7 @@ impl UserAffinityProfile {
         };
 
         // 候选文本不含别名（spec §3.3：name + repo + 中英简介）
-        let mut matched: Vec<(String, f64)> = affinity_text::extract_summary_tokens(app, &[])
+        let mut matched: Vec<(String, f64)> = text::extract_summary_tokens(app, &[])
             .into_iter()
             .filter_map(|t| {
                 let w = self.token_weights.get(&t).copied()? * self.idf.weight(&t);

@@ -4,8 +4,8 @@ use crate::components::localized_category_label;
 use crate::i18n::{t, t_args, Locale};
 use std::collections::HashMap;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::github::affinity::{Reason, SeedRelation};
 use yezi_core::models::AppSummary;
+use yezi_core::recommend::{Reason, SeedRelation};
 
 /// 种子应用展示名：命中目录取应用名称，否则取仓库名或原始 ID。
 pub fn seed_display_name(seed_id: &str, apps_by_id: &HashMap<String, AppSummary>) -> String {

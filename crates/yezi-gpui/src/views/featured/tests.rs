@@ -3,8 +3,8 @@ use crate::theme;
 use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use yezi_core::events::CoreEvent;
-use yezi_core::github::affinity::{Reason, SeedRelation};
 use yezi_core::models::AppCore;
+use yezi_core::recommend::{Reason, SeedRelation};
 use yezi_core::runtime::BootstrapOptions;
 
 fn sample_summary(id: &str, name: &str, category: &str, platforms: Vec<&str>) -> AppSummary {
@@ -105,7 +105,7 @@ fn visit_seed_rotates_to_distinct_u32() {
 
 #[test]
 fn shelf_size_matches_core_constant() {
-    assert_eq!(SHELF_CARD_MAX, yezi_core::github::featured::SHELF_SIZE);
+    assert_eq!(SHELF_CARD_MAX, yezi_core::recommend::SHELF_SIZE);
 }
 
 #[gpui::test]
@@ -261,4 +261,53 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
         window.refresh();
         window.draw(cx).clear(cx);
     });
+}
+
+#[gpui::test]
+fn hero_banner_renders_without_peers_and_hides_visual_below_min_width(cx: &mut TestAppContext) {
+    let (store, handle) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::ZhCn);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        let st_win = store.clone();
+        let handle = cx
+            .open_window(Default::default(), |window, cx| {
+                let view = cx.new(|_| HeroBannerHarness { store: st_win });
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .unwrap();
+        (store, handle)
+    });
+    let _ = store;
+
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(1000.0), px(600.0)));
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    vcx.simulate_resize(size(px(500.0), px(600.0)));
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+struct HeroBannerHarness {
+    store: Entity<AppStore>,
+}
+
+impl gpui::Render for HeroBannerHarness {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        let app = sample_summary("acme/hero", "Hero App", "dev", vec!["windows"]);
+        HeroBanner::new("test-hero", app, "今日为你", self.store.clone())
+            .reason_text(Some("开发者工具".to_string()))
+            .on_dismiss(|_, _, _, _| {})
+    }
 }
