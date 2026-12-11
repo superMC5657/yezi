@@ -5,10 +5,11 @@
   flex-shrink: 0;
   box-sizing: border-box;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: var(--radius-xs);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-acrylic-hover);
+  /* 透明描边只占位：靠浅填充成形，避免卡片内框套框 */
+  border: 1px solid transparent;
+  background: var(--bg-fill-control);
   color: var(--text-tertiary);
   font-size: var(--font-xs);
   font-weight: var(--font-weight-medium);

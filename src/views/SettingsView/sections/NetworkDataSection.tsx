@@ -93,7 +93,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
               </span>
             )}
             {proxyError && (
-              <InlineNotice tone="error" icon={false} role="alert" dataTestId="proxy-error">
+              <InlineNotice tone="error" role="alert" dataTestId="proxy-error">
                 {proxyError}
               </InlineNotice>
             )}
@@ -114,7 +114,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             onClick={handleTestProxy}
             disabled={isTestingProxy}
           >
-            {isTestingProxy ? <RotateCcw size={13} className="icon-spin" /> : <Zap size={13} />}
+            {isTestingProxy ? <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" /> : <Zap size={13} strokeWidth={1.5} />}
             <span>{isTestingProxy ? t('settings.testing_speed') : t('settings.test_speed')}</span>
           </button>
           <button
@@ -127,8 +127,8 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
         </div>
       </div>
 
-      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div className="settings-row-info">
             <span style={{ fontWeight: 510 }}>{t('settings.catalog_sync_title')}</span>
           </div>
@@ -200,7 +200,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           </div>
         )}
         {isCatalogSourceConfirming && (
-          <InlineNotice tone="warning" icon={false} role="status">
+          <InlineNotice tone="warning" role="status">
             {t('settings.catalog_warn_custom')}
           </InlineNotice>
         )}

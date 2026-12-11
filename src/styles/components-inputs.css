@@ -21,7 +21,7 @@
 
 .fluent-input-search:focus-within {
   border-color: var(--brand-primary);
-  box-shadow: 0 0 0 1px var(--brand-primary), 0 0 0 3px var(--brand-glow);
+  box-shadow: var(--shadow-focus);
 }
 
 .fluent-input-search input {
@@ -75,11 +75,11 @@
 
 input.input-fluent {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 8px;
 }
 
 textarea.input-fluent {
-  padding: 6px 10px;
+  padding: 6px 8px;
   line-height: 1.5;
   resize: vertical;
 }
@@ -90,7 +90,7 @@ textarea.input-fluent {
 
 .input-fluent:focus:not(:read-only):not(:disabled) {
   border-color: var(--brand-primary);
-  box-shadow: 0 0 0 1px var(--brand-primary), 0 0 0 3px var(--brand-glow);
+  box-shadow: var(--shadow-focus);
 }
 
 .input-fluent::placeholder {
@@ -119,15 +119,20 @@ textarea.input-fluent {
   border-color: var(--border-subtle);
 }
 
-/* 通用 Fluent 下拉控件（与 input-fluent 共享基线并适配深浅色模式） */
+/* 通用下拉控件（与 input-fluent 共享基线并适配深浅色模式）：
+ * 不用系统原生外观，右侧为 1.5px 线宽的 chevron，弹出列表随 color-scheme 走深浅色。
+ * data URI 里无法引用 CSS 变量，chevron 描边按主题分别写入 `--text-tertiary` 的取值。 */
 .select-fluent {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A8F98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   display: block;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
   height: 28px;
-  padding: 0 10px;
-  background: var(--bg-input);
+  padding: 0 28px 0 8px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--select-chevron) no-repeat right 8px center / 12px 12px, var(--bg-input);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
@@ -147,7 +152,7 @@ textarea.input-fluent {
 
 .select-fluent:focus:not(:disabled) {
   border-color: var(--brand-primary);
-  box-shadow: 0 0 0 1px var(--brand-primary), 0 0 0 3px var(--brand-glow);
+  box-shadow: var(--shadow-focus);
 }
 
 .select-fluent:disabled,
@@ -155,8 +160,25 @@ textarea.input-fluent {
   opacity: 0.5;
   cursor: not-allowed;
   border-color: var(--border-subtle);
-  background: var(--bg-input);
+  background: var(--select-chevron) no-repeat right 8px center / 12px 12px, var(--bg-input);
   color: var(--text-secondary);
+}
+
+[data-theme="dark"] .select-fluent {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236E6E77' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* 紧凑下拉：行内标签同高（20px），用于列表行内的来源切换等 */
+.select-fluent.select-fluent-compact {
+  display: inline-block;
+  width: auto;
+  max-width: 240px;
+  height: 20px;
+  padding: 0 20px 0 6px;
+  border-radius: var(--radius-xs);
+  border-color: var(--border-subtle);
+  background-position: right 5px center;
+  font-size: var(--font-xs);
 }
 
 .select-fluent option {

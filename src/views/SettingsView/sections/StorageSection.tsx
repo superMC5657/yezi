@@ -103,7 +103,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
       <div
         className="settings-row"
-        style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}
+        style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
       >
         <div
           style={{
@@ -111,7 +111,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
-            gap: '10px',
+            gap: '8px',
           }}
         >
           <div className="settings-row-info">
@@ -161,8 +161,8 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: '10px',
-                    padding: '6px 10px',
+                    gap: '8px',
+                    padding: '6px 8px',
                     borderRadius: 'var(--radius-sm)',
                     border: '1px solid var(--border-subtle)',
                     background: 'var(--bg-acrylic)',

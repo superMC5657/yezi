@@ -1,24 +1,21 @@
 import type { TFunction } from 'i18next';
 import { AppSummary, InstalledApp } from '../types';
-import { DEFAULT_ICON_BG } from '../styles/tokens';
+import { DEFAULT_ICON_SENTINEL } from '../styles/tokens';
 
 interface IconInfo {
   icon: string;
-  iconBg: string;
 }
 
-/** 统一解析应用的图标与背景色（优先覆盖值，其次按 id 查收录库，否则返回默认兜底）。 */
+/** 统一解析应用图标（优先覆盖值，其次按 id 查收录库，否则返回缺省占位）。 */
 export function resolveAppIconInfo(
   appId: string,
   apps: AppSummary[] = [],
   iconOverride?: string,
-  iconBgOverride?: string
 ): IconInfo {
   const catalogApp = apps.find((a) => a.id === appId);
 
   return {
-    icon: iconOverride || catalogApp?.icon || '📦',
-    iconBg: iconBgOverride || catalogApp?.icon_bg || DEFAULT_ICON_BG,
+    icon: iconOverride || catalogApp?.icon || DEFAULT_ICON_SENTINEL,
   };
 }
 

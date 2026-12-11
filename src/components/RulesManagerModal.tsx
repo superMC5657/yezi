@@ -132,7 +132,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
     const idNorm = normalizeId(appId);
     const matchedApp = installedApps.find((a) => normalizeId(a.app_id) === idNorm);
     const catalogApp = apps.find((a) => normalizeId(a.id) === idNorm);
-    const iconInfo = resolveAppIconInfo(catalogApp?.id || appId, apps, matchedApp?.icon, matchedApp?.icon_bg);
+    const iconInfo = resolveAppIconInfo(catalogApp?.id || appId, apps, matchedApp?.icon);
     const displayName = matchedApp
       ? resolveInstalledAppName(matchedApp, apps)
       : (catalogApp?.name || appId);
@@ -186,7 +186,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       <div
         className="modal-header"
         style={{
-          padding: '18px 24px 14px',
+          padding: '16px 24px 12px',
           borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'center',
@@ -197,7 +197,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       >
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Shield size={18} strokeWidth={1.5} style={{ color: 'var(--brand-primary)' }} />
+            <Shield size={18} strokeWidth={1.5} />
             <h3 id={titleId} style={{ margin: 0, fontSize: 'calc(17px * var(--font-scale))', fontWeight: 590, color: 'var(--text-primary)', letterSpacing: '-0.018em' }}>
               {t('rules.title')}
             </h3>
@@ -250,7 +250,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
           }}
         >
           <div style={{ fontSize: 'var(--font-base)', fontWeight: 590, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px', letterSpacing: '-0.015em' }}>
-            <Plus size={14} strokeWidth={1.5} style={{ color: 'var(--brand-primary)' }} />
+            <Plus size={14} strokeWidth={1.5} />
             <span>{t('rules.form_manual_title')}</span>
           </div>
 
@@ -303,8 +303,8 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'frozen',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <Lock size={12} />
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <Lock size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_frozen')}</span>
                     </span>
                   ),
@@ -312,8 +312,8 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'hidden',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <EyeOff size={12} />
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <EyeOff size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_hidden')}</span>
                     </span>
                   ),
@@ -321,8 +321,8 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'skip',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <SkipForward size={12} />
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <SkipForward size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_skip')}</span>
                     </span>
                   ),
@@ -444,7 +444,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
         />
 
         <div className="fluent-input-search" style={{ width: '200px' }}>
-          <Search size={13} />
+          <Search size={13} strokeWidth={1.5} />
           <input
             type="text"
             placeholder={t('rules.search_placeholder')}
@@ -498,7 +498,6 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                     icon={iconInfo.icon}
                     name={displayName}
                     appId={rule.app_id}
-                    iconBg={iconInfo.iconBg}
                     size="md"
                   />
                   <div className="rules-row-info">
@@ -607,7 +606,6 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                     icon={iconInfo.icon}
                     name={displayName}
                     appId={entry.app_id}
-                    iconBg={iconInfo.iconBg}
                     size="md"
                   />
                   <div className="rules-row-info">

@@ -10,6 +10,7 @@ import { getCategoryLabel } from '../../utils/appHelper';
 import { AppIconFrame } from '../AppIconFrame';
 import { CountBadge } from '../CountBadge';
 import { PlatformIcon } from '../icons/PlatformIcons';
+import { StarGlyph } from '../icons/AccentGlyphs';
 
 interface SimilarAppsSectionProps {
   app: AppDetailViewModel;
@@ -125,14 +126,16 @@ export const SimilarAppsSection: React.FC<SimilarAppsSectionProps> = ({
                   icon={entry.app.icon}
                   name={entry.app.name}
                   appId={entry.app.id}
-                  iconBg={entry.app.icon_bg}
                 />
                 <div className="detail-similar-card-meta">
                   <span className="detail-similar-card-name" title={entry.app.name}>
                     {entry.app.name}
                   </span>
                   <span className="detail-similar-card-stats">
-                    <span>★ {formatStars(entry.app.stars)}</span>
+                    <span className="detail-similar-card-stars">
+                      <StarGlyph size={10} />
+                      {formatStars(entry.app.stars)}
+                    </span>
                     {entry.app.platforms && entry.app.platforms.length > 0 && (
                       <span className="detail-similar-card-platforms">
                         {entry.app.platforms.slice(0, 4).map((p) => (

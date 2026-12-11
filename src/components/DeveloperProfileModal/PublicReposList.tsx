@@ -175,7 +175,7 @@ export const PublicReposList: React.FC<PublicReposListProps> = ({
                       </span>
                     )}
                     <span className="dev-repo-meta-item">
-                      <Star size={11} fill="currentColor" />
+                      <Star size={11} strokeWidth={1.5} fill="currentColor" />
                       <span>{formatStars(repo.stars)}</span>
                     </span>
                     <span className="dev-repo-meta-item">

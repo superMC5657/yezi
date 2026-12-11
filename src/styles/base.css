@@ -8,7 +8,7 @@
 }
 
 ::selection {
-  background: rgba(94, 106, 210, 0.35);
+  background: color-mix(in srgb, var(--brand-primary) 35%, transparent);
   color: var(--text-primary);
 }
 
@@ -34,7 +34,9 @@ html, body {
 }
 
 body {
-  font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
+  /* 全局等宽数字：星数、计数、版本、日期、体积在列表中纵向对齐 */
+  font-variant-numeric: tabular-nums;
   font-weight: var(--font-weight-regular, 400);
   letter-spacing: var(--letter-spacing-tight, -0.011em);
   color: var(--text-primary);

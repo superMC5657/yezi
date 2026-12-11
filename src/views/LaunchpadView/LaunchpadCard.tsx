@@ -13,6 +13,7 @@ import { PLATFORM_META, type PlatformId } from '../../lib/platformFilter';
 import { getAppDescription, getCategoryLabel } from '../../utils/appHelper';
 import { resolveMoveInState } from '../../components/moveInState';
 import { formatStars, isPlaceholderDescription } from '../../services/trends';
+import { StarGlyph } from '../../components/icons/AccentGlyphs';
 
 interface LaunchpadCardProps {
   entry: LaunchpadEntry;
@@ -82,17 +83,7 @@ export const LaunchpadStarButton: React.FC<LaunchpadStarButtonProps> = ({
     aria-label={label}
     onClick={onClick}
   >
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill={starred ? '#eab308' : 'none'}
-      stroke={starred ? '#eab308' : 'currentColor'}
-      strokeWidth="1.5"
-      aria-hidden="true"
-    >
-      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-    </svg>
+    <StarGlyph size={13} active={starred} />
     <span>{formatStars(stars)}</span>
   </button>
 );
@@ -189,7 +180,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
       }}
     >
       <div className="app-card-header">
-        <AppIconFrame size="md" icon={app.icon} name={app.name} appId={app.id} iconBg={app.icon_bg} />
+        <AppIconFrame size="md" icon={app.icon} name={app.name} appId={app.id} />
         <div className="app-meta">
           <div className="app-title">
             <span className="app-name">{app.name}</span>

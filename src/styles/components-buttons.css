@@ -58,9 +58,9 @@
   height: 28px;
   min-height: 28px;
   max-height: 28px;
-  padding: 0 10px;
+  padding: 0 8px;
   font-size: var(--font-sm);
-  gap: 5px;
+  gap: 4px;
 }
 
 .btn-fluent.btn-compact svg {
@@ -166,27 +166,19 @@
 .btn-danger {
   background: transparent;
   color: var(--status-danger);
-  border: 1px solid rgba(220, 38, 38, 0.28);
+  border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
   box-shadow: none;
 }
 
 .btn-danger:hover:not(:disabled) {
   background: var(--status-danger-bg);
   color: var(--status-danger);
-  border-color: rgba(220, 38, 38, 0.45);
+  border-color: color-mix(in srgb, var(--status-danger) 45%, transparent);
 }
 
 .btn-danger:active:not(:disabled) {
-  background: rgba(220, 38, 38, 0.16);
+  background: color-mix(in srgb, var(--status-danger) 16%, transparent);
   transform: scale(0.97);
-}
-
-[data-theme="dark"] .btn-danger {
-  border-color: rgba(239, 68, 68, 0.28);
-}
-
-[data-theme="dark"] .btn-danger:hover:not(:disabled) {
-  border-color: rgba(239, 68, 68, 0.48);
 }
 
 .btn-danger-solid {
@@ -213,22 +205,14 @@
 .btn-warning {
   background: transparent;
   color: var(--status-warning);
-  border: 1px solid rgba(217, 119, 6, 0.30);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 30%, transparent);
   box-shadow: none;
 }
 
 .btn-warning:hover:not(:disabled) {
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  border-color: rgba(217, 119, 6, 0.48);
-}
-
-[data-theme="dark"] .btn-warning {
-  border-color: rgba(245, 165, 36, 0.30);
-}
-
-[data-theme="dark"] .btn-warning:hover:not(:disabled) {
-  border-color: rgba(245, 165, 36, 0.50);
+  border-color: color-mix(in srgb, var(--status-warning) 48%, transparent);
 }
 
 .btn-warning:active:not(:disabled) {
@@ -284,7 +268,7 @@
 }
 
 .btn-danger.btn-tinted:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.18);
+  background: color-mix(in srgb, var(--status-danger) 18%, transparent);
 }
 
 .btn-warning.btn-tinted {
@@ -292,7 +276,7 @@
 }
 
 .btn-warning.btn-tinted:hover:not(:disabled) {
-  background: rgba(245, 165, 36, 0.18);
+  background: color-mix(in srgb, var(--status-warning) 18%, transparent);
 }
 
 /* 进行中：按钮内容（转圈 / 骨架 / 进行中文案）表达状态，禁用时保持不透明 */

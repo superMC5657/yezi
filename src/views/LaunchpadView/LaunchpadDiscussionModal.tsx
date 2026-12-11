@@ -365,7 +365,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
       ariaLabelledBy={titleId}
     >
       <header className="launchpad-dm-header">
-        <AppIconFrame size="lg" icon={app.icon} name={app.name} appId={app.id} iconBg={app.icon_bg} />
+        <AppIconFrame size="lg" icon={app.icon} name={app.name} appId={app.id} />
         <div className="launchpad-dm-heading">
           <div className="launchpad-dm-title">
             <h3 id={titleId}>{app.name}</h3>
@@ -395,7 +395,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
           <div className="launchpad-dm-actions">
             <button
               type="button"
-              className="btn-fluent btn-primary btn-compact"
+              className="btn-fluent btn-secondary btn-compact"
               data-testid="launchpad-open-detail"
               onClick={() => onOpenDetail(app.id)}
             >

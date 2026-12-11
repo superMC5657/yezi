@@ -307,7 +307,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   color: 'var(--text-tertiary)',
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                   <Clock size={12} strokeWidth={1.5} />
                   <span>{t('titlebar.search_history')}</span>
                 </span>

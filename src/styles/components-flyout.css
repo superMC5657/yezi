@@ -33,7 +33,7 @@
 .flyout-divider {
   height: 1px;
   background: var(--border-subtle);
-  margin: 3px 4px;
+  margin: 4px 4px;
   border: none;
   flex-shrink: 0;
 }
@@ -68,23 +68,20 @@
   background: var(--border-subtle);
 }
 
+/* 图标槽：裸线性图标，不套底色与描边，hover 随文字提亮 */
 .flyout-item-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-acrylic-hover);
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   font-size: var(--font-sm);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
 }
 
 .flyout-item:hover .flyout-item-icon {
   color: var(--text-primary);
-  border-color: var(--border-highlight);
 }
 
 .flyout-item-content {

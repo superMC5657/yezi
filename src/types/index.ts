@@ -168,7 +168,6 @@ export interface DownloadTaskItem {
   rawAppId: string;
   appName: string;
   icon?: string;
-  iconBg?: string;
   assetName: string;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;

@@ -95,7 +95,7 @@
     "test_speed": "Test",
     "testing_speed": "Testing...",
     "save_proxy": "Save",
-    "proxy_save_failed": "❌ Failed to save proxy: {{error}}",
+    "proxy_save_failed": "Couldn't save proxy: {{error}}",
     "test_latency_ok": "Connected",
     "test_latency_slow": "High latency",
     "test_latency_timeout": "Timeout / Unreachable",
@@ -113,7 +113,7 @@
     "catalog_sync_failed": "Sync failed: {{error}}",
     "catalog_save_btn": "Save Source",
     "catalog_confirm_switch": "Confirm Switch",
-    "catalog_warn_custom": "⚠️ Custom source replaces official catalog. Ensure the source is secure."
+    "catalog_warn_custom": "A custom source replaces the official catalog. Only use a source you trust."
   },
   "oauth": {
     "title": "GitHub Account",
@@ -433,7 +433,7 @@
     "header_more_options": "More Tools",
     "uninstall": "Uninstall",
     "uninstall_tooltip": "Uninstall app",
-    "uninstalling": "⏳ Uninstalling...",
+    "uninstalling": "Uninstalling",
     "uninstalling_tooltip": "Launching uninstaller...",
     "confirm_uninstall": "Confirm Uninstall",
     "confirm_uninstall_tooltip": "Confirm uninstall",
@@ -583,7 +583,7 @@
   },
   "launchpad": {
     "title": "Launchpad",
-    "subtitle": "Discover indie open-source tools — star, discuss, and help them get seen",
+    "subtitle": "Recent open-source releases from indie developers — star, upvote, and discuss",
     "refresh": "Refresh",
     "submit": "Submit project",
     "submit_wizard": "In-app preflight & submit (recommended)",
@@ -617,7 +617,7 @@
       "rerun_hint": "Re-run preflight after changing the repository or custom icon URL",
       "checks_title": "Preflight checks",
       "checks_empty": "Enter a repository and click Run preflight check to verify license, release assets, and icon.",
-      "preview_title": "Live Launchpad card preview",
+      "preview_title": "Launchpad card preview",
       "preview_disabled_notice": "Network actions are disabled in preview",
       "status_pass": "Pass",
       "status_warn": "Warn",

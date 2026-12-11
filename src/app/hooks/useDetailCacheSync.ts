@@ -6,7 +6,7 @@ import { admitIconCycleResult, admitIconHit, getBufferedIcon } from '../../servi
 import { clearReadmeVariantsCache } from '../../components/AppDetailModal/useDetailReadme';
 import type { CatalogListsStore } from './useCatalogLists';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatalogBase } from '../selectors';
-import { DEFAULT_ICON_BG } from '../../styles/tokens';
+import { DEFAULT_ICON_BG, DEFAULT_ICON_SENTINEL } from '../../styles/tokens';
 import { arePlatformsEqual, buildAppRepoUrl, resolveExternalHomepageUrl } from '../../utils/appHelper';
 import { findInSearchListCache, patchSearchListCacheRows } from '../../services/search/searchListCache';
 import { unmaskRecentViewApp } from '../../services/recentViewsMask';
@@ -676,7 +676,7 @@ export function useDetailCacheSync({
           name: id,
           owner: id.includes('/') ? id.split('/')[0] : '',
           repo: id.includes('/') ? id.split('/')[1] : id,
-          icon: '📦',
+          icon: DEFAULT_ICON_SENTINEL,
           icon_bg: DEFAULT_ICON_BG,
           description: enrichInitialDesc ?? '正在获取应用元数据...',
           description_en: enrichInitialDescEn,

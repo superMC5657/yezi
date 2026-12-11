@@ -54,7 +54,6 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
           icon={app.icon}
           name={app.name}
           appId={app.id}
-          iconBg={app.icon_bg}
           loading={eager ? 'eager' : 'lazy'}
         />
         <div className="featured-shelf-card-meta">

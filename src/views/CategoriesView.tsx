@@ -61,16 +61,16 @@ function matchCategory(app: AppSummary, category: string): boolean {
 const PREVIEW_APPS_PER_CATEGORY = 3;
 
 const CATEGORY_DEFINITIONS = [
-  { id: 'dev', Icon: Code2, nameKey: 'categories.cat_dev_name' as const, descKey: 'categories.cat_dev_desc' as const, color: '#5865f2' },
-  { id: 'media', Icon: Music, nameKey: 'categories.cat_media_name' as const, descKey: 'categories.cat_media_desc' as const, color: '#ec4899' },
-  { id: 'office', Icon: FileText, nameKey: 'categories.cat_office_name' as const, descKey: 'categories.cat_office_desc' as const, color: '#8b5cf6' },
-  { id: 'security', Icon: ShieldCheck, nameKey: 'categories.cat_security_name' as const, descKey: 'categories.cat_security_desc' as const, color: '#10b981' },
-  { id: 'graphics', Icon: Palette, nameKey: 'categories.cat_graphics_name' as const, descKey: 'categories.cat_graphics_desc' as const, color: '#f59e0b' },
-  { id: 'network', Icon: Network, nameKey: 'categories.cat_network_name' as const, descKey: 'categories.cat_network_desc' as const, color: '#3b82f6' },
-  { id: 'system', Icon: Cpu, nameKey: 'categories.cat_system_name' as const, descKey: 'categories.cat_system_desc' as const, color: '#6366f1' },
-  { id: 'reading', Icon: BookOpen, nameKey: 'categories.cat_reading_name' as const, descKey: 'categories.cat_reading_desc' as const, color: '#14b8a6' },
-  { id: 'ops', Icon: Terminal, nameKey: 'categories.cat_ops_name' as const, descKey: 'categories.cat_ops_desc' as const, color: '#f97316' },
-  { id: 'games', Icon: Gamepad2, nameKey: 'categories.cat_games_name' as const, descKey: 'categories.cat_games_desc' as const, color: '#a855f7' },
+  { id: 'dev', Icon: Code2, nameKey: 'categories.cat_dev_name' as const, descKey: 'categories.cat_dev_desc' as const },
+  { id: 'media', Icon: Music, nameKey: 'categories.cat_media_name' as const, descKey: 'categories.cat_media_desc' as const },
+  { id: 'office', Icon: FileText, nameKey: 'categories.cat_office_name' as const, descKey: 'categories.cat_office_desc' as const },
+  { id: 'security', Icon: ShieldCheck, nameKey: 'categories.cat_security_name' as const, descKey: 'categories.cat_security_desc' as const },
+  { id: 'graphics', Icon: Palette, nameKey: 'categories.cat_graphics_name' as const, descKey: 'categories.cat_graphics_desc' as const },
+  { id: 'network', Icon: Network, nameKey: 'categories.cat_network_name' as const, descKey: 'categories.cat_network_desc' as const },
+  { id: 'system', Icon: Cpu, nameKey: 'categories.cat_system_name' as const, descKey: 'categories.cat_system_desc' as const },
+  { id: 'reading', Icon: BookOpen, nameKey: 'categories.cat_reading_name' as const, descKey: 'categories.cat_reading_desc' as const },
+  { id: 'ops', Icon: Terminal, nameKey: 'categories.cat_ops_name' as const, descKey: 'categories.cat_ops_desc' as const },
+  { id: 'games', Icon: Gamepad2, nameKey: 'categories.cat_games_name' as const, descKey: 'categories.cat_games_desc' as const },
 ];
 
 export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
@@ -270,11 +270,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
         <h3 className="section-title">
           {selectedCategory && currentCategoryMeta ? (
             <>
-              <currentCategoryMeta.Icon
-                size={18}
-                strokeWidth={1.5}
-                style={{ color: currentCategoryMeta.color }}
-              />
+              <currentCategoryMeta.Icon size={18} strokeWidth={1.5} />
               <span>{t(currentCategoryMeta.nameKey)}</span>
               <CountBadge value={selectedCategoryCount} />
             </>
@@ -286,7 +282,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
             </>
           )}
         </h3>
-        {selectedCategory ? (
+        {selectedCategory && (
           <button
             type="button"
             className="btn-fluent btn-compact btn-secondary"
@@ -295,27 +291,6 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
             <ArrowLeft size={13} strokeWidth={1.5} />
             <span>{t('categories.back_to_hall')}</span>
           </button>
-        ) : (
-          categoryStats.totalCount > 0 && (
-            <div className="categories-spectrum-bar" aria-hidden="true">
-              <div className="categories-spectrum-track">
-                {categoryStats.entries
-                  .filter((item) => item.count > 0)
-                  .map(({ cat, count }) => (
-                    <span
-                      key={cat.id}
-                      className="categories-spectrum-segment"
-                      style={
-                        {
-                          '--seg-color': cat.color,
-                          flexGrow: count,
-                        } as React.CSSProperties
-                      }
-                    />
-                  ))}
-              </div>
-            </div>
-          )
         )}
       </div>
 
@@ -348,7 +323,6 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
                   className={`app-card category-bento-card${isFeatured ? ' is-featured' : ''}${count === 0 ? ' is-empty' : ''}`}
                   role="button"
                   tabIndex={0}
-                  style={{ '--cat-accent': cat.color } as React.CSSProperties}
                   onClick={() => setSelectedCategory(cat.id)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -397,7 +371,6 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
                                   icon={app.icon}
                                   name={app.name}
                                   appId={app.id}
-                                  iconBg={app.icon_bg}
                                   loading="lazy"
                                   className="category-dock-item-icon"
                                 />

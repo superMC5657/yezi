@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { Sparkles, Calendar } from 'lucide-react';
+import { Clock, Calendar } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { AppCard } from '../components/AppCard';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -227,7 +227,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
       <div className="section-header" style={{ marginBottom: '16px' }}>
         <div>
           <h3 className="section-title">
-            <Sparkles size={18} />
+            <Clock size={18} strokeWidth={1.5} />
             <span>{t('latest.title')}</span>
             {!loading && !error && totalCount !== null && (
               <CountBadge value={totalCount} />

@@ -282,7 +282,6 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
                     icon={app.icon}
                     name={app.name}
                     appId={app.id}
-                    iconBg={app.icon_bg}
                   />
                   <div className="collection-row-main">
                     <div className="collection-row-top">

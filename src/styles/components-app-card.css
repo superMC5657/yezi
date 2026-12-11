@@ -2,7 +2,7 @@
 /* 应用卡片 - Linear 紧凑行式卡片（Row Card） */
 .app-card {
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   padding: var(--list-row-padding);
   display: flex;
@@ -36,7 +36,7 @@
 
 [data-theme="dark"] .app-card {
   background: var(--bg-acrylic-card);
-  border-color: var(--border-color);
+  border-color: var(--border-subtle);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
@@ -154,7 +154,7 @@
 .readme-markdown-body img[src*="shields.io"],
 .readme-markdown-body img[src*="workflows"] {
   box-shadow: none;
-  margin: 2px 3px;
+  margin: 2px 4px;
   border-radius: var(--radius-xs);
 }
 
@@ -169,7 +169,7 @@
 .app-title {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -193,11 +193,7 @@
 
 /* 本地收录徽标 */
 .verified-badge-local {
-  color: #F59E0B;
-}
-
-[data-theme="dark"] .verified-badge-local {
-  color: #D97706;
+  color: var(--status-warning);
 }
 
 .app-owner {
@@ -227,12 +223,11 @@
 
 .btn-fav-card:hover {
   background: var(--bg-acrylic-hover);
-  color: #eab308;
-  border-color: var(--border-subtle);
+  color: var(--accent-star);
 }
 
 .btn-fav-card.active {
-  color: #eab308;
+  color: var(--accent-star);
 }
 
 /* 头部 eye/bookmark 固定 24px：缺席时以同尺寸占位补齐，眼列在 0/1/2 图标行纵向对齐。 */
@@ -317,19 +312,19 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
   font-size: var(--font-xs);
   font-weight: 510;
-  letter-spacing: -0.011em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
   padding: 2px 6px;
   border-radius: var(--radius-xs);
-  background: var(--bg-acrylic-hover);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-fill-control);
+  /* 透明描边只占位，保持与带描边控件同高 */
+  border: 1px solid transparent;
   color: var(--text-secondary);
   line-height: 1.2;
   white-space: nowrap;
   user-select: none;
-  transition: border-color 0.1s var(--ease-smooth);
 }
 
 .app-tag-star {
@@ -340,26 +335,23 @@
 .app-tag-locked {
   background: var(--brand-subtle);
   color: var(--brand-primary);
-  border-color: var(--border-nav-active);
 }
 
+/* 隐藏是用户主动选择而非错误：用中性灰，不占用危险色 */
 .app-tag-hidden {
-  background: var(--status-danger-bg);
-  color: var(--status-danger);
-  border-color: color-mix(in srgb, var(--status-danger) 25%, transparent);
+  background: var(--bg-fill-control);
+  color: var(--text-secondary);
 }
 
 .app-tag-skipped {
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 25%, transparent);
 }
 
 /* 已确认的关注提醒（规则管理「关注已读」） */
 .app-tag-watch {
   background: var(--status-success-bg);
   color: var(--status-success);
-  border-color: var(--status-success-bg);
 }
 
 /* 平台加载中占位：同尺寸骨架避免布局跳动，低透明脉冲提示正在加载 */

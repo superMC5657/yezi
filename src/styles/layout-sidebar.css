@@ -451,7 +451,7 @@
   }
 
   .sidebar-divider {
-    margin: 3px 6px;
+    margin: 4px 6px;
   }
 
   .sidebar.collapsed .sidebar-divider {
@@ -469,7 +469,7 @@
   }
 
   .platform-grid {
-    gap: 3px;
+    gap: 4px;
     padding: 1px 8px 1px;
   }
 
@@ -478,7 +478,7 @@
   }
 
   .sidebar.collapsed .platform-grid {
-    gap: 3px;
+    gap: 4px;
     padding: 1px 0 2px;
   }
 

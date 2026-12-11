@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, RefreshCw, Sparkles, EyeOff, Monitor } from 'lucide-react';
+import { ShieldCheck, RefreshCw, Compass, EyeOff, Monitor } from 'lucide-react';
 import { GitHubIcon } from './icons/PlatformIcons';
 import type { AffinityProfileSummary } from '../types';
 import { tauriApi } from '../services/api';
@@ -179,7 +179,7 @@ export const AffinityPrivacyRow: React.FC = () => {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
         <div className="settings-row-info" style={{ flex: 1, minWidth: '240px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <Sparkles size={14} strokeWidth={1.5} />
+            <Compass size={14} strokeWidth={1.5} />
             <span style={{ fontWeight: 510 }}>
               {t('affinity_privacy.title')}
             </span>

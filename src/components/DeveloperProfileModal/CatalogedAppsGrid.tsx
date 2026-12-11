@@ -6,6 +6,7 @@ import { isInstalled, selectManagedState } from '../../app/selectors';
 import { normalizeId } from '../../services/normalizeId';
 import { formatStars } from '../../services/trends';
 import { PLATFORM_META, type PlatformId } from '../../lib/platformFilter';
+import { DEFAULT_ICON_SENTINEL } from '../../styles/tokens';
 import { AppIconFrame } from '../AppIconFrame';
 import { CountBadge } from '../CountBadge';
 import { InstallActionButton } from '../InstallActionButton';
@@ -77,8 +78,7 @@ export const CatalogedAppsGrid: React.FC<CatalogedAppsGridProps> = ({
             >
               <div className="dev-cataloged-top">
                 <AppIconFrame
-                  icon={repo.icon || '📦'}
-                  iconBg={repo.icon_bg || undefined}
+                  icon={repo.icon || DEFAULT_ICON_SENTINEL}
                   name={repo.name}
                   appId={repo.id}
                   size="md"
@@ -116,7 +116,7 @@ export const CatalogedAppsGrid: React.FC<CatalogedAppsGridProps> = ({
                     </span>
                   )}
                   <span className="dev-meta-stat">
-                    <Star size={11} fill="currentColor" />
+                    <Star size={11} strokeWidth={1.5} fill="currentColor" />
                     <span>{formatStars(repo.stars)}</span>
                   </span>
                   {repo.language && (

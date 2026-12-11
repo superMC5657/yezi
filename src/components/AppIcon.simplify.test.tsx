@@ -94,14 +94,14 @@ describe('isRemoteIcon', () => {
 });
 
 describe('getInitials', () => {
-  it('空回退包裹徽章', () => {
-    expect(getInitials('')).toBe('📦');
-    expect(getInitials('  --  ')).toBe('📦');
+  it('无可读字符返回 null（渲染层换成线性包裹图标）', () => {
+    expect(getInitials('')).toBeNull();
+    expect(getInitials('  --  ')).toBeNull();
   });
 
   it('多词取前两词首字母', () => {
     expect(getInitials('Visual Studio Code')).toBe('VS');
-    expect(getInitials('LocalSend')).not.toBe('📦');
+    expect(getInitials('LocalSend')).toBe('LS');
   });
 
   it('驼峰取前两段首字母，余下取前两字', () => {
@@ -152,9 +152,16 @@ describe('<AppIcon/> 展示分支', () => {
   });
 
   it('非图非空走 emoji', () => {
-    const { container } = render(<AppIcon icon="📦" name="OR" appId="o/r" />);
+    const { container } = render(<AppIcon icon="🦀" name="OR" appId="o/r" />);
     expect(container.querySelector('img')).toBeNull();
-    expect(container.querySelector('.app-icon-emoji')?.textContent).toBe('📦');
+    expect(container.querySelector('.app-icon-emoji')?.textContent).toBe('🦀');
+  });
+
+  it('缺省包裹哨兵渲染为线性图标而非 emoji', () => {
+    const { container } = render(<AppIcon icon="📦" name="OR" appId="o/r" />);
+    const slot = container.querySelector('.app-icon-emoji');
+    expect(slot?.textContent).toBe('');
+    expect(slot?.querySelector('svg')).not.toBeNull();
   });
 
   it('网络波动导致远端 img onError 后，本地缓存 data: 就绪时自动清除 hasError 并恢复显示图标', () => {
@@ -202,37 +209,37 @@ describe('<AppIcon/> 展示分支', () => {
     expect(box.style.padding).toBe('4px');
   });
 
-  it('insetPadding 下首字母徽章同样内缩为铺回退色的内块，容器不铺底色', () => {
+  it('insetPadding 下首字母徽章同样内缩为铺中性底板的内块，容器不铺底色', () => {
     const { container } = render(
-      <AppIcon icon="" name="tensorfold" appId="o/t" iconBg="rgb(1, 2, 3)" insetPadding={3} />,
+      <AppIcon icon="" name="tensorfold" appId="o/t" insetPadding={3} />,
     );
     const box = container.querySelector('.app-icon-container') as HTMLElement;
     const badge = container.querySelector('.app-icon-fallback-badge') as HTMLElement;
     expect(box.style.padding).toBe('3px');
     expect(box.style.background).toBe('transparent');
-    expect(badge.style.background).toBe('rgb(1, 2, 3)');
+    expect(badge.style.background).toBe('var(--bg-fill-control)');
     expect(badge.style.width).toBe('100%');
   });
 
-  it('insetPadding 下 emoji 兜底同样内缩为铺回退色的内块', () => {
+  it('insetPadding 下 emoji 兜底同样内缩为铺中性底板的内块', () => {
     const { container } = render(
-      <AppIcon icon="📦" name="Box" appId="o/b" iconBg="rgb(1, 2, 3)" insetPadding={3} />,
+      <AppIcon icon="📦" name="Box" appId="o/b" insetPadding={3} />,
     );
     const box = container.querySelector('.app-icon-container') as HTMLElement;
     const emoji = container.querySelector('.app-icon-emoji') as HTMLElement;
     expect(box.style.background).toBe('transparent');
-    expect(emoji.style.background).toBe('rgb(1, 2, 3)');
+    expect(emoji.style.background).toBe('var(--bg-fill-control)');
     expect(emoji.style.width).toBe('100%');
   });
 
-  it('未设 insetPadding 时首字母徽章仍满框铺回退色', () => {
+  it('未设 insetPadding 时首字母徽章满框铺中性底板', () => {
     const { container } = render(
-      <AppIcon icon="" name="tensorfold" appId="o/t" iconBg="rgb(1, 2, 3)" />,
+      <AppIcon icon="" name="tensorfold" appId="o/t" />,
     );
     const box = container.querySelector('.app-icon-container') as HTMLElement;
     const badge = container.querySelector('.app-icon-fallback-badge') as HTMLElement;
     expect(box.style.padding).toBe('');
-    expect(box.style.background).toBe('rgb(1, 2, 3)');
+    expect(box.style.background).toBe('var(--bg-fill-control)');
     expect(badge.style.background).toBe('');
   });
 });

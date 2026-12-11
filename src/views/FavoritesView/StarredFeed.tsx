@@ -217,7 +217,7 @@ export const StarredFeed: React.FC<StarredFeedProps> = ({
               disabled={isBatchFavoriting || unfavoritedCataloged.length === 0}
               onClick={() => void handleFavoriteLoadedCataloged()}
             >
-              <BookmarkPlus size={13} />
+              <BookmarkPlus size={13} strokeWidth={1.5} />
               <span>{t('favorites.favorite_loaded_cataloged')}</span>
             </button>
           </div>
@@ -261,9 +261,9 @@ export const StarredFeed: React.FC<StarredFeedProps> = ({
               data-loading={loadingMore ? 'true' : 'false'}
             >
               <div className="online-armed-line">
-                <ChevronsDown size={15} aria-hidden="true" />
+                <ChevronsDown size={15} strokeWidth={1.5} aria-hidden="true" />
                 <span>{loadingMore ? t('search.online_loading_more') : t('search.online_armed_more')}</span>
-                <ChevronsDown size={15} aria-hidden="true" />
+                <ChevronsDown size={15} strokeWidth={1.5} aria-hidden="true" />
               </div>
               <div className="online-armed-sub">{t('search.online_armed_hint', { count: filteredRows.length })}</div>
               <div className="feed-more-row online-armed-btn">

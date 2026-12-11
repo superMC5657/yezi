@@ -95,7 +95,7 @@
     "test_speed": "测速",
     "testing_speed": "测速中...",
     "save_proxy": "保存",
-    "proxy_save_failed": "❌ 代理保存失败: {{error}}",
+    "proxy_save_failed": "代理保存失败：{{error}}",
     "test_latency_ok": "连接正常",
     "test_latency_slow": "延迟较高",
     "test_latency_timeout": "连接超时 / 不可达",
@@ -113,7 +113,7 @@
     "catalog_sync_failed": "同步失败: {{error}}",
     "catalog_save_btn": "保存源",
     "catalog_confirm_switch": "确认切换",
-    "catalog_warn_custom": "⚠️ 自定义源将替换官方收录清单，请确保来源安全。"
+    "catalog_warn_custom": "自定义源将替换官方收录清单，请确认来源可信。"
   },
   "oauth": {
     "title": "GitHub 账号",
@@ -433,7 +433,7 @@
     "header_more_options": "更多工具",
     "uninstall": "卸载",
     "uninstall_tooltip": "卸载应用",
-    "uninstalling": "⏳ 正在卸载...",
+    "uninstalling": "正在卸载",
     "uninstalling_tooltip": "正在调起卸载向导...",
     "confirm_uninstall": "确认卸载",
     "confirm_uninstall_tooltip": "确认卸载",
@@ -583,7 +583,7 @@
   },
   "launchpad": {
     "title": "广场",
-    "subtitle": "发现独立开发者的新锐开源作品，点亮 Star 与参与讨论，助力好工具被看见",
+    "subtitle": "独立开发者近期发布的开源作品，可 Star、顶帖与讨论",
     "refresh": "刷新",
     "submit": "提交作品",
     "submit_wizard": "应用内预检投稿（推荐）",
@@ -592,7 +592,7 @@
     "share_badge": "分享 / 获取 README 徽章",
     "wizard": {
       "title": "应用内投稿预检向导",
-      "subtitle": "在本地完成仓库可达性、37 项 OSI 协议、Release 产物与图标核验，再一键带参提交到 GitHub",
+      "subtitle": "在本地完成仓库可达性、37 项 OSI 协议、Release 产物与图标核验，再带参提交到 GitHub",
       "repo_label": "开源仓库地址",
       "repo_placeholder": "owner/repo 或 https://github.com/owner/repo",
       "repo_hint": "支持 GitHub、Codeberg、自建 Gitea / GitLab 公开仓库",
@@ -617,7 +617,7 @@
       "rerun_hint": "修改仓库地址或自定义图标后请重新运行预检",
       "checks_title": "预检清单",
       "checks_empty": "输入仓库地址后点击「运行上架预检」，当场核验协议、安装包与图标。",
-      "preview_title": "广场卡片实时预览",
+      "preview_title": "广场卡片预览",
       "preview_disabled_notice": "预览卡片已禁用实际请求",
       "status_pass": "通过",
       "status_warn": "提示",
@@ -662,7 +662,7 @@
     "unstar": "取消 Star",
     "open_source": "访问源仓库",
     "maker_profile": "查看 @{{login}} 的主页",
-    "login_required": "登录 GitHub 后即可一键 Star、顶帖与评论",
+    "login_required": "登录 GitHub 后可 Star、顶帖与评论",
     "star_failed": "Star 失败：{{error}}",
     "upvote_failed": "顶帖失败：{{error}}",
     "comment_failed": "发表评论失败：{{error}}",
@@ -1259,7 +1259,7 @@
     },
     "share": {
       "title": "分享应用合集",
-      "subtitle": "生成可一键打开客户端预览安装的 yezi:// 深链或 Markdown 推荐清单",
+      "subtitle": "生成可在客户端直接打开并安装的 yezi:// 深链或 Markdown 推荐清单",
       "close": "关闭",
       "default_installed_title": "我的装机清单",
       "default_favorites_title": "我的开源精选收藏",

@@ -24,7 +24,7 @@
 .card-feedback-menu button {
   all: unset;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
   color: var(--text-primary);
@@ -39,12 +39,12 @@
 
 /* 个性化关闭提示条 */
 .featured-status {
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 /* hero 补充：左侧文字列等距排布，描述最多两行 */
 .featured-hero {
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .featured-hero .hero-content {
@@ -115,7 +115,7 @@
  * 用 flex 而非 grid：项数被「不感兴趣」减少后，末行剩余卡片放大补齐行宽，页面始终铺满。 */
 .featured-card-grid {
   --featured-cols: 4;
-  --featured-gap: 12px;
+  --featured-gap: 16px;
   display: flex;
   flex-wrap: wrap;
   gap: var(--featured-gap);
@@ -158,9 +158,9 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 14px;
+  padding: 16px;
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   cursor: pointer;
   transition: border-color 0.12s var(--ease-smooth), background 0.12s var(--ease-smooth);
@@ -179,7 +179,7 @@
 .featured-shelf-card-top {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -268,7 +268,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 14px 0;
+  margin: 12px 0;
 }
 
 .interest-chips.interest-chips-inline {

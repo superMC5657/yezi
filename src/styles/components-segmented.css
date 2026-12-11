@@ -4,7 +4,7 @@
   flex-wrap: nowrap;
   align-items: center;
   background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   padding: 2px;
   gap: 2px;
@@ -30,10 +30,10 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.15s var(--ease-smooth),
+              color 0.15s var(--ease-smooth),
+              border-color 0.15s var(--ease-smooth),
+              box-shadow 0.15s var(--ease-smooth);
   user-select: none;
   white-space: nowrap;
   box-sizing: border-box;
@@ -51,7 +51,7 @@
   height: 26px;
   min-height: 26px;
   max-height: 26px;
-  padding: 0 10px;
+  padding: 0 8px;
 }
 
 .segmented-item:hover {
@@ -65,20 +65,19 @@
 
 .segmented-item.active {
   color: var(--text-primary);
-  background: #FFFFFF;
-  border-color: rgba(0, 0, 0, 0.10);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: var(--bg-surface-flyout);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-rest);
 }
 
 [data-theme="dark"] .segmented-group {
-  background: rgba(255, 255, 255, 0.03);
-  border-color: var(--border-color);
+  background: var(--bg-fill-control);
 }
 
 [data-theme="dark"] .segmented-item.active {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--bg-fill-control-hover);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-nav-active);
   color: var(--text-primary);
 }
 
@@ -90,8 +89,8 @@
 .segmented-group.segmented-inset {
   background: var(--bg-fill-control);
   border: 0;
-  border-radius: 8px;
-  padding: 3px;
+  border-radius: var(--radius-lg);
+  padding: 4px;
   gap: 0;
 }
 
@@ -109,7 +108,7 @@
 .segmented-inset .segmented-item.active {
   color: var(--text-primary);
   background: var(--bg-acrylic-card);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-rest);
 }
 
 .segmented-inset .segmented-item:disabled {

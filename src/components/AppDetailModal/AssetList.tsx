@@ -69,7 +69,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectAsset(asset.name)}
-                  className={`btn-fluent btn-compact ${isSelected ? 'btn-primary' : 'btn-secondary'} detail-asset-btn`}
+                  className={`btn-fluent btn-compact ${isSelected ? 'btn-fill' : 'btn-secondary'} detail-asset-btn`}
                   disabled={effectiveIsBusy}
                   title={isSelected ? t('detail.asset_selected_title') : t('detail.asset_select_title')}
                 >

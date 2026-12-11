@@ -206,7 +206,7 @@ export const OAuthAccountCard: React.FC = () => {
 
   return (
     <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
         <div className="settings-row-info">
           <span style={{ fontWeight: 510, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <GitHubIcon size={16} />
@@ -216,7 +216,7 @@ export const OAuthAccountCard: React.FC = () => {
         {isLoadingUser ? (
           <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>{t('oauth.loading_user')}</span>
         ) : user ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               {user.avatar_url && (
                 <CachedAvatar
@@ -324,22 +324,22 @@ export const OAuthAccountCard: React.FC = () => {
       {session && (
         <div
           style={{
-            padding: '14px 16px',
+            padding: '12px 16px',
             borderRadius: '8px',
             background: 'var(--bg-fill-control)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '10px',
+            gap: '8px',
           }}
         >
           <span style={{ fontSize: 'var(--font-base)', fontWeight: 590, letterSpacing: '-0.015em' }}>{t('oauth.complete_in_browser')}</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <code
               style={{
                 fontSize: 'calc(20px * var(--font-scale))',
                 fontWeight: 590,
                 letterSpacing: '3px',
-                padding: '6px 14px',
+                padding: '6px 12px',
                 borderRadius: 'var(--radius-sm)',
                 background: 'var(--bg-acrylic-card)',
                 userSelect: 'all',
@@ -352,7 +352,7 @@ export const OAuthAccountCard: React.FC = () => {
               className="btn-fluent btn-fill btn-compact"
               onClick={handleCopyCode}
             >
-              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
               <span>{copied ? t('oauth.copied') : t('oauth.copy_code')}</span>
             </button>
             <button
@@ -361,7 +361,7 @@ export const OAuthAccountCard: React.FC = () => {
               onClick={() => tauriApi.openUrl(session.verificationUri)}
             >
               <span>{t('oauth.open_auth_page')}</span>
-              <ExternalLink size={13} />
+              <ExternalLink size={13} strokeWidth={1.5} />
             </button>
             <button
               type="button"

@@ -54,7 +54,7 @@ export const InterestChips: React.FC<InterestChipsProps> = ({
             disabled={disabled}
             onClick={() => onToggle(cat)}
           >
-            {on && <Check size={12} aria-hidden="true" />}
+            {on && <Check size={12} strokeWidth={1.5} aria-hidden="true" />}
             <span>{getCategoryLabel(cat, cat, t)}</span>
           </button>
         );

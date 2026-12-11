@@ -44,7 +44,6 @@ export function useDownloadTasks({
       return {
         appName: summary?.name || installed?.app_name || fallbackName,
         icon: summary?.icon || installed?.icon,
-        iconBg: summary?.icon_bg || installed?.icon_bg,
       };
     },
     [appsByIdRef, appsRef, installedAppsRef],
@@ -84,7 +83,6 @@ export function useDownloadTasks({
         rawAppId: rawId,
         appName: meta.appName,
         icon: meta.icon,
-        iconBg: meta.iconBg,
         assetName: assetName || '',
         mode,
         status: 'downloading',
