@@ -534,8 +534,15 @@ mod tests {
                 .len()
         });
         vcx.update(|_window, cx| {
+            let web_base = yezi_core::config::get_project_config()
+                .site
+                .web_base_url
+                .trim();
+            let sample_snippet = format!(
+                "[![YeZi](https://img.shields.io/badge/YeZi-acme%2Fdemo-111111)]({web_base})"
+            );
             modal.update(cx, |m, cx| {
-                m.copy_snippet(SnippetKey::Markdown, "[![YeZi](https://img.shields.io/badge/YeZi-acme%2Fdemo-111111)](https://yezi-web.pages.dev)", cx);
+                m.copy_snippet(SnippetKey::Markdown, &sample_snippet, cx);
                 assert_eq!(m.copied_kind, Some(SnippetKey::Markdown));
                 assert!(m.feedback.read(cx).text().is_some());
             });

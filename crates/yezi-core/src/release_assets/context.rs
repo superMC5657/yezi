@@ -1,6 +1,6 @@
 use super::single::{
     classify_single, has_explicit_source_marker, is_excluded_signature_or_text, is_source_package,
-    SingleClassification, ONE_MB_BYTES,
+    SingleClassification,
 };
 use super::vocab::{DetectedArch, DetectedOs, OsConfidence};
 use crate::forge::{ForgeType, RepositoryUrlParser};
@@ -46,17 +46,26 @@ impl<'a> RawAsset<'a> {
 /// 资产大小门禁模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizeGate {
-    /// 严格模式（GitHub / Gitea / 缓存自愈）：必须严格大于 1MB。
+    /// 严格模式（GitHub / Gitea / 缓存自愈）：必须严格大于配置的最小体积门禁（默认 500 KB）。
     Strict,
-    /// 允许 `size == 0`（GitLab Release Links API 不返回体积），仍拒绝 `1..=1MB` 占位包。
+    /// 允许 `size == 0`（GitLab Release Links API 不返回体积），仍拒绝 `1..=min_bytes` 占位包。
     AllowUnknownZero,
 }
 
 impl SizeGate {
     pub(crate) fn allows(self, size_bytes: u64) -> bool {
+        self.allows_with_min(
+            size_bytes,
+            crate::config::get_project_config()
+                .limits
+                .installer_min_size_bytes(),
+        )
+    }
+
+    pub(crate) fn allows_with_min(self, size_bytes: u64, min_bytes: u64) -> bool {
         match self {
-            SizeGate::Strict => size_bytes > ONE_MB_BYTES,
-            SizeGate::AllowUnknownZero => size_bytes == 0 || size_bytes > ONE_MB_BYTES,
+            SizeGate::Strict => size_bytes > min_bytes,
+            SizeGate::AllowUnknownZero => size_bytes == 0 || size_bytes > min_bytes,
         }
     }
 }

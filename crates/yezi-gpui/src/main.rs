@@ -32,8 +32,9 @@ fn main() -> ExitCode {
         }
     };
 
-    // 在读取配置目录与建立单实例锁前，静默将旧版数据/日志迁入配置目录。
+    // 在读取配置目录与建立单实例锁前，静默将旧版数据/日志迁入配置目录，并确保默认配置模板存在。
     yezi_core::app_dirs::migrate_legacy_dirs();
+    yezi_core::config::ensure_user_config_file();
 
     let opts = BootstrapOptions::new(tokio.handle().clone());
     let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);

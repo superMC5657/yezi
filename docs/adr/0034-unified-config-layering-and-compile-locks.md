@@ -13,9 +13,10 @@
 ### 1. 声明式编译期锁定（`[compile_locks]`）
 
 1. **`src-tauri/config.toml [compile_locks]`**：
-   - `locked` 数组声明需要忽略外部 `config.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"catalog.submit_issue_url"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
+   - `locked` 数组声明需要忽略外部 `config.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
    - `[compile_locks]` 段自身恒取编译期嵌入值，外部 `config.toml` 对本段的修改会被直接忽略并记录启动告警。
-   - 默认锁定清单为 `["license_gate", "launchpad", "trends", "site", "catalog.submit_issue_url"]`，`config.rs` 单测锁定清单中的每条路径均真实存在于 `ProjectConfig` 结构树中。
+   - 默认锁定清单为 `["app", "license_gate", "launchpad", "trends", "site", "updater"]`，`config.rs` 单测校验锁定清单中的每条路径均真实存在于 `ProjectConfig` 结构树中。
+   - `catalog.submit_issue_url` 不在默认锁定清单中，支持用户通过外部 `config.toml` 覆写（仍受 `sanitize_external_overrides` 的 `https://` 与无凭据校验）。
 
 2. **外部覆写与防呆兜底（fail-closed）**：
    - 未列在 `[compile_locks].locked` 中的段/字段允许由外部 `config.toml`（可执行文件同目录或用户数据目录）覆写；同时受 SQLite `user_settings` 管理的 5 项默认值（`strict_errors`、`detail_ttl_minutes`、`asset_max_mb`、`asset_max_files`、`catalog.default_source_url`）在用户已显式设置时仍以数据库优先。

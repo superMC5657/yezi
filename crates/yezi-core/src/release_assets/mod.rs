@@ -26,7 +26,7 @@ pub use rank::{
 pub use single::{
     classify_asset, classify_asset_fields, classify_single, is_app_bundle_tarball,
     is_excluded_signature_or_text, is_source_package, is_valid_installer_asset,
-    SingleClassification, ONE_MB_BYTES,
+    SingleClassification,
 };
 pub use vocab::{DetectedArch, DetectedOs};
 

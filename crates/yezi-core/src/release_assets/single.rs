@@ -5,9 +5,6 @@ use super::vocab::{
 };
 use crate::installer::AssetKind;
 
-/// 1MB 门禁阈值（对齐 catalog 仓 checkBinary）
-pub const ONE_MB_BYTES: u64 = 1024 * 1024;
-
 const NON_BINARY_BARE_NAMES: &[&str] = &[
     "readme",
     "license",
@@ -497,9 +494,9 @@ pub fn classify_asset_fields(filename: &str) -> (String, String, String) {
     classify_single(filename).to_fields()
 }
 
-/// 单文件基础有效性门禁（> 1MB，非校验/签名/源码包，非不可安装或非桌面包）。
+/// 单文件基础有效性门禁（超过配置的最小体积门禁，非校验/签名/源码包，非不可安装或非桌面包）。
 pub fn is_valid_installer_asset(name: &str, size_bytes: u64) -> bool {
-    if size_bytes <= ONE_MB_BYTES {
+    if !super::context::SizeGate::Strict.allows(size_bytes) {
         return false;
     }
     let lower = name.to_lowercase();
