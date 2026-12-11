@@ -140,7 +140,7 @@ pub fn get_featured_page(
     }))
 }
 
-/// 精选页冷启动：整体替换兴趣分类（仅接受 10 个标准分类 key）。
+/// 整体替换兴趣分类（精选页冷启动或设置页「用户画像」重选/清空；仅接受 10 个标准分类 key，空数组即清空）。
 pub fn save_interest_seeds(state: &AppState, categories: Vec<String>) -> crate::AppResult<()> {
     let normalized = normalize_interest_categories(&categories)?;
     state.db()?.replace_interest_seeds(&normalized)?;

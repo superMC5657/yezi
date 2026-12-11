@@ -4,18 +4,14 @@ use super::{MergedOrigin, SimilarAppMatch, SimilarAppSeed, SimilarAppsPlan};
 use crate::models::AppSummary;
 use crate::recommend::feed_stars_forks_base;
 
-const SEARCH_SCORE_EXACT_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_EXACT_MATCH;
-const SEARCH_SCORE_PREFIX_MATCH: i32 = super::super::catalog_feed_score::SEARCH_SCORE_PREFIX_MATCH;
-const SEARCH_SCORE_NAME_CONTAINS: i32 =
-    super::super::catalog_feed_score::SEARCH_SCORE_NAME_CONTAINS;
-const SEARCH_SCORE_ALTERNATIVE_MATCH: i32 =
-    super::super::catalog_feed_score::SEARCH_SCORE_ALTERNATIVE_MATCH;
-const SEARCH_SCORE_ALIAS_CONTAINS: i32 =
-    super::super::catalog_feed_score::SEARCH_SCORE_ALIAS_CONTAINS;
-const SEARCH_SCORE_OWNER_OR_REPO_CONTAINS: i32 =
-    super::super::catalog_feed_score::SEARCH_SCORE_OWNER_OR_REPO_CONTAINS;
-const SEARCH_SCORE_DESCRIPTION_CONTAINS: i32 =
-    super::super::catalog_feed_score::SEARCH_SCORE_DESCRIPTION_CONTAINS;
+/// 启发式搜索匹配打分权重常量
+const SEARCH_SCORE_EXACT_MATCH: i32 = 100;
+const SEARCH_SCORE_PREFIX_MATCH: i32 = 60;
+const SEARCH_SCORE_NAME_CONTAINS: i32 = 40;
+const SEARCH_SCORE_ALTERNATIVE_MATCH: i32 = 38;
+const SEARCH_SCORE_ALIAS_CONTAINS: i32 = 35;
+const SEARCH_SCORE_OWNER_OR_REPO_CONTAINS: i32 = 30;
+const SEARCH_SCORE_DESCRIPTION_CONTAINS: i32 = 20;
 
 /// 目录项对小写查询词 `q` 的关键词匹配分（0 = 未命中）；按优先级逐级小写化，命中即停。
 fn search_score(item: &CatalogItem, q: &str) -> i32 {
