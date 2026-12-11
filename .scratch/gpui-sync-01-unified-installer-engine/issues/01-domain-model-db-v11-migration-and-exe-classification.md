@@ -1,6 +1,6 @@
 # Issue 01: 领域模型、SQLite v11 双分支兼容迁移与 Windows PE 嗅探
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -43,8 +43,10 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p yezi-core db::`、`cargo test -p yezi-core release_assets::`、`cargo test -p yezi-core installer::pe_sniff` 与 `cargo test -p yezi-core --test tauri_upgrade_bridge` 全部通过；
-- [ ] `v9`、`v10-main`、`v10-gpui` 三种存量库均可无损迁移到 `v11`，且 `install_scope` 与 `ui_prefs` 均可正常读写；
-- [ ] `pe_sniff` 正确区分 NSIS/Inno/InstallShield/CUI 单体工具 `.exe` 并有单元测试锁定边界。
+- [x] `cargo test -p yezi-core db::`、`cargo test -p yezi-core release_assets::`、`cargo test -p yezi-core installer::pe_sniff` 与 `cargo test -p yezi-core --test tauri_upgrade_bridge` 全部通过；
+- [x] `v9`、`v10-main`、`v10-gpui` 三种存量库均可无损迁移到 `v11`，且 `install_scope` 与 `ui_prefs` 均可正常读写；
+- [x] `pe_sniff` 正确区分 NSIS/Inno/InstallShield/CUI 单体工具 `.exe` 并有单元测试锁定边界。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).

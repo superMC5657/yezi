@@ -1,6 +1,6 @@
 # Issue 03: 原子原地落盘引擎与便携清单数据保留
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 02
 
 ## Summary
@@ -33,8 +33,10 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p yezi-core installer::inplace` 与 `cargo test -p yezi-core installer::portable`（含 `executor_portable_tests`）全部通过；
-- [ ] 单测验证：用户自定义便携配置在原地更新后完整保留、共享目录内无关文件零改动、更新中途异常可完整回滚、zip-slip 恶意压缩包在全平台被拦截；
-- [ ] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
+- [x] `cargo test -p yezi-core installer::inplace` 与 `cargo test -p yezi-core installer::portable`（含 `executor_portable_tests`）全部通过；
+- [x] 单测验证：用户自定义便携配置在原地更新后完整保留、共享目录内无关文件零改动、更新中途异常可完整回滚、zip-slip 恶意压缩包在全平台被拦截；
+- [x] `cargo clippy -p yezi-core --all-targets -- -D warnings` 无新增告警。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).

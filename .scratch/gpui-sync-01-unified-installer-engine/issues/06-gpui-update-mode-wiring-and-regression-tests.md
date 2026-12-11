@@ -1,6 +1,6 @@
 # Issue 06: GPUI 前端 `InstallMode` 透传、门禁重试与回归测试
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 05
 
 ## Summary
@@ -33,8 +33,10 @@ Blocked by: 05
 
 ## Acceptance Criteria
 
-- [ ] `AppStore` 单应用更新、批量更新、未校验门禁确认重试与下载失败重试均传递 `InstallMode::Update`；首次安装与 `yezi://install/{id}` 深链传递 `InstallMode::Install`；
-- [ ] 新增 GPUI 单元测试覆盖更新模式传递、门禁重试上下文保留与 `InstalledApp.install_scope` 消费；
-- [ ] `cargo test -p yezi-gpui`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 全部通过。
+- [x] `AppStore` 单应用更新、批量更新、未校验门禁确认重试与下载失败重试均传递 `InstallMode::Update`；首次安装与 `yezi://install/{id}` 深链传递 `InstallMode::Install`；
+- [x] 新增 GPUI 单元测试覆盖更新模式传递、门禁重试上下文保留与 `InstalledApp.install_scope` 消费；
+- [x] `cargo test -p yezi-gpui`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `dc2d168`, `6b44db0` (zip-slip guard in `f2e1812`).

@@ -1,6 +1,6 @@
 # Issue 01: `yezi-core` README 世代缓存、TTL=0 旁路、OAuth 清理与并发写回防护
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: —
 
 ## Summary
@@ -41,11 +41,13 @@ Blocked by: —
 
 ## Acceptance Criteria
 
-- [ ] `detail_service_tests.rs` 与 `oauth/revoke_tests.rs` 新增并全部通过以下测试：
+- [x] `detail_service_tests.rs` 与 `oauth/revoke_tests.rs` 新增并全部通过以下测试：
   - `force_refresh` 跳过 DB 与内存备忘并拉取新变体；
   - `detail_ttl_secs == 0` 时不读写分支/根目录/变体内存缓存；
   - 在途 `resolve_readme_variants` 遇强制刷新或 `revoke_oauth_session` 推进 epoch 后，旧结果不得回写 DB 或内存；
   - `resolve_github_detail` 晚于 `resolve_readme_variants` 落盘时保留已拉取变体（且版本切换时拒绝旧版本变体）；
-- [ ] `cargo test -p yezi-core` 与 `cargo clippy -p yezi-core --all-targets -- -D warnings` 全部通过。
+- [x] `cargo test -p yezi-core` 与 `cargo clippy -p yezi-core --all-targets -- -D warnings` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `e831cd9`, `84149df`.

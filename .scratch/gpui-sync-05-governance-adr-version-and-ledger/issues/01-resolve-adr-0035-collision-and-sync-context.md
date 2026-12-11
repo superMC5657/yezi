@@ -1,6 +1,6 @@
 # Issue 01: ADR-0035/0036 编号消歧与 `CONTEXT.md` 同步
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: gpui-sync-01/05, gpui-sync-04/01
 
 ## Summary
@@ -30,10 +30,11 @@ Blocked by: gpui-sync-01/05, gpui-sync-04/01
 
 ## Acceptance Criteria
 
-- [ ] `rg -n "0035-gpui-native-frontend-architecture" docs/ CONTEXT.md AGENTS.md README*.md .scratch/gpui-migration/` 返回空；
-- [ ] `docs/adr/0035-unified-installer-and-inplace-update-engine.md` 与 `docs/adr/0036-gpui-native-frontend-architecture.md` 均存在且内容准确反映 `gpui` 现状；
-- [ ] `CONTEXT.md` 中所有引用的文件路径与 ADR 链接全部真实存在。
+- [x] `rg -n "0035-gpui-native-frontend-architecture" docs/ CONTEXT.md AGENTS.md README*.md .scratch/gpui-migration/` 返回空；
+- [x] `docs/adr/0035-unified-installer-and-inplace-update-engine.md` 与 `docs/adr/0036-gpui-native-frontend-architecture.md` 均存在且内容准确反映 `gpui` 现状；
+- [x] `CONTEXT.md` 中所有引用的文件路径与 ADR 链接全部真实存在。
 
 ## Comments
 
 - 2026-12-11 — The installer half of this issue landed early with the gpui-sync-01 review fixes: `docs/adr/0035-gpui-native-frontend-architecture.md` → `0036-…` (title, v11 schema line), `docs/adr/0035-unified-installer-and-inplace-update-engine.md` ported and adapted, ADR-0001 `Superseded by` link, ADR-0004 status note, `.scratch/gpui-migration/map.md` references, and `CONTEXT.md` entries for 已安装应用 / 便携版应用 / 安装模式 plus the installer component bullet. Still open here: `CONTEXT.md` recommend-module path (`crates/yezi-core/src/recommend/`, after gpui-sync-04/01), dynamic badge proxy (ADR-0025) and a GPUI architecture reference to ADR-0036.
+- 2026-12-11 — Resolved in `gpui-sync-05` governance closure (`v0.2.7` parity with `main` `75eb5895`).

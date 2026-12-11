@@ -1,6 +1,6 @@
 # Issue 03: 全工作区门禁回归与多版本升级桥最终签收
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 02
 
 ## Summary
@@ -29,9 +29,11 @@ Blocked by: 02
 
 ## Acceptance Criteria
 
-- [ ] `cargo fmt --all -- --check` 退出码 0；
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` 退出码 0；
-- [ ] `cargo test --workspace` 退出码 0（包含 `yezi-core`、`yezi-gpui`、`xtask` 及 `tauri_upgrade_bridge` 集成测试）；
-- [ ] `gpui-sync-01..05` 全部工单闭环，无未追踪的 `main` 缺口。
+- [x] `cargo fmt --all -- --check` 退出码 0；
+- [x] `cargo clippy --workspace --all-targets -- -D warnings` 退出码 0；
+- [x] `cargo test --workspace` 退出码 0（包含 `yezi-core`、`yezi-gpui`、`xtask` 及 `tauri_upgrade_bridge` 集成测试）；
+- [x] `gpui-sync-01..05` 全部工单闭环，无未追踪的 `main` 缺口。
 
 ## Comments
+
+- 2026-12-11 — Resolved in `gpui-sync-05` governance closure (`v0.2.7` parity with `main` `75eb5895`).

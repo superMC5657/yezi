@@ -1,6 +1,6 @@
 # Feature Spec: README 缓存一致性与刷新竞态修复 + 动态徽章 Rust 代理
 
-> 状态：Ready for Implementation
+> 状态：Implemented
 > 对标 `main` 提交：`7f7ecd96`、`1a17b7e4`、`75eb5895`（`asset_fetch` clippy 清理）
 > 关联契约：`CONTEXT.md`（应用详情、缓存生存时效、D2、D5、D10）、ADR-0007、ADR-0025
 
@@ -35,10 +35,10 @@
 
 | 编号 | 工单 | 依赖 | 状态 |
 | --- | --- | --- | --- |
-| `01` | [`yezi-core` README 世代缓存、TTL=0 旁路、OAuth 清理与并发写回防护](./issues/01-core-readme-cache-epochs-ttl-and-oauth-purge.md) | — | `ready-for-agent` |
-| `02` | [`yezi-gpui` 应用详情弹窗强制刷新与 README 变体协同防竞态](./issues/02-gpui-detail-modal-readme-refresh-sync.md) | `01` | `ready-for-agent` |
-| `03` | [`yezi-core` 动态徽章短时代理（5 分钟 TTL、有界临时缓存、不入库）](./issues/03-core-dynamic-badge-ephemeral-proxy.md) | — | `ready-for-agent` |
-| `04` | [`yezi-gpui` `AssetImageCache` 动态短缓存过期与 `ShareBadgeModal` / `MarkdownView` 回归验证](./issues/04-gpui-asset-cache-dynamic-ttl-and-share-badge-preview.md) | `03` | `ready-for-agent` |
+| `01` | [`yezi-core` README 世代缓存、TTL=0 旁路、OAuth 清理与并发写回防护](./issues/01-core-readme-cache-epochs-ttl-and-oauth-purge.md) | — | `resolved` |
+| `02` | [`yezi-gpui` 应用详情弹窗强制刷新与 README 变体协同防竞态](./issues/02-gpui-detail-modal-readme-refresh-sync.md) | `01` | `resolved` |
+| `03` | [`yezi-core` 动态徽章短时代理（5 分钟 TTL、有界临时缓存、不入库）](./issues/03-core-dynamic-badge-ephemeral-proxy.md) | — | `resolved` |
+| `04` | [`yezi-gpui` `AssetImageCache` 动态短缓存过期与 `ShareBadgeModal` / `MarkdownView` 回归验证](./issues/04-gpui-asset-cache-dynamic-ttl-and-share-badge-preview.md) | `03` | `resolved` |
 
 ---
 

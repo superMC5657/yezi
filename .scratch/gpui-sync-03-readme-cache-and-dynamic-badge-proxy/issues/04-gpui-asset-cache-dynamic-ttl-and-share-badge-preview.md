@@ -1,6 +1,6 @@
 # Issue 04: `yezi-gpui` `AssetImageCache` 动态短缓存过期与 `ShareBadgeModal` / `MarkdownView` 回归验证
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03
 
 ## Summary
@@ -32,8 +32,10 @@ Blocked by: 03
 
 ## Acceptance Criteria
 
-- [ ] `AssetImageCache` 单元测试覆盖：动态 URL 过期后自动失效重拉、非动态 URL 仍走长驻 LRU、本地文件缺失自动失效；
-- [ ] `ShareBadgeModal` 测试覆盖：缓存命中本地路径时渲染图片预览、未命中或失败时渲染本地仿制徽章；
-- [ ] `static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client` 与 `cargo test -p yezi-gpui` 全部通过。
+- [x] `AssetImageCache` 单元测试覆盖：动态 URL 过期后自动失效重拉、非动态 URL 仍走长驻 LRU、本地文件缺失自动失效；
+- [x] `ShareBadgeModal` 测试覆盖：缓存命中本地路径时渲染图片预览、未命中或失败时渲染本地仿制徽章；
+- [x] `static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client` 与 `cargo test -p yezi-gpui` 全部通过。
 
 ## Comments
+
+- 2026-12-11 — Resolved and synced to `gpui` in `e831cd9`, `84149df`.
