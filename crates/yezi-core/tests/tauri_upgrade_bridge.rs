@@ -366,3 +366,8 @@ async fn stable_channel_reuses_tauri_data_dir_and_stable_manifests_while_preview
         "stable bootstrap must not create the preview data dir"
     );
 }
+
+#[test]
+fn integration_tests_isolate_host_external_config() {
+    assert_eq!(yezi_core::config::config_source_summary(), "embedded");
+}

@@ -10,6 +10,10 @@ authors = ["superMC"]
 name = "yezi_core"
 path = "src/lib.rs"
 
+[features]
+default = []
+test-isolated-config = []
+
 [dependencies]
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
@@ -34,6 +38,7 @@ minisign-verify = "0.2"
 base64 = "0.22"
 
 [dev-dependencies]
+yezi-core = { path = ".", features = ["test-isolated-config"] }
 tempfile.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net"] }

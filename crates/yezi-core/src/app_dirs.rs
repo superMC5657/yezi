@@ -54,6 +54,14 @@ impl OwnedPlatformEnv {
     }
 }
 
+pub(crate) fn is_non_empty_os_str(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|s| !s.to_string_lossy().trim().is_empty())
+}
+
+pub(crate) fn has_custom_data_dir_env() -> bool {
+    is_non_empty_os_str(std::env::var_os("YEZI_DATA_DIR").as_deref())
+}
+
 pub(crate) fn normalize_identifier(identifier: &str) -> String {
     let trimmed = identifier.trim();
     if trimmed.is_empty() {
@@ -356,9 +364,7 @@ pub(crate) fn migrate_legacy_dirs_for_identifier(
 
 /// 启动期幂等迁移默认配置目录下的旧版数据与日志；若设置了 `YEZI_DATA_DIR` 覆盖则跳过。
 pub fn migrate_legacy_dirs() {
-    let env_overridden =
-        std::env::var_os("YEZI_DATA_DIR").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
-    if env_overridden {
+    if has_custom_data_dir_env() {
         return;
     }
     // `app` 段受 `[compile_locks]` 锁定，此处不读取外部 `config.toml` 以免在迁移前固化 `GLOBAL_CONFIG`。

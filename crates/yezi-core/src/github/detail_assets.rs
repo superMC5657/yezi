@@ -94,8 +94,8 @@ mod tests {
         assert!(!is_valid_installer_asset("app-setup.exe", min_bytes));
         if min_bytes > 0 {
             assert!(!is_valid_installer_asset("app-setup.exe", min_bytes - 1));
+            assert!(!is_valid_installer_asset("app.deb", min_bytes.min(1024)));
         }
-        assert!(!is_valid_installer_asset("app.deb", 1024));
         assert!(is_valid_installer_asset(
             "WinThumbsPreloader-1.0.1-setup.exe",
             min_bytes + 120 * 1024
@@ -256,7 +256,7 @@ mod tests {
             make_asset("herdr-macos-x86_64", 23_200_000),
             make_asset("README-linux", 2_000_000),
             make_asset("herdr-windows-x86_64", 25_000_000),
-            make_asset("tiny-linux-x86_64", 500_000),
+            make_asset("tiny-linux-x86_64", min_bytes),
         ];
         assert_eq!(
             strict_platforms(&bare_unix),
