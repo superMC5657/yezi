@@ -65,6 +65,7 @@ fn make_installed(id: &str, method: &str) -> InstalledApp {
         version_source: VersionSource::Auto,
         installed_at: 1_700_000_000,
         install_method: method.to_string(),
+        install_scope: None,
         install_path: "C:\\apps\\test".to_string(),
         asset_name: "app.zip".to_string(),
         asset_sha256: "abc".to_string(),
@@ -1288,4 +1289,269 @@ async fn app_store_home_search_counts_and_toggle_favorite_failure_keeps_state(
             assert!(!s.library.favorite_ids.contains("not a valid id"));
         });
     });
+}
+
+#[test]
+fn install_mode_mapping_and_installed_scope_retention() {
+    assert_eq!(
+        app_store::install_mode_for_update_flag(true),
+        yezi_core::models::InstallMode::Update
+    );
+    assert_eq!(
+        app_store::install_mode_for_update_flag(false),
+        yezi_core::models::InstallMode::Install
+    );
+
+    let mut lib = LibraryStore::default();
+    let mut portable = make_installed("acme/port", "portable_zip");
+    portable.install_scope = Some(yezi_core::models::InstallScope::YeziPortable);
+    let mut external = make_installed("acme/ext", "portable_binary");
+    external.install_scope = Some(yezi_core::models::InstallScope::ExternalInplace);
+    lib.set_installed_apps(vec![portable, external]);
+
+    assert_eq!(
+        lib.installed_apps
+            .iter()
+            .find(|a| a.app_id == "acme/port")
+            .and_then(|a| a.install_scope),
+        Some(yezi_core::models::InstallScope::YeziPortable)
+    );
+    assert_eq!(
+        lib.installed_apps
+            .iter()
+            .find(|a| a.app_id == "acme/ext")
+            .and_then(|a| a.install_scope),
+        Some(yezi_core::models::InstallScope::ExternalInplace)
+    );
+}
+
+#[gpui::test]
+async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+
+    // 预置一个 Scoop 托管路径（无需网络，Update 模式在 pre_download_plan 阶段即命中保护拦截；
+    // 若误传 InstallMode::Install，则会走新装路径并命中无校验门禁弹窗，以此可严格验证模式透传）。
+    let scoop_dir = dir
+        .path()
+        .join("scoop")
+        .join("apps")
+        .join("jbgit")
+        .join("current");
+    std::fs::create_dir_all(&scoop_dir).unwrap();
+    let scoop_exe = scoop_dir.join("jbgit.exe");
+    std::fs::write(&scoop_exe, b"scoop-bin").unwrap();
+    {
+        let db = core.state.db().unwrap();
+        db.save_installed_app(&InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: Some(yezi_core::models::InstallScope::ExternalInplace),
+            install_path: scoop_exe.to_string_lossy().to_string(),
+            asset_name: "system_detected".to_string(),
+            asset_sha256: "system_verified".to_string(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        })
+        .unwrap();
+        db.save_app_detail(
+            "acme/unverified",
+            &yezi_core::models::AppDetail {
+                core: make_summary("acme/unverified", &["windows", "macos", "linux"]).core,
+                changelog: String::new(),
+                readme_markdown: String::new(),
+                readme_variants: None,
+                releases: vec![
+                    yezi_core::models::ReleaseAsset {
+                        name: "unverified-setup.exe".to_string(),
+                        download_url: "https://example.com/unverified-setup.exe".to_string(),
+                        size_bytes: 20_000_000,
+                        sha256: None,
+                        os: "windows".to_string(),
+                        arch: "x86_64".to_string(),
+                        kind: "setup_exe".to_string(),
+                        recommended: true,
+                    },
+                    yezi_core::models::ReleaseAsset {
+                        name: "unverified.dmg".to_string(),
+                        download_url: "https://example.com/unverified.dmg".to_string(),
+                        size_bytes: 20_000_000,
+                        sha256: None,
+                        os: "macos".to_string(),
+                        arch: "universal".to_string(),
+                        kind: "dmg".to_string(),
+                        recommended: true,
+                    },
+                    yezi_core::models::ReleaseAsset {
+                        name: "unverified.AppImage".to_string(),
+                        download_url: "https://example.com/unverified.AppImage".to_string(),
+                        size_bytes: 20_000_000,
+                        sha256: None,
+                        os: "linux".to_string(),
+                        arch: "x86_64".to_string(),
+                        kind: "appimage".to_string(),
+                        recommended: true,
+                    },
+                ],
+                cached_at: Some(yezi_core::now_secs()),
+                is_stale: None,
+                is_private: false,
+            },
+        )
+        .unwrap();
+    }
+
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::ZhCn);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+
+    // 1. apply_update -> InstallMode::Update -> 命中 Scoop 外部包管理器保护错误
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.apply_update("acme/jbgit", cx);
+        });
+    });
+    cx.condition(&store, |s, _| {
+        !s.library.installing_app_ids.contains("acme/jbgit")
+    })
+    .await;
+    cx.update(|cx| {
+        let s = store.read(cx);
+        let task = s
+            .downloads
+            .get("acme/jbgit")
+            .expect("download task tracked");
+        assert_eq!(task.mode, DownloadTaskMode::Update);
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert!(
+            task.message
+                .as_deref()
+                .is_some_and(|m| m.contains("scoop update jbgit")),
+            "expected Scoop protection error, got {:?}",
+            task.message
+        );
+    });
+
+    // 2. batch_update_all -> InstallMode::Update -> 同样命中 Scoop 外部包管理器保护
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.downloads.dismiss_task("acme/jbgit");
+            s.batch_update_all(vec![make_update("acme/jbgit")], cx);
+        });
+    });
+    cx.condition(&store, |s, _| !s.library.is_updating_all)
+        .await;
+    cx.update(|cx| {
+        let s = store.read(cx);
+        let task = s.downloads.get("acme/jbgit").expect("batch task tracked");
+        assert_eq!(task.mode, DownloadTaskMode::Update);
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert!(task
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("scoop update jbgit")));
+    });
+
+    // 3. 未校验资产门禁在 update 流程中保留 is_update=true 上下文；重试与 DeepLink 均保持各自模式
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.install_app_with_options(
+                "acme/unverified",
+                Some(
+                    match std::env::consts::OS {
+                        "macos" => "unverified.dmg",
+                        "linux" => "unverified.AppImage",
+                        _ => "unverified-setup.exe",
+                    }
+                    .to_string(),
+                ),
+                None,
+                true,
+                false,
+                cx,
+            );
+        });
+    });
+    cx.condition(&store, |s, _| {
+        s.navigation
+            .modal_stack
+            .iter()
+            .any(|m| matches!(m, OpenModal::InstallConfirm(_)))
+    })
+    .await;
+    cx.update(|cx| {
+        let req = store
+            .read(cx)
+            .navigation
+            .modal_stack
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                OpenModal::InstallConfirm(r) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("unverified gate modal");
+        assert_eq!(req.app_id, "acme/unverified");
+        match req.kind {
+            InstallConfirmKind::UnverifiedAsset { is_update, .. } => {
+                assert!(is_update, "is_update=true context must survive gate");
+            }
+            ref other => panic!("unexpected confirm kind: {other:?}"),
+        }
+        store.update(cx, |s, cx| {
+            s.cancel_install_confirm(&req, cx);
+
+            // 验证 retry_download_task 对 Update / Install 保留各自模式与 custom_install_dir
+            let custom_dir = dir.path().join("custom-retry");
+            s.downloads.begin_task(
+                "acme/retry-inst",
+                DownloadTaskMode::Install,
+                None,
+                Some(custom_dir.clone()),
+                DownloadTaskMeta::default(),
+            );
+            s.downloads.mark_error("acme/retry-inst", "boom");
+            let failed_install = s.downloads.get("acme/retry-inst").unwrap().clone();
+            s.retry_download_task(failed_install, cx);
+            let retried = s.downloads.get("acme/retry-inst").unwrap();
+            assert_eq!(retried.mode, DownloadTaskMode::Install);
+            assert_eq!(
+                retried.custom_install_dir.as_deref(),
+                Some(custom_dir.as_path())
+            );
+
+            s.downloads.begin_task(
+                "acme/jbgit",
+                DownloadTaskMode::Update,
+                None,
+                None,
+                DownloadTaskMeta::default(),
+            );
+            s.downloads.mark_error("acme/jbgit", "boom");
+            let failed_update = s.downloads.get("acme/jbgit").unwrap().clone();
+            s.retry_download_task(failed_update, cx);
+            assert_eq!(
+                s.downloads.get("acme/jbgit").unwrap().mode,
+                DownloadTaskMode::Update
+            );
+        });
+    });
+    cx.condition(&store, |s, _| {
+        !s.library.installing_app_ids.contains("acme/jbgit")
+            && !s.library.installing_app_ids.contains("acme/retry-inst")
+    })
+    .await;
 }

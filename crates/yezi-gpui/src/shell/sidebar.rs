@@ -705,6 +705,7 @@ mod tests {
                     version_source: VersionSource::Auto,
                     install_path: "C:/win".to_string(),
                     install_method: "msi".to_string(),
+                    install_scope: None,
                     installed_at: 1,
                     asset_name: "win.msi".to_string(),
                     asset_sha256: "abc".to_string(),

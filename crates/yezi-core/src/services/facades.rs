@@ -325,6 +325,7 @@ impl InstallerFacade {
         asset_name: Option<&str>,
         custom_install_dir: Option<&Path>,
         allow_unverified: bool,
+        mode: Option<crate::models::InstallMode>,
     ) -> AppResult<InstalledApp> {
         super::installer_install::install_app(
             &self.events,
@@ -333,6 +334,7 @@ impl InstallerFacade {
             asset_name.map(str::to_string),
             custom_install_dir.map(Path::to_path_buf),
             allow_unverified,
+            mode,
         )
         .await
     }

@@ -1,13 +1,14 @@
 use super::{clean, Database};
-use crate::models::{InstalledApp, VersionSource};
+use crate::models::{InstallScope, InstalledApp, VersionSource};
 use rusqlite::{params, Result};
 
 const INSTALLED_COLS: &str =
     "app_id, app_name, version, version_source, installed_at, install_method, \
-    install_path, asset_name, asset_sha256, uninstall_command";
+    install_scope, install_path, asset_name, asset_sha256, uninstall_command";
 
 fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
     let version_source_raw: String = row.get(3)?;
+    let install_scope_raw: String = row.get(6)?;
     Ok(InstalledApp {
         app_id: row.get(0)?,
         app_name: row.get(1)?,
@@ -15,10 +16,11 @@ fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
         version_source: VersionSource::from_db(&version_source_raw),
         installed_at: row.get(4)?,
         install_method: row.get(5)?,
-        install_path: row.get(6)?,
-        asset_name: row.get(7)?,
-        asset_sha256: row.get(8)?,
-        uninstall_command: row.get(9)?,
+        install_scope: InstallScope::from_db(&install_scope_raw),
+        install_path: row.get(7)?,
+        asset_name: row.get(8)?,
+        asset_sha256: row.get(9)?,
+        uninstall_command: row.get(10)?,
         icon: None,
         icon_bg: None,
     })
@@ -53,14 +55,15 @@ impl Database {
         let version_source = app.version_source.as_str();
         self.exec_write(
             r#"
-            INSERT INTO installed_apps (app_id, app_name, version, version_source, installed_at, install_method, install_path, asset_name, asset_sha256, uninstall_command)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            INSERT INTO installed_apps (app_id, app_name, version, version_source, installed_at, install_method, install_scope, install_path, asset_name, asset_sha256, uninstall_command)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(app_id) DO UPDATE SET
                 app_name = excluded.app_name,
                 version = excluded.version,
                 version_source = excluded.version_source,
                 installed_at = excluded.installed_at,
                 install_method = excluded.install_method,
+                install_scope = excluded.install_scope,
                 install_path = excluded.install_path,
                 asset_name = excluded.asset_name,
                 asset_sha256 = excluded.asset_sha256,
@@ -73,6 +76,7 @@ impl Database {
                 version_source,
                 app.installed_at,
                 app.install_method,
+                app.install_scope.map(InstallScope::as_str).unwrap_or(""),
                 app.install_path,
                 app.asset_name,
                 app.asset_sha256,

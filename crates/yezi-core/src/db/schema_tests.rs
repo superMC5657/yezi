@@ -356,16 +356,119 @@ fn migrate_v8_to_v9_creates_launchpad_discussion_cache() {
 }
 
 #[test]
-fn migrate_v9_to_v10_creates_ui_prefs() {
+fn migrate_v9_to_v11_creates_ui_prefs_and_install_scope() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
-    conn.execute_batch("PRAGMA user_version = 9;").unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE installed_apps (
+            app_id TEXT PRIMARY KEY,
+            app_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            version_source TEXT NOT NULL DEFAULT 'auto',
+            installed_at INTEGER NOT NULL,
+            install_method TEXT NOT NULL,
+            install_path TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            asset_sha256 TEXT NOT NULL,
+            uninstall_command TEXT
+        );
+        INSERT INTO installed_apps VALUES ('o/app', 'App', '1.0', 'auto', 1, 'portable_zip', 'D:\bin\app.exe', 'app.zip', 'sha', NULL);
+        PRAGMA user_version = 9;
+        "#,
+    )
+    .unwrap();
     let db = Database { conn };
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    let row = db.get_installed_app("o/app").unwrap().unwrap();
+    assert_eq!(row.install_scope, None);
     db.set_ui_pref("ui.filter.platforms", r#"["windows"]"#)
         .unwrap();
     assert_eq!(
         db.get_ui_pref("ui.filter.platforms").unwrap().as_deref(),
         Some(r#"["windows"]"#)
+    );
+}
+
+#[test]
+fn migrate_v10_main_with_install_scope_upgrades_to_v11_with_ui_prefs() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE installed_apps (
+            app_id TEXT PRIMARY KEY,
+            app_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            version_source TEXT NOT NULL DEFAULT 'auto',
+            installed_at INTEGER NOT NULL,
+            install_method TEXT NOT NULL,
+            install_scope TEXT NOT NULL DEFAULT '',
+            install_path TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            asset_sha256 TEXT NOT NULL,
+            uninstall_command TEXT
+        );
+        INSERT INTO installed_apps VALUES ('o/main', 'Main', '2.0', 'auto', 10, 'portable_binary', 'external_inplace', 'D:\bin\main.exe', 'main.exe', 'sha', NULL);
+        PRAGMA user_version = 10;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    let row = db.get_installed_app("o/main").unwrap().unwrap();
+    assert_eq!(
+        row.install_scope,
+        Some(crate::models::InstallScope::ExternalInplace)
+    );
+    db.set_ui_pref("ui.theme", "dark").unwrap();
+    assert_eq!(db.get_ui_pref("ui.theme").unwrap().as_deref(), Some("dark"));
+}
+
+#[test]
+fn migrate_v10_gpui_with_ui_prefs_upgrades_to_v11_with_install_scope() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE installed_apps (
+            app_id TEXT PRIMARY KEY,
+            app_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            version_source TEXT NOT NULL DEFAULT 'auto',
+            installed_at INTEGER NOT NULL,
+            install_method TEXT NOT NULL,
+            install_path TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            asset_sha256 TEXT NOT NULL,
+            uninstall_command TEXT
+        );
+        CREATE TABLE ui_prefs (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO installed_apps VALUES ('o/gpui', 'Gpui', '1.0', 'auto', 10, 'portable_zip', 'D:\yezi\o-gpui', 'gpui.zip', 'sha', NULL);
+        INSERT INTO ui_prefs VALUES ('ui.filter.platforms', '["linux"]', 100);
+        PRAGMA user_version = 10;
+        "#,
+    )
+    .unwrap();
+    let db = Database { conn };
+    db.init_schema().unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    assert_eq!(
+        db.get_ui_pref("ui.filter.platforms").unwrap().as_deref(),
+        Some(r#"["linux"]"#)
+    );
+    let mut row = db.get_installed_app("o/gpui").unwrap().unwrap();
+    assert_eq!(row.install_scope, None);
+    row.install_scope = Some(crate::models::InstallScope::YeziPortable);
+    db.save_installed_app(&row).unwrap();
+    assert_eq!(
+        db.get_installed_app("o/gpui")
+            .unwrap()
+            .unwrap()
+            .install_scope,
+        Some(crate::models::InstallScope::YeziPortable)
     );
 }

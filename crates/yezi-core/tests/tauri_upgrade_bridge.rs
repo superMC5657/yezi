@@ -4,9 +4,9 @@ use yezi_core::config::{AppConfig, ProjectConfig};
 use yezi_core::db::UI_PREF_PLATFORM_FILTER;
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
-/// Tauri v0.2.4 (`3ce119d`) schema version; GPUI migrates it to v10 (`ui_prefs`).
+/// Tauri v0.2.4 (`3ce119d`) schema version; unified v11 converges v9, v10-main (`install_scope`), and v10-gpui (`ui_prefs`).
 const TAURI_V0_2_4_USER_VERSION: i64 = 9;
-const GPUI_USER_VERSION: i64 = 10;
+const GPUI_USER_VERSION: i64 = 11;
 
 fn fixture_db() -> PathBuf {
     let path =
@@ -188,9 +188,10 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     assert_eq!(row_count(db, "view_history"), 2);
     assert_eq!(row_count(db, "catalog_apps"), 1);
 
-    // 9. v9 -> v10 migration created GPUI `ui_prefs`, which is writable without breaking Tauri tables
+    // 9. Migration to v11 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
     assert_eq!(user_version(db), GPUI_USER_VERSION);
     assert!(table_exists(db, "ui_prefs"));
+    assert!(column_exists(db, "installed_apps", "install_scope"));
     rt.settings()
         .ui_prefs_set(UI_PREF_PLATFORM_FILTER, r#"["windows"]"#)
         .expect("ui_prefs_set");
@@ -201,6 +202,28 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
             .as_deref(),
         Some(r#"["windows"]"#)
     );
+    {
+        let mut app = installed
+            .iter()
+            .find(|a| a.app_id == "localsend/localsend")
+            .cloned()
+            .expect("localsend installed");
+        app.install_scope = Some(yezi_core::models::InstallScope::SystemInstaller);
+        let conn = rt.state.db().expect("db lock");
+        conn.save_installed_app(&app).expect("save install_scope");
+    }
+    let reloaded = rt
+        .installer()
+        .get_installed_apps()
+        .await
+        .expect("reload installed");
+    assert_eq!(
+        reloaded
+            .iter()
+            .find(|a| a.app_id == "localsend/localsend")
+            .and_then(|a| a.install_scope),
+        Some(yezi_core::models::InstallScope::SystemInstaller)
+    );
 }
 
 #[tokio::test]
@@ -209,6 +232,74 @@ async fn tauri_v0_2_4_database_migrates_v9_to_v10_and_preserves_all_domain_data(
     let db = stage_fixture(tmp.path());
 
     let rt = bootstrap(tmp.path());
+    assert_domain_data_preserved(&rt, &db).await;
+}
+
+#[tokio::test]
+async fn tauri_v10_main_database_migrates_to_v11_preserving_install_scope_and_creating_ui_prefs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = stage_fixture(tmp.path());
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open v10-main");
+        conn.execute_batch(
+            r#"
+            ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT '';
+            UPDATE installed_apps SET install_scope = 'external_inplace' WHERE app_id = 'rustdesk/rustdesk';
+            PRAGMA user_version = 10;
+            "#,
+        )
+        .expect("prepare v10-main");
+    }
+    assert_eq!(user_version(&db), 10);
+    assert!(column_exists(&db, "installed_apps", "install_scope"));
+    assert!(!table_exists(&db, "ui_prefs"));
+
+    let rt = bootstrap(tmp.path());
+    let apps = rt
+        .installer()
+        .get_installed_apps()
+        .await
+        .expect("get_installed_apps");
+    assert_eq!(
+        apps.iter()
+            .find(|a| a.app_id == "rustdesk/rustdesk")
+            .and_then(|a| a.install_scope),
+        Some(yezi_core::models::InstallScope::ExternalInplace)
+    );
+    assert_domain_data_preserved(&rt, &db).await;
+}
+
+#[tokio::test]
+async fn gpui_preview_v10_database_migrates_to_v11_preserving_ui_prefs_and_adding_install_scope() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = stage_fixture(tmp.path());
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open v10-gpui");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE ui_prefs (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO ui_prefs (key, value, updated_at) VALUES ('ui.preview.flag', 'yes', 42);
+            PRAGMA user_version = 10;
+            "#,
+        )
+        .expect("prepare v10-gpui");
+    }
+    assert_eq!(user_version(&db), 10);
+    assert!(table_exists(&db, "ui_prefs"));
+    assert!(!column_exists(&db, "installed_apps", "install_scope"));
+
+    let rt = bootstrap(tmp.path());
+    assert_eq!(
+        rt.settings()
+            .ui_prefs_get("ui.preview.flag")
+            .expect("read preserved pref")
+            .as_deref(),
+        Some("yes")
+    );
     assert_domain_data_preserved(&rt, &db).await;
 }
 
