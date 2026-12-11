@@ -8,7 +8,7 @@ impl Render for FeaturedView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (platform_empty, filtered_apps, recent_rows, apps_by_id, catalog_ids, local_lookup) = {
+        let (platform_empty, recent_rows, apps_by_id, catalog_ids, local_lookup) = {
             let store = self.app_store.read(cx);
             let filtered = store.catalog_platform_filtered_apps();
             let plat_empty = store.platform_filter.is_empty()
@@ -26,7 +26,7 @@ impl Render for FeaturedView {
                     annotate_is_cataloged(&base, &cat_ids, &locals)
                 })
                 .collect();
-            (plat_empty, filtered, recents, by_id, cat_ids, locals)
+            (plat_empty, recents, by_id, cat_ids, locals)
         };
 
         if platform_empty {
@@ -136,12 +136,10 @@ impl Render for FeaturedView {
                 self.interest_empty_error,
                 self.interest_saving,
                 move |cat, _, cx| {
-                    let cat_owned = cat.to_string();
                     let _ = view_toggle.update(cx, |this, cx| {
                         this.interest_empty_error = false;
-                        if !this.selected_interests.remove(&cat_owned) {
-                            this.selected_interests.insert(cat_owned);
-                        }
+                        this.selected_interests =
+                            crate::components::toggle_category(&this.selected_interests, cat);
                         cx.notify();
                     });
                 },
@@ -235,14 +233,12 @@ impl Render for FeaturedView {
 
         let main_hero_el = main_hero.map(|pick| {
             let row = Self::resolve_row(pick, &apps_by_id, &catalog_ids, &local_lookup);
-            let peers = pick_hero_peers(&row, &filtered_apps);
             let reason = format_reasons(locale, &pick.reasons, &apps_by_id);
             let view_dismiss = cx.entity().downgrade();
             HeroBanner::new(
                 SharedString::from(format!("featured-hero-{}", row.core.id)),
                 row,
                 hero_title.clone(),
-                peers,
                 self.app_store.clone(),
             )
             .reason_text(reason)

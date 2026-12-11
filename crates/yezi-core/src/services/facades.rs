@@ -2,7 +2,6 @@
 
 use crate::db::{CustomAppEntry, FeedbackScope};
 use crate::events::EventHub;
-use crate::github::featured::FeaturedPage;
 use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};
 use crate::launchpad::{
@@ -16,6 +15,7 @@ use crate::models::{
     UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
 };
 use crate::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
+use crate::recommend::FeaturedPage;
 use crate::scanner::scan_dirs::CustomScanDirEntry;
 use crate::scanner::{AppMatchResult, ImportAppRequest};
 use crate::trends::models::{TrendBoardId, TrendBoardResponse};
@@ -145,7 +145,7 @@ impl CatalogFacade {
         visit_seed: u64,
         allowed_ids: Option<Vec<String>>,
     ) -> AppResult<FeaturedPage> {
-        super::catalog_featured::get_featured_page(&self.state, visit_seed, allowed_ids)
+        super::recommend::get_featured_page(&self.state, visit_seed, allowed_ids)
     }
 
     pub async fn sync_catalog(&self, force: bool) -> AppResult<SyncCatalogResult> {
@@ -524,11 +524,11 @@ impl SocialFacade {
     }
 
     pub fn get_affinity_profile_summary(&self) -> AppResult<AffinityProfileSummary> {
-        super::catalog_feed::get_affinity_profile_summary(&self.state)
+        super::recommend::get_affinity_profile_summary(&self.state)
     }
 
     pub fn save_interest_seeds(&self, categories: Vec<String>) -> AppResult<()> {
-        super::catalog_feed::save_interest_seeds(&self.state, categories)
+        super::recommend::save_interest_seeds(&self.state, categories)
     }
 
     pub fn dismiss_featured(
@@ -537,7 +537,7 @@ impl SocialFacade {
         scope: FeedbackScope,
         app_id: Option<&str>,
     ) -> AppResult<()> {
-        super::catalog_feed::dismiss_featured(
+        super::recommend::dismiss_featured(
             &self.state,
             target.to_string(),
             scope,
@@ -546,11 +546,11 @@ impl SocialFacade {
     }
 
     pub fn clear_feed_feedback(&self) -> AppResult<usize> {
-        super::catalog_feed::clear_feed_feedback(&self.state)
+        super::recommend::clear_feed_feedback(&self.state)
     }
 
     pub async fn sync_affinity_signals(&self) -> AppResult<usize> {
-        super::catalog_feed::sync_affinity_signals(&self.state).await
+        super::recommend::sync_affinity_signals(&self.state).await
     }
 
     pub fn import_user_data(&self, json: &str) -> AppResult<ImportUserDataResult> {

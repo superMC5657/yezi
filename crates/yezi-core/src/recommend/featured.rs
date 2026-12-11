@@ -1,7 +1,7 @@
 //! 精选页货架组装纯函数：输入合并目录与本地画像，输出整页结构。
 
-use super::affinity::{Reason, SeedRelation, SimilarityTokens, UserAffinityProfile, MAX_REASONS};
-use super::catalog_feed_score::{feed_jitter01, feed_stars_forks_base, FEED_JITTER_HALF};
+use super::score::{feed_jitter01, feed_stars_forks_base, FEED_JITTER_HALF};
+use super::{Reason, SeedRelation, SimilarityTokens, UserAffinityProfile, MAX_REASONS};
 use crate::models::AppSummary;
 use serde::Serialize;
 use std::cell::OnceCell;

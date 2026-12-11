@@ -109,7 +109,7 @@ pub fn slice_self_starred_from_affinity_cache(
     let last_aff_page = ((end - 1) / aff_size) as u32 + 1;
 
     let read_aff_raw = |aff_page: u32| -> Option<Vec<serde_json::Value>> {
-        let ep = CatalogService::affinity_starred_page_endpoint(aff_page);
+        let ep = crate::recommend::affinity_starred_page_endpoint(aff_page);
         let payload = db.get_cached_payload(&ep).ok().flatten()?;
         serde_json::from_str::<Vec<serde_json::Value>>(&payload).ok()
     };

@@ -1,11 +1,11 @@
-//! 精选页顶部主推横幅（`HeroBanner`）：左文右图；内容区 `< 600px` 时自动隐藏右侧配图与同类图标。
+//! 精选页顶部主推横幅（`HeroBanner`）：左文右图；内容区 `< 600px` 时自动隐藏右侧配图。
 
 use crate::assets::YeziIcon;
 use crate::components::{
     card_description, AppIconFrame, AppIconFrameSize, InstallActionButton, StarTag, VerifiedBadge,
     VerifiedBadgeSize,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::featured::reasons::category_name;
@@ -15,39 +15,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
-use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 
-/// 右侧“同类”小图标上限。
-pub const HERO_PEER_MAX: usize = 3;
 /// 隐藏右侧配图的内容区宽度阈值（容器宽度低于该值时隐藏）。
 pub const HERO_VISUAL_MIN_WIDTH: f32 = 600.0;
-
-/// 挑选同分类且星数最高的应用（不含自身）作为右侧同类小图标。
-pub fn pick_hero_peers(app: &AppSummary, apps: &[AppSummary]) -> Vec<AppSummary> {
-    let self_id = canonical_lookup_id(&app.core.id);
-    let cat = app.core.category.trim().to_ascii_lowercase();
-    let mut peers: Vec<AppSummary> = apps
-        .iter()
-        .filter(|a| {
-            a.core.category.trim().to_ascii_lowercase() == cat
-                && canonical_lookup_id(&a.core.id) != self_id
-        })
-        .cloned()
-        .collect();
-    peers.sort_by(|a, b| {
-        b.core
-            .stars
-            .cmp(&a.core.stars)
-            .then_with(|| a.core.id.cmp(&b.core.id))
-    });
-    peers.truncate(HERO_PEER_MAX);
-    peers
-}
 
 type DismissCallback = Rc<dyn Fn(&AppSummary, FeedbackScope, &mut Window, &mut App)>;
 
@@ -57,7 +31,6 @@ pub struct HeroBanner {
     app: AppSummary,
     eyebrow: SharedString,
     reason_text: Option<SharedString>,
-    peers: Vec<AppSummary>,
     app_store: Entity<AppStore>,
     on_dismiss: Option<DismissCallback>,
 }
@@ -67,7 +40,6 @@ impl HeroBanner {
         id: impl Into<ElementId>,
         app: AppSummary,
         eyebrow: impl Into<SharedString>,
-        peers: Vec<AppSummary>,
         app_store: Entity<AppStore>,
     ) -> Self {
         Self {
@@ -75,7 +47,6 @@ impl HeroBanner {
             app,
             eyebrow: eyebrow.into(),
             reason_text: None,
-            peers,
             app_store,
             on_dismiss: None,
         }
@@ -195,63 +166,6 @@ impl RenderOnce for HeroBanner {
             .size(AppIconFrameSize::Lg);
         hero_icon = hero_icon.icon_source(&self.app.core.icon);
 
-        let peers_label: SharedString = t_args(
-            locale,
-            "detail.similar.reason_category",
-            &[("category", &category)],
-        )
-        .into();
-        let store_peers = self.app_store.clone();
-        let peers_row = (!self.peers.is_empty()).then(|| {
-            h_flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_color(palette.text_tertiary)
-                        .text_size(theme.typography.xs)
-                        .child(peers_label),
-                )
-                .children(self.peers.into_iter().map(|peer| {
-                    let peer_id = peer.core.id.clone();
-                    let peer_name: SharedString = peer.core.name.clone().into();
-                    let store_p = store_peers.clone();
-                    let mut p_icon = AppIconFrame::new(peer.core.name.clone())
-                        .app_id(peer_id.clone())
-                        .size(AppIconFrameSize::Sm);
-                    p_icon = p_icon.icon_source(&peer.core.icon);
-                    div()
-                        .id(SharedString::from(format!("hero-peer-{}", peer_id)))
-                        .p(px(3.0))
-                        .rounded(theme.radii.sm)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_card)
-                        .cursor_pointer()
-                        .hover(|s| {
-                            s.border_color(palette.border_highlight)
-                                .bg(palette.bg_hover)
-                        })
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(peer_name.clone()).build(window, cx)
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            store_p.update(cx, |s, cx| {
-                                s.open_modal(
-                                    OpenModal::AppDetail {
-                                        app_id: peer_id.clone(),
-                                        force_refresh: false,
-                                    },
-                                    cx,
-                                );
-                            });
-                        })
-                        .child(p_icon)
-                }))
-        });
-
         v_flex()
             .id(self.id)
             .w_full()
@@ -357,20 +271,15 @@ impl RenderOnce for HeroBanner {
                     )
                     .when(show_visual, |this| {
                         this.child(
-                            v_flex()
+                            div()
+                                .id("featured-hero-visual")
                                 .flex_shrink_0()
-                                .items_end()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .p(px(14.0))
-                                        .rounded(theme.radii.xl)
-                                        .border_1()
-                                        .border_color(palette.border_subtle)
-                                        .bg(palette.card_bg_subtle)
-                                        .child(hero_icon),
-                                )
-                                .when_some(peers_row, |this, row| this.child(row)),
+                                .p(px(14.0))
+                                .rounded(theme.radii.xl)
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.card_bg_subtle)
+                                .child(hero_icon),
                         )
                     }),
             )

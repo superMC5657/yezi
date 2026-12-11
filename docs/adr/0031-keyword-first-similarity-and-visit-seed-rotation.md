@@ -3,9 +3,9 @@
 - 状态：Accepted
 - 日期：2026-11-23
 - 关联：ADR-0023（精选页可解释推荐）、ADR-0024（修订其 §2.4 种子相似度、§2.5 货架日期采样）、ADR-0030（修订其 §2.3 详情页相似推荐的打分与排序）
-- 实现：`src-tauri/src/github/affinity.rs`、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/github/featured.rs`、`src-tauri/src/commands/catalog_featured.rs`、`src/services/visitSeed.ts`、`src/views/FeaturedView.tsx`、`src/demo/handlers/catalog.ts`
+- 实现：`crates/yezi-core/src/recommend/`、`crates/yezi-core/src/github/catalog_service/`、`crates/yezi-core/src/recommend/featured.rs`、`crates/yezi-core/src/services/recommend.rs`、`crates/yezi-gpui/src/views/featured/`
 - 落地计划：随本 ADR 直接实现，未拆分 `.scratch/` issue
-- 回归门禁：`src-tauri/src/github/affinity_eval_tests.rs`（真实 `catalog.json`）
+- 回归门禁：`crates/yezi-core/src/recommend/eval_tests.rs`（真实 `catalog.json`）
 
 ## 1. 背景
 
@@ -58,7 +58,7 @@
 ## 4. 后果
 
 - 相似推荐结果变少但更准：没有共享关键词的同分类高星应用不再出现，个别缺少同赛道条目的应用（如 ripgrep）结果为空，前端 `<SimilarAppsSection>` 按既有约定静默折叠。
-- `affinity::similarity_tokens` 返回 `SimilarityTokens`（全文词元、汉字双字链、策展关键词、短语、规范化的分类与作者）；`seed_similarity_with_tokens` / `similarity_from_tokens` 只接收两侧 `SimilarityTokens`，`explain_similarity_reasons` 接收种子的 `SimilarityTokens` 与候选应用。
+- `recommend::similarity_tokens` 返回 `SimilarityTokens`（全文词元、汉字双字链、策展关键词、短语、规范化的分类与作者）；`seed_similarity_with_tokens` / `similarity_from_tokens` 只接收两侧 `SimilarityTokens`，`explain_similarity_reasons` 接收种子的 `SimilarityTokens` 与候选应用。
 - 演示站 mock（`src/demo/handlers/catalog.ts`）使用同名常量与同一公式（IDF 加权余弦、按词边界的短语命中、IDF ≥ 0.5 的理由词元）；其分词把连续汉字整段作为一个词元，不产生双字碎片，因此不需要拼词。
 - 真实目录门禁新增：所有目录条目的相似结果都带共享关键词理由；hoppscotch、scrcpy、ripgrep、alacritty、vlc、rustdesk 不推出 opencode / VS Code / Codex；hoppscotch、alacritty、vlc、rustdesk 命中各自的同赛道代表，目录里没有同赛道条目的 scrcpy 只推出共享 `android` 关键词的条目、ripgrep 结果为空；opencode 推出 Codex、Cline、Qwen Code；开发重度画像 30 次访问里 dev hero 至少 4 款、星数第一的应用上 hero 不超过一半。门禁的 30 个访问种子与前端一样是 32 位随机整数（固定起点生成以便复现）。
 - ADR-0024 §2.5 门禁里的「连续 30 个日期种子」改为 30 个访问种子，阈值不变。
