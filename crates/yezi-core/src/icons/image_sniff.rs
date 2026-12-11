@@ -100,7 +100,7 @@ pub fn mime_to_ext(mime: &str) -> &'static str {
     "png"
 }
 
-/// 地址 path 末段原始扩展名（小写）：无点/空返回 `None`。
+/// 地址 path 末段原始扩展名（小写）：无点/空/非典型后缀（如纯数字版本号或含连字符动态路径段）返回 `None`。
 pub fn url_path_ext(url: &str) -> Option<String> {
     let path = if let Ok(parsed) = reqwest::Url::parse(url) {
         parsed.path().to_string()
@@ -111,7 +111,11 @@ pub fn url_path_ext(url: &str) -> Option<String> {
     let segment = path.rsplit('/').next().unwrap_or("");
     let dot = segment.rfind('.')?;
     let ext = segment[dot + 1..].trim().to_ascii_lowercase();
-    if ext.is_empty() {
+    if ext.is_empty()
+        || ext.len() > 10
+        || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !ext.bytes().any(|b| b.is_ascii_alphabetic())
+    {
         return None;
     }
     Some(ext)
@@ -204,6 +208,12 @@ mod tests {
         assert!(url_ext_allowed("https://example.com/noext"));
         assert!(!url_ext_allowed("https://example.com/a.mp4"));
         assert!(!url_ext_allowed("https://example.com/a.exe"));
+        assert!(!url_ext_allowed("https://example.com/a.js"));
+        assert!(url_ext_allowed(
+            "https://img.shields.io/badge/YeZi-vercel%2Fnext.js-111111?style=flat"
+        ));
+        assert!(url_ext_allowed("https://img.shields.io/badge/v-1.0.0-blue"));
+        assert!(url_ext_allowed("https://img.shields.io/badge/v-1.0.0"));
         assert_eq!(mime_to_ext("application/octet-stream"), "png");
         assert_eq!(resolve_ext(b"not-an-image", ""), "png");
         assert_eq!(mime_to_ext("image/jpeg"), "jpg");
