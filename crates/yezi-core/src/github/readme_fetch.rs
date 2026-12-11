@@ -112,8 +112,8 @@ fn root_cache_key(owner: &str, repo: &str, branch: &str) -> String {
     )
 }
 
-fn cached_default_branch(owner: &str, repo: &str, ttl_secs: i64) -> Option<String> {
-    if ttl_secs <= 0 {
+pub(crate) fn cached_default_branch(owner: &str, repo: &str, ttl_secs: i64) -> Option<String> {
+    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
         return None;
     }
     let key = branch_cache_key(owner, repo);
@@ -128,8 +128,8 @@ fn cached_default_branch(owner: &str, repo: &str, ttl_secs: i64) -> Option<Strin
     Some(branch)
 }
 
-fn store_default_branch(owner: &str, repo: &str, branch: &str, ttl_secs: i64) {
-    if ttl_secs <= 0 {
+pub(crate) fn store_default_branch(owner: &str, repo: &str, branch: &str, ttl_secs: i64) {
+    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
         return;
     }
     let branch = branch.trim();
@@ -149,8 +149,13 @@ fn store_default_branch(owner: &str, repo: &str, branch: &str, ttl_secs: i64) {
     }
 }
 
-fn cached_root_paths(owner: &str, repo: &str, branch: &str, ttl_secs: i64) -> Option<Vec<String>> {
-    if ttl_secs <= 0 {
+pub(crate) fn cached_root_paths(
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    ttl_secs: i64,
+) -> Option<Vec<String>> {
+    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
         return None;
     }
     let key = root_cache_key(owner, repo, branch);
@@ -162,8 +167,14 @@ fn cached_root_paths(owner: &str, repo: &str, branch: &str, ttl_secs: i64) -> Op
     Some(paths)
 }
 
-fn store_root_paths(owner: &str, repo: &str, branch: &str, paths: &[String], ttl_secs: i64) {
-    if ttl_secs <= 0 {
+pub(crate) fn store_root_paths(
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    paths: &[String],
+    ttl_secs: i64,
+) {
+    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
         return;
     }
     let key = root_cache_key(owner, repo, branch);
@@ -274,11 +285,12 @@ fn store_readme_variants_memo_with_ts(
 
 /// 强制刷新详情时清理该仓库的分支、根目录与变体内存缓存并推进世代，确保随后重拉直探远端且旧请求不回流。
 pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
-    let repo_key = branch_cache_key(owner, repo);
-    let root_prefix = format!("{repo_key}@");
-    if !repo_key.is_empty() {
+    let repo_key = (!owner.trim().is_empty() && !repo.trim().is_empty())
+        .then(|| branch_cache_key(owner, repo));
+    if let Some(ref repo_key) = repo_key {
+        let root_prefix = format!("{repo_key}@");
         if let Ok(mut guard) = DEFAULT_BRANCH_CACHE.lock() {
-            guard.remove(&repo_key);
+            guard.remove(repo_key);
         }
         if let Ok(mut guard) = ROOT_PATHS_CACHE.lock() {
             guard.retain(|k, _| !k.starts_with(&root_prefix));
@@ -289,8 +301,8 @@ pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
         if !id_key.is_empty() {
             guard.remove(&id_key);
         }
-        if !repo_key.is_empty() {
-            guard.remove(&repo_key);
+        if let Some(ref repo_key) = repo_key {
+            guard.remove(repo_key);
         }
     }
     let next_epoch = README_EPOCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -308,7 +320,7 @@ pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
         if !id_key.is_empty() {
             guard.insert(id_key, next_epoch);
         }
-        if !repo_key.is_empty() {
+        if let Some(repo_key) = repo_key {
             guard.insert(repo_key, next_epoch);
         }
     }
@@ -1035,9 +1047,25 @@ mod tests {
         assert!(super::cached_root_paths("memo-owner", "memo-repo", "main", 3600).is_none());
 
         super::store_readme_variants_memo(id, &variants, 3600);
+        super::store_default_branch("memo-owner", "memo-repo", "main", 3600);
+        super::store_root_paths(
+            "memo-owner",
+            "memo-repo",
+            "main",
+            &["README.md".into()],
+            3600,
+        );
         let pre_clear_epoch = super::current_readme_epoch(id);
         super::clear_readme_memo_caches();
         assert!(super::current_readme_epoch(id) > pre_clear_epoch);
         assert!(super::cached_readme_variants_since(id, 3600, None).is_none());
+        assert!(super::cached_default_branch("memo-owner", "memo-repo", 3600).is_none());
+        assert!(super::cached_root_paths("memo-owner", "memo-repo", "main", 3600).is_none());
+
+        // 空 owner/repo 兜底调用不得往 README_EPOCHS 写入 "/" 键
+        let fallback_epoch = super::current_readme_epoch("acme/fallback");
+        super::invalidate_readme_cache("", "", "acme/fallback");
+        assert!(super::current_readme_epoch("acme/fallback") > fallback_epoch);
+        assert!(!super::README_EPOCHS.lock().unwrap().contains_key("/"));
     }
 }

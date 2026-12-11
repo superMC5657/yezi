@@ -376,15 +376,12 @@ impl AppDetailModal {
         self.is_loading = false;
         self.is_refreshing = false;
         self.load_error = None;
-        let normalized_variants: Vec<ReadmeVariant> = detail
-            .readme_variants
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|v| !v.markdown.trim().is_empty())
-            .collect();
+        let normalized_variants =
+            normalize_readme_variants(detail.readme_variants.clone().unwrap_or_default());
         if !normalized_variants.is_empty() {
             self.readme_variants = normalized_variants;
+            self.variants_loading = false;
+            self.sync_readme_lang_to_variants(cx);
         } else if was_refreshing {
             self.readme_variants.clear();
         }
@@ -432,10 +429,7 @@ impl AppDetailModal {
         self.variants_loading = false;
         match res {
             Ok(raw) => {
-                let normalized: Vec<ReadmeVariant> = raw
-                    .into_iter()
-                    .filter(|v| !v.markdown.trim().is_empty())
-                    .collect();
+                let normalized = normalize_readme_variants(raw);
                 if !normalized.is_empty() {
                     self.readme_variants = normalized;
                 } else if force_refresh {
@@ -448,8 +442,30 @@ impl AppDetailModal {
                 }
             }
         }
+        self.sync_readme_lang_to_variants(cx);
         cx.notify();
         true
+    }
+
+    fn sync_readme_lang_to_variants(&mut self, cx: &App) {
+        if self.has_user_selected_readme_lang || self.variants_loading {
+            return;
+        }
+        let has_zh = self
+            .readme_variants
+            .iter()
+            .any(|v| v.lang.eq_ignore_ascii_case("zh-CN"));
+        let has_en = self
+            .readme_variants
+            .iter()
+            .any(|v| v.lang.eq_ignore_ascii_case("en-US"));
+        let desired = match (has_zh, has_en) {
+            (true, true) => ReadmeLang::from_locale(Locale::current(cx)),
+            (true, false) => ReadmeLang::ZhCn,
+            (false, true) => ReadmeLang::EnUs,
+            (false, false) => return,
+        };
+        self.readme_lang = desired;
     }
 
     pub fn select_asset(&mut self, name: String, cx: &mut Context<Self>) {
@@ -936,6 +952,13 @@ impl Render for AppDetailModal {
     }
 }
 
+fn normalize_readme_variants(variants: Vec<ReadmeVariant>) -> Vec<ReadmeVariant> {
+    variants
+        .into_iter()
+        .filter(|v| !v.markdown.trim().is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,6 +1266,71 @@ mod tests {
                 Ok(vec![variant("zh-CN", "# 滞后")]),
                 cx
             ));
+        });
+    }
+
+    #[gpui::test]
+    fn readme_lang_auto_aligns_unless_user_selected(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(st, "acme/align".into(), false, cx));
+                modal_entity = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        let seq1 = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert_eq!(m.readme_lang(), ReadmeLang::EnUs);
+            // 仅存在 zh-CN 变体且用户未手动选择时，自动对齐为 ZhCn
+            assert!(m.apply_loaded_readme_variants(
+                seq1,
+                false,
+                Ok(vec![variant("zh-CN", "# 仅中文")]),
+                cx
+            ));
+            assert_eq!(m.readme_lang(), ReadmeLang::ZhCn);
+
+            // 用户手动切换为 EnUs 后，新到达的 [zh-CN] 不应覆盖用户选择
+            m.set_readme_lang(ReadmeLang::EnUs, cx);
+            assert!(m.has_user_selected_readme_lang());
+            assert!(m.apply_loaded_readme_variants(
+                seq1,
+                false,
+                Ok(vec![variant("zh-CN", "# 仍中文")]),
+                cx
+            ));
+            assert_eq!(m.readme_lang(), ReadmeLang::EnUs);
+
+            // reset_for_app 重置手动选择标志后，再次恢复自动对齐
+            m.reset_for_app("acme/align-next".into(), false, cx);
+            assert!(!m.has_user_selected_readme_lang());
+            assert_eq!(m.readme_lang(), ReadmeLang::EnUs);
+        });
+
+        let seq2 = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(
+                seq2,
+                make_detail(
+                    "acme/align-next",
+                    false,
+                    Some(vec![variant("zh-CN", "# 仅中文")]),
+                ),
+                cx
+            ));
+            assert_eq!(m.readme_lang(), ReadmeLang::ZhCn);
         });
     }
 }

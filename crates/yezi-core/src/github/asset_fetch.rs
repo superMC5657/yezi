@@ -376,12 +376,35 @@ pub(crate) async fn fetch_or_cache_asset_in(
     fetch_or_cache_asset_with(root, db.as_ref(), url, app_id).await
 }
 
-/// 是否为需要短时临时代理的动态徽章 URL（http(s) + 动态关键词 + 扩展名白名单）。
+const DYNAMIC_BLOCKED_EXTS: &[&str] = &[
+    "mp4", "webm", "mov", "avi", "mkv", "mp3", "wav", "ogg", "flac", "zip", "tar", "gz", "7z",
+    "rar", "exe", "msi", "dmg", "pkg", "deb", "rpm", "apk", "iso", "pdf", "html", "htm",
+];
+
+fn is_shields_host(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| {
+                h.eq_ignore_ascii_case("shields.io")
+                    || h.to_ascii_lowercase().ends_with(".shields.io")
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// 是否为需要短时临时代理的动态徽章 URL（http(s) + 动态关键词 + 非黑名单后缀）。
 fn is_dynamic_proxy_candidate(url: &str) -> bool {
     let trimmed = url.trim();
-    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-        && is_dynamic_asset_url(trimmed)
-        && url_ext_allowed(trimmed)
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        || !is_dynamic_asset_url(trimmed)
+    {
+        return false;
+    }
+    url_ext_allowed(trimmed)
+        || (is_shields_host(trimmed)
+            && url_path_ext(trimmed)
+                .is_none_or(|ext| !DYNAMIC_BLOCKED_EXTS.contains(&ext.as_str())))
 }
 
 /// 下载网关内核：返回本地缓存绝对路径或错误。
@@ -500,24 +523,6 @@ fn dynamic_cache_dir(root: &Path) -> PathBuf {
     root.join("cache").join(DYNAMIC_ASSETS_SUBDIR)
 }
 
-fn persist_dynamic_asset_bytes(
-    dynamic_dir: &Path,
-    bytes: &[u8],
-    final_path: &Path,
-    stem: &str,
-) -> Result<(), String> {
-    static DYNAMIC_TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    std::fs::create_dir_all(dynamic_dir).map_err(|e| e.to_string())?;
-    let nonce = DYNAMIC_TMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = dynamic_dir.join(format!("{}.{}-{}.tmp", stem, std::process::id(), nonce));
-    std::fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp_path, final_path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        e.to_string()
-    })?;
-    Ok(())
-}
-
 async fn remove_stale_dynamic_files(paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
@@ -530,32 +535,38 @@ async fn remove_stale_dynamic_files(paths: Vec<PathBuf>) {
     .await;
 }
 
-/// 动态徽章短时代理：5 分钟 TTL、256 条 / 8 MiB 有界、同键单飞去重，
-/// 临时写入 `<data_dir>/cache/assets-dynamic/`，绝不写入 `asset_cache` SQLite 表或 30 天持久目录。
-async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, String> {
-    let normalized = normalize_asset_url(url);
-    let cache_key = dynamic_cache_key(root, &normalized);
+async fn lookup_valid_dynamic_asset(cache_key: &str) -> Option<PathBuf> {
     let now = crate::now_secs();
     let (hit, expired_path) = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
-        guard.get(&cache_key, now)
+        guard.get(cache_key, now)
     } else {
         (None, None)
     };
     if let Some(stale) = expired_path {
         remove_stale_dynamic_files(vec![stale]).await;
     }
-    if let Some(path) = hit {
-        let valid_path = path.clone();
-        if blocking(move || valid_cached_asset_path(&valid_path))
-            .await
-            .flatten()
-            .is_some()
-        {
-            return Ok(path);
-        }
-        if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
-            guard.remove_entry(&cache_key);
-        }
+    let path = hit?;
+    let valid_path = path.clone();
+    if blocking(move || valid_cached_asset_path(&valid_path))
+        .await
+        .flatten()
+        .is_some()
+    {
+        return Some(path);
+    }
+    if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+        guard.remove_entry(cache_key);
+    }
+    None
+}
+
+/// 动态徽章短时代理：5 分钟 TTL、256 条 / 8 MiB 有界、同键单飞去重，
+/// 临时写入 `<data_dir>/cache/assets-dynamic/`，绝不写入 `asset_cache` SQLite 表或 30 天持久目录。
+async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, String> {
+    let normalized = normalize_asset_url(url);
+    let cache_key = dynamic_cache_key(root, &normalized);
+    if let Some(path) = lookup_valid_dynamic_asset(&cache_key).await {
+        return Ok(path);
     }
 
     let stem = cache_stem(&normalized);
@@ -568,27 +579,8 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
     flight
         .cell()
         .get_or_init(|| async move {
-            let now = crate::now_secs();
-            let (hit, expired_path) = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
-                guard.get(&cache_key_owned, now)
-            } else {
-                (None, None)
-            };
-            if let Some(stale) = expired_path {
-                remove_stale_dynamic_files(vec![stale]).await;
-            }
-            if let Some(path) = hit {
-                let valid_path = path.clone();
-                if blocking(move || valid_cached_asset_path(&valid_path))
-                    .await
-                    .flatten()
-                    .is_some()
-                {
-                    return Ok(path);
-                }
-                if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
-                    guard.remove_entry(&cache_key_owned);
-                }
+            if let Some(path) = lookup_valid_dynamic_asset(&cache_key_owned).await {
+                return Ok(path);
             }
 
             let fetched = match fetch_remote_asset(&url_owned, None, None).await {
@@ -609,8 +601,9 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
             let final_for_write = final_path.clone();
             let stem_for_write = stem_owned.clone();
             let persisted = blocking(move || {
-                persist_dynamic_asset_bytes(
+                write_bytes_atomic(
                     &dir_for_write,
+                    "tmp",
                     &bytes,
                     &final_for_write,
                     &stem_for_write,
@@ -762,7 +755,7 @@ async fn fetch_remote_asset(
         return Err(format!("HTTP {}", resp.status()));
     }
     let content_type_new = header_text(&resp, reqwest::header::CONTENT_TYPE).unwrap_or_default();
-    if url_path_ext(download_url).is_none()
+    if crate::icons::infer_ext_from_url(download_url).is_none()
         && !content_type_new.is_empty()
         && !is_image_content_type(&content_type_new)
     {
@@ -787,27 +780,44 @@ async fn fetch_remote_asset(
     }))
 }
 
-/// 原子落盘：先写进程内唯一临时文件再 rename 入分片目录，避免并发写碰撞同一 `.part`。
-fn persist_asset_bytes(
-    root: &std::path::Path,
+/// 原子落盘：先写进程内唯一临时文件再 rename 入目标路径，避免并发写碰撞。
+fn write_bytes_atomic(
+    tmp_dir: &Path,
+    tmp_ext: &str,
     bytes: &[u8],
-    final_path: &std::path::Path,
+    final_path: &Path,
     stem: &str,
 ) -> Result<(), String> {
     static TEMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp_dir = root.join("cache").join("tmp");
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(tmp_dir).map_err(|e| e.to_string())?;
     if let Some(parent) = final_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let nonce = TEMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = tmp_dir.join(format!("{}.{}-{}.part", stem, std::process::id(), nonce));
+    let tmp_path = tmp_dir.join(format!(
+        "{}.{}-{}.{}",
+        stem,
+        std::process::id(),
+        nonce,
+        tmp_ext
+    ));
     std::fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp_path, final_path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
         e.to_string()
     })?;
     Ok(())
+}
+
+/// 原子落盘到持久缓存分片目录。
+fn persist_asset_bytes(
+    root: &std::path::Path,
+    bytes: &[u8],
+    final_path: &std::path::Path,
+    stem: &str,
+) -> Result<(), String> {
+    let tmp_dir = root.join("cache").join("tmp");
+    write_bytes_atomic(&tmp_dir, "part", bytes, final_path, stem)
 }
 
 #[cfg(test)]
@@ -1049,6 +1059,55 @@ mod tests {
 
         purge_dynamic_asset_dir(root.path());
         assert!(!first_svg.exists());
+    }
+
+    #[test]
+    fn dynamic_proxy_candidate_accepts_dotted_badges_and_rejects_blocked_exts() {
+        assert!(is_dynamic_proxy_candidate(
+            "https://img.shields.io/badge/YeZi-vercel%2Fnext.js-111111?style=flat"
+        ));
+        assert!(is_dynamic_proxy_candidate(
+            "https://img.shields.io/badge/v-1.0.0-blue"
+        ));
+        assert!(is_dynamic_proxy_candidate(
+            "https://img.shields.io/github/v/release/vercel/next.js"
+        ));
+        assert!(!is_dynamic_proxy_candidate(
+            "https://img.shields.io/badge/video.mp4"
+        ));
+        assert!(!is_dynamic_proxy_candidate(
+            "https://example.com/badge/video.mp4"
+        ));
+    }
+
+    #[tokio::test]
+    async fn dynamic_proxy_supports_dotted_repo_and_version_badges() {
+        use crate::test_support::{serve, Reply};
+        let root = tempfile::tempdir().unwrap();
+        let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
+        let server = serve(|_| {
+            Reply::ok(&b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"[..])
+                .header("Content-Type", "image/svg+xml")
+        })
+        .await;
+
+        for path in [
+            "/badge/YeZi-vercel%2Fnext.js-111111?style=flat",
+            "/badge/v-1.0.0-blue",
+        ] {
+            let url = format!("{}{}", server.base, path);
+            let cached = fetch_or_cache_asset_with(root.path(), Some(&db), &url, "vercel/next.js")
+                .await
+                .unwrap();
+            assert!(cached.is_file(), "{:?}", cached);
+            assert!(
+                cached.starts_with(root.path().join("cache").join(DYNAMIC_ASSETS_SUBDIR)),
+                "{:?}",
+                cached
+            );
+        }
+        assert_eq!(server.hits(), 2);
+        purge_dynamic_asset_dir(root.path());
     }
 
     #[test]
