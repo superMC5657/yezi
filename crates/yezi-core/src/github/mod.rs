@@ -1,7 +1,3 @@
-pub mod affinity;
-#[cfg(test)]
-mod affinity_eval_tests;
-pub mod affinity_text;
 pub mod alternatives;
 pub mod asset_fetch;
 pub mod catalog_feed_score;
@@ -13,7 +9,6 @@ pub mod developer_starred;
 #[cfg(test)]
 mod developer_starred_tests;
 pub mod discussions;
-pub mod featured;
 pub mod http;
 pub mod markdown;
 pub mod models;

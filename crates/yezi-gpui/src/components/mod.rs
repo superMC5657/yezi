@@ -6,6 +6,7 @@ pub mod count_badge;
 pub mod empty_state;
 pub mod feedback;
 pub mod flyout_menu;
+pub mod interest_chips;
 pub mod markdown_view;
 pub mod segmented;
 pub mod status_tag;
@@ -33,6 +34,9 @@ pub use feedback::{
 };
 pub use flyout_menu::{
     apply_flyout_items, FlyoutContextMenuExt, FlyoutMenu, FlyoutMenuItem, FlyoutPopover,
+};
+pub use interest_chips::{
+    normalize_interest_seeds, ordered_categories, toggle_category, InterestChips,
 };
 pub use markdown_view::{
     extract_markdown_image_urls, preprocess_github_alerts, preprocess_markdown_for_render,

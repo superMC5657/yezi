@@ -543,7 +543,7 @@ fn test_derived_cache_lifecycle() {
 #[test]
 fn test_build_affinity_profile_matches_slice_build() {
     use crate::db::{RawAffinitySignals, UserRepoSignal};
-    use crate::github::affinity::{AffinitySources, UserAffinityProfile};
+    use crate::recommend::{AffinitySources, UserAffinityProfile};
 
     let mut editor = item("acme/editor", "acme", "editor");
     editor.description = "fast code editor".to_string();
@@ -641,11 +641,8 @@ fn test_mixed_case_bucket_ids_and_owner_count() {
         favorites: vec![("local/app".to_string(), 1_700_000_000)],
         ..Default::default()
     };
-    let profile = svc.build_affinity_profile(
-        &raw,
-        1_700_000_000,
-        crate::github::affinity::AffinitySources::ALL,
-    );
+    let profile =
+        svc.build_affinity_profile(&raw, 1_700_000_000, crate::recommend::AffinitySources::ALL);
     assert_eq!(profile.seeds.len(), 1);
     assert_eq!(profile.seeds[0].id, "local/app");
 }
@@ -777,7 +774,7 @@ fn test_find_similar_apps_cataloged_external_hidden_and_clamping() {
     assert!(owner_hit
         .reasons
         .iter()
-        .any(|r| matches!(r, crate::github::affinity::Reason::Owner { .. })));
+        .any(|r| matches!(r, crate::recommend::Reason::Owner { .. })));
 
     // 2. limit 夹紧在 1..=8
     let min_clamped = svc.find_similar_apps(
@@ -827,8 +824,7 @@ fn test_find_similar_apps_cataloged_external_hidden_and_clamping() {
         .any(|i| i.app.core.id == "rustdesk/rustdesk"));
     assert!(external_plan.items[0].reasons.iter().any(|r| matches!(
         r,
-        crate::github::affinity::Reason::Keywords { .. }
-            | crate::github::affinity::Reason::Category { .. }
+        crate::recommend::Reason::Keywords { .. } | crate::recommend::Reason::Category { .. }
     )));
 
     // 4. 零结果边界

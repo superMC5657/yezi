@@ -13,7 +13,7 @@ use gpui::{
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::{h_flex, v_flex, Icon};
-use yezi_core::github::affinity::Reason;
+use yezi_core::recommend::Reason;
 use yezi_core::services::SimilarAppItem;
 
 pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<String> {

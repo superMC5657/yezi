@@ -5,7 +5,7 @@
 - 关联：ADR-0013（Feed 契约，本 ADR 落地时修订其第 1 条）、ADR-0021（最新入库）、ADR-0022（我的应用）、ADR-0024（修订本 ADR §2.1、§2.4、§2.5、§2.6 的画像打分与货架采样细则）
 - 范围：后端（亲和度画像扩展信号、推荐理由、`get_featured_page` 命令、两张新表）；前端（`FeaturedView` 取代 `HomeView` 的非搜索部分，搜索结果拆为 `SearchResultsView`）
 - 落地计划：`.scratch/021-feature-featured-page-redesign/`
-- 实现：`src-tauri/src/github/featured.rs`（组装器）、`src-tauri/src/commands/catalog_featured.rs`（命令）、`src/views/FeaturedView.tsx`
+- 实现：`crates/yezi-core/src/recommend/featured.rs`（组装器）、`crates/yezi-core/src/services/recommend.rs`（服务）、`crates/yezi-gpui/src/views/featured/`
 
 ## 1. 背景
 

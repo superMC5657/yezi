@@ -1,25 +1,40 @@
+//! 本地推荐引擎：双语文本底座、亲和度画像、关键词相似度、精选页货架组装与 GitHub 信号同步。
+
+#[cfg(test)]
+mod eval_tests;
+mod featured;
 mod profile;
+mod score;
 mod similarity;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use crate::db::{Database, RawAffinitySignals};
 use std::collections::HashMap;
 
+pub use featured::{
+    assemble_featured_page, FeaturedInput, FeaturedPage, FeaturedPick, FeaturedShelf, ProfileState,
+    ShelfKind, SHELF_SIZE,
+};
 pub use profile::{
     extract_affinity_tokens, infer_categories_from_repo, AffinityCatalog, Reason, SeedRef,
     SeedRelation, SliceCatalog, UserAffinityProfile, MAX_REASONS,
 };
+pub use score::{feed_jitter01, feed_stars_forks_base, FEED_JITTER_HALF};
 pub use similarity::{
     explain_similarity_reasons, keyword_relevance, seed_similarity_with_idf, SimilarityTokens,
     KEYWORD_RELEVANCE_MIN,
 };
 pub(crate) use similarity::{similarity_from_tokens, similarity_tokens};
+pub(crate) use sync::spawn_github_affinity_sync;
 pub use sync::{
-    AFFINITY_SYNC_COOLDOWN_SECS, AFFINITY_SYNC_MAX_PAGES, SETTING_AFFINITY_GITHUB_SYNCED_AT,
-    SETTING_AFFINITY_STARRED_FORMAT_UPGRADED, STARRED_ACCEPT,
+    affinity_owner_repos_page_endpoint, affinity_starred_page_endpoint, should_sync_affinity,
+    sync_github_affinity_signals_bg, AFFINITY_SYNC_COOLDOWN_SECS, AFFINITY_SYNC_MAX_PAGES,
+    SETTING_AFFINITY_GITHUB_SYNCED_AT, SETTING_AFFINITY_STARRED_FORMAT_UPGRADED, STARRED_ACCEPT,
 };
+pub use text::CatalogIdf;
 
 /// 设置项键：推荐画像是否使用本地应用信息（收藏、版本关注、已安装、浏览、搜索；默认 `"true"`）。
 pub const SETTING_ENABLE_LOCAL_AFFINITY: &str = "enable_local_affinity";

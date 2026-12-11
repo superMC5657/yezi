@@ -297,7 +297,6 @@ mod tests {
     #[test]
     fn slice_self_starred_from_affinity_cache_slices_pages_and_computes_has_more() {
         use crate::github::developer_starred::slice_self_starred_from_affinity_cache;
-        use crate::github::CatalogService;
         let db = crate::db::Database::open_in_memory().unwrap();
         assert!(slice_self_starred_from_affinity_cache(&db, 1, 20).is_none());
 
@@ -313,14 +312,14 @@ mod tests {
             .map(|i| serde_json::json!({ "full_name": format!("acme/r-{i}") }))
             .collect();
         db.save_etag(
-            &CatalogService::affinity_starred_page_endpoint(1),
+            &crate::recommend::affinity_starred_page_endpoint(1),
             "\"p1\"",
             &serde_json::Value::Array(page1_items).to_string(),
             100,
         )
         .unwrap();
         db.save_etag(
-            &CatalogService::affinity_starred_page_endpoint(2),
+            &crate::recommend::affinity_starred_page_endpoint(2),
             "\"p2\"",
             &serde_json::Value::Array(page2_items).to_string(),
             100,

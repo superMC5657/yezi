@@ -1,13 +1,13 @@
 //! 基于仓库根目录真实 `catalog.json` 的推荐质量门禁：轮换多样性、抗淹没、
 //! 推荐理由纯净度、分类推断准确率、「少推这类」全态闭环与关键词优先的相似推荐。
 
-use super::affinity::{infer_categories_from_repo, Reason, UserAffinityProfile};
 use super::featured::{
     assemble_featured_page, FeaturedInput, FeaturedPage, ProfileState, ShelfKind,
     EXPLORE_WEIGHT_MAX,
 };
-use super::models::CatalogItem;
+use super::profile::{infer_categories_from_repo, Reason, UserAffinityProfile};
 use crate::db::{FeedFeedback, FeedbackScope, RawAffinitySignals, UserRepoSignal};
+use crate::github::models::CatalogItem;
 use crate::models::AppSummary;
 use std::collections::HashSet;
 
@@ -424,10 +424,10 @@ fn dev_heavy_profile_rotates_dev_hero_instead_of_pinning_top_star_app() {
     );
 }
 
-fn similar_ids(svc: &super::CatalogService, seed: &str) -> Vec<(String, Vec<Reason>)> {
+fn similar_ids(svc: &crate::github::CatalogService, seed: &str) -> Vec<(String, Vec<Reason>)> {
     let hidden = HashSet::new();
     svc.find_similar_apps(
-        &super::catalog_service::SimilarAppSeed {
+        &crate::github::catalog_service::SimilarAppSeed {
             clean_id: seed,
             name: None,
             owner: None,
@@ -447,7 +447,7 @@ fn similar_ids(svc: &super::CatalogService, seed: &str) -> Vec<(String, Vec<Reas
 #[test]
 fn similar_apps_require_shared_keywords_across_real_catalog() {
     let catalog = real_catalog();
-    let svc = super::CatalogService::with_items(catalog.clone());
+    let svc = crate::github::CatalogService::with_items(catalog.clone());
     for item in &catalog {
         for (id, reasons) in similar_ids(&svc, &item.id) {
             assert!(
@@ -462,7 +462,7 @@ fn similar_apps_require_shared_keywords_across_real_catalog() {
 #[test]
 fn similar_apps_stay_on_track_instead_of_pulling_popular_dev_tools() {
     let catalog = real_catalog();
-    let svc = super::CatalogService::with_items(catalog.clone());
+    let svc = crate::github::CatalogService::with_items(catalog.clone());
     let popular = ["anomalyco/opencode", "microsoft/vscode", "openai/codex"];
     let no_popular = |seed: &str, ids: &[String]| {
         for p in popular {

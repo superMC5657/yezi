@@ -9,7 +9,7 @@ pub mod recent_strip;
 pub mod shelf_card;
 
 pub use feedback_menu::FeedbackMenu;
-pub use hero_banner::{pick_hero_peers, HeroBanner, HERO_PEER_MAX, HERO_VISUAL_MIN_WIDTH};
+pub use hero_banner::{HeroBanner, HERO_VISUAL_MIN_WIDTH};
 pub use interest_picker::InterestPicker;
 pub use reasons::{category_name, format_reason, format_reasons, seed_display_name, seed_phrase};
 pub use recent_strip::{RecentStrip, RECENT_SECTION_MAX};
@@ -39,10 +39,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yezi_core::db::FeedbackScope;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::github::featured::{
-    FeaturedPage, FeaturedPick, FeaturedShelf, ProfileState, ShelfKind,
-};
 use yezi_core::models::AppSummary;
+use yezi_core::recommend::{
+    FeaturedPage, FeaturedPick, FeaturedShelf, ProfileState, SeedRelation, ShelfKind,
+};
 
 mod model;
 mod view;
@@ -434,7 +434,7 @@ impl FeaturedView {
         self.interest_empty_error = false;
         cx.notify();
 
-        let cats: Vec<String> = self.selected_interests.iter().cloned().collect();
+        let cats = crate::components::ordered_categories(&self.selected_interests);
         spawn_core(
             cx,
             async move { core.social().save_interest_seeds(cats) },
@@ -501,9 +501,7 @@ impl FeaturedView {
             ShelfKind::BecauseYou => {
                 let seed_name =
                     seed_display_name(shelf.seed_id.as_deref().unwrap_or(""), apps_by_id);
-                let rel = shelf
-                    .seed_relation
-                    .unwrap_or(yezi_core::github::affinity::SeedRelation::Favorite);
+                let rel = shelf.seed_relation.unwrap_or(SeedRelation::Favorite);
                 (
                     YeziIcon::Sparkles,
                     seed_phrase(locale, rel, &seed_name),

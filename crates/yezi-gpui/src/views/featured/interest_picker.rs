@@ -1,20 +1,17 @@
 //! 精选页冷启动兴趣选择器（`InterestPicker`）：10 个官方功能分类芯片多选并落库。
 
 use crate::assets::YeziIcon;
-use crate::components::InlineNotice;
+use crate::components::{InlineNotice, InterestChips};
 use crate::i18n::{t, Locale};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
-use crate::views::featured::reasons::category_name;
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    ParentElement as _, RenderOnce, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use yezi_core::db::custom_apps::OFFICIAL_CATEGORIES;
 
 type ToggleCategoryFn = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type ActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -105,57 +102,10 @@ impl RenderOnce for InterestPicker {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .children(OFFICIAL_CATEGORIES.iter().map(|cat| {
-                        let cat_str = *cat;
-                        let is_selected = self.selected.contains(cat_str);
-                        let toggle_cb = Rc::clone(&on_toggle);
-                        let (bg, border, fg) = if is_selected {
-                            (
-                                palette.brand_subtle,
-                                palette.border_nav_active,
-                                palette.brand_primary,
-                            )
-                        } else {
-                            (
-                                palette.bg_fill_control,
-                                palette.border_subtle,
-                                palette.text_secondary,
-                            )
-                        };
-                        h_flex()
-                            .id(SharedString::from(format!("interest-chip-{cat_str}")))
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .gap(px(5.0))
-                            .items_center()
-                            .rounded(theme.radii.pill)
-                            .border_1()
-                            .border_color(border)
-                            .bg(bg)
-                            .text_color(fg)
-                            .text_size(theme.typography.sm)
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(palette.bg_fill_control_hover)
-                                    .text_color(palette.text_primary)
-                            })
-                            .on_click(move |_, window, cx| {
-                                (toggle_cb)(cat_str, window, cx);
-                            })
-                            .when(is_selected, |this| {
-                                this.child(
-                                    Icon::new(YeziIcon::Check)
-                                        .size(px(12.0))
-                                        .text_color(palette.brand_primary),
-                                )
-                            })
-                            .child(div().child(category_name(locale, cat_str)))
-                    })),
+                InterestChips::new(self.selected, move |cat, window, cx| {
+                    (on_toggle)(cat, window, cx);
+                })
+                .disabled(self.saving),
             )
             .child(
                 h_flex()
