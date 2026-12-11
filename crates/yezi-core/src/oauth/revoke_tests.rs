@@ -330,6 +330,14 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
         seed_private_and_public_caches(&db, Some("ghp_fallback_pat"));
         let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
         crate::github::readme_fetch::store_readme_variants_memo("org/secret", &variants, 3600);
+        crate::github::readme_fetch::store_default_branch("org", "secret", "main", 3600);
+        crate::github::readme_fetch::store_root_paths(
+            "org",
+            "secret",
+            "main",
+            &["README.md".into()],
+            3600,
+        );
         let epoch_before = crate::github::readme_fetch::current_readme_epoch("org/secret");
         assert!(crate::github::readme_fetch::cached_readme_variants_since(
             "org/secret",
@@ -337,12 +345,28 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
             None
         )
         .is_some());
+        assert!(
+            crate::github::readme_fetch::cached_default_branch("org", "secret", 3600).is_some()
+        );
+        assert!(
+            crate::github::readme_fetch::cached_root_paths("org", "secret", "main", 3600).is_some()
+        );
 
         revoke_oauth_session(&db, &cache, reason).unwrap();
         assert!(
             crate::github::readme_fetch::cached_readme_variants_since("org/secret", 3600, None)
                 .is_none(),
             "README_VARIANTS_MEMO must be purged on {:?}",
+            reason
+        );
+        assert!(
+            crate::github::readme_fetch::cached_default_branch("org", "secret", 3600).is_none(),
+            "DEFAULT_BRANCH_CACHE must be purged on {:?}",
+            reason
+        );
+        assert!(
+            crate::github::readme_fetch::cached_root_paths("org", "secret", "main", 3600).is_none(),
+            "ROOT_PATHS_CACHE must be purged on {:?}",
             reason
         );
         assert!(

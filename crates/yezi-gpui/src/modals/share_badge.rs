@@ -11,7 +11,7 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::modals::ModalShell;
-use crate::stores::{is_local_image_path, AppStore, AssetImageCache, OpenModal, ViewType};
+use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::share_badge::{
     build_share_badge_artifacts, ShareBadgeArtifacts, ShareBadgeKind, ShareBadgeLinkTarget,
@@ -127,11 +127,13 @@ impl ShareBadgeModal {
         self.current_artifacts().shields_badge_url
     }
 
+    fn lookup_cached_badge_path(url: &str, cx: &App) -> Option<PathBuf> {
+        AssetImageCache::try_global(cx).and_then(|cache| cache.read(cx).peek_cached(url))
+    }
+
     pub fn cached_preview_path(&self, cx: &App) -> Option<PathBuf> {
         let url = self.preview_badge_url();
-        AssetImageCache::try_global(cx)
-            .and_then(|cache| cache.read(cx).peek_cached(&url))
-            .filter(|path| is_local_image_path(path) && path.is_file())
+        Self::lookup_cached_badge_path(&url, cx)
     }
 
     pub fn set_style(&mut self, style: ShareBadgeStyle, cx: &mut Context<Self>) {
@@ -182,10 +184,7 @@ impl Render for ShareBadgeModal {
         let badge_url = artifacts.shields_badge_url.clone();
         // 只读查询；未命中或过期时仅在运行时可用且不在退避期时经 `defer` 触发重新代理，落盘后经观察者重绘
         let cache_global = AssetImageCache::try_global(cx);
-        let cached_badge_path: Option<PathBuf> = cache_global
-            .as_ref()
-            .and_then(|cache| cache.read(cx).peek_cached(&badge_url))
-            .filter(|path| is_local_image_path(path) && path.is_file());
+        let cached_badge_path: Option<PathBuf> = Self::lookup_cached_badge_path(&badge_url, cx);
         if cached_badge_path.is_none() && YeziGlobal::try_global(cx).is_some() {
             if let Some(cache) = cache_global {
                 if cache.read(cx).should_request_cached(&badge_url) {

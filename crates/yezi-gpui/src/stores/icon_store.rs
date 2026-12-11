@@ -1108,11 +1108,35 @@ impl AssetCacheEntry {
     }
 }
 
+#[derive(Default)]
+struct AssetCacheEntries {
+    entries: HashMap<String, AssetCacheEntry>,
+    lru_order: VecDeque<String>,
+}
+
+impl AssetCacheEntries {
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+        self.lru_order.retain(|k| k != key);
+    }
+
+    fn lookup_or_evict(&mut self, key: &str, now: Instant) -> Option<PathBuf> {
+        let valid_path = self
+            .entries
+            .get(key)
+            .filter(|entry| entry.is_valid_at(now))
+            .map(|entry| entry.path.clone());
+        if valid_path.is_none() {
+            self.remove(key);
+        }
+        valid_path
+    }
+}
+
 /// 头像与详情/讨论插图的远端资产磁盘缓存（`detail().fetch_or_cache_asset` + 内存 LRU）。
 /// 动态徽章条目附加与后端一致的 5 分钟短时过期时间戳，过期或临时文件被清理后自动重拉。
 pub struct AssetImageCache {
-    entries: HashMap<String, AssetCacheEntry>,
-    lru_order: VecDeque<String>,
+    entries: std::cell::RefCell<AssetCacheEntries>,
     in_flight: HashSet<String>,
     failed_backoff: HashMap<String, Instant>,
     retried_decode: HashSet<String>,
@@ -1132,8 +1156,7 @@ impl AssetImageCache {
 
     pub fn with_capacity(max_entries: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-            lru_order: VecDeque::new(),
+            entries: std::cell::RefCell::new(AssetCacheEntries::default()),
             in_flight: HashSet::new(),
             failed_backoff: HashMap::new(),
             retried_decode: HashSet::new(),
@@ -1151,11 +1174,11 @@ impl AssetImageCache {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.borrow().entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.borrow().entries.is_empty()
     }
 
     /// 渲染阶段只读判断：该远端资产是否正在后台下载落盘中。
@@ -1170,17 +1193,20 @@ impl AssetImageCache {
             .is_some_and(|until| *until > Instant::now())
     }
 
-    /// 渲染阶段只读判断：该远端资产是否需要调度后台落盘（避免重复 `defer`）。
+    /// 渲染阶段判断是否需要调度后台落盘（遇到已过期或失踪条目时立即剔除陈旧缓存）。
     pub fn should_request_cached(&self, url: &str) -> bool {
         let trimmed = url.trim();
         if !is_remote_http_url(trimmed) {
             return false;
         }
         let now = Instant::now();
-        if let Some(hit) = self.entries.get(trimmed) {
-            if hit.is_valid_at(now) {
-                return false;
-            }
+        if self
+            .entries
+            .borrow_mut()
+            .lookup_or_evict(trimmed, now)
+            .is_some()
+        {
+            return false;
         }
         if self.in_flight.contains(trimmed) {
             return false;
@@ -1193,7 +1219,7 @@ impl AssetImageCache {
         true
     }
 
-    /// 只读查询已缓存的本地路径（用于 `RenderOnce` 阶段无副作用读缓存）。
+    /// 渲染阶段查询已缓存的本地路径（遇到已过期或失踪条目时视作未命中并剔除旧项）。
     pub fn peek_cached(&self, url_or_path: &str) -> Option<PathBuf> {
         let trimmed = url_or_path.trim();
         if trimmed.is_empty() {
@@ -1204,10 +1230,7 @@ impl AssetImageCache {
             return is_local_image_path(&p).then_some(p);
         }
         let now = Instant::now();
-        self.entries
-            .get(trimmed)
-            .filter(|entry| entry.is_valid_at(now))
-            .map(|entry| entry.path.clone())
+        self.entries.borrow_mut().lookup_or_evict(trimmed, now)
     }
 
     /// 查询缓存并提升 LRU 活跃度。
@@ -1221,18 +1244,10 @@ impl AssetImageCache {
             return is_local_image_path(&p).then_some(p);
         }
         let now = Instant::now();
-        let valid_path = self
-            .entries
-            .get(trimmed)
-            .filter(|entry| entry.is_valid_at(now))
-            .map(|entry| entry.path.clone());
-        let Some(path) = valid_path else {
-            self.entries.remove(trimmed);
-            self.lru_order.retain(|k| k != trimmed);
-            return None;
-        };
-        self.lru_order.retain(|k| k != trimmed);
-        self.lru_order.push_back(trimmed.to_string());
+        let store = self.entries.get_mut();
+        let path = store.lookup_or_evict(trimmed, now)?;
+        store.lru_order.retain(|k| k != trimmed);
+        store.lru_order.push_back(trimmed.to_string());
         Some(path)
     }
 
@@ -1241,17 +1256,19 @@ impl AssetImageCache {
         if key.is_empty() || !is_local_image_path(&path) {
             return false;
         }
-        if self.entries.contains_key(&key) {
-            self.lru_order.retain(|k| k != &key);
+        let store = self.entries.get_mut();
+        if store.entries.contains_key(&key) {
+            store.lru_order.retain(|k| k != &key);
         }
-        self.lru_order.push_back(key.clone());
-        self.entries
+        store.lru_order.push_back(key.clone());
+        store
+            .entries
             .insert(key, AssetCacheEntry { path, expires_at });
-        while self.entries.len() > self.max_entries {
-            let Some(oldest) = self.lru_order.pop_front() else {
+        while store.entries.len() > self.max_entries {
+            let Some(oldest) = store.lru_order.pop_front() else {
                 break;
             };
-            self.entries.remove(&oldest);
+            store.entries.remove(&oldest);
         }
         true
     }
@@ -1286,11 +1303,7 @@ impl AssetImageCache {
             return None;
         }
         if let Some(hit) = self.get_cached(trimmed) {
-            if !is_remote_http_url(trimmed) || hit.is_file() {
-                return Some(hit);
-            }
-            self.entries.remove(trimmed);
-            self.lru_order.retain(|k| k != trimmed);
+            return Some(hit);
         }
         if !is_remote_http_url(trimmed) {
             return None;
@@ -1354,8 +1367,7 @@ impl AssetImageCache {
         if key.is_empty() {
             return false;
         }
-        self.entries.remove(&key);
-        self.lru_order.retain(|k| k != &key);
+        self.entries.get_mut().remove(&key);
         cx.notify();
         if !is_remote_http_url(&key) || !self.retried_decode.insert(key.clone()) {
             return false;
@@ -1721,31 +1733,42 @@ mod tests {
         assert!(cache.insert_cached(badge_url, badge_path.clone()));
         assert!(cache.insert_cached(avatar_url, avatar_path.clone()));
 
-        assert!(cache.entries[badge_url].expires_at.is_some());
-        assert!(cache.entries[avatar_url].expires_at.is_none());
+        assert!(cache.entries.borrow().entries[badge_url]
+            .expires_at
+            .is_some());
+        assert!(cache.entries.borrow().entries[avatar_url]
+            .expires_at
+            .is_none());
         assert_eq!(cache.peek_cached(badge_url), Some(badge_path.clone()));
         assert!(!cache.should_request_cached(badge_url));
 
-        // 动态徽章过期后失效并允许重新调度拉取
+        // 动态徽章过期后：`peek_cached` / `should_request_cached` 均立即清理旧项并允许重新调度拉取
         let expired_url = "https://github.com/o/r/actions/workflows/ci.yml/badge.svg";
         let expired_path = dir.path().join("ci.svg");
         fs::write(&expired_path, b"<svg/>").unwrap();
         assert!(cache.insert_cached_with_expiry(
             expired_url,
-            expired_path,
+            expired_path.clone(),
             Some(Instant::now() - Duration::from_secs(1)),
         ));
         assert!(cache.peek_cached(expired_url).is_none());
-        assert!(cache.should_request_cached(expired_url));
-        assert!(cache.get_cached(expired_url).is_none());
-        assert!(!cache.entries.contains_key(expired_url));
+        assert!(!cache.entries.borrow().entries.contains_key(expired_url));
 
-        // 磁盘文件被清理后自动失效并清除陈旧条目
+        assert!(cache.insert_cached_with_expiry(
+            expired_url,
+            expired_path,
+            Some(Instant::now() - Duration::from_secs(1)),
+        ));
+        assert!(cache.should_request_cached(expired_url));
+        assert!(!cache.entries.borrow().entries.contains_key(expired_url));
+        assert!(cache.get_cached(expired_url).is_none());
+
+        // 磁盘文件被清理后：`peek_cached` 立即失效并清除陈旧条目
         fs::remove_file(&badge_path).unwrap();
         assert!(cache.peek_cached(badge_url).is_none());
+        assert!(!cache.entries.borrow().entries.contains_key(badge_url));
         assert!(cache.should_request_cached(badge_url));
         assert!(cache.get_cached(badge_url).is_none());
-        assert!(!cache.entries.contains_key(badge_url));
 
         // 非动态 URL 仍保持长驻 LRU
         assert_eq!(cache.peek_cached(avatar_url), Some(avatar_path));
