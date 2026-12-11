@@ -4,16 +4,18 @@
 //! - `docs/notifications.md` 形态 D：复制动作仅更新按钮原地「已复制」状态与行内反馈，不触发全局 `Toast`；
 //! - ADR-0025：远程徽章预览图经 `AssetImageCache` 代理落盘读取，不直接拼远程 URL 给 `img()`。
 
+use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{
     FeedbackState, InlineNotice, InlineNoticeSize, SegmentedControl, SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
 use crate::modals::ModalShell;
-use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewType};
+use crate::stores::{is_local_image_path, AppStore, AssetImageCache, OpenModal, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::share_badge::{
-    build_share_badge_artifacts, ShareBadgeKind, ShareBadgeLinkTarget, ShareBadgeStyle,
+    build_share_badge_artifacts, ShareBadgeArtifacts, ShareBadgeKind, ShareBadgeLinkTarget,
+    ShareBadgeStyle,
 };
 use gpui::{
     div, img, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem,
@@ -110,18 +112,45 @@ impl ShareBadgeModal {
         modal
     }
 
-    fn prefetch_preview(&self, cx: &mut App) {
-        let artifacts = build_share_badge_artifacts(
+    fn current_artifacts(&self) -> ShareBadgeArtifacts {
+        build_share_badge_artifacts(
             &self.app_id,
             &self.app_name,
             self.kind,
             self.style,
             self.link_target,
             None,
-        );
+        )
+    }
+
+    pub fn preview_badge_url(&self) -> String {
+        self.current_artifacts().shields_badge_url
+    }
+
+    pub fn cached_preview_path(&self, cx: &App) -> Option<PathBuf> {
+        let url = self.preview_badge_url();
+        AssetImageCache::try_global(cx)
+            .and_then(|cache| cache.read(cx).peek_cached(&url))
+            .filter(|path| is_local_image_path(path) && path.is_file())
+    }
+
+    pub fn set_style(&mut self, style: ShareBadgeStyle, cx: &mut Context<Self>) {
+        self.style = style;
+        self.prefetch_preview(cx);
+        cx.notify();
+    }
+
+    pub fn set_link_target(&mut self, target: ShareBadgeLinkTarget, cx: &mut Context<Self>) {
+        self.link_target = target;
+        self.prefetch_preview(cx);
+        cx.notify();
+    }
+
+    fn prefetch_preview(&self, cx: &mut App) {
+        let badge_url = self.preview_badge_url();
         if let Some(cache) = AssetImageCache::try_global(cx) {
             cache.update(cx, |c, cx| {
-                let _ = c.ensure_cached(&artifacts.shields_badge_url, None, cx);
+                let _ = c.ensure_cached(&badge_url, None, cx);
             });
         }
     }
@@ -149,18 +178,26 @@ impl Render for ShareBadgeModal {
         let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
 
-        let artifacts = build_share_badge_artifacts(
-            &self.app_id,
-            &self.app_name,
-            self.kind,
-            self.style,
-            self.link_target,
-            None,
-        );
+        let artifacts = self.current_artifacts();
         let badge_url = artifacts.shields_badge_url.clone();
-        // 只读查询；下载由 `prefetch_preview`（构造与切换样式时）发起，落盘后经观察者重绘
-        let cached_badge_path: Option<PathBuf> = AssetImageCache::try_global(cx)
-            .and_then(|cache| cache.read(cx).peek_cached(&badge_url));
+        // 只读查询；未命中或过期时仅在运行时可用且不在退避期时经 `defer` 触发重新代理，落盘后经观察者重绘
+        let cache_global = AssetImageCache::try_global(cx);
+        let cached_badge_path: Option<PathBuf> = cache_global
+            .as_ref()
+            .and_then(|cache| cache.read(cx).peek_cached(&badge_url))
+            .filter(|path| is_local_image_path(path) && path.is_file());
+        if cached_badge_path.is_none() && YeziGlobal::try_global(cx).is_some() {
+            if let Some(cache) = cache_global {
+                if cache.read(cx).should_request_cached(&badge_url) {
+                    let url_for_defer = badge_url.clone();
+                    cx.defer(move |cx| {
+                        cache.update(cx, |c, cx| {
+                            let _ = c.ensure_cached(&url_for_defer, None, cx);
+                        });
+                    });
+                }
+            }
+        }
 
         let display_title = if self.app_name.trim().is_empty() {
             self.app_id.clone()
@@ -387,9 +424,7 @@ impl Render for ShareBadgeModal {
                                 ),
                             ],
                             cx.listener(|this, val: &ShareBadgeStyle, _, cx| {
-                                this.style = *val;
-                                this.prefetch_preview(cx);
-                                cx.notify();
+                                this.set_style(*val, cx);
                             }),
                         )
                         .size(SegmentedSize::Compact),
@@ -423,9 +458,7 @@ impl Render for ShareBadgeModal {
                                 ),
                             ],
                             cx.listener(|this, val: &ShareBadgeLinkTarget, _, cx| {
-                                this.link_target = *val;
-                                this.prefetch_preview(cx);
-                                cx.notify();
+                                this.set_link_target(*val, cx);
                             }),
                         )
                         .size(SegmentedSize::Compact),
@@ -577,5 +610,110 @@ mod tests {
             resolve_share_badge_kind(false, true),
             ShareBadgeKind::Catalog
         );
+    }
+
+    #[gpui::test]
+    fn share_badge_modal_renders_cached_local_badge_and_falls_back_cleanly(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let dark_svg = dir.path().join("badge_dark.svg");
+        let light_svg = dir.path().join("badge_light.svg");
+        std::fs::write(
+            &dark_svg,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+        )
+        .unwrap();
+        std::fs::write(
+            &light_svg,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+        )
+        .unwrap();
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            init_keybindings(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| ShareBadgeModal::new(st, "acme/demo".to_string(), cx));
+                modal_entity = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        // 1. 未命中缓存：安全回退本地仿制徽章，无全局 Toast
+        let dark_url = modal.read_with(&vcx, |m, cx| {
+            assert!(m.cached_preview_path(cx).is_none());
+            m.preview_badge_url()
+        });
+        let toast_before = cx.update(|cx| {
+            store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len()
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 2. 命中动态短缓存本地 SVG：preview 返回本地 PathBuf 并可渲染
+        let cache = cx.update(|cx| AssetImageCache::try_global(cx).unwrap());
+        cache.update(&mut vcx, |c, _| {
+            assert!(c.insert_cached(&dark_url, dark_svg.clone()));
+        });
+        modal.read_with(&vcx, |m, cx| {
+            assert_eq!(m.cached_preview_path(cx), Some(dark_svg.clone()));
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 3. 切换风格/链接目标后更新预览 URL，未命中新风格前优雅回退，不触发 Toast
+        modal.update(&mut vcx, |m, cx| {
+            m.set_style(ShareBadgeStyle::Light, cx);
+            m.set_link_target(ShareBadgeLinkTarget::DeepLink, cx);
+        });
+        let light_url = modal.read_with(&vcx, |m, cx| {
+            assert!(m.cached_preview_path(cx).is_none());
+            m.preview_badge_url()
+        });
+        assert_ne!(light_url, dark_url);
+        let toast_after = cx.update(|cx| {
+            store
+                .read(cx)
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .len()
+        });
+        assert_eq!(toast_after, toast_before);
+
+        // 4. 临时文件过期或删除后自动失效回退
+        cache.update(&mut vcx, |c, _| {
+            assert!(c.insert_cached(&light_url, light_svg.clone()));
+        });
+        modal.read_with(&vcx, |m, cx| {
+            assert_eq!(m.cached_preview_path(cx), Some(light_svg.clone()));
+        });
+        std::fs::remove_file(&light_svg).unwrap();
+        modal.read_with(&vcx, |m, cx| {
+            assert!(m.cached_preview_path(cx).is_none());
+        });
     }
 }

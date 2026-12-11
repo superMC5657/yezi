@@ -159,6 +159,10 @@ pub struct AppDetailModal {
     is_starring: bool,
     readme_variants: Vec<ReadmeVariant>,
     readme_lang: ReadmeLang,
+    variants_loading: bool,
+    has_user_selected_readme_lang: bool,
+    #[cfg(test)]
+    last_variants_force_refresh: Option<bool>,
     similar_items: Vec<SimilarAppItem>,
     target_alternatives: Vec<String>,
     scroll_handle: ScrollHandle,
@@ -184,13 +188,36 @@ impl AppDetailModal {
         let sub_store = cx.observe(&app_store, |_, _, cx| {
             cx.notify();
         });
-        let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
-            if let AppEvent::DetailCacheInvalidate { app_id } = event {
-                if canonical_lookup_id(app_id) == canonical_lookup_id(&this.app_id) {
-                    this.load_detail(false, cx);
+        let sub_events = cx.subscribe(
+            &app_store,
+            |this, store, event: &AppEvent, cx| match event {
+                AppEvent::DetailCacheInvalidate { app_id }
+                    if canonical_lookup_id(app_id) == canonical_lookup_id(&this.app_id) =>
+                {
+                    this.readme_variants.clear();
+                    this.variants_loading = false;
+                    this.begin_load_for_current(false, cx);
                 }
-            }
-        });
+                AppEvent::OAuthChanged => {
+                    this.readme_variants.clear();
+                    this.variants_loading = false;
+                    let logged_out_or_expired = store
+                        .read(cx)
+                        .library
+                        .oauth_user
+                        .as_ref()
+                        .is_none_or(|u| u.is_expired);
+                    if logged_out_or_expired {
+                        this.is_starred = false;
+                        if this.detail.as_ref().is_some_and(|d| d.is_private) {
+                            this.detail = None;
+                        }
+                    }
+                    this.begin_load_for_current(false, cx);
+                }
+                _ => {}
+            },
+        );
         let mut subs = vec![sub_store, sub_events];
         if let Some(cache) = &asset_cache {
             subs.push(cx.observe(cache, |_, _, cx| cx.notify()));
@@ -216,6 +243,10 @@ impl AppDetailModal {
             is_starring: false,
             readme_variants: Vec::new(),
             readme_lang: ReadmeLang::from_locale(Locale::current(cx)),
+            variants_loading: false,
+            has_user_selected_readme_lang: false,
+            #[cfg(test)]
+            last_variants_force_refresh: None,
             similar_items: Vec::new(),
             target_alternatives: Vec::new(),
             scroll_handle: ScrollHandle::new(),
@@ -259,6 +290,27 @@ impl AppDetailModal {
         self.readme_lang
     }
 
+    pub fn readme_variants(&self) -> &[ReadmeVariant] {
+        &self.readme_variants
+    }
+
+    pub fn is_refreshing(&self) -> bool {
+        self.is_refreshing
+    }
+
+    pub fn variants_loading(&self) -> bool {
+        self.variants_loading
+    }
+
+    pub fn has_user_selected_readme_lang(&self) -> bool {
+        self.has_user_selected_readme_lang
+    }
+
+    #[cfg(test)]
+    pub fn last_variants_force_refresh(&self) -> Option<bool> {
+        self.last_variants_force_refresh
+    }
+
     pub fn similar_items(&self) -> &[SimilarAppItem] {
         &self.similar_items
     }
@@ -296,6 +348,12 @@ impl AppDetailModal {
         self.is_starred = false;
         self.is_starring = false;
         self.readme_variants.clear();
+        self.variants_loading = false;
+        self.has_user_selected_readme_lang = false;
+        #[cfg(test)]
+        {
+            self.last_variants_force_refresh = None;
+        }
         self.readme_lang = ReadmeLang::from_locale(Locale::current(cx));
         self.similar_items.clear();
         self.target_alternatives.clear();
@@ -314,18 +372,82 @@ impl AppDetailModal {
         if seq != self.req_seq {
             return false;
         }
+        let was_refreshing = self.is_refreshing;
         self.is_loading = false;
         self.is_refreshing = false;
         self.load_error = None;
-        if let Some(vars) = detail.readme_variants.clone() {
-            if !vars.is_empty() {
-                self.readme_variants = vars;
-            }
+        let normalized_variants: Vec<ReadmeVariant> = detail
+            .readme_variants
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| !v.markdown.trim().is_empty())
+            .collect();
+        if !normalized_variants.is_empty() {
+            self.readme_variants = normalized_variants;
+        } else if was_refreshing {
+            self.readme_variants.clear();
         }
         self.detail = Some(detail.clone());
         self.app_store.update(cx, |store, cx| {
             store.apply_detail_write_through(&detail, cx);
         });
+        cx.notify();
+        true
+    }
+
+    /// 处理主详情拉取完成：应用详情并在强制刷新后串行补拉 README 变体（避免竞态）。
+    pub fn on_detail_loaded(
+        &mut self,
+        seq: u64,
+        force_refresh: bool,
+        detail: AppDetail,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.apply_loaded_detail(seq, detail, cx) {
+            return false;
+        }
+        self.load_similar_apps(cx);
+        if force_refresh {
+            if self.readme_variants.is_empty() {
+                self.load_readme_variants(true, cx);
+            }
+        } else if self.readme_variants.is_empty() && !self.variants_loading {
+            self.load_readme_variants(false, cx);
+        }
+        true
+    }
+
+    /// 写回按需加载的 README 变体（`seq` 过期丢弃；空结果不入缓存、不覆盖非强刷下的有效变体，但强刷返回空/失败时清空旧变体）。
+    pub fn apply_loaded_readme_variants(
+        &mut self,
+        seq: u64,
+        force_refresh: bool,
+        res: Result<Vec<ReadmeVariant>, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.req_seq != seq {
+            return false;
+        }
+        self.variants_loading = false;
+        match res {
+            Ok(raw) => {
+                let normalized: Vec<ReadmeVariant> = raw
+                    .into_iter()
+                    .filter(|v| !v.markdown.trim().is_empty())
+                    .collect();
+                if !normalized.is_empty() {
+                    self.readme_variants = normalized;
+                } else if force_refresh {
+                    self.readme_variants.clear();
+                }
+            }
+            Err(_) => {
+                if force_refresh {
+                    self.readme_variants.clear();
+                }
+            }
+        }
         cx.notify();
         true
     }
@@ -341,6 +463,7 @@ impl AppDetailModal {
     }
 
     pub fn set_readme_lang(&mut self, lang: ReadmeLang, cx: &mut Context<Self>) {
+        self.has_user_selected_readme_lang = true;
         if self.readme_lang != lang {
             self.readme_lang = lang;
             cx.notify();
@@ -515,6 +638,11 @@ impl AppDetailModal {
         self.is_loading = self.detail.is_none();
         self.is_refreshing = force_refresh;
         self.load_error = None;
+        if force_refresh {
+            // 强制刷新详情期间先清空旧变体并暂缓并发变体请求，待主详情返回后再携带 force_refresh=true 穿透重拉。
+            self.readme_variants.clear();
+            self.variants_loading = false;
+        }
 
         let id_for_unmask = self.app_id.clone();
         self.app_store.update(cx, |s, cx| {
@@ -523,7 +651,9 @@ impl AppDetailModal {
 
         self.load_detail(force_refresh, cx);
         self.load_similar_apps(cx);
-        self.load_readme_variants(cx);
+        if !force_refresh {
+            self.load_readme_variants(false, cx);
+        }
         self.load_star_and_icon_state(cx);
     }
 
@@ -553,11 +683,7 @@ impl AppDetailModal {
                 }
                 match res {
                     Ok(detail) => {
-                        this.apply_loaded_detail(seq, detail, cx);
-                        this.load_similar_apps(cx);
-                        if this.readme_variants.is_empty() {
-                            this.load_readme_variants(cx);
-                        }
+                        this.on_detail_loaded(seq, force_refresh, detail, cx);
                     }
                     Err(err) => {
                         this.is_loading = false;
@@ -571,27 +697,34 @@ impl AppDetailModal {
         .detach();
     }
 
-    fn load_readme_variants(&mut self, cx: &mut Context<Self>) {
+    fn load_readme_variants(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.last_variants_force_refresh = Some(force_refresh);
+        }
         let Some(global) = YeziGlobal::try_global(cx) else {
+            self.variants_loading = false;
             return;
         };
         let core = Arc::clone(&global.core);
         let id_owned = self.app_id.clone();
         let seq = self.req_seq;
+        self.variants_loading = true;
 
         spawn_core(
             cx,
-            async move { core.detail().get_readme_variants(&id_owned).await },
+            async move {
+                core.detail()
+                    .get_readme_variants(&id_owned, force_refresh)
+                    .await
+            },
             move |this, res, cx| {
-                if this.req_seq != seq {
-                    return;
-                }
-                if let Ok(resp) = res {
-                    if !resp.variants.is_empty() {
-                        this.readme_variants = resp.variants;
-                        cx.notify();
-                    }
-                }
+                this.apply_loaded_readme_variants(
+                    seq,
+                    force_refresh,
+                    res.map(|r| r.variants).map_err(|e| e.to_string()),
+                    cx,
+                );
             },
         )
         .detach();
@@ -865,6 +998,251 @@ mod tests {
         modal.update(&mut vcx, |m, cx| {
             assert!(m.icon_cycle().is_none());
             assert!(!m.apply_icon_cycle_result(seq, Ok(cycle(4)), cx));
+        });
+    }
+
+    fn make_detail(id: &str, is_private: bool, variants: Option<Vec<ReadmeVariant>>) -> AppDetail {
+        let (owner, repo) = id.split_once('/').unwrap_or(("acme", "demo"));
+        AppDetail {
+            core: AppCore {
+                id: id.to_string(),
+                name: repo.to_string(),
+                description_en: None,
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: "desc".to_string(),
+                stars: 1,
+                forks: 0,
+                license: "MIT".to_string(),
+                latest_version: "v1.0.0".to_string(),
+                category: "dev".to_string(),
+                category_name: "Dev".to_string(),
+                is_verified: false,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: vec!["windows".to_string()],
+                is_cataloged: Some(true),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+            changelog: String::new(),
+            readme_markdown: "# Main".to_string(),
+            readme_variants: variants,
+            releases: Vec::new(),
+            cached_at: Some(1_700_000_000),
+            is_stale: None,
+            is_private,
+        }
+    }
+
+    fn variant(lang: &str, md: &str) -> ReadmeVariant {
+        ReadmeVariant {
+            lang: lang.to_string(),
+            path: if lang == "zh-CN" {
+                "README.zh-CN.md".to_string()
+            } else {
+                "README.md".to_string()
+            },
+            markdown: md.to_string(),
+        }
+    }
+
+    #[gpui::test]
+    fn force_refresh_defers_variants_until_detail_loads_and_bypasses_cache(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
+                modal_entity = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        // 非强制打开会尝试请求非强制变体
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(m.last_variants_force_refresh(), Some(false));
+        });
+
+        let seq1 = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.on_detail_loaded(
+                seq1,
+                false,
+                make_detail(
+                    "acme/alpha",
+                    false,
+                    Some(vec![variant("zh-CN", "# 旧中文")])
+                ),
+                cx
+            ));
+            assert_eq!(m.readme_variants().len(), 1);
+            m.set_readme_lang(ReadmeLang::ZhCn, cx);
+            assert!(m.has_user_selected_readme_lang());
+
+            // 触发强制刷新：立即清空旧变体，并在主详情刷新在途期间不抢跑请求非强制变体
+            m.force_refresh(cx);
+            assert!(m.readme_variants().is_empty());
+            assert!(!m.variants_loading());
+            assert_eq!(m.last_variants_force_refresh(), Some(false));
+        });
+
+        // 主详情返回不含变体 -> 触发携带 force_refresh=true 的变体穿透请求
+        let seq_force = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.on_detail_loaded(
+                seq_force,
+                true,
+                make_detail("acme/alpha", false, None),
+                cx
+            ));
+            assert_eq!(m.last_variants_force_refresh(), Some(true));
+        });
+
+        // 若主详情已直接返回非空新变体，则直接采用而不重复发起 force_refresh 变体请求
+        modal.update(&mut vcx, |m, cx| {
+            m.force_refresh(cx);
+        });
+        let seq_force2 = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.on_detail_loaded(
+                seq_force2,
+                true,
+                make_detail(
+                    "acme/alpha",
+                    false,
+                    Some(vec![variant("zh-CN", "# 新中文")])
+                ),
+                cx
+            ));
+            assert_eq!(m.readme_variants()[0].markdown, "# 新中文");
+        });
+    }
+
+    #[gpui::test]
+    fn empty_variants_and_cross_events_isolate_and_clear_stale_state(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(st, "acme/priv".into(), false, cx));
+                modal_entity = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.on_detail_loaded(
+                seq,
+                false,
+                make_detail("acme/priv", true, Some(vec![variant("zh-CN", "# 私有")])),
+                cx
+            ));
+            // 非强刷返回空变体不覆盖有效变体，也不锁死后续重试
+            assert!(m.apply_loaded_readme_variants(seq, false, Ok(vec![]), cx));
+            assert_eq!(m.readme_variants().len(), 1);
+            assert!(m.apply_loaded_readme_variants(
+                seq,
+                false,
+                Ok(vec![variant("en-US", "# EN"), variant("zh-CN", "# 中文")]),
+                cx
+            ));
+            assert_eq!(m.readme_variants().len(), 2);
+            // 强刷返回空或错误时清理旧变体，回退主 README
+            assert!(m.apply_loaded_readme_variants(seq, true, Err("net".into()), cx));
+            assert!(m.readme_variants().is_empty());
+
+            assert!(m.apply_loaded_readme_variants(
+                seq,
+                false,
+                Ok(vec![variant("zh-CN", "# 恢复")]),
+                cx
+            ));
+            m.set_readme_lang(ReadmeLang::ZhCn, cx);
+        });
+
+        // 1. 不匹配 app_id 的 DetailCacheInvalidate 不应干扰当前弹窗
+        let seq_before = modal.read_with(&vcx, |m, _| m.req_seq());
+        store.update(&mut vcx, |s, cx| {
+            s.trigger_app_event(AppEvent::detail_cache_invalidate("other/repo"), cx);
+        });
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(m.req_seq(), seq_before);
+            assert_eq!(m.readme_variants().len(), 1);
+        });
+
+        // 2. 匹配 app_id 的 DetailCacheInvalidate 清空旧变体并推进 req_seq
+        store.update(&mut vcx, |s, cx| {
+            s.trigger_app_event(AppEvent::detail_cache_invalidate("Acme/Priv"), cx);
+        });
+        modal.read_with(&vcx, |m, _| {
+            assert!(m.req_seq() > seq_before);
+            assert!(m.readme_variants().is_empty());
+        });
+
+        // 3. OAuthChanged（登出/401）：清除私有仓库 detail 与变体，防止滞后响应回流
+        let seq_logged_in = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.on_detail_loaded(
+                seq_logged_in,
+                false,
+                make_detail("acme/priv", true, Some(vec![variant("zh-CN", "# 私有")])),
+                cx
+            ));
+            assert!(m.detail().is_some());
+        });
+        store.update(&mut vcx, |s, cx| {
+            s.library.oauth_user = None;
+            s.trigger_app_event(AppEvent::OAuthChanged, cx);
+        });
+        modal.read_with(&vcx, |m, _| {
+            assert!(m.req_seq() > seq_logged_in);
+            assert!(
+                m.detail().is_none(),
+                "private detail must purge on OAuth logout"
+            );
+            assert!(m.readme_variants().is_empty());
+        });
+
+        // 4. 原地切换应用重置手动选择标志、变体与序号
+        modal.update(&mut vcx, |m, cx| {
+            m.set_readme_lang(ReadmeLang::ZhCn, cx);
+            assert!(m.has_user_selected_readme_lang());
+            m.reset_for_app("acme/next".into(), false, cx);
+            assert!(!m.has_user_selected_readme_lang());
+            assert!(m.readme_variants().is_empty());
+            assert!(!m.apply_loaded_readme_variants(
+                seq_logged_in,
+                false,
+                Ok(vec![variant("zh-CN", "# 滞后")]),
+                cx
+            ));
         });
     }
 }

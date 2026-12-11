@@ -6,17 +6,133 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// 磁盘缓存有效期（秒）：30 天，命中且未过期直接复用。
 const ASSET_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+/// 动态徽章短时代理缓存有效期（秒）：5 分钟，仅临时落盘，不入库、不进 30 天持久池。
+pub const DYNAMIC_ASSET_TTL_SECS: i64 = 5 * 60;
+/// 动态徽章短时代理条目上限。
+const DYNAMIC_ASSET_MAX_ENTRIES: usize = 256;
+/// 动态徽章短时代理总字节上限（8 MiB）。
+const DYNAMIC_ASSET_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// 动态徽章临时代理子目录名（`<data_dir>/cache/assets-dynamic/`）。
+const DYNAMIC_ASSETS_SUBDIR: &str = "assets-dynamic";
 /// 单文件上限：5MB，超限丢弃并回退原地址。
 const MAX_ASSET_BYTES: usize = 5 * 1024 * 1024;
 
-/// 动态徽章域名：命中直接返回原地址，不下载。
-fn is_dynamic_asset_url(url: &str) -> bool {
+#[derive(Clone)]
+struct DynamicCacheEntry {
+    path: PathBuf,
+    size_bytes: usize,
+    expires_at: i64,
+    inserted_seq: u64,
+}
+
+#[derive(Default)]
+struct DynamicAssetCache {
+    entries: std::collections::HashMap<String, DynamicCacheEntry>,
+    total_bytes: usize,
+    seq: u64,
+}
+
+impl DynamicAssetCache {
+    fn remove_entry(&mut self, key: &str) -> Option<PathBuf> {
+        self.entries.remove(key).map(|removed| {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.size_bytes);
+            removed.path
+        })
+    }
+
+    fn get(&mut self, key: &str, now: i64) -> (Option<PathBuf>, Option<PathBuf>) {
+        if let Some(entry) = self.entries.get(key) {
+            if entry.expires_at > now {
+                return (Some(entry.path.clone()), None);
+            }
+        }
+        let expired_path = self.remove_entry(key);
+        (None, expired_path)
+    }
+
+    fn insert(&mut self, key: String, path: PathBuf, size_bytes: usize, now: i64) -> Vec<PathBuf> {
+        let mut stale_paths = Vec::new();
+        if size_bytes > DYNAMIC_ASSET_MAX_BYTES {
+            return stale_paths;
+        }
+        let expired_keys: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, v)| v.expires_at <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in expired_keys {
+            if let Some(removed_path) = self.remove_entry(&k) {
+                if removed_path != path {
+                    stale_paths.push(removed_path);
+                }
+            }
+        }
+        if let Some(prev_path) = self.remove_entry(&key) {
+            if prev_path != path {
+                stale_paths.push(prev_path);
+            }
+        }
+        while self.entries.len() >= DYNAMIC_ASSET_MAX_ENTRIES
+            || self.total_bytes + size_bytes > DYNAMIC_ASSET_MAX_BYTES
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.inserted_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted_path) = self.remove_entry(&oldest_key) {
+                if evicted_path != path {
+                    stale_paths.push(evicted_path);
+                }
+            }
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.total_bytes += size_bytes;
+        self.entries.insert(
+            key,
+            DynamicCacheEntry {
+                path,
+                size_bytes,
+                expires_at: now + DYNAMIC_ASSET_TTL_SECS,
+                inserted_seq: self.seq,
+            },
+        );
+        stale_paths
+    }
+}
+
+static DYNAMIC_ASSET_CACHE: LazyLock<Mutex<DynamicAssetCache>> =
+    LazyLock::new(|| Mutex::new(DynamicAssetCache::default()));
+
+/// 动态徽章域名/路径识别：命中后走 5 分钟临时代理，不写 SQLite 也不进 30 天持久缓存。
+pub fn is_dynamic_asset_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.contains("shields.io")
         || lower.contains("shields")
         || lower.contains("camo")
         || lower.contains("badge")
         || lower.contains("workflow")
+}
+
+/// 清理动态徽章临时缓存目录（`<data_dir>/cache/assets-dynamic/`）及对应的内存条目。
+pub fn purge_dynamic_asset_dir(data_dir: &Path) {
+    let dynamic_dir = data_dir.join("cache").join(DYNAMIC_ASSETS_SUBDIR);
+    if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+        let keys: Vec<String> = guard
+            .entries
+            .iter()
+            .filter(|(_, v)| v.path.starts_with(&dynamic_dir))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            guard.remove_entry(&k);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dynamic_dir);
 }
 
 /// 规范地址薄委托：同一资源的缓存键来源。
@@ -260,6 +376,14 @@ pub(crate) async fn fetch_or_cache_asset_in(
     fetch_or_cache_asset_with(root, db.as_ref(), url, app_id).await
 }
 
+/// 是否为需要短时临时代理的动态徽章 URL（http(s) + 动态关键词 + 扩展名白名单）。
+fn is_dynamic_proxy_candidate(url: &str) -> bool {
+    let trimmed = url.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && is_dynamic_asset_url(trimmed)
+        && url_ext_allowed(trimmed)
+}
+
 /// 下载网关内核：返回本地缓存绝对路径或错误。
 pub(crate) async fn fetch_or_cache_asset_with(
     root: &Path,
@@ -268,6 +392,11 @@ pub(crate) async fn fetch_or_cache_asset_with(
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
     let trimmed = url.trim();
+    if is_dynamic_proxy_candidate(trimmed) {
+        return fetch_dynamic_asset_inner(root, trimmed)
+            .await
+            .map_err(crate::AppError::from);
+    }
     if !should_cache_asset(trimmed) {
         return Err(crate::AppError::invalid_input(format!(
             "资产地址不支持本地缓存: {}",
@@ -361,6 +490,155 @@ async fn fetch_asset_inner(job: &AssetJob<'_>) -> Result<PathBuf, String> {
         }
     };
     store_fresh_asset(job, &dir, existing, fetched).await
+}
+
+fn dynamic_cache_key(root: &Path, normalized: &str) -> String {
+    format!("{}|{}", root.to_string_lossy(), normalized)
+}
+
+fn dynamic_cache_dir(root: &Path) -> PathBuf {
+    root.join("cache").join(DYNAMIC_ASSETS_SUBDIR)
+}
+
+fn persist_dynamic_asset_bytes(
+    dynamic_dir: &Path,
+    bytes: &[u8],
+    final_path: &Path,
+    stem: &str,
+) -> Result<(), String> {
+    static DYNAMIC_TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::fs::create_dir_all(dynamic_dir).map_err(|e| e.to_string())?;
+    let nonce = DYNAMIC_TMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = dynamic_dir.join(format!("{}.{}-{}.tmp", stem, std::process::id(), nonce));
+    std::fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp_path, final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
+    Ok(())
+}
+
+async fn remove_stale_dynamic_files(paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let _ = blocking(move || {
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+    })
+    .await;
+}
+
+/// 动态徽章短时代理：5 分钟 TTL、256 条 / 8 MiB 有界、同键单飞去重，
+/// 临时写入 `<data_dir>/cache/assets-dynamic/`，绝不写入 `asset_cache` SQLite 表或 30 天持久目录。
+async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, String> {
+    let normalized = normalize_asset_url(url);
+    let cache_key = dynamic_cache_key(root, &normalized);
+    let now = crate::now_secs();
+    let (hit, expired_path) = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+        guard.get(&cache_key, now)
+    } else {
+        (None, None)
+    };
+    if let Some(stale) = expired_path {
+        remove_stale_dynamic_files(vec![stale]).await;
+    }
+    if let Some(path) = hit {
+        let valid_path = path.clone();
+        if blocking(move || valid_cached_asset_path(&valid_path))
+            .await
+            .flatten()
+            .is_some()
+        {
+            return Ok(path);
+        }
+        if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+            guard.remove_entry(&cache_key);
+        }
+    }
+
+    let stem = cache_stem(&normalized);
+    let flight = ASSET_FLIGHTS.join(format!("dynamic|{}|{}", root.to_string_lossy(), stem));
+    let url_owned = url.to_string();
+    let cache_key_owned = cache_key;
+    let dynamic_dir = dynamic_cache_dir(root);
+    let stem_owned = stem;
+
+    flight
+        .cell()
+        .get_or_init(|| async move {
+            let now = crate::now_secs();
+            let (hit, expired_path) = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+                guard.get(&cache_key_owned, now)
+            } else {
+                (None, None)
+            };
+            if let Some(stale) = expired_path {
+                remove_stale_dynamic_files(vec![stale]).await;
+            }
+            if let Some(path) = hit {
+                let valid_path = path.clone();
+                if blocking(move || valid_cached_asset_path(&valid_path))
+                    .await
+                    .flatten()
+                    .is_some()
+                {
+                    return Ok(path);
+                }
+                if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+                    guard.remove_entry(&cache_key_owned);
+                }
+            }
+
+            let fetched = match fetch_remote_asset(&url_owned, None, None).await {
+                Ok(ConditionalResult::Fresh(fresh)) => fresh,
+                Ok(ConditionalResult::NotModified) => {
+                    return Err("动态资产未修改且无可用临时缓存".to_string());
+                }
+                Err(reason) => return Err(reason),
+            };
+            if !is_valid_image(&fetched.bytes) {
+                return Err(format!("响应内容不是有效图片格式 ({})", url_owned));
+            }
+            let ext = resolve_asset_ext(&fetched);
+            let final_path = dynamic_dir.join(format!("{}.{}", stem_owned, ext));
+            let size_bytes = fetched.bytes.len();
+            let bytes = fetched.bytes;
+            let dir_for_write = dynamic_dir.clone();
+            let final_for_write = final_path.clone();
+            let stem_for_write = stem_owned.clone();
+            let persisted = blocking(move || {
+                persist_dynamic_asset_bytes(
+                    &dir_for_write,
+                    &bytes,
+                    &final_for_write,
+                    &stem_for_write,
+                )?;
+                Ok::<_, String>(final_for_write)
+            })
+            .await;
+            let saved_path = match persisted {
+                Some(Ok(path)) => path,
+                Some(Err(err)) => return Err(err),
+                None => return Err("动态资产写盘任务失败".to_string()),
+            };
+
+            let stale_paths = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+                guard.insert(
+                    cache_key_owned,
+                    saved_path.clone(),
+                    size_bytes,
+                    crate::now_secs(),
+                )
+            } else {
+                Vec::new()
+            };
+            remove_stale_dynamic_files(stale_paths).await;
+            Ok(saved_path)
+        })
+        .await
+        .clone()
 }
 
 /// 新字节校验落盘并同步数据库记录，返回本地文件路径。
@@ -702,16 +980,122 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_and_failed_urls_return_error() {
+    async fn dynamic_urls_use_ephemeral_proxy_without_db_or_persistent_cache_and_failed_error() {
+        use crate::test_support::{serve, Reply};
         let root = tempfile::tempdir().unwrap();
-        let badge = "https://img.shields.io/badge/x-y-green";
-        assert!(fetch_or_cache_asset_in(root.path(), badge, "")
+        let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
+        let server = serve(|req| {
+            if req.starts_with("GET /badge/YeZi-demo-111111") {
+                Reply::ok(&b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"[..])
+                    .header("Content-Type", "image/svg+xml")
+            } else {
+                Reply::ok(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"[..])
+                    .header("Content-Type", "image/png")
+            }
+        })
+        .await;
+
+        // 1. 无后缀动态徽章（如 img.shields.io/badge/...）返回 SVG 并落入 cache/assets-dynamic/
+        let svg_badge = format!("{}/badge/YeZi-demo-111111?style=flat", server.base);
+        let first_svg = fetch_or_cache_asset_with(root.path(), Some(&db), &svg_badge, "acme/demo")
             .await
-            .is_err());
+            .unwrap();
+        assert!(first_svg.is_file(), "{:?}", first_svg);
+        assert_eq!(first_svg.extension().and_then(|e| e.to_str()), Some("svg"));
+        assert!(
+            first_svg.starts_with(root.path().join("cache").join(DYNAMIC_ASSETS_SUBDIR)),
+            "{:?}",
+            first_svg
+        );
+        assert_eq!(server.hits(), 1);
+
+        // 2. 带 .png 后缀动态徽章并发请求仅触发 1 次上游（单飞去重）
+        let png_badge = format!("{}/badge/x-y-green.png", server.base);
+        let (p1, p2) = tokio::join!(
+            fetch_or_cache_asset_with(root.path(), Some(&db), &png_badge, "acme/demo"),
+            fetch_or_cache_asset_with(root.path(), Some(&db), &png_badge, "acme/demo")
+        );
+        let p1 = p1.unwrap();
+        let p2 = p2.unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(server.hits(), 2);
+
+        // 3. 5 分钟 TTL 内二次请求零上游命中，且绝不写入 cache/assets/ 或 SQLite asset_cache 表
+        let second_svg = fetch_or_cache_asset_with(root.path(), Some(&db), &svg_badge, "acme/demo")
+            .await
+            .unwrap();
+        assert_eq!(second_svg, first_svg);
+        assert_eq!(server.hits(), 2);
+        assert!(!root.path().join("cache").join("assets").exists());
+        assert!(db.lock().unwrap().get_asset(&svg_badge).unwrap().is_none());
+        assert!(db.lock().unwrap().get_asset(&png_badge).unwrap().is_none());
+
+        // 4. 非白名单扩展名的动态 URL、普通死链、动态死链均返回错误
+        let bad_ext_badge = format!("{}/badge/video.mp4", server.base);
+        assert!(
+            fetch_or_cache_asset_with(root.path(), Some(&db), &bad_ext_badge, "")
+                .await
+                .is_err()
+        );
         let dead = format!("http://{}/gone.png", crate::test_support::dead_addr());
         assert!(fetch_or_cache_asset_in(root.path(), &dead, "")
             .await
             .is_err());
+        let dead_badge = format!("http://{}/badge/gone.svg", crate::test_support::dead_addr());
+        assert!(fetch_or_cache_asset_in(root.path(), &dead_badge, "")
+            .await
+            .is_err());
+
+        purge_dynamic_asset_dir(root.path());
+        assert!(!first_svg.exists());
+    }
+
+    #[test]
+    fn dynamic_asset_cache_enforces_ttl_entry_byte_bounds_and_purge() {
+        let root = tempfile::tempdir().unwrap();
+        let dyn_dir = dynamic_cache_dir(root.path());
+        std::fs::create_dir_all(&dyn_dir).unwrap();
+
+        let mut cache = DynamicAssetCache::default();
+        let p_old = dyn_dir.join("old.svg");
+        std::fs::write(&p_old, b"<svg/>").unwrap();
+        assert!(cache
+            .insert("k_old".to_string(), p_old.clone(), 6, 100)
+            .is_empty());
+
+        // TTL 未过期命中，过期后失效并返回待删路径
+        assert_eq!(
+            cache.get("k_old", 100 + DYNAMIC_ASSET_TTL_SECS - 1),
+            (Some(p_old.clone()), None)
+        );
+        assert_eq!(
+            cache.get("k_old", 100 + DYNAMIC_ASSET_TTL_SECS),
+            (None, Some(p_old))
+        );
+
+        // 条目上限 256：写满后第 257 条 FIFO 淘汰第 1 条
+        let p_first = dyn_dir.join("e0.svg");
+        std::fs::write(&p_first, b"<svg/>").unwrap();
+        cache.insert("k_0".to_string(), p_first.clone(), 10, 200);
+        for i in 1..DYNAMIC_ASSET_MAX_ENTRIES {
+            let p = dyn_dir.join(format!("e{i}.svg"));
+            cache.insert(format!("k_{i}"), p, 10, 200);
+        }
+        let p_overflow = dyn_dir.join("e_over.svg");
+        let evicted = cache.insert("k_over".to_string(), p_overflow, 10, 200);
+        assert_eq!(evicted, vec![p_first]);
+        assert_eq!(cache.entries.len(), DYNAMIC_ASSET_MAX_ENTRIES);
+
+        // 字节上限 8 MiB：大条目写入触发旧条目淘汰
+        let mut byte_cache = DynamicAssetCache::default();
+        let p_a = dyn_dir.join("a.png");
+        let p_b = dyn_dir.join("b.png");
+        byte_cache.insert("a".to_string(), p_a.clone(), 5 * 1024 * 1024, 300);
+        let byte_evicted = byte_cache.insert("b".to_string(), p_b.clone(), 4 * 1024 * 1024, 301);
+        assert_eq!(byte_evicted, vec![p_a]);
+        assert_eq!(byte_cache.total_bytes, 4 * 1024 * 1024);
+        assert_eq!(byte_cache.get("b", 302), (Some(p_b), None));
     }
 
     #[test]
