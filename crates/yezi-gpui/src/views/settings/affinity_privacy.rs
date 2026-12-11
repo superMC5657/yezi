@@ -1,15 +1,16 @@
 //! 设置第 5 节：用户画像与隐私控制（`AffinityPrivacySection`，锚点 `#settings-affinity`）：
-//! 本地信号源 / GitHub 信号源独立开关、画像统计摘要、增量同步及推荐反馈清空（二次确认）。
+//! 本地信号源 / GitHub 信号源独立开关、感兴趣的方向重选与清空、画像统计摘要、增量同步及推荐反馈清空（二次确认）。
 
+use super::affinity_interests_row::{AffinityInterestsRow, AffinityInterestsState};
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    normalize_interest_seeds, ordered_categories, toggle_category, CountBadge, FeedbackState,
-    InlineConfirmState, InlineNotice, InterestChips, StatusTag,
+    normalize_interest_seeds, ordered_categories, CountBadge, FeedbackState, InlineConfirmState,
+    InlineNotice, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, Context, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -17,7 +18,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use yezi_core::services::recommend::AffinityProfileSummary;
@@ -89,9 +89,7 @@ pub struct AffinityPrivacySection {
     summary: Option<AffinityProfileSummary>,
     loaded: bool,
     syncing: bool,
-    saving_interests: bool,
-    editing_interests: bool,
-    draft_interests: BTreeSet<String>,
+    interests: AffinityInterestsState,
     notice: Entity<FeedbackState>,
     clear_confirm: Entity<InlineConfirmState>,
     highlighted: bool,
@@ -124,9 +122,7 @@ impl AffinityPrivacySection {
             summary: None,
             loaded: false,
             syncing: false,
-            saving_interests: false,
-            editing_interests: false,
-            draft_interests: BTreeSet::new(),
+            interests: AffinityInterestsState::default(),
             notice,
             clear_confirm,
             highlighted: false,
@@ -137,28 +133,30 @@ impl AffinityPrivacySection {
     }
 
     fn is_busy(&self) -> bool {
-        self.syncing || self.saving_interests
+        self.syncing || self.interests.saving
+    }
+
+    fn summary_seeds(&self) -> &[String] {
+        self.summary
+            .as_ref()
+            .map(|s| s.interest_seeds.as_slice())
+            .unwrap_or(&[])
     }
 
     pub(crate) fn current_interest_list(&self) -> Vec<String> {
-        let seeds = self
-            .summary
-            .as_ref()
-            .map(|s| s.interest_seeds.as_slice())
-            .unwrap_or(&[]);
-        ordered_categories(&normalize_interest_seeds(seeds))
+        AffinityInterestsState::current_ordered(self.summary_seeds())
     }
 
     pub(crate) fn is_interests_dirty(&self) -> bool {
-        self.current_interest_list() != ordered_categories(&self.draft_interests)
+        self.interests.is_dirty(self.summary_seeds())
     }
 
     pub(crate) fn open_interests_editor(&mut self, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
-        self.draft_interests = self.current_interest_list().into_iter().collect();
-        self.editing_interests = true;
+        let seeds = self.summary_seeds().to_vec();
+        self.interests.open(&seeds);
         cx.notify();
     }
 
@@ -166,7 +164,7 @@ impl AffinityPrivacySection {
         if self.is_busy() {
             return;
         }
-        self.editing_interests = false;
+        self.interests.cancel();
         cx.notify();
     }
 
@@ -174,8 +172,18 @@ impl AffinityPrivacySection {
         if self.is_busy() {
             return;
         }
-        self.draft_interests = toggle_category(&self.draft_interests, cat);
+        self.interests.toggle(cat);
         cx.notify();
+    }
+
+    fn show_action_failed(&mut self, err: &str, cx: &mut Context<Self>) {
+        let msg = t_args(
+            Locale::current(cx),
+            "affinity_privacy.action_failed",
+            &[("error", err)],
+        );
+        self.notice
+            .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
     }
 
     pub(crate) fn save_interests(&mut self, categories: Vec<String>, cx: &mut Context<Self>) {
@@ -188,7 +196,7 @@ impl AffinityPrivacySection {
         let core = Arc::clone(&global.core);
         let saved_cats = ordered_categories(&normalize_interest_seeds(&categories));
         let cats_for_core = saved_cats.clone();
-        self.saving_interests = true;
+        self.interests.saving = true;
         self.notice.update(cx, |n, cx| n.clear(cx));
         cx.notify();
 
@@ -196,14 +204,11 @@ impl AffinityPrivacySection {
             cx,
             async move { core.social().save_interest_seeds(cats_for_core) },
             move |this, res, cx| {
-                this.saving_interests = false;
+                this.interests.saving = false;
                 let locale = Locale::current(cx);
                 match res {
                     Ok(()) => {
-                        if let Some(sum) = this.summary.as_mut() {
-                            sum.interest_seeds = saved_cats.clone();
-                        }
-                        this.editing_interests = false;
+                        this.interests.editing = false;
                         this.notify_affinity_updated(cx);
                         let key = if saved_cats.is_empty() {
                             "affinity_privacy.interests_cleared"
@@ -214,20 +219,7 @@ impl AffinityPrivacySection {
                             n.show(t(locale, key).to_string(), NoticeTone::Success, cx)
                         });
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.notice.update(cx, |n, cx| {
-                            n.show(
-                                t_args(
-                                    locale,
-                                    "affinity_privacy.action_failed",
-                                    &[("error", msg.as_str())],
-                                ),
-                                NoticeTone::Error,
-                                cx,
-                            )
-                        });
-                    }
+                    Err(err) => this.show_action_failed(&err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -268,15 +260,7 @@ impl AffinityPrivacySection {
         });
         match res {
             Ok(()) => self.notify_affinity_updated(cx),
-            Err(err) => {
-                let msg = t_args(
-                    Locale::current(cx),
-                    "affinity_privacy.action_failed",
-                    &[("error", err.as_str())],
-                );
-                self.notice
-                    .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
-            }
+            Err(err) => self.show_action_failed(&err, cx),
         }
         cx.notify();
     }
@@ -331,20 +315,7 @@ impl AffinityPrivacySection {
                             )
                         });
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.notice.update(cx, |n, cx| {
-                            n.show(
-                                t_args(
-                                    locale,
-                                    "affinity_privacy.action_failed",
-                                    &[("error", msg.as_str())],
-                                ),
-                                NoticeTone::Error,
-                                cx,
-                            )
-                        });
-                    }
+                    Err(err) => this.show_action_failed(&err.to_string(), cx),
                 }
                 cx.notify();
             },
@@ -381,20 +352,7 @@ impl AffinityPrivacySection {
                     )
                 });
             }
-            Err(err) => {
-                let msg = err.to_string();
-                self.notice.update(cx, |n, cx| {
-                    n.show(
-                        t_args(
-                            locale,
-                            "affinity_privacy.action_failed",
-                            &[("error", msg.as_str())],
-                        ),
-                        NoticeTone::Error,
-                        cx,
-                    )
-                });
-            }
+            Err(err) => self.show_action_failed(&err.to_string(), cx),
         }
         cx.notify();
     }
@@ -414,130 +372,39 @@ impl Render for AffinityPrivacySection {
         let current_interests = self.current_interest_list();
         let has_interests = !current_interests.is_empty();
         let interests_dirty = self.is_interests_dirty();
-        let editing_interests = self.editing_interests;
-        let draft_interests = self.draft_interests.clone();
+        let editing_interests = self.interests.editing;
+        let draft_interests = self.interests.draft.clone();
 
-        let interests_row = v_flex()
-            .id("affinity-interests-row")
-            .w_full()
-            .pt(px(10.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .gap(px(10.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .flex_wrap()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                Icon::new(YeziIcon::Compass)
-                                    .size(px(14.0))
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_primary)
-                                    .child(
-                                        t(locale, "affinity_privacy.interests_title").to_string(),
-                                    ),
-                            ),
-                    )
-                    .when(!editing_interests, |this| {
-                        this.child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .when(has_interests, |row| {
-                                    row.child(
-                                        Button::new("affinity-clear-interests-btn")
-                                            .secondary()
-                                            .xsmall()
-                                            .compact()
-                                            .disabled(busy)
-                                            .label(
-                                                t(locale, "affinity_privacy.clear_interests_btn")
-                                                    .to_string(),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_interests(Vec::new(), cx);
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    Button::new("affinity-edit-interests-btn")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(busy)
-                                        .label(
-                                            if has_interests {
-                                                t(locale, "affinity_privacy.reselect_interests_btn")
-                                            } else {
-                                                t(locale, "affinity_privacy.select_interests_btn")
-                                            }
-                                            .to_string(),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_interests_editor(cx);
-                                        })),
-                                ),
-                        )
-                    }),
-            )
-            .when(editing_interests, |this| {
-                let entity_toggle = cx.entity().downgrade();
-                this.child(
-                    v_flex()
-                        .id("affinity-interests-editor")
-                        .w_full()
-                        .gap(px(10.0))
-                        .child(
-                            InterestChips::new(draft_interests, move |cat, _, cx| {
-                                let _ = entity_toggle.update(cx, |this, cx| {
-                                    this.toggle_draft_interest(cat, cx);
-                                });
-                            })
-                            .disabled(busy)
-                            .id_prefix("affinity-interest-chip"),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Button::new("affinity-save-interests-btn")
-                                        .primary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(busy || !interests_dirty)
-                                        .label(t(locale, "common.save").to_string())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let cats = ordered_categories(&this.draft_interests);
-                                            this.save_interests(cats, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("affinity-cancel-interests-btn")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(busy)
-                                        .label(t(locale, "common.cancel").to_string())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_interests_editor(cx);
-                                        })),
-                                ),
-                        ),
-                )
-            });
+        let entity_open = cx.entity().downgrade();
+        let entity_clear = cx.entity().downgrade();
+        let entity_toggle = cx.entity().downgrade();
+        let entity_save = cx.entity().downgrade();
+        let entity_cancel = cx.entity().downgrade();
+        let interests_row = AffinityInterestsRow::new(
+            has_interests,
+            editing_interests,
+            busy,
+            interests_dirty,
+            draft_interests,
+            move |_, cx| {
+                let _ = entity_open.update(cx, |this, cx| this.open_interests_editor(cx));
+            },
+            move |_, cx| {
+                let _ = entity_clear.update(cx, |this, cx| this.save_interests(Vec::new(), cx));
+            },
+            move |cat, _, cx| {
+                let _ = entity_toggle.update(cx, |this, cx| this.toggle_draft_interest(cat, cx));
+            },
+            move |_, cx| {
+                let _ = entity_save.update(cx, |this, cx| {
+                    let cats = this.interests.draft_ordered();
+                    this.save_interests(cats, cx);
+                });
+            },
+            move |_, cx| {
+                let _ = entity_cancel.update(cx, |this, cx| this.cancel_interests_editor(cx));
+            },
+        );
 
         let dashboard: Option<AnyElement> = self.summary.as_ref().map(|sum| {
             let synced = match sum.last_synced_at {
@@ -858,16 +725,16 @@ mod tests {
         cx.read(|cx| {
             let s = section.read(cx);
             assert_eq!(s.current_interest_list(), vec!["dev", "games"]);
-            assert!(!s.editing_interests);
+            assert!(!s.interests.editing);
         });
 
         // 1. 打开编辑区：预填既有方向且未修改时 dirty == false
         section.update(&mut vcx, |s, cx| {
             s.open_interests_editor(cx);
-            assert!(s.editing_interests);
+            assert!(s.interests.editing);
             assert!(!s.is_interests_dirty());
-            assert!(s.draft_interests.contains("dev"));
-            assert!(s.draft_interests.contains("games"));
+            assert!(s.interests.draft.contains("dev"));
+            assert!(s.interests.draft.contains("games"));
         });
         vcx.update(|window, cx| {
             window.refresh();
@@ -879,7 +746,7 @@ mod tests {
             s.toggle_draft_interest("media", cx);
             assert!(s.is_interests_dirty());
             s.cancel_interests_editor(cx);
-            assert!(!s.editing_interests);
+            assert!(!s.interests.editing);
         });
         assert_eq!(
             core.social()
@@ -895,7 +762,7 @@ mod tests {
             s.open_interests_editor(cx);
             s.toggle_draft_interest("games", cx);
             s.toggle_draft_interest("media", cx);
-            expected_save = ordered_categories(&s.draft_interests);
+            expected_save = ordered_categories(&s.interests.draft);
             assert_eq!(expected_save, vec!["media", "dev"]);
             s.save_interests(expected_save.clone(), cx);
         });
@@ -910,7 +777,7 @@ mod tests {
         );
         cx.read(|cx| {
             let s = section.read(cx);
-            assert!(!s.editing_interests);
+            assert!(!s.interests.editing);
             assert_eq!(s.current_interest_list(), vec!["media", "dev"]);
             let fb = s.notice.read(cx).feedback().cloned().expect("notice");
             assert_eq!(fb.tone, NoticeTone::Success);

@@ -1,7 +1,12 @@
 use super::*;
+use crate::stores::OpenModal;
 use crate::theme;
-use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
+use gpui::{
+    point, size, AppContext as _, Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext,
+};
 use gpui_component::Root;
+use std::cell::RefCell;
+use std::rc::Rc;
 use yezi_core::events::CoreEvent;
 use yezi_core::models::AppCore;
 use yezi_core::recommend::{Reason, SeedRelation};
@@ -265,38 +270,92 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
 
 #[gpui::test]
 fn hero_banner_renders_without_peers_and_hides_visual_below_min_width(cx: &mut TestAppContext) {
+    let snapshot: Rc<RefCell<Option<hero_banner::HeroBannerTestSnapshot>>> =
+        Rc::new(RefCell::new(None));
+    let banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
+
     let (store, handle) = cx.update(|cx| {
         gpui_component::init(cx);
         Locale::init(cx, Locale::ZhCn);
         theme::init(cx);
         let store = AppStore::init(cx);
         let st_win = store.clone();
+        let snap_win = Rc::clone(&snapshot);
+        let bounds_win = Rc::clone(&banner_bounds);
         let handle = cx
             .open_window(Default::default(), |window, cx| {
-                let view = cx.new(|_| HeroBannerHarness { store: st_win });
+                let view = cx.new(|_| HeroBannerHarness {
+                    store: st_win,
+                    snapshot: snap_win,
+                    banner_bounds: bounds_win,
+                });
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .unwrap();
         (store, handle)
     });
-    let _ = store;
 
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let draw_and_sync = |vcx: &mut VisualTestContext, cx: &mut TestAppContext| {
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    // 1. Wide (>= 600px): title, reason, install action, and right visual all render
     vcx.simulate_resize(size(px(1000.0), px(600.0)));
-    vcx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
+    draw_and_sync(&mut vcx, cx);
+    let wide = snapshot.borrow().clone().expect("wide snapshot");
+    assert_eq!(wide.title, "Hero App");
+    assert_eq!(wide.reason_text.as_deref(), Some("开发者工具"));
+    assert_eq!(wide.install_action_id, "hero-action-acme/hero");
+    assert!(wide.show_visual);
+    assert!(wide.visual_rendered);
+
+    // 2. Detail action: clicking the banner body opens OpenModal::AppDetail
+    let bounds = banner_bounds.borrow().expect("banner bounds captured");
+    vcx.simulate_click(
+        point(bounds.origin.x + px(40.0), bounds.origin.y + px(30.0)),
+        Modifiers::none(),
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            store.read(cx).navigation.top_modal(),
+            Some(&OpenModal::AppDetail {
+                app_id: "acme/hero".to_string(),
+                force_refresh: false,
+            })
+        );
+    });
+    store.update(&mut vcx, |s, cx| {
+        s.close_top_modal(cx);
     });
 
+    // 3. Narrow (< 600px): canvas width probe defers state update and second draw hides visual
     vcx.simulate_resize(size(px(500.0), px(600.0)));
-    vcx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    draw_and_sync(&mut vcx, cx);
+    let narrow = snapshot.borrow().clone().expect("narrow snapshot");
+    assert!(!narrow.show_visual);
+    assert!(!narrow.visual_rendered);
+
+    // 4. Wide again (>= 600px): visual becomes visible again
+    vcx.simulate_resize(size(px(1000.0), px(600.0)));
+    draw_and_sync(&mut vcx, cx);
+    let restored = snapshot.borrow().clone().expect("restored snapshot");
+    assert!(restored.show_visual);
+    assert!(restored.visual_rendered);
 }
 
 struct HeroBannerHarness {
     store: Entity<AppStore>,
+    snapshot: Rc<RefCell<Option<hero_banner::HeroBannerTestSnapshot>>>,
+    banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
 }
 
 impl gpui::Render for HeroBannerHarness {
@@ -306,8 +365,19 @@ impl gpui::Render for HeroBannerHarness {
         _cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let app = sample_summary("acme/hero", "Hero App", "dev", vec!["windows"]);
-        HeroBanner::new("test-hero", app, "今日为你", self.store.clone())
-            .reason_text(Some("开发者工具".to_string()))
-            .on_dismiss(|_, _, _, _| {})
+        let bounds_slot = Rc::clone(&self.banner_bounds);
+        div()
+            .w_full()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(first) = children.first() {
+                    *bounds_slot.borrow_mut() = Some(*first);
+                }
+            })
+            .child(
+                HeroBanner::new("test-hero", app, "今日为你", self.store.clone())
+                    .reason_text(Some("开发者工具".to_string()))
+                    .on_dismiss(|_, _, _, _| {})
+                    .with_test_snapshot(Rc::clone(&self.snapshot)),
+            )
     }
 }

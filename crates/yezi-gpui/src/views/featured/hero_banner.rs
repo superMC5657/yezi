@@ -23,6 +23,20 @@ use yezi_core::models::AppSummary;
 /// 隐藏右侧配图的内容区宽度阈值（容器宽度低于该值时隐藏）。
 pub const HERO_VISUAL_MIN_WIDTH: f32 = 600.0;
 
+pub(crate) fn should_show_hero_visual(width: f32) -> bool {
+    width >= HERO_VISUAL_MIN_WIDTH
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HeroBannerTestSnapshot {
+    pub(crate) title: String,
+    pub(crate) reason_text: Option<String>,
+    pub(crate) show_visual: bool,
+    pub(crate) visual_rendered: bool,
+    pub(crate) install_action_id: String,
+}
+
 type DismissCallback = Rc<dyn Fn(&AppSummary, FeedbackScope, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -33,6 +47,8 @@ pub struct HeroBanner {
     reason_text: Option<SharedString>,
     app_store: Entity<AppStore>,
     on_dismiss: Option<DismissCallback>,
+    #[cfg(test)]
+    test_snapshot: Option<Rc<std::cell::RefCell<Option<HeroBannerTestSnapshot>>>>,
 }
 
 impl HeroBanner {
@@ -49,7 +65,18 @@ impl HeroBanner {
             reason_text: None,
             app_store,
             on_dismiss: None,
+            #[cfg(test)]
+            test_snapshot: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_snapshot(
+        mut self,
+        slot: Rc<std::cell::RefCell<Option<HeroBannerTestSnapshot>>>,
+    ) -> Self {
+        self.test_snapshot = Some(slot);
+        self
     }
 
     pub fn reason_text(mut self, reason: Option<String>) -> Self {
@@ -68,7 +95,7 @@ impl HeroBanner {
 
 impl RenderOnce for HeroBanner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let initial_wide = f32::from(window.viewport_size().width) >= HERO_VISUAL_MIN_WIDTH;
+        let initial_wide = should_show_hero_visual(f32::from(window.viewport_size().width));
         let show_visual_state =
             window.use_keyed_state("featured-hero-visual-visible", cx, |_, _| initial_wide);
         let show_visual = *show_visual_state.read(cx);
@@ -80,7 +107,7 @@ impl RenderOnce for HeroBanner {
         let st_for_probe = show_visual_state.clone();
         let width_probe = canvas(
             move |bounds, _, cx| {
-                let is_wide = f32::from(bounds.size.width) >= HERO_VISUAL_MIN_WIDTH;
+                let is_wide = should_show_hero_visual(f32::from(bounds.size.width));
                 if *st_for_probe.read(cx) != is_wide {
                     let st = st_for_probe.clone();
                     cx.defer(move |cx| {
@@ -117,8 +144,9 @@ impl RenderOnce for HeroBanner {
         let store_launch = self.app_store.clone();
 
         let id_card = app_id.clone();
+        let install_action_id = format!("hero-action-{}", app_id);
         let install_btn = InstallActionButton::new(
-            SharedString::from(format!("hero-action-{}", app_id)),
+            SharedString::from(install_action_id.clone()),
             app_id.clone(),
             self.app.core.name.clone(),
             self.app.core.platforms.clone(),
@@ -166,7 +194,15 @@ impl RenderOnce for HeroBanner {
             .size(AppIconFrameSize::Lg);
         hero_icon = hero_icon.icon_source(&self.app.core.icon);
 
-        v_flex()
+        #[cfg(test)]
+        let title_snapshot = self.app.core.name.clone();
+        #[cfg(test)]
+        let reason_snapshot = self.reason_text.as_ref().map(|r| r.to_string());
+        #[cfg(test)]
+        let test_snapshot = self.test_snapshot;
+        let mut visual_rendered = false;
+
+        let root = v_flex()
             .id(self.id)
             .w_full()
             .rounded(theme.radii.xl)
@@ -270,6 +306,7 @@ impl RenderOnce for HeroBanner {
                             ),
                     )
                     .when(show_visual, |this| {
+                        visual_rendered = true;
                         this.child(
                             div()
                                 .id("featured-hero-visual")
@@ -282,6 +319,31 @@ impl RenderOnce for HeroBanner {
                                 .child(hero_icon),
                         )
                     }),
-            )
+            );
+
+        #[cfg(test)]
+        if let Some(slot) = test_snapshot {
+            *slot.borrow_mut() = Some(HeroBannerTestSnapshot {
+                title: title_snapshot,
+                reason_text: reason_snapshot,
+                show_visual,
+                visual_rendered,
+                install_action_id,
+            });
+        }
+
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_show_hero_visual;
+
+    #[test]
+    fn hero_visual_threshold_respects_600px_boundary() {
+        assert!(!should_show_hero_visual(599.9));
+        assert!(should_show_hero_visual(600.0));
+        assert!(should_show_hero_visual(1000.0));
     }
 }

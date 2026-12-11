@@ -187,8 +187,31 @@ pub async fn search_apps(
             .filter(|a| !hidden_ids.contains(&a.core.id))
             .collect()
     };
-    let paged = crate::github::catalog_feed_score::paginate_optional(filtered, limit, offset);
+    let paged = paginate_optional(filtered, limit, offset);
     Ok(paged)
+}
+
+/// 纯函数：可选分页切片（本地搜索 `limit/offset=None=全量` 语义 SSOT）。
+/// None=全量，Some 切 slice，越界守好。
+pub fn paginate_optional<T: Clone>(
+    items: Vec<T>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Vec<T> {
+    match (limit, offset) {
+        (None, None) => items,
+        _ => {
+            let off = offset.unwrap_or(0);
+            if off >= items.len() {
+                return Vec::new();
+            }
+            let end = match limit {
+                Some(l) => off.saturating_add(l).min(items.len()),
+                None => items.len(),
+            };
+            items[off..end].to_vec()
+        }
+    }
 }
 
 /// 在线搜索：支持多源/GitHub 单仓直查（第 1 页返回单条）与 GitHub 关键词分页搜索。

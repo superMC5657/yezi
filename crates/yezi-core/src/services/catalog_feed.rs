@@ -100,14 +100,26 @@ pub fn paginate_with_allowed_ids(
 ) -> FeedPage {
     let matched_ids: Vec<String> = matched.iter().map(|a| a.core.id.clone()).collect();
     let filtered = filter_by_allowed_ids(matched, allowed_ids);
-    let (items, total, has_more) =
-        crate::github::catalog_feed_score::paginate_feed(&filtered, limit, offset);
+    let (items, total, has_more) = paginate_feed(&filtered, limit, offset);
     FeedPage {
         items,
         total,
         has_more,
         matched_ids: Some(matched_ids),
     }
+}
+
+/// 纯函数：分页切片（分类页 / 最新入库页分页复用，边界守好）。
+/// 返回 (page_items, total, has_more)，has_more = (offset+limit) < total（saturating）。
+pub fn paginate_feed<T: Clone>(items: &[T], limit: usize, offset: usize) -> (Vec<T>, usize, bool) {
+    let total = items.len();
+    if offset >= total {
+        return (Vec::new(), total, false);
+    }
+    let end = offset.saturating_add(limit).min(total);
+    let page = items[offset..end].to_vec();
+    let has_more = offset.saturating_add(limit) < total;
+    (page, total, has_more)
 }
 
 /// `None` 原样返回；`Some(ids)` 保留 ID 在允许集（小写 trim、跳过空串）内的项并保持原序。
@@ -202,7 +214,7 @@ mod tests {
         let items: Vec<usize> = (0..total).collect();
         let (offset, limit) =
             category_page_window(&crate::config::LimitsConfig::default(), page, per_page);
-        crate::github::catalog_feed_score::paginate_feed(&items, limit, offset)
+        paginate_feed(&items, limit, offset)
     }
 
     #[test]

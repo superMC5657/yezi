@@ -5,6 +5,7 @@
 //! 在 store 观察回调中消费焦点（不在 `render` 内改写状态）、清空页内搜索保证目标可见，
 //! 再经 `ViewShell::scroll_to_anchor_after_render` 以目标元素 prepaint 坐标精准滚动。
 
+mod affinity_interests_row;
 pub mod affinity_privacy;
 pub mod appearance;
 pub mod client_update_row;
