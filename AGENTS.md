@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## Workspace Layout
 
-- `crates/yezi-core`: UI-free domain engine (`db`, `forge`, `github`, `icons`, `installer`, `launchpad`, `oauth`, `proxy`, `repositories`, `runtime`, `scanner`, `self_update`, `services`, `trends`, `userdata`, `z_log`).
+- `crates/yezi-core`: UI-free domain engine (`db`, `forge`, `github`, `icons`, `installer`, `launchpad`, `oauth`, `proxy`, `recommend`, `repositories`, `runtime`, `scanner`, `self_update`, `services`, `trends`, `userdata`, `z_log`).
 - `crates/yezi-gpui`: Native GPUI desktop client (binary `yezi`; `theme`, `i18n`, `assets`, `stores`, `components`, `views`, `modals`, `shell`, `deeplink_router`, `single_instance`).
 - `xtask`: Pure-Rust automation CLI (`cargo xtask icons|sign|bundle|latest-json|bump|release`).
 - `packaging/`: Brand SVG/raster/ICO/ICNS icons and platform installer templates (`windows/`, `macos/`, `linux/`).
