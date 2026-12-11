@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, Play, Sparkles, ThumbsDown, Zap } from 'lucide-react';
+import { Award, Eye, History, Play, ThumbsDown, Zap } from 'lucide-react';
 import { AppIcon } from '../../components/AppIcon';
 import {
   isInstallActionDisabled,
@@ -53,19 +53,19 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     installing: spinner(t('app.installing')),
     managed: (
       <>
-        <Play size={14} aria-hidden="true" />
+        <Play size={14} strokeWidth={1.5} aria-hidden="true" />
         <span>{t('featured.ready_open')}</span>
       </>
     ),
     detail: (
       <>
-        <Eye size={14} aria-hidden="true" />
+        <Eye size={14} strokeWidth={1.5} aria-hidden="true" />
         <span>{t('app.view_details')}</span>
       </>
     ),
     get: (
       <>
-        <Zap size={14} aria-hidden="true" />
+        <Zap size={14} strokeWidth={1.5} aria-hidden="true" />
         <span>{t('app.install')}</span>
       </>
     ),
@@ -82,7 +82,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     >
       <div className="hero-content">
         <p className="featured-hero-eyebrow">
-          <Sparkles size={12} aria-hidden="true" />
+          <Award size={12} strokeWidth={1.5} aria-hidden="true" />
           <span>{eyebrow}</span>
         </p>
         <h2 className="hero-title">
@@ -93,7 +93,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         <p className="hero-desc">{desc}</p>
         {reasonText && (
           <p className="featured-hero-reason" data-testid="featured-hero-reason">
-            <Sparkles size={12} aria-hidden="true" />
+            <History size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{reasonText}</span>
           </p>
         )}
@@ -121,7 +121,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 onDismiss(app, 'app');
               }}
             >
-              <ThumbsDown size={14} aria-hidden="true" />
+              <ThumbsDown size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>{t('featured.feedback.not_interested')}</span>
             </button>
           )}
@@ -134,7 +134,6 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             icon={app.icon}
             name={app.name}
             appId={app.id}
-            iconBg={app.icon_bg}
             style={{ width: '100%', height: '100%', borderRadius: 'inherit' }}
             loading="eager"
           />

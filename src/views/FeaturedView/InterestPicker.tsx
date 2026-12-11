@@ -47,7 +47,7 @@ export const InterestPicker: React.FC<InterestPickerProps> = ({ onSave, onSkip }
           aria-label={t('featured.interest.skip')}
           title={t('featured.interest.skip')}
         >
-          <X size={14} aria-hidden="true" />
+          <X size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
       <InterestChips

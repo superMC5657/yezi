@@ -69,7 +69,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function starText(stars: number): string {
+function renderStarTag(stars: number): Element | null {
   const app = fixture(stars);
   const { container } = render(
     <Header
@@ -81,18 +81,28 @@ function starText(stars: number): string {
       onClose={() => {}}
     />,
   );
-  return container.querySelector('.modal-tags .modal-tag')?.textContent ?? '';
+  return container.querySelector('.modal-tags .modal-tag');
+}
+
+function starText(stars: number): string {
+  return renderStarTag(stars)?.textContent ?? '';
 }
 
 describe('Header 星数标签', () => {
   it.each([
-    [0, '★ 0'],
-    [7, '★ 7'],
-    [42, '★ 42'],
-    [999, '★ 999'],
-    [1500, '★ 1.5k'],
-    [12000, '★ 12.0k'],
+    [0, '0'],
+    [7, '7'],
+    [42, '42'],
+    [999, '999'],
+    [1500, '1.5k'],
+    [12000, '12.0k'],
   ])('%i stars → %s', (stars, expected) => {
     expect(starText(stars)).toBe(expected);
+  });
+
+  it('星数前带星形图标', () => {
+    const tag = renderStarTag(42);
+    expect(tag?.classList.contains('modal-tag-star')).toBe(true);
+    expect(tag?.querySelector('svg')).not.toBeNull();
   });
 });

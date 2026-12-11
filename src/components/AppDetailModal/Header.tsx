@@ -31,6 +31,7 @@ import { formatPlatformLabels } from '../../lib/platformFilter';
 import { useDetailStarVerify } from './useDetailStarVerify';
 import { IconLevelBadge, ICON_LEVEL_NAME_KEYS } from './IconLevelBadge';
 import { zlogWarn } from '../../lib/z-log';
+import { BookmarkGlyph, StarGlyph } from '../icons/AccentGlyphs';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -380,12 +381,10 @@ export const Header: React.FC<HeaderProps> = ({
             className="modal-header-btn"
             onClick={() => onToggleFavorite(app.id)}
             aria-label={isFavorite ? t('detail.fav_aria_active') : t('detail.fav_aria_inactive')}
-            style={{ color: isFavorite ? '#eab308' : 'var(--text-secondary)' }}
+            style={{ color: isFavorite ? 'var(--accent-star)' : 'var(--text-secondary)' }}
             title={isFavorite ? t('app.fav_active') : t('detail.fav_title_inactive')}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill={isFavorite ? '#eab308' : 'none'} stroke={isFavorite ? '#eab308' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-            </svg>
+            <BookmarkGlyph size={14} active={isFavorite} />
           </button>
         )}
         {onToggleWatch && (
@@ -407,7 +406,7 @@ export const Header: React.FC<HeaderProps> = ({
           disabled={isStarring}
           aria-label={isStarred ? t('detail.star_aria_active') : t('detail.star_aria_inactive')}
           style={{
-            color: isStarred ? '#eab308' : 'var(--text-secondary)',
+            color: isStarred ? 'var(--accent-star)' : 'var(--text-secondary)',
             opacity: 1,
           }}
           title={
@@ -423,9 +422,7 @@ export const Header: React.FC<HeaderProps> = ({
           {isStarring ? (
             <SpinningArrowIcon />
           ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill={isStarred ? '#eab308' : 'none'} stroke={isStarred ? '#eab308' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-            </svg>
+            <StarGlyph size={14} active={isStarred} />
           )}
         </button>
         {moveInState !== 'official' && (
@@ -488,7 +485,6 @@ export const Header: React.FC<HeaderProps> = ({
         iconOverride={effectiveIconOverride}
         name={displayName}
         appId={app.id}
-        iconBg={app.icon_bg}
       />
 
       <div className="modal-header-info">
@@ -562,7 +558,7 @@ export const Header: React.FC<HeaderProps> = ({
             style={{
               fontSize: 'var(--font-base)',
               color: 'var(--text-secondary)',
-              margin: '4px 0 10px 0',
+              margin: '4px 0 8px 0',
               lineHeight: '1.5',
             }}
           >
@@ -570,7 +566,10 @@ export const Header: React.FC<HeaderProps> = ({
           </p>
         )}
         <div className="modal-tags">
-          <span className="modal-tag">★ {formatStars(app.stars || 0)}</span>
+          <span className="modal-tag modal-tag-star">
+            <StarGlyph size={11} />
+            <span>{formatStars(app.stars || 0)}</span>
+          </span>
           <span className="modal-tag">{app.license}</span>
           <span className="modal-tag">{displayCategory}</span>
           {(() => {
@@ -702,7 +701,7 @@ export const Header: React.FC<HeaderProps> = ({
               title={t('detail.sync_error_title', { error: refreshErrorNotice })}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
             >
-              <AlertTriangle size={11} />
+              <AlertTriangle size={11} strokeWidth={1.5} />
               <span>{t('detail.sync_error')}</span>
             </span>
           ) : effectiveRefreshing ? (
@@ -717,7 +716,7 @@ export const Header: React.FC<HeaderProps> = ({
                 style={{ fontSize: 'var(--font-xs)', opacity: 0.8, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                 title={t('detail.cached_at_title', { time: new Date(app.cached_at * 1000).toLocaleString() })}
               >
-                <Clock size={11} />
+                <Clock size={11} strokeWidth={1.5} />
                 <span>{t('detail.cached_suffix', { time: new Date(app.cached_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}</span>
               </span>
             )

@@ -86,11 +86,7 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
     >
       <div
         className="flyout-menu"
-        style={{
-          width: '100%',
-          boxShadow:
-            'var(--shadow-modal, 0 16px 40px rgba(0, 0, 0, 0.65)), 0 0 0 1px var(--border-highlight, rgba(255, 255, 255, 0.12))',
-        }}
+        style={{ width: '100%' }}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

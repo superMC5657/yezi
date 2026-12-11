@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Package } from 'lucide-react';
+import { DEFAULT_ICON_SENTINEL } from '../styles/tokens';
 import {
   getBufferedIcon,
   getCachedIconDataUri,
@@ -16,7 +18,6 @@ interface AppIconProps {
   icon: string;
   name: string;
   appId?: string;
-  iconBg?: string;
   className?: string;
   style?: React.CSSProperties;
   size?: number | string;
@@ -76,10 +77,18 @@ export function resolveDisplaySrc(
   return fromIdCache ?? activeIcon;
 }
 
-// 首字母缩写徽章（如 RustDesk -> RD，LocalSend -> LS）。
-export function getInitials(name: string): string {
+/** 无可读首字母时的线性包裹图标，尺寸随所在徽章字号缩放。 */
+const PackageGlyph: React.FC = () => <Package size="1.1em" strokeWidth={1.5} aria-hidden="true" />;
+
+/** 首字母缩写；名称没有可读字符时换成 `PackageGlyph`。 */
+function initialsOrGlyph(name: string): React.ReactNode {
+  return getInitials(name) ?? <PackageGlyph />;
+}
+
+// 首字母缩写徽章（如 RustDesk -> RD，LocalSend -> LS）；名称没有可读字符时返回 `null`。
+export function getInitials(name: string): string | null {
   const clean = name.replace(/[^\w\s\u4e00-\u9fa5]/g, '').trim();
-  if (!clean) return '📦';
+  if (!clean) return null;
   const words = clean.split(/\s+/);
   if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
   const camelParts = clean.match(/[A-Z][a-z0-9]*/g);
@@ -89,11 +98,13 @@ export function getInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
+/** 无图时的中性底板：首字母与包裹图标铺在同一块控件灰上，不使用数据里的 `icon_bg` 配色。 */
+const FALLBACK_TILE_BG = 'var(--bg-fill-control)';
+
 export const AppIcon: React.FC<AppIconProps> = ({
   icon,
   name,
   appId,
-  iconBg = 'linear-gradient(135deg, #0284c7, #0369a1)',
   className = '',
   style = {},
   size,
@@ -201,7 +212,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     background:
       isImageActive || isInset
         ? (style?.background ?? (tone ? 'var(--app-icon-plate, transparent)' : 'transparent'))
-        : iconBg,
+        : FALLBACK_TILE_BG,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -220,7 +231,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: iconBg,
+        background: FALLBACK_TILE_BG,
         borderRadius: 'var(--radius-xs, 4px)',
       }
     : {};
@@ -229,8 +240,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     fontSize: 'var(--app-icon-badge-font, 0.45em)',
     fontWeight: 590,
     letterSpacing: '0.5px',
-    color: '#ffffff',
-    textShadow: '0 1px 2px rgba(0,0,0,0.3)',
+    color: 'var(--text-secondary)',
     userSelect: 'none',
   };
 
@@ -246,12 +256,12 @@ export const AppIcon: React.FC<AppIconProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: iconBg,
+        background: FALLBACK_TILE_BG,
         borderRadius: isInset ? 'var(--radius-xs, 4px)' : 'inherit',
         ...badgeTextStyle,
       }}
     >
-      {getInitials(name)}
+      {initialsOrGlyph(name)}
     </span>
   );
 
@@ -299,11 +309,11 @@ export const AppIcon: React.FC<AppIconProps> = ({
         </>
       ) : isFallbackBadge ? (
         <span className="app-icon-fallback-badge" style={{ ...fallbackTileStyle, ...badgeTextStyle }}>
-          {getInitials(name)}
+          {initialsOrGlyph(name)}
         </span>
       ) : (
         <span className="app-icon-emoji" style={fallbackTileStyle}>
-          {activeIcon || '📦'}
+          {activeIcon && activeIcon !== DEFAULT_ICON_SENTINEL ? activeIcon : <PackageGlyph />}
         </span>
       )}
     </div>

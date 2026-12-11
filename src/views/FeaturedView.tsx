@@ -4,13 +4,14 @@ import '../i18n';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   Clock,
   Compass,
+  History,
   LayoutGrid,
   Lock,
   RefreshCw,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
@@ -191,13 +192,13 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     switch (shelf.kind) {
       case 'because_you':
         return {
-          icon: <Sparkles size={16} />,
+          icon: <History size={16} strokeWidth={1.5} />,
           title: seedPhrase(t, shelf.seed_relation ?? 'favorite', seedDisplayName(shelf.seed_id ?? '', appById)),
         };
       case 'category_pick': {
         const cat = categoryName(t, shelf.category ?? '');
         return {
-          icon: <LayoutGrid size={16} />,
+          icon: <LayoutGrid size={16} strokeWidth={1.5} />,
           title: personalized
             ? t('featured.shelf.category_for_you', { category: cat })
             : t('featured.shelf.category_editorial', { category: cat }),
@@ -208,18 +209,18 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
       }
       case 'explore':
         return {
-          icon: <Compass size={16} />,
+          icon: <Compass size={16} strokeWidth={1.5} />,
           title: t('featured.shelf.explore'),
           subtitle: t('featured.shelf.explore_desc'),
         };
       case 'fresh':
         return {
-          icon: <Clock size={16} />,
+          icon: <Clock size={16} strokeWidth={1.5} />,
           title: t('featured.shelf.fresh'),
           action: { label: t('featured.shelf.view_all'), onClick: onNavigateLatest },
         };
       default:
-        return { icon: <Sparkles size={16} />, title: '' };
+        return { icon: <LayoutGrid size={16} strokeWidth={1.5} />, title: '' };
     }
   };
 
@@ -228,7 +229,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
       {page && state === 'off' && !offHintHidden && (
         <StatusBanner
           tone="info"
-          icon={<Lock size={13} aria-hidden="true" />}
+          icon={<Lock size={13} strokeWidth={1.5} aria-hidden="true" />}
           className="featured-status"
           dataTestId="featured-off-hint"
           actions={
@@ -246,7 +247,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
                   setOffHintHidden(true);
                 }}
               >
-                <X size={12} aria-hidden="true" />
+                <X size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </>
           }
@@ -298,7 +299,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
           {!mainHero && (
             <div className="section-header">
               <h3 className="section-title">
-                <Sparkles size={16} />
+                <Award size={16} strokeWidth={1.5} />
                 <span>{heroTitle}</span>
               </h3>
             </div>
@@ -333,7 +334,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
               {head.action && (
                 <button type="button" className="btn-fluent btn-ghost btn-sm" onClick={head.action.onClick}>
                   <span>{head.action.label}</span>
-                  <ArrowRight size={12} aria-hidden="true" />
+                  <ArrowRight size={12} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               )}
             </div>

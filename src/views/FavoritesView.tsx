@@ -149,7 +149,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   return (
     <ViewShell viewClass="favorites-view">
       {/* 标签导航栏（Linear Segmented Control） */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
         <SegmentedControl
           value={activeTab}
           onChange={handleTabChange}
@@ -202,7 +202,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
               </button>
             )}
             <div className="fluent-input-search" style={{ minWidth: '220px' }}>
-              <Search size={14} />
+              <Search size={14} strokeWidth={1.5} />
               <input
                 type="text"
                 placeholder={t('favorites.search_placeholder')}

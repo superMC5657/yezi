@@ -78,7 +78,6 @@ export const PendingListColumn: React.FC<PendingListColumnProps> = ({
                 icon={entry.item.icon}
                 name={entry.item.name || entry.id}
                 appId={entry.id}
-                iconBg={entry.item.icon_bg || undefined}
                 className="pending-item-icon"
                 size="sm"
                 selected={selected}

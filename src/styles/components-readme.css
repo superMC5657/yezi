@@ -24,20 +24,20 @@
   font-weight: 590;
   border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 6px;
-  margin-top: 18px;
-  margin-bottom: 10px;
+  margin-top: 16px;
+  margin-bottom: 8px;
   letter-spacing: -0.018em;
 }
 
 .readme-markdown-body h1 { font-size: var(--font-xl); }
 .readme-markdown-body h2 { font-size: var(--font-lg); }
-.readme-markdown-body h3 { font-size: var(--font-md); font-weight: 590; margin-top: 14px; margin-bottom: 8px; letter-spacing: -0.015em; }
+.readme-markdown-body h3 { font-size: var(--font-md); font-weight: 590; margin-top: 12px; margin-bottom: 8px; letter-spacing: -0.015em; }
 
 /* 解除 base.css 中全局 p { max-width: 80ch }：README 段落需与标题/列表/引用同宽，
    否则 <p align="center"> 会在 80ch 窄盒内居中，整体偏左并提前换行 */
 .readme-markdown-body p {
   max-width: none;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   letter-spacing: -0.011em;
 }
 
@@ -54,7 +54,7 @@
   background: var(--bg-acrylic-hover);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  padding: 10px 14px;
+  padding: 8px 12px;
   overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: var(--font-sm);
@@ -66,7 +66,7 @@
   background: var(--bg-acrylic-hover);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xs);
-  padding: 2px 5px;
+  padding: 2px 4px;
   font-size: calc(11.5px * var(--font-scale));
 }
 
@@ -79,7 +79,7 @@
 .readme-markdown-body ul,
 .readme-markdown-body ol {
   padding-left: 20px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .readme-markdown-body li {
@@ -99,7 +99,7 @@
 .readme-markdown-body th,
 .readme-markdown-body td {
   border: 1px solid var(--border-subtle);
-  padding: 6px 10px;
+  padding: 6px 8px;
   text-align: left;
 }
 
@@ -112,7 +112,7 @@
   border-left: 3px solid var(--brand-primary);
   padding-left: 12px;
   color: var(--text-secondary);
-  margin: 10px 0;
+  margin: 8px 0;
 }
 
 .readme-markdown-body img {

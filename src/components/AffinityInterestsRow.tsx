@@ -42,7 +42,7 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: '10px',
+        gap: '8px',
         paddingTop: '12px',
         borderTop: '1px solid var(--border-subtle)',
       }}
@@ -93,7 +93,7 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
       </div>
 
       {editing && (
-        <div data-testid="affinity-interests-editor" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div data-testid="affinity-interests-editor" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <InterestChips
             selected={draft}
             onToggle={(cat) => setDraft((prev) => toggleCategory(prev, cat))}

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, Download, RotateCcw, Sparkles } from 'lucide-react';
+import { Search, Download, RotateCcw, CircleArrowUp } from 'lucide-react';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
@@ -164,7 +164,7 @@ export const ClientUpdateRow: React.FC = () => {
         return <InlineNotice tone="success">{t('client_update.latest')}</InlineNotice>;
       case 'available':
         return (
-          <InlineNotice tone="info" icon={<Sparkles size={13} />}>
+          <InlineNotice tone="info" icon={<CircleArrowUp size={13} strokeWidth={1.5} />}>
             {t('client_update.available', { version: phase.version })}
             {phase.currentVersion ? ` (${t('client_update.current_version', { version: phase.currentVersion })})` : ''}
             {phase.notes ? ` — ${phase.notes.slice(0, 120)}` : ''}
@@ -172,7 +172,7 @@ export const ClientUpdateRow: React.FC = () => {
         );
       case 'downloading':
         return (
-          <InlineNotice tone="info" icon={<RotateCcw size={13} className="icon-spin" />}>
+          <InlineNotice tone="info" icon={<RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />}>
             {t('client_update.downloading_package', { percent: phase.percent !== null ? ` (${phase.percent}%)` : '' })}
           </InlineNotice>
         );

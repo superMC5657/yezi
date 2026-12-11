@@ -74,7 +74,6 @@ export const PendingPreviewLane: React.FC<PendingPreviewLaneProps> = ({
               icon={form.icon.trim()}
               name={form.name.trim() || form.owner.trim() || resolvedId}
               appId={resolvedId}
-              iconBg={form.icon_bg.trim() || undefined}
               size="md"
             />
             <div className="pending-preview-meta">

@@ -83,7 +83,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
               {t('pending.archived_badge')}
             </span>
           ) : isSubmittedEntry(entry) ? (
-            <span className="status-tag" title={t('pending.submitted_badge')} style={{ color: 'var(--brand-primary)', borderColor: 'var(--brand-glow)' }}>
+            <span className="status-tag" title={t('pending.submitted_badge')} style={{ color: 'var(--brand-primary)', background: 'var(--brand-subtle)' }}>
               {t('pending.submitted_badge')}
             </span>
           ) : (

@@ -319,7 +319,7 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
 
-  it('Bento 大厅渲染代表作图标坞（保留 fallback iconBg）与仅统计分类内应用的光谱条', () => {
+  it('Bento 大厅渲染代表作图标坞（无图时铺中性底板）且标题总数只统计分类内应用', () => {
     const externalApp = makeApp('ext-1', 'external', ['windows']);
     const devWithBg: AppSummary = {
       ...DEV_WIN,
@@ -331,15 +331,12 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(container.querySelector('.categories-bento-grid')).toBeTruthy();
     expect(container.querySelectorAll('.category-bento-card.is-featured')).toHaveLength(2);
 
-    // 光谱条：纯展示 span（无 aria-hidden 内部 button）；标题角标总数仅计入 10 个预设分类（3，不含 external）。
-    const spectrum = container.querySelector('.categories-spectrum-bar');
-    expect(spectrum).toBeTruthy();
-    expect(spectrum?.querySelectorAll('button')).toHaveLength(0);
+    // 标题角标总数仅计入 10 个预设分类（3，不含 external）。
     expect(container.querySelector('.categories-hall-header .section-title .count-badge')?.textContent).toBe('3');
 
-    // 代表作图标坞：无图时保留 AppIcon 的 icon_bg 兜底背景，不被卡片底色覆盖。
+    // 代表作图标坞：无图时铺中性底板，不使用数据里的 icon_bg 配色。
     const iconContainer = container.querySelector('.category-dock-item .app-icon-container') as HTMLElement | null;
     expect(iconContainer).toBeTruthy();
-    expect(iconContainer?.style.background).toContain('rgb(12, 34, 56)');
+    expect(iconContainer?.style.background).toBe('var(--bg-fill-control)');
   });
 });

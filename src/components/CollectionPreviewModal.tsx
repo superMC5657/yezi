@@ -313,7 +313,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
 
       <div className="modal-body collection-modal-body">
         {isLoading ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '48px 16px', gap: '10px', color: 'var(--text-secondary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '48px 16px', gap: '8px', color: 'var(--text-secondary)' }}>
             <span className="spinner-icon" style={{ width: '16px', height: '16px', borderWidth: '2px' }} />
             <span>{t('collection.preview.loading')}</span>
           </div>
@@ -363,7 +363,6 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
                     icon={app.icon}
                     name={app.name}
                     appId={app.id}
-                    iconBg={app.icon_bg}
                     onClick={onOpenDetail ? () => onOpenDetail(app.id) : undefined}
                     title={onOpenDetail ? t('app.view_details') : undefined}
                   />

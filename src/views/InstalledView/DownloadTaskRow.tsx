@@ -32,7 +32,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
   onRevealFile,
 }) => {
   const { t } = useTranslation();
-  const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon, task.iconBg);
+  const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon);
   const isDownloading = task.status === 'downloading';
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
@@ -74,7 +74,6 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
             icon={iconInfo.icon}
             name={task.appName}
             appId={task.rawAppId}
-            iconBg={iconInfo.iconBg}
             onClick={onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined}
             title={onOpenDetail ? t('app.view_details') : undefined}
           />
@@ -106,10 +105,10 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
 
             <div className="manage-meta-line" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}>
               <div className={`download-task-status${isError ? ' is-error' : ''}`}>
-                {isDownloading && <RotateCcw size={11} className="icon-spin" aria-hidden="true" />}
-                {isInstalling && <RotateCcw size={11} className="icon-spin" aria-hidden="true" />}
-                {isCompleted && <CheckCircle2 size={11} className="download-task-status-icon-success" aria-hidden="true" />}
-                {isError && <AlertTriangle size={11} aria-hidden="true" />}
+                {isDownloading && <RotateCcw size={11} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
+                {isInstalling && <RotateCcw size={11} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
+                {isCompleted && <CheckCircle2 size={11} strokeWidth={1.5} className="download-task-status-icon-success" aria-hidden="true" />}
+                {isError && <AlertTriangle size={11} strokeWidth={1.5} aria-hidden="true" />}
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {progressSummary}
                 </span>
