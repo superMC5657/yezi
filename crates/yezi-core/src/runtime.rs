@@ -311,6 +311,7 @@ impl CoreRuntime {
             );
             let assets_dir = cache_dir.join("assets");
             let _ = db.enforce_asset_quota_lru(&assets_dir);
+            crate::github::asset_fetch::purge_dynamic_asset_dir(&data_dir);
             // 运行期图标写入按节流触发淘汰，启动期补一次全量。
             crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));
         }
@@ -1159,6 +1160,21 @@ mod tests {
                 None,
             ),
             PathBuf::from("/home/alice/.config/com.yezi.app.preview")
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_purges_leftover_dynamic_asset_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let dynamic_dir = dir.path().join("cache").join("assets-dynamic");
+        std::fs::create_dir_all(&dynamic_dir).unwrap();
+        let leftover = dynamic_dir.join("stale_badge.svg");
+        std::fs::write(&leftover, b"<svg/>").unwrap();
+
+        let _rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        assert!(
+            !leftover.exists() && !dynamic_dir.exists(),
+            "CoreRuntime::bootstrap must purge leftover cache/assets-dynamic files"
         );
     }
 }

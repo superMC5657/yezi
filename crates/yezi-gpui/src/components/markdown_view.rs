@@ -728,4 +728,69 @@ mod tests {
             .markdown
             .contains("https://github.com/acme/demo/blob/HEAD/README.md"));
     }
+
+    #[test]
+    fn dynamic_badges_resolve_through_asset_cache_without_direct_remote_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let shields_svg = dir.path().join("shields.svg");
+        let workflow_svg = dir.path().join("workflow.svg");
+        let camo_png = dir.path().join("camo.png");
+        fs::write(&shields_svg, b"<svg/>").unwrap();
+        fs::write(&workflow_svg, b"<svg/>").unwrap();
+        fs::write(&camo_png, b"png").unwrap();
+
+        let shields_url = "https://img.shields.io/badge/YeZi-demo-111111?style=flat";
+        let workflow_url = "https://github.com/acme/demo/actions/workflows/ci.yml/badge.svg";
+        let camo_url = "https://camo.githubusercontent.com/abc123";
+        let md = format!(
+            "![Shields]({shields_url})\n![CI]({workflow_url})\n<img src=\"{camo_url}\" alt=\"Camo\" />"
+        );
+
+        let mut cache = AssetImageCache::new();
+        let lookup = |cache: &AssetImageCache, url: &str| {
+            if let Some(path) = cache.peek_cached(url) {
+                CachedImageState::Ready(path)
+            } else if cache.is_failed_backoff(url) {
+                CachedImageState::Failed
+            } else {
+                CachedImageState::Loading
+            }
+        };
+
+        // 1. 首次未命中：全部进入 urls_to_fetch，绝不透传远端 URL 到 TextView Markdown
+        let miss = preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+        assert_eq!(
+            miss.urls_to_fetch,
+            vec![camo_url, shields_url, workflow_url]
+        );
+        assert!(miss.local_images.is_empty());
+        assert!(!miss.markdown.contains("img.shields.io"));
+        assert!(!miss.markdown.contains("camo.githubusercontent.com"));
+        assert!(!miss.markdown.contains("actions/workflows"));
+
+        // 2. 经代理落盘后命中本地 PathBuf
+        assert!(cache.insert_cached(shields_url, shields_svg.clone()));
+        assert!(cache.insert_cached(workflow_url, workflow_svg.clone()));
+        assert!(cache.insert_cached(camo_url, camo_png.clone()));
+        let hit = preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+        assert!(hit.urls_to_fetch.is_empty());
+        assert_eq!(hit.local_images.get(shields_url), Some(&shields_svg));
+        assert_eq!(hit.local_images.get(workflow_url), Some(&workflow_svg));
+        assert_eq!(hit.local_images.get(camo_url), Some(&camo_png));
+
+        // 3. 动态徽章 TTL 过期或临时文件缺失后自动重新入队拉取
+        assert!(cache.insert_cached_with_expiry(
+            shields_url,
+            shields_svg,
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+        ));
+        fs::remove_file(&camo_png).unwrap();
+        let refreshed =
+            preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+        assert_eq!(refreshed.urls_to_fetch, vec![camo_url, shields_url]);
+        assert_eq!(
+            refreshed.local_images.get(workflow_url),
+            Some(&workflow_svg)
+        );
+    }
 }

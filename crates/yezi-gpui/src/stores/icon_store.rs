@@ -23,6 +23,9 @@ pub const ICON_STORE_MAX_ENTRIES: usize = 600;
 pub const ASSEMBLED_ROW_ICON_QUEUE_CAP: usize = 30;
 /// 远端资产内存 LRU 条数上限。
 pub const ASSET_CACHE_MAX_ENTRIES: usize = 120;
+/// 动态徽章在前端 `AssetImageCache` 中的短时有效期（与后端 5 分钟代理缓存一致）。
+pub const DYNAMIC_ASSET_CACHE_TTL: Duration =
+    Duration::from_secs(yezi_core::github::asset_fetch::DYNAMIC_ASSET_TTL_SECS as u64);
 /// 远端图标获取失败退避时长（秒）。
 pub const ICON_PRELOAD_BACKOFF_SECS: u64 = 30;
 
@@ -1091,9 +1094,24 @@ struct GlobalAssetImageCache(gpui::Entity<AssetImageCache>);
 
 impl Global for GlobalAssetImageCache {}
 
+#[derive(Debug, Clone)]
+struct AssetCacheEntry {
+    path: PathBuf,
+    expires_at: Option<Instant>,
+}
+
+impl AssetCacheEntry {
+    fn is_valid_at(&self, now: Instant) -> bool {
+        is_local_image_path(&self.path)
+            && self.expires_at.is_none_or(|exp| exp > now)
+            && self.path.is_file()
+    }
+}
+
 /// 头像与详情/讨论插图的远端资产磁盘缓存（`detail().fetch_or_cache_asset` + 内存 LRU）。
+/// 动态徽章条目附加与后端一致的 5 分钟短时过期时间戳，过期或临时文件被清理后自动重拉。
 pub struct AssetImageCache {
-    entries: HashMap<String, PathBuf>,
+    entries: HashMap<String, AssetCacheEntry>,
     lru_order: VecDeque<String>,
     in_flight: HashSet<String>,
     failed_backoff: HashMap<String, Instant>,
@@ -1158,8 +1176,9 @@ impl AssetImageCache {
         if !is_remote_http_url(trimmed) {
             return false;
         }
+        let now = Instant::now();
         if let Some(hit) = self.entries.get(trimmed) {
-            if is_local_image_path(hit) && hit.is_file() {
+            if hit.is_valid_at(now) {
                 return false;
             }
         }
@@ -1167,7 +1186,7 @@ impl AssetImageCache {
             return false;
         }
         if let Some(until) = self.failed_backoff.get(trimmed) {
-            if *until > Instant::now() {
+            if *until > now {
                 return false;
             }
         }
@@ -1184,10 +1203,11 @@ impl AssetImageCache {
             let p = PathBuf::from(trimmed);
             return is_local_image_path(&p).then_some(p);
         }
+        let now = Instant::now();
         self.entries
             .get(trimmed)
-            .filter(|p| is_local_image_path(p))
-            .cloned()
+            .filter(|entry| entry.is_valid_at(now))
+            .map(|entry| entry.path.clone())
     }
 
     /// 查询缓存并提升 LRU 活跃度。
@@ -1200,19 +1220,23 @@ impl AssetImageCache {
             let p = PathBuf::from(trimmed);
             return is_local_image_path(&p).then_some(p);
         }
-        let path = self.entries.get(trimmed)?.clone();
-        if !is_local_image_path(&path) {
+        let now = Instant::now();
+        let valid_path = self
+            .entries
+            .get(trimmed)
+            .filter(|entry| entry.is_valid_at(now))
+            .map(|entry| entry.path.clone());
+        let Some(path) = valid_path else {
             self.entries.remove(trimmed);
             self.lru_order.retain(|k| k != trimmed);
             return None;
-        }
+        };
         self.lru_order.retain(|k| k != trimmed);
         self.lru_order.push_back(trimmed.to_string());
         Some(path)
     }
 
-    /// 将本地缓存路径写入 LRU（拒绝 `http(s)://` / `data:` 路径）。
-    pub fn insert_cached(&mut self, url: &str, path: PathBuf) -> bool {
+    fn insert_entry(&mut self, url: &str, path: PathBuf, expires_at: Option<Instant>) -> bool {
         let key = url.trim().to_string();
         if key.is_empty() || !is_local_image_path(&path) {
             return false;
@@ -1221,7 +1245,8 @@ impl AssetImageCache {
             self.lru_order.retain(|k| k != &key);
         }
         self.lru_order.push_back(key.clone());
-        self.entries.insert(key, path);
+        self.entries
+            .insert(key, AssetCacheEntry { path, expires_at });
         while self.entries.len() > self.max_entries {
             let Some(oldest) = self.lru_order.pop_front() else {
                 break;
@@ -1229,6 +1254,24 @@ impl AssetImageCache {
             self.entries.remove(&oldest);
         }
         true
+    }
+
+    /// 将本地缓存路径写入 LRU（拒绝 `http(s)://` / `data:` 路径；动态徽章自动附加 5 分钟 TTL）。
+    pub fn insert_cached(&mut self, url: &str, path: PathBuf) -> bool {
+        let key = url.trim();
+        let expires_at = yezi_core::github::asset_fetch::is_dynamic_asset_url(key)
+            .then(|| Instant::now() + DYNAMIC_ASSET_CACHE_TTL);
+        self.insert_entry(key, path, expires_at)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_cached_with_expiry(
+        &mut self,
+        url: &str,
+        path: PathBuf,
+        expires_at: Option<Instant>,
+    ) -> bool {
+        self.insert_entry(url, path, expires_at)
     }
 
     /// 命中直返本地路径，未命中则去重调用 `core.detail().fetch_or_cache_asset` 落盘。
@@ -1633,6 +1676,7 @@ mod tests {
 
     #[test]
     fn asset_image_cache_enforces_lru_and_rejects_non_local_paths() {
+        let dir = tempfile::tempdir().unwrap();
         let mut cache = AssetImageCache::with_capacity(2);
         assert!(!cache.insert_cached(
             "https://avatars.githubusercontent.com/u/1",
@@ -1644,9 +1688,12 @@ mod tests {
         ));
         assert!(cache.is_empty());
 
-        let p1 = PathBuf::from("/tmp/assets/1.png");
-        let p2 = PathBuf::from("/tmp/assets/2.png");
-        let p3 = PathBuf::from("/tmp/assets/3.png");
+        let p1 = dir.path().join("1.png");
+        let p2 = dir.path().join("2.png");
+        let p3 = dir.path().join("3.png");
+        fs::write(&p1, b"png").unwrap();
+        fs::write(&p2, b"png").unwrap();
+        fs::write(&p3, b"png").unwrap();
 
         assert!(cache.insert_cached("https://a.test/1.png", p1.clone()));
         assert!(cache.insert_cached("https://a.test/2.png", p2.clone()));
@@ -1657,6 +1704,52 @@ mod tests {
         assert_eq!(cache.peek_cached("https://a.test/1.png"), Some(p1));
         assert_eq!(cache.peek_cached("https://a.test/2.png"), None);
         assert_eq!(cache.peek_cached("https://a.test/3.png"), Some(p3));
+    }
+
+    #[test]
+    fn asset_image_cache_expires_dynamic_urls_and_evicts_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = AssetImageCache::new();
+
+        let badge_path = dir.path().join("badge.svg");
+        let avatar_path = dir.path().join("avatar.png");
+        fs::write(&badge_path, b"<svg/>").unwrap();
+        fs::write(&avatar_path, b"png").unwrap();
+
+        let badge_url = "https://img.shields.io/badge/YeZi-demo-111111";
+        let avatar_url = "https://avatars.githubusercontent.com/u/42";
+        assert!(cache.insert_cached(badge_url, badge_path.clone()));
+        assert!(cache.insert_cached(avatar_url, avatar_path.clone()));
+
+        assert!(cache.entries[badge_url].expires_at.is_some());
+        assert!(cache.entries[avatar_url].expires_at.is_none());
+        assert_eq!(cache.peek_cached(badge_url), Some(badge_path.clone()));
+        assert!(!cache.should_request_cached(badge_url));
+
+        // 动态徽章过期后失效并允许重新调度拉取
+        let expired_url = "https://github.com/o/r/actions/workflows/ci.yml/badge.svg";
+        let expired_path = dir.path().join("ci.svg");
+        fs::write(&expired_path, b"<svg/>").unwrap();
+        assert!(cache.insert_cached_with_expiry(
+            expired_url,
+            expired_path,
+            Some(Instant::now() - Duration::from_secs(1)),
+        ));
+        assert!(cache.peek_cached(expired_url).is_none());
+        assert!(cache.should_request_cached(expired_url));
+        assert!(cache.get_cached(expired_url).is_none());
+        assert!(!cache.entries.contains_key(expired_url));
+
+        // 磁盘文件被清理后自动失效并清除陈旧条目
+        fs::remove_file(&badge_path).unwrap();
+        assert!(cache.peek_cached(badge_url).is_none());
+        assert!(cache.should_request_cached(badge_url));
+        assert!(cache.get_cached(badge_url).is_none());
+        assert!(!cache.entries.contains_key(badge_url));
+
+        // 非动态 URL 仍保持长驻 LRU
+        assert_eq!(cache.peek_cached(avatar_url), Some(avatar_path));
+        assert!(!cache.should_request_cached(avatar_url));
     }
 
     #[gpui::test]

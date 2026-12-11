@@ -122,37 +122,22 @@ pub async fn fetch_or_cache_asset(
         .await
 }
 
+/// 按需获取应用的多语言 README 变体：`force_refresh = true` 跳过本地缓存直探远端。
 pub async fn get_readme_variants(
     state: &AppState,
     app_id: String,
+    force_refresh: bool,
 ) -> crate::AppResult<ReadmeVariantsResponse> {
     // 归一化入站 id；未知标识直接拒绝，避免触碰网络。
     let clean_id = crate::services::require_app_id(&app_id)?;
-    if let Ok(db) = state.db() {
-        let ttl_secs = detail_service::detail_ttl_secs(&db);
-        if ttl_secs > 0 {
-            if let Ok(Some(cached)) = db.get_app_detail(&clean_id, Some(ttl_secs)) {
-                if let Some(variants) = cached.readme_variants {
-                    if !variants.is_empty() {
-                        return Ok(ReadmeVariantsResponse { variants });
-                    }
-                }
-            }
-        }
-    }
-    let token = crate::services::resolve_active_github_token(state);
     let variants = state
-        .scope(
-            state
-                .catalog
-                .fetch_readme_variants(&clean_id, token.as_deref(), None),
-        )
+        .scope(detail_service::resolve_readme_variants(
+            state,
+            DetailSources::default(),
+            &clean_id,
+            force_refresh,
+        ))
         .await?;
-    if !variants.is_empty() {
-        if let Ok(db) = state.db() {
-            let _ = db.update_detail_readme_variants(&clean_id, &variants);
-        }
-    }
     Ok(ReadmeVariantsResponse { variants })
 }
 

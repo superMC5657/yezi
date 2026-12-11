@@ -59,10 +59,10 @@
 
 ### 2.7 前端远端图片收敛
 
-- `fetch_or_cache_asset_url` 命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的 `data:<mime>;base64,...`（落盘失败仍以内存字节返回）；非候选（动态徽章 shields/camo/badge/workflow、非白名单扩展名）、超过 5MB 或下载失败且无旧盘文件时返回原 URL。
-- `src/services/assetCache.ts`：真实 Tauri 运行时（`__TAURI_INTERNALS__.invoke` 可用且非 `__YEZI_DEMO_MOCK__`）下维护有界内存缓存（120 条 + 约 48MB 字符总量，FIFO）与同 URL 单飞；`useResolvedMarkdownImages` 首屏同步直填已缓存图片，未命中的可缓存图片（含 ≤5MB 的 `.gif`）置 1×1 透明占位并把原址暂存于 `data-yezi-src`（`srcset` 暂存于 `data-yezi-srcset` 并摘除），再以并发 4 解析回填（200ms 节流批量刷新）；后端失败或返回非 `data:` 时保持透明占位且不回填远端 URL。README（`useDetailReadme`）、已安装页 `ChangelogDrawer` 与广场讨论区 `DiscussionMarkdown` 共用该 Hook。jsdom 单测与官网 Demo 原样直出。
-- `<AppIcon>`：真实 Tauri 运行时下，远端 http(s) 图标未命中 `data:` 且后端 `get_or_fetch_icon` 不在失败退避期时，只渲染空底板、不挂远端 `<img>`，由后端单飞读盘/下载后经 `subscribeIconDataReady` 切入 `data:`；后端失败（含返回非 `data:`）即设退避并唤醒等待组件，直接定格首字母徽章且不重复请求后端、不回退 WebView 直连 `<img>`。
-- `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `resolveCachedAssetUri`（即 `fetch_or_cache_asset_url`，30 天落盘）渲染；等待、无头像、后端失败或加载失败均显示首字母圆形徽章。
+- `yezi-core` `github::asset_fetch::fetch_or_cache_asset_inner`（经 `DetailFacade::fetch_or_cache_asset` 暴露给 GPUI）在命中 `cache/assets/` 有效文件、304 复验、离线旧文件兜底或新下载落盘后，返回经魔数校验的本地磁盘绝对路径 `PathBuf`；动态徽章（`shields.io` / `shields` / `camo` / `badge` / `workflow` 且扩展名在白名单内）改走 `DynamicAssetCache` + `<data_dir>/cache/assets-dynamic/` 短时临时代理（5 分钟 TTL、256 条 / 8 MiB 上限、同键单飞去重、原子落盘 `.tmp` -> `<stem>.<ext>`，淘汰/过期/启动期 `purge_dynamic_asset_dir` 清理，**绝不写入 `asset_cache` SQLite 表或 30 天 `cache/assets/` 持久池**）；非白名单扩展名、超过 5 MiB、非图片字节或下载失败时返回 `Err`，绝不向 GPUI 图像管线透传远端 URL。
+- `yezi-gpui` `AssetImageCache` 维护有界内存 LRU（120 条）与同 URL 单飞，并对动态徽章条目附加与后端一致的 5 分钟过期时间戳（过期或磁盘文件被清理后自动失效并重拉）；`is_local_image_path` 铁律与 `static_guard_adr0025_forbids_remote_img_urls_and_gpui_http_client` 静态守卫禁止任何 `http(s)://` / `data:` / `asset://` 传入 `gpui::img()`。README（`AppDetailModal`）、广场讨论（`MarkdownView`）、`ShareBadgeModal` 预览图及 `<CachedAvatar>` 均经 `AssetImageCache` 读取本地 `PathBuf` 渲染，未命中或失败时渲染本地占位/仿制徽章。
+- `<AppIcon>`：远端 `http(s)` 图标未命中本地缓存且 `IconStore` 不在失败退避期时，仅渲染占位底板、不挂远端 `<img>`，由后端 `icons().get_or_fetch_icon` 单飞读盘/下载并经 `CoreEvent::IconReady` 切入本地 `PathBuf`；失败即设退避并定格首字母徽章。
+- `<CachedAvatar>`：侧栏账号胶囊、设置页账号卡与开发者主页弹窗的 GitHub 头像经 `AssetImageCache`（`fetch_or_cache_asset`，30 天落盘）渲染；等待、无头像、后端失败或加载失败均显示首字母圆形徽章。
 
 ## 3. 后果
 

@@ -425,6 +425,11 @@ async fn resolve_github_detail(
     };
     let release_endpoint =
         crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
+    let req_started_secs = crate::now_secs();
+    if is_force {
+        crate::github::readme_fetch::invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
+    }
+    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
     let (prefetch, cached_detail) = if is_force {
         (Default::default(), None)
     } else {
@@ -434,6 +439,9 @@ async fn resolve_github_detail(
             db.get_app_detail(clean_id, None).ok().flatten(),
         )
     };
+    let prev_version = cached_detail
+        .as_ref()
+        .map(|c| c.core.latest_version.clone());
 
     let mut out = match state
         .catalog
@@ -454,6 +462,27 @@ async fn resolve_github_detail(
 
     let now = crate::now_secs();
     out.detail.cached_at = Some(now);
+    // 并发竞态兜底：若 `get_readme_variants` 在本次详情网络请求期间先一步完成（且未触发失效/TTL=0），
+    // 落盘前从内存备忘回填变体，避免 `upsert_app_detail` 把 `readme_variants_json` 覆写为 NULL。
+    if !is_force
+        && out.detail.readme_variants.is_none()
+        && out.detail.is_stale != Some(true)
+        && crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+    {
+        let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
+        if ttl_secs > 0 {
+            let version_changed =
+                prev_version.as_deref() != Some(out.detail.core.latest_version.as_str());
+            let min_written_at = version_changed.then_some(req_started_secs);
+            if let Some(memo) = crate::github::readme_fetch::cached_readme_variants_since(
+                clean_id,
+                ttl_secs,
+                min_written_at,
+            ) {
+                out.detail.readme_variants = Some(memo);
+            }
+        }
+    }
     let (persisted, db_ms) = persist_github_detail(
         state,
         clean_id,
@@ -1285,6 +1314,71 @@ pub(crate) fn cached_release_published_at(
     let ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let payload = state.db().ok()?.get_cached_payload(&ep).ok().flatten()?;
     release_published_at_from_payload(&payload, version)
+}
+
+/// 按需解析 README 多语言变体：`force_refresh` 跳过 DB 与内存备忘直探远端；
+/// 非强制且 `detail_ttl_secs > 0` 时复用 TTL 内 `app_details` / 内存备忘；
+/// 在途期间若被强制刷新或 OAuth 吊销失效，跳过缓存与 DB 回填，防止旧结果回流。
+pub async fn resolve_readme_variants(
+    state: &AppState,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    if force_refresh {
+        if let Ok(coords) = state.catalog.get_repo_coordinates(clean_id) {
+            crate::github::readme_fetch::invalidate_readme_cache(
+                &coords.owner,
+                &coords.repo,
+                clean_id,
+            );
+        } else {
+            crate::github::readme_fetch::invalidate_readme_cache("", "", clean_id);
+        }
+    }
+    let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
+    if !force_refresh && ttl_secs > 0 {
+        if let Ok(db) = state.db() {
+            if let Ok(Some(cached)) = db.get_app_detail(clean_id, Some(ttl_secs)) {
+                if let Some(variants) = cached.readme_variants {
+                    if !variants.is_empty() {
+                        return Ok(variants);
+                    }
+                }
+            }
+            if let Some(variants) =
+                crate::github::readme_fetch::cached_readme_variants_since(clean_id, ttl_secs, None)
+            {
+                let _ = db.update_detail_readme_variants(clean_id, &variants);
+                return Ok(variants);
+            }
+        }
+    }
+
+    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
+    let token = state.active_github_token();
+    let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
+    let variants = state
+        .catalog
+        .fetch_readme_variants(
+            clean_id,
+            token.as_deref(),
+            sources.github_api_base,
+            Some(fetch_ttl),
+        )
+        .await?;
+
+    if crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+        && !variants.is_empty()
+    {
+        if ttl_secs > 0 {
+            crate::github::readme_fetch::store_readme_variants_memo(clean_id, &variants, ttl_secs);
+        }
+        if let Ok(db) = state.db() {
+            let _ = db.update_detail_readme_variants(clean_id, &variants);
+        }
+    }
+    Ok(variants)
 }
 
 #[cfg(test)]

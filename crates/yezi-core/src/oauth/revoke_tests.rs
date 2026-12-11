@@ -317,6 +317,43 @@ fn auth_expired_401_purges_private_details_repo_etags_and_search_etags() {
 }
 
 #[test]
+fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
+    let variants = vec![crate::models::ReadmeVariant {
+        lang: "en-US".to_string(),
+        path: "README.md".to_string(),
+        markdown: "# Private Secret".to_string(),
+    }];
+
+    for reason in [RevokeReason::ManualLogout, RevokeReason::AuthExpired401] {
+        let db = Database::open_in_memory().unwrap();
+        seed_private_and_public_caches(&db, Some("ghp_fallback_pat"));
+        let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
+        crate::github::readme_fetch::store_readme_variants_memo("org/secret", &variants, 3600);
+        let epoch_before = crate::github::readme_fetch::current_readme_epoch("org/secret");
+        assert!(crate::github::readme_fetch::cached_readme_variants_since(
+            "org/secret",
+            3600,
+            None
+        )
+        .is_some());
+
+        revoke_oauth_session(&db, &cache, reason).unwrap();
+        assert!(
+            crate::github::readme_fetch::cached_readme_variants_since("org/secret", 3600, None)
+                .is_none(),
+            "README_VARIANTS_MEMO must be purged on {:?}",
+            reason
+        );
+        assert!(
+            crate::github::readme_fetch::current_readme_epoch("org/secret") > epoch_before,
+            "epoch must advance on {:?}",
+            reason
+        );
+    }
+}
+
+#[test]
 fn persist_detail_bundle_persists_is_private_and_roundtrips_json() {
     let db = Database::open_in_memory().unwrap();
     let detail = sample_detail("org/private-app", false);
