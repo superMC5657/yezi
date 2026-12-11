@@ -644,9 +644,8 @@ impl Database {
         )
     }
 
-    /// v10 → v11：双分支兼容收口。
-    /// `main`（Tauri v0.2.5–v0.2.7）用 v10 新增 `install_scope`，`gpui` preview 用 v10 新增 `ui_prefs`；
-    /// 此迁移幂等确保二者同时存在，使两条 v10 支路均无损汇聚至 v11。
+    /// v10 → v11：幂等确保 `installed_apps.install_scope` 列与 `ui_prefs` 表同时存在。
+    /// 已发布的 v10 数据库可能只具备其中之一（两种 v10 布局见 ADR-0035），故两者都按需补齐。
     fn migrate_v10_to_v11(&self) -> Result<()> {
         self.ensure_column(
             "installed_apps",

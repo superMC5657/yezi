@@ -1,4 +1,4 @@
-use crate::models::InstalledApp;
+use crate::models::{InstallScope, InstalledApp};
 use crate::scanner::scan_dirs::{self, CustomScanDirEntry};
 use crate::scanner::NodePm;
 use crate::AppState;
@@ -168,6 +168,16 @@ fn normalize_node_pm_install_path(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// 按纳管来源确定的安装记录字段。
+struct ImportedFields {
+    install_method: String,
+    install_scope: InstallScope,
+    install_path: String,
+    asset_name: String,
+    asset_sha256: String,
+    uninstall_command: Option<String>,
+}
+
 /// 预校验全部入站 `app_id` 并在未持有 SQLite 锁的前提下完成目录元数据查询与
 /// 文件系统/注册表 `installed_at` 探测；任意 ID 非法立即中止，不产生部分写入。
 fn prepare_import_records(
@@ -190,69 +200,51 @@ fn prepare_import_records(
     for (app_id, kind, req) in validated {
         let (icon, icon_bg) = lookup_icon(&app_id);
         let raw_install_path = req.install_path.unwrap_or_default();
-        let (
-            install_method,
-            install_scope,
-            install_path,
-            asset_name,
-            asset_sha256,
-            uninstall_command,
-        ) = match kind {
+        let fields = match kind {
             ImportKind::NodePm { pm, pkg } => {
                 let uninst = req
                     .uninstall_command
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| pm.manual_uninstall_command(&pkg));
-                (
-                    pm.as_method().to_string(),
-                    Some(crate::installer::InstallScope::NodePm),
-                    normalize_node_pm_install_path(&raw_install_path),
-                    pkg,
-                    "package_manager_managed".to_string(),
-                    Some(uninst),
-                )
+                ImportedFields {
+                    install_method: pm.as_method().to_string(),
+                    install_scope: InstallScope::NodePm,
+                    install_path: normalize_node_pm_install_path(&raw_install_path),
+                    asset_name: pkg,
+                    asset_sha256: "package_manager_managed".to_string(),
+                    uninstall_command: Some(uninst),
+                }
             }
-            ImportKind::Portable => (
-                "portable_zip".to_string(),
-                Some(crate::installer::InstallScope::YeziPortable),
-                raw_install_path,
-                "portable_detected".to_string(),
-                "system_verified".to_string(),
-                req.uninstall_command,
-            ),
-            ImportKind::System => {
-                let scope = if req
-                    .uninstall_command
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty())
-                {
-                    crate::installer::InstallScope::SystemInstaller
-                } else {
-                    crate::installer::InstallScope::ExternalInplace
-                };
-                (
-                    "system_import".to_string(),
-                    Some(scope),
-                    raw_install_path,
-                    "system_detected".to_string(),
-                    "system_verified".to_string(),
-                    req.uninstall_command,
-                )
-            }
+            ImportKind::Portable => ImportedFields {
+                install_method: "portable_zip".to_string(),
+                install_scope: InstallScope::YeziPortable,
+                install_path: raw_install_path,
+                asset_name: "portable_detected".to_string(),
+                asset_sha256: "system_verified".to_string(),
+                uninstall_command: req.uninstall_command,
+            },
+            ImportKind::System => ImportedFields {
+                install_method: "system_import".to_string(),
+                install_scope: InstallScope::for_system_import(req.uninstall_command.as_deref()),
+                install_path: raw_install_path,
+                asset_name: "system_detected".to_string(),
+                asset_sha256: "system_verified".to_string(),
+                uninstall_command: req.uninstall_command,
+            },
         };
         let installed_at = req
             .installed_at
             .or_else(|| {
-                if NodePm::from_method(&install_method).is_some() {
-                    crate::scanner::AppScanner::detect_path_installed_at(&install_path)
+                if fields.install_scope == InstallScope::NodePm {
+                    crate::scanner::AppScanner::detect_path_installed_at(&fields.install_path)
                 } else {
-                    resolve_installed_at(&req.app_name, &app_id, &install_path)
+                    resolve_installed_at(&req.app_name, &app_id, &fields.install_path)
                 }
             })
             .unwrap_or(now);
 
         let version_source =
-            if NodePm::from_method(&install_method).is_none() && req.version.trim().is_empty() {
+            if fields.install_scope != InstallScope::NodePm && req.version.trim().is_empty() {
                 crate::models::VersionSource::Manual
             } else {
                 crate::models::VersionSource::Auto
@@ -264,12 +256,12 @@ fn prepare_import_records(
             version: req.version,
             version_source,
             installed_at,
-            install_method,
-            install_scope,
-            install_path,
-            asset_name,
-            asset_sha256,
-            uninstall_command,
+            install_method: fields.install_method,
+            install_scope: Some(fields.install_scope),
+            install_path: fields.install_path,
+            asset_name: fields.asset_name,
+            asset_sha256: fields.asset_sha256,
+            uninstall_command: fields.uninstall_command,
             icon,
             icon_bg,
         });

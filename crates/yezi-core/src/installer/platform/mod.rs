@@ -22,16 +22,6 @@ impl InstallOutcome {
     }
 }
 
-/// 判断是否属于用户主动取消安装流程（SSOT，卸载侧同步复用）。
-pub(crate) fn is_user_cancellation(reason: &str) -> bool {
-    reason.contains("用户取消")
-        || reason.contains("被取消")
-        || reason.contains("安装已中止")
-        || reason.contains("cancelled")
-        || reason.contains("canceled")
-        || reason.contains("1602")
-}
-
 /// argv 统一执行入口：deb/rpm/pkg/dmg 共用，防空 argv 索引越界 panic。
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn run_argv(argv: &[String]) -> Result<std::process::ExitStatus, String> {

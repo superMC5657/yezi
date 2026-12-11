@@ -321,22 +321,9 @@ impl InstallerFacade {
 
     pub async fn install_app(
         &self,
-        app_id: &str,
-        asset_name: Option<&str>,
-        custom_install_dir: Option<&Path>,
-        allow_unverified: bool,
-        mode: Option<crate::models::InstallMode>,
+        req: crate::installer::InstallRequest,
     ) -> AppResult<InstalledApp> {
-        super::installer_install::install_app(
-            &self.events,
-            &self.state,
-            app_id.to_string(),
-            asset_name.map(str::to_string),
-            custom_install_dir.map(Path::to_path_buf),
-            allow_unverified,
-            mode,
-        )
-        .await
+        super::installer_install::install_app(&self.events, &self.state, req).await
     }
 
     pub async fn download_asset(

@@ -59,22 +59,19 @@ impl AppStore {
         cx.notify();
 
         let id_owned = app_id.to_string();
-        let asset_for_core = asset_name.clone();
-        let dir_for_core = custom_install_dir.clone();
-        let install_mode = install_mode_for_update_flag(is_update);
+        let request = yezi_core::installer::InstallRequest {
+            app_id: id_owned.clone(),
+            asset_name: asset_name.clone(),
+            custom_install_dir: custom_install_dir
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            allow_unverified,
+            mode: install_mode_for_update_flag(is_update),
+        };
         spawn_core(
             cx,
             async move {
-                let res = core
-                    .installer()
-                    .install_app(
-                        &id_owned,
-                        asset_for_core.as_deref(),
-                        dir_for_core.as_deref(),
-                        allow_unverified,
-                        Some(install_mode),
-                    )
-                    .await;
+                let res = core.installer().install_app(request).await;
                 let installed = if res.is_ok() {
                     core.installer().get_installed_apps().await.ok()
                 } else {
@@ -377,17 +374,12 @@ impl AppStore {
                 let mut unverified: Vec<(String, String)> = Vec::new();
                 let mut outcomes: Vec<(String, BatchItemOutcome)> = Vec::new();
                 for item in &targets {
-                    match core
-                        .installer()
-                        .install_app(
-                            &item.app_id,
-                            None,
-                            None,
-                            false,
-                            Some(yezi_core::models::InstallMode::Update),
-                        )
-                        .await
-                    {
+                    let request = yezi_core::installer::InstallRequest {
+                        app_id: item.app_id.clone(),
+                        mode: yezi_core::models::InstallMode::Update,
+                        ..Default::default()
+                    };
+                    match core.installer().install_app(request).await {
                         Ok(_) => {
                             success_count += 1;
                             outcomes.push((item.app_id.clone(), BatchItemOutcome::Succeeded));
@@ -559,13 +551,13 @@ impl AppStore {
                 };
                 self.start_download_only(&raw_id, asset_name, meta, cx);
             }
-            crate::stores::DownloadTaskMode::Update => self.apply_update(&raw_id, cx),
-            crate::stores::DownloadTaskMode::Install => {
+            crate::stores::DownloadTaskMode::Install | crate::stores::DownloadTaskMode::Update => {
+                let is_update = task.mode == crate::stores::DownloadTaskMode::Update;
                 self.install_app_with_options(
                     &raw_id,
-                    None,
+                    task.requested_asset,
                     task.custom_install_dir,
-                    false,
+                    is_update,
                     false,
                     cx,
                 );

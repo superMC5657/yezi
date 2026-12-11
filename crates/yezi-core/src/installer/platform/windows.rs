@@ -114,7 +114,7 @@ pub(crate) async fn shell_execute_open_wait(
 
 /// Windows MSI 安装体。
 #[cfg(target_os = "windows")]
-pub async fn install_msi(installer_path: &Path, app_id: &str) -> Result<InstallOutcome, String> {
+pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
     let silent_status = tokio::process::Command::new("msiexec.exe")
         .env("MSIFASTINSTALL", "7")
@@ -133,7 +133,7 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> Result<InstallO
 
     let code = silent_status.code().unwrap_or(-1);
     if code == 1602 {
-        return Err("用户取消了 MSI 安装向导".to_string());
+        return Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"));
     }
 
     let mut ev = crate::z_log::WideEvent::new("installer", "msi silent fallback");
@@ -160,16 +160,16 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> Result<InstallO
     } else {
         let fb_code = fallback_status.code().unwrap_or(-1);
         if fb_code == 1602 {
-            Err("用户取消了 MSI 安装向导".to_string())
+            Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"))
         } else {
-            Err(format!("MSI 安装未能成功完成 (退出代码: {})", fb_code))
+            Err(format!("MSI 安装未能成功完成 (退出代码: {})", fb_code).into())
         }
     }
 }
 
 /// Windows SetupExe 安装体。
 #[cfg(target_os = "windows")]
-pub async fn install_setup_exe(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
     let setup_kind = sniff_setup_kind_from_file(installer_path);
     let silent_args = silent_args_for_setup_kind(&setup_kind);
@@ -190,21 +190,21 @@ pub async fn install_setup_exe(installer_path: &Path) -> Result<InstallOutcome, 
     } else {
         let code = status.code().unwrap_or(-1);
         if code == 1602 || code == 1 || code == 2 {
-            Err(format!(
+            Err(crate::AppError::cancelled(format!(
                 "用户取消了安装向导或安装已中止 (退出代码: {})",
                 code
-            ))
+            )))
         } else {
-            Err(format!("安装程序未能成功完成 (退出代码: {})", code))
+            Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
         }
     }
 }
 
 /// Windows MSIX / MSIXBundle 安装体（经 `ShellExecuteExW("open")` 调起系统 App Installer）。
 #[cfg(target_os = "windows")]
-pub async fn install_msix(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     if !installer_path.is_file() {
-        return Err(format!("MSIX 安装包不存在: {}", installer_path.display()));
+        return Err(format!("MSIX 安装包不存在: {}", installer_path.display()).into());
     }
     let ext = installer_path
         .extension()
@@ -212,10 +212,7 @@ pub async fn install_msix(installer_path: &Path) -> Result<InstallOutcome, Strin
         .unwrap_or("")
         .to_ascii_lowercase();
     if ext != "msix" && ext != "msixbundle" {
-        return Err(format!(
-            "非法的 MSIX 安装包扩展名: {}",
-            installer_path.display()
-        ));
+        return Err(format!("非法的 MSIX 安装包扩展名: {}", installer_path.display()).into());
     }
     let status =
         shell_execute_open_wait(&installer_path.to_string_lossy(), "MSIX 安装程序").await?;
@@ -224,19 +221,19 @@ pub async fn install_msix(installer_path: &Path) -> Result<InstallOutcome, Strin
     } else {
         let code = status.code().unwrap_or(-1);
         if code == 1602 || code == 1 || code == 2 {
-            Err(format!(
+            Err(crate::AppError::cancelled(format!(
                 "用户取消了 MSIX 安装或安装已中止 (退出代码: {})",
                 code
-            ))
+            )))
         } else {
-            Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code))
+            Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code).into())
         }
     }
 }
 
 /// 直接以资产路径拉起安装进程（`.msix`/`.msixbundle` 自动转交 `install_msix`）。
 #[cfg(target_os = "windows")]
-pub async fn install_fallback_default(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_fallback_default(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let lower = installer_path.to_string_lossy().to_ascii_lowercase();
     if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
         return install_msix(installer_path).await;
@@ -248,7 +245,7 @@ pub async fn install_fallback_default(installer_path: &Path) -> Result<InstallOu
     if status.success() {
         Ok(InstallOutcome::Installed("安装程序已处理完成".to_string()))
     } else {
-        Err("处理未正常完成".to_string())
+        Err("处理未正常完成".into())
     }
 }
 

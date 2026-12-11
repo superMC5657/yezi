@@ -1,6 +1,6 @@
 # ADR-0001: 采用 Tauri 2 与 React 19 + Fluent 矢量图标架构
 
-- **状态**: Superseded by [ADR-0035](0035-gpui-native-frontend-architecture.md)
+- **状态**: Superseded by [ADR-0036](0036-gpui-native-frontend-architecture.md)
 - **日期**: 2026-09-03
 - **决策者**: 架构与产品团队
 

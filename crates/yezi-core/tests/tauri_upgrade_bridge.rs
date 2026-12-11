@@ -227,7 +227,7 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
 }
 
 #[tokio::test]
-async fn tauri_v0_2_4_database_migrates_v9_to_v10_and_preserves_all_domain_data() {
+async fn tauri_v0_2_4_database_migrates_v9_to_v11_and_preserves_all_domain_data() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let db = stage_fixture(tmp.path());
 

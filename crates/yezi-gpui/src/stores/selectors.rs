@@ -779,10 +779,19 @@ pub fn select_favorites_view_apps(
     out
 }
 
+/// 已装记录是否为 Node 全局包（`npm` / `pnpm` / `yarn` / `bun`）：以 `install_scope` 为准，
+/// 缺失 `install_scope` 的存量记录回退按 `install_method` 判定。
+pub fn is_node_pm_app(app: &InstalledApp) -> bool {
+    match app.install_scope {
+        Some(scope) => scope == yezi_core::models::InstallScope::NodePm,
+        None => yezi_core::scanner::NodePm::from_method(&app.install_method).is_some(),
+    }
+}
+
 /// 已装记录能否直接「启动」：需有可执行安装路径，或为 Node 包管理器纳管的 CLI。
 pub fn installed_app_can_launch(app: &InstalledApp) -> bool {
     let path = app.install_path.trim().trim_matches('"');
-    !path.is_empty() || yezi_core::scanner::NodePm::from_method(&app.install_method).is_some()
+    !path.is_empty() || is_node_pm_app(app)
 }
 
 /// 按 canonical id 查找已装记录并判断能否启动。

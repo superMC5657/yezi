@@ -348,14 +348,6 @@ async fn execute_uninstallation_inner(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn is_portable_install_method(method: &str) -> bool {
-    matches!(
-        method,
-        "portable_zip" | "portable_tarball" | "portable_binary"
-    )
-}
-
 pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(owned_dir) else {
         return false;
@@ -738,12 +730,15 @@ mod tests {
 
     #[test]
     fn portable_method_covers_zip_tarball_and_binary() {
-        assert!(is_portable_install_method("portable_zip"));
-        assert!(is_portable_install_method("portable_tarball"));
-        assert!(is_portable_install_method("portable_binary"));
-        assert!(!is_portable_install_method("msi"));
-        assert!(!is_portable_install_method("setup_exe"));
-        assert!(!is_portable_install_method("system_import"));
+        let is_portable = |method: &str| {
+            crate::installer::AssetKind::from_str_opt(method).is_some_and(|k| k.is_portable())
+        };
+        assert!(is_portable("portable_zip"));
+        assert!(is_portable("portable_tarball"));
+        assert!(is_portable("Portable_Binary"));
+        assert!(!is_portable("msi"));
+        assert!(!is_portable("setup_exe"));
+        assert!(!is_portable("system_import"));
     }
 
     #[test]

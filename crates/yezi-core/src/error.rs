@@ -6,6 +6,7 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum AppErrorKind {
     UnverifiedChecksum,
+    Cancelled,
     InvalidInput,
     Database,
     Io,
@@ -22,6 +23,10 @@ pub enum AppError {
 
     #[error("unverified-asset-required: 该资产未提供官方 SHA-256 校验清单，无法验证文件完整性，已默认拒绝安装。可在确认弹窗了解风险后显式继续，或改用带 checksums 清单的版本 ({asset_name})")]
     UnverifiedChecksum { app_id: String, asset_name: String },
+
+    /// 用户主动取消（下载被取消、安装/卸载向导被关闭或中止）；文案保持人类可读原样。
+    #[error("{0}")]
+    Cancelled(String),
 
     #[error("{0}")]
     InvalidInput(String),
@@ -51,6 +56,10 @@ impl AppError {
         }
     }
 
+    pub fn cancelled(msg: impl Into<String>) -> Self {
+        Self::Cancelled(msg.into())
+    }
+
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::InvalidInput(msg.into())
     }
@@ -58,6 +67,7 @@ impl AppError {
     pub fn kind(&self) -> AppErrorKind {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
+            Self::Cancelled(_) => AppErrorKind::Cancelled,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
@@ -69,6 +79,10 @@ impl AppError {
 
     pub fn is_unverified_checksum(&self) -> bool {
         matches!(self, Self::UnverifiedChecksum { .. })
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled(_))
     }
 }
 

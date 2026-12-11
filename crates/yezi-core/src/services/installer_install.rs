@@ -1,5 +1,5 @@
 use crate::events::EventHub;
-use crate::installer::{InstallEngine, InstallMode, InstallRequest};
+use crate::installer::{InstallEngine, InstallRequest};
 use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
 
@@ -7,30 +7,23 @@ use crate::{AppResult, AppState};
 pub(crate) use crate::installer::engine::record_install_outcome;
 
 /// 安装/更新应用核心服务（在本实例信号作用域内执行，确保 401 吊销与限流事件路由到所属运行时）。
+/// 校验并规范化 `app_id`，空白的 `custom_install_dir` 视为未指定。
 pub async fn install_app(
     hub: &EventHub,
     state: &AppState,
-    app_id: String,
-    asset_name: Option<String>,
-    custom_install_dir: Option<std::path::PathBuf>,
-    allow_unverified: bool,
-    mode: Option<InstallMode>,
+    req: InstallRequest,
 ) -> AppResult<InstalledApp> {
     state
         .scope(async move {
-            let app_id = super::require_app_id(&app_id)?;
-            let custom_install_dir = custom_install_dir
-                .map(|p| p.to_string_lossy().into_owned())
-                .filter(|s| !s.trim().is_empty());
+            let app_id = super::require_app_id(&req.app_id)?;
+            let custom_install_dir = req.custom_install_dir.filter(|s| !s.trim().is_empty());
             InstallEngine::install_or_update(
                 hub,
                 state,
                 InstallRequest {
                     app_id,
-                    asset_name,
                     custom_install_dir,
-                    allow_unverified: Some(allow_unverified),
-                    mode: mode.unwrap_or(InstallMode::Auto),
+                    ..req
                 },
             )
             .await
@@ -103,13 +96,13 @@ mod unverified_gate_tests {
 
         let err = rt
             .installer()
-            .install_app(
-                "acme/unverified",
-                Some("app-setup.exe"),
-                None,
-                false,
-                Some(crate::models::InstallMode::Install),
-            )
+            .install_app(crate::installer::InstallRequest {
+                app_id: "acme/unverified".to_string(),
+                asset_name: Some("app-setup.exe".to_string()),
+                custom_install_dir: None,
+                allow_unverified: false,
+                mode: crate::models::InstallMode::Install,
+            })
             .await
             .expect_err(
                 "install_app must reject asset missing checksum when allow_unverified=false",

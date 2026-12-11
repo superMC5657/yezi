@@ -1,5 +1,6 @@
 //! 「我的应用」纯领域模型与筛选/统计/排序推导。
 
+use crate::stores::selectors::is_node_pm_app;
 use crate::stores::DownloadTaskItem;
 use std::collections::HashMap;
 use yezi_core::forge::canonical_lookup_id;
@@ -54,18 +55,10 @@ impl InstalledSortOrder {
     }
 }
 
-/// 判断安装方式是否来自 Node 全局包管理器（`npm` / `pnpm` / `yarn` / `bun`）。
-pub fn is_node_pm_source(install_method: &str) -> bool {
-    matches!(
-        install_method.trim().to_ascii_lowercase().as_str(),
-        "npm" | "pnpm" | "yarn" | "bun"
-    )
-}
-
 /// 判断已安装应用版本号是否允许手动内联编辑：
 /// Node 全局包与静态自动识别（non-empty `VersionSource::Auto`）不可手改。
 pub fn is_installed_version_editable(app: &InstalledApp) -> bool {
-    if is_node_pm_source(&app.install_method) {
+    if is_node_pm_app(app) {
         return false;
     }
     if app.version.trim().is_empty() {

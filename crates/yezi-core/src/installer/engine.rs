@@ -14,7 +14,9 @@ use crate::release_assets::{DetectedOs, TargetHost};
 use crate::repositories::DetailSources;
 use crate::{AppResult, AppState};
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 /// 基于规范小写 `app_id` 的并发互斥锁注册表，防止同一应用安装/更新/卸载并发踩踏。
@@ -53,14 +55,44 @@ impl InstallLockRegistry {
     }
 }
 
-/// 统一安装/更新请求。
-#[derive(Debug, Clone)]
+/// 统一安装/更新请求（`InstallerFacade::install_app` 的唯一入参）。
+///
+/// `asset_name` 为空时由规划器自动选包；`custom_install_dir` 仅作用于新装便携目录；
+/// `allow_unverified` 仅在用户于安全门禁中显式确认后为 `true`。
+#[derive(Debug, Clone, Default)]
 pub struct InstallRequest {
     pub app_id: String,
     pub asset_name: Option<String>,
     pub custom_install_dir: Option<String>,
-    pub allow_unverified: Option<bool>,
+    pub allow_unverified: bool,
     pub mode: InstallMode,
+}
+
+/// 外部安装器执行入口（MSI / SetupExe / MSIX / DMG / PKG / deb / rpm），
+/// 以函数指针注入使引擎全链路测试无需真正拉起系统安装程序。
+pub(crate) type ExternalInstallerRunner =
+    for<'a> fn(
+        &'a Path,
+        &'a AssetKind,
+        &'a str,
+    ) -> Pin<Box<dyn Future<Output = AppResult<()>> + Send + 'a>>;
+
+/// 引擎运行环境：目标宿主平台与外部安装器执行入口。
+#[derive(Clone, Copy)]
+pub(crate) struct EngineEnv {
+    pub host: TargetHost,
+    pub run_external_installer: ExternalInstallerRunner,
+}
+
+impl From<TargetHost> for EngineEnv {
+    fn from(host: TargetHost) -> Self {
+        Self {
+            host,
+            run_external_installer: |path, kind, app_id| {
+                Box::pin(run_external_installer(path, kind, app_id))
+            },
+        }
+    }
 }
 
 /// 将安装阶段结果写回 [`crate::installer::DownloadRegistry`] 终态，避免快照永久停留在 `installing`。
@@ -139,14 +171,15 @@ impl InstallEngine {
         res.map(|(hit, _)| hit)
     }
 
-    /// 核心编排实现（注入可选 `EventHub`、`DetailSources` 与 `TargetHost`，供全链路集成回归测试直接驱动）。
+    /// 核心编排实现（注入可选 `EventHub`、`DetailSources` 与 [`EngineEnv`]，供全链路集成回归测试直接驱动）。
     pub(crate) async fn install_or_update_with_sources(
         hub: Option<&EventHub>,
         state: &AppState,
         sources: DetailSources<'_>,
         req: InstallRequest,
-        host: TargetHost,
+        env: impl Into<EngineEnv>,
     ) -> AppResult<InstalledApp> {
+        let env = env.into();
         let _lock = state.install_locks.try_acquire(&req.app_id)?;
         let started = std::time::Instant::now();
         let trace = crate::z_log::new_trace_id();
@@ -154,7 +187,7 @@ impl InstallEngine {
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
-        let res = Self::install_or_update_inner(hub, state, sources, &req, host).await;
+        let res = Self::install_or_update_inner(hub, state, sources, &req, env).await;
         match &res {
             Ok(installed) => {
                 let mut ev =
@@ -171,7 +204,7 @@ impl InstallEngine {
                     .field("t", &trace);
                 ev.info();
             }
-            Err(e) if platform::is_user_cancellation(&e.to_string()) => {
+            Err(e) if e.is_cancelled() => {
                 let mut ev = crate::z_log::WideEvent::new("installer", "install cancelled")
                     .with_started(started);
                 ev.field("id", &req.app_id)
@@ -196,8 +229,9 @@ impl InstallEngine {
         state: &AppState,
         sources: DetailSources<'_>,
         req: &InstallRequest,
-        host: TargetHost,
+        env: EngineEnv,
     ) -> AppResult<InstalledApp> {
+        let host = env.host;
         let (existing, custom_portable_dir, custom_scan_dirs) = {
             let db = state.db()?;
             let existing = db
@@ -290,11 +324,7 @@ impl InstallEngine {
         )
         .await?;
 
-        download::check_unverified_asset_gate(
-            &req.app_id,
-            &asset,
-            req.allow_unverified.unwrap_or(false),
-        )?;
+        download::check_unverified_asset_gate(&req.app_id, &asset, req.allow_unverified)?;
 
         let custom_download_dir = download::resolve_download_dir(state);
         let (dest_path, actual_sha256) = download::download_asset_with_fallback(
@@ -304,7 +334,61 @@ impl InstallEngine {
             &asset,
             custom_download_dir.as_deref(),
         )
-        .await?;
+        .await
+        .map_err(download::into_app_error)?;
+
+        let checksum_verified = asset
+            .sha256
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+        // 下载完成后的每一步（嗅探、规划、执行、落库）失败都必须把注册表快照写成终态 `error`，
+        // 否则快照会停留在下载器写下的 `verified` / `completed_unverified`。
+        let outcome = Self::install_downloaded(
+            hub,
+            state,
+            req,
+            env,
+            DownloadedAsset {
+                detail: &detail,
+                asset: &asset,
+                dest_path: &dest_path,
+                actual_sha256,
+            },
+            PlanContext {
+                effective_mode,
+                existing: existing.as_ref(),
+                existing_layout: &existing_layout,
+                portable_dir: custom_portable_dir.as_deref(),
+            },
+        )
+        .await;
+        record_install_outcome(state, &req.app_id, &asset.name, checksum_verified, &outcome);
+        outcome
+    }
+
+    /// 下载完成后的安装阶段：PE 嗅探 → 构建规划 → 执行策略 → 落库。
+    async fn install_downloaded(
+        hub: Option<&EventHub>,
+        state: &AppState,
+        req: &InstallRequest,
+        env: EngineEnv,
+        downloaded: DownloadedAsset<'_>,
+        ctx: PlanContext<'_>,
+    ) -> AppResult<InstalledApp> {
+        let host = env.host;
+        let DownloadedAsset {
+            detail,
+            asset,
+            dest_path,
+            actual_sha256,
+        } = downloaded;
+        let PlanContext {
+            effective_mode,
+            existing,
+            existing_layout,
+            portable_dir,
+        } = ctx;
 
         // Windows .exe 下载后执行 PE 签名与 CUI 子系统嗅探
         let exe_disposition = if host.os == DetectedOs::Windows
@@ -312,7 +396,7 @@ impl InstallEngine {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         {
-            let path_for_sniff = dest_path.clone();
+            let path_for_sniff = dest_path.to_path_buf();
             let raw_kind = AssetKind::from_str_opt(&asset.kind).unwrap_or(AssetKind::SetupExe);
             let fname = asset.name.clone();
             let inspection =
@@ -322,7 +406,7 @@ impl InstallEngine {
                 &raw_kind,
                 &inspection,
                 effective_mode,
-                &existing_layout,
+                existing_layout,
             ))
         } else {
             None
@@ -344,12 +428,12 @@ impl InstallEngine {
         let install_plan = plan::build_install_plan(plan::PlanInput {
             app_id: &detail.core.id,
             mode: effective_mode,
-            layout: &existing_layout,
-            asset: &asset,
+            layout: existing_layout,
+            asset,
             exe_disposition,
             host,
             custom_install_dir: req.custom_install_dir.as_deref(),
-            portable_dir: custom_portable_dir.as_deref(),
+            portable_dir,
             default_macos_apps_dir: mac_default_dir.as_deref(),
             explicit_asset_selected: req.asset_name.is_some(),
         })
@@ -369,107 +453,95 @@ impl InstallEngine {
             installing_payload.emit(hub);
         }
 
-        let checksum_verified = asset
-            .sha256
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-
-        let outcome: AppResult<InstalledApp> = async {
-            let before_static_ver = match (&existing, &install_plan.strategy) {
-                (
-                    Some(ex),
-                    InstallStrategy::ExternalInstaller {
-                        kind,
-                        verify_static_version: true,
-                        ..
-                    },
-                ) if ex.version_source == VersionSource::Auto && !ex.version.trim().is_empty() => {
-                    let path = ex.install_path.clone();
-                    let pkg_names = linux_package_candidates(
-                        state,
-                        &detail.core.id,
-                        &detail.core.repo,
-                        &detail.core.name,
-                    );
-                    let kind_c = kind.clone();
-                    super::run_blocking(move || {
-                        read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                }
-                _ => None,
-            };
-
-            let exec_res = Self::execute_plan(
-                state,
-                &detail,
-                &asset,
-                &dest_path,
-                &install_plan,
-                existing.as_ref(),
-                before_static_ver.as_deref(),
-                req.custom_install_dir.as_deref(),
-            )
-            .await?;
-
-            let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
-            let uninstall_command = if final_scope == InstallScope::ExternalInplace {
-                existing
-                    .as_ref()
-                    .and_then(|ex| ex.uninstall_command.clone())
-            } else if final_scope == InstallScope::YeziPortable
-                || final_scope == InstallScope::MacosApp
-            {
-                None
-            } else {
-                let (id, name, path, prev_cmd) = (
-                    detail.core.id.clone(),
-                    detail.core.name.clone(),
-                    exec_res.install_path.clone(),
-                    existing.as_ref().and_then(|e| e.uninstall_command.clone()),
+        let before_static_ver = match (existing, &install_plan.strategy) {
+            (
+                Some(ex),
+                InstallStrategy::ExternalInstaller {
+                    kind,
+                    verify_static_version: true,
+                    ..
+                },
+            ) if ex.version_source == VersionSource::Auto && !ex.version.trim().is_empty() => {
+                let path = ex.install_path.clone();
+                let pkg_names = linux_package_candidates(
+                    state,
+                    &detail.core.id,
+                    &detail.core.repo,
+                    &detail.core.name,
                 );
+                let kind_c = kind.clone();
                 super::run_blocking(move || {
-                    paths::resolve_uninstaller_command(&name, &id, &path, prev_cmd.as_deref())
+                    read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
                 })
-                .await?
-            };
-
-            let installed_app = InstalledApp {
-                app_id: detail.core.id.clone(),
-                app_name: detail.core.name.clone(),
-                version: exec_res
-                    .override_version
-                    .unwrap_or_else(|| detail.core.latest_version.clone()),
-                version_source: VersionSource::Auto,
-                installed_at: crate::now_secs(),
-                install_method: install_plan.target_method,
-                install_scope: Some(final_scope),
-                install_path: exec_res.install_path,
-                asset_name: asset.name.clone(),
-                asset_sha256: actual_sha256,
-                uninstall_command,
-                icon: Some(detail.core.icon.clone()),
-                icon_bg: Some(detail.core.icon_bg.clone()),
-            };
-
-            {
-                let db = state.db()?;
-                managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;
+                .await
+                .ok()
+                .flatten()
             }
+            _ => None,
+        };
 
-            Ok(installed_app)
+        let exec_res = Self::execute_plan(
+            state,
+            env,
+            detail,
+            asset,
+            dest_path,
+            &install_plan,
+            existing,
+            before_static_ver.as_deref(),
+            req.custom_install_dir.as_deref(),
+        )
+        .await?;
+
+        let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
+        let uninstall_command = if final_scope == InstallScope::ExternalInplace {
+            existing.and_then(|ex| ex.uninstall_command.clone())
+        } else if final_scope == InstallScope::YeziPortable || final_scope == InstallScope::MacosApp
+        {
+            None
+        } else {
+            let (id, name, path, prev_cmd) = (
+                detail.core.id.clone(),
+                detail.core.name.clone(),
+                exec_res.install_path.clone(),
+                existing.and_then(|e| e.uninstall_command.clone()),
+            );
+            super::run_blocking(move || {
+                paths::resolve_uninstaller_command(&name, &id, &path, prev_cmd.as_deref())
+            })
+            .await?
+        };
+
+        let installed_app = InstalledApp {
+            app_id: detail.core.id.clone(),
+            app_name: detail.core.name.clone(),
+            version: exec_res
+                .override_version
+                .unwrap_or_else(|| detail.core.latest_version.clone()),
+            version_source: VersionSource::Auto,
+            installed_at: crate::now_secs(),
+            install_method: install_plan.target_method,
+            install_scope: Some(final_scope),
+            install_path: exec_res.install_path,
+            asset_name: asset.name.clone(),
+            asset_sha256: actual_sha256,
+            uninstall_command,
+            icon: Some(detail.core.icon.clone()),
+            icon_bg: Some(detail.core.icon_bg.clone()),
+        };
+
+        {
+            let db = state.db()?;
+            managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;
         }
-        .await;
 
-        record_install_outcome(state, &req.app_id, &asset.name, checksum_verified, &outcome);
-        outcome
+        Ok(installed_app)
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn execute_plan(
         state: &AppState,
+        env: EngineEnv,
         detail: &crate::models::AppDetail,
         asset: &crate::models::ReleaseAsset,
         dest_path: &Path,
@@ -477,14 +549,14 @@ impl InstallEngine {
         existing: Option<&InstalledApp>,
         before_static_ver: Option<&str>,
         custom_install_dir: Option<&str>,
-    ) -> Result<StrategyExecutionResult, String> {
+    ) -> AppResult<StrategyExecutionResult> {
         let app_id = detail.core.id.clone();
         let app_name = detail.core.name.clone();
         let repo = detail.core.repo.clone();
 
         match &install_plan.strategy {
             InstallStrategy::NodePmUpgrade => {
-                Err("内部规划状态异常：Node 全局包升级应在下载前分流".to_string())
+                Err("内部规划状态异常：Node 全局包升级应在下载前分流".into())
             }
             InstallStrategy::InPlaceSingleBinary { target_file } => {
                 let src = dest_path.to_path_buf();
@@ -740,7 +812,7 @@ impl InstallEngine {
                 existing_install_path,
                 verify_static_version,
             } => {
-                run_external_installer(dest_path, kind, &app_id).await?;
+                (env.run_external_installer)(dest_path, kind, &app_id).await?;
 
                 let mut probed = {
                     let (id, name, repo_c) = (app_id.clone(), app_name.clone(), repo.clone());
@@ -843,6 +915,22 @@ impl InstallEngine {
             }
         }
     }
+}
+
+/// 已下载并通过完整性校验的资产及其来源详情。
+struct DownloadedAsset<'a> {
+    detail: &'a crate::models::AppDetail,
+    asset: &'a crate::models::ReleaseAsset,
+    dest_path: &'a Path,
+    actual_sha256: String,
+}
+
+/// 规划阶段所需的既有安装上下文。
+struct PlanContext<'a> {
+    effective_mode: InstallMode,
+    existing: Option<&'a InstalledApp>,
+    existing_layout: &'a InstalledLayout,
+    portable_dir: Option<&'a str>,
 }
 
 struct StrategyExecutionResult {
@@ -972,7 +1060,7 @@ async fn run_external_installer(
     installer_path: &Path,
     kind: &AssetKind,
     app_id: &str,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let outcome = match kind {
         AssetKind::Msi => {
             #[cfg(target_os = "windows")]
@@ -1072,7 +1160,8 @@ async fn run_external_installer(
             }
         }
     };
-    outcome.into_result().map(|_| ())
+    outcome.into_result()?;
+    Ok(())
 }
 
 #[cfg(test)]

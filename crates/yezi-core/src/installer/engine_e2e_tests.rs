@@ -1,4 +1,4 @@
-use super::engine::{InstallEngine, InstallRequest};
+use super::engine::{EngineEnv, InstallEngine, InstallRequest};
 use super::inplace;
 use super::plan::{
     build_install_plan, inspect_existing_layout, InstallStrategy, InstalledLayout,
@@ -7,7 +7,7 @@ use super::plan::{
 use super::{AssetKind, InstallMode, InstallScope};
 use crate::db::Database;
 use crate::github::CatalogService;
-use crate::models::{InstalledApp, ReleaseAsset, VersionSource};
+use crate::models::{DownloadState, InstalledApp, ReleaseAsset, VersionSource};
 use crate::release_assets::vocab::{DetectedArch, DetectedOs};
 use crate::release_assets::TargetHost;
 use crate::repositories::DetailSources;
@@ -231,7 +231,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        allow_unverified: None,
+        allow_unverified: false,
         mode: InstallMode::Update,
     };
 
@@ -329,7 +329,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        allow_unverified: None,
+        allow_unverified: false,
         mode: InstallMode::Update,
     };
 
@@ -403,7 +403,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        allow_unverified: None,
+        allow_unverified: false,
         mode: InstallMode::Update,
     };
 
@@ -452,7 +452,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
-            allow_unverified: None,
+            allow_unverified: false,
             mode: InstallMode::Install,
         },
         win_host(),
@@ -491,7 +491,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
-            allow_unverified: None,
+            allow_unverified: false,
             mode: InstallMode::Update,
         },
         win_host(),
@@ -577,7 +577,7 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
             app_id: "acme/jbgit".to_string(),
             asset_name: None,
             custom_install_dir: None,
-            allow_unverified: None,
+            allow_unverified: false,
             mode: InstallMode::Update,
         },
         win_host(),
@@ -592,6 +592,280 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
     );
     assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v1_bytes);
     assert!(!portable_dir.exists());
+}
+
+/// 裸 `.exe` 入围后经 PE 嗅探判定为安装器：下载后规划阶段拒绝，注册表快照必须落为 `error`
+/// 而不是停留在下载器写下的 `verified`。
+#[tokio::test]
+async fn e2e_post_download_plan_rejection_records_error_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let shared_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&shared_bin).unwrap();
+    let jbgit_exe = shared_bin.join("jbgit.exe");
+    let v1_bytes = synthetic_pe(3, b"jbgit-v1");
+    std::fs::write(&jbgit_exe, &v1_bytes).unwrap();
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".to_string(),
+            app_name: "jbgit".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".to_string(),
+            install_scope: Some(InstallScope::ExternalInplace),
+            install_path: jbgit_exe.to_string_lossy().into_owned(),
+            asset_name: "jbgit-windows-amd64.exe".to_string(),
+            asset_sha256: sha256_hex(&v1_bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "jbgit-windows-amd64.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    })
+    .await;
+
+    let err = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "acme/jbgit".to_string(),
+            mode: InstallMode::Update,
+            ..Default::default()
+        },
+        win_host(),
+    )
+    .await
+    .expect_err("installer disguised as a bare .exe must be rejected after sniffing");
+
+    assert!(!err.is_cancelled());
+    assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v1_bytes);
+    assert!(!portable_dir.exists());
+    assert_eq!(
+        registry_state(&state, "acme/jbgit"),
+        Some(DownloadState::Error),
+        "unexpected error: {err}"
+    );
+}
+
+fn registry_state(state: &AppState, app_id: &str) -> Option<DownloadState> {
+    state
+        .downloads
+        .snapshot()
+        .into_iter()
+        .find(|t| t.task_id == app_id)
+        .map(|t| t.state)
+}
+
+static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn recording_env(
+    host: TargetHost,
+    run_external_installer: super::engine::ExternalInstallerRunner,
+) -> EngineEnv {
+    EngineEnv {
+        host,
+        run_external_installer,
+    }
+}
+
+/// 外部安装器（SetupExe）更新：安装器原地升级既有系统安装，记录保留原 `install_path` 与卸载命令，
+/// 且不在 YeZi 便携目录落盘任何副本。
+#[tokio::test]
+async fn e2e_external_installer_update_preserves_original_install_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+
+    let program_dir = tmp.path().join("Programs").join("E2eExtTool");
+    std::fs::create_dir_all(&program_dir).unwrap();
+    let main_exe = program_dir.join("E2eExtTool.exe");
+    let uninstaller = program_dir.join("Uninstall E2eExtTool.exe");
+    std::fs::write(&main_exe, synthetic_pe(2, b"exttool-v1")).unwrap();
+    std::fs::write(&uninstaller, synthetic_pe(2, b"uninstaller")).unwrap();
+    let uninstall_cmd = format!("\"{}\"", uninstaller.display());
+
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "e2eowner/e2eexttool".to_string(),
+            app_name: "E2eExtTool".to_string(),
+            version: "1.0.0".to_string(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "setup_exe".to_string(),
+            install_scope: Some(InstallScope::SystemInstaller),
+            install_path: main_exe.to_string_lossy().into_owned(),
+            asset_name: "E2eExtTool-1.0.0-Setup.exe".to_string(),
+            asset_sha256: "0".repeat(64),
+            uninstall_command: Some(uninstall_cmd.clone()),
+            icon: None,
+            icon_bg: None,
+        },
+    );
+
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "E2eExtTool-2.0.0-Setup.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    })
+    .await;
+
+    EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
+    let env = recording_env(win_host(), |path, kind, _app_id| {
+        EXTERNAL_INSTALLER_CALLS
+            .lock()
+            .unwrap()
+            .push((path.to_path_buf(), kind.clone()));
+        Box::pin(async { Ok(()) })
+    });
+
+    let updated = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "e2eowner/e2eexttool".to_string(),
+            mode: InstallMode::Update,
+            ..Default::default()
+        },
+        env,
+    )
+    .await
+    .expect("external installer update must succeed");
+
+    let calls = EXTERNAL_INSTALLER_CALLS.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "external installer must run exactly once");
+    assert_eq!(calls[0].1, AssetKind::SetupExe);
+    assert!(
+        calls[0].0.is_file(),
+        "installer must be the downloaded file: {:?}",
+        calls[0].0
+    );
+
+    assert_eq!(PathBuf::from(&updated.install_path), main_exe);
+    assert_eq!(updated.install_scope, Some(InstallScope::SystemInstaller));
+    assert_eq!(
+        updated.uninstall_command.as_deref(),
+        Some(uninstall_cmd.as_str())
+    );
+    assert_eq!(updated.version, "2.0.0");
+    assert!(!portable_dir.exists());
+
+    let persisted = state
+        .db()
+        .unwrap()
+        .get_installed_app("e2eowner/e2eexttool")
+        .unwrap()
+        .expect("db row persisted");
+    assert_eq!(persisted.install_path, updated.install_path);
+    assert_eq!(
+        registry_state(&state, "e2eowner/e2eexttool"),
+        Some(DownloadState::Verified)
+    );
+}
+
+/// 外部安装向导被用户关闭：错误以 [`crate::AppError::Cancelled`] 结构化返回，记录保持不变，
+/// 注册表快照终态为 `error`。
+#[tokio::test]
+async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _dl, _portable_dir) = setup_state(tmp.path());
+
+    let program_dir = tmp.path().join("Programs").join("E2eCancelTool");
+    std::fs::create_dir_all(&program_dir).unwrap();
+    let main_exe = program_dir.join("E2eCancelTool.exe");
+    std::fs::write(&main_exe, synthetic_pe(2, b"canceltool-v1")).unwrap();
+    let original = InstalledApp {
+        app_id: "e2eowner/e2ecanceltool".to_string(),
+        app_name: "E2eCancelTool".to_string(),
+        version: "1.0.0".to_string(),
+        version_source: VersionSource::Manual,
+        installed_at: 1_700_000_000,
+        install_method: "setup_exe".to_string(),
+        install_scope: Some(InstallScope::SystemInstaller),
+        install_path: main_exe.to_string_lossy().into_owned(),
+        asset_name: "E2eCancelTool-1.0.0-Setup.exe".to_string(),
+        asset_sha256: "0".repeat(64),
+        uninstall_command: Some("\"C:\\nonexistent\\uninstall.exe\"".to_string()),
+        icon: None,
+        icon_bg: None,
+    };
+    seed_installed(&state, original.clone());
+
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "E2eCancelTool-2.0.0-Setup.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    })
+    .await;
+
+    let env = recording_env(win_host(), |_path, _kind, _app_id| {
+        Box::pin(async {
+            Err(crate::AppError::cancelled(
+                "用户取消了安装向导或安装已中止 (退出代码: 1602)",
+            ))
+        })
+    });
+
+    let err = InstallEngine::install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "e2eowner/e2ecanceltool".to_string(),
+            mode: InstallMode::Update,
+            ..Default::default()
+        },
+        env,
+    )
+    .await
+    .expect_err("cancelled installer must fail");
+
+    assert!(err.is_cancelled(), "unexpected err: {err:?}");
+    assert_eq!(err.kind(), crate::AppErrorKind::Cancelled);
+    let persisted = state
+        .db()
+        .unwrap()
+        .get_installed_app("e2eowner/e2ecanceltool")
+        .unwrap()
+        .expect("record kept");
+    assert_eq!(persisted.version, original.version);
+    assert_eq!(persisted.install_path, original.install_path);
+    assert_eq!(
+        registry_state(&state, "e2eowner/e2ecanceltool"),
+        Some(DownloadState::Error)
+    );
 }
 
 #[tokio::test]
@@ -647,7 +921,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
-                allow_unverified: None,
+                allow_unverified: false,
                 mode: InstallMode::Update,
             },
             host,
@@ -993,7 +1267,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
-                allow_unverified: None,
+                allow_unverified: false,
                 mode: InstallMode::Update,
             },
             win_host(),
@@ -1014,7 +1288,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
             app_id: "ACME/JBGIT".to_string(),
             asset_name: None,
             custom_install_dir: None,
-            allow_unverified: None,
+            allow_unverified: false,
             mode: InstallMode::Update,
         },
         win_host(),

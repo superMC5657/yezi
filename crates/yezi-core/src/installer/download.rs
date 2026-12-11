@@ -93,6 +93,16 @@ where
     }
 }
 
+/// 下载通道错误转为 [`AppError`]：带 [`super::DOWNLOAD_CANCELLED_MARKER`] 前缀的归为
+/// [`AppError::Cancelled`]，其余为普通失败。
+pub(crate) fn into_app_error(err: String) -> AppError {
+    if err.starts_with(super::DOWNLOAD_CANCELLED_MARKER) {
+        AppError::cancelled(err)
+    } else {
+        AppError::new(err)
+    }
+}
+
 /// 安装与仅下载共用的下载通道：经用户配置镜像加速、流式 SHA-256 校验与镜像兜底重试。
 pub async fn download_asset_with_fallback(
     hub: Option<&EventHub>,
