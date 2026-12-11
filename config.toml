@@ -2,7 +2,7 @@
 
 [compile_locks]
 # 编译期锁定清单（本段自身恒取编译期嵌入值，外部 config.toml 无法修改）：
-# 支持整段名（如 "launchpad"）、点分字段路径（如 "catalog.submit_issue_url"、"limits.icon_fetch.pool"）或 "*" 锁定全部。
+# 支持整段名（如 "launchpad"）、点分字段路径（如 "limits.icon_fetch.pool"）或 "*" 锁定全部。
 locked = [
   "app",
   "license_gate",
@@ -10,7 +10,6 @@ locked = [
   "trends",
   "site",
   "updater",
-  "catalog.submit_issue_url",
 ]
 
 [app]
@@ -52,6 +51,8 @@ search_history_limit = 20
 view_history_limit = 1000
 # 在线 GitHub 搜索单页结果数量
 online_search_page_size = 20
+# 有效安装包资产最小体积门禁（KB，按 1024 字节换算；用于过滤 0 字节或极小占位包/辅助脚本）
+installer_min_size_kb = 500
 
 [limits.icon_fetch]
 # 图标补探并发槽位数
@@ -68,7 +69,7 @@ default_client_id = "Ov23lik0b7fDGMLTiOYH"
 local_path = "catalog.json"
 # 官方精选收录库默认增量同步源（指向独立数据仓库 yezi-catalog 根目录 catalog.json）
 default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"
-# 官方收录仓提交申请 Issue 入口（默认由 [compile_locks] 锁定）
+# 官方收录仓提交申请 Issue 入口（可通过外部 config.toml 覆写）
 submit_issue_url = "https://github.com/superMC5657/yezi-catalog/issues/new"
 
 [license_gate]

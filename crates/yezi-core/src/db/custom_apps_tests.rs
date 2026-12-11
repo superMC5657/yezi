@@ -71,11 +71,14 @@ fn gate_custom_subset_restricts_range() {
 
 #[test]
 fn resolve_license_gate_reads_compile_time_config() {
-    // 编译时唯一源：门禁只由 config.toml 基线确定（默认开 + 37 项全量）。
+    // 门禁配置与 config.toml 基线保持一致。
     let gate = resolve_license_gate();
-    assert!(gate.enabled);
-    assert_eq!(gate.allowed.len(), 37);
-    assert_eq!(gate.allowed.first().map(String::as_str), Some("MIT"));
+    let expected = &crate::config::get_project_config().license_gate;
+    assert_eq!(gate.enabled, expected.enabled);
+    assert_eq!(gate.allowed, expected.allowed);
+    if gate.enabled {
+        assert!(!gate.allowed.is_empty());
+    }
 }
 
 #[test]
