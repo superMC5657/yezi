@@ -37,7 +37,11 @@ pub fn run() {
                 CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;
 
             window_size::apply_startup_size(app, &runtime);
-            event_bridge::spawn(app.handle().clone(), runtime.events.subscribe());
+            event_bridge::spawn(
+                app.handle().clone(),
+                std::sync::Arc::clone(&runtime),
+                runtime.events.subscribe(),
+            );
             app.manage(runtime);
 
             Ok(())

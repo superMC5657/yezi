@@ -5,8 +5,8 @@
 //! [`EventHub`] 基于有界 `tokio::sync::broadcast` 通道（默认容量 [`EventHub::DEFAULT_CAPACITY`] = 512）。
 //! 当慢订阅者消费落后超过通道容量时，最旧的未读事件会被淘汰，订阅端下次 `recv()` 将收到
 //! [`tokio::sync::broadcast::error::RecvError::Lagged`]。因此 UI 与测试订阅者**不得仅靠事件流维持终态**；
-//! 收到 `Lagged` 后必须调用 [`crate::runtime::CoreRuntime::resync_snapshot`] 获取权威
-//! [`crate::runtime::RuntimeSnapshot`]（涵盖进行中与已终结下载任务、更新缓存、主机配额及 OAuth 用户快照）
+//! 收到 `Lagged` 后必须调用 `CoreRuntime::resync_snapshot` 获取权威
+//! `RuntimeSnapshot`（涵盖进行中与已终结下载任务、更新缓存、主机配额及 OAuth 用户快照）
 //! 以重建本地状态。
 
 use serde::Serialize;
@@ -59,7 +59,7 @@ pub enum CoreEvent {
 /// 基于 `tokio::sync::broadcast` 的进程内强类型事件总线。
 ///
 /// 无活跃订阅者时 [`EventHub::emit`] 静默丢弃事件。订阅者滞后触发
-/// `RecvError::Lagged(n)` 时，须调用 [`crate::runtime::CoreRuntime::resync_snapshot`]
+/// `RecvError::Lagged(n)` 时，须调用 `CoreRuntime::resync_snapshot`
 /// 重建权威快照。
 #[derive(Debug, Clone)]
 pub struct EventHub {
@@ -82,7 +82,7 @@ impl EventHub {
     }
 
     /// 订阅事件流。订阅者若收到 `RecvError::Lagged(n)`，须调用
-    /// [`crate::runtime::CoreRuntime::resync_snapshot`] 重拉完整快照。
+    /// `CoreRuntime::resync_snapshot` 重拉完整快照。
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<CoreEvent> {
         self.tx.subscribe()
     }
@@ -235,6 +235,7 @@ mod tests {
             CoreEvent::IconReady(IconReadyPayload {
                 id: "acme/tool".to_string(),
                 path: std::path::PathBuf::from("/tmp/icons/tool.png"),
+                url: "https://cdn.simpleicons.org/tool".to_string(),
                 level: 2,
                 via: "live".to_string(),
                 context: IconFetchCtx::Search {

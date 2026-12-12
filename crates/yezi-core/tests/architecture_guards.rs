@@ -386,6 +386,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     let icon_ready = IconReadyPayload {
         id: "acme/tool".to_string(),
         path: PathBuf::from("icon.png"),
+        url: "https://cdn.simpleicons.org/tool".to_string(),
         level: 2,
         via: "live".to_string(),
         context: IconFetchCtx::Search {

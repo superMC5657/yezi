@@ -100,9 +100,9 @@ impl DownloadRegistry {
                 .and_then(|prev| prev.file_name.clone())
         });
         guard.snapshots.insert(
-            key,
+            key.clone(),
             DownloadTask {
-                task_id: payload.task_id.clone(),
+                task_id: key,
                 downloaded_bytes: payload.downloaded_bytes,
                 total_bytes: payload.total_bytes,
                 speed_bytes_per_sec: payload.speed_bytes_per_sec,

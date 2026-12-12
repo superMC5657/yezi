@@ -662,7 +662,13 @@ fn emit_payload_carries_ctx_through_single_interface() {
             gen: 3,
         },
     };
-    let p = icon_ready_payload(&job, PathBuf::from("/tmp/icons/r.png"), 2, "live");
+    let p = icon_ready_payload(
+        &job,
+        PathBuf::from("/tmp/icons/r.png"),
+        "https://cdn.simpleicons.org/r".to_string(),
+        2,
+        "live",
+    );
     assert_eq!(p.id, "o/r");
     assert_eq!(p.path, PathBuf::from("/tmp/icons/r.png"));
     assert_eq!(p.level, 2);

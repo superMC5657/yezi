@@ -610,6 +610,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
     core.events.emit(CoreEvent::IconReady(IconReadyPayload {
         id: "acme/icon-app".to_string(),
         path: icon_path.clone(),
+        url: "https://cdn.simpleicons.org/icon-app".to_string(),
         level: 2,
         via: "live".to_string(),
         context: IconFetchCtx::Search {

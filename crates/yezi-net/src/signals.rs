@@ -4,13 +4,15 @@ use crate::config::AppConfig;
 use crate::events::{CoreEvent, EventHub};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::sync::mpsc;
 use yezi_model::models::HostQuotaEvent;
 
 tokio::task_local! {
     static TASK_SIGNALS: RuntimeSignals;
 }
+
+static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceLock::new();
 
 /// 运行时解析出的关键目录路径集合。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +53,22 @@ impl RuntimeSignals {
         }
     }
 
+    /// 注册进程级兜底信号路由（仅生产运行时调用），避免未包裹 `state.scope(...)` 的路径静默丢失 401/限流信号。
+    /// 任务局部作用域始终优先，因此同进程多实例测试互不串扰。
+    pub fn install_process_default(&self) {
+        let cell = PROCESS_DEFAULT_SIGNALS.get_or_init(|| RwLock::new(None));
+        if let Ok(mut guard) = cell.write() {
+            *guard = Some(self.clone());
+        }
+    }
+
     pub fn current() -> Option<Self> {
-        TASK_SIGNALS.try_with(Clone::clone).ok()
+        TASK_SIGNALS.try_with(Clone::clone).ok().or_else(|| {
+            PROCESS_DEFAULT_SIGNALS
+                .get()
+                .and_then(|cell| cell.read().ok())
+                .and_then(|guard| guard.clone())
+        })
     }
 
     pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {

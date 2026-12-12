@@ -66,12 +66,14 @@ pub fn icon_key(owner: &str, repo: &str) -> String {
 pub fn icon_ready_payload(
     job: &IconFetchJob,
     path: PathBuf,
+    url: String,
     level: i32,
     via: &str,
 ) -> IconReadyPayload {
     IconReadyPayload {
         id: icon_key(&job.owner, &job.repo),
         path,
+        url,
         level,
         via: via.to_owned(),
         context: job.ctx.clone(),
@@ -243,7 +245,13 @@ mod tests {
                 gen: 7,
             },
         };
-        let p = icon_ready_payload(&job, PathBuf::from("/tmp/icons/r.png"), 2, "live");
+        let p = icon_ready_payload(
+            &job,
+            PathBuf::from("/tmp/icons/r.png"),
+            "https://cdn.simpleicons.org/r".to_string(),
+            2,
+            "live",
+        );
         assert_eq!(p.id, "o/r");
         assert_eq!(p.path, PathBuf::from("/tmp/icons/r.png"));
         assert_eq!(p.level, 2);

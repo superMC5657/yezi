@@ -451,18 +451,18 @@ pub async fn install_dmg_into(
 
 /// macOS PKG 安装体。
 #[cfg(target_os = "macos")]
-pub async fn install_pkg(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let argv = pkg_open_argv(installer_path);
     let status = super::run_argv(&argv)
         .await
-        .map_err(|e| format!("拉起 macOS PKG 安装器失败: {}", e))?;
+        .map_err(|e| crate::AppError::new(format!("拉起 macOS PKG 安装器失败: {}", e)))?;
 
     if status.success() {
         Ok(InstallOutcome::Installed(
             "macOS PKG 安装已完成".to_string(),
         ))
     } else {
-        Err("macOS PKG 安装向导未完成或被取消".to_string())
+        Err(crate::AppError::cancelled("macOS PKG 安装向导未完成或被取消"))
     }
 }
 

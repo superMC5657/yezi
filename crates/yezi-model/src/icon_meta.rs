@@ -13,12 +13,14 @@ pub enum IconFetchCtx {
 }
 
 /// 图标就绪事件载荷（`CoreEvent::IconReady`）。
-/// `path` 为本地缓存绝对路径；`level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
+/// `path` 为本地缓存绝对路径（写盘失败时为空）；`url` 为探测命中的远端图标 URL；
+/// `level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IconReadyPayload {
     /// 小写 `owner/repo`（与 DB 主键同源）。
     pub id: String,
     pub path: PathBuf,
+    pub url: String,
     pub level: i32,
     /// `"live"` 或 `"m2"`。
     pub via: String,

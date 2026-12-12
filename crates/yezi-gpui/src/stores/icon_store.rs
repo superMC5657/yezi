@@ -1791,6 +1791,7 @@ mod tests {
                 &IconReadyPayload {
                     id: "Owner/Repo".to_string(),
                     path: disk_path.clone(),
+                    url: "https://cdn.simpleicons.org/repo".to_string(),
                     level: 2,
                     via: "live".to_string(),
                     context: IconFetchCtx::Search {
@@ -1809,6 +1810,7 @@ mod tests {
                 &IconReadyPayload {
                     id: "Owner/Repo".to_string(),
                     path: disk_path.clone(),
+                    url: "https://cdn.simpleicons.org/repo".to_string(),
                     level: 2,
                     via: "live".to_string(),
                     context: IconFetchCtx::Search {
