@@ -2,32 +2,49 @@
 //! - 所有平台统一将 `config.toml`、`yezi.db`、`icons/`、`cache/` 与 `logs/` 存放在配置目录下；
 //! - 启动期幂等迁移历史数据目录（Linux `$XDG_DATA_HOME`）与历史日志目录中的文件。
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// 解析平台路径时注入的环境变量快照（用于生产取环境与单测隔离注入）。
+/// 使用 `OsStr` 保留 Unix 非 UTF-8 路径，避免 `std::env::var` 静默丢弃非 UTF-8 环境变量。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PlatformEnv<'a> {
-    pub app_data: Option<&'a str>,
-    pub local_app_data: Option<&'a str>,
-    pub xdg_config_home: Option<&'a str>,
-    pub xdg_data_home: Option<&'a str>,
-    pub home: Option<&'a str>,
-    pub user_profile: Option<&'a str>,
+    pub app_data: Option<&'a OsStr>,
+    pub local_app_data: Option<&'a OsStr>,
+    pub xdg_config_home: Option<&'a OsStr>,
+    pub xdg_data_home: Option<&'a OsStr>,
+    pub home: Option<&'a OsStr>,
+    pub user_profile: Option<&'a OsStr>,
 }
 
 impl PlatformEnv<'_> {
-    fn non_empty(v: Option<&str>) -> Option<&str> {
-        v.map(str::trim).filter(|s| !s.is_empty())
+    fn non_empty(v: Option<&OsStr>) -> Option<&OsStr> {
+        let raw = v?;
+        if raw.is_empty() {
+            return None;
+        }
+        match raw.to_str() {
+            Some(s) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| OsStr::new(trimmed))
+            }
+            None => Some(raw),
+        }
+    }
+
+    /// 按 XDG 规范校验绝对 Unix 路径（仅接受以 `/` 开头的非空路径，兼容非 UTF-8 字节）。
+    fn unix_abs(v: Option<&OsStr>) -> Option<&OsStr> {
+        Self::non_empty(v).filter(|p| p.as_encoded_bytes().starts_with(b"/"))
     }
 }
 
 pub(crate) struct OwnedPlatformEnv {
-    app_data: Option<String>,
-    local_app_data: Option<String>,
-    xdg_config_home: Option<String>,
-    xdg_data_home: Option<String>,
-    home: Option<String>,
-    user_profile: Option<String>,
+    app_data: Option<OsString>,
+    local_app_data: Option<OsString>,
+    xdg_config_home: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    home: Option<OsString>,
+    user_profile: Option<OsString>,
 }
 
 #[cfg(target_os = "windows")]
@@ -59,26 +76,26 @@ impl OwnedPlatformEnv {
         #[cfg(target_os = "windows")]
         let app_data =
             windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData)
-                .map(|p| p.to_string_lossy().into_owned())
-                .or_else(|| std::env::var("APPDATA").ok());
+                .map(PathBuf::into_os_string)
+                .or_else(|| std::env::var_os("APPDATA"));
         #[cfg(not(target_os = "windows"))]
-        let app_data = std::env::var("APPDATA").ok();
+        let app_data = std::env::var_os("APPDATA");
 
         #[cfg(target_os = "windows")]
         let local_app_data =
             windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
-                .map(|p| p.to_string_lossy().into_owned())
-                .or_else(|| std::env::var("LOCALAPPDATA").ok());
+                .map(PathBuf::into_os_string)
+                .or_else(|| std::env::var_os("LOCALAPPDATA"));
         #[cfg(not(target_os = "windows"))]
-        let local_app_data = std::env::var("LOCALAPPDATA").ok();
+        let local_app_data = std::env::var_os("LOCALAPPDATA");
 
         Self {
             app_data,
             local_app_data,
-            xdg_config_home: std::env::var("XDG_CONFIG_HOME").ok(),
-            xdg_data_home: std::env::var("XDG_DATA_HOME").ok(),
-            home: std::env::var("HOME").ok(),
-            user_profile: std::env::var("USERPROFILE").ok(),
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+            xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
+            home: std::env::var_os("HOME"),
+            user_profile: std::env::var_os("USERPROFILE"),
         }
     }
 
@@ -139,9 +156,7 @@ pub(crate) fn resolve_platform_config_dir_for_os(
             }
         }
         "linux" => {
-            if let Some(xdg) =
-                PlatformEnv::non_empty(env.xdg_config_home).filter(|p| p.starts_with('/'))
-            {
+            if let Some(xdg) = PlatformEnv::unix_abs(env.xdg_config_home) {
                 return PathBuf::from(xdg).join(&id);
             }
             if let Some(h) = PlatformEnv::non_empty(env.home) {
@@ -178,7 +193,7 @@ pub(crate) fn resolve_legacy_data_dir_for_os(
         return None;
     }
     let id = normalize_identifier(identifier);
-    if let Some(xdg) = PlatformEnv::non_empty(env.xdg_data_home).filter(|p| p.starts_with('/')) {
+    if let Some(xdg) = PlatformEnv::unix_abs(env.xdg_data_home) {
         return Some(PathBuf::from(xdg).join(id));
     }
     PlatformEnv::non_empty(env.home).map(|h| PathBuf::from(h).join(".local").join("share").join(id))
@@ -581,8 +596,8 @@ mod tests {
     #[test]
     fn resolves_legacy_data_and_log_dirs_per_os() {
         let win_env = PlatformEnv {
-            app_data: Some(r"C:\Users\alice\AppData\Roaming"),
-            local_app_data: Some(r"C:\Users\alice\AppData\Local"),
+            app_data: Some(OsStr::new(r"C:\Users\alice\AppData\Roaming")),
+            local_app_data: Some(OsStr::new(r"C:\Users\alice\AppData\Local")),
             ..Default::default()
         };
         assert_eq!(
@@ -605,7 +620,7 @@ mod tests {
         );
 
         let mac_env = PlatformEnv {
-            home: Some("/Users/alice"),
+            home: Some(OsStr::new("/Users/alice")),
             ..Default::default()
         };
         assert_eq!(
@@ -624,9 +639,9 @@ mod tests {
         );
 
         let linux_env = PlatformEnv {
-            xdg_config_home: Some("/tmp/cfg"),
-            xdg_data_home: Some("/tmp/data"),
-            home: Some("/home/alice"),
+            xdg_config_home: Some(OsStr::new("/tmp/cfg")),
+            xdg_data_home: Some(OsStr::new("/tmp/data")),
+            home: Some(OsStr::new("/home/alice")),
             ..Default::default()
         };
         assert_eq!(
@@ -643,9 +658,9 @@ mod tests {
         );
 
         let relative_xdg_env = PlatformEnv {
-            xdg_config_home: Some("relative/cfg"),
-            xdg_data_home: Some("relative/data"),
-            home: Some("/home/alice"),
+            xdg_config_home: Some(OsStr::new("relative/cfg")),
+            xdg_data_home: Some(OsStr::new("relative/data")),
+            home: Some(OsStr::new("/home/alice")),
             ..Default::default()
         };
         assert_eq!(
@@ -656,5 +671,20 @@ mod tests {
             resolve_legacy_data_dir_for_os("linux", TEST_ID, relative_xdg_env),
             Some(PathBuf::from("/home/alice/.local/share").join(TEST_ID))
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw_cfg = OsStr::from_bytes(b"/tmp/\xffcfg");
+            let non_utf8_env = PlatformEnv {
+                xdg_config_home: Some(raw_cfg),
+                home: Some(OsStr::new("/home/alice")),
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve_platform_config_dir_for_os("linux", TEST_ID, non_utf8_env),
+                PathBuf::from(raw_cfg).join(TEST_ID)
+            );
+        }
     }
 }

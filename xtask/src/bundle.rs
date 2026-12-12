@@ -125,6 +125,7 @@ fn bundle_windows(
             binary_path.display()
         );
     }
+    verify_binary_channel(&binary_path, identity.channel)?;
 
     let makensis = find_makensis()?;
     let nsis_dir = root
@@ -245,6 +246,7 @@ fn bundle_macos(
         if !binary_path.is_file() {
             bail!("macOS release binary not found: {}", binary_path.display());
         }
+        verify_binary_channel(&binary_path, channel)?;
 
         let bundle_base = root
             .join("target")
@@ -486,6 +488,7 @@ fn bundle_linux(
     if !binary_path.is_file() {
         bail!("Linux release binary not found: {}", binary_path.display());
     }
+    verify_binary_channel(&binary_path, channel)?;
 
     let want_kinds = parse_bundle_kinds(args.bundles.as_deref(), &["deb", "appimage"]);
     let want_deb = want_kinds.iter().any(|k| k == "deb");
@@ -784,6 +787,43 @@ fn parse_bundle_kinds(raw: Option<&str>, defaults: &[&str]) -> Vec<String> {
             .filter(|k| !k.is_empty())
             .collect(),
         None => defaults.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+/// Verify that a built `yezi-gpui` binary carries the embedded compile-time channel marker
+/// matching the requested bundle channel, preventing cross-channel packaging mismatches.
+pub fn verify_binary_channel(binary_path: &Path, expected: ReleaseChannel) -> Result<()> {
+    const PREVIEW_MARKER: &[u8] = b"YEZI_GPUI_BUILD_CHANNEL=preview";
+    const STABLE_MARKER: &[u8] = b"YEZI_GPUI_BUILD_CHANNEL=stable";
+
+    let bytes = std::fs::read(binary_path)
+        .with_context(|| format!("read binary for channel check {}", binary_path.display()))?;
+    let has_preview = bytes
+        .windows(PREVIEW_MARKER.len())
+        .any(|w| w == PREVIEW_MARKER);
+    let has_stable = bytes
+        .windows(STABLE_MARKER.len())
+        .any(|w| w == STABLE_MARKER);
+
+    match (has_preview, has_stable, expected) {
+        (true, false, ReleaseChannel::Preview) | (false, true, ReleaseChannel::Stable) => Ok(()),
+        (true, false, ReleaseChannel::Stable) => bail!(
+            "binary {} was compiled for channel 'preview', but --channel 'stable' was requested; rebuild with YEZI_GPUI_CHANNEL=stable",
+            binary_path.display()
+        ),
+        (false, true, ReleaseChannel::Preview) => bail!(
+            "binary {} was compiled for channel 'stable', but --channel 'preview' was requested; rebuild with YEZI_GPUI_CHANNEL=preview",
+            binary_path.display()
+        ),
+        (true, true, _) => bail!(
+            "binary {} contains ambiguous channel markers (both preview and stable)",
+            binary_path.display()
+        ),
+        (false, false, _) => bail!(
+            "binary {} is missing YEZI_GPUI_BUILD_CHANNEL marker; rebuild yezi-gpui with YEZI_GPUI_CHANNEL={}",
+            binary_path.display(),
+            expected.as_str()
+        ),
     }
 }
 

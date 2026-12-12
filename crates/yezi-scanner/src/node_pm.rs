@@ -198,7 +198,7 @@ pub fn parse_pnpm_rc(content: &str) -> (Option<String>, Option<String>) {
 /// 用户与系统级 npmrc 的候选路径（用户 `~/.npmrc` 优先）。
 pub fn npmrc_candidate_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if let Some(home) = yezi_model::path_utils::user_home_dir() {
+    if let Some(home) = crate::paths::user_home_dir() {
         files.push(home.join(".npmrc"));
     }
     #[cfg(target_os = "windows")]
@@ -753,7 +753,7 @@ pub(crate) fn discover_roots_from_inputs(
 
 /// 宿主机各平台的默认发现输入。
 fn host_discovery_inputs() -> DiscoveryInputs {
-    let home = yezi_model::path_utils::user_home_dir();
+    let home = crate::paths::user_home_dir();
     let mut inputs = DiscoveryInputs {
         npmrc_files: npmrc_candidate_files(),
         ..Default::default()

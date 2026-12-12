@@ -187,7 +187,14 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
     assert_no_forbidden_deps(
         "yezi-net",
         &net_deps,
-        &["rusqlite", "yezi-scanner", "yezi-desktop", "tar", "xz2"],
+        &[
+            "rusqlite",
+            "yezi-assets",
+            "yezi-scanner",
+            "yezi-desktop",
+            "tar",
+            "xz2",
+        ],
     );
 
     let db_deps = transitive_workspace_deps(&root, "yezi-db");
@@ -237,6 +244,31 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
         &core_direct_deps,
         &["windows-sys", "winreg", "tar", "xz2"],
     );
+}
+
+#[test]
+fn yezi_model_stays_zero_io_and_zero_env() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    visit_rs_files(&root.join("crates/yezi-model/src"), &mut files);
+    assert!(!files.is_empty(), "expected Rust sources in yezi-model");
+
+    for path in files {
+        let content = std::fs::read_to_string(&path).unwrap();
+        for forbidden in [
+            "std::env::",
+            "std::fs::",
+            ".is_dir()",
+            ".is_file()",
+            ".exists()",
+        ] {
+            assert!(
+                !content.contains(forbidden),
+                "Layer 0 crate yezi-model file {} must stay zero-IO/zero-env (found `{forbidden}`)",
+                path.display()
+            );
+        }
+    }
 }
 
 #[test]

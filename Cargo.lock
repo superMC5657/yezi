@@ -11236,7 +11236,6 @@ dependencies = [
  "urlencoding",
  "windows-sys 0.59.0",
  "winreg",
- "yezi-assets",
  "yezi-model",
  "yezi-net",
  "zip 2.6.1",

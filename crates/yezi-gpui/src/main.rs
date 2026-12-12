@@ -20,16 +20,23 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use yezi_core::runtime::BootstrapOptions;
 
+/// 编译期通道标记（驻留于二进制只读段，供 `xtask bundle` 离线校验外部二进制通道一致性）。
+const GPUI_CHANNEL_MARKER: &str = concat!(
+    "YEZI_GPUI_BUILD_CHANNEL=",
+    env!("YEZI_GPUI_RESOLVED_CHANNEL")
+);
+
+#[used]
+static GPUI_CHANNEL_MARKER_BYTES: &[u8] = GPUI_CHANNEL_MARKER.as_bytes();
+
 /// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 数据目录、协议与单实例严格隔离），
 /// 发布正式版时可在编译期设置 `YEZI_GPUI_CHANNEL=stable` 切换，无需改动共享后端。
 pub fn default_gpui_channel() -> &'static str {
-    match option_env!("YEZI_GPUI_CHANNEL").map(str::trim) {
-        Some(raw) if raw.eq_ignore_ascii_case("stable") => "stable",
-        _ => "preview",
-    }
+    env!("YEZI_GPUI_RESOLVED_CHANNEL")
 }
 
 fn main() -> ExitCode {
+    std::hint::black_box(GPUI_CHANNEL_MARKER);
     let channel = default_gpui_channel();
     let _ = yezi_core::config::set_process_channel(channel);
 

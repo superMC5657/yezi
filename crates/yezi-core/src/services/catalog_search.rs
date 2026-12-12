@@ -657,13 +657,21 @@ async fn fetch_enrich_batch(
     .await
 }
 
+fn normalize_trend_board_name(board: Option<&str>) -> String {
+    board
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
 /// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
 pub async fn enrich_trend_repos(
     hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
-    board: Option<crate::trends::models::TrendBoardId>,
+    board: Option<String>,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     state
@@ -681,12 +689,12 @@ async fn enrich_trend_repos_inner(
     hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
-    board: Option<crate::trends::models::TrendBoardId>,
+    board: Option<String>,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     let is_force = force_refresh;
     let enrich_start = std::time::Instant::now();
-    let board_name = board.map(|b| b.as_str().to_string()).unwrap_or_default();
+    let board_name = normalize_trend_board_name(board.as_deref());
     let current_gen = IconLane::Trend.advance();
     let slots = enrich_targets(repos);
     let requested = slots.len();
@@ -854,5 +862,16 @@ mod tests {
             assert!(slot.is_none(), "slot {i} 应被拒绝");
         }
         assert_eq!(slots[9].as_ref().map(|c| c.id.as_str()), Some("ok/fine"));
+    }
+
+    #[test]
+    fn normalize_trend_board_name_lowercases_custom_and_canonical_values() {
+        assert_eq!(normalize_trend_board_name(None), "");
+        assert_eq!(normalize_trend_board_name(Some("   ")), "");
+        assert_eq!(normalize_trend_board_name(Some(" Daily ")), "daily");
+        assert_eq!(
+            normalize_trend_board_name(Some("Custom_Board")),
+            "custom_board"
+        );
     }
 }

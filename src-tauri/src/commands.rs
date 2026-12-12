@@ -243,22 +243,27 @@ pub async fn get_similar_apps(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn get_category_apps(
+pub async fn get_category_apps(
     rt: Rt<'_>,
     category: String,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeedPage> {
-    let mut page_res =
-        services::get_category_apps(&rt.state, category, page, per_page, allowed_ids)?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
-    Ok(page_res)
+    let state = Arc::clone(&rt.state);
+    tokio::task::spawn_blocking(move || {
+        let mut page_res =
+            services::get_category_apps(&state, category, page, per_page, allowed_ids)?;
+        let icons_dir = state.icons_dir();
+        icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
+        Ok(page_res)
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn get_latest_catalog_apps(
+pub async fn get_latest_catalog_apps(
     rt: Rt<'_>,
     since_days: Option<u32>,
     min_days: Option<u32>,
@@ -271,11 +276,16 @@ pub fn get_latest_catalog_apps(
         min_days,
         max_days: max_days.or(since_days),
     };
-    let mut page_res =
-        services::get_latest_catalog_apps(&rt.state, window, page, per_page, allowed_ids)?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
-    Ok(page_res)
+    let state = Arc::clone(&rt.state);
+    tokio::task::spawn_blocking(move || {
+        let mut page_res =
+            services::get_latest_catalog_apps(&state, window, page, per_page, allowed_ids)?;
+        let icons_dir = state.icons_dir();
+        icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
+        Ok(page_res)
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -322,16 +332,11 @@ pub async fn enrich_trend_repos(
     board: Option<String>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<Option<AppSummary>>> {
-    let board_id = board
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| TrendBoardId::parse(s).ok());
     let mut rows = services::enrich_trend_repos(
         &rt.events,
         &rt.state,
         repos,
-        board_id,
+        board,
         force_refresh.unwrap_or(false),
     )
     .await?;
@@ -860,15 +865,20 @@ pub async fn unfollow_github_user(
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn get_featured_page(
+pub async fn get_featured_page(
     rt: Rt<'_>,
     visit_seed: u64,
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeaturedPage> {
-    let mut page = services::get_featured_page(&rt.state, visit_seed, allowed_ids)?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_featured_page(&mut page, &icons_dir);
-    Ok(page)
+    let state = Arc::clone(&rt.state);
+    tokio::task::spawn_blocking(move || {
+        let mut page = services::get_featured_page(&state, visit_seed, allowed_ids)?;
+        let icons_dir = state.icons_dir();
+        icon_codec::adapt_featured_page(&mut page, &icons_dir);
+        Ok(page)
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1056,11 +1066,16 @@ pub async fn check_watched_updates(
 }
 
 #[tauri::command]
-pub fn get_cached_updates(rt: Rt<'_>) -> AppResult<Vec<UpdateItem>> {
-    let mut items = services::get_cached_updates(&rt.state)?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_update_items(&mut items, &icons_dir);
-    Ok(items)
+pub async fn get_cached_updates(rt: Rt<'_>) -> AppResult<Vec<UpdateItem>> {
+    let state = Arc::clone(&rt.state);
+    tokio::task::spawn_blocking(move || {
+        let mut items = services::get_cached_updates(&state)?;
+        let icons_dir = state.icons_dir();
+        icon_codec::adapt_update_items(&mut items, &icons_dir);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]

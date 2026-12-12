@@ -269,10 +269,10 @@ pub(crate) fn resolve_default_log_dir_for_os(
         os,
         identifier,
         crate::app_dirs::PlatformEnv {
-            app_data,
-            xdg_config_home,
-            home,
-            user_profile,
+            app_data: app_data.map(std::ffi::OsStr::new),
+            xdg_config_home: xdg_config_home.map(std::ffi::OsStr::new),
+            home: home.map(std::ffi::OsStr::new),
+            user_profile: user_profile.map(std::ffi::OsStr::new),
             ..Default::default()
         },
     )
