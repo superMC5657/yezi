@@ -24,7 +24,7 @@ import { FlyoutMenu } from '../../components/FlyoutMenu';
 import { ManageMenuItem } from '../manage/ManageMenuItem';
 
 /** 行内需要二次确认的动作类型。 */
-export type ConfirmActionKind = 'uninstall' | 'unmanage' | 'probe';
+export type ConfirmActionKind = 'uninstall' | 'unmanage';
 
 interface InstalledItemActionsProps {
   app: InstalledApp;
@@ -67,7 +67,7 @@ export interface RowUpdateActions {
   onSkip?: () => Promise<boolean | void>;
 }
 
-/** 卸载 / 取消管理 / 探测版本二次确认的按钮变体与文案键。 */
+/** 卸载 / 取消管理二次确认的按钮变体与文案键。 */
 const CONFIRM_VARIANTS = {
   uninstall: {
     className: 'btn-danger btn-tinted',
@@ -79,14 +79,9 @@ const CONFIRM_VARIANTS = {
     label: 'installed.confirm_unmanage',
     tooltip: 'installed.confirm_unmanage_tooltip',
   },
-  probe: {
-    className: 'btn-secondary',
-    label: 'installed.confirm_probe_version',
-    tooltip: 'installed.confirm_probe_version_tooltip',
-  },
 } as const;
 
-/** 已装行固定宽度的动作簇，支持就地展开卸载/取消管理/探测版本的二次确认。 */
+/** 已装行固定宽度的动作簇，支持就地展开卸载/取消管理的二次确认。 */
 export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   app,
   isFrozen,
@@ -132,7 +127,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   const confirmHandlers: Record<ConfirmActionKind, ((id: string) => void) | undefined> = {
     uninstall: onTriggerUninstall,
     unmanage: onTriggerUnmanage,
-    probe: onTriggerProbeVersion,
   };
   const activeConfirmHandler = confirmingKind ? confirmHandlers[confirmingKind] : undefined;
 
