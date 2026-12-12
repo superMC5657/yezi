@@ -1,4 +1,4 @@
-pub mod alternatives;
+pub use yezi_model::alternatives;
 pub mod asset_fetch;
 pub mod catalog_service;
 pub mod detail_assets;
@@ -10,7 +10,7 @@ mod developer_starred_tests;
 pub mod discussions;
 pub mod http;
 pub mod markdown;
-pub mod models;
+pub use yezi_model::catalog_models as models;
 pub mod readme_fetch;
 pub mod readme_parse;
 pub mod release_fetch;
@@ -58,29 +58,7 @@ pub struct CatalogService {
     pub(crate) store: RwLock<catalog_service::CatalogStore>,
 }
 
-/// 校验 GitHub 开发者账号（用户名/组织名）：1..=39 位 ASCII 字母/数字/连字符，
-/// 首尾不可为 `-`，不可含连续 `--`，杜绝路径穿越、查询注入与空白字符。
-pub fn is_valid_github_username(raw: &str) -> bool {
-    if raw.is_empty() || raw.len() > 39 {
-        return false;
-    }
-    if raw.starts_with('-') || raw.ends_with('-') || raw.contains("--") {
-        return false;
-    }
-    raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// 去除首尾空白并校验 GitHub 开发者账号，供 IPC 命令与服务层共用。
-pub fn validate_github_username(raw: &str) -> Result<&str, String> {
-    let dev = raw.trim();
-    if dev.is_empty() {
-        return Err("开发者账号不能为空".to_string());
-    }
-    if !is_valid_github_username(dev) {
-        return Err("无效的开发者账号名称".to_string());
-    }
-    Ok(dev)
-}
+pub use yezi_model::{is_valid_github_username, validate_github_username};
 
 impl CatalogService {
     /// 开发者画像用户端点（canonical cache key，直存 `api_etag_cache.endpoint_url`）。

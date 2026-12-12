@@ -3,7 +3,7 @@ use super::downloader_progress::{
     verify_terminal_state, wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
 };
 use crate::log_support::{file_base, http_err_reason, short_reason};
-use crate::models::{DownloadProgressPayload, DownloadTask};
+use crate::models::{DownloadProgressEventExt, DownloadProgressPayload, DownloadTask};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};

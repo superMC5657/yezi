@@ -1,4 +1,4 @@
-pub mod coord;
+pub use yezi_model::coord;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;

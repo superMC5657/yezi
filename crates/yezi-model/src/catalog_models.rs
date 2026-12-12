@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// 简介占位判断（未收录仓 external_synth / search 回退占位）。
 /// 空白视为占位（前端渲染兜底）；命中任一已知占位子串或整串 `no description` 即视为占位。
 /// 已收录仓人工精校简介优先，调用方需以 `catalog_item.is_none()` 门控后再回填。
-pub(crate) fn is_placeholder_description(s: &str) -> bool {
+pub fn is_placeholder_description(s: &str) -> bool {
     let t = s.trim();
     if t.is_empty() {
         return true;
@@ -25,13 +25,13 @@ pub(crate) fn is_placeholder_description(s: &str) -> bool {
 }
 
 /// 版本号占位判断：空串、`...` 或 `latest`（大小写不敏感）。
-pub(crate) fn is_placeholder_version(v: &str) -> bool {
+pub fn is_placeholder_version(v: &str) -> bool {
     let t = v.trim();
     t.is_empty() || t == "..." || t.eq_ignore_ascii_case("latest")
 }
 
 /// 开源协议占位判断：空串、`...`、`unknown`、`NOASSERTION` 或 `OpenSource`（大小写不敏感）。
-pub(crate) fn is_placeholder_license(l: &str) -> bool {
+pub fn is_placeholder_license(l: &str) -> bool {
     let t = l.trim();
     t.is_empty()
         || t == "..."
@@ -188,7 +188,7 @@ impl CatalogItem {
                 source: None,
                 status: None,
                 added_at: self.added_at.clone(),
-                alternatives: crate::github::alternatives::resolved_alternatives(self),
+                alternatives: crate::alternatives::resolved_alternatives(self),
             },
         }
     }
@@ -226,19 +226,18 @@ impl CatalogItem {
         if self.added_at.is_some() {
             core.added_at = self.added_at.clone();
         }
-        core.alternatives = crate::github::alternatives::resolved_alternatives(self);
+        core.alternatives = crate::alternatives::resolved_alternatives(self);
         if Self::is_concrete_license(&self.license) {
             core.license = self.license.trim().to_string();
         }
-        core.homepage = crate::github::detail_fetch::resolve_homepage(
+        core.homepage = crate::homepage::resolve_homepage(
             core.homepage.as_deref(),
             self.homepage.as_deref(),
             core.forge_host.as_deref().unwrap_or(""),
             &core.owner,
             &core.repo,
         );
-        if let Some(clean) = crate::github::detail_assets::clean_catalog_platforms(&self.platforms)
-        {
+        if let Some(clean) = crate::clean_catalog_platforms(&self.platforms) {
             core.platforms = clean;
         }
         if !Self::is_concrete_version(&core.latest_version)
@@ -249,17 +248,17 @@ impl CatalogItem {
     }
 
     /// 判定版本号是否为真实版本号（非 [`is_placeholder_version`] 占位）。
-    pub(crate) fn is_concrete_version(v: &str) -> bool {
+    pub fn is_concrete_version(v: &str) -> bool {
         !is_placeholder_version(v)
     }
 
     /// 判定开源协议是否为真实协议（非 [`is_placeholder_license`] 占位）。
-    pub(crate) fn is_concrete_license(l: &str) -> bool {
+    pub fn is_concrete_license(l: &str) -> bool {
         !is_placeholder_license(l)
     }
 
     /// 判定图标是否为远端 `http(s)://` URL（排除空串与 `data:`）。
-    pub(crate) fn is_remote_http_icon(ic: &str) -> bool {
+    pub fn is_remote_http_icon(ic: &str) -> bool {
         let t = ic.trim();
         t.starts_with("http://") || t.starts_with("https://")
     }
@@ -267,7 +266,7 @@ impl CatalogItem {
     /// 将应用详情中的保鲜字段合并回目录项（`stars`/`forks`/`default_version` 实时更新，
     /// `platforms`/`license`/`homepage`/`icon` 仅在目录缺省或为占位/自链时补齐，不覆盖目录已有精校值）。
     /// stale 详情或未发生任何变化时返回 `false`。
-    pub(crate) fn merge_from_detail(&mut self, detail: &crate::models::AppDetail) -> bool {
+    pub fn merge_from_detail(&mut self, detail: &crate::models::AppDetail) -> bool {
         if detail.is_stale == Some(true) {
             return false;
         }
@@ -299,7 +298,7 @@ impl CatalogItem {
         }
         let forge_host = detail.core.forge_host.as_deref().unwrap_or("");
         let is_self = |u: &str| {
-            crate::github::detail_fetch::is_same_repo_homepage(
+            crate::homepage::is_same_repo_homepage(
                 u,
                 forge_host,
                 &detail.core.owner,
@@ -309,12 +308,12 @@ impl CatalogItem {
         let curated_valid = self
             .homepage
             .as_deref()
-            .and_then(crate::github::detail_fetch::normalize_http_homepage);
+            .and_then(crate::homepage::normalize_http_homepage);
         let detail_valid = detail
             .core
             .homepage
             .as_deref()
-            .and_then(crate::github::detail_fetch::normalize_http_homepage);
+            .and_then(crate::homepage::normalize_http_homepage);
         if let Some(hp) = detail_valid {
             // 目录无主页，或目录仅为仓库自链而详情带独立官网时补齐；不覆盖目录已精校的独立官网
             let should_fill = match curated_valid {
@@ -336,7 +335,7 @@ impl CatalogItem {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct GitHubUserResponse {
+pub struct GitHubUserResponse {
     pub login: String,
     pub name: Option<String>,
     pub avatar_url: Option<String>,
@@ -353,7 +352,7 @@ pub(crate) struct GitHubUserResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitHubRepoResponse {
+pub struct GitHubRepoResponse {
     pub name: Option<String>,
     pub full_name: Option<String>,
     pub html_url: Option<String>,
@@ -378,7 +377,7 @@ pub(crate) struct GitHubRepoResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitHubLicense {
+pub struct GitHubLicense {
     #[serde(default)]
     pub key: Option<String>,
     pub spdx_id: Option<String>,
@@ -387,14 +386,14 @@ pub(crate) struct GitHubLicense {
 impl GitHubLicense {
     /// GitHub 仓库 `license` 对象 → 协议名：优先非 `NOASSERTION` 的 `spdx_id`，
     /// 否则 `key` 大小写不敏感命中 `DEFAULT_LICENSE_ALLOWLIST` 时取名单内规范写法。
-    pub(crate) fn resolve(&self) -> Option<String> {
+    pub fn resolve(&self) -> Option<String> {
         if let Some(spdx) = self.spdx_id.as_deref().map(str::trim) {
             if !spdx.is_empty() && !spdx.eq_ignore_ascii_case("NOASSERTION") {
                 return Some(spdx.to_string());
             }
         }
         let key = self.key.as_deref()?.trim();
-        crate::config::DEFAULT_LICENSE_ALLOWLIST
+        crate::DEFAULT_LICENSE_ALLOWLIST
             .iter()
             .find(|allowed| allowed.eq_ignore_ascii_case(key))
             .map(|matched| matched.to_string())
@@ -402,14 +401,14 @@ impl GitHubLicense {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct GitHubReleaseResponse {
+pub struct GitHubReleaseResponse {
     pub tag_name: String,
     pub body: Option<String>,
     pub assets: Vec<GitHubAssetResponse>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct GitHubAssetResponse {
+pub struct GitHubAssetResponse {
     pub name: String,
     pub size: u64,
     pub browser_download_url: String,

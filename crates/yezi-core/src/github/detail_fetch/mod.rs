@@ -1,5 +1,4 @@
 mod checksum;
-mod homepage;
 #[cfg(test)]
 mod tests;
 
@@ -19,9 +18,9 @@ pub(crate) use checksum::{
     extract_checksums_map, parse_checksum_manifest, CHECKSUM_FETCH_TIMEOUT, MAX_CHECKSUM_BYTES,
 };
 pub(crate) use checksum::{fill_release_checksums, should_skip_checksum_fetch};
-pub(crate) use homepage::{
-    is_same_repo_homepage, lowercase_http_scheme, normalize_http_homepage, resolve_homepage,
-};
+#[cfg(test)]
+pub(crate) use yezi_model::homepage::{is_same_repo_homepage, normalize_http_homepage};
+pub(crate) use yezi_model::homepage::{lowercase_http_scheme, resolve_homepage};
 
 /// 预读的 ETag 条件请求缓存束（由调用方短锁预读传入，彻底消除底层 DB 直连）。
 #[derive(Debug, Clone, Default)]
