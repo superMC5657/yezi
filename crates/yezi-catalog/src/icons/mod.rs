@@ -22,7 +22,7 @@ pub(crate) use cache::{
     base64_decode, cache_icon_url_shared, hash_icon_candidate_filenames, load_or_new_cycle,
     load_split_cached_path, write_icon_file, IconRef, KNOWN_ICON_EXTS,
 };
-pub use cache::{enforce_icon_quota_lru, path_to_data_uri};
+pub use cache::enforce_icon_quota_lru;
 pub(crate) use cache::{find_cached_icon_by_url, read_valid_image_file, spawn_cache_selected_icon};
 #[cfg(test)]
 pub(crate) use confirmed::materialize_icons_inline;

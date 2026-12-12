@@ -84,15 +84,6 @@ pub(crate) fn read_valid_image_file(path: &std::path::Path) -> Option<Vec<u8>> {
         .filter(|b| !b.is_empty() && is_valid_image(b))
 }
 
-/// 将已落盘且校验合法的图片编码为 `data:<mime>;base64,...` URI（供 Tauri WebView 薄壳渲染）。
-pub fn path_to_data_uri(path: &Path) -> Option<String> {
-    use base64::Engine as _;
-    let bytes = read_valid_image_file(path)?;
-    let mime = detect_image_mime(&bytes);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{b64}"))
-}
-
 pub(super) async fn read_valid_image_file_async(path: PathBuf) -> Option<PathBuf> {
     tokio::task::spawn_blocking(move || read_valid_image_file(&path).map(|_| path))
         .await
@@ -605,15 +596,42 @@ pub(super) async fn cache_icon_url_shared_hit(
         .get_or_init(|| async {
             let bytes = download_icon_bytes(client, url).await.ok()?;
             let written = bytes.len();
-            let dir = icons_dir.to_path_buf();
-            let owned_url = url.to_string();
             let ext = infer_ext_from_url(url).unwrap_or("png");
-            let write = tokio::task::spawn_blocking(move || {
-                write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
-            })
-            .await
-            .ok()
-            .flatten()?;
+            let mut write = {
+                let dir = icons_dir.to_path_buf();
+                let owned_url = url.to_string();
+                let bytes_first = bytes.clone();
+                tokio::task::spawn_blocking(move || {
+                    write_icon_files(
+                        &dir,
+                        &IconRef::new(&owned_url, ext),
+                        is_cataloged,
+                        &bytes_first,
+                    )
+                })
+                .await
+                .ok()
+                .flatten()
+            };
+            if write.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                let dir = icons_dir.to_path_buf();
+                let owned_url = url.to_string();
+                write = tokio::task::spawn_blocking(move || {
+                    write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
+                })
+                .await
+                .ok()
+                .flatten();
+            }
+            let Some(write) = write else {
+                log::warn!(
+                    target: "app",
+                    "icon local cache write failed after retry url={}",
+                    yezi_net::log_support::sanitize_url(url)
+                );
+                return None;
+            };
             if let Ok(db) = db_arc.lock() {
                 apply_icon_write_meta(&db, &write);
                 note_icon_write(Some(&db), icons_dir, written);

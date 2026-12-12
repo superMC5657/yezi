@@ -196,6 +196,7 @@ pub(crate) fn record_stream_hit_with(
         sink.icon_ready(&super::icon_ready_payload(
             job,
             PathBuf::from(fname),
+            selected_url,
             selected_level,
             via,
         ));
@@ -224,30 +225,15 @@ async fn resolve_local_icon_path(
     }
 
     let client = super::cache::new_configured_icon_client();
-    let mut cached_fname =
-        super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await;
-    if cached_fname.is_none() {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        cached_fname =
-            super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await;
-    }
-    let Some(fname) = cached_fname else {
-        log::warn!(
-            target: "icons",
-            "stream icon local cache failed after retry id={} level={} url={}",
-            job_id,
-            selected_level,
-            selected_url
-        );
-        return None;
-    };
+    let cached_fname =
+        super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await?;
     if let Ok(guard) = db.lock() {
-        let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &fname);
+        let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &cached_fname);
     }
-    Some(dir.join(fname))
+    Some(dir.join(cached_fname))
 }
 
-/// `fetch_icons_stream` 命中回调（生产 adapter：落库 → 落盘 → 发射本地路径 `IconReadyPayload`）。
+/// `fetch_icons_stream` 命中回调（生产 adapter：落库 → 尽力落盘 → 发射同时携带本地路径与远端 URL 的 `IconReadyPayload`）。
 async fn emit_stream_hit(
     (db, hub, icons_dir): (Arc<Mutex<Database>>, EventHub, PathBuf),
     job: IconFetchJob,
@@ -261,17 +247,15 @@ async fn emit_stream_hit(
     else {
         return;
     };
-    let Some(local_path) =
-        resolve_local_icon_path(&db, &icons_dir, &job.id, &selected_url, selected_level).await
-    else {
-        return;
-    };
+    let local_path =
+        resolve_local_icon_path(&db, &icons_dir, &job.id, &selected_url, selected_level).await;
     if lane.current() != expected_gen {
         return;
     }
     hub.icon_ready(&super::icon_ready_payload(
         &job,
-        local_path,
+        local_path.unwrap_or_default(),
+        selected_url,
         selected_level,
         &via,
     ));

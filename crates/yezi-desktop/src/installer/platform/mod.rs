@@ -41,7 +41,7 @@ pub fn verify_external_installer_upgrade(
     before_static_ver: Option<&str>,
     after_static_ver: Option<&str>,
     target_release_ver: &str,
-) -> Result<(), String> {
+) -> crate::AppResult<()> {
     let Some(before) = before_static_ver.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
@@ -51,10 +51,10 @@ pub fn verify_external_installer_upgrade(
     if yezi_scanner::version::same_version(before, after)
         && crate::installer::managed::is_version_newer(after, target_release_ver)
     {
-        return Err(format!(
+        return Err(crate::AppError::cancelled(format!(
             "外部安装程序已退出，但系统检测到的本地版本仍停留在 {}（未升级至 {}），可能已被取消或未完成升级",
             after, target_release_ver
-        ));
+        )));
     }
     Ok(())
 }
@@ -85,7 +85,9 @@ mod tests {
         // 静态版本未变且低于目标版本 -> 报错防假成功
         let err =
             verify_external_installer_upgrade(Some("1.0.0"), Some("1.0.0"), "2.0.0").unwrap_err();
-        assert!(err.contains("1.0.0") && err.contains("2.0.0"));
+        assert!(err.is_cancelled());
+        let msg = err.to_string();
+        assert!(msg.contains("1.0.0") && msg.contains("2.0.0"));
 
         // 成功升级 -> 放行
         assert!(verify_external_installer_upgrade(Some("1.0.0"), Some("2.0.0"), "2.0.0").is_ok());

@@ -63,8 +63,8 @@ Layer 0 — Pure Types & Helpers
 
 ### 3.1 3 项 P0 差异裁决
 1. **图标流式补探与事件桥接**：
-   - `yezi-catalog::icons` 统一本地落盘并返回 `PathBuf`，补齐落盘失败时的单次重试与告警日志（消除旧 GPUI 静默吞事件）。
-   - `src-tauri/src/event_bridge.rs` 订阅 `CoreEvent::IconReady`，经 `icon_codec.rs` 转为 `data:` URI 映射回 Web 原契约 `yezi://icon-ready { id, icon, level, via, context }`；GPUI 直接读本地路径。
+   - `yezi-catalog::icons` 统一在单飞落盘层（`cache_icon_url_shared_hit`）补齐落盘失败单次重试与脱敏告警日志，`CoreEvent::IconReady` 同时携带本地路径 `path`（GPUI 直接读盘）与远端 `url`（Tauri 沿用 `main` 原契约 `yezi://icon-ready { id, icon, level, via, context }` 透传远端 URL，保持前端 `iconStore.ts` `admitRemoteHit` 低 level 优先逻辑不变）。
+   - `src-tauri/src/icon_codec.rs` 负责其余本地图标/资产路径转 `data:` URI，且仅允许读取白名单目录（`icons_dir` / `cache_dir`）内的合法图片文件。
 2. **图片与动态徽章缓存网关**：
    - 核心 `github::asset_fetch` 统一落盘（含 `assets-dynamic/` 5 分钟临时目录）并返回 `AppResult<PathBuf>`。
    - Tauri 壳层将 `Ok(PathBuf)` 转为 `data:` URI，**`Err` 时按 `main` 旧行为回退原始 URL**；GPUI 壳直接消费本地路径、失败回退占位。

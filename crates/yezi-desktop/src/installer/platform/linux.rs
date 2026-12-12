@@ -235,28 +235,31 @@ async fn run_pkexec_package_installer(
     argv: &[String],
     tool_label: &str,
     pkg_kind: &str,
-) -> Result<InstallOutcome, String> {
+) -> crate::AppResult<InstallOutcome> {
     let status = super::run_argv(argv)
         .await
-        .map_err(|e| format!("调起 pkexec {} 失败: {}", tool_label, e))?;
+        .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
     if status.success() {
         Ok(InstallOutcome::Installed(format!(
             "{} 包安装已完成",
             pkg_kind
         )))
     } else {
-        Err(format!("{} 包提权安装未完成或被取消", pkg_kind))
+        Err(crate::AppError::cancelled(format!(
+            "{} 包提权安装未完成或被取消",
+            pkg_kind
+        )))
     }
 }
 
 #[cfg(target_os = "linux")]
-pub async fn install_deb(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_deb(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let argv = deb_install_argv(installer_path);
     run_pkexec_package_installer(&argv, "dpkg", "deb").await
 }
 
 #[cfg(target_os = "linux")]
-pub async fn install_rpm(installer_path: &Path) -> Result<InstallOutcome, String> {
+pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let argv = rpm_install_argv(installer_path);
     run_pkexec_package_installer(&argv, "rpm", "rpm").await
 }

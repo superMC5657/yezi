@@ -280,6 +280,9 @@ impl CoreRuntime {
         let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
         let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<()>();
         let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx);
+        if !cfg!(any(test, feature = "test-isolated-config")) {
+            signals.install_process_default();
+        }
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
         let db_arc = Arc::new(Mutex::new(db));

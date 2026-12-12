@@ -44,7 +44,11 @@ pub enum SelfUpdateError {
 
 impl From<SelfUpdateError> for crate::AppError {
     fn from(err: SelfUpdateError) -> Self {
-        crate::AppError::Message(err.to_string())
+        match err {
+            SelfUpdateError::Cancelled => crate::AppError::Cancelled(err.to_string()),
+            SelfUpdateError::Io(io_err) => crate::AppError::Io(io_err),
+            other => crate::AppError::Message(other.to_string()),
+        }
     }
 }
 
