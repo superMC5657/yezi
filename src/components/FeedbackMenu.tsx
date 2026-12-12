@@ -48,7 +48,7 @@ export const FeedbackMenu: React.FC<{
         <MoreHorizontal size={14} strokeWidth={1.5} aria-hidden="true" />
       </button>
       {open && (
-        <span className="card-feedback-menu" role="menu">
+        <span className="popover-surface card-feedback-menu" role="menu">
           <button
             type="button"
             role="menuitem"

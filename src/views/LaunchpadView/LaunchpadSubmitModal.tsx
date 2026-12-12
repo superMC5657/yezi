@@ -6,11 +6,11 @@ import {
   ExternalLink,
   RefreshCw,
   SearchCheck,
-  X,
   XCircle,
 } from 'lucide-react';
 import '../../i18n';
 import { ModalShell } from '../../components/ModalShell';
+import { ModalHeader } from '../../components/ModalHeader';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
 import { LaunchpadCard } from './LaunchpadCard';
@@ -283,23 +283,17 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     <ModalShell
       layer="base"
       onClose={onClose}
+      size="xl"
       panelClassName="launchpad-submit-modal"
       ariaLabelledBy={titleId}
     >
-      <div className="launchpad-submit-header">
-        <div className="launchpad-submit-heading">
-          <h3 id={titleId}>{t('launchpad.wizard.title')}</h3>
-          <p>{t('launchpad.wizard.subtitle')}</p>
-        </div>
-        <button
-          type="button"
-          className="modal-header-btn"
-          onClick={onClose}
-          aria-label={t('launchpad.close')}
-        >
-          <X size={14} strokeWidth={1.5} aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        titleId={titleId}
+        title={t('launchpad.wizard.title')}
+        subtitle={t('launchpad.wizard.subtitle')}
+        onClose={onClose}
+        closeLabel={t('launchpad.close')}
+      />
 
       <form className="launchpad-submit-form-shell" onSubmit={handleSubmit} noValidate>
         <div className="launchpad-submit-body modal-scroll-area">
@@ -583,11 +577,11 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
           </div>
         </div>
 
-        <div className="modal-footer launchpad-submit-footer">
-          <span className="launchpad-submit-footer-note">
+        <div className="modal-footer">
+          <span className="modal-footer-note">
             {preflightMatchesCurrent && !preflight?.ok ? t('launchpad.wizard.err_preflight_failed') : ''}
           </span>
-          <div className="launchpad-submit-footer-actions">
+          <div className="modal-footer-actions">
             <button
               type="button"
               className="btn-fluent btn-secondary"

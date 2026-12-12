@@ -1,6 +1,6 @@
 [package]
 name = "yezi"
-version = "0.2.7"
+version = "0.2.8"
 description = "Cross-platform open-source app store based on GitHub Releases"
 authors = ["superMC"]
 edition = "2021"

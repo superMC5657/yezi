@@ -210,7 +210,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
             </button>
             {pickerOpen && (
               <div
-                className="launchpad-reaction-popover"
+                className="popover-surface launchpad-reaction-popover"
                 data-reaction-picker
                 role="menu"
                 aria-label={t('launchpad.add_reaction')}
@@ -364,11 +364,11 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
       panelClassName="launchpad-discussion-modal"
       ariaLabelledBy={titleId}
     >
-      <header className="launchpad-dm-header">
+      <header className="modal-header modal-header-hero launchpad-dm-header">
         <AppIconFrame size="lg" icon={app.icon} name={app.name} appId={app.id} />
         <div className="launchpad-dm-heading">
           <div className="launchpad-dm-title">
-            <h3 id={titleId}>{app.name}</h3>
+            <h3 id={titleId} className="modal-hero-title">{app.name}</h3>
             {badgeVariant === 'verified' && <VerifiedBadge size="sm" variant="verified" />}
             {badgeVariant === 'local' && <VerifiedBadge size="sm" variant="local" />}
             {entry.is_pinned && <span className="status-tag">{t('launchpad.spotlight_tag')}</span>}

@@ -1,29 +1,16 @@
 /* components-developer-profile.css · 开发者主页二级弹窗（Linear 去彩基底 + 精装分层） */
 
 .detail-modal.dev-profile-panel {
-  width: 100%;
-  max-width: 820px;
   height: 88%;
   max-height: 88%;
 }
 
 /* 顶部名片：纯色面 + hairline 底边 */
-.dev-profile-header {
-  position: relative;
-  display: flex;
+/* 名片头部纵向排布（身份行 + 统计 / 语言条）；间距、底色、分隔线与关闭钮锚点沿用 .modal-header */
+.modal-header.dev-profile-header {
   flex-direction: column;
+  align-items: stretch;
   gap: 16px;
-  padding: 24px 24px 20px;
-  background: var(--bg-acrylic-dialog);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.dev-profile-header > .dev-profile-close {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  z-index: 2;
 }
 
 .dev-profile-hero {
@@ -70,14 +57,6 @@
   flex-shrink: 0;
 }
 
-.dev-profile-name {
-  margin: 0;
-  font-size: var(--font-xl);
-  font-weight: var(--font-weight-semibold);
-  color: var(--text-primary);
-  letter-spacing: var(--letter-spacing-title);
-  line-height: 1.25;
-}
 
 .dev-profile-login {
   font-size: var(--font-base);
@@ -263,7 +242,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 24px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -730,10 +709,6 @@
 }
 
 @media (max-width: 640px) {
-  .dev-profile-header {
-    padding: 16px 16px 12px;
-  }
-
   .dev-profile-hero {
     flex-direction: column;
     gap: 12px;

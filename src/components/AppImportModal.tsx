@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import {
-  ScanLine,
   AlertTriangle,
   CheckCircle2,
   ShieldCheck,
@@ -12,7 +11,6 @@ import {
   ChevronRight,
   Trash2,
   Info,
-  X,
 } from 'lucide-react';
 import {
   AppMatchResult,
@@ -26,6 +24,7 @@ import { tauriApi } from '../services/api';
 import { EmptyState } from './EmptyState';
 import { InlineNotice } from './InlineNotice';
 import { ModalShell } from './ModalShell';
+import { ModalHeader } from './ModalHeader';
 import { StatusBanner } from './StatusBanner';
 import { AppIconFrame } from './AppIconFrame';
 import { CountBadge } from './CountBadge';
@@ -88,12 +87,6 @@ function isHighConfidence(r: AppMatchResult): boolean {
 }
 
 /** 置信度徽章按档位只换底色与文字色；描边统一透明占位，由 `background` 成形。 */
-const TIER_BADGE_STYLE: Record<AppMatchResult['confidence_tier'], React.CSSProperties> = {
-  high: { background: 'var(--status-success-bg)', color: 'var(--status-success)' },
-  medium: { background: 'var(--bg-fill-control)', color: 'var(--text-secondary)' },
-  low: { background: 'var(--status-warning-bg)', color: 'var(--status-warning)' },
-};
-
 const TIER_ICON: Record<AppMatchResult['confidence_tier'], typeof ShieldCheck> = {
   high: ShieldCheck,
   medium: ShieldHalf,
@@ -229,81 +222,26 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       onEscape={isImporting ? () => {} : onClose}
       ariaLabelledBy={titleId}
       panelStyle={{
-        width: '100%',
-        maxWidth: '740px',
         maxHeight: 'min(86vh, calc(100% - 32px))',
         height: matches.length > 2 ? 'min(82vh, 700px)' : 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
       }}
     >
-      {/* 弹窗头部 */}
-      <div
-        className="modal-header"
-        style={{
-          padding: '16px 24px 12px',
-          borderBottom: '1px solid var(--border-color)',
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          background: 'var(--bg-acrylic-thin)',
-          flexShrink: 0,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <ScanLine size={18} strokeWidth={1.5} />
-            <h3 id={titleId} style={{ margin: 0, fontSize: 'var(--font-xl)', fontWeight: 590, color: 'var(--text-primary)', letterSpacing: '-0.018em' }}>
-              {t('import_modal.title')}
-            </h3>
-          </div>
-          <p
-            style={{
-              margin: '4px 0 0 0',
-              fontSize: 'var(--font-base)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {t('import_modal.description')}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={isImporting}
-          className="modal-header-btn modal-close-btn"
-          aria-label={t('import_modal.close')}
-        >
-          <X size={14} strokeWidth={1.5} />
-        </button>
-      </div>
+      <ModalHeader
+        titleId={titleId}
+        title={t('import_modal.title')}
+        subtitle={t('import_modal.description')}
+        onClose={onClose}
+        closeDisabled={isImporting}
+        closeLabel={t('import_modal.close')}
+      />
 
       {/* 扫描范围与自定义路径（紧凑可展开） */}
-      <div
-        style={{
-          padding: '8px 24px',
-          borderBottom: '1px solid var(--border-color)',
-          background: 'var(--bg-acrylic)',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+      <div className="modal-section modal-section-compact">
+        <div className="import-scope-bar">
           <button
             type="button"
+            className="import-scope-toggle"
             onClick={() => setIsScopeExpanded((v) => !v)}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              color: 'var(--text-secondary)',
-              fontSize: 'var(--font-sm)',
-              fontWeight: 500,
-            }}
           >
             {isScopeExpanded ? <ChevronDown size={13} strokeWidth={1.5} /> : <ChevronRight size={13} strokeWidth={1.5} />}
             <span>{t('import_modal.scan_scope_title')}</span>
@@ -321,8 +259,8 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
         </div>
 
         {(isScopeExpanded || pathError) && (
-          <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <div style={{ fontSize: 'var(--font-xs)', color: 'var(--text-tertiary)' }}>
+          <div className="import-scope-detail">
+            <div className="import-scope-builtin">
               {t('import_modal.scan_scope_builtin')}
             </div>
             {pathError && (
@@ -331,25 +269,15 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
               </InlineNotice>
             )}
             {customDirs.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              <div className="import-scope-dirs">
                 {customDirs.map((entry) => (
                   <div
                     key={entry.path}
-                    className="status-tag"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '2px 8px',
-                      fontSize: 'var(--font-xs)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 'var(--radius-xs)',
-                      color: 'var(--text-secondary)',
-                    }}
+                    className="status-tag import-scope-dir"
                   >
                     <span className="text-mono">{entry.path}</span>
                     {!entry.exists && (
-                      <span style={{ color: 'var(--text-tertiary)' }}>
+                      <span className="import-muted">
                         · {t('custom_scan_dirs.missing')}
                       </span>
                     )}
@@ -359,15 +287,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                       disabled={isSavingPaths || isLoading}
                       aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
                       title={t('custom_scan_dirs.remove')}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        padding: 0,
-                        cursor: 'pointer',
-                        color: 'var(--text-tertiary)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                      }}
+                      className="import-scope-dir-remove"
                     >
                       <Trash2 size={11} strokeWidth={1.5} />
                     </button>
@@ -381,29 +301,17 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
 
       {/* 批量操作工具栏（固定在头部下方） */}
       {!isLoading && !error && matches.length > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '8px 24px',
-            background: 'var(--bg-acrylic)',
-            borderBottom: '1px solid var(--border-color)',
-            fontSize: 'var(--font-base)',
-            flexShrink: 0,
-            color: 'var(--text-primary)',
-          }}
-        >
-          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', userSelect: 'none', color: 'var(--text-primary)', fontWeight: 500 }}>
+        <div className="modal-toolbar modal-toolbar-compact">
+          <label className="import-select-all">
             <input
               type="checkbox"
+              className="import-checkbox"
               checked={selectedIds.size === matches.length && matches.length > 0}
               onChange={handleSelectAll}
-              style={{ cursor: 'pointer', accentColor: 'var(--brand-primary)', width: '16px', height: '16px' }}
             />
             <span>{t('import_modal.select_all')}</span>
           </label>
-          <span style={{ color: 'var(--text-secondary)' }}>
+          <span className="import-summary">
             {t('import_modal.summary', { total: matches.length, selected: selectedIds.size })}
           </span>
         </div>
@@ -411,40 +319,16 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
 
       {/* 内容区域（可滚动列表） */}
       <div
-        className="modal-scroll-area"
-        style={{
-          padding: matches.length > 0 ? '16px 24px' : '20px 24px',
-          flex: '1 1 auto',
-          minHeight: 0,
-          overflowY: 'auto',
-        }}
+        className="modal-scroll-area import-list-area"
       >
         {isLoading ? (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '60px 20px',
-              gap: '16px',
-            }}
-          >
-            <div
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '50%',
-                border: '2px solid var(--border-color)',
-                borderTopColor: 'var(--brand-primary)',
-                animation: 'spin 1s linear infinite',
-              }}
-            />
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontWeight: 590, fontSize: 'var(--font-md)', color: 'var(--text-primary)', letterSpacing: '-0.015em' }}>
+          <div className="import-scanning">
+            <div className="import-scanning-spinner" />
+            <div className="import-scanning-text">
+              <div className="import-scanning-title">
                 {t('import_modal.scanning')}
               </div>
-              <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)', marginTop: '4px' }}>
+              <div className="import-scanning-sub">
                 {t('import_modal.comparing')}
               </div>
             </div>
@@ -459,7 +343,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             title={t('import_modal.empty_title')}
           />
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div className="import-list">
             {matches.map((item) => {
               const isSelected = selectedIds.has(item.catalog_id);
               const {
@@ -467,7 +351,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                 index: selectedIdx,
                 active,
               } = activeCandidateOf(item, selectedSourceById);
-              const tier = TIER_BADGE_STYLE[active.confidence_tier] ? active.confidence_tier : 'low';
+              const tier = TIER_ICON[active.confidence_tier] ? active.confidence_tier : 'low';
               const TierIcon = TIER_ICON[tier];
               const detectedName = detectedNameOf(active, item.name);
               const publisher = active.scanned.publisher?.trim();
@@ -479,23 +363,14 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
               return (
                 <div
                   key={item.catalog_id}
-                  className={`fluent-list-row ${isSelected ? 'active' : ''}`.trim()}
+                  className={`fluent-list-row import-row ${isSelected ? 'active' : ''}`.trim()}
                   onClick={() => handleToggleSelect(item.catalog_id)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    padding: '12px 16px',
-                    background: isSelected ? 'var(--brand-subtle)' : undefined,
-                    border: `1px solid ${isSelected ? 'color-mix(in srgb, var(--brand-primary) 45%, transparent)' : 'var(--border-subtle)'}`,
-                    cursor: 'pointer',
-                  }}
                 >
                   <input
                     type="checkbox"
+                    className="import-checkbox"
                     checked={isSelected}
                     onChange={() => {}} // 由行点击事件统一处理
-                    style={{ cursor: 'pointer', accentColor: 'var(--brand-primary)', width: '16px', height: '16px' }}
                   />
 
                   {/* 图标 */}
@@ -507,25 +382,15 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                   />
 
                   {/* 应用信息 */}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 590, fontSize: 'var(--font-md)', color: 'var(--text-primary)', letterSpacing: '-0.015em' }}>
+                  <div className="import-row-info">
+                    <div className="import-row-title">
+                      <span className="import-row-name">
                         {item.name}
                       </span>
                       <span
+                        className="import-tier-badge"
                         data-tier={tier}
                         title={t(`import_modal.confidence_${tier}`)}
-                        style={{
-                          fontSize: 'var(--font-xs)',
-                          padding: '2px 6px',
-                          borderRadius: 'var(--radius-xs)',
-                          border: '1px solid transparent',
-                          ...TIER_BADGE_STYLE[tier],
-                          fontWeight: 510,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
                       >
                         <TierIcon size={11} strokeWidth={1.5} />
                         <span>{t('import_modal.match_rate', { rate: Math.round(active.confidence * 100) })}</span>
@@ -562,32 +427,22 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                         </select>
                       )}
                       {tier === 'low' && (
-                        <span style={{ fontSize: 'var(--font-xs)', color: 'var(--status-warning)' }}>
+                        <span className="import-low-hint">
                           {t('import_modal.low_confidence_hint')}
                         </span>
                       )}
                     </div>
 
                     {(detectedName || publisher || active.scanned.package_name || reasons.length > 0) && (
-                      <div
-                        style={{
-                          fontSize: 'var(--font-sm)',
-                          color: 'var(--text-secondary)',
-                          marginTop: '4px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          flexWrap: 'wrap',
-                        }}
-                      >
+                      <div className="import-row-meta">
                         {detectedName && <span>{t('import_modal.detected_name', { name: detectedName })}</span>}
                         {active.scanned.package_name && (
-                          <span className="text-mono" style={{ color: 'var(--text-tertiary)' }}>
+                          <span className="text-mono import-muted">
                             {t('import_modal.package_name', { pkg: active.scanned.package_name })}
                           </span>
                         )}
                         {publisher && (
-                          <span style={{ color: 'var(--text-tertiary)' }}>
+                          <span className="import-muted">
                             {t('import_modal.detected_publisher', { publisher })}
                           </span>
                         )}
@@ -603,15 +458,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                       </div>
                     )}
 
-                    <div
-                      style={{
-                        fontSize: 'var(--font-sm)',
-                        color: 'var(--text-secondary)',
-                        marginTop: '4px',
-                        display: 'flex',
-                        gap: '12px',
-                      }}
-                    >
+                    <div className="import-row-versions">
                       <span>
                         {active.local_version
                           ? t('import_modal.local_version', { version: stripVersionPrefix(active.local_version) })
@@ -623,21 +470,16 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
 
                     {displayPath && (
                       <div
-                        className="text-mono"
-                        style={{
-                          fontSize: 'var(--font-xs)',
-                          color: 'var(--text-tertiary)',
-                          marginTop: '4px',
-                        }}
+                        className="text-mono import-row-path"
                         title={displayPath}
                       >
                         {active.resolved_executable_path ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <span className="modal-icon-label">
                             <Terminal size={11} strokeWidth={1.5} />
                             <span>{t('import_modal.executable', { path: active.resolved_executable_path })}</span>
                           </span>
                         ) : (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <span className="modal-icon-label">
                             <Folder size={11} strokeWidth={1.5} />
                             <span>{t('import_modal.location', { path: active.scanned.install_location })}</span>
                           </span>
@@ -653,30 +495,12 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       </div>
 
       {/* 底部操作栏 */}
-      <div
-        className="modal-footer"
-        style={{
-          justifyContent: 'space-between',
-        }}
-      >
-        <span
-          style={{
-            fontSize: 'var(--font-sm)',
-            color: 'var(--text-tertiary)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            flex: 1,
-            marginRight: '16px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-          }}
-        >
-          <Info size={13} strokeWidth={1.5} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
+      <div className="modal-footer">
+        <span className="modal-footer-note">
+          <Info size={13} strokeWidth={1.5} aria-hidden="true" />
           <span>{t('import_modal.hint')}</span>
         </span>
-        <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+        <div className="modal-footer-actions">
           <button
             type="button"
             className="btn-fluent btn-secondary"
@@ -693,7 +517,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
           >
             {isImporting ? (
               <>
-                <span className="spinner-icon" style={{ width: '12px', height: '12px', borderWidth: '1.5px' }} />
+                <span className="spinner-icon" />
                 <span>{t('import_modal.importing')}</span>
               </>
             ) : (

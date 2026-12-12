@@ -218,15 +218,17 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
       ariaLabel={profile?.name || developer}
       panelClassName="dev-profile-panel"
     >
-      <div className="dev-profile-header">
-        <button
-          type="button"
-          className="modal-close-btn dev-profile-close"
-          onClick={onClose}
-          aria-label={t('developer_profile.close')}
-        >
-          <X size={14} strokeWidth={1.5} />
-        </button>
+      <div className="modal-header dev-profile-header">
+        <div className="modal-actions-header">
+          <button
+            type="button"
+            className="modal-header-btn modal-close-btn"
+            onClick={onClose}
+            aria-label={t('developer_profile.close')}
+          >
+            <X size={14} strokeWidth={1.5} />
+          </button>
+        </div>
 
         {isLoading ? (
           <div className="dev-skeleton-hero">
