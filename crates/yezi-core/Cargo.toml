@@ -1,0 +1,50 @@
+[package]
+name = "yezi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform open-source app store core engine (UI-free)"
+authors = ["superMC"]
+
+[lib]
+name = "yezi_core"
+path = "src/lib.rs"
+
+[features]
+default = []
+test-isolated-config = []
+
+[dependencies]
+log = { workspace = true, features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+time.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+xz2.workspace = true
+futures-util.workspace = true
+urlencoding.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+minisign-verify = "0.2"
+base64 = "0.22"
+
+[dev-dependencies]
+yezi-core = { path = ".", features = ["test-isolated-config"] }
+tempfile.workspace = true
+# 测试内本地 HTTP 桩服务（TcpListener）。
+tokio = { version = "1", features = ["net"] }
+# 测试内生成 minisign 密钥对与签名（0.10.1 在 patch 版改动了 generate_unencrypted_keypair 签名）。
+minisign = "=0.10.0"
+
+[target."cfg(windows)".dependencies]
+winreg.workspace = true
+windows-sys.workspace = true

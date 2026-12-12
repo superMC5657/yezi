@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readRustSource, rustConst } from '../test-utils/rustSource';
 import { DEFAULT_ICON_BG } from './tokens';
 
-const rustHttpPath = 'src-tauri/src/github/http.rs';
+const rustHttpPath = 'crates/yezi-core/src/github/http.rs';
 
 /** Rust 侧 `const DEFAULT_ICON_BG: &str = "..."` 的字面量；缺失返回 null。 */
 const rustDefaultIconBg = () => rustConst(readRustSource(rustHttpPath), 'DEFAULT_ICON_BG');

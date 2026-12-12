@@ -1,0 +1,122 @@
+use crate::events::EventHub;
+use crate::installer::{InstallEngine, InstallRequest};
+use crate::models::InstalledApp;
+use crate::{AppResult, AppState};
+
+#[cfg(test)]
+pub(crate) use crate::installer::engine::record_install_outcome;
+
+/// 安装/更新应用核心服务（在本实例信号作用域内执行，确保 401 吊销与限流事件路由到所属运行时）。
+/// 校验并规范化 `app_id`，空白的 `custom_install_dir` 视为未指定。
+pub async fn install_app(
+    hub: &EventHub,
+    state: &AppState,
+    req: InstallRequest,
+) -> AppResult<InstalledApp> {
+    state
+        .scope(async move {
+            let app_id = super::require_app_id(&req.app_id)?;
+            let custom_install_dir = req.custom_install_dir.filter(|s| !s.trim().is_empty());
+            InstallEngine::install_or_update(
+                hub,
+                state,
+                InstallRequest {
+                    app_id,
+                    custom_install_dir,
+                    ..req
+                },
+            )
+            .await
+        })
+        .await
+}
+
+#[cfg(test)]
+mod unverified_gate_tests {
+    #[tokio::test]
+    async fn install_app_returns_unverified_checksum_when_manifest_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+
+        let detail = crate::models::AppDetail {
+            core: crate::models::AppCore {
+                id: "acme/unverified".to_string(),
+                name: "Unverified".to_string(),
+                description_en: None,
+                owner: "acme".to_string(),
+                repo: "unverified".to_string(),
+                icon: String::new(),
+                icon_bg: String::new(),
+                description: "Tool".to_string(),
+                stars: 1,
+                forks: 0,
+                license: "MIT".to_string(),
+                latest_version: "v1.0.0".to_string(),
+                category: "dev".to_string(),
+                category_name: "开发工具".to_string(),
+                is_verified: false,
+                forge: Some("github".to_string()),
+                forge_host: Some("github.com".to_string()),
+                homepage: None,
+                platforms: vec!["windows".to_string()],
+                is_cataloged: Some(false),
+                source: None,
+                status: None,
+                added_at: None,
+                alternatives: Vec::new(),
+            },
+            changelog: String::new(),
+            readme_markdown: String::new(),
+            readme_variants: None,
+            releases: vec![crate::models::ReleaseAsset {
+                name: "app-setup.exe".to_string(),
+                download_url:
+                    "https://github.com/owner/repo/releases/download/v1.0.0/app-setup.exe"
+                        .to_string(),
+                size_bytes: 20_000_000,
+                sha256: None,
+                os: "windows".to_string(),
+                arch: "x86_64".to_string(),
+                kind: "setup_exe".to_string(),
+                recommended: false,
+            }],
+            cached_at: Some(crate::now_secs()),
+            is_stale: None,
+            is_private: false,
+        };
+        rt.state
+            .db()
+            .unwrap()
+            .save_app_detail("acme/unverified", &detail)
+            .unwrap();
+
+        let err = rt
+            .installer()
+            .install_app(crate::installer::InstallRequest {
+                app_id: "acme/unverified".to_string(),
+                asset_name: Some("app-setup.exe".to_string()),
+                custom_install_dir: None,
+                allow_unverified: false,
+                mode: crate::models::InstallMode::Install,
+            })
+            .await
+            .expect_err(
+                "install_app must reject asset missing checksum when allow_unverified=false",
+            );
+        assert_eq!(
+            err.kind(),
+            crate::AppErrorKind::UnverifiedChecksum,
+            "unexpected err: {err:?}"
+        );
+        assert!(err.is_unverified_checksum());
+        assert!(matches!(
+            err,
+            crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
+                if app_id == "acme/unverified" && asset_name == "app-setup.exe"
+        ));
+    }
+}

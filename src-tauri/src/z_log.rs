@@ -1,31 +1,16 @@
-//! 统一日志模块：按 14 天 / 25MB / 单文件 5MB 滚动写入 `<配置目录>/logs`（dev 模式附加 Stdout 与 Webview）。
+//! Tauri 日志插件薄封装：复用 `yezi_core::z_log` 的脱敏、领域标签与打包逻辑，
+//! 通过 `tauri-plugin-log` 承接 WebView 控制台转发，并暴露日志目录/导出命令。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::State;
+use yezi_core::runtime::CoreRuntime;
+use yezi_core::z_log as core_log;
+use yezi_core::{AppError, AppResult};
 
-/// 日志保留天数。
-pub const KEEP_DAYS: u64 = 14;
-/// 日志总大小上限（25MB）。
-pub const MAX_TOTAL_BYTES: u64 = 25 * 1024 * 1024;
+pub use yezi_core::z_log::install_panic_hook;
 
-/// 单个日志切片大小上限（5MB），防止默认 40KB 到限后直接清空文件。
-pub const MAX_SINGLE_FILE_BYTES: u128 = 5 * 1024 * 1024;
-/// 保留的已归档日志切片数量上限。
-pub const ROTATION_KEEP_COUNT: usize = 5;
-
-/// 级别短标签（等宽 3 字符，方便对齐扫读）。
-pub fn short_level(level: log::Level) -> &'static str {
-    match level {
-        log::Level::Error => "ERR",
-        log::Level::Warn => "WRN",
-        log::Level::Info => "INF",
-        log::Level::Debug => "DBG",
-        log::Level::Trace => "TRC",
-    }
-}
-
-/// 将 Webview 前端消息中的已知子标签提取为规范 `(domain_tag, prefix, body)`，
-/// 消除 `[LVL][ui] [trends] ...` / `[LVL][ui] [onerror] ...` 重复方括号前缀。
-pub fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &str) {
+fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &str) {
     if let Some(rest) = msg.strip_prefix("[trends] ") {
         return ("trends", "", rest);
     }
@@ -42,96 +27,14 @@ pub fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &
     ("ui", "", msg)
 }
 
-/// 将 Rust 模块路径与 Webview 目标统一映射为紧凑领域标签。
-pub fn domain_tag(target: &str) -> &str {
-    if target.starts_with("webview") {
-        return "ui";
-    }
-    let stripped = target
-        .strip_prefix("yezi_lib::")
-        .or_else(|| target.strip_prefix("yezi::"))
-        .unwrap_or(target);
-
-    match stripped {
-        "app" | "z_log" | "config" | "db::schema" | "lib" | "" | "commands::history"
-        | "commands::system" => "app",
-        "catalog"
-        | "commands::catalog_sync"
-        | "commands::catalog_custom"
-        | "github::catalog_service"
-        | "db::custom_apps" => "catalog",
-        "launchpad" | "commands::launchpad" | "db::launchpad" | "github::discussions" => {
-            "launchpad"
-        }
-        "search" | "commands::catalog_search" | "github::search" => "search",
-        "detail"
-        | "commands::catalog_detail"
-        | "github::detail_fetch"
-        | "github::readme_fetch"
-        | "github::release_fetch"
-        | "github::developer_profile"
-        | "github::developer_starred"
-        | "github::http" => "detail",
-        "trends" => "trends",
-        "download"
-        | "commands::installer_download"
-        | "installer::download"
-        | "installer::downloader_http"
-        | "installer::downloader_progress" => "download",
-        "installer"
-        | "commands::installer_install"
-        | "commands::installer_uninstall"
-        | "commands::installer_query"
-        | "release_assets" => "installer",
-        "updater" | "commands::updates_check" => "updater",
-        "scanner" | "commands::scanner" => "scanner",
-        "oauth" | "commands::oauth" => "oauth",
-        "network" | "commands::network" | "mirror" => "network",
-        "ui" => "ui",
-        other => {
-            if other.starts_with("forge::") {
-                "detail"
-            } else if other.starts_with("installer::") || other.starts_with("release_assets::") {
-                "installer"
-            } else if other.starts_with("oauth::") {
-                "oauth"
-            } else if other.starts_with("proxy::") {
-                "network"
-            } else if other.starts_with("icons::") {
-                "detail"
-            } else {
-                other.rsplit("::").next().unwrap_or(other)
-            }
-        }
-    }
-}
-
-/// 运行时是否处于诊断模式（Dev 默认 Debug，或 Release 通过 `YEZI_LOG=debug` 开启）。
-pub fn is_dev_mode() -> bool {
-    log::log_enabled!(log::Level::Debug)
-}
-
-static ACTIVE_LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// 返回当前日志目录（`<配置目录>/logs`）：优先使用 `z_log::init()` 实际绑定的目录，
-/// 测试或未初始化时回退到 `crate::get_app_config_dir().join("logs")`。
-pub fn get_log_dir() -> PathBuf {
-    ACTIVE_LOG_DIR
-        .get()
-        .cloned()
-        .unwrap_or_else(|| crate::get_app_config_dir().join("logs"))
-}
-
-/// 初始化日志插件（写盘前统一经 `redact` 脱敏，Release 仅写 `<配置目录>/logs`，Dev 附加 Stdout 与 Webview）。
+/// 初始化 Tauri 日志插件（`CoreRuntime::bootstrap` 侧将 `init_logger` 置为 `false` 避免双 logger 冲突）。
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
-    let logging = &crate::config::get_project_config().logging;
-    let max_file_size = (logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
-    let keep_count = logging.rotation_keep_count.max(1);
-    let log_dir = ACTIVE_LOG_DIR
-        .get_or_init(|| crate::get_app_config_dir().join("logs"))
-        .clone();
+    let cfg = yezi_core::config::get_project_config();
+    let max_file_size = (cfg.logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
+    let keep_count = cfg.logging.rotation_keep_count.max(1);
+    let log_dir = core_log::resolve_default_log_dir(&cfg.app.effective_identifier());
 
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     let builder = Builder::default()
@@ -141,16 +44,16 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .format(move |out, message, record| {
             let now = time::OffsetDateTime::now_local()
                 .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-            let clean = redact(&message.to_string());
+            let clean = core_log::redact(&message.to_string());
             let (tag, prefix, body) = if record.target().starts_with("webview") {
                 resolve_webview_tag_and_body(&clean)
             } else {
-                (domain_tag(record.target()), "", clean.as_str())
+                (core_log::domain_tag(record.target()), "", clean.as_str())
             };
             out.finish(format_args!(
                 "[{}][{}][{}] {}{}",
                 now.format(&format).unwrap_or_default(),
-                short_level(record.level()),
+                core_log::short_level(record.level()),
                 tag,
                 prefix,
                 body
@@ -168,559 +71,44 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     #[cfg(debug_assertions)]
     {
         builder
-            .level(resolve_level(log::LevelFilter::Debug))
+            .level(core_log::resolve_level(log::LevelFilter::Debug))
             .targets([
                 Target::new(TargetKind::Stdout),
+                Target::new(TargetKind::Webview),
                 Target::new(TargetKind::Folder {
                     path: log_dir,
-                    file_name: None,
+                    file_name: Some("yezi".to_string()),
                 }),
-                Target::new(TargetKind::Webview),
             ])
             .build()
     }
+
     #[cfg(not(debug_assertions))]
     {
         builder
-            .level(resolve_level(log::LevelFilter::Info))
+            .level(core_log::resolve_level(log::LevelFilter::Info))
             .targets([Target::new(TargetKind::Folder {
                 path: log_dir,
-                file_name: None,
+                file_name: Some("yezi".to_string()),
             })])
             .build()
     }
 }
 
-/// 会话 ID：进程级 `OnceLock` 生成一次，仅用于启动横幅。
-static SESSION_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-static TRACE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// 进程级会话 ID：首次调用生成并冻结，后续调用返回同一值。
-pub fn new_session_id() -> String {
-    SESSION_ID
-        .get_or_init(|| {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            format!("s{:x}{:08x}", std::process::id(), nanos & 0xffff_ffff)
-        })
-        .clone()
-}
-
-/// 生成跨 `await` 显式传递的 6 位短链路 ID（无 TLS 串台风险）。
-pub fn new_trace_id() -> String {
-    use std::sync::atomic::Ordering;
-    let n = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    format!("{:02x}{:04x}", (nanos ^ n) & 0xff, n & 0xffff)
-}
-
-/// 宽事件单行构建器：一个业务操作只输出 1 行，Dev 模式在同行末尾追加诊断上下文。
-pub struct WideEvent {
-    tag: &'static str,
-    action: String,
-    started: Option<std::time::Instant>,
-    core: Vec<(&'static str, String)>,
-    dev: Vec<(&'static str, String)>,
-    steps: Vec<String>,
-    dev_enabled: bool,
-}
-
-impl WideEvent {
-    pub fn new(tag: &'static str, action: impl Into<String>) -> Self {
-        Self {
-            tag,
-            action: action.into(),
-            started: None,
-            core: Vec::new(),
-            dev: Vec::new(),
-            steps: Vec::new(),
-            dev_enabled: is_dev_mode(),
-        }
-    }
-
-    pub fn with_started(mut self, started: std::time::Instant) -> Self {
-        self.started = Some(started);
-        self
-    }
-
-    pub fn field(&mut self, k: &'static str, v: impl std::fmt::Display) -> &mut Self {
-        self.core
-            .push((k, crate::log_support::format_kv_value(&v.to_string())));
-        self
-    }
-
-    pub fn field_opt<V: std::fmt::Display>(&mut self, k: &'static str, v: Option<V>) -> &mut Self {
-        if let Some(val) = v {
-            self.field(k, val);
-        }
-        self
-    }
-
-    pub fn dev(&mut self, k: &'static str, v: impl std::fmt::Display) -> &mut Self {
-        if self.dev_enabled {
-            self.dev
-                .push((k, crate::log_support::format_kv_value(&v.to_string())));
-        }
-        self
-    }
-
-    pub fn dev_opt<V: std::fmt::Display>(&mut self, k: &'static str, v: Option<V>) -> &mut Self {
-        if self.dev_enabled {
-            if let Some(val) = v {
-                self.dev(k, val);
-            }
-        }
-        self
-    }
-
-    pub fn dev_url(&mut self, k: &'static str, raw_url: &str) -> &mut Self {
-        if self.dev_enabled {
-            let safe = crate::log_support::sanitize_url(raw_url);
-            self.dev
-                .push((k, format!("'{}'", safe.replace('\'', "\""))));
-        }
-        self
-    }
-
-    pub fn step(&mut self, s: impl Into<String>) -> &mut Self {
-        if self.dev_enabled {
-            let item = s.into();
-            if !item.trim().is_empty() {
-                self.steps.push(item);
-            }
-        }
-        self
-    }
-
-    pub fn build_line(&self) -> String {
-        let mut parts: Vec<String> = Vec::with_capacity(2 + self.core.len() + self.dev.len() + 2);
-        parts.push(self.action.clone());
-        for (k, v) in &self.core {
-            parts.push(format!("{}={}", k, v));
-        }
-        if let Some(started) = self.started {
-            parts.push(format!("ms={}", started.elapsed().as_millis()));
-        }
-        if self.dev_enabled {
-            for (k, v) in &self.dev {
-                parts.push(format!("{}={}", k, v));
-            }
-            if !self.steps.is_empty() {
-                parts.push(format!("steps={}", self.steps.join(",")));
-            }
-        }
-        parts.join(" ")
-    }
-
-    pub fn emit(self, level: log::Level) {
-        let line = self.build_line();
-        log::log!(target: self.tag, level, "{}", line);
-    }
-
-    pub fn info(self) {
-        self.emit(log::Level::Info);
-    }
-
-    pub fn warn(self) {
-        self.emit(log::Level::Warn);
-    }
-
-    pub fn error(self) {
-        self.emit(log::Level::Error);
-    }
-}
-
-/// 启动横幅上下文（在 `.plugin(z_log::init())` 之后的 `setup()` 中统一打印）。
-pub struct StartupBanner<'a> {
-    pub config_source: &'a str,
-    pub proxy: &'a str,
-    pub mirror: &'a str,
-    pub strict_errors: bool,
-    pub db_mode: &'a str,
-}
-
-/// 日志级别覆盖：`YEZI_LOG` 优先，`RUST_LOG` 兜底，均缺失时用编译期默认。
-/// 解析大小写不敏感，接受 `debug` 与 `crate=debug` 形态；非法值回退默认。
-pub fn parse_level_str(s: &str) -> Option<log::LevelFilter> {
-    let lower = s.trim().to_lowercase();
-    // 取 `=` 后段（如 `crate=debug`），再取 `,` 首段。
-    let seg = lower.split(',').next().unwrap_or("").trim();
-    let seg = seg.rsplit('=').next().unwrap_or("").trim();
-    match seg {
-        "trace" => Some(log::LevelFilter::Trace),
-        "debug" => Some(log::LevelFilter::Debug),
-        "info" => Some(log::LevelFilter::Info),
-        "warn" | "warning" => Some(log::LevelFilter::Warn),
-        "error" => Some(log::LevelFilter::Error),
-        "off" => Some(log::LevelFilter::Off),
-        _ => None,
-    }
-}
-
-/// 双 cfg 分支共用：环境覆盖解析。
-pub fn resolve_level(default: log::LevelFilter) -> log::LevelFilter {
-    for key in ["YEZI_LOG", "RUST_LOG"] {
-        if let Ok(v) = std::env::var(key) {
-            if let Some(lv) = parse_level_str(&v) {
-                return lv;
-            }
-        }
-    }
-    default
-}
-
-/// 记录新会话启动横幅（包含版本、会话 ID、平台与运行环境摘要）。
-pub fn log_startup_banner(banner: &StartupBanner<'_>) {
-    let sid = new_session_id();
-    let mut ev = WideEvent::new("app", format!("start v{}", env!("CARGO_PKG_VERSION")));
-    ev.field("sid", sid)
-        .field("os", std::env::consts::OS)
-        .field("arch", std::env::consts::ARCH)
-        .field("pid", std::process::id())
-        .field("proxy", banner.proxy)
-        .field("mirror", banner.mirror)
-        .field("strict", banner.strict_errors)
-        .dev("config", banner.config_source)
-        .dev("db", banner.db_mode);
-    ev.info();
-}
-
-/// 脱敏：遮蔽常见 token / Authorization 头 / 邮箱 / code / api_key，避免密钥落盘。
-/// 无正则（no-regex），全分支字符边界安全，永不 panic。
-pub fn redact(msg: &str) -> String {
-    // 通用规则：`Bearer xxx` / `token xxx` 后续 token 打码
-    let mut out = redact_after_marker(msg, "Bearer ");
-    out = redact_after_marker(&out, "bearer ");
-    out = redact_after_marker(&out, "Token ");
-    out = redact_after_marker(&out, "token ");
-    out = redact_kv_values(&out);
-    out = redact_emails(&out);
-    out
-}
-
-fn redact_after_marker(s: &str, marker: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(pos) = rest.find(marker) {
-        let (head, tail) = rest.split_at(pos + marker.len());
-        result.push_str(head);
-        // tail 开头连续非空白即 token，替换为 ***
-        let token_end = tail
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ';' || c == ',')
-            .unwrap_or(tail.len());
-        if token_end > 0 {
-            result.push_str("***");
-            rest = &tail[token_end..];
-        } else {
-            rest = tail;
-        }
-    }
-    result.push_str(rest);
-    result
-}
-
-/// ASCII 大小写不敏感查找（仅 ASCII needle，字节下标恒为字符边界，无正则）。
-fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
-    let hb = hay.as_bytes();
-    let nb = needle.as_bytes();
-    if nb.is_empty() || from >= hb.len() {
-        return None;
-    }
-    let first = nb[0].to_ascii_lowercase();
-    let mut i = from;
-    while i + nb.len() <= hb.len() {
-        if hb[i].to_ascii_lowercase() == first {
-            let mut ok = true;
-            for k in 1..nb.len() {
-                if !hb[i + k].eq_ignore_ascii_case(&nb[k]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                return Some(i);
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// 敏感键值脱敏（按键边界匹配，避免误伤路径段内子串如 `vscode`）。
-fn redact_kv_values(s: &str) -> String {
-    // 长键优先，避免 `code` 先吞掉 `device_code` 的尾部。
-    const KEYS: [&str; 6] = [
-        "device_code",
-        "user_code",
-        "api_key",
-        "api-key",
-        "apikey",
-        "code",
-    ];
-    fn is_kv_pre(b: u8) -> bool {
-        matches!(
-            b,
-            b'?' | b'&' | b';' | b' ' | b'\t' | b'"' | b'\'' | b'{' | b','
-        )
-    }
-    fn is_kv_post(b: u8) -> bool {
-        matches!(b, b'=' | b':' | b' ' | b'\t' | b'"' | b'\'')
-    }
-    let mut out = s.to_string();
-    for key in KEYS {
-        let mut from = 0;
-        while let Some(pos) = find_ci(&out, key, from) {
-            // 前边界：起始或分隔符；`vscode` 中的 `code` 前为 `s` 直接跳过。
-            // `pos` 恒为 ASCII 起始字节，`pos-1` 字节索引永不 panic、不切分宽字符。
-            if pos > 0 && !is_kv_pre(out.as_bytes()[pos - 1]) {
-                from = pos + 1;
-                continue;
-            }
-            // 后边界：键后紧跟 `= : 空白 引号` 才视为键值；路径 `/vscode/releases` 后为 `/` 跳过。
-            let after = pos + key.len();
-            if after >= out.len() || !is_kv_post(out.as_bytes()[after]) {
-                from = pos + key.len();
-                continue;
-            }
-            let mut vstart = pos + key.len();
-            // 跳过分隔符：空白 / 引号 / `=` / `:`（均为 ASCII，边界安全）。
-            let bytes = out.as_bytes();
-            while vstart < bytes.len()
-                && matches!(bytes[vstart], b' ' | b'\t' | b'"' | b'\'' | b'=' | b':')
-            {
-                vstart += 1;
-            }
-            if vstart >= out.len() {
-                break;
-            }
-            let rest = &out[vstart..];
-            let vend_rel = rest
-                .find(|c: char| {
-                    c.is_whitespace()
-                        || c == '"'
-                        || c == '\''
-                        || c == ','
-                        || c == ';'
-                        || c == '}'
-                        || c == ')'
-                })
-                .unwrap_or(rest.len());
-            if vend_rel == 0 {
-                from = vstart;
-                continue;
-            }
-            out.replace_range(vstart..vstart + vend_rel, "***");
-            from = vstart + 3;
-        }
-    }
-    out
-}
-
-fn is_email_local(b: u8) -> bool {
-    matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'%' | b'+' | b'-')
-}
-
-fn is_email_domain(b: u8) -> bool {
-    matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-')
-}
-
-/// 邮箱脱敏：`local@domain` 整体替换为 `***@***`（ASCII 扫描，宽字符原文不动）。
-fn redact_emails(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    let mut last = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            let mut l = i;
-            while l > 0 && is_email_local(bytes[l - 1]) {
-                l -= 1;
-            }
-            let mut r = i + 1;
-            while r < bytes.len() && is_email_domain(bytes[r]) {
-                r += 1;
-            }
-            let domain = &s[i + 1..r];
-            if l < i && r > i + 1 && domain.contains('.') && !domain.starts_with('.') {
-                out.push_str(&s[last..l]);
-                out.push_str("***@***");
-                last = r;
-                i = r;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out.push_str(&s[last..]);
-    out
-}
-
-/// 清理过期 / 超量日志：删除超过 `logging.keep_days` 的文件，总量超限时按 mtime 最旧先删。
-pub fn prune(log_dir: &Path) {
-    let logging = &crate::config::get_project_config().logging;
-    let keep_days = logging.keep_days.max(1);
-    let max_total_bytes = logging.max_total_mb.max(1) * 1024 * 1024;
-    prune_log_dir(log_dir, keep_days, max_total_bytes);
-}
-
-fn prune_log_dir(log_dir: &Path, keep_days: u64, max_total_bytes: u64) {
-    let entries = match std::fs::read_dir(log_dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        // 只碰 *.log 与 *.log.bak：其他文件（含 .zip 导出包、.txt、业务 DB）一律不动。
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let is_log = name.ends_with(".log")
-            || name.ends_with(".log.bak")
-            || path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
-                .unwrap_or(false);
-        if !is_log {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        files.push((path, meta.len(), mtime));
-    }
-
-    let now = std::time::SystemTime::now();
-    let keep_secs = keep_days.saturating_mul(24 * 3600);
-    // 1) 按时间删除
-    let mut kept: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-    for (path, len, mtime) in files {
-        let age_ok = now
-            .duration_since(mtime)
-            .map(|d| d.as_secs() <= keep_secs)
-            .unwrap_or(true);
-        if !age_ok {
-            let _ = std::fs::remove_file(&path);
-        } else {
-            kept.push((path, len, mtime));
-        }
-    }
-    // 2) 按总量删除（最旧先删）
-    kept.sort_by_key(|(_, _, mtime)| *mtime);
-    let mut total: u64 = kept.iter().map(|(_, len, _)| *len).sum();
-    for (path, len, _) in kept {
-        if total <= max_total_bytes {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(len);
-        }
-    }
-}
-
-/// 安装 panic hook：panic 时记 error 日志（含位置信息，已脱敏）。
-/// 幂等：lib::run() 首行与 main() 首行双入口重复调用只安装一次。
-pub fn install_panic_hook() {
-    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    ONCE.get_or_init(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let payload = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_string())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic payload".to_string());
-            let location = info
-                .location()
-                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-                .unwrap_or_else(|| "unknown location".to_string());
-            log::error!(target: "app", "panic {} at {}", redact(&payload), location);
-            prev(info);
-        }));
-    });
-}
-
-/// 获取日志目录路径（`<配置目录>/logs`，前端设置页 / 问题反馈用）。
 #[tauri::command]
-pub fn zlog_get_dir() -> crate::AppResult<String> {
-    let dir = get_log_dir();
+pub fn zlog_get_dir(runtime: State<'_, Arc<CoreRuntime>>) -> AppResult<String> {
+    let dir: PathBuf = runtime.paths.log_dir.clone();
     let _ = std::fs::create_dir_all(&dir);
     Ok(dir.to_string_lossy().to_string())
 }
 
-fn write_log_bundle_zip(log_dir: &Path, out_path: &Path) -> Result<String, String> {
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let out_file = std::fs::File::create(out_path).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(out_file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-
-    let entries = std::fs::read_dir(log_dir).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() || path == out_path {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if name.is_empty() || name.ends_with(".zip") {
-            continue;
-        }
-        // 只打包 *.log 与 *.log.bak，避免把业务 DB / 其他杂物打进 bundle。
-        let name_lower = name.to_lowercase();
-        let is_log = name_lower.ends_with(".log")
-            || name_lower.ends_with(".log.bak")
-            || path
-                .extension()
-                .map(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("bak"))
-                .unwrap_or(false);
-        if !is_log {
-            continue;
-        }
-        let data = std::fs::read(&path).map_err(|e| e.to_string())?;
-        zip.start_file(name, options).map_err(|e| e.to_string())?;
-        use std::io::Write as _;
-        // 导出前脱敏：文本按 lossy 解码后过 redact，禁 token / code / 邮箱原文出包。
-        let clean = redact(&String::from_utf8_lossy(&data));
-        zip.write_all(clean.as_bytes()).map_err(|e| e.to_string())?;
-    }
-    let readme = format!(
-        "YeZi log bundle\nidentifier=com.yezi.app\nkeep_days={}\nmax_total_bytes={}\n",
-        KEEP_DAYS, MAX_TOTAL_BYTES
-    );
-    zip.start_file("README.txt", options)
-        .map_err(|e| e.to_string())?;
-    use std::io::Write as _;
-    zip.write_all(readme.as_bytes())
-        .map_err(|e| e.to_string())?;
-    zip.finish().map_err(|e| e.to_string())?;
-    Ok(out_path.to_string_lossy().to_string())
-}
-
-/// 导出日志包：弹出系统保存文件对话框（默认目录指向日志目录），把日志目录内日志脱敏打成 zip 并返回文件路径；取消时返回 `None`。
 #[tauri::command]
-pub async fn zlog_export_bundle() -> crate::AppResult<Option<String>> {
-    let log_dir = get_log_dir();
+pub async fn zlog_export_bundle(runtime: State<'_, Arc<CoreRuntime>>) -> AppResult<Option<String>> {
+    let log_dir = runtime.paths.log_dir.clone();
     std::fs::create_dir_all(&log_dir)?;
-    let stamp = crate::now_secs();
-    let default_name = format!("yezi-logs-{}.zip", stamp);
+    let default_name = format!("yezi-logs-{}.zip", yezi_core::now_secs());
 
-    let res = tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || -> AppResult<Option<String>> {
         let picked = rfd::FileDialog::new()
             .set_directory(&log_dir)
             .set_file_name(&default_name)
@@ -729,13 +117,11 @@ pub async fn zlog_export_bundle() -> crate::AppResult<Option<String>> {
         let Some(out_path) = picked else {
             return Ok(None);
         };
-        write_log_bundle_zip(&log_dir, &out_path).map(Some)
+        let saved = core_log::export_log_bundle(&log_dir, &out_path)?;
+        Ok(Some(saved.to_string_lossy().to_string()))
     })
     .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?;
-    Ok(res?)
-}
+    .map_err(|e| AppError::new(e.to_string()))??;
 
-#[cfg(test)]
-#[path = "z_log_tests.rs"]
-mod tests;
+    Ok(res)
+}

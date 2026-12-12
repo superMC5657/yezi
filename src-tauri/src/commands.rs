@@ -1,0 +1,1044 @@
+//! Tauri 薄 IPC 命令转发层：全部 `#[tauri::command]` 仅做参数解包、转发至 `yezi-core`
+//! 门面及 WebView 图标/资源路径适配，严禁承载领域逻辑、SQL 或网络请求（见 ADR-0037）。
+
+use crate::icon_codec::{self, TauriIconCycleResult};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use tauri::State;
+use yezi_core::db::{CustomAppEntry, FeedbackScope};
+use yezi_core::deeplink::DeepLinkAction;
+use yezi_core::github::CatalogItem;
+use yezi_core::installer::{DownloadAssetResult, InstallMode, InstallRequest};
+use yezi_core::launchpad::{
+    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
+    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
+};
+use yezi_core::models::{
+    AppDetail, AppSummary, DeveloperProfile, DevicePollResult, FavoriteEntry, HydratedRepoCard,
+    ImportUserDataResult, InstalledApp, PlatformsLiteResult, ReadmeVariantsResponse,
+    SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult, SyncCatalogResult, UpdateItem,
+    UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
+};
+use yezi_core::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
+use yezi_core::recommend::FeaturedPage;
+use yezi_core::runtime::CoreRuntime;
+use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
+use yezi_core::scanner::{AppMatchResult, ImportAppRequest};
+use yezi_core::services::{
+    self, AffinityProfileSummary, FeedPage, LatestWindow, LicenseAllowlist, OnlineSearchResult,
+    ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SimilarAppsResponse,
+    TrendEnrichRequest,
+};
+use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse};
+use yezi_core::{AppError, AppResult};
+
+type Rt<'a> = State<'a, Arc<CoreRuntime>>;
+
+// ---------------------------------------------------------------------------
+// Catalog custom & sync
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_custom_apps(
+    rt: Rt<'_>,
+    include_archived: Option<bool>,
+) -> AppResult<Vec<CustomAppEntry>> {
+    services::list_custom_apps(&rt.state, include_archived.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn save_custom_app(rt: Rt<'_>, item: CatalogItem) -> AppResult<CustomAppEntry> {
+    services::save_custom_app(&rt.state, item)
+}
+
+#[tauri::command]
+pub fn delete_custom_app(rt: Rt<'_>, id: String) -> AppResult<bool> {
+    services::delete_custom_app(&rt.state, id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn collect_local_app(rt: Rt<'_>, id: String) -> AppResult<CustomAppEntry> {
+    services::collect_local_app(&rt.state, id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn revert_collected_to_draft(rt: Rt<'_>, id: String) -> AppResult<CustomAppEntry> {
+    services::revert_collected_to_draft(&rt.state, id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn withdraw_submitted(rt: Rt<'_>, id: String) -> AppResult<CustomAppEntry> {
+    services::withdraw_submitted(&rt.state, id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn mark_submitted(rt: Rt<'_>, id: String, pr_url: String) -> AppResult<CustomAppEntry> {
+    services::mark_submitted(&rt.state, id, pr_url)
+}
+
+#[tauri::command]
+pub fn get_custom_app_pr_url(rt: Rt<'_>, id: String) -> AppResult<String> {
+    services::get_custom_app_pr_url(&rt.state, id)
+}
+
+#[tauri::command]
+pub fn get_custom_app_pr_payload(rt: Rt<'_>, id: String) -> AppResult<String> {
+    services::get_custom_app_pr_payload(&rt.state, id)
+}
+
+#[tauri::command]
+pub fn get_license_allowlist() -> LicenseAllowlist {
+    services::get_license_allowlist()
+}
+
+#[tauri::command]
+pub async fn sync_catalog(rt: Rt<'_>, force: Option<bool>) -> AppResult<SyncCatalogResult> {
+    services::sync_catalog(&rt.state, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub fn consume_startup_catalog_synced(rt: Rt<'_>) -> bool {
+    services::consume_startup_catalog_synced(&rt.state)
+}
+
+// ---------------------------------------------------------------------------
+// Catalog detail, feed & search
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_app_details(
+    rt: Rt<'_>,
+    id: String,
+    force_refresh: Option<bool>,
+) -> AppResult<AppDetail> {
+    let mut detail =
+        services::get_app_details(&rt.state, id, force_refresh.unwrap_or(false)).await?;
+    icon_codec::adapt_detail(&mut detail);
+    Ok(detail)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_platforms_lite(
+    rt: Rt<'_>,
+    id: String,
+    force_refresh: Option<bool>,
+) -> AppResult<PlatformsLiteResult> {
+    services::get_platforms_lite(&rt.state, id, force_refresh.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn get_cached_app_details_batch(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+) -> AppResult<Vec<Option<AppSummary>>> {
+    let mut rows = services::get_cached_app_details_batch(&rt.state, ids).await?;
+    for row in rows.iter_mut().flatten() {
+        icon_codec::adapt_summary(row);
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
+pub async fn get_confirmed_icons_batch(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+) -> AppResult<Vec<Option<String>>> {
+    let icons = services::get_confirmed_icons_batch(&rt.state, ids).await?;
+    tokio::task::spawn_blocking(move || {
+        icons
+            .into_iter()
+            .map(|opt| opt.and_then(icon_codec::confirmed_icon_to_string))
+            .collect()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_repo_cards_batch(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+) -> AppResult<Vec<Option<HydratedRepoCard>>> {
+    let mut cards = services::get_repo_cards_batch(&rt.state, ids).await?;
+    for card in cards.iter_mut().flatten() {
+        icon_codec::adapt_repo_card(card);
+    }
+    Ok(cards)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn resolve_collection_apps(
+    rt: Rt<'_>,
+    app_ids: Vec<String>,
+) -> AppResult<Vec<AppSummary>> {
+    let mut apps = services::resolve_collection_apps(&rt.state, app_ids).await?;
+    icon_codec::adapt_summaries(&mut apps);
+    Ok(apps)
+}
+
+/// Tauri 壳层图片与动态徽章代理：复用 `yezi-core` 落盘，成功转 `data:` URI，失败按基线策略回退原 URL。
+#[tauri::command(rename_all = "camelCase")]
+pub async fn fetch_or_cache_asset_url(
+    rt: Rt<'_>,
+    url: String,
+    app_id: Option<String>,
+) -> AppResult<String> {
+    let fallback = url.clone();
+    match services::fetch_or_cache_asset(&rt.state, url, app_id).await {
+        Ok(path) => {
+            let uri =
+                tokio::task::spawn_blocking(move || yezi_core::icons::path_to_data_uri(&path))
+                    .await
+                    .ok()
+                    .flatten();
+            Ok(uri.unwrap_or(fallback))
+        }
+        Err(_) => Ok(fallback),
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_readme_variants(
+    rt: Rt<'_>,
+    app_id: String,
+    force_refresh: Option<bool>,
+) -> AppResult<ReadmeVariantsResponse> {
+    services::get_readme_variants(&rt.state, app_id, force_refresh.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+#[allow(clippy::too_many_arguments)]
+pub async fn get_similar_apps(
+    rt: Rt<'_>,
+    app_id: String,
+    name: Option<String>,
+    owner: Option<String>,
+    category: Option<String>,
+    description: Option<String>,
+    description_en: Option<String>,
+    limit: Option<usize>,
+) -> AppResult<SimilarAppsResponse> {
+    let mut res = services::get_similar_apps(
+        &rt.state,
+        app_id,
+        name,
+        owner,
+        category,
+        description,
+        description_en,
+        limit,
+    )
+    .await?;
+    icon_codec::adapt_similar_apps(&mut res);
+    Ok(res)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_category_apps(
+    rt: Rt<'_>,
+    category: String,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    allowed_ids: Option<Vec<String>>,
+) -> AppResult<FeedPage> {
+    let mut page_res =
+        services::get_category_apps(&rt.state, category, page, per_page, allowed_ids)?;
+    icon_codec::adapt_feed_page(&mut page_res);
+    Ok(page_res)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_latest_catalog_apps(
+    rt: Rt<'_>,
+    since_days: Option<u32>,
+    min_days: Option<u32>,
+    max_days: Option<u32>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    allowed_ids: Option<Vec<String>>,
+) -> AppResult<FeedPage> {
+    let window = LatestWindow::Range {
+        min_days,
+        max_days: max_days.or(since_days),
+    };
+    let mut page_res =
+        services::get_latest_catalog_apps(&rt.state, window, page, per_page, allowed_ids)?;
+    icon_codec::adapt_feed_page(&mut page_res);
+    Ok(page_res)
+}
+
+#[tauri::command]
+pub async fn search_apps(
+    rt: Rt<'_>,
+    query: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> AppResult<Vec<AppSummary>> {
+    let mut apps = services::search_apps(&rt.state, query, limit, offset).await?;
+    icon_codec::adapt_summaries(&mut apps);
+    Ok(apps)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn search_apps_online(
+    rt: Rt<'_>,
+    query: String,
+    search_id: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    force_refresh: Option<bool>,
+) -> AppResult<OnlineSearchResult> {
+    let mut res = services::search_apps_online(
+        &rt.events,
+        &rt.state,
+        query,
+        search_id,
+        page,
+        per_page,
+        force_refresh.unwrap_or(false),
+    )
+    .await?;
+    icon_codec::adapt_online_search(&mut res);
+    Ok(res)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn enrich_trend_repos(
+    rt: Rt<'_>,
+    repos: Vec<TrendEnrichRequest>,
+    board: Option<String>,
+    force_refresh: Option<bool>,
+) -> AppResult<Vec<Option<AppSummary>>> {
+    let board_id = board
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| TrendBoardId::parse(s).ok());
+    let mut rows = services::enrich_trend_repos(
+        &rt.events,
+        &rt.state,
+        repos,
+        board_id,
+        force_refresh.unwrap_or(false),
+    )
+    .await?;
+    for row in rows.iter_mut().flatten() {
+        icon_codec::adapt_summary(row);
+    }
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Forge & starred
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn get_developer_profile(rt: Rt<'_>, developer: String) -> AppResult<DeveloperProfile> {
+    services::get_developer_profile(&rt.state, developer).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn list_github_starred(
+    rt: Rt<'_>,
+    username: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+    force_refresh: Option<bool>,
+) -> AppResult<StarredPageResult> {
+    let mut res = services::list_github_starred(
+        &rt.events,
+        &rt.state,
+        username,
+        page,
+        per_page,
+        force_refresh.unwrap_or(false),
+    )
+    .await?;
+    icon_codec::adapt_starred_page(&mut res);
+    Ok(res)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_starred_feed_cache(
+    rt: Rt<'_>,
+    cache_key: String,
+) -> AppResult<Option<StarredFeedCacheEntry>> {
+    services::get_starred_feed_cache(&rt.state, cache_key)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_starred_feed_cache(
+    rt: Rt<'_>,
+    cache_key: String,
+    owner_scope: String,
+    payload_json: String,
+) -> AppResult<()> {
+    services::save_starred_feed_cache(&rt.state, cache_key, owner_scope, payload_json)
+}
+
+// ---------------------------------------------------------------------------
+// History, favorites, watch & user data backup
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_favorites(rt: Rt<'_>) -> AppResult<Vec<String>> {
+    services::get_favorites(&rt.state)
+}
+
+#[tauri::command]
+pub fn get_favorite_entries(rt: Rt<'_>) -> AppResult<Vec<FavoriteEntry>> {
+    services::get_favorite_entries(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn toggle_favorite(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::toggle_favorite(&rt.state, app_id)
+}
+
+#[tauri::command]
+pub fn record_search_query(rt: Rt<'_>, query: String) -> AppResult<()> {
+    services::record_search_query(&rt.state, query)
+}
+
+#[tauri::command]
+pub fn get_search_history(rt: Rt<'_>) -> AppResult<Vec<String>> {
+    services::get_search_history(&rt.state)
+}
+
+#[tauri::command]
+pub fn clear_search_history(rt: Rt<'_>) -> AppResult<()> {
+    services::clear_search_history(&rt.state)
+}
+
+#[tauri::command]
+pub fn remove_search_query(rt: Rt<'_>, query: String) -> AppResult<()> {
+    services::remove_search_query(&rt.state, query)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn record_app_view(rt: Rt<'_>, app_id: String) -> AppResult<()> {
+    services::record_app_view(&rt.state, app_id)
+}
+
+#[tauri::command]
+pub async fn get_recently_viewed_apps(rt: Rt<'_>) -> AppResult<Vec<RecentlyViewedApp>> {
+    let mut items = services::get_recently_viewed_apps(&rt.state).await?;
+    icon_codec::adapt_recently_viewed(&mut items);
+    Ok(items)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn watch_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::watch_app(&rt.state, app_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn unwatch_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::unwatch_app(&rt.state, app_id)
+}
+
+#[tauri::command]
+pub fn get_watched_apps(rt: Rt<'_>) -> AppResult<Vec<WatchedApp>> {
+    services::get_watched_apps(&rt.state)
+}
+
+#[tauri::command]
+pub fn get_watch_notifications(rt: Rt<'_>) -> AppResult<Vec<WatchUpdatedPayload>> {
+    services::get_watch_notifications(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn dismiss_watch_notification(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::dismiss_watch_notification(&rt.state, app_id)
+}
+
+#[tauri::command]
+pub fn get_dismissed_watch_notifications(rt: Rt<'_>) -> AppResult<Vec<WatchDismissedEntry>> {
+    services::get_dismissed_watch_notifications(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn restore_watch_notification(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::restore_watch_notification(&rt.state, app_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn export_backup_file(
+    rt: Rt<'_>,
+    file_name: String,
+    content: String,
+) -> AppResult<Option<String>> {
+    let safe_name = services::validate_export_file_name(&file_name)?;
+    let default_dir = rt.paths.log_dir.clone();
+    std::fs::create_dir_all(&default_dir)?;
+
+    tokio::task::spawn_blocking(move || -> AppResult<Option<String>> {
+        let picked = rfd::FileDialog::new()
+            .set_directory(&default_dir)
+            .set_file_name(&safe_name)
+            .add_filter("JSON", &["json"])
+            .save_file();
+        let Some(out_path) = picked else {
+            return Ok(None);
+        };
+        let saved = services::export_backup_file(&out_path, content)?;
+        Ok(Some(saved))
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn import_user_data(rt: Rt<'_>, json: String) -> AppResult<ImportUserDataResult> {
+    services::import_user_data(&rt.state, json)
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_or_fetch_icon(
+    rt: Rt<'_>,
+    app_id: Option<String>,
+    remote_url: String,
+) -> AppResult<String> {
+    let hit = yezi_core::icons::get_or_fetch_icon(&rt.state, app_id, remote_url).await?;
+    let uri = tokio::task::spawn_blocking(move || yezi_core::icons::path_to_data_uri(&hit.path))
+        .await
+        .ok()
+        .flatten();
+    Ok(uri.unwrap_or_default())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn cycle_app_icon(rt: Rt<'_>, app_id: String) -> AppResult<TauriIconCycleResult> {
+    let res = yezi_core::icons::cycle_app_icon(&rt.state, app_id).await?;
+    tokio::task::spawn_blocking(move || TauriIconCycleResult::from(res))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn restore_or_fetch_icon_cycle(
+    rt: Rt<'_>,
+    app_id: String,
+) -> AppResult<TauriIconCycleResult> {
+    let res = yezi_core::icons::restore_or_fetch_icon_cycle(&rt.state, app_id).await?;
+    tokio::task::spawn_blocking(move || TauriIconCycleResult::from(res))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// Installer, download, query & uninstall
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn download_asset(
+    rt: Rt<'_>,
+    app_id: String,
+    asset_name: Option<String>,
+) -> AppResult<DownloadAssetResult> {
+    services::download_asset(&rt.events, &rt.state, app_id, asset_name).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_download(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::cancel_download(&rt.state, app_id)
+}
+
+#[tauri::command]
+pub fn show_file_in_folder(path: String) -> AppResult<bool> {
+    services::show_file_in_folder(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn open_folder(path: String) -> AppResult<bool> {
+    services::open_folder(Path::new(&path))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn install_app(
+    rt: Rt<'_>,
+    app_id: String,
+    asset_name: Option<String>,
+    custom_install_dir: Option<String>,
+    allow_unverified: Option<bool>,
+    mode: Option<String>,
+) -> AppResult<InstalledApp> {
+    let req = InstallRequest {
+        app_id,
+        asset_name,
+        custom_install_dir,
+        allow_unverified: allow_unverified.unwrap_or(false),
+        mode: InstallMode::from_opt(mode.as_deref()),
+    };
+    services::install_app(&rt.events, &rt.state, req).await
+}
+
+#[tauri::command]
+pub async fn get_installed_apps(rt: Rt<'_>) -> AppResult<Vec<InstalledApp>> {
+    services::get_installed_apps(&rt.state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn probe_app_version(rt: Rt<'_>, app_id: String) -> AppResult<String> {
+    services::probe_app_version(&rt.state, app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn set_app_version(rt: Rt<'_>, app_id: String, version: String) -> AppResult<String> {
+    services::set_app_version(&rt.state, app_id, version).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn launch_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::launch_app(Arc::clone(&rt.state), app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn uninstall_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::uninstall_app(&rt.state, app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn unmanage_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::unmanage_app(&rt.state, app_id)
+}
+
+// ---------------------------------------------------------------------------
+// Launchpad
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_launchpad_feed(
+    rt: Rt<'_>,
+    force_refresh: Option<bool>,
+) -> AppResult<LaunchpadFeedResponse> {
+    let mut feed =
+        services::get_launchpad_feed(&rt.events, &rt.state, force_refresh.unwrap_or(false)).await?;
+    icon_codec::adapt_launchpad_feed(&mut feed);
+    Ok(feed)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn sync_launchpad_discussions(
+    rt: Rt<'_>,
+    force_refresh: Option<bool>,
+) -> AppResult<Vec<LaunchpadPulseItem>> {
+    services::sync_launchpad_discussions(&rt.state, force_refresh.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_launchpad_discussion(
+    rt: Rt<'_>,
+    discussion_repo: String,
+    discussion_number: u64,
+    cursor: Option<String>,
+    force_refresh: Option<bool>,
+) -> AppResult<LaunchpadDiscussionDetail> {
+    services::get_launchpad_discussion(
+        &rt.state,
+        discussion_repo,
+        discussion_number,
+        cursor,
+        force_refresh.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn add_launchpad_comment(
+    rt: Rt<'_>,
+    discussion_repo: String,
+    discussion_number: u64,
+    discussion_id: Option<String>,
+    body: String,
+    reply_to_id: Option<String>,
+) -> AppResult<LaunchpadDiscussionComment> {
+    services::add_launchpad_comment(
+        &rt.state,
+        discussion_repo,
+        discussion_number,
+        discussion_id,
+        body,
+        reply_to_id,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn toggle_launchpad_upvote(
+    rt: Rt<'_>,
+    discussion_repo: String,
+    discussion_number: u64,
+    subject_id: Option<String>,
+    currently_upvoted: bool,
+) -> AppResult<LaunchpadUpvoteResult> {
+    services::toggle_launchpad_upvote(
+        &rt.state,
+        discussion_repo,
+        discussion_number,
+        subject_id,
+        currently_upvoted,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn toggle_launchpad_comment_upvote(
+    rt: Rt<'_>,
+    discussion_repo: String,
+    discussion_number: u64,
+    comment_id: String,
+    currently_upvoted: bool,
+) -> AppResult<LaunchpadUpvoteResult> {
+    services::toggle_launchpad_comment_upvote(
+        &rt.state,
+        discussion_repo,
+        discussion_number,
+        comment_id,
+        currently_upvoted,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn toggle_launchpad_reaction(
+    rt: Rt<'_>,
+    discussion_repo: String,
+    discussion_number: u64,
+    subject_id: String,
+    content: String,
+    currently_reacted: bool,
+) -> AppResult<Vec<LaunchpadReactionGroup>> {
+    let reaction: ReactionContent = serde_json::from_value(serde_json::Value::String(
+        content.trim().to_ascii_uppercase(),
+    ))
+    .map_err(|_| AppError::invalid_input(format!("不支持的 Reaction 类型: {content}")))?;
+    services::toggle_launchpad_reaction(
+        &rt.state,
+        discussion_repo,
+        discussion_number,
+        subject_id,
+        reaction,
+        currently_reacted,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn preflight_launchpad_submission(
+    rt: Rt<'_>,
+    repo_url: String,
+    custom_icon_url: Option<String>,
+) -> AppResult<LaunchpadPreflightResult> {
+    services::preflight_launchpad_submission(&rt.state, repo_url, custom_icon_url).await
+}
+
+// ---------------------------------------------------------------------------
+// Network & OAuth
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn test_proxy(proxy_url: Option<String>) -> AppResult<ProxyTestResult> {
+    services::test_proxy(proxy_url).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn switch_mirror(rt: Rt<'_>, mirror_id: String) -> AppResult<bool> {
+    services::switch_mirror(&rt.state, mirror_id)
+}
+
+#[tauri::command]
+pub async fn oauth_device_start(rt: Rt<'_>) -> AppResult<DeviceStartResult> {
+    services::oauth_device_start(&rt.state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn oauth_device_poll(rt: Rt<'_>, device_code: String) -> AppResult<DevicePollResult> {
+    services::oauth_device_poll(&rt.state, device_code).await
+}
+
+#[tauri::command]
+pub async fn get_oauth_user(rt: Rt<'_>) -> AppResult<Option<OAuthUser>> {
+    services::get_oauth_user(&rt.state).await
+}
+
+#[tauri::command]
+pub async fn oauth_logout(rt: Rt<'_>) -> AppResult<bool> {
+    services::oauth_logout(&rt.state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn star_app(rt: Rt<'_>, app_id: String) -> AppResult<StarRepoOutcome> {
+    services::star_app(&rt.state, app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn unstar_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::unstar_app(&rt.state, app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn fetch_starred_status(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    services::fetch_starred_status(&rt.state, app_id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn check_github_following(
+    rt: Rt<'_>,
+    username: String,
+    is_org: Option<bool>,
+) -> AppResult<bool> {
+    services::check_github_following(&rt.state, username, is_org.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn follow_github_user(
+    rt: Rt<'_>,
+    username: String,
+    is_org: Option<bool>,
+) -> AppResult<bool> {
+    services::follow_github_user(&rt.state, username, is_org.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn unfollow_github_user(
+    rt: Rt<'_>,
+    username: String,
+    is_org: Option<bool>,
+) -> AppResult<bool> {
+    services::unfollow_github_user(&rt.state, username, is_org.unwrap_or(false)).await
+}
+
+// ---------------------------------------------------------------------------
+// Recommend & affinity
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_featured_page(
+    rt: Rt<'_>,
+    visit_seed: u64,
+    allowed_ids: Option<Vec<String>>,
+) -> AppResult<FeaturedPage> {
+    let mut page = services::get_featured_page(&rt.state, visit_seed, allowed_ids)?;
+    icon_codec::adapt_featured_page(&mut page);
+    Ok(page)
+}
+
+#[tauri::command]
+pub fn save_interest_seeds(rt: Rt<'_>, categories: Vec<String>) -> AppResult<()> {
+    services::save_interest_seeds(&rt.state, categories)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn dismiss_featured(
+    rt: Rt<'_>,
+    target: String,
+    scope: String,
+    app_id: Option<String>,
+) -> AppResult<()> {
+    let parsed_scope = FeedbackScope::parse(&scope)
+        .ok_or_else(|| AppError::invalid_input(format!("不支持的反馈范围: {scope}")))?;
+    services::dismiss_featured(&rt.state, target, parsed_scope, app_id)
+}
+
+#[tauri::command]
+pub fn clear_feed_feedback(rt: Rt<'_>) -> AppResult<usize> {
+    services::clear_feed_feedback(&rt.state)
+}
+
+#[tauri::command]
+pub fn get_affinity_profile_summary(rt: Rt<'_>) -> AppResult<AffinityProfileSummary> {
+    services::get_affinity_profile_summary(&rt.state)
+}
+
+#[tauri::command]
+pub async fn sync_affinity_signals(rt: Rt<'_>) -> AppResult<usize> {
+    services::sync_affinity_signals(&rt.state).await
+}
+
+// ---------------------------------------------------------------------------
+// Scanner
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_custom_scan_dirs(rt: Rt<'_>) -> AppResult<Vec<CustomScanDirEntry>> {
+    services::list_custom_scan_dirs(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_custom_scan_dirs(rt: Rt<'_>, dirs: Vec<String>) -> AppResult<Vec<CustomScanDirEntry>> {
+    services::save_custom_scan_dirs(&rt.state, dirs)
+}
+
+#[tauri::command]
+pub async fn scan_and_match_local_apps(rt: Rt<'_>) -> AppResult<Vec<AppMatchResult>> {
+    services::scan_and_match_local_apps(Arc::clone(&rt.state)).await
+}
+
+#[tauri::command]
+pub async fn import_matched_apps(rt: Rt<'_>, apps: Vec<ImportAppRequest>) -> AppResult<usize> {
+    services::import_matched_apps(Arc::clone(&rt.state), apps).await
+}
+
+// ---------------------------------------------------------------------------
+// Settings & system
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_runtime_config() -> RuntimeConfigPayload {
+    services::get_runtime_config()
+}
+
+#[tauri::command]
+pub fn get_settings(rt: Rt<'_>) -> AppResult<HashMap<String, String>> {
+    services::get_settings(&rt.state)
+}
+
+#[tauri::command]
+pub fn save_setting(rt: Rt<'_>, key: String, value: String) -> AppResult<bool> {
+    services::save_setting(&rt.state, key, value)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn select_folder(
+    default_path: Option<String>,
+    title: Option<String>,
+) -> AppResult<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        let dialog_title = title.unwrap_or_else(|| "选择目录".to_string());
+        let mut dialog = rfd::FileDialog::new().set_title(&dialog_title);
+        if let Some(ref path_str) = default_path {
+            let expanded = yezi_core::installer::expand_env_path(path_str);
+            if expanded.exists() {
+                dialog = dialog.set_directory(&expanded);
+            }
+        }
+        dialog
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))
+}
+
+#[tauri::command]
+pub fn handle_deep_link(url: String) -> AppResult<DeepLinkAction> {
+    services::handle_deep_link(url)
+}
+
+#[tauri::command]
+pub fn get_cli_deep_link() -> Option<String> {
+    services::get_cli_deep_link()
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> AppResult<bool> {
+    services::open_url(url)
+}
+
+// ---------------------------------------------------------------------------
+// Trends & list cache
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_trend_board(
+    rt: Rt<'_>,
+    board: String,
+    language: Option<String>,
+    category: Option<String>,
+    force_refresh: Option<bool>,
+) -> AppResult<TrendBoardResponse> {
+    let board_id = TrendBoardId::parse(&board).map_err(AppError::invalid_input)?;
+    services::get_trend_board(
+        &rt.state,
+        board_id,
+        language,
+        category,
+        force_refresh.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_search_list_cache(
+    rt: Rt<'_>,
+    cache_key: String,
+) -> AppResult<Option<SearchListCacheEntry>> {
+    services::get_search_list_cache(&rt.state, cache_key)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_search_list_cache(
+    rt: Rt<'_>,
+    cache_key: String,
+    norm_query: String,
+    payload_json: String,
+    has_private: Option<bool>,
+) -> AppResult<()> {
+    services::save_search_list_cache(
+        &rt.state,
+        cache_key,
+        norm_query,
+        payload_json,
+        has_private.unwrap_or(false),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Updates & rules
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn check_for_updates(
+    rt: Rt<'_>,
+    force_refresh: Option<bool>,
+) -> AppResult<Vec<UpdateItem>> {
+    let mut items =
+        services::check_for_updates(&rt.events, &rt.state, force_refresh.unwrap_or(false)).await?;
+    icon_codec::adapt_update_items(&mut items);
+    Ok(items)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn check_watched_updates(
+    rt: Rt<'_>,
+    force_refresh: Option<bool>,
+) -> AppResult<Vec<WatchUpdatedPayload>> {
+    services::check_watched_updates(&rt.state, force_refresh.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub fn get_cached_updates(rt: Rt<'_>) -> AppResult<Vec<UpdateItem>> {
+    let mut items = services::get_cached_updates(&rt.state)?;
+    icon_codec::adapt_update_items(&mut items);
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn get_update_rules(rt: Rt<'_>) -> AppResult<Vec<UpdateRule>> {
+    services::get_update_rules(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_app_skip_version(
+    rt: Rt<'_>,
+    app_id: String,
+    version: Option<String>,
+) -> AppResult<bool> {
+    services::set_app_skip_version(&rt.state, app_id, version)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_app_frozen(rt: Rt<'_>, app_id: String, is_frozen: bool) -> AppResult<bool> {
+    services::set_app_frozen(&rt.state, app_id, is_frozen)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_app_hidden(rt: Rt<'_>, app_id: String, is_hidden: bool) -> AppResult<bool> {
+    services::set_app_hidden(&rt.state, app_id, is_hidden)
+}
