@@ -9,6 +9,12 @@ fn main() {
     let _ = channel;
 }
 
+/// Resolves `YEZI_GPUI_CHANNEL` to `"preview"` / `"stable"` (default `preview`).
+///
+/// Thin shells may only depend on `yezi-core` (ADR-0037), and pulling it in as a build-dependency
+/// would compile the whole backend for the host, so this mirrors `ReleaseChannel::parse` with
+/// literals. `main.rs` converts the result back through `ReleaseChannel::parse`, and xtask
+/// `verify_binary_channel` rejects binaries whose embedded marker disagrees with `--channel`.
 fn resolve_gpui_channel() -> &'static str {
     match std::env::var("YEZI_GPUI_CHANNEL") {
         Ok(raw) => {

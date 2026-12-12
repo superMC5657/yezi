@@ -44,11 +44,6 @@ fn default_app_identifier() -> String {
 }
 
 impl AppConfig {
-    /// 规范化通道名（仅接受 `"stable"` / `"preview"`，忽略首尾空白与大小写）。
-    pub fn parse_channel(raw: &str) -> Option<ReleaseChannel> {
-        ReleaseChannel::parse(raw)
-    }
-
     /// 是否处于预览通道（数据目录带 `.preview` 后缀且不注册 `yezi://` 协议）。
     pub fn is_preview(&self) -> bool {
         self.channel.is_preview()
@@ -70,12 +65,6 @@ impl AppConfig {
             identifier: self.identifier.clone(),
             channel,
         }
-    }
-
-    /// 按字符串通道名派生副本（仅接受 `"stable"` / `"preview"`；未知值安全回退为 [`ReleaseChannel::Preview`]，
-    /// 避免误用正式版数据目录或抢占 `yezi://` 协议）。
-    pub fn with_channel_str(&self, channel: &str) -> Self {
-        self.with_channel(ReleaseChannel::parse_or_preview(channel))
     }
 }
 
@@ -550,18 +539,11 @@ pub fn embedded_catalog_json() -> &'static str {
 
 impl CatalogConfig {
     /// 解析 catalog.json 的真实有效路径：依据 `config.toml [catalog] local_path`。
-    /// 路径存在即返回（相对路径同时探测 `../<local_path>` 以兼容 `src-tauri/` 工作目录）；
-    /// 不存在即返回 None，由调用方回退编译期内置清单。
+    /// 路径存在即返回；不存在即返回 None，由调用方回退编译期内置清单。
     pub fn resolve_local_path(&self) -> Option<std::path::PathBuf> {
         let configured = std::path::Path::new(&self.local_path);
         if configured.is_file() {
             return Some(configured.to_path_buf());
-        }
-        if configured.is_relative() {
-            let parent_candidate = std::path::Path::new("..").join(configured);
-            if parent_candidate.is_file() {
-                return Some(parent_candidate);
-            }
         }
         #[cfg(any(test, feature = "test-isolated-config"))]
         if configured.is_relative() {
