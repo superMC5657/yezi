@@ -139,7 +139,9 @@ pub(crate) fn resolve_platform_config_dir_for_os(
             }
         }
         "linux" => {
-            if let Some(xdg) = PlatformEnv::non_empty(env.xdg_config_home) {
+            if let Some(xdg) = PlatformEnv::non_empty(env.xdg_config_home)
+                .filter(|p| p.starts_with('/'))
+            {
                 return PathBuf::from(xdg).join(&id);
             }
             if let Some(h) = PlatformEnv::non_empty(env.home) {
@@ -176,7 +178,7 @@ pub(crate) fn resolve_legacy_data_dir_for_os(
         return None;
     }
     let id = normalize_identifier(identifier);
-    if let Some(xdg) = PlatformEnv::non_empty(env.xdg_data_home) {
+    if let Some(xdg) = PlatformEnv::non_empty(env.xdg_data_home).filter(|p| p.starts_with('/')) {
         return Some(PathBuf::from(xdg).join(id));
     }
     PlatformEnv::non_empty(env.home).map(|h| PathBuf::from(h).join(".local").join("share").join(id))
@@ -407,10 +409,8 @@ pub fn migrate_legacy_dirs() {
     if has_custom_data_dir_env() {
         return;
     }
-    // `app` 段受 `[compile_locks]` 锁定，此处不读取外部 `config.toml` 以免在迁移前固化 `GLOBAL_CONFIG`。
-    let identifier = crate::config::ProjectConfig::default()
-        .app
-        .effective_identifier();
+    // 不读取外部 `config.toml` 以免在迁移前固化 `GLOBAL_CONFIG`，直接以当前进程生效通道为真源。
+    let identifier = crate::config::active_process_app_config().effective_identifier();
     migrate_legacy_dirs_for_identifier(&identifier, true, true);
 }
 
@@ -640,6 +640,21 @@ mod tests {
         assert_eq!(
             resolve_platform_log_dir_for_os("linux", TEST_ID, linux_env),
             PathBuf::from("/tmp/cfg").join(TEST_ID).join("logs")
+        );
+
+        let relative_xdg_env = PlatformEnv {
+            xdg_config_home: Some("relative/cfg"),
+            xdg_data_home: Some("relative/data"),
+            home: Some("/home/alice"),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_platform_config_dir_for_os("linux", TEST_ID, relative_xdg_env),
+            PathBuf::from("/home/alice/.config").join(TEST_ID)
+        );
+        assert_eq!(
+            resolve_legacy_data_dir_for_os("linux", TEST_ID, relative_xdg_env),
+            Some(PathBuf::from("/home/alice/.local/share").join(TEST_ID))
         );
     }
 }

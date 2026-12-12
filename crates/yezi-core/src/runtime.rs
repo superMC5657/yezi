@@ -41,8 +41,9 @@ pub struct BootstrapOptions {
 
 impl BootstrapOptions {
     /// 构造默认引导选项：`background_tasks = true`，`init_logger = true`，`register_protocol` 仅在 `stable` 通道启用。
+    /// 不提前读取外部 `config.toml`，避免在通道注入或旧目录迁移前冻结全局配置。
     pub fn new(tokio: tokio::runtime::Handle) -> Self {
-        let cfg = crate::config::get_project_config();
+        let app = crate::config::active_process_app_config();
         Self {
             data_dir: None,
             cache_dir: None,
@@ -50,27 +51,35 @@ impl BootstrapOptions {
             channel: None,
             tokio,
             background_tasks: true,
-            register_protocol: cfg.app.is_stable(),
+            register_protocol: app.is_stable(),
             init_logger: true,
         }
     }
 
     /// 指定本实例运行通道（`"stable"` / `"preview"`），同步联动默认 `register_protocol` 开关。
+    /// 若传入非法通道名，保留原值供 [`CoreRuntime::bootstrap`] 显式拒绝（同时关闭协议注册）。
     pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
-        let ch = channel.into();
-        let app = crate::config::get_project_config().app.with_channel(&ch);
-        self.register_protocol = app.is_stable();
-        self.channel = Some(app.channel);
+        let raw = channel.into();
+        match AppConfig::parse_channel(&raw) {
+            Some(normalized) => {
+                self.register_protocol = normalized == "stable";
+                self.channel = Some(normalized.to_string());
+            }
+            None => {
+                self.register_protocol = false;
+                self.channel = Some(raw);
+            }
+        }
         self
     }
 }
 
-/// 结合根配置与 `BootstrapOptions.channel` 计算本次引导生效的 [`AppConfig`]。
+/// 结合根配置与 `BootstrapOptions.channel` 计算本次引导生效的 [`AppConfig`]（不提前冻结外部配置）。
 pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
-    let base = &crate::config::get_project_config().app;
+    let base = crate::config::active_process_app_config();
     match opts.channel.as_deref() {
         Some(ch) if !ch.trim().is_empty() => base.with_channel(ch),
-        _ => base.clone(),
+        _ => base,
     }
 }
 
@@ -86,6 +95,8 @@ pub struct RuntimeSnapshot {
 /// [`CoreRuntime::bootstrap`] 初始化失败错误。
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("invalid channel '{0}' (expected 'stable' or 'preview')")]
+    InvalidChannel(String),
     #[error("failed to open database '{path}': {reason}")]
     DatabaseOpen { path: PathBuf, reason: String },
     #[error("failed to open fallback in-memory database: {0}")]
@@ -160,8 +171,14 @@ impl CoreRuntime {
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
         z_log::install_panic_hook();
 
+        if let Some(raw_ch) = opts.channel.as_deref().filter(|s| !s.trim().is_empty()) {
+            if AppConfig::parse_channel(raw_ch).is_none() {
+                return Err(BootstrapError::InvalidChannel(raw_ch.to_string()));
+            }
+        }
         let app = effective_app_config(&opts);
         let channel = app.channel.clone();
+        let _ = crate::config::set_process_channel(&channel);
         let env_dir = std::env::var_os("YEZI_DATA_DIR");
         let data_dir = resolve_app_data_dir_with_env(&opts, &app, env_dir.as_deref());
         let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &app, env_dir.as_deref());
@@ -276,6 +293,7 @@ impl CoreRuntime {
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             data_dir,
+            channel: channel.clone(),
             events: Arc::clone(&events),
             signals: signals.clone(),
         });
@@ -297,9 +315,20 @@ impl CoreRuntime {
             log::warn!(target: "app", "{}", warn_msg);
         }
 
-        // 仅在稳定通道且显式开启时注册 yezi:// 深链协议，避免预览通道抢占正式版协议。
-        let protocol_registered = if opts.register_protocol && app.is_stable() {
-            crate::deeplink::register_windows_protocol().unwrap_or(false)
+        // 仅在非测试、非数据目录覆写的稳定通道且显式开启时注册 yezi:// 深链协议，
+        // 避免测试进程、隔离沙盒或预览通道抢占正式版协议。
+        let protocol_registered = if opts.register_protocol
+            && app.is_stable()
+            && !data_overridden
+            && !cfg!(any(test, feature = "test-isolated-config"))
+        {
+            match crate::deeplink::register_windows_protocol() {
+                Ok(registered) => registered,
+                Err(err) => {
+                    log::warn!(target: "app", "register yezi:// protocol failed: {err}");
+                    false
+                }
+            }
         } else {
             false
         };
@@ -611,6 +640,7 @@ mod tests {
         let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.to_path_buf());
         opts.background_tasks = background_tasks;
+        opts.register_protocol = false;
         opts.init_logger = false;
         opts
     }
@@ -1047,6 +1077,7 @@ mod tests {
 
         let mut env_opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         env_opts.background_tasks = false;
+        env_opts.register_protocol = false;
         env_opts.init_logger = false;
         assert_eq!(resolve_app_data_dir(&env_opts), override_dir.path());
 
@@ -1150,5 +1181,16 @@ mod tests {
             !leftover.exists() && !dynamic_dir.exists(),
             "CoreRuntime::bootstrap must purge leftover cache/assets-dynamic files"
         );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_rejects_invalid_channel_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = opts_with_dir(dir.path(), false).with_channel("canary");
+        assert!(!opts.register_protocol);
+        let err = CoreRuntime::bootstrap(opts)
+            .err()
+            .expect("invalid channel must fail bootstrap");
+        assert!(matches!(err, BootstrapError::InvalidChannel(ref ch) if ch == "canary"));
     }
 }

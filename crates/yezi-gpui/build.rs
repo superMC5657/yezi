@@ -1,7 +1,27 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=YEZI_GPUI_CHANNEL");
+    let channel = resolve_gpui_channel();
     configure_windows_stack();
     #[cfg(target_os = "windows")]
-    windows::embed_resources();
+    windows::embed_resources(channel);
+    #[cfg(not(target_os = "windows"))]
+    let _ = channel;
+}
+
+fn resolve_gpui_channel() -> &'static str {
+    match std::env::var("YEZI_GPUI_CHANNEL") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("preview") {
+                "preview"
+            } else if trimmed.eq_ignore_ascii_case("stable") {
+                "stable"
+            } else {
+                panic!("invalid YEZI_GPUI_CHANNEL={raw:?}; expected \"preview\" or \"stable\"");
+            }
+        }
+        Err(_) => "preview",
+    }
 }
 
 /// Align Windows main-thread stack reserve (default 1 MiB) with macOS/Linux (8 MiB) so
@@ -26,7 +46,7 @@ fn configure_windows_stack() {
 mod windows {
     use std::path::Path;
 
-    pub fn embed_resources() {
+    pub fn embed_resources(channel: &str) {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
             return;
         }
@@ -40,12 +60,17 @@ mod windows {
             .join("icon.ico");
         println!("cargo:rerun-if-changed={}", icon_path.display());
 
+        let product_name = if channel == "preview" {
+            "YeZi Preview"
+        } else {
+            "YeZi"
+        };
         let mut res = winresource::WindowsResource::new();
         if let Some(icon_str) = icon_path.to_str() {
             res.set_icon(icon_str);
         }
-        res.set("ProductName", "YeZi");
-        res.set("FileDescription", "YeZi");
+        res.set("ProductName", product_name);
+        res.set("FileDescription", product_name);
         res.set("OriginalFilename", "yezi-gpui.exe");
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));

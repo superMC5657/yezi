@@ -1,10 +1,10 @@
 [Desktop Entry]
-Name=YeZi
+Name=@PRODUCT_NAME@
 Comment=Cross-platform open-source app store
-Exec=yezi-gpui %u
-Icon=yezi
+Exec=@EXECUTABLE@ %u
+Icon=@ICON_NAME@
 Type=Application
 Categories=Utility;System;
-StartupWMClass=yezi
+StartupWMClass=@WM_CLASS@
 Terminal=false
 @MIME_TYPE@

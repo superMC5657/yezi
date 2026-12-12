@@ -144,10 +144,10 @@ pub fn endpoints_for_channel(channel: &str) -> Vec<String> {
     cfg.updater.endpoints_for_channel_name(channel).to_vec()
 }
 
-/// 按当前配置 `[app].channel` 返回对应通道的更新清单端点列表。
+/// 按当前生效通道返回对应的更新清单端点列表。
 pub fn endpoints_for_active_channel() -> Vec<String> {
-    let cfg = yezi_net::config::get_project_config();
-    endpoints_for_channel(&cfg.app.channel)
+    let app = yezi_net::config::active_process_app_config();
+    endpoints_for_channel(&app.channel)
 }
 
 /// 使用指定通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
@@ -159,10 +159,10 @@ pub async fn check_for_update_for_channel(
     check_for_update_with(&endpoints, current_app_version(), target).await
 }
 
-/// 使用当前配置通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
+/// 使用当前生效通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
 pub async fn check_for_update() -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
-    let cfg = yezi_net::config::get_project_config();
-    check_for_update_for_channel(&cfg.app.channel).await
+    let app = yezi_net::config::active_process_app_config();
+    check_for_update_for_channel(&app.channel).await
 }
 
 /// 按给定端点顺序拉取更新清单，任一端点请求或解析失败时自动回退到下一个端点。

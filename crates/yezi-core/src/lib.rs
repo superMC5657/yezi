@@ -41,6 +41,8 @@ pub struct AppState {
     pub install_locks: crate::installer::InstallLockRegistry,
     /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析）。
     pub data_dir: PathBuf,
+    /// 实例级生效发布通道（`"stable"` / `"preview"`）。
+    pub channel: String,
     /// 实例级强类型领域事件总线。
     pub events: Arc<EventHub>,
     /// 实例级信号路由（配额落库、401 吊销与事件广播）。
@@ -57,6 +59,7 @@ impl AppState {
     pub(crate) fn test_with_dir(db: Database, catalog: CatalogService, data_dir: PathBuf) -> Self {
         let events = Arc::new(EventHub::default());
         let signals = RuntimeSignals::with_hub(Arc::clone(&events));
+        let channel = crate::config::active_process_app_config().channel;
         Self {
             db: Arc::new(Mutex::new(db)),
             catalog,
@@ -67,6 +70,7 @@ impl AppState {
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             data_dir,
+            channel,
             events,
             signals,
         }

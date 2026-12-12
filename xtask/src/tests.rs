@@ -122,11 +122,14 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     let plist_tpl =
         std::fs::read_to_string(root.join("packaging/macos/Info.plist")).expect("read plist");
     let preview_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Preview);
-    assert!(preview_plist.contains("<string>com.yezi.app</string>"));
+    assert!(preview_plist.contains("<string>com.yezi.app.preview</string>"));
+    assert!(preview_plist.contains("<string>YeZi Preview</string>"));
     assert!(preview_plist.contains("<string>yezi-gpui</string>"));
     assert!(!preview_plist.contains("CFBundleURLTypes"));
 
     let stable_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Stable);
+    assert!(stable_plist.contains("<string>com.yezi.app</string>"));
+    assert!(stable_plist.contains("<string>YeZi</string>"));
     assert!(stable_plist.contains("CFBundleURLTypes"));
     assert!(stable_plist.contains("<string>yezi-gpui</string>"));
     assert!(stable_plist.contains("<string>yezi</string>"));
@@ -171,17 +174,64 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
         std::fs::read_to_string(root.join("packaging/linux/yezi.desktop")).expect("read desktop");
     let preview_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Preview);
     assert!(!preview_desktop.contains("MimeType="));
+    assert!(preview_desktop.contains("Name=YeZi Preview"));
+    assert!(preview_desktop.contains("Icon=yezi-preview"));
     let stable_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Stable);
     assert!(stable_desktop.contains("MimeType=x-scheme-handler/yezi;"));
+    assert!(stable_desktop.contains("Name=YeZi"));
+    assert!(stable_desktop.contains("Icon=yezi"));
+
+    let preview_appdir = tmp.path().join("YeZi-Preview.AppDir");
+    assemble_linux_appdir(
+        &root,
+        &dummy_bin,
+        &preview_desktop,
+        ReleaseChannel::Preview,
+        &preview_appdir,
+    )
+    .expect("assemble preview AppDir");
+    assert!(preview_appdir
+        .join("usr/share/applications/YeZi-Preview.desktop")
+        .is_file());
+    assert!(preview_appdir.join("yezi-preview.png").is_file());
 
     let appdir = tmp.path().join("YeZi.AppDir");
-    assemble_linux_appdir(&root, &dummy_bin, &stable_desktop, &appdir).expect("assemble AppDir");
+    assemble_linux_appdir(
+        &root,
+        &dummy_bin,
+        &stable_desktop,
+        ReleaseChannel::Stable,
+        &appdir,
+    )
+    .expect("assemble AppDir");
     assert!(appdir.join("AppRun").is_file());
     assert!(appdir.join("usr/bin/yezi-gpui").is_file());
     assert!(appdir.join("usr/share/applications/YeZi.desktop").is_file());
 
+    let preview_deb_path = tmp.path().join("YeZi-Preview_0.2.4_amd64.deb");
+    build_linux_deb(
+        &root,
+        &dummy_bin,
+        &preview_desktop,
+        "0.2.4",
+        ReleaseChannel::Preview,
+        &preview_deb_path,
+    )
+    .expect("build preview deb");
+    assert!(std::fs::read(&preview_deb_path)
+        .expect("read preview deb")
+        .starts_with(b"!<arch>\n"));
+
     let deb_path = tmp.path().join("YeZi_0.2.4_amd64.deb");
-    build_linux_deb(&root, &dummy_bin, &stable_desktop, "0.2.4", &deb_path).expect("build deb");
+    build_linux_deb(
+        &root,
+        &dummy_bin,
+        &stable_desktop,
+        "0.2.4",
+        ReleaseChannel::Stable,
+        &deb_path,
+    )
+    .expect("build deb");
     let deb_bytes = std::fs::read(&deb_path).expect("read deb");
     assert!(deb_bytes.starts_with(b"!<arch>\n"));
     let deb_text = String::from_utf8_lossy(&deb_bytes);
@@ -380,7 +430,11 @@ fn bump_updates_workspace_cargo_toml_and_all_three_lock_packages() {
     assert_eq!(plan.next, "0.0.0-test");
     assert!(plan.cargo_toml_changed);
     assert!(plan.cargo_lock_changed);
+    assert!(plan.package_json_changed);
+    assert!(plan.tauri_conf_changed);
     assert!(plan.cargo_toml_updated.contains("version = \"0.0.0-test\""));
+    assert!(plan.package_json_updated.contains("\"version\": \"0.0.0-test\""));
+    assert!(plan.tauri_conf_updated.contains("\"version\": \"0.0.0-test\""));
 
     let sample_toml = "[workspace]\nmembers = [\"crates/yezi-core\"]\n\n[workspace.package]\nversion = \"0.2.4\"\n";
     let updated_toml = update_workspace_cargo_toml(sample_toml, "0.3.0").expect("update toml");

@@ -23,13 +23,16 @@ use yezi_core::runtime::BootstrapOptions;
 /// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 数据目录、协议与单实例严格隔离），
 /// 发布正式版时可在编译期设置 `YEZI_GPUI_CHANNEL=stable` 切换，无需改动共享后端。
 pub fn default_gpui_channel() -> &'static str {
-    match option_env!("YEZI_GPUI_CHANNEL") {
+    match option_env!("YEZI_GPUI_CHANNEL").map(str::trim) {
         Some(raw) if raw.eq_ignore_ascii_case("stable") => "stable",
         _ => "preview",
     }
 }
 
 fn main() -> ExitCode {
+    let channel = default_gpui_channel();
+    let _ = yezi_core::config::set_process_channel(channel);
+
     let tokio = match app_runtime::build_tokio_runtime() {
         Ok(rt) => rt,
         Err(err) => {
@@ -41,23 +44,23 @@ fn main() -> ExitCode {
         }
     };
 
-    let opts = BootstrapOptions::new(tokio.handle().clone()).with_channel(default_gpui_channel());
+    let opts = BootstrapOptions::new(tokio.handle().clone()).with_channel(channel);
     let effective_app = yezi_core::runtime::effective_app_config(&opts);
     let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);
 
-    // 在建立单实例锁前，按本通道标识幂等迁移旧版数据/日志，并确保本通道配置模板存在。
+    // 在建立单实例锁前，按本通道标识幂等迁移旧版数据目录（确保 Unix Socket 落入目标数据目录）。
     if !yezi_core::app_dirs::is_non_empty_os_str(std::env::var_os("YEZI_DATA_DIR").as_deref()) {
         yezi_core::app_dirs::migrate_legacy_dirs_for_identifier(
             &effective_app.effective_identifier(),
             true,
             true,
         );
-        let _ = yezi_core::config::ensure_user_config_file_in(&data_dir);
     }
 
     let cli_arg_link = single_instance::find_cli_deep_link_arg();
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
+    let mut single_instance_warn: Option<String> = None;
     let (_single_instance_guard, ipc_tx, mut ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
         &effective_app.channel,
@@ -68,7 +71,7 @@ fn main() -> ExitCode {
         }
         Ok(AcquireOutcome::Primary { guard, rx, tx }) => (Some(guard), Some(tx), Some(rx)),
         Err(err) => {
-            log::warn!(target: "app", "Single-instance lock unavailable, continuing without IPC: {err}");
+            single_instance_warn = Some(err.to_string());
             let (tx, rx) = ::tokio::sync::mpsc::unbounded_channel();
             (None, Some(tx), Some(rx))
         }
@@ -84,6 +87,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(err) = single_instance_warn {
+        log::warn!(
+            target: "app",
+            "Single-instance lock unavailable, continuing without IPC: {err}"
+        );
+    }
 
     let app = gpui_platform::application().with_assets(assets::YeziAssets);
     if let Some(tx_urls) = ipc_tx {

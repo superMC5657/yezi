@@ -11,8 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-#[cfg(target_os = "windows")]
-use yezi_core::config::get_project_config;
 use yezi_core::deeplink::MAX_DEEPLINK_LEN;
 
 /// IPC 单条载荷上限（与 `deeplink.rs::MAX_DEEPLINK_LEN` 保持同口径）。
@@ -45,8 +43,14 @@ impl IpcEndpoint {
     }
 }
 
-/// 根据 `[app].identifier`、`[app].channel` 与用户标识计算 Windows 命名管道名称（确保 `preview` 与 `stable` 严格隔离）。
-pub fn windows_pipe_name_for(identifier: &str, channel: &str, user_key: &str) -> String {
+/// 根据 `[app].identifier`、`[app].channel`、用户标识与数据目录计算 Windows 命名管道名称
+/// （确保 `preview` 与 `stable` 以及不同 `YEZI_DATA_DIR` 均严格隔离）。
+pub fn windows_pipe_name_for_dir(
+    identifier: &str,
+    channel: &str,
+    user_key: &str,
+    data_dir: &Path,
+) -> String {
     let base = identifier.trim();
     let id = if base.is_empty() {
         "com.yezi.app"
@@ -58,11 +62,23 @@ pub fn windows_pipe_name_for(identifier: &str, channel: &str, user_key: &str) ->
     } else {
         id.to_string()
     };
+    let normalized_dir = data_dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
     let mut hasher = Sha256::new();
     hasher.update(user_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(normalized_dir.as_bytes());
     let digest = hex::encode(hasher.finalize());
     let short_hash = &digest[..16];
     format!(r"\\.\pipe\{effective_id}.single_instance.{short_hash}")
+}
+
+/// 根据 `[app].identifier`、`[app].channel` 与用户标识计算 Windows 命名管道名称（确保 `preview` 与 `stable` 严格隔离）。
+pub fn windows_pipe_name_for(identifier: &str, channel: &str, user_key: &str) -> String {
+    windows_pipe_name_for_dir(identifier, channel, user_key, Path::new(""))
 }
 
 /// 根据通道数据目录生成 Unix Domain Socket 路径（`preview` 目录自带 `.preview` 后缀）。
@@ -137,13 +153,13 @@ fn query_current_process_sid_hex() -> Option<String> {
 pub fn default_ipc_endpoint(data_dir: &Path, channel: &str) -> IpcEndpoint {
     #[cfg(target_os = "windows")]
     {
-        let _ = data_dir;
-        let cfg = get_project_config();
+        let app = yezi_core::config::active_process_app_config();
         let user_key = current_user_scope_key();
-        IpcEndpoint::WindowsPipe(windows_pipe_name_for(
-            &cfg.app.identifier,
+        IpcEndpoint::WindowsPipe(windows_pipe_name_for_dir(
+            &app.identifier,
             channel,
             &user_key,
+            data_dir,
         ))
     }
     #[cfg(not(target_os = "windows"))]
@@ -722,6 +738,20 @@ mod tests {
 
         let other_user = windows_pipe_name_for("com.yezi.app", "preview", "user-2");
         assert_ne!(preview, other_user);
+
+        let dir_a = windows_pipe_name_for_dir(
+            "com.yezi.app",
+            "preview",
+            "user-1",
+            Path::new(r"C:\Temp\yezi-a"),
+        );
+        let dir_b = windows_pipe_name_for_dir(
+            "com.yezi.app",
+            "preview",
+            "user-1",
+            Path::new(r"C:\Temp\yezi-b"),
+        );
+        assert_ne!(dir_a, dir_b);
 
         let dir_preview = PathBuf::from("/tmp/com.yezi.app.preview");
         let dir_stable = PathBuf::from("/tmp/com.yezi.app");

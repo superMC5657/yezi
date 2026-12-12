@@ -196,7 +196,7 @@ pub(crate) fn import_user_data_inner(
     }
     if apply_os_startup {
         if let Some(enabled) = effects.launch_on_startup {
-            crate::services::settings::sync_launch_on_startup(enabled);
+            crate::services::settings::sync_launch_on_startup_for_channel(enabled, &state.channel);
         }
     }
     if result.favorites_added > 0 || result.watched_added > 0 {

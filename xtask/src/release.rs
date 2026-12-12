@@ -16,7 +16,7 @@ pub struct ReleaseArgs {
     /// Release channel to publish (defaults to `preview` for GPUI).
     #[arg(long, value_enum, default_value_t = ChannelArg::Preview)]
     pub channel: ChannelArg,
-    /// Override branch check (defaults to `gpui` for preview, `main` for stable).
+    /// Override branch check (defaults to `main` for both channels in the unified workspace).
     #[arg(long)]
     pub branch: Option<String>,
 }
@@ -43,10 +43,7 @@ pub fn run(args: ReleaseArgs) -> Result<()> {
     ensure_gh_authenticated(&root)?;
     let repo = resolve_github_repo(&root)?;
 
-    let expected_branch = args.branch.as_deref().unwrap_or(match channel {
-        ReleaseChannel::Preview => "gpui",
-        ReleaseChannel::Stable => "main",
-    });
+    let expected_branch = args.branch.as_deref().unwrap_or("main");
     let current_branch = run_capture(
         Command::new("git")
             .current_dir(&root)

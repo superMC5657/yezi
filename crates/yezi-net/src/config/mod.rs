@@ -26,7 +26,27 @@ pub use template::{ensure_user_config_file, ensure_user_config_file_in};
 
 static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
 static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();
+static PROCESS_CHANNEL: OnceLock<String> = OnceLock::new();
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// 在首次冻结全局配置前声明当前进程生效通道（`"stable"` / `"preview"`），
+/// 使外部 `config.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源。
+/// 仅首调生效；传入非法通道名返回 `Err`。
+pub fn set_process_channel(channel: &str) -> Result<&'static str, String> {
+    let normalized = AppConfig::parse_channel(channel)
+        .ok_or_else(|| format!("unsupported channel '{channel}' (expected 'stable' or 'preview')"))?;
+    let _ = PROCESS_CHANNEL.set(normalized.to_string());
+    Ok(normalized)
+}
+
+/// 返回当前进程生效的 [`AppConfig`]（不触发读取外部 `config.toml`，避免过早冻结 `GLOBAL_CONFIG`）。
+pub fn active_process_app_config() -> AppConfig {
+    let base = ProjectConfig::default().app;
+    match PROCESS_CHANNEL.get() {
+        Some(ch) => base.with_channel(ch),
+        None => base,
+    }
+}
 
 pub(super) fn push_startup_warning(msg: String) {
     if let Ok(mut w) = STARTUP_WARNINGS.lock() {
@@ -72,12 +92,16 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
 
 pub fn get_project_config() -> &'static ProjectConfig {
     GLOBAL_CONFIG.get_or_init(|| {
-        let compiled = ProjectConfig::default();
+        let mut compiled = ProjectConfig::default();
+        if let Some(ch) = PROCESS_CHANNEL.get() {
+            compiled.app = compiled.app.with_channel(ch);
+        }
         // 测试环境（含 yezi-core 集成测试与 yezi-gpui 测试，经 dev-dependency feature `test-isolated-config` 启用）
         // 隔离宿主机用户目录下的外部 config.toml，避免本机自定义项污染断言；
         // 外部覆写逻辑由 config::tests 针对临时目录与 load_external_config 独立验证。
         if cfg!(any(test, feature = "test-isolated-config")) {
             let _ = CONFIG_SOURCE.set("embedded".to_string());
+            yezi_assets::set_installer_min_size_bytes(compiled.limits.installer_min_size_bytes());
             return compiled;
         }
         let candidates = external_config_candidates_for(&compiled.app);
@@ -136,18 +160,35 @@ mod channel_candidate_tests {
     use super::*;
 
     #[test]
-    fn external_config_candidates_follow_compiled_app_channel() {
+    fn external_config_candidates_follow_effective_channel() {
         let stable = AppConfig {
             identifier: "com.yezi.app".to_string(),
             channel: "stable".to_string(),
         };
-        let user_cfg = external_config_candidates_for(&stable)
+        let stable_cfg = external_config_candidates_for(&stable)
             .pop()
-            .expect("user config candidate");
-        let parent = user_cfg.parent().unwrap().to_string_lossy().into_owned();
+            .expect("stable user config candidate");
+        let stable_parent = stable_cfg.parent().unwrap().to_string_lossy().into_owned();
         assert!(
-            parent.ends_with("com.yezi.app"),
-            "stable channel must not look up .preview config dir, got {parent}"
+            stable_parent.ends_with("com.yezi.app"),
+            "stable channel must look up com.yezi.app config dir, got {stable_parent}"
+        );
+
+        let preview = stable.with_channel("preview");
+        let preview_cfg = external_config_candidates_for(&preview)
+            .pop()
+            .expect("preview user config candidate");
+        let preview_parent = preview_cfg.parent().unwrap().to_string_lossy().into_owned();
+        assert!(
+            preview_parent.ends_with("com.yezi.app.preview"),
+            "preview channel must look up com.yezi.app.preview config dir, got {preview_parent}"
+        );
+
+        let unknown = stable.with_channel("canary");
+        assert!(
+            unknown.is_preview(),
+            "unknown channel must fail-safe to preview, got {}",
+            unknown.channel
         );
     }
 }
