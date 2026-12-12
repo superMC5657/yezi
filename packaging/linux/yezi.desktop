@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=YeZi
 Comment=Cross-platform open-source app store
-Exec=yezi %u
+Exec=yezi-gpui %u
 Icon=yezi
 Type=Application
 Categories=Utility;System;

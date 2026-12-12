@@ -5,13 +5,14 @@ description = "Cross-platform open-source app store based on GitHub Releases (Ta
 authors = ["superMC"]
 edition.workspace = true
 license.workspace = true
+default-run = "yezi"
 
 [lib]
 name = "yezi_lib"
 crate-type = ["rlib"]
 
 [[bin]]
-name = "yezi-tauri"
+name = "yezi"
 path = "src/main.rs"
 
 [build-dependencies]

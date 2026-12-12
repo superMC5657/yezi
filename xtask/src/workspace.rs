@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 pub const PRODUCT_NAME: &str = "YeZi";
 /// Fallback identifier when `[app].identifier` is absent; mirrors `yezi-core` schema default.
 pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";
-pub const MAIN_BINARY_NAME: &str = "yezi";
+pub const MAIN_BINARY_NAME: &str = "yezi-gpui";
 pub const DEB_PACKAGE_NAME: &str = "ye-zi";
 pub const COPYRIGHT: &str = "Copyright (c) superMC. Licensed under GPL-3.0-only.";
 pub const WORKSPACE_PACKAGES: &[&str] = &[
