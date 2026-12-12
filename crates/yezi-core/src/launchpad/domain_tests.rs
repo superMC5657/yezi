@@ -249,6 +249,7 @@ fn hydration_overlays_local_star_state_only_when_logged_in() {
 
 #[test]
 fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_on_logout() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let manifest_with_disc = r#"{
       "version": 1,
       "generated_at": "2026-11-17T03:23:57Z",

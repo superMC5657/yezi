@@ -114,6 +114,7 @@ fn test_should_refetch_oauth_user_predicate() {
 
 #[test]
 fn test_split_github_repo_id_and_session_roundtrip() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     assert_eq!(
         split_github_repo_id("https://github.com/RustDesk/RustDesk").unwrap(),
         ("rustdesk".to_string(), "rustdesk".to_string())
@@ -147,6 +148,7 @@ fn test_split_github_repo_id_and_session_roundtrip() {
 
 #[test]
 fn manual_logout_purges_private_starred_snapshots_only() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().expect("in-memory db");
     db.save_starred_feed_cache("@me:alice", "@me:alice", "{\"v\":1}")
         .unwrap();
@@ -175,6 +177,7 @@ fn manual_logout_purges_private_starred_snapshots_only() {
 
 #[test]
 fn manual_logout_purges_private_repo_cards_and_search_lists_only() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     use crate::db::RepoCardUpsert;
     use crate::models::{AppCore, AppSummary};
     let db = crate::db::Database::open_in_memory().expect("in-memory db");
@@ -284,6 +287,7 @@ fn viewer_upvoted(db: &crate::db::Database) -> Option<i64> {
 
 #[test]
 fn auth_expired_401_shares_cleanup_kernel_and_marks_user_expired() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, None);
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));
@@ -311,6 +315,7 @@ fn auth_expired_401_shares_cleanup_kernel_and_marks_user_expired() {
 
 #[test]
 fn auth_expired_401_with_host_token_keeps_fallback_and_private_caches() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, Some("  ghp_pat  "));
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));
@@ -333,6 +338,7 @@ fn auth_expired_401_with_host_token_keeps_fallback_and_private_caches() {
 
 #[test]
 fn auth_expired_401_clears_corrupt_user_snapshot() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     db.set_setting(SETTING_OAUTH_TOKEN, "gho_live").unwrap();
     db.set_setting(SETTING_OAUTH_USER, "{not json").unwrap();
@@ -345,6 +351,7 @@ fn auth_expired_401_clears_corrupt_user_snapshot() {
 
 #[test]
 fn manual_logout_removes_user_and_account_signals() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, Some("ghp_pat"));
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));

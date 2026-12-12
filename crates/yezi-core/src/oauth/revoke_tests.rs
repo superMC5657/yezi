@@ -197,6 +197,7 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
 
 #[test]
 fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, Some("ghp_account_b_pat"));
     let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
@@ -277,6 +278,7 @@ fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
 
 #[test]
 fn auth_expired_401_purges_private_details_repo_etags_and_search_etags() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, None);
     let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
@@ -379,6 +381,7 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
 
 #[test]
 fn persist_detail_bundle_persists_is_private_and_roundtrips_json() {
+    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     let detail = sample_detail("org/private-app", false);
     let etags = vec![EtagWrite {
