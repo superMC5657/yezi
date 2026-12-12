@@ -922,7 +922,11 @@ mod tests {
                 });
             drop(guard);
             crate::services::installer_install::record_install_outcome(
-                &rt.state, id, "pkg.exe", true, &outcome,
+                rt.state.as_ref(),
+                id,
+                "pkg.exe",
+                true,
+                &outcome,
             );
             let snap = rt.resync_snapshot();
             let task = snap.downloads.iter().find(|d| d.task_id == id).unwrap();
