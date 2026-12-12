@@ -170,7 +170,7 @@ impl Database {
         )?;
         let mut ids = Vec::new();
         for (url, payload) in rows {
-            if crate::github::search::repo_json_is_private(&payload) != Some(true) {
+            if yezi_model::github_meta::repo_json_is_private(&payload) != Some(true) {
                 continue;
             }
             let Some(rest) = url.get(29..) else {
@@ -182,7 +182,7 @@ impl Database {
                 continue;
             };
             if !owner.is_empty() && !repo.is_empty() {
-                ids.push(crate::forge::canonical_app_id_from_parts(owner, repo));
+                ids.push(yezi_net::forge::canonical_app_id_from_parts(owner, repo));
             }
         }
         Ok(ids)
@@ -202,7 +202,7 @@ impl Database {
             if owner.is_empty() || repo.is_empty() || owner.contains(':') || repo.contains('/') {
                 continue;
             }
-            let exact = crate::github::github_repo_endpoint(owner, repo).to_lowercase();
+            let exact = yezi_model::github_meta::github_repo_endpoint(owner, repo).to_lowercase();
             if !seen.insert(exact.clone()) {
                 continue;
             }

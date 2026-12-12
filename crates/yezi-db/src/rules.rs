@@ -1,6 +1,6 @@
 use super::{clean, now_secs, Database};
-use crate::models::UpdateRule;
 use rusqlite::{params, Result};
+use yezi_model::models::UpdateRule;
 
 /// 不含任何生效策略的规则行条件。
 const EMPTY_RULE: &str =

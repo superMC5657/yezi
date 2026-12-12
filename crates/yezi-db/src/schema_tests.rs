@@ -419,7 +419,7 @@ fn migrate_v10_main_with_install_scope_upgrades_to_v11_with_ui_prefs() {
     let row = db.get_installed_app("o/main").unwrap().unwrap();
     assert_eq!(
         row.install_scope,
-        Some(crate::models::InstallScope::ExternalInplace)
+        Some(yezi_model::models::InstallScope::ExternalInplace)
     );
     db.set_ui_pref("ui.theme", "dark").unwrap();
     assert_eq!(db.get_ui_pref("ui.theme").unwrap().as_deref(), Some("dark"));
@@ -462,13 +462,13 @@ fn migrate_v10_gpui_with_ui_prefs_upgrades_to_v11_with_install_scope() {
     );
     let mut row = db.get_installed_app("o/gpui").unwrap().unwrap();
     assert_eq!(row.install_scope, None);
-    row.install_scope = Some(crate::models::InstallScope::YeziPortable);
+    row.install_scope = Some(yezi_model::models::InstallScope::YeziPortable);
     db.save_installed_app(&row).unwrap();
     assert_eq!(
         db.get_installed_app("o/gpui")
             .unwrap()
             .unwrap()
             .install_scope,
-        Some(crate::models::InstallScope::YeziPortable)
+        Some(yezi_model::models::InstallScope::YeziPortable)
     );
 }

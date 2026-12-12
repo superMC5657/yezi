@@ -13,6 +13,8 @@ mod service;
 mod singleflight;
 
 #[cfg(test)]
+mod cycle_db_tests;
+#[cfg(test)]
 mod tests;
 
 pub use cache::path_to_data_uri;

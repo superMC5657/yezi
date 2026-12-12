@@ -26,12 +26,12 @@ fn heal_poisoned_mac_platforms(
         .ok();
     if let Some(raw_releases) = releases_json {
         if let Ok(releases) =
-            serde_json::from_str::<Vec<crate::models::ReleaseAsset>>(&raw_releases)
+            serde_json::from_str::<Vec<yezi_model::models::ReleaseAsset>>(&raw_releases)
         {
             if !releases.is_empty() {
-                let deduced = crate::release_assets::platforms_from_assets_with_gate(
+                let deduced = yezi_assets::platforms_from_assets_with_gate(
                     &releases,
-                    crate::release_assets::size_gate_for_app(id, None),
+                    yezi_assets::size_gate_for_app(id, None),
                 );
                 let has_mac = deduced.iter().any(|p| p.eq_ignore_ascii_case("macos"));
                 let has_win = deduced.iter().any(|p| p.eq_ignore_ascii_case("windows"));
@@ -53,7 +53,7 @@ fn heal_poisoned_mac_platforms(
 }
 
 impl Database {
-    pub(crate) fn init_schema(&self) -> Result<()> {
+    pub fn init_schema(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS installed_apps (
@@ -673,8 +673,8 @@ impl Database {
 
         self.with_immediate_transaction(|| {
             if has_catalog {
-                let seed_items: Vec<crate::github::models::CatalogItem> =
-                    serde_json::from_str(crate::config::embedded_catalog_json())
+                let seed_items: Vec<yezi_model::catalog_models::CatalogItem> =
+                    serde_json::from_str(yezi_net::config::embedded_catalog_json())
                         .unwrap_or_default();
                 let seed_platforms: std::collections::HashMap<String, Vec<String>> = seed_items
                     .into_iter()
@@ -723,7 +723,7 @@ impl Database {
 
                 // 重置清单同步周期与 catalog.json ETag，避免升级后一直命中 304 无法拉取远端最新精校字段
                 let mut urls_to_clear: Vec<String> = vec![
-                    crate::config::CatalogConfig::default().default_source_url,
+                    yezi_net::config::CatalogConfig::default().default_source_url,
                 ];
                 for key in ["catalog_last_synced_url", "catalog_source_url"] {
                     if let Some(u) = self
@@ -763,7 +763,7 @@ impl Database {
 
                 for (id, payload_json) in rows {
                     let Ok(mut item) =
-                        serde_json::from_str::<crate::github::models::CatalogItem>(&payload_json)
+                        serde_json::from_str::<yezi_model::catalog_models::CatalogItem>(&payload_json)
                     else {
                         continue;
                     };

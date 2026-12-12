@@ -1,6 +1,6 @@
 use super::{clean, Database};
-use crate::models::{InstallScope, InstalledApp, VersionSource};
 use rusqlite::{params, Result};
+use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
 
 const INSTALLED_COLS: &str =
     "app_id, app_name, version, version_source, installed_at, install_method, \

@@ -448,7 +448,7 @@ fn legacy_app_details_schema_upgrades_with_is_private_column() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     let row = db.get_app_detail("pub/legacy", None).unwrap().unwrap();
     assert!(!row.is_private);
