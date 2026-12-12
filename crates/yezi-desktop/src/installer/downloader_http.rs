@@ -66,16 +66,18 @@ impl DownloadRegistry {
             guard.tasks.insert(key.clone(), (seq, tx));
             guard.snapshots.insert(
                 key.clone(),
-                DownloadTask {
-                    task_id: key.clone(),
-                    downloaded_bytes: 0,
-                    total_bytes: 0,
-                    speed_bytes_per_sec: 0,
-                    state: yezi_model::models::DownloadState::Downloading,
-                    message: None,
-                    file_name: None,
-                    updated_at: yezi_model::now_secs(),
-                },
+                DownloadTask::from_progress(
+                    DownloadProgressPayload {
+                        task_id: key.clone(),
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        speed_bytes_per_sec: 0,
+                        state: yezi_model::models::DownloadState::Downloading,
+                        message: None,
+                        file_name: None,
+                    },
+                    yezi_model::now_secs(),
+                ),
             );
             seq
         };
@@ -99,18 +101,12 @@ impl DownloadRegistry {
                 .get(&key)
                 .and_then(|prev| prev.file_name.clone())
         });
+        let mut progress = payload.clone();
+        progress.task_id = key.clone();
+        progress.file_name = file_name;
         guard.snapshots.insert(
-            key.clone(),
-            DownloadTask {
-                task_id: key,
-                downloaded_bytes: payload.downloaded_bytes,
-                total_bytes: payload.total_bytes,
-                speed_bytes_per_sec: payload.speed_bytes_per_sec,
-                state: payload.state,
-                message: payload.message.clone(),
-                file_name,
-                updated_at: yezi_model::now_secs(),
-            },
+            key,
+            DownloadTask::from_progress(progress, yezi_model::now_secs()),
         );
         while guard.snapshots.len() > MAX_TERMINAL_SNAPSHOTS {
             let evict_key = guard

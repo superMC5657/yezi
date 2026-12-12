@@ -19,6 +19,7 @@ use single_instance::{AcquireOutcome, IpcEvent};
 use std::process::ExitCode;
 use std::sync::Arc;
 use yezi_core::runtime::BootstrapOptions;
+use yezi_core::ReleaseChannel;
 
 /// 编译期通道标记（驻留于二进制只读段，供 `xtask bundle` 离线校验外部二进制通道一致性）。
 const GPUI_CHANNEL_MARKER: &str = concat!(
@@ -31,8 +32,8 @@ static GPUI_CHANNEL_MARKER_BYTES: &[u8] = GPUI_CHANNEL_MARKER.as_bytes();
 
 /// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 数据目录、协议与单实例严格隔离），
 /// 发布正式版时可在编译期设置 `YEZI_GPUI_CHANNEL=stable` 切换，无需改动共享后端。
-pub fn default_gpui_channel() -> &'static str {
-    env!("YEZI_GPUI_RESOLVED_CHANNEL")
+pub fn default_gpui_channel() -> ReleaseChannel {
+    ReleaseChannel::parse(env!("YEZI_GPUI_RESOLVED_CHANNEL")).unwrap_or(ReleaseChannel::Preview)
 }
 
 fn main() -> ExitCode {
@@ -70,7 +71,7 @@ fn main() -> ExitCode {
     let mut single_instance_warn: Option<String> = None;
     let (_single_instance_guard, ipc_tx, mut ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
-        &effective_app.channel,
+        effective_app.channel,
         cli_arg_link.as_deref(),
     ) {
         Ok(AcquireOutcome::ForwardedToExisting) => {
@@ -219,14 +220,14 @@ mod tests {
             .unwrap();
         let default_opts = BootstrapOptions::new(rt.handle().clone());
         let default_app = yezi_core::runtime::effective_app_config(&default_opts);
-        assert_eq!(default_app.channel, "stable");
+        assert_eq!(default_app.channel, ReleaseChannel::Stable);
         assert_eq!(default_app.effective_identifier(), "com.yezi.app");
 
         let gpui_opts =
             BootstrapOptions::new(rt.handle().clone()).with_channel(default_gpui_channel());
         let gpui_app = yezi_core::runtime::effective_app_config(&gpui_opts);
         if option_env!("YEZI_GPUI_CHANNEL").is_none() {
-            assert_eq!(gpui_app.channel, "preview");
+            assert_eq!(gpui_app.channel, ReleaseChannel::Preview);
             assert_eq!(gpui_app.effective_identifier(), "com.yezi.app.preview");
             assert!(!gpui_opts.register_protocol);
         }

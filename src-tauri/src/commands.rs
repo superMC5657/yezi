@@ -311,7 +311,6 @@ pub async fn search_apps_online(
     force_refresh: Option<bool>,
 ) -> AppResult<OnlineSearchResult> {
     let mut res = services::search_apps_online(
-        &rt.events,
         &rt.state,
         query,
         search_id,
@@ -332,14 +331,9 @@ pub async fn enrich_trend_repos(
     board: Option<String>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<Option<AppSummary>>> {
-    let mut rows = services::enrich_trend_repos(
-        &rt.events,
-        &rt.state,
-        repos,
-        board,
-        force_refresh.unwrap_or(false),
-    )
-    .await?;
+    let mut rows =
+        services::enrich_trend_repos(&rt.state, repos, board, force_refresh.unwrap_or(false))
+            .await?;
     let icons_dir = rt.state.icons_dir();
     for row in rows.iter_mut().flatten() {
         icon_codec::adapt_summary(row, &icons_dir);
@@ -365,7 +359,6 @@ pub async fn list_github_starred(
     force_refresh: Option<bool>,
 ) -> AppResult<StarredPageResult> {
     let mut res = services::list_github_starred(
-        &rt.events,
         &rt.state,
         username,
         page,
@@ -586,7 +579,7 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
 ) -> AppResult<DownloadAssetResult> {
-    services::download_asset(&rt.events, &rt.state, app_id, asset_name).await
+    services::download_asset(&rt.state, app_id, asset_name).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -620,7 +613,7 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
-    services::install_app(&rt.events, &rt.state, req).await
+    services::install_app(&rt.state, req).await
 }
 
 #[tauri::command]
@@ -662,8 +655,7 @@ pub async fn get_launchpad_feed(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
 ) -> AppResult<LaunchpadFeedResponse> {
-    let mut feed =
-        services::get_launchpad_feed(&rt.events, &rt.state, force_refresh.unwrap_or(false)).await?;
+    let mut feed = services::get_launchpad_feed(&rt.state, force_refresh.unwrap_or(false)).await?;
     let icons_dir = rt.state.icons_dir();
     icon_codec::adapt_launchpad_feed(&mut feed, &icons_dir);
     Ok(feed)
@@ -1050,8 +1042,7 @@ pub async fn check_for_updates(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<UpdateItem>> {
-    let mut items =
-        services::check_for_updates(&rt.events, &rt.state, force_refresh.unwrap_or(false)).await?;
+    let mut items = services::check_for_updates(&rt.state, force_refresh.unwrap_or(false)).await?;
     let icons_dir = rt.state.icons_dir();
     icon_codec::adapt_update_items(&mut items, &icons_dir);
     Ok(items)

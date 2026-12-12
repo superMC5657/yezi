@@ -1,5 +1,21 @@
 //! 日期与时间戳通用辅助工具（零外部依赖，纯算术算法）。
 
+/// 集中统一秒级 Unix 时间戳。
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 集中统一毫秒级 Unix 时间戳。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// 给定 Unix 时间戳秒数，返回其 UTC 对应的 (year, month, day)。
 pub fn epoch_secs_to_ymd(secs: i64) -> (i32, u32, u32) {
     let days = secs.div_euclid(86400);
@@ -55,9 +71,9 @@ pub fn parse_ymd_to_days(s: &str) -> Option<i64> {
     Some(ymd_to_days(y, m, d))
 }
 
-/// 当前 UTC 对应的天数（基于 `crate::now_secs()`）。
+/// 当前 UTC 对应的天数（基于 [`now_secs`]）。
 pub fn today_days() -> i64 {
-    crate::now_secs().div_euclid(86400)
+    now_secs().div_euclid(86400)
 }
 
 /// 判定指定 "YYYY-MM-DD" 日期是否在天数区间之内：

@@ -2,7 +2,7 @@ use crate::latest_json::ChannelArg;
 use crate::sign::{decode_secret_key, sign_file_with_key};
 use crate::workspace::{
     app_identity, repo_root, run_checked, workspace_version, AppIdentity, ReleaseChannel,
-    MAIN_BINARY_NAME,
+    ReleaseChannelPackagingExt, MAIN_BINARY_NAME,
 };
 use anyhow::{bail, Context, Result};
 use clap::{Args, ValueEnum};
@@ -142,7 +142,7 @@ fn bundle_windows(
     ));
     let win_pkg_dir = root.join("packaging").join("windows");
     let nsi_script = win_pkg_dir.join("installer.nsi");
-    let icon_ico = root.join("packaging").join("icons").join("icon.ico");
+    let icon_ico = root.join(DESKTOP_ICONS_DIR).join("icon.ico");
     let license_path = root.join("LICENSE");
 
     let binary_size_kb = std::fs::metadata(&binary_path)?.len().div_ceil(1024).max(1);
@@ -217,7 +217,7 @@ fn bundle_macos(
     let mut artifacts = Vec::new();
     let plist_template = std::fs::read_to_string(root.join("packaging/macos/Info.plist"))
         .context("read packaging/macos/Info.plist")?;
-    let icns_path = root.join("packaging/icons/icon.icns");
+    let icns_path = root.join(DESKTOP_ICONS_DIR).join("icon.icns");
 
     for (rust_target, arch_tag) in arches {
         let binary_path = match &args.binary {
@@ -598,7 +598,7 @@ pub fn assemble_linux_appdir(
     std::fs::write(appdir.join(&desktop_filename), desktop_content)?;
 
     copy_linux_hicolor_icons(root, &appdir.join("usr/share/icons/hicolor"), icon_name)?;
-    let icon_src = root.join("packaging/icons/128x128@2x.png");
+    let icon_src = root.join(DESKTOP_ICONS_DIR).join("128x128@2x.png");
     std::fs::copy(&icon_src, appdir.join(format!("{icon_name}.png")))?;
     std::fs::copy(&icon_src, appdir.join(".DirIcon"))?;
 
@@ -637,7 +637,7 @@ pub fn build_linux_deb(
     let mut total_bytes = bin_bytes.len() as u64 + desktop_content.len() as u64;
     let mut loaded_icons = Vec::with_capacity(LINUX_HICOLOR_ICONS.len());
     for &(size_dir, src_name) in LINUX_HICOLOR_ICONS {
-        let data = std::fs::read(root.join("packaging/icons").join(src_name))
+        let data = std::fs::read(root.join(DESKTOP_ICONS_DIR).join(src_name))
             .with_context(|| format!("read icon {src_name}"))?;
         total_bytes += data.len() as u64;
         loaded_icons.push((format!("{size_dir}/apps/{icon_name}.png"), data));
@@ -743,7 +743,10 @@ fn write_ar_member<W: Write>(out: &mut W, name: &str, data: &[u8]) -> Result<()>
     Ok(())
 }
 
-/// `hicolor` theme size directories and their `packaging/icons` sources;
+/// Single-source directory for baked desktop brand icons shared by Tauri and GPUI.
+const DESKTOP_ICONS_DIR: &str = "src-tauri/icons";
+
+/// `hicolor` theme size directories and their `src-tauri/icons` sources;
 /// `128x128@2x.png` is a 256 px raster, so it belongs in the plain `256x256` bucket.
 const LINUX_HICOLOR_ICONS: &[(&str, &str)] = &[
     ("32x32", "32x32.png"),
@@ -761,7 +764,7 @@ fn copy_linux_hicolor_icons(root: &Path, hicolor_dir: &Path, icon_name: &str) ->
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        std::fs::copy(root.join("packaging/icons").join(src), dest)?;
+        std::fs::copy(root.join(DESKTOP_ICONS_DIR).join(src), dest)?;
     }
     Ok(())
 }

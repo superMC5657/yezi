@@ -1149,36 +1149,42 @@ fn download_store_terminal_states_and_active_protection() {
 
     ds.apply_resync_snapshot(
         &[
-            yezi_core::models::DownloadTask {
-                task_id: "acme/unverified".to_string(),
-                downloaded_bytes: 100,
-                total_bytes: 100,
-                speed_bytes_per_sec: 0,
-                state: yezi_core::models::DownloadState::CompletedUnverified,
-                message: None,
-                file_name: Some("a.zip".to_string()),
-                updated_at: 10,
-            },
-            yezi_core::models::DownloadTask {
-                task_id: "acme/tampered".to_string(),
-                downloaded_bytes: 100,
-                total_bytes: 100,
-                speed_bytes_per_sec: 0,
-                state: yezi_core::models::DownloadState::Tampered,
-                message: Some("hash mismatch".to_string()),
-                file_name: None,
-                updated_at: 11,
-            },
-            yezi_core::models::DownloadTask {
-                task_id: "acme/cancelled".to_string(),
-                downloaded_bytes: 50,
-                total_bytes: 100,
-                speed_bytes_per_sec: 0,
-                state: yezi_core::models::DownloadState::Cancelled,
-                message: None,
-                file_name: None,
-                updated_at: 12,
-            },
+            yezi_core::models::DownloadTask::from_progress(
+                yezi_core::models::DownloadProgressPayload {
+                    task_id: "acme/unverified".to_string(),
+                    downloaded_bytes: 100,
+                    total_bytes: 100,
+                    speed_bytes_per_sec: 0,
+                    state: yezi_core::models::DownloadState::CompletedUnverified,
+                    message: None,
+                    file_name: Some("a.zip".to_string()),
+                },
+                10,
+            ),
+            yezi_core::models::DownloadTask::from_progress(
+                yezi_core::models::DownloadProgressPayload {
+                    task_id: "acme/tampered".to_string(),
+                    downloaded_bytes: 100,
+                    total_bytes: 100,
+                    speed_bytes_per_sec: 0,
+                    state: yezi_core::models::DownloadState::Tampered,
+                    message: Some("hash mismatch".to_string()),
+                    file_name: None,
+                },
+                11,
+            ),
+            yezi_core::models::DownloadTask::from_progress(
+                yezi_core::models::DownloadProgressPayload {
+                    task_id: "acme/cancelled".to_string(),
+                    downloaded_bytes: 50,
+                    total_bytes: 100,
+                    speed_bytes_per_sec: 0,
+                    state: yezi_core::models::DownloadState::Cancelled,
+                    message: None,
+                    file_name: None,
+                },
+                12,
+            ),
         ],
         |_| DownloadTaskMeta::default(),
     );

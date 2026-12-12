@@ -201,7 +201,7 @@ impl ClientUpdateRow {
             return;
         };
         let handle = global.tokio.handle().clone();
-        let channel = global.core.channel.clone();
+        let channel = global.core.channel;
         let app_store = self.app_store.clone();
         let weak = cx.entity().downgrade();
         self.stage = ClientUpdateStage::Checking;
@@ -210,7 +210,7 @@ impl ClientUpdateRow {
 
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let res = handle
-                .spawn(async move { check_for_update_for_channel(&channel).await })
+                .spawn(async move { check_for_update_for_channel(channel).await })
                 .await
                 .unwrap_or_else(|e| {
                     Err(yezi_core::self_update::SelfUpdateError::ManifestFetch(
@@ -458,8 +458,8 @@ impl Render for ClientUpdateRow {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let channel = YeziGlobal::try_global(cx)
-            .map(|g| g.core.channel.clone())
-            .unwrap_or_else(|| yezi_core::config::get_project_config().app.channel.clone());
+            .map(|g| g.core.channel)
+            .unwrap_or_else(|| yezi_core::config::get_project_config().app.channel);
         let cur_ver = current_app_version();
         let checking_or_downloading = matches!(
             self.stage,

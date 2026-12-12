@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::license_gate::validate_embedded_license_gate;
-pub use yezi_model::LicenseGateConfig;
+pub use yezi_model::{LicenseGateConfig, ReleaseChannel};
 
 /// 编译期锁定策略配置：声明哪些配置段或字段路径在编译期锁死（忽略外部 `config.toml` 覆写）。
 /// 本段自身恒取编译期嵌入值，外部 `config.toml` 不可修改。
@@ -35,62 +35,47 @@ impl Default for CompileLocksConfig {
 pub struct AppConfig {
     #[serde(default = "default_app_identifier")]
     pub identifier: String,
-    #[serde(default = "default_app_channel")]
-    pub channel: String,
+    #[serde(default)]
+    pub channel: ReleaseChannel,
 }
 
 fn default_app_identifier() -> String {
     "com.yezi.app".to_string()
 }
 
-fn default_app_channel() -> String {
-    "stable".to_string()
-}
-
 impl AppConfig {
     /// 规范化通道名（仅接受 `"stable"` / `"preview"`，忽略首尾空白与大小写）。
-    pub fn parse_channel(raw: &str) -> Option<&'static str> {
-        let lower = raw.trim().to_ascii_lowercase();
-        match lower.as_str() {
-            "stable" => Some("stable"),
-            "preview" => Some("preview"),
-            _ => None,
-        }
+    pub fn parse_channel(raw: &str) -> Option<ReleaseChannel> {
+        ReleaseChannel::parse(raw)
     }
 
     /// 是否处于预览通道（数据目录带 `.preview` 后缀且不注册 `yezi://` 协议）。
     pub fn is_preview(&self) -> bool {
-        self.channel.trim().eq_ignore_ascii_case("preview")
+        self.channel.is_preview()
     }
 
     /// 是否处于正式通道（与稳定版共用数据目录并允许注册 `yezi://` 协议）。
     pub fn is_stable(&self) -> bool {
-        self.channel.trim().eq_ignore_ascii_case("stable")
+        self.channel.is_stable()
     }
 
     /// 返回按通道区分后的数据目录标识（`preview` 为 `<identifier>.preview`）。
     pub fn effective_identifier(&self) -> String {
-        let base = self.identifier.trim();
-        let id = if base.is_empty() {
-            "com.yezi.app"
-        } else {
-            base
-        };
-        if self.is_preview() {
-            format!("{id}.preview")
-        } else {
-            id.to_string()
+        self.channel.effective_identifier(&self.identifier)
+    }
+
+    /// 按强类型通道派生副本。
+    pub fn with_channel(&self, channel: ReleaseChannel) -> Self {
+        Self {
+            identifier: self.identifier.clone(),
+            channel,
         }
     }
 
-    /// 按显式通道名派生副本（仅接受 `"stable"` / `"preview"`；未知值安全回退为 `"preview"`，
+    /// 按字符串通道名派生副本（仅接受 `"stable"` / `"preview"`；未知值安全回退为 [`ReleaseChannel::Preview`]，
     /// 避免误用正式版数据目录或抢占 `yezi://` 协议）。
-    pub fn with_channel(&self, channel: &str) -> Self {
-        let resolved = Self::parse_channel(channel).unwrap_or("preview");
-        Self {
-            identifier: self.identifier.clone(),
-            channel: resolved.to_string(),
-        }
+    pub fn with_channel_str(&self, channel: &str) -> Self {
+        self.with_channel(ReleaseChannel::parse_or_preview(channel))
     }
 }
 
@@ -98,7 +83,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             identifier: default_app_identifier(),
-            channel: default_app_channel(),
+            channel: ReleaseChannel::Stable,
         }
     }
 }
@@ -536,15 +521,14 @@ fn default_updater_endpoints_preview() -> Vec<String> {
 impl UpdaterConfig {
     /// 按 `[app].channel` 选择对应通道的更新清单端点列表。
     pub fn endpoints_for_channel(&self, app: &AppConfig) -> &[String] {
-        self.endpoints_for_channel_name(&app.channel)
+        self.endpoints_for(app.channel)
     }
 
-    /// 按通道名（`"preview"` / `"stable"`）选择对应的更新清单端点列表。
-    pub fn endpoints_for_channel_name(&self, channel: &str) -> &[String] {
-        if channel.trim().eq_ignore_ascii_case("preview") {
-            &self.endpoints_preview
-        } else {
-            &self.endpoints_stable
+    /// 按强类型发布通道选择对应的更新清单端点列表。
+    pub fn endpoints_for(&self, channel: ReleaseChannel) -> &[String] {
+        match channel {
+            ReleaseChannel::Preview => &self.endpoints_preview,
+            ReleaseChannel::Stable => &self.endpoints_stable,
         }
     }
 }

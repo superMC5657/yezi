@@ -124,6 +124,34 @@ pub(super) fn parse_and_lock_external_config(
         }
     }
 
+    if let Some(ch_val) = get_json_path(&merged, "app.channel") {
+        let valid = ch_val.as_str().and_then(yezi_model::ReleaseChannel::parse);
+        match valid {
+            Some(ch) => {
+                let _ = set_json_path(
+                    &mut merged,
+                    "app.channel",
+                    serde_json::Value::String(ch.as_str().to_string()),
+                );
+            }
+            None => {
+                let raw_display = ch_val
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| ch_val.to_string());
+                warnings.push(format!(
+                    "app.channel invalid override ignored value='{}'",
+                    raw_display
+                ));
+                let _ = set_json_path(
+                    &mut merged,
+                    "app.channel",
+                    serde_json::Value::String(compiled.app.channel.as_str().to_string()),
+                );
+            }
+        }
+    }
+
     let config = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
     Ok(ParsedExternalConfig {
         config,
@@ -256,17 +284,6 @@ pub(super) fn sanitize_external_overrides(
         external.app.identifier = compiled.app.identifier.clone();
     } else {
         external.app.identifier = id_trimmed.to_string();
-    }
-
-    let ch_lower = external.app.channel.trim().to_ascii_lowercase();
-    if ch_lower == "preview" || ch_lower == "stable" {
-        external.app.channel = ch_lower;
-    } else {
-        warnings.push(format!(
-            "app.channel invalid override ignored value='{}'",
-            external.app.channel
-        ));
-        external.app.channel = compiled.app.channel.clone();
     }
 
     sanitize_https_field(

@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use crate::catalog_models::CatalogItem;
 
-const BUILTIN_ALTERNATIVES_JSON: &str = include_str!("builtin-alternatives.json");
+const BUILTIN_ALTERNATIVES_JSON: &str = include_str!("../../../src/data/builtin-alternatives.json");
 
 fn builtin_map() -> &'static HashMap<String, Vec<String>> {
     static MAP: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();

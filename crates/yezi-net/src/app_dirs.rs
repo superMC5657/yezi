@@ -2,8 +2,17 @@
 //! - 所有平台统一将 `config.toml`、`yezi.db`、`icons/`、`cache/` 与 `logs/` 存放在配置目录下；
 //! - 启动期幂等迁移历史数据目录（Linux `$XDG_DATA_HOME`）与历史日志目录中的文件。
 
+use crate::config::AppConfig;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+
+/// 运行时解析出的关键目录路径集合。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePaths {
+    pub data_dir: PathBuf,
+    pub log_dir: PathBuf,
+    pub cache_dir: PathBuf,
+}
 
 /// 解析平台路径时注入的环境变量快照（用于生产取环境与单测隔离注入）。
 /// 使用 `OsStr` 保留 Unix 非 UTF-8 路径，避免 `std::env::var` 静默丢弃非 UTF-8 环境变量。
@@ -172,6 +181,44 @@ pub(crate) fn resolve_platform_config_dir_for_os(
         return PathBuf::from(h).join(format!(".{id}"));
     }
     std::env::temp_dir().join(id)
+}
+
+/// 按显式 OS 与环境变量快照解析平台默认应用数据目录（与配置目录同域）。
+pub fn resolve_platform_app_data_dir_for_os(
+    os: &str,
+    identifier: &str,
+    app_data: Option<&str>,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+    user_profile: Option<&str>,
+) -> PathBuf {
+    resolve_platform_config_dir_for_os(
+        os,
+        identifier,
+        PlatformEnv {
+            app_data: app_data.map(OsStr::new),
+            xdg_config_home: xdg_config_home.map(OsStr::new),
+            home: home.map(OsStr::new),
+            user_profile: user_profile.map(OsStr::new),
+            local_app_data: None,
+            xdg_data_home: None,
+        },
+    )
+}
+
+/// 按宿主平台与 [`AppConfig`] 有效标识解析默认应用数据目录（`preview` 带 `.preview` 后缀）。
+pub fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
+    let env = OwnedPlatformEnv::from_process();
+    resolve_platform_config_dir_for_os(
+        std::env::consts::OS,
+        &app.effective_identifier(),
+        env.as_ref(),
+    )
+}
+
+/// 按当前编译配置解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）。
+pub fn resolve_default_app_data_dir() -> PathBuf {
+    resolve_platform_app_data_dir(&crate::config::get_project_config().app)
 }
 
 /// 按 OS 与应用标识解析默认日志目录（`<配置目录>/logs`）。

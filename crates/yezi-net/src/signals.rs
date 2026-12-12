@@ -1,9 +1,7 @@
-//! 运行时路径解析、任务局部信号路由（限流配额 / 401 过期）与共享 HTTP 客户端入口。
+//! 运行时任务局部信号路由（限流配额 / 401 过期 / 画像更新）与共享 HTTP 客户端入口。
 
-use crate::config::AppConfig;
 use crate::events::{CoreEvent, EventHub};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tokio::sync::mpsc;
 use yezi_model::models::HostQuotaEvent;
@@ -13,14 +11,6 @@ tokio::task_local! {
 }
 
 static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceLock::new();
-
-/// 运行时解析出的关键目录路径集合。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimePaths {
-    pub data_dir: PathBuf,
-    pub log_dir: PathBuf,
-    pub cache_dir: PathBuf,
-}
 
 /// 实例级信号路由：绑定特定 `CoreRuntime` 的事件总线与后台落库/吊销通道，
 /// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
@@ -90,42 +80,6 @@ impl RuntimeSignals {
             let _ = tx.send(ev);
         }
     }
-}
-
-pub fn resolve_platform_app_data_dir_for_os(
-    os: &str,
-    identifier: &str,
-    app_data: Option<&str>,
-    xdg_config_home: Option<&str>,
-    home: Option<&str>,
-    user_profile: Option<&str>,
-) -> PathBuf {
-    crate::app_dirs::resolve_platform_config_dir_for_os(
-        os,
-        identifier,
-        crate::app_dirs::PlatformEnv {
-            app_data: app_data.map(std::ffi::OsStr::new),
-            xdg_config_home: xdg_config_home.map(std::ffi::OsStr::new),
-            home: home.map(std::ffi::OsStr::new),
-            user_profile: user_profile.map(std::ffi::OsStr::new),
-            local_app_data: None,
-            xdg_data_home: None,
-        },
-    )
-}
-
-pub fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
-    let env = crate::app_dirs::OwnedPlatformEnv::from_process();
-    crate::app_dirs::resolve_platform_config_dir_for_os(
-        std::env::consts::OS,
-        &app.effective_identifier(),
-        env.as_ref(),
-    )
-}
-
-/// 按当前编译配置解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）。
-pub fn resolve_default_app_data_dir() -> PathBuf {
-    resolve_platform_app_data_dir(&crate::config::get_project_config().app)
 }
 
 /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。

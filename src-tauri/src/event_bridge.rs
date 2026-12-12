@@ -9,7 +9,6 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 use yezi_core::events::CoreEvent;
 use yezi_core::icons::IconFetchCtx;
-use yezi_core::models::DownloadProgressPayload;
 use yezi_core::runtime::CoreRuntime;
 
 /// 与 Tauri Web 前端 `src/services/iconStore.ts` 对齐的 `yezi://icon-ready` 事件载荷
@@ -27,16 +26,7 @@ fn emit_resync_snapshot(handle: &AppHandle, runtime: &CoreRuntime) {
     let snap = runtime.resync_snapshot();
     let icons_dir = runtime.state.icons_dir();
     for task in snap.downloads {
-        let payload = DownloadProgressPayload {
-            task_id: task.task_id,
-            downloaded_bytes: task.downloaded_bytes,
-            total_bytes: task.total_bytes,
-            speed_bytes_per_sec: task.speed_bytes_per_sec,
-            state: task.state,
-            message: task.message,
-            file_name: task.file_name,
-        };
-        let _ = handle.emit("yezi://download-progress", payload);
+        let _ = handle.emit("yezi://download-progress", task.progress);
     }
     for quota in snap.host_quotas {
         let _ = handle.emit("yezi://quota-updated", quota);

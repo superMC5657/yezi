@@ -195,7 +195,7 @@ fn channel_selects_preview_vs_stable_endpoints() {
 
     let preview_app = AppConfig {
         identifier: "com.yezi.app".to_string(),
-        channel: "preview".to_string(),
+        channel: yezi_model::ReleaseChannel::Preview,
     };
     let preview_endpoints = cfg.updater.endpoints_for_channel(&preview_app);
     assert_eq!(preview_endpoints, cfg.updater.endpoints_preview.as_slice());
@@ -203,11 +203,11 @@ fn channel_selects_preview_vs_stable_endpoints() {
     assert!(preview_endpoints[1].ends_with("/latest-preview.json"));
 
     assert_eq!(
-        endpoints_for_channel("preview"),
+        endpoints_for_channel(yezi_model::ReleaseChannel::Preview),
         cfg.updater.endpoints_preview
     );
     assert_eq!(
-        endpoints_for_channel("stable"),
+        endpoints_for_channel(yezi_model::ReleaseChannel::Stable),
         cfg.updater.endpoints_stable
     );
 }

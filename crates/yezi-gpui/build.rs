@@ -56,7 +56,7 @@ mod windows {
         let icon_path = Path::new(&manifest_dir)
             .join("..")
             .join("..")
-            .join("packaging")
+            .join("src-tauri")
             .join("icons")
             .join("icon.ico");
         println!("cargo:rerun-if-changed={}", icon_path.display());
