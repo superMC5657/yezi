@@ -11117,6 +11117,7 @@ dependencies = [
  "yezi-desktop",
  "yezi-model",
  "yezi-net",
+ "yezi-recommend",
  "yezi-scanner",
  "zip 2.6.1",
 ]
@@ -11227,6 +11228,18 @@ dependencies = [
  "yezi-model",
  "yezi-net",
  "zip 2.6.1",
+]
+
+[[package]]
+name = "yezi-recommend"
+version = "0.2.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
+ "yezi-db",
+ "yezi-model",
+ "yezi-net",
 ]
 
 [[package]]

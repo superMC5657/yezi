@@ -1,12 +1,12 @@
 //! 推荐画像的文本底座：中英双语分词、目录级 IDF 与词边界分类推断。
 
-use crate::github::models::CatalogItem;
-use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
+use yezi_model::catalog_models::CatalogItem;
+use yezi_model::models::AppSummary;
 
 /// 是否为 10 个标准分类之一（调用方负责小写化）。
 pub fn is_standard_category(key: &str) -> bool {
-    crate::db::custom_apps::OFFICIAL_CATEGORIES.contains(&key)
+    yezi_db::custom_apps::OFFICIAL_CATEGORIES.contains(&key)
 }
 
 /// 长度不足 3 但有区分度的技术词。

@@ -2,10 +2,10 @@
 
 use super::score::{feed_jitter01, feed_stars_forks_base, FEED_JITTER_HALF};
 use super::{Reason, SeedRelation, SimilarityTokens, UserAffinityProfile, MAX_REASONS};
-use crate::models::AppSummary;
 use serde::Serialize;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use yezi_model::models::AppSummary;
 
 /// hero 条目数（1 大 2 小）。
 pub const HERO_SIZE: usize = 3;

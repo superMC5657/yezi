@@ -21,6 +21,7 @@ yezi-scanner.workspace = true
 yezi-net.workspace = true
 yezi-db.workspace = true
 yezi-desktop.workspace = true
+yezi-recommend.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true

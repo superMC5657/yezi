@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::{FeedFeedback, FeedbackScope, RawAffinitySignals};
-use crate::github::models::CatalogItem;
+use yezi_db::{FeedFeedback, FeedbackScope, RawAffinitySignals};
+use yezi_model::catalog_models::CatalogItem;
 
 const NOW: i64 = 1_800_000_000; // 2027-01-15
 
@@ -244,8 +244,8 @@ fn next_visit_seed_rotates_hero() {
 /// 反馈过期（≥ 90 天）后应用重新进入候选；有效期内的反馈仍排除。
 #[test]
 fn expired_feedback_no_longer_excludes() {
-    let db = crate::db::Database::open_in_memory().unwrap();
-    let now = crate::now_secs();
+    let db = yezi_db::Database::open_in_memory().unwrap();
+    let now = yezi_model::now_secs();
     let target = "media-owner0/app0";
     db.upsert_feed_feedback(target, FeedbackScope::App, now - 91 * 86400)
         .unwrap();
@@ -391,7 +391,7 @@ fn dismissed_category_leaves_explore_and_category_pick_in_every_state() {
 fn rich_without_because_you_falls_back_to_fresh() {
     let raw = RawAffinitySignals {
         repo_signals: (0..5)
-            .map(|i| crate::db::UserRepoSignal {
+            .map(|i| yezi_db::UserRepoSignal {
                 full_name: format!("outside{i}/thing{i}"),
                 relation: "starred".to_string(),
                 language: "C".to_string(),
