@@ -1,0 +1,4 @@
+#!/bin/sh
+# Desktop/MIME caches are refreshed in postrm, after dpkg has removed YeZi.desktop.
+set -e
+exit 0
