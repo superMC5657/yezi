@@ -104,7 +104,7 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
     Ok(map)
 }
 
-pub use yezi_desktop::sync_launch_on_startup;
+pub use yezi_desktop::{sync_launch_on_startup, sync_launch_on_startup_for_channel};
 
 /// 收录清单源校验：空串（回退默认源）、带主机且无内嵌凭据的 `http(s)://` URL、
 /// `file://` 或本地路径；拒绝其它协议与 Windows 网络路径（UNC 读取会触发 SMB/NTLM 外泄）。
@@ -186,7 +186,7 @@ pub(crate) fn save_setting_inner(
 
     if key == "launch_on_startup" {
         let enabled = value == "true" || value == "1";
-        sync_launch_on_startup(enabled);
+        sync_launch_on_startup_for_channel(enabled, &state.channel);
     } else if key == "active_mirror" {
         sync_active_mirror(state, &value);
     } else if key == "enable_local_affinity" || key == "enable_github_affinity" {

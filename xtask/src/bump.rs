@@ -1,4 +1,4 @@
-use crate::workspace::{repo_root, workspace_version, WORKSPACE_PACKAGES};
+use crate::workspace::{discover_workspace_packages, repo_root, workspace_version};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use semver::Version;
@@ -29,8 +29,12 @@ pub struct BumpPlan {
     pub next: String,
     pub cargo_toml_updated: String,
     pub cargo_lock_updated: String,
+    pub package_json_updated: String,
+    pub tauri_conf_updated: String,
     pub cargo_toml_changed: bool,
     pub cargo_lock_changed: bool,
+    pub package_json_changed: bool,
+    pub tauri_conf_changed: bool,
 }
 
 pub fn run(args: BumpArgs) -> Result<()> {
@@ -47,23 +51,28 @@ pub fn run(args: BumpArgs) -> Result<()> {
             ""
         }
     );
-    println!(
-        "  {} Cargo.toml: {} -> {}",
-        if plan.cargo_toml_changed { "✎" } else { "=" },
-        plan.current,
-        plan.next
-    );
-    println!(
-        "  {} Cargo.lock: {} -> {}",
-        if plan.cargo_lock_changed { "✎" } else { "=" },
-        plan.current,
-        plan.next
-    );
+    for (label, changed) in [
+        ("package.json", plan.package_json_changed),
+        ("Cargo.toml", plan.cargo_toml_changed),
+        ("Cargo.lock", plan.cargo_lock_changed),
+        ("src-tauri/tauri.conf.json", plan.tauri_conf_changed),
+    ] {
+        println!(
+            "  {} {label}: {} -> {}",
+            if changed { "✎" } else { "=" },
+            plan.current,
+            plan.next
+        );
+    }
 
     if args.dry_run {
         return Ok(());
     }
 
+    if plan.package_json_changed {
+        std::fs::write(root.join("package.json"), &plan.package_json_updated)
+            .context("write package.json")?;
+    }
     if plan.cargo_toml_changed {
         std::fs::write(root.join("Cargo.toml"), &plan.cargo_toml_updated)
             .context("write root Cargo.toml")?;
@@ -72,8 +81,14 @@ pub fn run(args: BumpArgs) -> Result<()> {
         std::fs::write(root.join("Cargo.lock"), &plan.cargo_lock_updated)
             .context("write Cargo.lock")?;
     }
+    if plan.tauri_conf_changed {
+        std::fs::write(
+            root.join("src-tauri/tauri.conf.json"),
+            &plan.tauri_conf_updated,
+        )
+        .context("write src-tauri/tauri.conf.json")?;
+    }
 
-    // Re-read to verify consistency
     let verified = workspace_version(&root)?;
     if verified != plan.next {
         bail!(
@@ -81,33 +96,82 @@ pub fn run(args: BumpArgs) -> Result<()> {
             plan.next
         );
     }
-    println!("Updated Cargo.toml and Cargo.lock to {}", plan.next);
+    println!(
+        "Updated package.json, Cargo.toml, Cargo.lock, and src-tauri/tauri.conf.json to {}",
+        plan.next
+    );
     Ok(())
 }
 
 pub fn plan_bump(root: &Path, args: &BumpArgs) -> Result<BumpPlan> {
     let current = workspace_version(root)?;
     let next = resolve_next_version(&current, args)?;
+    let packages = discover_workspace_packages(root)?;
+    let pkg_refs: Vec<&str> = packages.iter().map(String::as_str).collect();
 
-    let cargo_toml_path = root.join("Cargo.toml");
     let cargo_toml_raw =
-        std::fs::read_to_string(&cargo_toml_path).context("read root Cargo.toml")?;
+        std::fs::read_to_string(root.join("Cargo.toml")).context("read root Cargo.toml")?;
     let cargo_toml_updated = update_workspace_cargo_toml(&cargo_toml_raw, &next)?;
     let cargo_toml_changed = cargo_toml_updated != cargo_toml_raw;
 
-    let cargo_lock_path = root.join("Cargo.lock");
-    let cargo_lock_raw = std::fs::read_to_string(&cargo_lock_path).context("read Cargo.lock")?;
-    let cargo_lock_updated = update_cargo_lock(&cargo_lock_raw, &next, WORKSPACE_PACKAGES)?;
+    let cargo_lock_raw =
+        std::fs::read_to_string(root.join("Cargo.lock")).context("read Cargo.lock")?;
+    let cargo_lock_updated = update_cargo_lock(&cargo_lock_raw, &next, &pkg_refs)?;
     let cargo_lock_changed = cargo_lock_updated != cargo_lock_raw;
+
+    let package_json_raw =
+        std::fs::read_to_string(root.join("package.json")).context("read package.json")?;
+    let package_json_updated = update_json_top_version(&package_json_raw, &next)?;
+    let package_json_changed = package_json_updated != package_json_raw;
+
+    let tauri_conf_raw = std::fs::read_to_string(root.join("src-tauri/tauri.conf.json"))
+        .context("read src-tauri/tauri.conf.json")?;
+    let tauri_conf_updated = update_json_top_version(&tauri_conf_raw, &next)?;
+    let tauri_conf_changed = tauri_conf_updated != tauri_conf_raw;
 
     Ok(BumpPlan {
         current,
         next,
         cargo_toml_updated,
         cargo_lock_updated,
+        package_json_updated,
+        tauri_conf_updated,
         cargo_toml_changed,
         cargo_lock_changed,
+        package_json_changed,
+        tauri_conf_changed,
     })
+}
+
+pub fn update_json_top_version(raw: &str, next: &str) -> Result<String> {
+    let mut replaced = false;
+    let mut out = String::with_capacity(raw.len() + 16);
+    for segment in raw.split_inclusive('\n') {
+        if !replaced {
+            let trimmed = segment.trim_start();
+            if let Some(after_key) = trimmed.strip_prefix("\"version\"") {
+                if let Some(colon_idx) = after_key.find(':') {
+                    let after_colon = &after_key[colon_idx + 1..];
+                    if let Some(q1) = after_colon.find('"') {
+                        let rest = &after_colon[q1 + 1..];
+                        if let Some(q2) = rest.find('"') {
+                            let prefix_len = segment.len() - rest.len();
+                            out.push_str(&segment[..prefix_len]);
+                            out.push_str(next);
+                            out.push_str(&rest[q2..]);
+                            replaced = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push_str(segment);
+    }
+    if !replaced {
+        bail!("could not locate top-level \"version\" field in JSON");
+    }
+    Ok(out)
 }
 
 pub fn resolve_next_version(current: &str, args: &BumpArgs) -> Result<String> {

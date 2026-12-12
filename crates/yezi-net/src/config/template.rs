@@ -160,9 +160,7 @@ pub fn ensure_user_config_file() {
     if crate::app_dirs::has_custom_data_dir_env() {
         return;
     }
-    // `app` 段受 `[compile_locks]` 锁定，此处直接读取嵌入 `[app]` 解析默认配置目录，
-    // 避免在生成模板前固化 `GLOBAL_CONFIG`。
-    let compiled = ProjectConfig::default();
-    let dir = crate::resolve_platform_app_data_dir(&compiled.app);
+    let app = super::active_process_app_config();
+    let dir = crate::resolve_platform_app_data_dir(&app);
     let _ = ensure_user_config_file_in(&dir);
 }

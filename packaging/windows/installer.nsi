@@ -27,8 +27,9 @@ ${StrCase}
 ${StrLoc}
 ${UnStrLoc}
 
-; Matches tauri-bundler v2 (second identifier segment of `com.yezi.app`), so the
-; `HKCU\Software\yezi\YeZi` install-location key survives the Tauri v0.2.4 -> GPUI upgrade.
+; Manufacturer matches the second identifier segment of `com.yezi.app` (`yezi`).
+; Preview builds pass `-DPRODUCTNAME="YeZi Preview"` so their install folder, shortcuts,
+; uninstall key, and Run entry stay completely isolated from the stable `YeZi` installation.
 !ifndef MANUFACTURER
   !define MANUFACTURER "yezi"
 !endif

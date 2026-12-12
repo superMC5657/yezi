@@ -3,25 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const PRODUCT_NAME: &str = "YeZi";
+pub const PREVIEW_PRODUCT_NAME: &str = "YeZi Preview";
 /// Fallback identifier when `[app].identifier` is absent; mirrors `yezi-core` schema default.
 pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";
 pub const MAIN_BINARY_NAME: &str = "yezi-gpui";
 pub const DEB_PACKAGE_NAME: &str = "ye-zi";
+pub const PREVIEW_DEB_PACKAGE_NAME: &str = "ye-zi-preview";
 pub const COPYRIGHT: &str = "Copyright (c) superMC. Licensed under GPL-3.0-only.";
-pub const WORKSPACE_PACKAGES: &[&str] = &[
-    "yezi-model",
-    "yezi-assets",
-    "yezi-scanner",
-    "yezi-net",
-    "yezi-db",
-    "yezi-desktop",
-    "yezi-recommend",
-    "yezi-catalog",
-    "yezi-core",
-    "yezi-gpui",
-    "yezi-tauri",
-    "xtask",
-];
 
 /// Resolve the repository root from `CARGO_MANIFEST_DIR` (preferred) or cwd.
 pub fn repo_root() -> Result<PathBuf> {
@@ -71,6 +59,41 @@ impl ReleaseChannel {
             Self::Stable => "v",
         }
     }
+
+    pub fn product_name(self) -> &'static str {
+        match self {
+            Self::Preview => PREVIEW_PRODUCT_NAME,
+            Self::Stable => PRODUCT_NAME,
+        }
+    }
+
+    pub fn artifact_prefix(self) -> &'static str {
+        match self {
+            Self::Preview => "YeZi-Preview",
+            Self::Stable => PRODUCT_NAME,
+        }
+    }
+
+    pub fn deb_package_name(self) -> &'static str {
+        match self {
+            Self::Preview => PREVIEW_DEB_PACKAGE_NAME,
+            Self::Stable => DEB_PACKAGE_NAME,
+        }
+    }
+
+    pub fn linux_desktop_stem(self) -> &'static str {
+        match self {
+            Self::Preview => "YeZi-Preview",
+            Self::Stable => "YeZi",
+        }
+    }
+
+    pub fn linux_icon_name(self) -> &'static str {
+        match self {
+            Self::Preview => "yezi-preview",
+            Self::Stable => "yezi",
+        }
+    }
 }
 
 /// Read `[workspace.package].version` from root `Cargo.toml`.
@@ -85,12 +108,42 @@ pub fn workspace_version(root: &Path) -> Result<String> {
         .context("missing [workspace.package].version in root Cargo.toml")
 }
 
+/// Discover all workspace member crate names from root `Cargo.toml` (`[workspace].members`).
+pub fn discover_workspace_packages(root: &Path) -> Result<Vec<String>> {
+    let raw = std::fs::read_to_string(root.join("Cargo.toml")).context("read root Cargo.toml")?;
+    let doc: toml::Value = toml::from_str(&raw).context("parse root Cargo.toml")?;
+    let members = doc
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(|m| m.as_array())
+        .context("missing [workspace].members in root Cargo.toml")?;
+
+    let mut names = Vec::with_capacity(members.len());
+    for entry in members {
+        let rel = entry
+            .as_str()
+            .context("non-string member in [workspace].members")?;
+        let manifest_path = root.join(rel).join("Cargo.toml");
+        let member_raw = std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("read member manifest {}", manifest_path.display()))?;
+        let member_doc: toml::Value = toml::from_str(&member_raw)
+            .with_context(|| format!("parse member manifest {}", manifest_path.display()))?;
+        let pkg_name = member_doc
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+            .with_context(|| format!("missing [package].name in {}", manifest_path.display()))?;
+        names.push(pkg_name.to_string());
+    }
+    Ok(names)
+}
+
 /// Packaging identity read from the root `config.toml` SSOT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppIdentity {
-    /// `[app].identifier` (base identifier shared with the Tauri v0.2.4 stable line).
+    /// `[app].identifier` (base application identifier, e.g. `com.yezi.app`).
     pub identifier: String,
-    /// `[app].channel`.
+    /// Active release channel for this packaging run.
     pub channel: ReleaseChannel,
     /// `[site].web_base_url`.
     pub homepage: String,
@@ -99,8 +152,8 @@ pub struct AppIdentity {
 }
 
 impl AppIdentity {
-    /// Data-directory identifier; `preview` appends `.preview` exactly like `yezi-core`
-    /// `AppConfig::effective_identifier`, so the uninstaller only touches its own channel.
+    /// Data-directory and bundle identifier; `preview` appends `.preview` so preview installs,
+    /// macOS LaunchServices registration, and uninstallers stay isolated from `stable`.
     pub fn effective_identifier(&self) -> String {
         match self.channel {
             ReleaseChannel::Preview => format!("{}.preview", self.identifier),
@@ -108,9 +161,17 @@ impl AppIdentity {
         }
     }
 
-    /// Registry manufacturer derived the same way as `tauri-bundler` v2 (second identifier
-    /// segment, `com.yezi.app` -> `yezi`), keeping `HKCU\Software\yezi\YeZi` stable across the
-    /// Tauri -> GPUI upgrade.
+    /// Display / install-folder / Windows uninstall & Run key name for this channel.
+    pub fn product_name(&self) -> &'static str {
+        self.channel.product_name()
+    }
+
+    /// Artifact filename prefix (no spaces) so preview and stable installers never collide.
+    pub fn artifact_prefix(&self) -> &'static str {
+        self.channel.artifact_prefix()
+    }
+
+    /// Registry manufacturer derived from the second identifier segment (`com.yezi.app` -> `yezi`).
     pub fn manufacturer(&self) -> &str {
         self.identifier
             .split('.')

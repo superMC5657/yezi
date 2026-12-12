@@ -47,6 +47,16 @@ fn default_app_channel() -> String {
 }
 
 impl AppConfig {
+    /// 规范化通道名（仅接受 `"stable"` / `"preview"`，忽略首尾空白与大小写）。
+    pub fn parse_channel(raw: &str) -> Option<&'static str> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "stable" => Some("stable"),
+            "preview" => Some("preview"),
+            _ => None,
+        }
+    }
+
     /// 是否处于预览通道（数据目录带 `.preview` 后缀且不注册 `yezi://` 协议）。
     pub fn is_preview(&self) -> bool {
         self.channel.trim().eq_ignore_ascii_case("preview")
@@ -72,17 +82,13 @@ impl AppConfig {
         }
     }
 
-    /// 按显式通道名派生副本（仅接受 `"stable"` / `"preview"`，其他值保持当前通道不变）。
+    /// 按显式通道名派生副本（仅接受 `"stable"` / `"preview"`；未知值安全回退为 `"preview"`，
+    /// 避免误用正式版数据目录或抢占 `yezi://` 协议）。
     pub fn with_channel(&self, channel: &str) -> Self {
-        let lower = channel.trim().to_ascii_lowercase();
-        let resolved = if lower == "preview" || lower == "stable" {
-            lower
-        } else {
-            self.channel.clone()
-        };
+        let resolved = Self::parse_channel(channel).unwrap_or("preview");
         Self {
             identifier: self.identifier.clone(),
-            channel: resolved,
+            channel: resolved.to_string(),
         }
     }
 }
