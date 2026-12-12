@@ -280,7 +280,7 @@
 .pending-preview-lane,
 .app-card.pending-preview-lane {
   margin-bottom: 12px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
   overflow: hidden;
@@ -505,7 +505,7 @@
   padding: 16px 20px;
   border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-rest);
   position: relative;
   cursor: default;

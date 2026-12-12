@@ -45,7 +45,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
     <div className="readme-preview">
       {app.loadError ? (
         <div style={{ padding: '36px 20px', textAlign: 'center' }}>
-          <div style={{ fontSize: 'calc(15px * var(--font-scale))', color: 'var(--status-warning)', marginBottom: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+          <div style={{ fontSize: 'var(--font-md)', color: 'var(--status-warning)', marginBottom: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
             <AlertTriangle size={15} strokeWidth={1.5} />
             <span>{t('detail.readme.load_failed', { error: app.loadError })}</span>
           </div>

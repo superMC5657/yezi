@@ -153,25 +153,9 @@
   top: calc(100% + 4px);
   left: 0;
   right: 0;
-  background: var(--bg-surface-flyout);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-modal);
-  padding: 8px 12px;
+  padding: 8px;
   z-index: 1000;
   text-align: left;
-  animation: dropdownIn 0.15s var(--ease-smooth);
-}
-
-@keyframes dropdownIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 .search-history-chip {

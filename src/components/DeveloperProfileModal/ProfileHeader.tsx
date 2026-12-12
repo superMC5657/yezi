@@ -81,7 +81,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
       <div className="dev-profile-identity">
         <div className="dev-profile-title-row">
           <div className="dev-profile-name-group">
-            <h3 className="dev-profile-name">{profile.name || profile.login}</h3>
+            <h3 className="modal-hero-title">{profile.name || profile.login}</h3>
             <span className="dev-profile-login">@{profile.login}</span>
             {roleKey && (
               <span className="status-tag dev-profile-role-tag" data-account-type={accountType}>

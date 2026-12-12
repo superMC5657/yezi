@@ -116,7 +116,7 @@
 /* 设置面板分组 - 8px 圆角纯粹面板（Elevated #232327 / #FFFFFF） */
 .settings-group {
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   margin-bottom: 16px;
   overflow: hidden;

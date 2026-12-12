@@ -20,8 +20,13 @@ const LAYER_Z_RANGE: Record<ModalLayer, { base: number; maxOffset: number }> = {
   top: { base: 1000, maxOffset: 8998 },
 };
 
+/** 弹窗宽度档（像素值见 `components-modal.css` 的 `.modal-size-*`）：sm 确认 / md 表单与分享 / lg 详情与列表 / xl 双栏向导。 */
+export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
+
 interface ModalShellProps {
   layer?: ModalLayer;
+  /** 宽度档，默认 `lg`。 */
+  size?: ModalSize;
   /** 为 `false` 时点击遮罩不关闭（如导入进行中）。 */
   closeOnBackdrop?: boolean;
   /** 遮罩点击关闭；未传 `onEscape` 时也作为 Esc 行为。 */
@@ -52,6 +57,7 @@ function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
 /** 全站模态弹窗外壳：Portal 至 `.app-window`，提供层级控制、遮罩关闭与无障碍焦点管理。 */
 export const ModalShell: React.FC<ModalShellProps> = ({
   layer = 'base',
+  size = 'lg',
   closeOnBackdrop = true,
   onClose,
   onEscape,
@@ -81,7 +87,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const portalTarget = useMemo(() => findAppWindow(), []);
 
   const backdropClass = ['modal-backdrop', LAYER_CLASS[layer], backdropClassName].filter(Boolean).join(' ');
-  const panelClass = ['detail-modal', panelClassName].filter(Boolean).join(' ');
+  const panelClass = ['detail-modal', `modal-size-${size}`, panelClassName].filter(Boolean).join(' ');
 
   const shell = (
     <div

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { ModalShell, type ModalLayer } from './ModalShell';
+import { ModalShell, type ModalLayer, type ModalSize } from './ModalShell';
 
 afterEach(() => {
   cleanup();
@@ -61,9 +61,23 @@ describe('ModalShell', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-labelledby')).toBe('title-id');
     expect(dialog.getAttribute('tabindex')).toBe('-1');
-    expect(dialog.className).toBe('detail-modal extra-panel');
+    expect(dialog.className).toBe('detail-modal modal-size-lg extra-panel');
     expect(dialog.style.maxWidth).toBe('480px');
     expect(dialog.parentElement?.className).toBe('modal-backdrop extra-backdrop');
+  });
+
+  it.each<[ModalSize, string]>([
+    ['sm', 'modal-size-sm'],
+    ['md', 'modal-size-md'],
+    ['lg', 'modal-size-lg'],
+    ['xl', 'modal-size-xl'],
+  ])('size=%s mounts the matching width class', (size, cls) => {
+    render(
+      <ModalShell size={size} ariaLabel="demo" onClose={() => {}}>
+        <p>body</p>
+      </ModalShell>,
+    );
+    expect(screen.getByRole('dialog').classList.contains(cls)).toBe(true);
   });
 
   it.each<[ModalLayer, string | null]>([

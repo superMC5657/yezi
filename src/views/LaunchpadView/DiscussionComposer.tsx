@@ -273,7 +273,7 @@ export const DiscussionComposer: React.FC<DiscussionComposerProps> = ({
           {popover === 'emoji' && (
             <div
               ref={popoverRef}
-              className="launchpad-composer-popover launchpad-emoji-grid"
+              className="popover-surface launchpad-composer-popover launchpad-emoji-grid"
               role="listbox"
               aria-label={t('launchpad.md_emoji')}
               onKeyDown={(e) => {
@@ -303,7 +303,7 @@ export const DiscussionComposer: React.FC<DiscussionComposerProps> = ({
           {popover === 'image' && (
             <div
               ref={popoverRef}
-              className="launchpad-composer-popover launchpad-image-form"
+              className="popover-surface launchpad-composer-popover launchpad-image-form"
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
                   e.stopPropagation();

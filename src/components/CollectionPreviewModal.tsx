@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, BookmarkPlus, Download, PackageCheck, X } from 'lucide-react';
+import { AlertTriangle, BookmarkPlus, Download, PackageCheck } from 'lucide-react';
 import '../i18n';
 import type { BatchInstallOutcome } from '../app/hooks/useInstallState';
 import type { AppSummary, CollectionModalData, ShowToast } from '../types';
@@ -13,6 +13,7 @@ import { CountBadge } from './CountBadge';
 import { EmptyState } from './EmptyState';
 import { PlatformIcon } from './icons/PlatformIcons';
 import { ModalShell } from './ModalShell';
+import { ModalHeader } from './ModalHeader';
 
 interface CollectionPreviewModalProps {
   collection: CollectionModalData;
@@ -288,28 +289,25 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
       onClose={onClose}
       closeOnBackdrop={!isBatchInstalling}
       onEscape={isBatchInstalling ? () => {} : onClose}
+      size="md"
       panelClassName="collection-modal"
       ariaLabelledBy={titleId}
     >
-      <div className="collection-modal-header">
-        <div className="collection-modal-heading">
-          <h3 id={titleId} className="collection-modal-title-row">
+      <ModalHeader
+        titleId={titleId}
+        title={
+          <>
             <span>{displayTitle}</span>
             {!isLoading && !loadError && <CountBadge value={items.length} />}
-          </h3>
-          <p className="collection-modal-subtitle">{t('collection.preview.subtitle')}</p>
-          {displayNote && <p className="collection-modal-note">{displayNote}</p>}
-        </div>
-        <button
-          type="button"
-          className="modal-header-btn"
-          onClick={onClose}
-          disabled={isBatchInstalling}
-          aria-label={t('collection.preview.close')}
-        >
-          <X size={14} strokeWidth={1.5} aria-hidden="true" />
-        </button>
-      </div>
+          </>
+        }
+        subtitle={t('collection.preview.subtitle')}
+        onClose={onClose}
+        closeDisabled={isBatchInstalling}
+        closeLabel={t('collection.preview.close')}
+      >
+        {displayNote && <p className="collection-modal-note">{displayNote}</p>}
+      </ModalHeader>
 
       <div className="modal-body collection-modal-body">
         {isLoading ? (
@@ -422,11 +420,11 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
         )}
       </div>
 
-      <div className="modal-footer collection-footer">
-        <div className="collection-footer-left">
+      <div className="modal-footer">
+        <div className="modal-footer-start">
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-secondary"
             disabled={isLoading || uninstalledItems.length === 0 || isBatchInstalling}
             onClick={handleToggleSelectAll}
           >
@@ -435,7 +433,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
               : t('collection.preview.select_all_uninstalled')}
           </button>
           {installProgress ? (
-            <span className="collection-progress-text" role="status">
+            <span className="modal-footer-note" role="status">
               {t('collection.preview.installing_progress', {
                 current: installProgress.current,
                 total: installProgress.total,
@@ -445,17 +443,17 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
           ) : (
             !isLoading &&
             uninstalledItems.length > 0 && (
-              <span className="collection-progress-text">
+              <span className="modal-footer-note">
                 {t('collection.preview.selected_summary', { count: selectedInstallItems.length })}
               </span>
             )
           )}
         </div>
 
-        <div className="collection-footer-right">
+        <div className="modal-footer-actions">
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-secondary"
             disabled={isLoading || items.length === 0 || isFavoritingAll || isBatchInstalling}
             onClick={() => void handleFavoriteAll()}
           >
@@ -464,7 +462,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
           </button>
           <button
             type="button"
-            className="btn-fluent btn-primary btn-compact"
+            className="btn-fluent btn-primary"
             disabled={isLoading || selectedInstallItems.length === 0 || isBatchInstalling}
             onClick={() => void handleBatchInstall()}
           >

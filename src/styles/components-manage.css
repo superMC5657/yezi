@@ -264,7 +264,7 @@
   width: 100%;
   min-width: 0;
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-rest);
   position: relative;
@@ -742,7 +742,7 @@
   padding: 8px 12px;
   border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   overflow: hidden;
   font-size: var(--font-sm);
 }
@@ -787,7 +787,7 @@
   padding: 20px 24px;
   border-radius: var(--radius-lg);
   background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-subtle);
   margin-bottom: 20px;
 }
 

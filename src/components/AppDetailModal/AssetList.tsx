@@ -46,7 +46,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                   {isSelected && (
                     <span
                       className="modal-tag modal-tag-success"
-                      style={{ fontSize: 'calc(10px * var(--font-scale))', padding: '1px 6px' }}
+                      style={{ padding: '1px 6px' }}
                     >
                       {t('detail.asset_current')}
                     </span>

@@ -61,3 +61,61 @@ describe('dark overlay', () => {
     expect(alpha).toBeLessThanOrEqual(0.62);
   });
 });
+
+/** 去掉注释后按 `选择器 { 声明 }` 拆出所有规则（含 @media 内层与主题前缀规则）。 */
+function rulesOf(source: string): { selectors: string[]; body: string }[] {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules: { selectors: string[]; body: string }[] = [];
+  for (const m of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    rules.push({ selectors: m[1].split(',').map((sel) => sel.trim()), body: m[2] });
+  }
+  return rules;
+}
+
+const mentions = (selector: string, cls: string) =>
+  new RegExp(`\\.${cls}(?![\\w-])`).test(selector);
+
+describe('floating surfaces', () => {
+  const popovers = [
+    ['components-flyout.css', 'flyout-menu', '../components/FlyoutMenu.tsx'],
+    ['components-featured.css', 'card-feedback-menu', '../components/FeedbackMenu.tsx'],
+    ['layout-titlebar.css', 'search-history-dropdown', '../components/TitleBar.tsx'],
+    ['components-launchpad.css', 'launchpad-reaction-popover', '../views/LaunchpadView/LaunchpadDiscussionModal.tsx'],
+    ['components-launchpad.css', 'launchpad-composer-popover', '../views/LaunchpadView/DiscussionComposer.tsx'],
+  ] as const;
+
+  it('defines the shared .popover-surface with the popover shadow ring and no border', () => {
+    const surface = rulesOf(css('components-flyout.css')).find((r) => r.selectors.includes('.popover-surface'));
+    expect(surface).toBeDefined();
+    expect(surface!.body).toContain('box-shadow: var(--shadow-popover)');
+    expect(surface!.body).toContain('border: none');
+  });
+
+  it('mounts every popover on .popover-surface', () => {
+    for (const [, cls, component] of popovers) {
+      const source = css(component);
+      const tags = [...source.matchAll(/className="([^"]*)"/g)].map((m) => m[1].split(/\s+/));
+      const own = tags.filter((classes) => classes.includes(cls));
+      expect(own.length, cls).toBeGreaterThan(0);
+      for (const classes of own) expect(classes, cls).toContain('popover-surface');
+    }
+  });
+
+  it('keeps popover rules free of private border / shadow / background / radius overrides', () => {
+    for (const [file, cls] of popovers) {
+      const own = rulesOf(css(file)).filter((r) =>
+        r.selectors.some((sel) => mentions(sel.split(/\s+/).pop() ?? '', cls)),
+      );
+      expect(own.length, cls).toBeGreaterThan(0);
+      for (const rule of own) {
+        expect(rule.body, cls).not.toMatch(/(?:^|[;\s])(border|box-shadow|background|border-radius)\s*:/);
+      }
+    }
+  });
+
+  it('draws dialogs with the shadow ring only, on the dialog radius', () => {
+    const panel = rulesOf(css('components-modal.css')).find((r) => r.selectors.includes('.detail-modal'));
+    expect(panel!.body).toContain('border: none');
+    expect(panel!.body).toContain('border-radius: var(--radius-dialog)');
+  });
+});

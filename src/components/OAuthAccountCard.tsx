@@ -332,12 +332,12 @@ export const OAuthAccountCard: React.FC = () => {
             gap: '8px',
           }}
         >
-          <span style={{ fontSize: 'var(--font-base)', fontWeight: 590, letterSpacing: '-0.015em' }}>{t('oauth.complete_in_browser')}</span>
+          <span style={{ fontSize: 'var(--font-base)', fontWeight: 'var(--font-weight-semibold)', letterSpacing: 'var(--letter-spacing-tight)' }}>{t('oauth.complete_in_browser')}</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <code
               style={{
-                fontSize: 'calc(20px * var(--font-scale))',
-                fontWeight: 590,
+                fontSize: 'var(--font-xl)',
+                fontWeight: 'var(--font-weight-semibold)',
                 letterSpacing: '3px',
                 padding: '6px 12px',
                 borderRadius: 'var(--radius-sm)',

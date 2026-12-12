@@ -296,14 +296,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
           {/* 搜索历史记录浮层气泡 */}
           {isDropdownOpen && searchHistory.length > 0 && !localQuery && (
-            <div className="search-history-dropdown">
+            <div className="popover-surface search-history-dropdown">
               <div
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
                   marginBottom: '8px',
-                  fontSize: 'calc(11.5px * var(--font-scale))',
+                  fontSize: 'var(--font-xs)',
                   color: 'var(--text-tertiary)',
                 }}
               >

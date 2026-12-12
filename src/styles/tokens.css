@@ -83,16 +83,20 @@
   --shadow-rest: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-hover: 0 2px 5px rgba(0, 0, 0, 0.06);
   --shadow-modal: 0 20px 40px -15px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  /* 菜单 / 下拉 / 气泡：比弹窗更近的投影；1px 中性环线即外轮廓，表面无 border */
+  --shadow-popover: 0 8px 24px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
   /* 聚焦环：与品牌色描边叠成 2px 实线，不加外发光 */
   --shadow-focus: 0 0 0 1px var(--brand-primary);
 
-  /* Linear 严格圆角规范：control 6px / card 8px / modal 8px / tag 4px / pill 9999px */
+  /* 圆角规范：control 6px / card 8px / tag 4px / pill 9999px；弹窗见 --radius-dialog */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-xl: 8px;
   --radius-pill: 9999px;
+  /* 弹窗外壳比内部卡片（8px）大一档，形成同心圆角：dialog 12 → card 8 → control 6 → tag 4 */
+  --radius-dialog: 12px;
 
   /* Linear 精确字重标准：只用 400, 510, 590，禁用 700+ */
   /* 西文与数字优先走现代无衬线（Inter / 系统 UI 字体），中文回落到现代黑体 */
@@ -227,4 +231,5 @@
   --shadow-rest: none;
   --shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.35);
   --shadow-modal: 0 24px 48px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }

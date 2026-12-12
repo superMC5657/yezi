@@ -58,10 +58,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           }}
         >
           <RotateCcw size={32} strokeWidth={1.5} style={{ opacity: 0.7 }} aria-hidden="true" />
-          <h1 style={{ fontSize: 'calc(18px * var(--font-scale, 1))', margin: 0, fontWeight: 590 }}>
+          <h1 style={{ fontSize: 'var(--font-xl)', margin: 0, fontWeight: 'var(--font-weight-semibold)' }}>
             {i18n.t('error.title')}
           </h1>
-          <p style={{ opacity: 0.7, margin: 0, fontSize: 'calc(13px * var(--font-scale, 1))' }}>
+          <p style={{ opacity: 0.7, margin: 0, fontSize: 'var(--font-base)' }}>
             {i18n.t('error.description')}
           </p>
           <pre
@@ -72,7 +72,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               maxHeight: '160px',
               overflow: 'auto',
               opacity: 0.55,
-              fontSize: 'calc(12px * var(--font-scale, 1))',
+              fontSize: 'var(--font-sm)',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-all',
               userSelect: 'text',

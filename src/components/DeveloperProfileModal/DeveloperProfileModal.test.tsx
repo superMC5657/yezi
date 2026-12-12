@@ -265,10 +265,11 @@ describe('DeveloperProfileModal', () => {
     expect(screen.getByText('42')).toBeTruthy();
     expect(container.querySelector('.dev-lang-bar')).toBeTruthy();
 
-    // 关闭按钮固定右上绝对定位，不挂会被 relative 覆盖的 modal-header-btn
+    // 关闭按钮与应用详情同锚点：挂在名片头部右上角的 .modal-actions-header 操作组里
     const closeBtn = screen.getByRole('button', { name: '关闭开发者详情' });
     expect(closeBtn.className).toContain('modal-close-btn');
-    expect(closeBtn.className).not.toContain('modal-header-btn');
+    expect(closeBtn.parentElement?.className).toBe('modal-actions-header');
+    expect(closeBtn.closest('.modal-header')).toBeTruthy();
 
     // 已收录区域存在并包含 verified 与 local 两种徽标（多项时不加 is-single）
     const catalogedGrid = container.querySelector('.dev-cataloged-grid');

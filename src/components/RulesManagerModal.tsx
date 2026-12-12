@@ -1,8 +1,8 @@
 import React, { useId, useState } from 'react';
 import { CountLabel } from './CountBadge';
 import { ModalShell } from './ModalShell';
+import { ModalHeader } from './ModalHeader';
 import {
-  Shield,
   Plus,
   ChevronUp,
   Lock,
@@ -11,7 +11,6 @@ import {
   SkipForward,
   ShieldAlert,
   Search,
-  X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -174,36 +173,15 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       onClose={onClose}
       ariaLabelledBy={titleId}
       panelStyle={{
-        width: '100%',
-        maxWidth: '760px',
         height: 'min(640px, 86vh, calc(100% - 32px))',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
       }}
     >
-      {/* 弹窗头部 */}
-      <div
-        className="modal-header"
-        style={{
-          padding: '16px 24px 12px',
-          borderBottom: '1px solid var(--border-color)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          background: 'var(--bg-acrylic-thin)',
-          flexShrink: 0,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Shield size={18} strokeWidth={1.5} />
-            <h3 id={titleId} style={{ margin: 0, fontSize: 'calc(17px * var(--font-scale))', fontWeight: 590, color: 'var(--text-primary)', letterSpacing: '-0.018em' }}>
-              {t('rules.title')}
-            </h3>
-          </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <ModalHeader
+        titleId={titleId}
+        title={t('rules.title')}
+        onClose={onClose}
+        closeLabel={t('rules.close_modal')}
+        actions={
           <button
             type="button"
             className={`btn-fluent btn-compact ${isAddOpen ? 'btn-secondary' : 'btn-primary'}`}
@@ -221,51 +199,26 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
               </>
             )}
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="modal-header-btn modal-close-btn"
-            aria-label={t('rules.close_modal')}
-          >
-            <X size={14} strokeWidth={1.5} />
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* 可折叠的手动添加规则表单 */}
       {isAddOpen && (
-        <div
-          style={{
-            padding: '16px 24px',
-            background: 'var(--card-bg-subtle, rgba(255, 255, 255, 0.03))',
-            borderBottom: '1px solid var(--border-color)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-            animation: 'fadeIn 0.2s ease-out',
-            // 窗口较矮时表单自身滚动，让出空间保住下方规则列表的最小高度
-            flex: '0 1 auto',
-            minHeight: 0,
-            overflowY: 'auto',
-          }}
-        >
-          <div style={{ fontSize: 'var(--font-base)', fontWeight: 590, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px', letterSpacing: '-0.015em' }}>
+        <div className="modal-section modal-section-subtle rules-add-form">
+          <div className="modal-section-title">
             <Plus size={14} strokeWidth={1.5} />
             <span>{t('rules.form_manual_title')}</span>
           </div>
 
           {/* 目标应用选择行 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label style={{ fontSize: 'var(--font-sm)', color: 'var(--text-secondary)', fontWeight: 500 }}>
-              {t('rules.form_step_target')}
-            </label>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div className="modal-field">
+            <label className="modal-field-label">{t('rules.form_step_target')}</label>
+            <div className="modal-field-row">
               {installedApps.length > 0 && (
                 <select
-                  className="select-fluent"
+                  className="select-fluent rules-target-select"
                   value={selectedAppId}
                   onChange={(e) => setSelectedAppId(e.target.value)}
-                  style={{ flex: '1 1 240px', width: 'auto' }}
                 >
                   <option value="">{t('rules.form_select_installed', { count: installedApps.length })}</option>
                   {installedApps.map((a) => (
@@ -280,21 +233,18 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
               {(selectedAppId === '__custom__' || installedApps.length === 0 || !selectedAppId) && (
                 <input
                   type="text"
-                  className="settings-input"
+                  className="settings-input rules-target-input"
                   placeholder={t('rules.form_custom_input_placeholder')}
                   value={customAppId}
                   onChange={(e) => setCustomAppId(e.target.value)}
-                  style={{ flex: '1 1 200px', fontSize: 'var(--font-sm)' }}
                 />
               )}
             </div>
           </div>
 
           {/* 规则策略类型 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label style={{ fontSize: 'var(--font-sm)', color: 'var(--text-secondary)', fontWeight: 500 }}>
-              {t('rules.form_step_action')}
-            </label>
+          <div className="modal-field">
+            <label className="modal-field-label">{t('rules.form_step_action')}</label>
             <SegmentedControl
               value={ruleType}
               onChange={(val) => setRuleType(val as 'frozen' | 'hidden' | 'skip')}
@@ -303,7 +253,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'frozen',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <span className="modal-icon-label">
                       <Lock size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_frozen')}</span>
                     </span>
@@ -312,7 +262,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'hidden',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <span className="modal-icon-label">
                       <EyeOff size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_hidden')}</span>
                     </span>
@@ -321,7 +271,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
                 {
                   value: 'skip',
                   label: (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <span className="modal-icon-label">
                       <SkipForward size={12} strokeWidth={1.5} />
                       <span>{t('rules.form_type_skip')}</span>
                     </span>
@@ -331,21 +281,18 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             />
 
             {ruleType === 'skip' && (
-              <div style={{ marginTop: '4px' }}>
-                <input
-                  type="text"
-                  className="settings-input"
-                  placeholder={t('rules.form_skip_version_placeholder')}
-                  value={skipVersion}
-                  onChange={(e) => setSkipVersion(e.target.value)}
-                  style={{ width: '260px', fontSize: 'var(--font-sm)' }}
-                />
-              </div>
+              <input
+                type="text"
+                className="settings-input rules-skip-version-input"
+                placeholder={t('rules.form_skip_version_placeholder')}
+                value={skipVersion}
+                onChange={(e) => setSkipVersion(e.target.value)}
+              />
             )}
           </div>
 
           {/* 操作按钮 */}
-          <div className="modal-footer" style={{ borderTop: 'none', background: 'transparent', padding: '8px 0 0 0', marginTop: '4px' }}>
+          <div className="rules-form-actions">
             <button
               type="button"
               className="btn-fluent btn-secondary"
@@ -370,17 +317,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       )}
 
       {/* 过滤工具栏 */}
-      <div
-        style={{
-          padding: '12px 24px',
-          display: 'flex',
-          gap: '8px',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          borderBottom: '1px solid var(--border-subtle, rgba(255,255,255,0.05))',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="modal-toolbar">
         <SegmentedControl
           value={rulesTab}
           onChange={(val) => setRulesTab(val as RulesTab)}
@@ -443,7 +380,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
           ]}
         />
 
-        <div className="fluent-input-search" style={{ width: '200px' }}>
+        <div className="fluent-input-search modal-toolbar-search">
           <Search size={13} strokeWidth={1.5} />
           <input
             type="text"
@@ -456,15 +393,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
 
       {/* 规则列表内容区 */}
       <div
-        className="modal-scroll-area"
-        style={{
-          flex: '1 1 auto',
-          minHeight: '160px',
-          overflowY: 'auto',
-          padding: '16px 24px',
-          display: 'flex',
-          flexDirection: 'column',
-        }}
+        className="modal-scroll-area rules-list-area"
       >
         {filteredRules.length === 0 && filteredWatches.length === 0 ? (
           <EmptyState
@@ -654,11 +583,6 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       {/* 底部状态与操作栏 */}
       <div
         className="modal-footer"
-        style={{
-          padding: '12px 24px',
-          background: 'var(--card-bg-subtle, rgba(0,0,0,0.15))',
-          justifyContent: 'space-between',
-        }}
       >
         <InlineNotice
           tone={notice?.tone ?? 'info'}

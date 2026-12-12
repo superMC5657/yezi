@@ -1,32 +1,38 @@
-/* components-flyout.css · Linear Design System Flyout Menus */
-/* 浮出式右键菜单与操作气泡 - 8px 圆角 / 28-30px 菜单项 / 13px 字体 */
-.flyout-menu {
+/* components-flyout.css · 浮层（菜单 / 下拉 / 气泡）
+   所有点击弹出的非模态浮层挂 .popover-surface 共用一个表面：浮层底色 + 8px 圆角 + --shadow-popover（自带 1px 环线，不叠 border），
+   各浮层自身的类只管定位与内边距；菜单项统一 28px 高、13px 常规字重、14px 线性图标。 */
+.popover-surface {
   background: var(--bg-surface-flyout);
-  border: 1px solid var(--border-color);
+  border: none;
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--shadow-popover);
+  animation: flyoutIn 0.14s var(--ease-smooth);
+}
+
+.flyout-menu {
   padding: 4px;
   z-index: 100;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  animation: flyoutIn 0.14s var(--ease-smooth);
+  gap: 2px;
   min-width: 160px;
 }
 
-[data-theme="dark"] .flyout-menu {
-  background: var(--bg-surface-flyout);
-  border-color: var(--border-color);
-}
-
+/* 只做淡入 + 轻微缩放：浮层可能向上或向下展开，不带方向位移 */
 @keyframes flyoutIn {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-surface {
+    animation: none;
   }
 }
 
@@ -59,13 +65,34 @@
   user-select: none;
 }
 
-.flyout-item:hover {
+.flyout-item:hover:not(:disabled) {
   background: var(--bg-acrylic-hover);
   border-color: transparent;
 }
 
-.flyout-item:active {
+.flyout-item:active:not(:disabled) {
   background: var(--border-subtle);
+}
+
+.flyout-item:focus-visible {
+  outline: none;
+  background: var(--bg-acrylic-hover);
+  box-shadow: var(--shadow-focus);
+}
+
+.flyout-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.flyout-item.flyout-item-danger,
+.flyout-item.flyout-item-danger .flyout-item-title,
+.flyout-item.flyout-item-danger .flyout-item-icon {
+  color: var(--status-danger);
+}
+
+.flyout-item.flyout-item-danger:hover:not(:disabled) {
+  background: var(--status-danger-bg);
 }
 
 /* 图标槽：裸线性图标，不套底色与描边，hover 随文字提亮 */
@@ -76,11 +103,15 @@
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  font-size: var(--font-sm);
   color: var(--text-tertiary);
 }
 
-.flyout-item:hover .flyout-item-icon {
+.flyout-item-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.flyout-item:hover:not(:disabled) .flyout-item-icon {
   color: var(--text-primary);
 }
 
@@ -93,8 +124,9 @@
 }
 
 .flyout-item-title {
-  font-size: var(--font-sm);
-  font-weight: 510;
+  gap: 8px;
+  font-size: var(--font-base);
+  font-weight: var(--font-weight-regular);
   letter-spacing: -0.011em;
   color: var(--text-primary);
   display: flex;
