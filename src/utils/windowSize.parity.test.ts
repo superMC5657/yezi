@@ -8,7 +8,7 @@ import { readRustSource, rustNumberConst } from '../test-utils/rustSource';
 import { VALID_UI_SCALES, appZoomFactor } from './density';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const windowSizeRs = readRustSource('crates/yezi-core/src/window_size.rs');
+const windowSizeRs = readRustSource('crates/yezi-desktop/src/window_size.rs');
 const rustF64Const = (name: string) => rustNumberConst(windowSizeRs, name);
 
 /** 解析 `ui_zoom_factor` 的 `Some("110") => 1.1` 分支。 */

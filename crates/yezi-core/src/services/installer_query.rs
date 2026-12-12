@@ -29,7 +29,7 @@ pub async fn set_app_version(
 pub async fn launch_app(state: Arc<AppState>, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     crate::installer::run_blocking(move || {
-        crate::installer::managed::launch_installed_app(&state, &app_id)
+        crate::installer::managed::launch_installed_app(state.as_ref(), &app_id)
     })
     .await?
 }

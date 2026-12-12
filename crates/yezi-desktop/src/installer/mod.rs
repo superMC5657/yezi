@@ -1,0 +1,148 @@
+pub mod download;
+pub mod downloader_http;
+pub mod downloader_progress;
+pub mod engine;
+pub mod inplace;
+pub mod managed;
+pub mod node_pm;
+pub mod paths;
+pub mod pe_sniff;
+pub mod plan;
+pub mod platform;
+pub mod portable;
+pub mod uninstall;
+pub mod version_probe;
+
+#[cfg(test)]
+mod tests;
+
+pub use download::DownloadAssetResult;
+pub use downloader_http::{
+    download_with_progress, download_with_progress_cancellable, download_with_progress_tracked,
+    DownloadRegistry, DownloadRequest, DOWNLOAD_CANCELLED_MARKER,
+};
+pub use engine::{InstallEngine, InstallLockRegistry, InstallRequest};
+pub use paths::{
+    default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
+    expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
+};
+pub use uninstall::parse_uninstaller_command;
+pub use yezi_model::models::DownloadTask;
+
+/// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
+pub trait InstallerHost: Sync {
+    fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String>;
+    fn mirror(&self) -> &std::sync::Mutex<yezi_net::mirror::MirrorManager>;
+    fn downloads(&self) -> &DownloadRegistry;
+    fn install_locks(&self) -> &InstallLockRegistry;
+    fn get_catalog_item(&self, app_id: &str) -> Option<yezi_model::CatalogItem>;
+    /// 拉取或条件重验应用详情（由 `yezi-core::AppState` 委托给 `repositories::detail_service`）。
+    fn resolve_detail<'a>(
+        &'a self,
+        app_id: &'a str,
+        revalidate: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
+#[cfg(test)]
+pub(crate) struct TestInstallerHost {
+    pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
+    pub mirror: std::sync::Mutex<yezi_net::mirror::MirrorManager>,
+    pub downloads: DownloadRegistry,
+    pub install_locks: InstallLockRegistry,
+    pub catalog_items: std::collections::HashMap<String, yezi_model::CatalogItem>,
+}
+
+#[cfg(test)]
+impl TestInstallerHost {
+    pub(crate) fn new(db: yezi_db::Database) -> Self {
+        Self {
+            db: std::sync::Arc::new(std::sync::Mutex::new(db)),
+            mirror: std::sync::Mutex::new(yezi_net::mirror::MirrorManager::new()),
+            downloads: DownloadRegistry::new(),
+            install_locks: InstallLockRegistry::new(),
+            catalog_items: std::collections::HashMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl InstallerHost for TestInstallerHost {
+    fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String> {
+        self.db.lock().map_err(|e| e.to_string())
+    }
+    fn mirror(&self) -> &std::sync::Mutex<yezi_net::mirror::MirrorManager> {
+        &self.mirror
+    }
+    fn downloads(&self) -> &DownloadRegistry {
+        &self.downloads
+    }
+    fn install_locks(&self) -> &InstallLockRegistry {
+        &self.install_locks
+    }
+    fn get_catalog_item(&self, app_id: &str) -> Option<yezi_model::CatalogItem> {
+        let key = yezi_model::canonical_lookup_id(app_id);
+        self.catalog_items.get(&key).cloned()
+    }
+    fn resolve_detail<'a>(
+        &'a self,
+        app_id: &'a str,
+        _revalidate: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let id = app_id.to_string();
+        Box::pin(async move {
+            let db = self.db()?;
+            db.get_app_detail(&id, None)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("未找到应用详情缓存: {id}"))
+        })
+    }
+}
+
+/// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。
+pub async fn run_blocking<T, F>(f: F) -> crate::AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| crate::AppError::new(e.to_string()))
+}
+
+pub use yezi_model::models::{InstallMode, InstallScope};
+pub use yezi_model::AssetKind;
+
+/// 外部包管理器类型（识别后禁止 YeZi 盲目覆写其受管目录或软链）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalPmKind {
+    Scoop,
+    Homebrew,
+    Flatpak,
+    Snap,
+    Nix,
+}
+
+impl ExternalPmKind {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Scoop => "Scoop",
+            Self::Homebrew => "Homebrew",
+            Self::Flatpak => "Flatpak",
+            Self::Snap => "Snap",
+            Self::Nix => "Nix",
+        }
+    }
+}

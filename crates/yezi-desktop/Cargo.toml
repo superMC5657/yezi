@@ -1,0 +1,44 @@
+[package]
+name = "yezi-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop-only execution layer for YeZi: installer, downloader, self-update, window sizing, and protocol registration (zero UI)"
+authors = ["superMC"]
+
+[dependencies]
+yezi-model.workspace = true
+yezi-assets.workspace = true
+yezi-scanner.workspace = true
+yezi-net.workspace = true
+yezi-db.workspace = true
+log = { workspace = true, features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+regex.workspace = true
+urlencoding.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+xz2.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+minisign-verify = "0.2"
+
+[dev-dependencies]
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
+tempfile.workspace = true
+tokio = { version = "1", features = ["net"] }
+# 测试内生成 minisign 密钥对与签名（0.10.1 在 patch 版改动了 generate_unencrypted_keypair 签名）。
+minisign = "=0.10.0"
+base64 = "0.22"
+
+[target."cfg(windows)".dependencies]
+winreg.workspace = true
+windows-sys.workspace = true

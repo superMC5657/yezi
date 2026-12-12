@@ -101,6 +101,37 @@ impl Default for EventHub {
     }
 }
 
+/// 为 [`DownloadProgressPayload`] 提供向 [`EventHub`] 发射的便捷扩展方法。
+pub trait DownloadProgressEventExt {
+    fn emit(&self, hub: &EventHub);
+}
+
+impl DownloadProgressEventExt for DownloadProgressPayload {
+    fn emit(&self, hub: &EventHub) {
+        hub.emit(CoreEvent::DownloadProgress(self.clone()));
+    }
+}
+
+/// 便捷发送单条状态变更进度事件。
+pub fn emit_download_state(
+    hub: &EventHub,
+    task_id: &str,
+    state: yezi_model::models::DownloadState,
+    message: Option<String>,
+    file_name: Option<String>,
+) {
+    DownloadProgressPayload {
+        task_id: task_id.to_string(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        speed_bytes_per_sec: 0,
+        state,
+        message,
+        file_name,
+    }
+    .emit(hub);
+}
+
 /// 测试辅助事件记录器：构造即订阅，可非阻塞排空或按窗口收集 [`CoreEvent`]。
 #[cfg(any(test, feature = "test-support"))]
 pub struct EventRecorder {

@@ -1,11 +1,10 @@
 pub use yezi_db as db;
 pub use yezi_db::error;
+pub use yezi_desktop::{deeplink, installer, self_update, window_size};
 pub use yezi_model::date_utils;
-pub mod deeplink;
 pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
 pub mod github;
 pub mod icons;
-pub mod installer;
 pub mod launchpad;
 pub mod models;
 pub mod oauth;
@@ -14,13 +13,13 @@ pub use yezi_assets as release_assets;
 pub mod repositories;
 pub mod runtime;
 pub use yezi_scanner as scanner;
-pub mod self_update;
+#[cfg(test)]
+mod installer_e2e_tests;
 pub mod services;
 #[cfg(test)]
 pub(crate) use yezi_net::test_support;
 pub mod trends;
 pub mod userdata;
-pub mod window_size;
 pub mod z_log;
 
 pub use error::{AppError, AppErrorKind, AppResult};
@@ -139,6 +138,57 @@ impl AppState {
         }
         let db = self.db().ok()?;
         crate::oauth::resolve_github_token(&db, &self.github_token)
+    }
+}
+
+impl yezi_desktop::installer::InstallerHost for AppState {
+    fn db(&self) -> Result<std::sync::MutexGuard<'_, Database>, String> {
+        AppState::db(self)
+    }
+
+    fn mirror(&self) -> &Mutex<MirrorManager> {
+        &self.mirror
+    }
+
+    fn downloads(&self) -> &crate::installer::DownloadRegistry {
+        &self.downloads
+    }
+
+    fn install_locks(&self) -> &crate::installer::InstallLockRegistry {
+        &self.install_locks
+    }
+
+    fn get_catalog_item(&self, app_id: &str) -> Option<yezi_model::CatalogItem> {
+        self.catalog.get_catalog_item(app_id)
+    }
+
+    fn resolve_detail<'a>(
+        &'a self,
+        app_id: &'a str,
+        revalidate: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let sources = crate::repositories::DetailSources::default();
+            if revalidate {
+                crate::repositories::detail_service::resolve_app_detail_revalidated(
+                    self, sources, app_id,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            } else {
+                crate::repositories::detail_service::resolve_app_detail(
+                    self, sources, app_id, false,
+                )
+                .await
+                .map_err(|e| e.to_string())
+            }
+        })
     }
 }
 
