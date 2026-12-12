@@ -16,6 +16,7 @@ pub mod license;
 pub mod models;
 pub mod path_utils;
 pub mod scan_dirs;
+pub mod version;
 
 pub use asset_kind::AssetKind;
 pub use catalog_models::{
@@ -28,6 +29,7 @@ pub use coord::{
     repo_lookup_keys, ForgeType, RepoRef, RepositoryUrlParser, UniversalRepoCoord,
 };
 pub use license::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
+pub use version::{is_node_pm_install_method, is_version_newer};
 
 /// 集中统一秒级 Unix 时间戳。
 pub fn now_secs() -> i64 {

@@ -1,0 +1,42 @@
+[package]
+name = "yezi-catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform catalog, remote forge metadata, icon pipeline, OAuth, launchpad, trends, and recommendation sync for YeZi (zero UI, zero desktop OS deps)"
+authors = ["superMC"]
+
+[lib]
+name = "yezi_catalog"
+path = "src/lib.rs"
+
+[features]
+default = []
+test-isolated-config = ["yezi-net/test-isolated-config"]
+
+[dependencies]
+yezi-model.workspace = true
+yezi-assets.workspace = true
+yezi-net.workspace = true
+yezi-db.workspace = true
+yezi-recommend.workspace = true
+log = { workspace = true, features = ["std"] }
+serde.workspace = true
+serde_json.workspace = true
+semver.workspace = true
+time.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+futures-util.workspace = true
+urlencoding.workspace = true
+base64 = "0.22"
+
+[dev-dependencies]
+yezi-catalog = { path = ".", features = ["test-isolated-config"] }
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
+tempfile.workspace = true
+tokio = { version = "1", features = ["net"] }

@@ -1,16 +1,11 @@
+pub use yezi_catalog::{github, icons, launchpad, oauth, recommend, repositories, trends};
 pub use yezi_db as db;
 pub use yezi_db::error;
 pub use yezi_desktop::{deeplink, installer, self_update, window_size};
 pub use yezi_model::date_utils;
 pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
-pub mod github;
-pub mod icons;
-pub mod launchpad;
 pub mod models;
-pub mod oauth;
-pub mod recommend;
 pub use yezi_assets as release_assets;
-pub mod repositories;
 pub mod runtime;
 pub use yezi_scanner as scanner;
 #[cfg(test)]
@@ -18,7 +13,6 @@ mod installer_e2e_tests;
 pub mod services;
 #[cfg(test)]
 pub(crate) use yezi_net::test_support;
-pub mod trends;
 pub mod userdata;
 pub mod z_log;
 
@@ -114,11 +108,6 @@ impl AppState {
         self.signals.notify_auth_expired();
     }
 
-    /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
-    pub(crate) fn check_auth_expired(&self, status: u16, ctx: &str) -> bool {
-        check_auth_expired_with(Some(&self.signals), status, ctx)
-    }
-
     /// 上报响应头中的速率限制配额到本实例工作协程。
     pub fn notify_rate_limit(&self, host: &str, headers: &reqwest::header::HeaderMap) {
         notify_rate_limit_with(Some(&self.signals), host, headers);
@@ -138,6 +127,32 @@ impl AppState {
         }
         let db = self.db().ok()?;
         crate::oauth::resolve_github_token(&db, &self.github_token)
+    }
+}
+
+impl yezi_catalog::CatalogHost for AppState {
+    fn db_handle(&self) -> &Arc<Mutex<Database>> {
+        &self.db
+    }
+
+    fn catalog(&self) -> &CatalogService {
+        &self.catalog
+    }
+
+    fn mirror(&self) -> &Mutex<MirrorManager> {
+        &self.mirror
+    }
+
+    fn github_token_slot(&self) -> &Mutex<Option<String>> {
+        &self.github_token
+    }
+
+    fn icons_dir(&self) -> PathBuf {
+        AppState::icons_dir(self)
+    }
+
+    fn signals(&self) -> &RuntimeSignals {
+        &self.signals
     }
 }
 

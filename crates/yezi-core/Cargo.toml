@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-test-isolated-config = ["yezi-net/test-isolated-config"]
+test-isolated-config = ["yezi-net/test-isolated-config", "yezi-catalog/test-isolated-config"]
 
 [dependencies]
 yezi-model.workspace = true
@@ -22,21 +22,19 @@ yezi-net.workspace = true
 yezi-db.workspace = true
 yezi-desktop.workspace = true
 yezi-recommend.workspace = true
+yezi-catalog.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
-semver.workspace = true
 time.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
 hex.workspace = true
-regex.workspace = true
 futures-util.workspace = true
 urlencoding.workspace = true
 thiserror.workspace = true
-base64 = "0.22"
 
 [dev-dependencies]
 yezi-core = { path = ".", features = ["test-isolated-config"] }
@@ -46,6 +44,3 @@ toml.workspace = true
 zip.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net"] }
-
-[target."cfg(windows)".dependencies]
-winreg.workspace = true

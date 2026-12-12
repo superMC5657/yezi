@@ -16,6 +16,7 @@ pub const WORKSPACE_PACKAGES: &[&str] = &[
     "yezi-db",
     "yezi-desktop",
     "yezi-recommend",
+    "yezi-catalog",
     "yezi-core",
     "yezi-gpui",
     "yezi-tauri",

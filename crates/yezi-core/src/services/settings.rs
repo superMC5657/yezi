@@ -104,32 +104,7 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
     Ok(map)
 }
 
-#[cfg(target_os = "windows")]
-pub fn sync_launch_on_startup(enabled: bool) {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
-    use winreg::RegKey;
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let run_path = std::path::Path::new("Software")
-        .join("Microsoft")
-        .join("Windows")
-        .join("CurrentVersion")
-        .join("Run");
-
-    if let Ok((key, _)) = hkcu.create_subkey_with_flags(&run_path, KEY_ALL_ACCESS) {
-        if enabled {
-            if let Ok(exe_path) = std::env::current_exe() {
-                let cmd = format!("\"{}\"", exe_path.to_string_lossy());
-                let _ = key.set_value("YeZi", &cmd);
-            }
-        } else {
-            let _ = key.delete_value("YeZi");
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn sync_launch_on_startup(_enabled: bool) {}
+pub use yezi_desktop::sync_launch_on_startup;
 
 /// 收录清单源校验：空串（回退默认源）、带主机且无内嵌凭据的 `http(s)://` URL、
 /// `file://` 或本地路径；拒绝其它协议与 Windows 网络路径（UNC 读取会触发 SMB/NTLM 外泄）。

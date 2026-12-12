@@ -800,7 +800,7 @@ impl IconsFacade {
         remote_url: &str,
     ) -> AppResult<IconHit> {
         crate::icons::get_or_fetch_icon(
-            &self.state,
+            self.state.as_ref(),
             app_id.map(str::to_string),
             remote_url.to_string(),
         )
@@ -808,11 +808,11 @@ impl IconsFacade {
     }
 
     pub async fn cycle_app_icon(&self, app_id: &str) -> AppResult<IconCycleResult> {
-        crate::icons::cycle_app_icon(&self.state, app_id.to_string()).await
+        crate::icons::cycle_app_icon(self.state.as_ref(), app_id.to_string()).await
     }
 
     pub async fn restore_or_fetch_icon_cycle(&self, app_id: &str) -> AppResult<IconCycleResult> {
-        crate::icons::restore_or_fetch_icon_cycle(&self.state, app_id.to_string()).await
+        crate::icons::restore_or_fetch_icon_cycle(self.state.as_ref(), app_id.to_string()).await
     }
 }
 

@@ -1,6 +1,6 @@
 //! 架构边界与契约守卫测试（ADR-0037）：
 //! 1. 所有后端分层 Crate 严禁依赖 UI/壳层 crate，严禁出现 `feature = "tauri"` / `feature = "gpui"` 条件编译分叉；
-//! 2. 移动端通用底座（`yezi-model`、`yezi-assets`、`yezi-net`、`yezi-db`、`yezi-recommend`）严禁反向依赖桌面专属 crate（`yezi-scanner`、`yezi-desktop`、`tar`、`xz2` 等）；
+//! 2. 移动端通用底座（`yezi-model`、`yezi-assets`、`yezi-net`、`yezi-db`、`yezi-recommend`、`yezi-catalog`）严禁反向依赖桌面专属 crate（`yezi-scanner`、`yezi-desktop`、`tar`、`xz2`、`winreg`、`windows-sys` 等）；
 //! 3. 双端薄壳（`src-tauri` 与 `crates/yezi-gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite` 或 `reqwest`；
 //! 4. 跨端核心 DTO（`DownloadState`、`DownloadProgressPayload`、`InstallScope`、`InstallMode`）的 JSON 线缆契约保持稳定。
 
@@ -63,6 +63,7 @@ fn core_crates_never_depend_on_ui_or_shell_crates() {
         "crates/yezi-db/Cargo.toml",
         "crates/yezi-desktop/Cargo.toml",
         "crates/yezi-recommend/Cargo.toml",
+        "crates/yezi-catalog/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
     ] {
         let deps = dependency_keys(&root.join(core_manifest));
@@ -155,6 +156,29 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
             "yezi-recommend must stay pure local engine without `{forbidden}`"
         );
     }
+
+    let catalog_deps = dependency_keys(&root.join("crates/yezi-catalog/Cargo.toml"));
+    for forbidden in [
+        "yezi-scanner",
+        "yezi-desktop",
+        "windows-sys",
+        "winreg",
+        "tar",
+        "xz2",
+    ] {
+        assert!(
+            !catalog_deps.iter().any(|d| d == forbidden),
+            "yezi-catalog must stay mobile-universal without `{forbidden}`"
+        );
+    }
+
+    let core_deps = dependency_keys(&root.join("crates/yezi-core/Cargo.toml"));
+    for forbidden in ["windows-sys", "winreg", "tar", "xz2"] {
+        assert!(
+            !core_deps.iter().any(|d| d == forbidden),
+            "yezi-core must route OS-specific and archive ops through yezi-desktop without `{forbidden}`"
+        );
+    }
 }
 
 #[test]
@@ -181,6 +205,7 @@ fn core_sources_never_branch_on_tauri_or_gpui_features() {
         "crates/yezi-db/src",
         "crates/yezi-desktop/src",
         "crates/yezi-recommend/src",
+        "crates/yezi-catalog/src",
         "crates/yezi-core/src",
     ] {
         visit_rs_files(&root.join(dir), &mut files);
