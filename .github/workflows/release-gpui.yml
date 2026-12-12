@@ -1,8 +1,10 @@
 # CD: Pure-Rust GPUI three-platform build, signing, and dual-manifest release.
 #
-# In the unified workspace, Tauri stable releases are built by `release-tauri.yml` on `v*` tags,
-# while GPUI preview releases trigger on `gpui-v*` tags and mirror their manifests to the fixed
-# `gpui-preview-latest` prerelease (matching `[updater].endpoints_preview` in `config.toml`).
+# This workflow only publishes the GPUI `preview` channel: it triggers on `gpui-v*` tags and mirrors
+# `latest-preview*.json` to the fixed `gpui-preview-latest` prerelease (matching
+# `[updater].endpoints_preview` in `config.toml`). The `v*` tags, `latest.json` / `latest-cn.json`, and
+# `YeZi_<ver>_*` artifact names belong to the Tauri stable channel (`release-tauri.yml`); publishing a
+# GPUI stable build here would overwrite them, so `v*` tags are rejected.
 #
 # Repository secrets:
 #   TAURI_SIGNING_PRIVATE_KEY          = minisign encrypted private key (base64)
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag (gpui-vX.Y.Z for preview; vX.Y.Z only if manually publishing GPUI stable)'
+        description: 'Existing GPUI preview release tag (gpui-vX.Y.Z)'
         required: true
         default: ''
 
@@ -38,7 +40,7 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - name: Derive channel from tag and verify workspace version
+      - name: Verify preview tag and workspace version
         id: resolve
         shell: bash
         env:
@@ -48,16 +50,12 @@ jobs:
           set -euo pipefail
           TAG="${INPUT_TAG:-$REF_NAME}"
           SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
-          if [[ "$TAG" =~ ^gpui-v${SEMVER}$ ]]; then
-            TAG_CHANNEL=preview
-          elif [[ "$TAG" =~ ^v${SEMVER}$ ]]; then
-            TAG_CHANNEL=stable
-          else
-            echo "::error::Invalid tag '$TAG' (expected gpui-vX.Y.Z for preview or vX.Y.Z for stable)"
+          if [[ ! "$TAG" =~ ^gpui-v${SEMVER}$ ]]; then
+            echo "::error::Invalid tag '$TAG' (expected gpui-vX.Y.Z; v* tags belong to release-tauri.yml)"
             exit 1
           fi
+          TAG_CHANNEL=preview
           VERSION="${TAG#gpui-v}"
-          VERSION="${VERSION#v}"
           CARGO_VERSION=$(awk '
             /^\[/ { in_pkg = ($0 ~ /^\[workspace\.package\][[:space:]]*$/) }
             in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
@@ -340,20 +338,17 @@ jobs:
           FILES=()
           while IFS= read -r -d '' f; do FILES+=("$f"); done < <(find . -type f -print0)
 
-          case "$CHANNEL" in
-            stable)
-              [[ "$TAG" == v* ]] || { echo "::error::Refusing to publish '$TAG' as stable"; exit 1; }
-              LATEST_FLAG="--latest"
-              ;;
-            preview)
-              [[ "$TAG" == gpui-v* ]] || { echo "::error::Refusing to publish '$TAG' as preview"; exit 1; }
-              LATEST_FLAG="--prerelease"
-              ;;
-            *)
-              echo "::error::Unknown channel '$CHANNEL'"
+          if [ "$CHANNEL" != "preview" ] || [[ "$TAG" != gpui-v* ]]; then
+            echo "::error::Refusing to publish '$TAG' ($CHANNEL); this workflow only publishes GPUI preview"
+            exit 1
+          fi
+          for f in latest.json latest-cn.json; do
+            if [ -e "$f" ]; then
+              echo "::error::Refusing to publish stable manifest '$f' from the GPUI workflow"
               exit 1
-              ;;
-          esac
+            fi
+          done
+          LATEST_FLAG="--prerelease"
 
           if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
             echo "Updating existing release $TAG ($LATEST_FLAG)..."
@@ -373,7 +368,6 @@ jobs:
           fi
 
       - name: Mirror preview manifests to fixed tag
-        if: needs.resolve.outputs.channel == 'preview'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}

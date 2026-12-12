@@ -5,7 +5,11 @@ use std::process::{Command, Stdio};
 pub const PRODUCT_NAME: &str = "YeZi";
 /// Fallback identifier when `[app].identifier` is absent; mirrors `yezi-core` schema default.
 pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";
+/// Cargo bin target name of the GPUI shell (`target/<profile>/yezi-gpui[.exe]`).
 pub const MAIN_BINARY_NAME: &str = "yezi-gpui";
+/// Installed executable name of the preview channel, so preview and stable never share
+/// `/usr/bin/<name>` on Linux or a Windows image name targeted by installer `taskkill`.
+pub const PREVIEW_INSTALLED_BINARY_NAME: &str = "yezi-gpui-preview";
 pub const DEB_PACKAGE_NAME: &str = "ye-zi";
 pub const PREVIEW_DEB_PACKAGE_NAME: &str = "ye-zi-preview";
 pub const COPYRIGHT: &str = "Copyright (c) superMC. Licensed under GPL-3.0-only.";
@@ -43,6 +47,7 @@ pub trait ReleaseChannelPackagingExt {
     fn deb_package_name(self) -> &'static str;
     fn linux_desktop_stem(self) -> &'static str;
     fn linux_icon_name(self) -> &'static str;
+    fn installed_binary_name(self) -> &'static str;
 }
 
 impl ReleaseChannelPackagingExt for ReleaseChannel {
@@ -78,6 +83,13 @@ impl ReleaseChannelPackagingExt for ReleaseChannel {
         match self {
             Self::Preview => "yezi-preview",
             Self::Stable => "yezi",
+        }
+    }
+
+    fn installed_binary_name(self) -> &'static str {
+        match self {
+            Self::Preview => PREVIEW_INSTALLED_BINARY_NAME,
+            Self::Stable => MAIN_BINARY_NAME,
         }
     }
 }
@@ -183,8 +195,14 @@ fn parse_channel(raw: &str) -> Result<ReleaseChannel> {
 }
 
 /// Parse packaging identity from `config.toml` text.
+///
+/// A missing `[app].channel` resolves to [`ReleaseChannel::default`], the same baseline
+/// `AppConfig` uses; bundle and release commands then override it with `--channel`.
 pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
-    let channel = parse_channel(config_str(doc, "app", "channel").unwrap_or("preview"))?;
+    let channel = config_str(doc, "app", "channel")
+        .map(parse_channel)
+        .transpose()?
+        .unwrap_or_default();
     let identifier = config_str(doc, "app", "identifier")
         .unwrap_or(DEFAULT_IDENTIFIER)
         .to_string();
