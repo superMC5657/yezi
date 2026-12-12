@@ -456,8 +456,6 @@
     "reprobe_version": "重新探测版本",
     "probe_version_tooltip": "运行该程序的 --version 读取版本号",
     "probing_version": "正在探测…",
-    "confirm_probe_version": "确认探测",
-    "confirm_probe_version_tooltip": "将运行该程序并传入 --version（最多 5 秒）",
     "set_version": "设置版本",
     "edit_version": "修改版本",
     "edit_version_tooltip": "手动设置或修改本地版本号",

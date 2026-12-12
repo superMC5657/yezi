@@ -456,8 +456,6 @@
     "reprobe_version": "Re-detect version",
     "probe_version_tooltip": "Run the program with --version to read its version",
     "probing_version": "Detecting…",
-    "confirm_probe_version": "Confirm detect",
-    "confirm_probe_version_tooltip": "Runs the program with --version (up to 5 seconds)",
     "set_version": "Set version",
     "edit_version": "Edit version",
     "edit_version_tooltip": "Manually set or edit the local version",

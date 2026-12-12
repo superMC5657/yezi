@@ -188,12 +188,6 @@
   margin-left: auto;
 }
 
-.launchpad-action.active {
-  color: var(--color-nav-active);
-  border-color: var(--border-nav-active);
-  background: var(--brand-subtle);
-}
-
 .launchpad-action.active svg {
   fill: currentColor;
 }
@@ -338,12 +332,6 @@
 
 .launchpad-vote-box:active:not(:disabled) {
   transform: scale(0.96);
-}
-
-.launchpad-vote-box.active {
-  color: var(--color-nav-active);
-  border-color: var(--border-nav-active);
-  background: var(--brand-subtle);
 }
 
 .launchpad-vote-box.active svg {
@@ -645,7 +633,6 @@ button.launchpad-comment-author:hover {
   color: var(--text-primary);
 }
 
-.launchpad-comment-vote.active,
 .launchpad-reaction-trigger.active,
 .launchpad-reaction-pill.active {
   color: var(--color-nav-active);

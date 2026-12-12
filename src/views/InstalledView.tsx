@@ -416,18 +416,16 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     });
   };
 
-  // 探测版本会运行该程序，需二次确认；确认后单次执行，进行中不可重复触发。
+  // 探测版本直接执行，进行中不可重复触发。
   const handleTriggerProbeVersion = (id: string) => {
     if (!onProbeVersion || probingIds.has(id)) return;
-    confirmOrRun('probe', id, () => {
-      setEditingVersionId((prev) => (prev === id ? null : prev));
-      setProbingIds((prev) => new Set(prev).add(id));
-      void onProbeVersion(id).finally(() => {
-        setProbingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
+    setEditingVersionId((prev) => (prev === id ? null : prev));
+    setProbingIds((prev) => new Set(prev).add(id));
+    void onProbeVersion(id).finally(() => {
+      setProbingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
       });
     });
   };
@@ -810,7 +808,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       size="md"
                       icon={iconInfo.icon}
                       name={appDisplayName}
-                      appId={app.app_id}
+                      appId={app.app_id}
+
                       onClick={onOpenDetail ? () => onOpenDetail(app.app_id) : undefined}
                       title={onOpenDetail ? t('app.view_details') : undefined}
                     />
