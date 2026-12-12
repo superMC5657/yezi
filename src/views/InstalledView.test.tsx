@@ -311,7 +311,7 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
   });
 
-  it('offers 探测版本 only for unknown-version non-npm apps and runs it after an inline confirm', async () => {
+  it('offers 探测版本 only for unknown-version non-npm apps and runs it immediately', async () => {
     const onProbeVersion = vi.fn(async () => true);
     const unknown: InstalledApp = {
       ...INSTALLED_LIST[2],
@@ -332,9 +332,7 @@ describe('InstalledView redesigned workbench', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('探测版本'));
-    // 运行程序前先二次确认，未确认不调用
-    expect(onProbeVersion).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '确认探测' }));
+    expect(screen.queryByRole('button', { name: '确认探测' })).toBeNull();
     expect(onProbeVersion).toHaveBeenCalledWith('alex/alpha');
     await waitFor(() => expect(screen.getByRole('button', { name: '启动' })).toBeTruthy());
 

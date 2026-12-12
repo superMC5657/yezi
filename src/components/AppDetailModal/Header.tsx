@@ -375,18 +375,6 @@ export const Header: React.FC<HeaderProps> = ({
             </svg>
           </button>
         )}
-        {onToggleFavorite && (
-          <button
-            type="button"
-            className="modal-header-btn"
-            onClick={() => onToggleFavorite(app.id)}
-            aria-label={isFavorite ? t('detail.fav_aria_active') : t('detail.fav_aria_inactive')}
-            style={{ color: isFavorite ? 'var(--accent-star)' : 'var(--text-secondary)' }}
-            title={isFavorite ? t('app.fav_active') : t('detail.fav_title_inactive')}
-          >
-            <BookmarkGlyph size={14} active={isFavorite} />
-          </button>
-        )}
         {onToggleWatch && (
           <button
             type="button"
@@ -397,6 +385,18 @@ export const Header: React.FC<HeaderProps> = ({
             title={isWatched ? t('detail.watch_title_active') : t('detail.watch_title_inactive')}
           >
             <WatchEyeIcon isWatched={isWatched} />
+          </button>
+        )}
+        {onToggleFavorite && (
+          <button
+            type="button"
+            className="modal-header-btn"
+            onClick={() => onToggleFavorite(app.id)}
+            aria-label={isFavorite ? t('detail.fav_aria_active') : t('detail.fav_aria_inactive')}
+            style={{ color: isFavorite ? 'var(--accent-star)' : 'var(--text-secondary)' }}
+            title={isFavorite ? t('app.fav_active') : t('detail.fav_title_inactive')}
+          >
+            <BookmarkGlyph size={14} active={isFavorite} />
           </button>
         )}
         <button
