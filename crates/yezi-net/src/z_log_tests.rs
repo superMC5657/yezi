@@ -43,6 +43,9 @@ fn test_redact_unicode_boundary_safe() {
     let out = redact(&s);
     assert!(out.contains("***@***"));
     assert!(out.contains("Bearer ***"));
+    assert!(!out.contains("user@test.com"));
+    // 切片仍为合法 UTF-8（chars 计数可遍历即不断裂）。
+    assert!(out.chars().count() > 0);
 }
 
 #[test]
@@ -54,13 +57,13 @@ fn domain_tag_strips_all_workspace_crate_prefixes() {
     assert_eq!(domain_tag("yezi_catalog::github::search"), "search");
     assert_eq!(domain_tag("yezi_catalog::launchpad"), "launchpad");
     assert_eq!(domain_tag("yezi_desktop::installer::download"), "download");
-    assert_eq!(domain_tag("yezi_desktop::self_update::manifest"), "self_update");
+    assert_eq!(
+        domain_tag("yezi_desktop::self_update::manifest"),
+        "self_update"
+    );
     assert_eq!(domain_tag("yezi_db::schema"), "app");
     assert_eq!(domain_tag("yezi_db::custom_apps"), "catalog");
     assert_eq!(domain_tag("yezi_scanner::scanner"), "scanner");
-    assert!(!out.contains("user@test.com"));
-    // 切片仍为合法 UTF-8（chars 计数可遍历即不断裂）。
-    assert!(out.chars().count() > 0);
 }
 
 #[test]

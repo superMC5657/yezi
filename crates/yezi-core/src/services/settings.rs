@@ -200,6 +200,28 @@ pub fn save_setting(state: &AppState, key: String, value: String) -> crate::AppR
     save_setting_inner(state, &key, &value)
 }
 
+/// 读取主窗口启动尺寸计算所需的 `(saved_window_size, ui_scale)` 设置项。
+pub fn load_window_size_settings(state: &AppState) -> (Option<String>, Option<String>) {
+    let Ok(db) = state.db() else {
+        return (None, None);
+    };
+    (
+        db.get_setting(crate::window_size::SAVED_SIZE_KEY)
+            .ok()
+            .flatten(),
+        db.get_setting(crate::window_size::UI_SCALE_KEY)
+            .ok()
+            .flatten(),
+    )
+}
+
+/// 持久化主窗口逻辑尺寸（供桌面壳在窗口关闭前调用）。
+pub fn save_window_size_setting(state: &AppState, value: &str) -> crate::AppResult<()> {
+    let db = state.db()?;
+    db.set_setting(crate::window_size::SAVED_SIZE_KEY, value)?;
+    Ok(())
+}
+
 /// 读取独立 `ui_prefs` 键值存储中的 JSON 字符串。
 pub fn ui_prefs_get(state: &AppState, key: &str) -> crate::AppResult<Option<String>> {
     let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;

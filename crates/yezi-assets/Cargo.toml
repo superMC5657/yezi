@@ -8,5 +8,3 @@ authors = ["superMC"]
 
 [dependencies]
 yezi-model.workspace = true
-serde.workspace = true
-serde_json.workspace = true

@@ -33,8 +33,9 @@ static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(V
 /// 使外部 `config.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源。
 /// 仅首调生效；传入非法通道名返回 `Err`。
 pub fn set_process_channel(channel: &str) -> Result<&'static str, String> {
-    let normalized = AppConfig::parse_channel(channel)
-        .ok_or_else(|| format!("unsupported channel '{channel}' (expected 'stable' or 'preview')"))?;
+    let normalized = AppConfig::parse_channel(channel).ok_or_else(|| {
+        format!("unsupported channel '{channel}' (expected 'stable' or 'preview')")
+    })?;
     let _ = PROCESS_CHANNEL.set(normalized.to_string());
     Ok(normalized)
 }

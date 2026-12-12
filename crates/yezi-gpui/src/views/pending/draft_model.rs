@@ -531,7 +531,7 @@ mod tests {
     fn gpui_draft_validation_matches_core_fixture_parity_cases() {
         let raw = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../yezi-core/tests/fixtures/draft-validation-cases.json"
+            "/../../tests/fixtures/draft-validation-cases.json"
         ));
         let fixture: ParityFixture = serde_json::from_str(raw).unwrap();
         assert!(!fixture.cases.is_empty());

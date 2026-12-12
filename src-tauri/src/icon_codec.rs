@@ -4,9 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use yezi_core::icons::{
-    detect_image_mime, is_valid_image, IconCycleResult as CoreIconCycleResult,
-};
+use yezi_core::icons::{detect_image_mime, is_valid_image, IconCycleResult as CoreIconCycleResult};
 use yezi_core::launchpad::LaunchpadFeedResponse;
 use yezi_core::models::{AppDetail, AppSummary, HydratedRepoCard, StarredPageResult, UpdateItem};
 use yezi_core::recommend::FeaturedPage;
@@ -178,10 +176,8 @@ mod tests {
 
     #[test]
     fn adapt_icon_str_encodes_inside_icons_dir_and_rejects_outside_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "yezi-icon-codec-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("yezi-icon-codec-test-{}", std::process::id()));
         let icons_dir = base.join("icons");
         let outside_dir = base.join("outside");
         let _ = std::fs::remove_dir_all(&base);

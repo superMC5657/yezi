@@ -433,8 +433,12 @@ fn bump_updates_workspace_cargo_toml_and_all_three_lock_packages() {
     assert!(plan.package_json_changed);
     assert!(plan.tauri_conf_changed);
     assert!(plan.cargo_toml_updated.contains("version = \"0.0.0-test\""));
-    assert!(plan.package_json_updated.contains("\"version\": \"0.0.0-test\""));
-    assert!(plan.tauri_conf_updated.contains("\"version\": \"0.0.0-test\""));
+    assert!(plan
+        .package_json_updated
+        .contains("\"version\": \"0.0.0-test\""));
+    assert!(plan
+        .tauri_conf_updated
+        .contains("\"version\": \"0.0.0-test\""));
 
     let sample_toml = "[workspace]\nmembers = [\"crates/yezi-core\"]\n\n[workspace.package]\nversion = \"0.2.4\"\n";
     let updated_toml = update_workspace_cargo_toml(sample_toml, "0.3.0").expect("update toml");

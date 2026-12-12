@@ -139,8 +139,8 @@ pub(crate) fn resolve_platform_config_dir_for_os(
             }
         }
         "linux" => {
-            if let Some(xdg) = PlatformEnv::non_empty(env.xdg_config_home)
-                .filter(|p| p.starts_with('/'))
+            if let Some(xdg) =
+                PlatformEnv::non_empty(env.xdg_config_home).filter(|p| p.starts_with('/'))
             {
                 return PathBuf::from(xdg).join(&id);
             }
