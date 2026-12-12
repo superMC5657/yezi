@@ -1,7 +1,8 @@
 //! 架构边界与契约守卫测试（ADR-0037）：
-//! 1. `yezi-core` 严禁依赖 UI/壳层 crate，严禁出现 `feature = "tauri"` / `feature = "gpui"` 条件编译分叉；
-//! 2. 双端薄壳（`src-tauri` 与 `crates/yezi-gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite` 或 `reqwest`；
-//! 3. 跨端核心 DTO（`DownloadState`、`DownloadProgressPayload`、`InstallScope`、`InstallMode`）的 JSON 线缆契约保持稳定。
+//! 1. 所有后端分层 Crate 严禁依赖 UI/壳层 crate，严禁出现 `feature = "tauri"` / `feature = "gpui"` 条件编译分叉；
+//! 2. 移动端通用底座（`yezi-model`、`yezi-assets`、`yezi-net`、`yezi-db`、`yezi-recommend`）严禁反向依赖桌面专属 crate（`yezi-scanner`、`yezi-desktop`、`tar`、`xz2` 等）；
+//! 3. 双端薄壳（`src-tauri` 与 `crates/yezi-gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite` 或 `reqwest`；
+//! 4. 跨端核心 DTO（`DownloadState`、`DownloadProgressPayload`、`InstallScope`、`InstallMode`）的 JSON 线缆契约保持稳定。
 
 use std::path::{Path, PathBuf};
 
@@ -52,12 +53,16 @@ fn visit_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn core_crate_never_depends_on_ui_or_shell_crates() {
+fn core_crates_never_depend_on_ui_or_shell_crates() {
     let root = workspace_root();
     for core_manifest in [
         "crates/yezi-model/Cargo.toml",
         "crates/yezi-assets/Cargo.toml",
         "crates/yezi-scanner/Cargo.toml",
+        "crates/yezi-net/Cargo.toml",
+        "crates/yezi-db/Cargo.toml",
+        "crates/yezi-desktop/Cargo.toml",
+        "crates/yezi-recommend/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
     ] {
         let deps = dependency_keys(&root.join(core_manifest));
@@ -95,12 +100,60 @@ fn mobile_universal_foundation_crates_have_no_db_http_or_desktop_os_deps() {
             "winreg",
             "xz2",
             "tar",
+            "yezi-scanner",
+            "yezi-desktop",
         ] {
             assert!(
                 !deps.iter().any(|d| d == forbidden),
                 "universal crate `{manifest}` must not depend on `{forbidden}` (keep iOS/Android clean)"
             );
         }
+    }
+}
+
+#[test]
+fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
+    let root = workspace_root();
+
+    let net_deps = dependency_keys(&root.join("crates/yezi-net/Cargo.toml"));
+    for forbidden in ["rusqlite", "yezi-scanner", "yezi-desktop", "tar", "xz2"] {
+        assert!(
+            !net_deps.iter().any(|d| d == forbidden),
+            "yezi-net must not depend on `{forbidden}`"
+        );
+    }
+
+    let db_deps = dependency_keys(&root.join("crates/yezi-db/Cargo.toml"));
+    for forbidden in [
+        "tokio",
+        "yezi-scanner",
+        "yezi-desktop",
+        "windows-sys",
+        "winreg",
+        "tar",
+        "xz2",
+    ] {
+        assert!(
+            !db_deps.iter().any(|d| d == forbidden),
+            "yezi-db must stay mobile-universal without `{forbidden}`"
+        );
+    }
+
+    let rec_deps = dependency_keys(&root.join("crates/yezi-recommend/Cargo.toml"));
+    for forbidden in [
+        "reqwest",
+        "tokio",
+        "yezi-scanner",
+        "yezi-desktop",
+        "windows-sys",
+        "winreg",
+        "tar",
+        "xz2",
+    ] {
+        assert!(
+            !rec_deps.iter().any(|d| d == forbidden),
+            "yezi-recommend must stay pure local engine without `{forbidden}`"
+        );
     }
 }
 
@@ -117,11 +170,22 @@ fn desktop_scanner_crate_has_no_db_or_http_deps() {
 }
 
 #[test]
-fn core_source_never_branches_on_tauri_or_gpui_features() {
+fn core_sources_never_branch_on_tauri_or_gpui_features() {
     let root = workspace_root();
     let mut files = Vec::new();
-    visit_rs_files(&root.join("crates/yezi-core/src"), &mut files);
-    assert!(!files.is_empty(), "expected Rust sources in yezi-core/src");
+    for dir in [
+        "crates/yezi-model/src",
+        "crates/yezi-assets/src",
+        "crates/yezi-scanner/src",
+        "crates/yezi-net/src",
+        "crates/yezi-db/src",
+        "crates/yezi-desktop/src",
+        "crates/yezi-recommend/src",
+        "crates/yezi-core/src",
+    ] {
+        visit_rs_files(&root.join(dir), &mut files);
+    }
+    assert!(!files.is_empty(), "expected Rust sources in core crates");
 
     for path in files {
         let content = std::fs::read_to_string(&path).unwrap();
@@ -133,7 +197,7 @@ fn core_source_never_branches_on_tauri_or_gpui_features() {
         ] {
             assert!(
                 !content.contains(forbidden),
-                "yezi-core source {} must not contain conditional fork `{forbidden}`",
+                "core source {} must not contain conditional fork `{forbidden}`",
                 path.display()
             );
         }

@@ -575,7 +575,7 @@ impl CatalogConfig {
         if configured.is_file() {
             return Some(configured.to_path_buf());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-isolated-config"))]
         if configured.is_relative() {
             let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")

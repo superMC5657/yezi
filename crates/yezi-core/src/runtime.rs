@@ -595,6 +595,9 @@ mod tests {
 
     #[tokio::test]
     async fn parallel_bootstraps_in_same_process_are_completely_isolated() {
+        let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+            .lock()
+            .await;
         let dir1 = tempfile::tempdir().unwrap();
         let dir2 = tempfile::tempdir().unwrap();
 
@@ -762,6 +765,9 @@ mod tests {
 
     #[tokio::test]
     async fn http_401_revokes_oauth_token_before_emitting_oauth_expired() {
+        let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+            .lock()
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), true)).unwrap();
 
@@ -875,6 +881,9 @@ mod tests {
 
     #[tokio::test]
     async fn signals_are_handled_even_without_background_tasks() {
+        let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
+            .lock()
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
         {
