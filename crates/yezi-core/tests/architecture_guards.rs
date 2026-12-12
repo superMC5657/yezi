@@ -1,8 +1,13 @@
 //! 架构边界与契约守卫测试（ADR-0037）：
 //! 1. 所有后端分层 Crate 严禁依赖 UI/壳层 crate（含 `package = ...` 改名与 `tauri*`/`gpui*` 前缀），
 //!    且 `src/`、`tests/`、`build.rs` 与 `[features]` 严禁出现 `tauri` / `gpui` 条件编译分叉；
-//! 2. 移动端通用底座（`yezi-model`、`yezi-assets`、`yezi-db`、`yezi-recommend`、`yezi-catalog`）
-//!    经工作区传递依赖闭包校验，严禁引入被禁止的网络/异步/桌面专属依赖；
+//! 2. 全平台通用 Crate 按各自规则校验工作区传递依赖闭包（规则见 ADR-0037 / Spec §2）：
+//!    - `yezi-model` / `yezi-assets`：零 DB / HTTP / Tokio / 桌面 OS 依赖，且不向上依赖 `yezi-net` 及更高层；
+//!    - `yezi-net`：零 `rusqlite` / `yezi-assets` / `yezi-scanner` / `yezi-desktop` / 归档依赖
+//!      （`windows-sys` / `winreg` 仅经 `cfg(windows)` 条件依赖引入）；
+//!    - `yezi-db` / `yezi-recommend`：零网络、Tokio、`yezi-net` 与桌面依赖；
+//!    - `yezi-catalog`：允许网络与 Tokio，零 `yezi-scanner` / `yezi-desktop` / 归档依赖，且自身不直接声明桌面 OS 依赖；
+//!    - `yezi-model` 源码零运行时 IO / 环境变量访问，编译期嵌入资源不得越出 crate 目录；
 //! 3. 双端薄壳（`src-tauri` 与 `crates/yezi-gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite`/`reqwest`
 //!    或绕过 `yezi-core` 直连下层内部 Crate，且 `src-tauri/src/` 文件树受白名单锁死；
 //! 4. 跨端核心 DTO 与 `CoreEvent` 线缆契约保持向后兼容（含穷举变体校验）。
@@ -173,10 +178,20 @@ fn mobile_universal_foundation_crates_have_no_db_http_or_desktop_os_deps() {
         "yezi-scanner",
         "yezi-desktop",
     ];
+    let higher_layers = [
+        "yezi-net",
+        "yezi-db",
+        "yezi-recommend",
+        "yezi-catalog",
+        "yezi-core",
+    ];
     for pkg in ["yezi-model", "yezi-assets"] {
         let deps = transitive_workspace_deps(&root, pkg);
         assert_no_forbidden_deps(pkg, &deps, &forbidden);
+        assert_no_forbidden_deps(pkg, &deps, &higher_layers);
     }
+    let model_deps = transitive_workspace_deps(&root, "yezi-model");
+    assert_no_forbidden_deps("yezi-model", &model_deps, &["yezi-assets"]);
 }
 
 #[test]
@@ -237,6 +252,13 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
         &catalog_deps,
         &["yezi-scanner", "yezi-desktop", "tar", "xz2"],
     );
+    // `windows-sys` / `winreg` 经 `yezi-net` 的 `cfg(windows)` 条件依赖进入闭包；catalog 自身不得直接声明。
+    let catalog_direct_deps = dependency_names(&root.join("crates/yezi-catalog/Cargo.toml"), false);
+    assert_no_forbidden_deps(
+        "crates/yezi-catalog/Cargo.toml",
+        &catalog_direct_deps,
+        &["windows-sys", "winreg"],
+    );
 
     let core_direct_deps = dependency_names(&root.join("crates/yezi-core/Cargo.toml"), false);
     assert_no_forbidden_deps(
@@ -246,25 +268,137 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
     );
 }
 
+/// 运行时 IO / 环境访问模块：任何 `std::<mod>` 路径或 `std::{..}` 分组导入中出现即视为违规。
+const ZERO_IO_FORBIDDEN_STD_MODULES: &[&str] = &["fs", "env", "net", "process"];
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// 返回源码中引用的被禁 `std` 子模块（覆盖 `std::fs::read`、`use std::fs;`、`use std::{env, fs};`）。
+fn forbidden_std_modules(content: &str) -> BTreeSet<&'static str> {
+    let mut hits = BTreeSet::new();
+    let mut rest = content;
+    while let Some(idx) = rest.find("std::") {
+        let preceded_by_ident = rest[..idx].chars().next_back().is_some_and(is_ident_char);
+        let after = &rest[idx + "std::".len()..];
+        rest = after;
+        if preceded_by_ident {
+            continue;
+        }
+        let segment = if let Some(group) = after.strip_prefix('{') {
+            let mut depth = 1usize;
+            let end = group
+                .char_indices()
+                .find(|&(_, c)| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(group.len(), |(i, _)| i);
+            // 仅取分组内各条目的首段（`sync::{Arc}` 取 `sync`）。
+            group[..end]
+                .split(',')
+                .filter_map(|item| item.trim().split(|c: char| !is_ident_char(c)).next())
+                .collect::<Vec<_>>()
+        } else {
+            vec![after
+                .split(|c: char| !is_ident_char(c))
+                .next()
+                .unwrap_or_default()]
+        };
+        for name in segment {
+            if let Some(hit) = ZERO_IO_FORBIDDEN_STD_MODULES.iter().find(|m| **m == name) {
+                hits.insert(*hit);
+            }
+        }
+    }
+    hits
+}
+
+/// 提取 `include_str!` / `include_bytes!` 的字面量路径参数。
+fn include_macro_paths(content: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for mac in ["include_str!(\"", "include_bytes!(\""] {
+        let mut rest = content;
+        while let Some(idx) = rest.find(mac) {
+            let after = &rest[idx + mac.len()..];
+            if let Some(end) = after.find('"') {
+                paths.push(after[..end].to_string());
+            }
+            rest = after;
+        }
+    }
+    paths
+}
+
+/// 词法归一化（不访问文件系统）：消解 `.` 与 `..` 段。
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[test]
+fn zero_io_guard_detects_grouped_and_aliased_std_imports() {
+    let hits = |src: &str| forbidden_std_modules(src).into_iter().collect::<Vec<_>>();
+    assert_eq!(hits("let _ = std::fs::read(p);"), vec!["fs"]);
+    assert_eq!(hits("use std::fs;\nfs::read(p);"), vec!["fs"]);
+    assert_eq!(hits("use std::{env, fs as f};"), vec!["env", "fs"]);
+    assert_eq!(
+        hits("use std::{collections::{HashMap}, process::Command};"),
+        vec!["process"]
+    );
+    assert!(hits("use std::collections::{HashMap, HashSet};\nuse std::sync::OnceLock;").is_empty());
+    assert!(hits("use std::fmt;\nlet x = mystd::fs::thing;").is_empty());
+}
+
 #[test]
 fn yezi_model_stays_zero_io_and_zero_env() {
     let root = workspace_root();
+    let crate_dir = root.join("crates/yezi-model");
     let mut files = Vec::new();
-    visit_rs_files(&root.join("crates/yezi-model/src"), &mut files);
+    visit_rs_files(&crate_dir.join("src"), &mut files);
     assert!(!files.is_empty(), "expected Rust sources in yezi-model");
 
     for path in files {
         let content = std::fs::read_to_string(&path).unwrap();
+        let hits = forbidden_std_modules(&content);
+        assert!(
+            hits.is_empty(),
+            "Layer 0 crate yezi-model file {} must stay zero-IO/zero-env (references std::{hits:?})",
+            path.display()
+        );
         for forbidden in [
-            "std::env::",
-            "std::fs::",
             ".is_dir()",
             ".is_file()",
             ".exists()",
+            "env!(",
+            "option_env!(",
         ] {
             assert!(
                 !content.contains(forbidden),
                 "Layer 0 crate yezi-model file {} must stay zero-IO/zero-env (found `{forbidden}`)",
+                path.display()
+            );
+        }
+        let file_dir = path.parent().unwrap();
+        for rel in include_macro_paths(&content) {
+            let resolved = normalize_lexically(&file_dir.join(&rel));
+            assert!(
+                resolved.starts_with(normalize_lexically(&crate_dir)),
+                "yezi-model file {} embeds `{rel}` from outside the crate; keep embedded data under crates/yezi-model so the crate packages standalone",
                 path.display()
             );
         }
@@ -572,14 +706,13 @@ fn static_assets_stay_single_source() {
     let root = workspace_root();
 
     assert!(
-        root.join("src/data/builtin-alternatives.json").is_file(),
-        "canonical src/data/builtin-alternatives.json must exist"
+        root.join("crates/yezi-model/data/builtin-alternatives.json")
+            .is_file(),
+        "canonical crates/yezi-model/data/builtin-alternatives.json must exist"
     );
     assert!(
-        !root
-            .join("crates/yezi-model/src/builtin-alternatives.json")
-            .exists(),
-        "duplicate crates/yezi-model/src/builtin-alternatives.json must not exist"
+        !root.join("src/data/builtin-alternatives.json").exists(),
+        "duplicate src/data/builtin-alternatives.json must not exist; the demo imports the crate copy"
     );
 
     assert!(root.join("app-icon.svg").is_file());

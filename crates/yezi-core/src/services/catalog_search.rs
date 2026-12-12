@@ -654,6 +654,9 @@ fn normalize_trend_board_name(board: Option<&str>) -> String {
 
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
 /// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
+///
+/// `board` 是前端传入的榜单名，仅归一化后作为 `IconFetchCtx::Trend` 标签回传；
+/// 它不限于 `TrendBoardId`，未知值不能被拒绝，因此保持字符串。
 pub async fn enrich_trend_repos(
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
