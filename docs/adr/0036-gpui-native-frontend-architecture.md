@@ -1,6 +1,6 @@
 # ADR-0036: 采用纯 Rust Cargo Workspace（`yezi-core` + `yezi-gpui`）原生桌面架构
 
-- **状态**: Accepted
+- **状态**: 部分被 [ADR-0037](0037-unified-core-workspace-and-layered-crates.md) 演进（统一双壳工作区、产物名 `yezi-gpui` 与参数注入式通道隔离见 ADR-0037）
 - **日期**: 2026-12-07
 - **决策者**: 架构与产品团队
 - **替代**: [ADR-0001](0001-tauri2-and-react-fluent-architecture.md)
@@ -11,9 +11,8 @@
 
 ## 决策
 
-1. **纯 Rust Cargo Workspace**：
-   - 桌面端由 Tauri 2 + React 19 WebView 迁至纯 Rust Workspace：[`crates/yezi-core`](../../crates/yezi-core/Cargo.toml)（零 UI 依赖的核心业务引擎）与 [`crates/yezi-gpui`](../../crates/yezi-gpui/Cargo.toml)（基于 `gpui` + `gpui-component` 的原生桌面端，产物二进制 `yezi`），以及 [`xtask`](../../xtask/Cargo.toml) 发版自动化工具链。
-   - `gpui` 分支彻底移除 `src/` React 前端、`src-tauri/` Tauri 壳、`Live Demo`（`src/demo/`、`vite.demo.config.ts`、`deploy-demo.yml`）及全部 Node 工具链（`package.json`、`pnpm-*`、`scripts/*.mjs`）；`Live Demo` 仍由 `main` 分支的 Tauri 版提供。
+1. **纯 Rust 原生前端（统一工作区布局见 ADR-0037）**：
+   - `crates/yezi-gpui`（基于 `gpui` + `gpui-component` 的原生桌面端，产物二进制 `yezi-gpui`）与 `src-tauri`（`yezi`）同驻根 Cargo Workspace，共用 `crates/yezi-core` 及下层分层后端与 [`xtask`](../../xtask/Cargo.toml) 发版自动化工具链；默认经参数注入运行于 `preview` 通道（`com.yezi.app.preview`，安装包产品名 `YeZi Preview`），与 Tauri `stable` 通道并存隔离。
 
 2. **进程内强类型调用与事件总线**：
    - `yezi-gpui` 经 `CoreRuntime` 门面直接调用 `yezi-core` 异步/同步服务，消除 JSON-IPC 边界与命令名对齐风险；

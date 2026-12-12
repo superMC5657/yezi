@@ -1,4 +1,4 @@
-//! 图标轮换状态机与 DB 落盘集成测试（依赖 yezi_core::icons 与 yezi_db::Database）。
+//! 图标轮换状态机与 DB 落盘集成测试（依赖 yezi_catalog::icons 与 yezi_db::Database）。
 
 use crate::db::{AppIconCycle, Database};
 use crate::models::{AppCore, AppDetail};

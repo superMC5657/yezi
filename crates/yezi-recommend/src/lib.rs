@@ -29,7 +29,7 @@ pub use text::CatalogIdf;
 pub const SETTING_ENABLE_LOCAL_AFFINITY: &str = "enable_local_affinity";
 
 /// 设置项键：推荐画像是否使用 GitHub 用户信息（Star、Fork、自有仓库；默认 `"true"`）。
-/// 关闭时同时停止 GitHub 画像信号的启动、登录与手动同步（判断在 `yezi_core::recommend::sync`）。
+/// 关闭时同时停止 GitHub 画像信号的启动、登录与手动同步（判断在 `yezi_catalog::recommend::sync`）。
 pub const SETTING_ENABLE_GITHUB_AFFINITY: &str = "enable_github_affinity";
 
 /// 布尔设置开关：缺省或非 `"false"` / `"0"` 为开启。

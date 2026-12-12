@@ -222,16 +222,13 @@ impl Database {
         )?;
         Ok(ids
             .into_iter()
-            .map(|id| {
-                yezi_model::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase())
-            })
+            .map(|id| yezi_model::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase()))
             .collect())
     }
 
     /// 按 canonical id 精确查询单个目录项。
     pub fn get_catalog_app(&self, id: &str) -> Result<Option<CatalogItem>> {
-        let cleaned =
-            yezi_model::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
+        let cleaned = yezi_model::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
         if cleaned.is_empty() {
             return Ok(None);
         }

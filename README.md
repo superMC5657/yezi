@@ -107,14 +107,15 @@ Requires [Node.js](https://nodejs.org/) (>= 18), [pnpm](https://pnpm.io/) (>= 9)
 
 ```sh
 pnpm install
-pnpm tauri dev      # run the desktop app in dev mode
-pnpm tauri build    # build a release installer
+pnpm tauri dev          # run the Tauri desktop app (stable channel)
+pnpm tauri build        # build a Tauri release installer
+cargo run -p yezi-gpui  # run the native GPUI preview app (isolated preview channel)
 ```
 
 Run tests and checks:
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --workspace
 pnpm check
 ```
 

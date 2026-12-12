@@ -195,9 +195,7 @@ fn cache_stem(normalized: &str) -> String {
 
 /// 分片目录：`<cache_dir>/assets/<前2位>/`。
 fn shard_dir(cache_root: &std::path::Path, stem: &str) -> std::path::PathBuf {
-    cache_root
-        .join("assets")
-        .join(&stem[..2.min(stem.len())])
+    cache_root.join("assets").join(&stem[..2.min(stem.len())])
 }
 
 /// 分片内按 stem 查找已落盘文件（扩展名以嗅探结果为准，逐扩展名试探，含 bmp）。
@@ -1022,7 +1020,7 @@ mod tests {
 
         // 1. 无后缀动态徽章（如 img.shields.io/badge/...）返回 SVG 并落入 cache/assets-dynamic/
         let svg_badge = format!("{}/badge/YeZi-demo-111111?style=flat", server.base);
-        let first_svg = fetch_or_cache_asset_with(root.path(), Some(&db), &svg_badge, "acme/demo")
+        let first_svg = fetch_or_cache_asset_inner(root.path(), &db, &svg_badge, "acme/demo")
             .await
             .unwrap();
         assert!(first_svg.is_file(), "{:?}", first_svg);
@@ -1037,8 +1035,8 @@ mod tests {
         // 2. 带 .png 后缀动态徽章并发请求仅触发 1 次上游（单飞去重）
         let png_badge = format!("{}/badge/x-y-green.png", server.base);
         let (p1, p2) = tokio::join!(
-            fetch_or_cache_asset_with(root.path(), Some(&db), &png_badge, "acme/demo"),
-            fetch_or_cache_asset_with(root.path(), Some(&db), &png_badge, "acme/demo")
+            fetch_or_cache_asset_inner(root.path(), &db, &png_badge, "acme/demo"),
+            fetch_or_cache_asset_inner(root.path(), &db, &png_badge, "acme/demo")
         );
         let p1 = p1.unwrap();
         let p2 = p2.unwrap();
@@ -1047,7 +1045,7 @@ mod tests {
         assert_eq!(server.hits(), 2);
 
         // 3. 5 分钟 TTL 内二次请求零上游命中，且绝不写入 cache/assets/ 或 SQLite asset_cache 表
-        let second_svg = fetch_or_cache_asset_with(root.path(), Some(&db), &svg_badge, "acme/demo")
+        let second_svg = fetch_or_cache_asset_inner(root.path(), &db, &svg_badge, "acme/demo")
             .await
             .unwrap();
         assert_eq!(second_svg, first_svg);
@@ -1059,7 +1057,7 @@ mod tests {
         // 4. 非白名单扩展名的动态 URL、普通死链、动态死链均返回错误
         let bad_ext_badge = format!("{}/badge/video.mp4", server.base);
         assert!(
-            fetch_or_cache_asset_with(root.path(), Some(&db), &bad_ext_badge, "")
+            fetch_or_cache_asset_inner(root.path(), &db, &bad_ext_badge, "")
                 .await
                 .is_err()
         );
@@ -1111,7 +1109,7 @@ mod tests {
             "/badge/v-1.0.0-blue",
         ] {
             let url = format!("{}{}", server.base, path);
-            let cached = fetch_or_cache_asset_with(root.path(), Some(&db), &url, "vercel/next.js")
+            let cached = fetch_or_cache_asset_inner(root.path(), &db, &url, "vercel/next.js")
                 .await
                 .unwrap();
             assert!(cached.is_file(), "{:?}", cached);
@@ -1185,10 +1183,7 @@ mod tests {
     fn concurrent_persist_asset_bytes_uses_unique_part_files_without_collision() {
         let root = tempfile::tempdir().unwrap();
         let cache_root = root.path().join("cache");
-        let final_path = cache_root
-            .join("assets")
-            .join("ab")
-            .join("ab12.png");
+        let final_path = cache_root.join("assets").join("ab").join("ab12.png");
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let mut handles = Vec::new();
         for i in 0..4u8 {

@@ -5,13 +5,13 @@
 
 ## 1. 落盘目录（OS 路径）
 
-日志目录位于各平台配置目录（`app.path().app_config_dir()`）下的 `logs` 子目录（tauri-plugin-log v2 `TargetKind::Folder`），identifier `com.yezi.app`；WebView 运行目录（Windows `%LOCALAPPDATA%/com.yezi.app`、Linux `~/.local/share/com.yezi.app`）仅保留 WebView 缓存，其余业务数据（`yezi.db`、`icons/`、`cache/`、`config.toml`）与日志统一放在配置目录（启动时幂等迁移旧目录数据与日志）：
+日志目录位于各平台配置目录下的 `logs` 子目录（稳定通道标识 `com.yezi.app`，GPUI 预览通道标识 `com.yezi.app.preview`；若设置了 `YEZI_DATA_DIR` 或移动端沙盒覆写则统一落入 `<data_dir>/logs`）。Tauri 壳使用 `tauri-plugin-log`（写入与 `CoreRuntime.paths.log_dir` 同一目录），GPUI 壳使用 `yezi_core::z_log::init_standalone` 独立滚动日志器，两者共用 `yezi-net::z_log` 的脱敏、标签映射、过期清理与打包逻辑；主日志文件名为 `yezi.log`。
 
-| OS | 日志目录（`<配置目录>/logs`） |
-|---|---|
-| Windows | `%APPDATA%/com.yezi.app/logs` |
-| macOS | `~/Library/Application Support/com.yezi.app/logs` |
-| Linux | `~/.config/com.yezi.app/logs`（`$XDG_CONFIG_HOME/com.yezi.app/logs`） |
+| OS | Stable 日志目录（Tauri 默认） | Preview 日志目录（GPUI 默认） |
+|---|---|---|
+| Windows | `%APPDATA%/com.yezi.app/logs` | `%APPDATA%/com.yezi.app.preview/logs` |
+| macOS | `~/Library/Application Support/com.yezi.app/logs` | `~/Library/Application Support/com.yezi.app.preview/logs` |
+| Linux | `~/.config/com.yezi.app/logs`（`$XDG_CONFIG_HOME/com.yezi.app/logs`） | `~/.config/com.yezi.app.preview/logs` |
 
 查询命令：`zlog_get_dir`（透出 `<配置目录>/logs` 绝对路径，供设置页 / 问题反馈用）。
 
@@ -44,6 +44,7 @@
   - `download`：安装包下载起止、镜像自动兜底、SHA-256 校验失败、本地命中跳过
   - `installer`：安装/卸载起止、MSI 静默降级向导、用户取消、幽灵应用隐藏
   - `updater`：批量更新检查汇总、单项失败
+  - `self_update`：GPUI 客户端自更新检查、minisign 验签与安装交接
   - `scanner`：本地软件扫描汇总
   - `oauth`：OAuth 登录/登出、401 过期（30s 去重）、403 禁用、轮询/刷新失败
   - `network`：镜像切换、测速、Host API 限流低水位/耗尽、无效代理地址、系统代理变更（`proxy changed`，只含 host 摘要）

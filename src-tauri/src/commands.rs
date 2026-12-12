@@ -530,9 +530,7 @@ pub async fn get_or_fetch_icon(
     let hit = rt
         .state
         .scope(yezi_core::icons::get_or_fetch_icon(
-            &rt.state,
-            app_id,
-            remote_url,
+            &rt.state, app_id, remote_url,
         ))
         .await?;
     let uri = tokio::task::spawn_blocking(move || {
@@ -565,8 +563,7 @@ pub async fn restore_or_fetch_icon_cycle(
     let res = rt
         .state
         .scope(yezi_core::icons::restore_or_fetch_icon_cycle(
-            &rt.state,
-            app_id,
+            &rt.state, app_id,
         ))
         .await?;
     tokio::task::spawn_blocking(move || TauriIconCycleResult::from_core(res, &icons_dir))

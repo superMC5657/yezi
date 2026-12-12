@@ -23,13 +23,10 @@ yezi-recommend.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
-semver.workspace = true
 time.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
-sha2.workspace = true
-hex.workspace = true
 regex.workspace = true
 futures-util.workspace = true
 urlencoding.workspace = true
