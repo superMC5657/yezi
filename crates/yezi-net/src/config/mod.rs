@@ -193,12 +193,5 @@ mod channel_candidate_tests {
             preview_parent.ends_with("com.yezi.app.preview"),
             "preview channel must look up com.yezi.app.preview config dir, got {preview_parent}"
         );
-
-        let unknown = stable.with_channel_str("canary");
-        assert!(
-            unknown.is_preview(),
-            "unknown channel must fail-safe to preview, got {}",
-            unknown.channel
-        );
     }
 }

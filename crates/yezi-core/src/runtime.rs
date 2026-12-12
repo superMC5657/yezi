@@ -62,13 +62,6 @@ impl BootstrapOptions {
         self.channel = Some(channel);
         self
     }
-
-    /// 从外部字符串解析并设置运行通道，非法通道名立即返回 [`BootstrapError::InvalidChannel`]。
-    pub fn try_with_channel_str(self, raw: &str) -> Result<Self, BootstrapError> {
-        let parsed = ReleaseChannel::parse(raw)
-            .ok_or_else(|| BootstrapError::InvalidChannel(raw.to_string()))?;
-        Ok(self.with_channel(parsed))
-    }
 }
 
 /// 结合根配置与 `BootstrapOptions.channel` 计算本次引导生效的 [`AppConfig`]（不提前冻结外部配置）。
@@ -92,8 +85,6 @@ pub struct RuntimeSnapshot {
 /// [`CoreRuntime::bootstrap`] 初始化失败错误。
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
-    #[error("invalid channel '{0}' (expected 'stable' or 'preview')")]
-    InvalidChannel(String),
     #[error("failed to open database '{path}': {reason}")]
     DatabaseOpen { path: PathBuf, reason: String },
     #[error("failed to open fallback in-memory database: {0}")]
@@ -1205,14 +1196,5 @@ mod tests {
             !leftover.exists() && !dynamic_dir.exists(),
             "CoreRuntime::bootstrap must purge leftover <cache_dir>/assets-dynamic files"
         );
-    }
-
-    #[tokio::test]
-    async fn bootstrap_rejects_invalid_channel_override() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = opts_with_dir(dir.path(), false)
-            .try_with_channel_str("canary")
-            .expect_err("invalid channel must fail parsing");
-        assert!(matches!(err, BootstrapError::InvalidChannel(ref ch) if ch == "canary"));
     }
 }

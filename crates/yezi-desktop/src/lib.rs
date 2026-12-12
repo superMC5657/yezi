@@ -8,7 +8,5 @@ pub mod installer;
 pub mod self_update;
 pub mod window_size;
 
-pub use autostart::{
-    autostart_registry_value_name, sync_launch_on_startup, sync_launch_on_startup_for_channel,
-};
+pub use autostart::sync_launch_on_startup_for_channel;
 pub use yezi_db::{AppError, AppErrorKind, AppResult};

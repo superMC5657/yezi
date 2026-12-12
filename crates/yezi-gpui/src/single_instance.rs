@@ -66,15 +66,6 @@ pub fn windows_pipe_name_for_dir(
     format!(r"\\.\pipe\{effective_id}.single_instance.{short_hash}")
 }
 
-/// 根据 `[app].identifier`、`[app].channel` 与用户标识计算 Windows 命名管道名称（确保 `preview` 与 `stable` 严格隔离）。
-pub fn windows_pipe_name_for(
-    identifier: &str,
-    channel: yezi_core::ReleaseChannel,
-    user_key: &str,
-) -> String {
-    windows_pipe_name_for_dir(identifier, channel, user_key, Path::new(""))
-}
-
 /// 根据通道数据目录生成 Unix Domain Socket 路径（`preview` 目录自带 `.preview` 后缀）。
 pub fn unix_socket_path_for(data_dir: &Path) -> PathBuf {
     data_dir.join("yezi.sock")
@@ -725,13 +716,16 @@ mod tests {
     #[test]
     fn preview_and_stable_endpoints_are_distinct() {
         use yezi_core::ReleaseChannel;
-        let preview = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Preview, "user-1");
-        let stable = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Stable, "user-1");
+        let pipe = |channel, user: &str| {
+            windows_pipe_name_for_dir("com.yezi.app", channel, user, Path::new(r"C:\Temp\yezi"))
+        };
+        let preview = pipe(ReleaseChannel::Preview, "user-1");
+        let stable = pipe(ReleaseChannel::Stable, "user-1");
         assert_ne!(preview, stable);
         assert!(preview.contains(".preview.single_instance."));
         assert!(!stable.contains(".preview."));
 
-        let other_user = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Preview, "user-2");
+        let other_user = pipe(ReleaseChannel::Preview, "user-2");
         assert_ne!(preview, other_user);
 
         let dir_a = windows_pipe_name_for_dir(

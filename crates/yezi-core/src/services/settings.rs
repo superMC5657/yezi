@@ -104,7 +104,7 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
     Ok(map)
 }
 
-pub use yezi_desktop::{sync_launch_on_startup, sync_launch_on_startup_for_channel};
+pub use yezi_desktop::sync_launch_on_startup_for_channel;
 
 /// 收录清单源校验：空串（回退默认源）、带主机且无内嵌凭据的 `http(s)://` URL、
 /// `file://` 或本地路径；拒绝其它协议与 Windows 网络路径（UNC 读取会触发 SMB/NTLM 外泄）。

@@ -1,5 +1,6 @@
-//! YeZi Layer 0 纯类型与纯函数底座（ADR-0037）：
+//! YeZi Layer 0 纯类型、纯函数与运行时策略快照底座（ADR-0037）：
 //! 零数据库、零网络、零 IO、零 UI 依赖，供桌面端（Tauri / GPUI）与未来移动端（iOS / Android）所有下层 Crate 共用。
+//! 唯一的进程级可变状态是 [`runtime_policy`] 中由 `yezi-net` 配置加载写入的只读策略快照。
 
 pub mod alternatives;
 pub mod asset_kind;
