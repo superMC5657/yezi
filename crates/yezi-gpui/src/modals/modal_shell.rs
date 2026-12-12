@@ -9,6 +9,7 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::rc::Rc;
 
@@ -271,18 +272,26 @@ impl RenderOnce for ModalShell {
                 if self.scrollable_body {
                     let pad = self.padding.unwrap_or(px(18.0));
                     this.child(
-                        div()
-                            .id(body_id)
+                        v_flex()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .overflow_y_scroll()
                             .p(pad)
+                            .overflow_y_scrollbar()
+                            .id(body_id)
                             .child(body),
                     )
                 } else {
                     let pad = self.padding.unwrap_or(px(18.0));
-                    this.child(div().flex_1().min_h_0().w_full().p(pad).child(body))
+                    this.child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .p(pad)
+                            .child(body),
+                    )
                 }
             })
             .when(has_footer, |this| {

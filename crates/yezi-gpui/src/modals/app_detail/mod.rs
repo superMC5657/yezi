@@ -12,7 +12,7 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::i18n::{t_args, Locale};
 use crate::modals::app_detail::asset_list::{prepare_sorted_assets, render_asset_list};
 use crate::modals::app_detail::header::{render_detail_header, DetailHeaderState};
-use crate::modals::app_detail::install_actions::render_install_actions;
+use crate::modals::app_detail::install_actions::{render_install_actions, InstallActionsProps};
 use crate::modals::app_detail::readme_section::{
     render_readme_section, ReadmeLang, ReadmeSectionProps,
 };
@@ -21,10 +21,12 @@ use crate::modals::ModalShell;
 use crate::stores::{AppEvent, AppStore, AssetImageCache};
 use crate::theme::NoticeTone;
 use gpui::{
-    div, point, px, App, AsyncApp, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, point, prelude::FluentBuilder as _, px, AnyElement, App, AsyncApp, Context, ElementId,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::v_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -166,6 +168,7 @@ pub struct AppDetailModal {
     similar_items: Vec<SimilarAppItem>,
     target_alternatives: Vec<String>,
     scroll_handle: ScrollHandle,
+    asset_scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
     asset_cache: Option<Entity<AssetImageCache>>,
     _subscriptions: Vec<Subscription>,
@@ -250,6 +253,7 @@ impl AppDetailModal {
             similar_items: Vec::new(),
             target_alternatives: Vec::new(),
             scroll_handle: ScrollHandle::new(),
+            asset_scroll_handle: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             asset_cache,
             _subscriptions: subs,
@@ -315,6 +319,16 @@ impl AppDetailModal {
         &self.similar_items
     }
 
+    #[cfg(test)]
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll_handle
+    }
+
+    #[cfg(test)]
+    pub fn asset_scroll_handle(&self) -> &ScrollHandle {
+        &self.asset_scroll_handle
+    }
+
     /// 原地切换弹窗目标应用（如点击底部「相似开源项目」），同步改写 `modal_stack` 栈顶条目；
     /// `ModalHost` 发现栈顶仍为同一详情实例时复用本实体，不会重建或重复请求。
     pub fn switch_app(
@@ -358,6 +372,7 @@ impl AppDetailModal {
         self.similar_items.clear();
         self.target_alternatives.clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.asset_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.begin_load_for_current(force_refresh, cx);
         cx.notify();
     }
@@ -857,7 +872,7 @@ impl AppDetailModal {
 }
 
 impl Render for AppDetailModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = DetailSnapshot::from_parts(
             self.app_store.clone(),
             &self.app_id,
@@ -874,12 +889,12 @@ impl Render for AppDetailModal {
             releases,
             (!snap.repo.is_empty()).then_some(snap.repo.as_str()),
             self.selected_asset_name.as_deref(),
-            self.show_all_assets,
         );
 
         let header = render_detail_header(
             &snap,
             DetailHeaderState {
+                primary_asset: sorted_assets.primary.as_ref(),
                 icon_cycle: self.icon_cycle.as_ref(),
                 is_cycling_icon: self.is_cycling_icon,
                 is_starred: self.is_starred,
@@ -892,16 +907,28 @@ impl Render for AppDetailModal {
             cx,
         );
 
+        let total_assets_count = sorted_assets.all_sorted.len();
         let install_bar = render_install_actions(
             &snap,
-            sorted_assets.primary.as_ref(),
-            self.selected_asset_name.as_deref(),
-            self.portable_dir.as_ref(),
-            self.is_loading,
+            InstallActionsProps {
+                primary_asset: sorted_assets.primary.as_ref(),
+                selected_asset_name: self.selected_asset_name.as_deref(),
+                total_assets_count,
+                show_all_assets: self.show_all_assets,
+                portable_dir: self.portable_dir.as_ref(),
+                is_loading: self.is_loading,
+            },
             cx,
         );
 
-        let asset_section = render_asset_list(&snap.id, &sorted_assets, self.show_all_assets, cx);
+        let show_asset_drawer = self.show_all_assets && total_assets_count > 0;
+        let asset_section = render_asset_list(
+            &snap.id,
+            &sorted_assets,
+            self.show_all_assets,
+            &self.asset_scroll_handle,
+            cx,
+        );
 
         let readme_md = self
             .detail
@@ -914,6 +941,7 @@ impl Render for AppDetailModal {
                 readme_markdown: readme_md,
                 variants: &self.readme_variants,
                 active_lang: self.readme_lang,
+                variants_loading: self.variants_loading,
                 is_loading: self.is_loading,
                 load_error: self.load_error.as_deref(),
                 asset_cache: self.asset_cache.clone(),
@@ -923,33 +951,91 @@ impl Render for AppDetailModal {
 
         let similar_section = render_similar_apps(&self.similar_items, &self.app_store, cx);
 
-        let body = div()
-            .id("detail-modal-scroll-body")
-            .track_scroll(&self.scroll_handle)
+        let body = v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .p(px(20.0))
+            .overflow_hidden()
             .child(
-                v_flex()
+                div()
+                    .id("detail-modal-scroll-body")
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .gap(px(16.0))
-                    .child(install_bar)
-                    .child(asset_section)
-                    .child(readme_section)
-                    .child(similar_section),
-            );
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .p(px(20.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(16.0))
+                            .child(install_bar)
+                            .when(show_asset_drawer, |col| col.child(asset_section))
+                            .child(readme_section)
+                            .when(!self.similar_items.is_empty(), |col| {
+                                col.child(similar_section)
+                            }),
+                    ),
+            )
+            .child(render_vertical_scrollbar(
+                "detail-modal-body-scrollbar",
+                &self.scroll_handle,
+            ));
+
+        let (target_w, target_h) = detail_modal_target_size(window.viewport_size());
 
         ModalShell::new("yezi-app-detail-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(820.0))
-            .max_height(Some(px(740.0)))
+            .max_width(px(target_w))
+            .max_height(Some(px(target_h)))
             .padding(px(0.0))
             .scrollable_body(false)
             .custom_header(header)
             .body(body)
     }
+}
+
+/// 常驻竖向滚动条浮层，供详情主体与资产抽屉复用。
+pub(super) fn render_vertical_scrollbar(
+    id: impl Into<ElementId>,
+    scroll_handle: &ScrollHandle,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            Scrollbar::vertical(scroll_handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .viewport_from_layout()
+                .styles(|styles| {
+                    styles
+                        .thumb(|s| s.radius(px(3.0)))
+                        .thumb_hover(|s| s.radius(px(4.0)))
+                        .thumb_active(|s| s.radius(px(4.0)))
+                }),
+        )
+        .into_any_element()
+}
+
+/// 应用详情弹窗占视口的目标宽/高比例与边界夹紧参数。
+const DETAIL_MODAL_WIDTH_RATIO: f32 = 0.67;
+const DETAIL_MODAL_HEIGHT_RATIO: f32 = 0.84;
+const DETAIL_MODAL_MIN_WIDTH: f32 = 760.0;
+const DETAIL_MODAL_MAX_WIDTH: f32 = 1440.0;
+const DETAIL_MODAL_MIN_HEIGHT: f32 = 480.0;
+const DETAIL_MODAL_MAX_HEIGHT: f32 = 1200.0;
+
+/// 按当前视口尺寸计算应用详情弹窗的目标最大宽/高（`ModalShell` 内部仍会按安全边距夹紧）。
+pub(crate) fn detail_modal_target_size(viewport: gpui::Size<gpui::Pixels>) -> (f32, f32) {
+    let vw = f32::from(viewport.width);
+    let vh = f32::from(viewport.height);
+    let target_w =
+        (vw * DETAIL_MODAL_WIDTH_RATIO).clamp(DETAIL_MODAL_MIN_WIDTH, DETAIL_MODAL_MAX_WIDTH);
+    let target_h =
+        (vh * DETAIL_MODAL_HEIGHT_RATIO).clamp(DETAIL_MODAL_MIN_HEIGHT, DETAIL_MODAL_MAX_HEIGHT);
+    (target_w, target_h)
 }
 
 fn normalize_readme_variants(variants: Vec<ReadmeVariant>) -> Vec<ReadmeVariant> {
@@ -1332,5 +1418,285 @@ mod tests {
             ));
             assert_eq!(m.readme_lang(), ReadmeLang::ZhCn);
         });
+    }
+
+    #[gpui::test]
+    fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
+        use crate::modals::modal_host::{ModalHost, ModalViewInstance};
+        use crate::stores::OpenModal;
+        use gpui::{size, Bounds, ScrollDelta, ScrollEvent, WindowBounds, WindowOptions};
+        use yezi_core::models::ReleaseAsset;
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut host_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1000.0), px(700.0)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let host = cx.new(|cx| ModalHost::new(st, window, cx));
+                    host_entity = Some(host.clone());
+                    cx.new(|cx| Root::new(host, window, cx))
+                },
+            )
+            .unwrap()
+        });
+        let host = host_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: "acme/scrollable".into(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+        vcx.update(|window, cx| host.update(cx, |h, cx| h.sync_stack(window, cx)));
+
+        let modal = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::AppDetail(e) => e.clone(),
+            _ => panic!("expected AppDetail modal"),
+        });
+
+        let mut detail = make_detail("acme/scrollable", false, None);
+        detail.readme_markdown = (0..80)
+            .map(|i| format!("Paragraph {i}: long README body line to force vertical overflow."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        detail.releases = (0..8)
+            .map(|i| ReleaseAsset {
+                name: format!("scrollable-v1.0.0-asset-{i}.zip"),
+                download_url: format!("https://example.com/asset-{i}.zip"),
+                size_bytes: 1024 * 1024 * (i as u64 + 1),
+                sha256: None,
+                os: "windows".to_string(),
+                arch: "x86_64".to_string(),
+                kind: "portable_zip".to_string(),
+                recommended: i == 0,
+            })
+            .collect();
+
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(seq, detail, cx));
+            m.toggle_show_all_assets(cx);
+        });
+        draw(&mut vcx);
+
+        let (body_bounds, body_max_y, asset_bounds, asset_max_y) = modal.read_with(&vcx, |m, _| {
+            (
+                m.scroll_handle().bounds(),
+                m.scroll_handle().max_offset().y,
+                m.asset_scroll_handle().bounds(),
+                m.asset_scroll_handle().max_offset().y,
+            )
+        });
+        assert!(
+            body_max_y > px(0.0),
+            "detail modal body must have positive vertical overflow, got {body_max_y:?}"
+        );
+        assert!(
+            asset_max_y > px(0.0),
+            "asset drawer must have positive vertical overflow, got {asset_max_y:?}"
+        );
+
+        // 1. 滚轮滚动资产抽屉区域
+        vcx.simulate_event(ScrollEvent {
+            position: asset_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let asset_offset_y = modal.read_with(&vcx, |m, _| m.asset_scroll_handle().offset().y);
+        assert!(
+            asset_offset_y < px(0.0),
+            "asset drawer should scroll down on wheel event, got {asset_offset_y:?}"
+        );
+
+        // 2. 滚轮滚动主内容区（README 区域，位于资产抽屉下方）
+        let readme_pos = point(
+            body_bounds.center().x,
+            (asset_bounds.bottom() + px(40.0)).min(body_bounds.bottom() - px(10.0)),
+        );
+        vcx.simulate_event(ScrollEvent {
+            position: readme_pos,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let body_offset_y = modal.read_with(&vcx, |m, _| m.scroll_handle().offset().y);
+        assert!(
+            body_offset_y < px(0.0),
+            "detail modal body should scroll down on wheel event, got {body_offset_y:?}"
+        );
+
+        // 3. 原地切换应用时重置两个滚动句柄偏移
+        modal.update(&mut vcx, |m, cx| {
+            m.reset_for_app("acme/next".into(), false, cx);
+        });
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(m.scroll_handle().offset().y, px(0.0));
+            assert_eq!(m.asset_scroll_handle().offset().y, px(0.0));
+        });
+    }
+
+    #[test]
+    fn detail_modal_target_size_matches_viewport_ratios_and_clamps() {
+        use gpui::size;
+
+        let approx = |actual: f32, expected: f32| {
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "expected {expected}, got {actual}"
+            );
+        };
+
+        let (w, h) = detail_modal_target_size(size(px(1280.0), px(860.0)));
+        approx(w, 857.6);
+        approx(h, 722.4);
+
+        let (w, h) = detail_modal_target_size(size(px(1920.0), px(1080.0)));
+        approx(w, 1286.4);
+        approx(h, 907.2);
+
+        let (w, h) = detail_modal_target_size(size(px(2000.0), px(1265.0)));
+        approx(w, 1340.0);
+        approx(h, 1062.6);
+
+        // 下限夹紧
+        let (w, h) = detail_modal_target_size(size(px(900.0), px(500.0)));
+        approx(w, DETAIL_MODAL_MIN_WIDTH);
+        approx(h, DETAIL_MODAL_MIN_HEIGHT);
+
+        // 上限夹紧
+        let (w, h) = detail_modal_target_size(size(px(2560.0), px(1600.0)));
+        approx(w, DETAIL_MODAL_MAX_WIDTH);
+        approx(h, DETAIL_MODAL_MAX_HEIGHT);
+    }
+
+    #[gpui::test]
+    fn detail_modal_rendered_bounds_match_expected_viewport_proportions(cx: &mut TestAppContext) {
+        use crate::modals::modal_host::{ModalHost, ModalViewInstance};
+        use crate::stores::OpenModal;
+        use gpui::{size, Bounds, WindowBounds, WindowOptions};
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let mut host_entity = None;
+        let st = store.clone();
+        let handle = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1280.0), px(860.0)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let host = cx.new(|cx| ModalHost::new(st, window, cx));
+                    host_entity = Some(host.clone());
+                    cx.new(|cx| Root::new(host, window, cx))
+                },
+            )
+            .unwrap()
+        });
+        let host = host_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        };
+
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: "acme/proportioned".into(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+        vcx.update(|window, cx| host.update(cx, |h, cx| h.sync_stack(window, cx)));
+
+        let modal = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::AppDetail(e) => e.clone(),
+            _ => panic!("expected AppDetail modal"),
+        });
+
+        let mut detail = make_detail("acme/proportioned", false, None);
+        detail.readme_markdown = (0..80)
+            .map(|i| format!("Paragraph {i}: long README body line to fill modal max height."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(seq, detail, cx));
+        });
+
+        for (vw, vh) in [(1280.0_f32, 860.0_f32), (1920.0_f32, 1080.0_f32)] {
+            vcx.simulate_resize(size(px(vw), px(vh)));
+            draw(&mut vcx);
+
+            let (target_w, target_h) = detail_modal_target_size(size(px(vw), px(vh)));
+            let body_bounds = modal.read_with(&vcx, |m, _| m.scroll_handle().bounds());
+            let actual_w = f32::from(body_bounds.size.width);
+            let implied_modal_h = (f32::from(body_bounds.bottom()) - vh * 0.5) * 2.0;
+
+            assert!(
+                (actual_w - (target_w - 2.0)).abs() <= 3.0,
+                "at {vw}x{vh}: expected inner width ~{}, got {actual_w}",
+                target_w - 2.0
+            );
+            assert!(
+                (implied_modal_h - target_h).abs() <= 4.0,
+                "at {vw}x{vh}: expected modal height ~{target_h}, got {implied_modal_h}"
+            );
+        }
+
+        // 窄小窗口下由 ModalShell 安全夹紧到可视区域内
+        vcx.simulate_resize(size(px(720.0), px(520.0)));
+        draw(&mut vcx);
+        let narrow_bounds = modal.read_with(&vcx, |m, _| m.scroll_handle().bounds());
+        assert!(
+            f32::from(narrow_bounds.size.width) <= 720.0 - 40.0,
+            "narrow window width must be clamped by ModalShell, got {:?}",
+            narrow_bounds.size.width
+        );
+        assert!(
+            f32::from(narrow_bounds.bottom()) <= 520.0,
+            "narrow window bottom must stay inside viewport, got {:?}",
+            narrow_bounds.bottom()
+        );
     }
 }

@@ -1,18 +1,21 @@
-//! `AppDetailModal` 安装/便携/仅下载/启动/卸载控制条：实时双向绑定 `DownloadStore` 进度与取消，支持便携自定义目录选择。
+//! `AppDetailModal` 安装/便携/仅下载/启动/卸载控制条：实时双向绑定 `DownloadStore` 进度与取消，
+//! 承载「资产 N」抽屉切换按钮与便携自定义目录选择。
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{InlineConfirmButton, InlineConfirmVariant, InlineNotice, StatusTag};
+use crate::components::{
+    skeleton_box, CountBadge, InlineConfirmButton, InlineConfirmVariant, InlineNotice,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
-use crate::stores::{DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{
     classify_asset_action, format_bytes, host_arch, host_os, AssetActionKind,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, Context, IntoElement, ParentElement as _,
-    SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity, IntoElement,
+    ParentElement as _, SharedString, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -20,14 +23,52 @@ use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::ReleaseAsset;
 
+/// 安装/下载控制条渲染所需的视图状态。
+pub struct InstallActionsProps<'a> {
+    pub primary_asset: Option<&'a ReleaseAsset>,
+    pub selected_asset_name: Option<&'a str>,
+    pub total_assets_count: usize,
+    pub show_all_assets: bool,
+    pub portable_dir: Option<&'a PathBuf>,
+    pub is_loading: bool,
+}
+
+fn render_cancel_download_button(
+    locale: Locale,
+    is_cancelling: bool,
+    app_id: String,
+    app_store: Entity<AppStore>,
+) -> Button {
+    let cancel_lbl: SharedString = if is_cancelling {
+        t(locale, "detail.install.cancelling_download_btn").into()
+    } else {
+        t(locale, "detail.install.cancel_download").into()
+    };
+    Button::new("detail-cancel-download")
+        .secondary()
+        .small()
+        .disabled(is_cancelling)
+        .label(cancel_lbl)
+        .on_click(move |_, _, cx| {
+            app_store.update(cx, |s, cx| {
+                s.cancel_download(&app_id, cx);
+            });
+        })
+}
+
 pub fn render_install_actions(
     snap: &DetailSnapshot,
-    primary_asset: Option<&ReleaseAsset>,
-    selected_asset_name: Option<&str>,
-    portable_dir: Option<&PathBuf>,
-    is_loading: bool,
+    props: InstallActionsProps<'_>,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
+    let InstallActionsProps {
+        primary_asset,
+        selected_asset_name,
+        total_assets_count,
+        show_all_assets,
+        portable_dir,
+        is_loading,
+    } = props;
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
@@ -100,6 +141,14 @@ pub fn render_install_actions(
         t(locale, "detail.install.no_matching_asset").to_string()
     };
 
+    let primary_name = primary_asset.map(|a| a.name.clone()).unwrap_or_else(|| {
+        t_args(
+            locale,
+            "detail.install.latest_package",
+            &[("name", snap.name.as_str())],
+        )
+    });
+
     let app_id_launch = snap.id.clone();
     let app_id_uninstall = snap.id.clone();
     let app_id_install = snap.id.clone();
@@ -128,9 +177,10 @@ pub fn render_install_actions(
 
     v_flex()
         .w_full()
-        .p(px(12.0))
+        .px(px(16.0))
+        .py(px(12.0))
         .gap(px(10.0))
-        .rounded(theme.radii.md)
+        .rounded(theme.radii.lg)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.card_bg_subtle)
@@ -139,64 +189,102 @@ pub fn render_install_actions(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
-                .flex_wrap()
+                .gap(px(16.0))
                 .child(
-                    h_flex()
+                    // 左侧两行堆叠：上行状态说明，下行资产文件名
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .gap(px(8.0))
-                        .flex_wrap()
-                        .child(StatusTag::new(status_text).tone(if is_installed {
-                            NoticeTone::Success
-                        } else if primary_asset.is_none() && !is_loading {
-                            NoticeTone::Warning
-                        } else {
-                            NoticeTone::Info
-                        }))
-                        .when_some(primary_asset.map(|a| a.name.clone()), |row, name| {
-                            row.child(
-                                div()
-                                    .truncate()
-                                    .max_w(px(260.0))
-                                    .text_color(palette.text_secondary)
-                                    .text_size(theme.typography.xs)
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(name),
-                            )
-                        })
-                        .when(
-                            action_kind == AssetActionKind::Portable && !is_installed,
-                            |row| {
-                                let dir_label: String = portable_dir
-                                    .map(|p| p.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| t(locale, "settings.browse").to_string());
-                                row.child(
-                                    Button::new("detail-pick-portable-dir")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
-                                        .label(SharedString::from(dir_label))
-                                        .tooltip(SharedString::from(t(
-                                            locale,
-                                            "settings.select_portable_dir",
-                                        )))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.pick_portable_dir(cx);
-                                        })),
-                                )
-                            },
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(theme.typography.sm)
+                                .text_color(palette.text_secondary)
+                                .child(status_text),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(if is_loading && primary_asset.is_none() {
+                                    skeleton_box(px(240.0).into(), px(18.0).into(), cx)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .truncate()
+                                        .text_size(theme.typography.base)
+                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(primary_name)
+                                        .into_any_element()
+                                })
+                                .when(
+                                    action_kind == AssetActionKind::Portable && !is_installed,
+                                    |row| {
+                                        let dir_label: String = portable_dir
+                                            .map(|p| p.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| {
+                                                t(locale, "settings.browse").to_string()
+                                            });
+                                        row.child(
+                                            Button::new("detail-pick-portable-dir")
+                                                .secondary()
+                                                .xsmall()
+                                                .compact()
+                                                .icon(
+                                                    Icon::new(YeziIcon::FolderOpen).size(px(12.0)),
+                                                )
+                                                .label(SharedString::from(dir_label))
+                                                .tooltip(SharedString::from(t(
+                                                    locale,
+                                                    "settings.select_portable_dir",
+                                                )))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_portable_dir(cx);
+                                                })),
+                                        )
+                                    },
+                                ),
                         ),
                 )
                 .child(
+                    // 右侧按钮组：[资产 N] + [卸载 | 启动] 或 [下载/安装]
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(8.0))
-                        .when_some(completed_download_path, |row, path| {
-                            row.child(
+                        .gap(px(6.0))
+                        .when(total_assets_count > 1, |row| {
+                            let mut btn = Button::new("detail-toggle-all-assets")
+                                .secondary()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_show_all_assets(cx);
+                                }));
+                            if show_all_assets {
+                                btn = btn.label(SharedString::from(t(
+                                    locale,
+                                    "detail.install.collapse_assets",
+                                )));
+                            } else {
+                                btn = btn
+                                    .tooltip(SharedString::from(t(
+                                        locale,
+                                        "detail.install.all_assets_title",
+                                    )))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(t(locale, "detail.install.all_assets"))
+                                            .child(CountBadge::new(total_assets_count)),
+                                    );
+                            }
+                            row.child(btn)
+                        })
+                        .when_some(completed_download_path, |r, path| {
+                            r.child(
                                 Button::new("detail-reveal-download")
                                     .secondary()
                                     .small()
@@ -213,39 +301,10 @@ pub fn render_install_actions(
                                     }),
                             )
                         })
-                        .when(is_task_downloading, |row| {
-                            let cancel_lbl: SharedString = if is_cancelling {
-                                t(locale, "detail.install.cancelling_download_btn").into()
-                            } else {
-                                t(locale, "detail.install.cancel_download").into()
-                            };
-                            row.child(
-                                Button::new("detail-cancel-download")
-                                    .secondary()
-                                    .small()
-                                    .disabled(is_cancelling)
-                                    .label(cancel_lbl)
-                                    .on_click(move |_, _, cx| {
-                                        store_cancel.update(cx, |s, cx| {
-                                            s.cancel_download(&app_id_cancel, cx);
-                                        });
-                                    }),
-                            )
-                        })
                         .when(is_installed, |row| {
+                            let app_cancel = app_id_cancel.clone();
+                            let st_cancel = store_cancel.clone();
                             row.child(
-                                Button::new("detail-launch-btn")
-                                    .primary()
-                                    .small()
-                                    .icon(Icon::new(YeziIcon::Play).size(px(13.0)))
-                                    .label(SharedString::from(t(locale, "app.launch")))
-                                    .on_click(move |_, _, cx| {
-                                        store_launch.update(cx, |s, cx| {
-                                            s.launch_app(&app_id_launch, cx);
-                                        });
-                                    }),
-                            )
-                            .child(
                                 InlineConfirmButton::new(
                                     "detail-uninstall-btn",
                                     if is_uninstalling {
@@ -260,19 +319,55 @@ pub fn render_install_actions(
                                         });
                                     },
                                 )
-                                .variant(InlineConfirmVariant::Secondary)
+                                .variant(InlineConfirmVariant::Danger)
+                                .outline(true)
                                 .confirm_variant(InlineConfirmVariant::Danger)
                                 .disabled(is_uninstalling)
                                 .compact(),
                             )
+                            // 卸载与主操作「启动」之间留竖向分隔，避免误触相邻危险按钮
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h(px(18.0))
+                                    .mx(px(4.0))
+                                    .bg(palette.border_highlight)
+                                    .flex_shrink_0(),
+                            )
+                            .when(is_task_downloading, |r| {
+                                r.child(render_cancel_download_button(
+                                    locale,
+                                    is_cancelling,
+                                    app_cancel,
+                                    st_cancel,
+                                ))
+                            })
+                            .child(
+                                Button::new("detail-launch-btn")
+                                    .primary()
+                                    .small()
+                                    .min_w(px(56.0))
+                                    .disabled(is_uninstalling)
+                                    .label(SharedString::from(t(locale, "app.launch")))
+                                    .on_click(move |_, _, cx| {
+                                        store_launch.update(cx, |s, cx| {
+                                            s.launch_app(&app_id_launch, cx);
+                                        });
+                                    }),
+                            )
                         })
                         .when(!is_installed, |row| {
+                            let has_asset = primary_asset.is_some();
+                            let app_cancel = app_id_cancel.clone();
+                            let st_cancel = store_cancel.clone();
                             let primary_label: SharedString = if is_busy {
                                 if is_task_downloading {
                                     t(locale, "detail.install.downloading_btn").into()
                                 } else {
                                     t(locale, "detail.install.installing_btn").into()
                                 }
+                            } else if !has_asset && !is_loading {
+                                t(locale, "detail.install.no_assets_available").into()
                             } else {
                                 match action_kind {
                                     AssetActionKind::Install => {
@@ -286,8 +381,15 @@ pub fn render_install_actions(
                                     }
                                 }
                             };
-                            let has_asset = primary_asset.is_some();
-                            row.when(
+                            row.when(is_task_downloading, |r| {
+                                r.child(render_cancel_download_button(
+                                    locale,
+                                    is_cancelling,
+                                    app_cancel,
+                                    st_cancel,
+                                ))
+                            })
+                            .when(
                                 has_asset && action_kind != AssetActionKind::DownloadOnly,
                                 |r| {
                                     let dl_app = app_id_download.clone();
@@ -319,6 +421,7 @@ pub fn render_install_actions(
                                 Button::new("detail-primary-action-btn")
                                     .primary()
                                     .small()
+                                    .min_w(px(56.0))
                                     .disabled(is_busy || !has_asset)
                                     .label(primary_label)
                                     .on_click(move |_, _, cx| match action_kind {

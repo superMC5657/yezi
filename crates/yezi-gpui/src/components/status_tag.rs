@@ -4,9 +4,9 @@ use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, px, relative, App, ElementId, FontFeatures, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, prelude::FluentBuilder as _, px, relative, App, ElementId, FontFeatures,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, Icon};
@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub struct StatusTag {
     label: SharedString,
     tone: Option<NoticeTone>,
+    icon: Option<YeziIcon>,
 }
 
 impl StatusTag {
@@ -24,6 +25,7 @@ impl StatusTag {
         Self {
             label: label.into(),
             tone: None,
+            icon: None,
         }
     }
 
@@ -32,20 +34,27 @@ impl StatusTag {
         self.tone = Some(tone);
         self
     }
+
+    /// 可选前置图标（使用对应语义图标色或中性 `text_tertiary`）。
+    pub fn icon(mut self, icon: YeziIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
 }
 
 impl RenderOnce for StatusTag {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let (bg, border, text_color) = match self.tone {
+        let (bg, border, text_color, icon_color) = match self.tone {
             Some(tone) => {
                 let colors = tone.colors(palette);
-                (colors.background, colors.border, colors.text)
+                (colors.background, colors.border, colors.text, colors.icon)
             }
             None => (
                 palette.bg_hover,
                 palette.border_subtle,
+                palette.text_tertiary,
                 palette.text_tertiary,
             ),
         };
@@ -54,6 +63,7 @@ impl RenderOnce for StatusTag {
             .flex_shrink_0()
             .items_center()
             .justify_center()
+            .gap(px(4.0))
             .h(px(18.0))
             .px(px(5.0))
             .rounded(theme.radii.xs)
@@ -65,6 +75,9 @@ impl RenderOnce for StatusTag {
             .font_weight(FONT_WEIGHT_MEDIUM)
             .line_height(relative(1.0))
             .whitespace_nowrap()
+            .when_some(self.icon, |el, icon| {
+                el.child(Icon::new(icon).size(px(11.0)).text_color(icon_color))
+            })
             .child(self.label)
     }
 }

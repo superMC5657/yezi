@@ -39,9 +39,10 @@ pub use interest_chips::{
     normalize_interest_seeds, ordered_categories, toggle_category, InterestChips,
 };
 pub use markdown_view::{
-    extract_markdown_image_urls, preprocess_github_alerts, preprocess_markdown_for_render,
-    resolve_markdown_image_url, validate_safe_external_url, CachedImageState, MarkdownRepoContext,
-    MarkdownView, PreparedMarkdown,
+    extract_markdown_image_urls, preprocess_github_alerts,
+    preprocess_markdown_for_render_with_theme, resolve_markdown_image_url,
+    validate_safe_external_url, CachedImageState, MarkdownRepoContext, MarkdownView,
+    PreparedMarkdown,
 };
 pub use segmented::{SegmentedControl, SegmentedOption, SegmentedSize, SegmentedVariant};
 pub use status_tag::{

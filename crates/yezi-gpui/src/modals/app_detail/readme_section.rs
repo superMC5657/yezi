@@ -1,20 +1,18 @@
-//! `AppDetailModal` README 区块：多语言变体切换（`get_readme_variants`）、骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
+//! `AppDetailModal` README 区块：单卡片承载标题、常驻双语切换钮（`中文` / `EN`）、
+//! 骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
 
 use crate::assets::YeziIcon;
-use crate::components::{
-    skeleton_box, MarkdownRepoContext, MarkdownView, SegmentedControl, SegmentedOption,
-    SegmentedSize, SegmentedVariant, StatusBanner,
-};
+use crate::components::{skeleton_box, MarkdownRepoContext, MarkdownView, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::AssetImageCache;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity, IntoElement,
-    ParentElement as _, SharedString, Styled as _,
+    div, px, relative, AnyElement, Context, Entity, IntoElement, ParentElement as _, SharedString,
+    Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use yezi_core::models::ReadmeVariant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +57,7 @@ pub struct ReadmeSectionProps<'a> {
     pub readme_markdown: &'a str,
     pub variants: &'a [ReadmeVariant],
     pub active_lang: ReadmeLang,
+    pub variants_loading: bool,
     pub is_loading: bool,
     pub load_error: Option<&'a str>,
     pub asset_cache: Option<Entity<AssetImageCache>>,
@@ -73,6 +72,7 @@ pub fn render_readme_section(
         readme_markdown,
         variants,
         active_lang,
+        variants_loading,
         is_loading,
         load_error,
         asset_cache,
@@ -81,22 +81,36 @@ pub fn render_readme_section(
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
 
+    let card = || {
+        v_flex()
+            .w_full()
+            .p(px(20.0))
+            .gap(px(12.0))
+            .rounded(theme.radii.lg)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.card_bg_subtle)
+    };
+
     if let Some(err) = load_error {
-        return StatusBanner::new(
-            NoticeTone::Error,
-            t_args(locale, "detail.readme.load_failed", &[("error", err)]),
-        )
-        .action(
-            Button::new("detail-readme-retry")
-                .secondary()
-                .xsmall()
-                .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                .label(SharedString::from(t(locale, "detail.readme.retry")))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.force_refresh(cx);
-                })),
-        )
-        .into_any_element();
+        return card()
+            .child(
+                StatusBanner::new(
+                    NoticeTone::Error,
+                    t_args(locale, "detail.readme.load_failed", &[("error", err)]),
+                )
+                .action(
+                    Button::new("detail-readme-retry")
+                        .secondary()
+                        .xsmall()
+                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
+                        .label(SharedString::from(t(locale, "detail.readme.retry")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.force_refresh(cx);
+                        })),
+                ),
+            )
+            .into_any_element();
     }
 
     let has_zh = variants
@@ -105,7 +119,6 @@ pub fn render_readme_section(
     let has_en = variants
         .iter()
         .any(|v| v.lang.eq_ignore_ascii_case("en-US"));
-    let show_switcher = has_zh && has_en;
 
     let active_md = pick_active_readme_markdown(readme_markdown, variants, active_lang);
     let has_content = !active_md.trim().is_empty();
@@ -119,17 +132,41 @@ pub fn render_readme_section(
         Some(snap.id.clone()),
     );
 
-    let weak_entity = cx.weak_entity();
+    let mut zh_btn = Button::new("detail-readme-lang-zh")
+        .xsmall()
+        .min_w(px(52.0))
+        .disabled(!has_zh || variants_loading)
+        .label(SharedString::from(t(locale, "readme.lang_zh")))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_readme_lang(ReadmeLang::ZhCn, cx);
+        }));
+    zh_btn = if active_lang == ReadmeLang::ZhCn {
+        zh_btn.secondary()
+    } else {
+        zh_btn.ghost()
+    };
 
-    v_flex()
-        .w_full()
-        .gap(px(10.0))
+    let mut en_btn = Button::new("detail-readme-lang-en")
+        .xsmall()
+        .min_w(px(52.0))
+        .disabled(!has_en || variants_loading)
+        .label(SharedString::from(t(locale, "readme.lang_en")))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_readme_lang(ReadmeLang::EnUs, cx);
+        }));
+    en_btn = if active_lang == ReadmeLang::EnUs {
+        en_btn.secondary()
+    } else {
+        en_btn.ghost()
+    };
+
+    card()
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .text_color(palette.text_primary)
@@ -137,41 +174,20 @@ pub fn render_readme_section(
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child("README"),
                 )
-                .when(show_switcher, |row| {
-                    let weak = weak_entity.clone();
-                    row.child(
-                        SegmentedControl::new(
-                            "detail-readme-lang-switch",
-                            active_lang.as_str(),
-                            vec![
-                                SegmentedOption::new("zh-CN", t(locale, "readme.lang_zh")),
-                                SegmentedOption::new("en-US", t(locale, "readme.lang_en")),
-                            ],
-                            move |next, _, cx| {
-                                let lang = if *next == "zh-CN" {
-                                    ReadmeLang::ZhCn
-                                } else {
-                                    ReadmeLang::EnUs
-                                };
-                                let _ = weak.update(cx, |modal, cx| {
-                                    modal.set_readme_lang(lang, cx);
-                                });
-                            },
-                        )
-                        .size(SegmentedSize::Compact)
-                        .variant(SegmentedVariant::Inset),
-                    )
-                }),
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(zh_btn)
+                        .child(en_btn),
+                ),
         )
         .child(if is_loading && !has_content {
             v_flex()
                 .w_full()
-                .p(px(16.0))
+                .py(px(8.0))
                 .gap(px(10.0))
-                .rounded(theme.radii.md)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.card_bg_subtle)
                 .child(skeleton_box(px(160.0).into(), px(20.0).into(), cx))
                 .child(skeleton_box(px(520.0).into(), px(14.0).into(), cx))
                 .child(skeleton_box(px(460.0).into(), px(14.0).into(), cx))
@@ -194,14 +210,10 @@ pub fn render_readme_section(
         } else if !has_content {
             div()
                 .w_full()
-                .p(px(14.0))
-                .rounded(theme.radii.md)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.card_bg_subtle)
+                .py(px(6.0))
                 .text_color(palette.text_secondary)
                 .text_size(theme.typography.sm)
-                .line_height(relative(1.5))
+                .line_height(relative(1.6))
                 .child(snap.description.clone())
                 .into_any_element()
         } else {
@@ -211,15 +223,7 @@ pub fn render_readme_section(
             if let Some(cache) = asset_cache {
                 md_view = md_view.asset_cache(cache);
             }
-            div()
-                .w_full()
-                .p(px(14.0))
-                .rounded(theme.radii.md)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_card)
-                .child(md_view)
-                .into_any_element()
+            div().w_full().child(md_view).into_any_element()
         })
         .into_any_element()
 }
