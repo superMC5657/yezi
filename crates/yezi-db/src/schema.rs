@@ -642,7 +642,7 @@ impl Database {
     }
 
     /// v10 → v11：幂等确保 `installed_apps.install_scope` 列与 `ui_prefs` 表同时存在。
-    /// 已发布的 v10 数据库可能只具备其中之一（两种 v10 布局见 ADR-0035），故两者都按需补齐。
+    /// 历史 v10 数据库可能只具备其中之一（两种 v10 布局分别见 ADR-0035 与 ADR-0036），故两者都按需补齐。
     fn migrate_v10_to_v11(&self) -> Result<()> {
         self.ensure_column(
             "installed_apps",
@@ -674,7 +674,7 @@ impl Database {
         self.with_immediate_transaction(|| {
             if has_catalog {
                 let seed_items: Vec<yezi_model::catalog_models::CatalogItem> =
-                    serde_json::from_str(yezi_net::config::embedded_catalog_json())
+                    serde_json::from_str(include_str!("../../../catalog.json"))
                         .unwrap_or_default();
                 let seed_platforms: std::collections::HashMap<String, Vec<String>> = seed_items
                     .into_iter()
@@ -723,7 +723,7 @@ impl Database {
 
                 // 重置清单同步周期与 catalog.json ETag，避免升级后一直命中 304 无法拉取远端最新精校字段
                 let mut urls_to_clear: Vec<String> = vec![
-                    yezi_net::config::CatalogConfig::default().default_source_url,
+                    yezi_model::runtime_policy::get_db_runtime_policy().default_catalog_source_url,
                 ];
                 for key in ["catalog_last_synced_url", "catalog_source_url"] {
                     if let Some(u) = self

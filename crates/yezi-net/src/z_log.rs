@@ -357,21 +357,35 @@ pub fn short_level(level: log::Level) -> &'static str {
 
 /// 将 Rust 模块路径统一映射为紧凑领域标签（规范标签见 docs/logging.md §3）。
 pub fn domain_tag(target: &str) -> &str {
-    let stripped = target
-        .strip_prefix("yezi_core::")
-        .or_else(|| target.strip_prefix("yezi_gpui::"))
-        .or_else(|| target.strip_prefix("yezi::"))
+    const CRATE_PREFIXES: &[&str] = &[
+        "yezi_core::",
+        "yezi_gpui::",
+        "yezi_lib::",
+        "yezi_net::",
+        "yezi_catalog::",
+        "yezi_desktop::",
+        "yezi_db::",
+        "yezi_recommend::",
+        "yezi_scanner::",
+        "yezi_assets::",
+        "yezi_model::",
+        "yezi::",
+    ];
+    let stripped = CRATE_PREFIXES
+        .iter()
+        .find_map(|p| target.strip_prefix(p))
         .unwrap_or(target);
 
     match stripped {
         // `i18n` / `yezi` / `single_instance` / `deeplink_router` 为 GPUI 壳层非规范目标，兜底归入 `app`。
-        "app" | "z_log" | "config" | "db::schema" | "lib" | "" | "yezi" | "i18n"
+        "app" | "z_log" | "config" | "schema" | "db::schema" | "lib" | "" | "yezi" | "i18n"
         | "single_instance" | "deeplink_router" | "deeplink" | "services::history"
-        | "services::system" => "app",
+        | "services::system" | "window_size" => "app",
         "catalog"
         | "services::catalog_sync"
         | "services::catalog_custom"
         | "github::catalog_service"
+        | "custom_apps"
         | "db::custom_apps" => "catalog",
         "launchpad" | "services::launchpad" | "db::launchpad" | "github::discussions" => {
             "launchpad"

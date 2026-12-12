@@ -11145,7 +11145,6 @@ name = "yezi-db"
 version = "0.2.8"
 dependencies = [
  "log",
- "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
@@ -11153,7 +11152,6 @@ dependencies = [
  "thiserror 1.0.69",
  "yezi-assets",
  "yezi-model",
- "yezi-net",
 ]
 
 [[package]]
@@ -11258,7 +11256,6 @@ dependencies = [
  "time",
  "yezi-db",
  "yezi-model",
- "yezi-net",
 ]
 
 [[package]]
@@ -11278,6 +11275,7 @@ dependencies = [
 name = "yezi-tauri"
 version = "0.2.8"
 dependencies = [
+ "base64 0.22.1",
  "log",
  "rfd",
  "serde",

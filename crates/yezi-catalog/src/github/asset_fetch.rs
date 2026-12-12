@@ -118,9 +118,9 @@ pub fn is_dynamic_asset_url(url: &str) -> bool {
         || lower.contains("workflow")
 }
 
-/// 清理动态徽章临时缓存目录（`<data_dir>/cache/assets-dynamic/`）及对应的内存条目。
-pub fn purge_dynamic_asset_dir(data_dir: &Path) {
-    let dynamic_dir = data_dir.join("cache").join(DYNAMIC_ASSETS_SUBDIR);
+/// 清理动态徽章临时缓存目录（`<cache_dir>/assets-dynamic/`）及对应的内存条目。
+pub fn purge_dynamic_asset_dir_in_cache_dir(cache_dir: &Path) {
+    let dynamic_dir = cache_dir.join(DYNAMIC_ASSETS_SUBDIR);
     if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
         let keys: Vec<String> = guard
             .entries
@@ -133,6 +133,11 @@ pub fn purge_dynamic_asset_dir(data_dir: &Path) {
         }
     }
     let _ = std::fs::remove_dir_all(&dynamic_dir);
+}
+
+/// 清理动态徽章临时缓存目录（`<data_dir>/cache/assets-dynamic/`）及对应的内存条目。
+pub fn purge_dynamic_asset_dir(data_dir: &Path) {
+    purge_dynamic_asset_dir_in_cache_dir(&data_dir.join("cache"));
 }
 
 /// 规范地址薄委托：同一资源的缓存键来源。
@@ -188,9 +193,9 @@ fn cache_stem(normalized: &str) -> String {
     full[..16.min(full.len())].to_string()
 }
 
-/// 分片目录：`cache/assets/<前2位>/`。
-fn shard_dir(root: &std::path::Path, stem: &str) -> std::path::PathBuf {
-    root.join("cache")
+/// 分片目录：`<cache_dir>/assets/<前2位>/`。
+fn shard_dir(cache_root: &std::path::Path, stem: &str) -> std::path::PathBuf {
+    cache_root
         .join("assets")
         .join(&stem[..2.min(stem.len())])
 }
@@ -355,14 +360,24 @@ impl AssetJob<'_> {
     }
 }
 
-/// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为实例应用数据目录。
+/// 下载网关（生产入口，接受已解析的独立缓存根目录 `cache_dir`）。
+pub async fn fetch_or_cache_asset_in_cache_dir(
+    cache_dir: &Path,
+    db: &SharedDb,
+    url: &str,
+    app_id: &str,
+) -> crate::AppResult<PathBuf> {
+    fetch_or_cache_asset_with(cache_dir, Some(db), url, app_id).await
+}
+
+/// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为 `<data_dir>/cache`。
 pub async fn fetch_or_cache_asset_inner(
     data_dir: &Path,
     db: &SharedDb,
     url: &str,
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
-    fetch_or_cache_asset_with(data_dir, Some(db), url, app_id).await
+    fetch_or_cache_asset_in_cache_dir(&data_dir.join("cache"), db, url, app_id).await
 }
 
 /// 下载网关（缓存根可注入，测试用）：根目录下已有 `yezi.db` 时本次调用只打开一次并全程复用。
@@ -373,7 +388,7 @@ pub(crate) async fn fetch_or_cache_asset_in(
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
     let db = open_asset_db(root).map(|d| Arc::new(Mutex::new(d)));
-    fetch_or_cache_asset_with(root, db.as_ref(), url, app_id).await
+    fetch_or_cache_asset_with(&root.join("cache"), db.as_ref(), url, app_id).await
 }
 
 const DYNAMIC_BLOCKED_EXTS: &[&str] = &[
@@ -519,8 +534,8 @@ fn dynamic_cache_key(root: &Path, normalized: &str) -> String {
     format!("{}|{}", root.to_string_lossy(), normalized)
 }
 
-fn dynamic_cache_dir(root: &Path) -> PathBuf {
-    root.join("cache").join(DYNAMIC_ASSETS_SUBDIR)
+fn dynamic_cache_dir(cache_root: &Path) -> PathBuf {
+    cache_root.join(DYNAMIC_ASSETS_SUBDIR)
 }
 
 async fn remove_stale_dynamic_files(paths: Vec<PathBuf>) {
@@ -699,7 +714,7 @@ async fn store_fresh_asset(
     });
     if ASSET_QUOTA_THROTTLE.record(size as u64) {
         if let Some(db) = job.db {
-            spawn_asset_quota_prune(Arc::clone(db), job.root.join("cache").join("assets"));
+            spawn_asset_quota_prune(Arc::clone(db), job.root.join("assets"));
         }
     }
     Ok(saved_path)
@@ -811,12 +826,12 @@ fn write_bytes_atomic(
 
 /// 原子落盘到持久缓存分片目录。
 fn persist_asset_bytes(
-    root: &std::path::Path,
+    cache_root: &std::path::Path,
     bytes: &[u8],
     final_path: &std::path::Path,
     stem: &str,
 ) -> Result<(), String> {
-    let tmp_dir = root.join("cache").join("tmp");
+    let tmp_dir = cache_root.join("tmp");
     write_bytes_atomic(&tmp_dir, "part", bytes, final_path, stem)
 }
 
@@ -1169,16 +1184,15 @@ mod tests {
     #[test]
     fn concurrent_persist_asset_bytes_uses_unique_part_files_without_collision() {
         let root = tempfile::tempdir().unwrap();
-        let final_path = root
-            .path()
-            .join("cache")
+        let cache_root = root.path().join("cache");
+        let final_path = cache_root
             .join("assets")
             .join("ab")
             .join("ab12.png");
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let mut handles = Vec::new();
         for i in 0..4u8 {
-            let root_buf = root.path().to_path_buf();
+            let root_buf = cache_root.clone();
             let final_buf = final_path.clone();
             let b = std::sync::Arc::clone(&barrier);
             handles.push(std::thread::spawn(move || {

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use super::license_gate::{validate_embedded_license_gate, DEFAULT_LICENSE_ALLOWLIST};
+use super::license_gate::validate_embedded_license_gate;
+pub use yezi_model::LicenseGateConfig;
 
 /// 编译期锁定策略配置：声明哪些配置段或字段路径在编译期锁死（忽略外部 `config.toml` 覆写）。
 /// 本段自身恒取编译期嵌入值，外部 `config.toml` 不可修改。
@@ -558,35 +559,6 @@ impl Default for UpdaterConfig {
     }
 }
 
-/// 开源协议门禁配置（默认在 `[compile_locks]` 锁定；解锁后经防呆校验回退编译期基线）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LicenseGateConfig {
-    #[serde(default = "default_license_gate_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_license_gate_allowed")]
-    pub allowed: Vec<String>,
-}
-
-fn default_license_gate_enabled() -> bool {
-    true
-}
-
-fn default_license_gate_allowed() -> Vec<String> {
-    DEFAULT_LICENSE_ALLOWLIST
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-}
-
-impl Default for LicenseGateConfig {
-    fn default() -> Self {
-        Self {
-            enabled: default_license_gate_enabled(),
-            allowed: default_license_gate_allowed(),
-        }
-    }
-}
-
 /// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
 pub fn embedded_catalog_json() -> &'static str {
     include_str!("../../../../catalog.json")
@@ -594,11 +566,18 @@ pub fn embedded_catalog_json() -> &'static str {
 
 impl CatalogConfig {
     /// 解析 catalog.json 的真实有效路径：依据 `config.toml [catalog] local_path`。
-    /// 路径存在即返回；不存在即返回 None，由调用方回退编译期内置清单。
+    /// 路径存在即返回（相对路径同时探测 `../<local_path>` 以兼容 `src-tauri/` 工作目录）；
+    /// 不存在即返回 None，由调用方回退编译期内置清单。
     pub fn resolve_local_path(&self) -> Option<std::path::PathBuf> {
         let configured = std::path::Path::new(&self.local_path);
         if configured.is_file() {
             return Some(configured.to_path_buf());
+        }
+        if configured.is_relative() {
+            let parent_candidate = std::path::Path::new("..").join(configured);
+            if parent_candidate.is_file() {
+                return Some(parent_candidate);
+            }
         }
         #[cfg(any(test, feature = "test-isolated-config"))]
         if configured.is_relative() {

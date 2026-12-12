@@ -27,14 +27,14 @@ fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &str)
     ("ui", "", msg)
 }
 
-/// 初始化 Tauri 日志插件（`CoreRuntime::bootstrap` 侧将 `init_logger` 置为 `false` 避免双 logger 冲突）。
-pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+/// 初始化 Tauri 日志插件并写入与 `CoreRuntime.paths.log_dir` 一致的目录
+/// （在 `.setup` 内、`CoreRuntime::bootstrap` 完成旧目录迁移与日志清理后挂载）。
+pub fn init_in(log_dir: PathBuf) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
     let cfg = yezi_core::config::get_project_config();
     let max_file_size = (cfg.logging.max_single_file_mb.max(1) as u128) * 1024 * 1024;
     let keep_count = cfg.logging.rotation_keep_count.max(1);
-    let log_dir = core_log::resolve_default_log_dir(&cfg.app.effective_identifier());
 
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
     let builder = Builder::default()

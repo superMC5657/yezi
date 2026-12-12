@@ -73,7 +73,7 @@ fn gate_custom_subset_restricts_range() {
 fn resolve_license_gate_reads_compile_time_config() {
     // 门禁配置与 config.toml 基线保持一致。
     let gate = resolve_license_gate();
-    let expected = &yezi_net::config::get_project_config().license_gate;
+    let expected = yezi_model::runtime_policy::get_db_runtime_policy().license_gate;
     assert_eq!(gate.enabled, expected.enabled);
     assert_eq!(gate.allowed, expected.allowed);
     if gate.enabled {

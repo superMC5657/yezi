@@ -9,7 +9,7 @@ default-run = "yezi"
 
 [lib]
 name = "yezi_lib"
-crate-type = ["rlib"]
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "yezi"

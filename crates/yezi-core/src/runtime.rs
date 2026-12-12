@@ -153,6 +153,34 @@ pub(crate) fn resolve_log_dir_with_env(
     z_log::resolve_default_log_dir(&app.effective_identifier())
 }
 
+/// 在外部日志插件（如 Tauri `tauri-plugin-log`）挂载前执行旧目录迁移、日志目录解析与过期日志清理，
+/// 避免在迁移前固化外部 `config.toml` 或删除已被活动日志器持有的文件。
+pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
+    let app = effective_app_config(opts);
+    let _ = crate::config::set_process_channel(&app.channel);
+    let env_dir = std::env::var_os("YEZI_DATA_DIR");
+    let data_dir = resolve_app_data_dir_with_env(opts, &app, env_dir.as_deref());
+    let log_dir = resolve_log_dir_with_env(opts, &data_dir, &app, env_dir.as_deref());
+    let data_overridden = opts
+        .data_dir
+        .as_ref()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+        || crate::app_dirs::is_non_empty_os_str(env_dir.as_deref());
+    let log_overridden = opts
+        .log_dir
+        .as_ref()
+        .is_some_and(|p| !p.as_os_str().is_empty());
+    if !data_overridden {
+        crate::app_dirs::migrate_legacy_dirs_for_identifier(
+            &app.effective_identifier(),
+            true,
+            !log_overridden,
+        );
+    }
+    z_log::prune(&log_dir);
+    log_dir
+}
+
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与通道名。
 pub struct CoreRuntime {
     pub state: Arc<AppState>,
@@ -258,7 +286,7 @@ impl CoreRuntime {
             );
             let assets_dir = cache_dir.join("assets");
             let _ = db.enforce_asset_quota_lru(&assets_dir);
-            crate::github::asset_fetch::purge_dynamic_asset_dir(&data_dir);
+            crate::github::asset_fetch::purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
             // 运行期图标写入按节流触发淘汰，启动期补一次全量。
             crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));
         }
@@ -296,6 +324,7 @@ impl CoreRuntime {
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             data_dir,
+            cache_dir,
             channel: channel.clone(),
             events: Arc::clone(&events),
             signals: signals.clone(),
@@ -1046,6 +1075,7 @@ mod tests {
         let rt = CoreRuntime::bootstrap(custom_opts).unwrap();
         assert_eq!(rt.channel, cfg.app.channel);
         assert_eq!(rt.paths.cache_dir, dir.path().join("sandbox-cache"));
+        assert_eq!(rt.state.cache_dir(), dir.path().join("sandbox-cache"));
 
         // 壳层通过 BootstrapOptions::with_channel("preview") 可独立注入预览通道，不改根 config.toml。
         let preview_opts =
@@ -1174,15 +1204,19 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_purges_leftover_dynamic_asset_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let dynamic_dir = dir.path().join("cache").join("assets-dynamic");
+        let custom_cache = dir.path().join("sandbox-cache");
+        let dynamic_dir = custom_cache.join("assets-dynamic");
         std::fs::create_dir_all(&dynamic_dir).unwrap();
         let leftover = dynamic_dir.join("stale_badge.svg");
         std::fs::write(&leftover, b"<svg/>").unwrap();
 
-        let _rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        let mut opts = opts_with_dir(dir.path(), false);
+        opts.cache_dir = Some(custom_cache.clone());
+        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        assert_eq!(rt.state.cache_dir(), custom_cache);
         assert!(
             !leftover.exists() && !dynamic_dir.exists(),
-            "CoreRuntime::bootstrap must purge leftover cache/assets-dynamic files"
+            "CoreRuntime::bootstrap must purge leftover <cache_dir>/assets-dynamic files"
         );
     }
 

@@ -41,6 +41,8 @@ pub struct AppState {
     pub install_locks: crate::installer::InstallLockRegistry,
     /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析）。
     pub data_dir: PathBuf,
+    /// 实例级缓存根目录（缺省 `<data_dir>/cache`，可经 `BootstrapOptions.cache_dir` 覆写）。
+    pub cache_dir: PathBuf,
     /// 实例级生效发布通道（`"stable"` / `"preview"`）。
     pub channel: String,
     /// 实例级强类型领域事件总线。
@@ -69,6 +71,7 @@ impl AppState {
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
+            cache_dir: data_dir.join("cache"),
             data_dir,
             channel,
             events,
@@ -92,9 +95,9 @@ impl AppState {
         self.data_dir.join("icons")
     }
 
-    /// 通用缓存目录（`<data_dir>/cache`）。
+    /// 通用缓存目录（默认 `<data_dir>/cache`，优先返回 `BootstrapOptions.cache_dir` 注入目录）。
     pub fn cache_dir(&self) -> PathBuf {
-        self.data_dir.join("cache")
+        self.cache_dir.clone()
     }
 
     /// 在本实例 [`RuntimeSignals`] 任务局部作用域内执行异步逻辑，确保深层 HTTP 辅助函数把 401/配额路由到此实例。
