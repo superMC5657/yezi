@@ -169,12 +169,6 @@ pub fn app_identity(root: &Path) -> Result<AppIdentity> {
     parse_app_identity(&read_config_doc(root)?)
 }
 
-/// Read `[app].channel` from root `config.toml`.
-pub fn active_channel(root: &Path) -> Result<ReleaseChannel> {
-    let doc = read_config_doc(root)?;
-    parse_channel(config_str(&doc, "app", "channel").unwrap_or("preview"))
-}
-
 /// Run a command inheriting stdio and failing on non-zero exit.
 pub fn run_checked(cmd: &mut Command, label: &str) -> Result<()> {
     let status = cmd

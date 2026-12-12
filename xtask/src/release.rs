@@ -1,6 +1,5 @@
-use crate::workspace::{
-    active_channel, repo_root, run_capture, run_checked, workspace_version, ReleaseChannel,
-};
+use crate::latest_json::ChannelArg;
+use crate::workspace::{repo_root, run_capture, run_checked, workspace_version, ReleaseChannel};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use serde::Deserialize;
@@ -14,6 +13,9 @@ pub struct ReleaseArgs {
     /// Preflight branch, working tree, tag availability, and CI status without pushing a tag.
     #[arg(long)]
     pub dry_run: bool,
+    /// Release channel to publish (defaults to `preview` for GPUI).
+    #[arg(long, value_enum, default_value_t = ChannelArg::Preview)]
+    pub channel: ChannelArg,
     /// Override branch check (defaults to `gpui` for preview, `main` for stable).
     #[arg(long)]
     pub branch: Option<String>,
@@ -34,7 +36,7 @@ struct GhRunView {
 
 pub fn run(args: ReleaseArgs) -> Result<()> {
     let root = repo_root()?;
-    let channel = active_channel(&root)?;
+    let channel: ReleaseChannel = args.channel.into();
     let version = workspace_version(&root)?;
     let tag = format!("{}{}", channel.tag_prefix(), version);
 

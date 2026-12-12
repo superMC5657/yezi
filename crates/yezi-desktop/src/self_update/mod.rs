@@ -10,9 +10,9 @@ mod tests;
 
 pub use install::{install_verified_update, relaunch_current_app, InstallOutcome};
 pub use manifest::{
-    check_for_update, check_for_update_with, current_app_version, endpoints_for_active_channel,
-    is_newer_version, parse_semver, select_platform_asset, PendingClientUpdate, PlatformAsset,
-    TargetPlatform, UpdateManifest,
+    check_for_update, check_for_update_for_channel, check_for_update_with, current_app_version,
+    endpoints_for_active_channel, endpoints_for_channel, is_newer_version, parse_semver,
+    select_platform_asset, PendingClientUpdate, PlatformAsset, TargetPlatform, UpdateManifest,
 };
 pub use verify::{
     decode_public_key, decode_signature, download_and_verify, download_and_verify_with_pubkey,
