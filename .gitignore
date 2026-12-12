@@ -29,6 +29,7 @@ test-results/
 *.tsbuildinfo
 
 # Rust / Tauri
+/target
 src-tauri/target
 src-tauri/gen/schemas
 .env

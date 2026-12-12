@@ -1,0 +1,55 @@
+# ADR-0037: 统一核心工作区、双端薄壳与分层多 Crate 架构
+
+- **状态**: 已采纳
+- **日期**: 2026-12-12
+- **关联**: [ADR-0034](0034-unified-config-layering-and-compile-locks.md), [ADR-0035](0035-unified-installer-and-inplace-update-engine.md), [ADR-0036](0036-gpui-native-frontend-architecture.md)
+
+## 背景
+
+YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 分支）的某次分叉。随着两端迭代，分别维护两份后端源码（`main:src-tauri/src/` 与 `gpui:crates/yezi-core/src/`）带来了三类结构性问题：
+
+1. **后端行为漂移与归因困难**：人工同步不断在图标落盘、图片代理、Windows 目录解析与数据库版本号（v10/v11）上引入细微偏差；当 GPUI 出现体验问题时，难以区分源于前端还是后端漂移。
+2. **单体编译瓶颈**：近 10 万行 Rust 后端与 Tauri 过程宏（`generate_context!`、`generate_handler!`）耦合在同一 `src-tauri` Crate 内，任意小改动都会触发全量重编与重链。
+3. **跨端演进受限**：桌面专属能力（安装器、本地扫描器、自更新、窗口几何、桌面系统代理探测）与全平台通用能力（目录、详情、搜索、推荐、趋势、广场、Release 资产解析）混在单一模块树内，制约未来向 iOS / Android 扩展。
+
+## 决策
+
+### 1. 单一真相源（SSOT）与以 Tauri 为行为基线
+
+- 将 Tauri 与 GPUI 收口到同一个 Cargo Workspace，**严禁在任何分支或目录维护第二份后端逻辑**。
+- 业务算法、状态语义、目录解析（含 Windows `SHGetKnownFolderPath`）与持久化兼容一律以 `main`（Tauri 生产基线）为权威真源，吸收 `gpui` 侧经审计验证的纯解耦骨架（`CoreRuntime`、`EventHub` / `CoreEvent`、`services/facades`、结构化 `AppError`、`DownloadRegistry::snapshot` 及幂等 `v10→v11` Schema 迁移）。
+- **严禁在 `yezi-core` 及下层共享 Crate 中引入 `#[cfg(feature = "tauri")]` 或 `#[cfg(feature = "gpui")]` 条件编译分叉**。
+
+### 2. 双薄壳边界白名单（Thin Shell Contract）
+
+`src-tauri`（包名 `yezi-tauri`）与 `crates/yezi-gpui`（包名 `yezi-gpui`）作为平等的 UI 薄壳，**禁止在各自 `Cargo.toml` 中直接声明 `rusqlite` 或 `reqwest`**。壳层仅允许承载以下 6 类路径差异：
+
+1. **调用入口适配**：`src-tauri/src/commands/*.rs` 仅做 `#[tauri::command]` 参数解包与 1~5 行转发到 `CoreRuntime` 门面；`yezi-gpui` 进程内直调门面。
+2. **事件通道桥接**：共享核心统一经 `EventHub::emit(CoreEvent)` 广播；`src-tauri/src/event_bridge.rs` 单点映射为 `yezi://*` Tauri 事件（保持 Web 前端 JSON 契约零破坏）；`yezi-gpui` 直接订阅 `EventHub`。
+3. **本地资源渲染与回退**：共享核心的图标/图片网关统一落盘并返回 `AppResult<PathBuf>`；GPUI 直接读取本地路径渲染；Tauri 壳层按 CSP 契约将 `Ok(PathBuf)` 转为 `data:` URI（或 `asset://`），并在 `Err` 时按 `main` 既有行为回退原 URL。
+4. **原生窗口、系统对话框、单实例与深链入口**：`rfd` 文件选择、窗口句柄、协议注册入口归壳层，纯 URL 解析与几何校验归核心。
+5. **客户端自更新执行**：GPUI 复用 `yezi-core` 的纯 Rust minisign 自更新；Tauri 可继续沿用 `tauri-plugin-updater` 或后续切换。
+6. **启动引导与日志挂载**：共享核心经 `CoreRuntime::bootstrap(BootstrapOptions)` 引导（支持壳层注入 `data_dir`、`cache_dir`、`log_dir` 与 `init_logger` 开关），兼容桌面默认目录与未来移动端沙盒目录注入。
+
+### 3. 渐进式无环分层 Crate 架构（兼顾编译提速与移动端扩展）
+
+先以单 `yezi-core` + 双薄壳完成合并验收，再在 `yezi-core` 下方按严格 DAG 渐进拆出中粒度 Crate（双壳层零改动）：
+
+- **Layer 0 `yezi-model`**：纯类型底座（DTO、`AppError`、`CoreEvent`、`forge::coord`、`deeplink`、`config::schema`），零 IO/DB/网络依赖，用于彻底破除模块环。
+- **Layer 1 `yezi-db` & `yezi-net`**：并行编译底座；`yezi-db` 封装 SQLite（不依赖事件总线），`yezi-net` 封装 Forge HTTP 池、镜像、配置与日志（代理探测通过可插拔 Trait 隔离）。
+- **Layer 2 业务域**：
+  - `yezi-assets`（全平台通用）：Release 资产解析/排序、SHA-256 校验与纯下载通道（供桌面安装器与未来 Android `.apk` / iOS 仅下载共用）。
+  - `yezi-recommend` & `yezi-catalog`（全平台通用）：本地画像推荐、目录/详情/图标/OAuth/广场/趋势。
+- **Layer 3 装配与桌面隔离**：
+  - `yezi-core`：全平台通用 `CoreRuntime` 与门面编排层。
+  - `yezi-desktop`（纯桌面专属）：集中隔离 `installer`、`scanner`、`self_update`、`window_size` 与桌面 OS 代理探测，使 `windows-sys`、`winreg`、`xz2`、`tar` 等依赖永不进入移动端编译图。
+
+### 4. Workspace 命名与单一配置源
+
+- 仓库根 `config.toml` 与 `catalog.json` 作为前后端唯一配置/种子真源（Web 前端 `src/config/projectConfig.ts` 直接读取根 `config.toml`）。
+- 避免 Workspace 产物名冲突：Tauri 壳包名为 `yezi-tauri`、GPUI 壳包名为 `yezi-gpui`，最终发行安装包仍分别由 `tauri.conf.json` 与 `xtask bundle` 输出 `YeZi`。
+
+## 后果
+
+- **正面**：Tauri 与 GPUI 共享完全一致的后端行为，GPUI 体验问题可被确定性地隔离至前端/适配层；增量编译与多核并行编译速度显著提升；移动端核心边界在编译期即被锁定。
+- **约束**：所有业务/数据/网络/存储变更必须优先落入共享核心 Crate 并通过双壳 Workspace CI（`cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`）与架构守卫测试。
