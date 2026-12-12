@@ -8,8 +8,14 @@
 //! 收到 `Lagged` 后必须调用 `CoreRuntime::resync_snapshot` 获取权威
 //! `RuntimeSnapshot`（涵盖进行中与已终结下载任务、更新缓存、主机配额及 OAuth 用户快照）
 //! 以重建本地状态。
+//!
+//! 快照无法表达「发生过一次」的信号类事件（`OAuthExpired` / `AffinityUpdated` /
+//! `CatalogSynced` / `UpdateCheckFinished`）。[`EventHub`] 因此为它们维护单调代数账本
+//! [`SignalMarks`]：订阅端经 [`EventHub::subscribe_with_marks`] 取得与接收端起点一致的账本，
+//! 滞后时再次调用它换新接收端，并用 [`SignalMarks::missed_since`] 补发被淘汰的信号（每类折叠为最近一次）。
 
 use serde::Serialize;
+use std::sync::{Arc, Mutex, MutexGuard};
 use yezi_model::icon_meta::IconReadyPayload;
 use yezi_model::models::{
     DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload,
@@ -25,7 +31,7 @@ pub struct UpdateCheckProgress {
 }
 
 /// 更新检查完成事件载荷。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateCheckFinished {
     pub total_checked: usize,
     pub total_found: usize,
@@ -56,14 +62,62 @@ pub enum CoreEvent {
     UpdateCheckFinished(UpdateCheckFinished),
 }
 
+/// 信号类事件的单调代数账本：每类记录累计广播次数，`UpdateCheckFinished` 另存最近一次载荷。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignalMarks {
+    oauth_expired: u64,
+    affinity_updated: u64,
+    catalog_synced: u64,
+    update_check_finished: u64,
+    last_update_check: Option<UpdateCheckFinished>,
+}
+
+impl SignalMarks {
+    /// 记入一条已收到（或已广播）的事件；非信号类事件忽略。
+    pub fn observe(&mut self, event: &CoreEvent) {
+        match event {
+            CoreEvent::OAuthExpired => self.oauth_expired += 1,
+            CoreEvent::AffinityUpdated => self.affinity_updated += 1,
+            CoreEvent::CatalogSynced => self.catalog_synced += 1,
+            CoreEvent::UpdateCheckFinished(payload) => {
+                self.update_check_finished += 1;
+                self.last_update_check = Some(payload.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// 相对订阅端已见账本 `seen` 推进过的信号事件，每类折叠为最近一次。
+    pub fn missed_since(&self, seen: &SignalMarks) -> Vec<CoreEvent> {
+        let mut missed = Vec::new();
+        if self.oauth_expired > seen.oauth_expired {
+            missed.push(CoreEvent::OAuthExpired);
+        }
+        if self.affinity_updated > seen.affinity_updated {
+            missed.push(CoreEvent::AffinityUpdated);
+        }
+        if self.catalog_synced > seen.catalog_synced {
+            missed.push(CoreEvent::CatalogSynced);
+        }
+        if self.update_check_finished > seen.update_check_finished {
+            if let Some(payload) = &self.last_update_check {
+                missed.push(CoreEvent::UpdateCheckFinished(payload.clone()));
+            }
+        }
+        missed
+    }
+}
+
 /// 基于 `tokio::sync::broadcast` 的进程内强类型事件总线。
 ///
 /// 无活跃订阅者时 [`EventHub::emit`] 静默丢弃事件。订阅者滞后触发
 /// `RecvError::Lagged(n)` 时，须调用 `CoreRuntime::resync_snapshot`
-/// 重建权威快照。
+/// 重建权威快照，并经 [`EventHub::subscribe_with_marks`] 补发错过的信号类事件。
 #[derive(Debug, Clone)]
 pub struct EventHub {
     tx: tokio::sync::broadcast::Sender<CoreEvent>,
+    /// 与 `tx.send` / `tx.subscribe` 同锁更新，使订阅起点与账本严格对齐。
+    marks: Arc<Mutex<SignalMarks>>,
 }
 
 impl EventHub {
@@ -73,12 +127,30 @@ impl EventHub {
     /// 创建指定容量（最小钳制为 1）的独立事件总线实例。
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = tokio::sync::broadcast::channel(capacity.max(1));
-        Self { tx }
+        Self {
+            tx,
+            marks: Arc::default(),
+        }
     }
 
-    /// 广播一条领域事件；当前无订阅者时静默丢弃。
+    fn lock_marks(&self) -> MutexGuard<'_, SignalMarks> {
+        self.marks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 广播一条领域事件；当前无订阅者时静默丢弃（信号类事件仍记入账本）。
     pub fn emit(&self, event: CoreEvent) {
+        let mut marks = self.lock_marks();
+        marks.observe(&event);
         let _ = self.tx.send(event);
+    }
+
+    /// 订阅事件流并返回订阅起点的信号账本：之后收到的每条事件都晚于该账本。
+    /// 滞后时丢弃旧接收端并再次调用本方法，以 [`SignalMarks::missed_since`] 补发被淘汰的信号。
+    pub fn subscribe_with_marks(
+        &self,
+    ) -> (tokio::sync::broadcast::Receiver<CoreEvent>, SignalMarks) {
+        let marks = self.lock_marks();
+        (self.tx.subscribe(), marks.clone())
     }
 
     /// 订阅事件流。订阅者若收到 `RecvError::Lagged(n)`，须调用
@@ -287,6 +359,59 @@ mod tests {
             CoreEvent::UpdateItemFound(_) => "UpdateItemFound",
             CoreEvent::UpdateCheckFinished(_) => "UpdateCheckFinished",
         }
+    }
+
+    #[test]
+    fn subscribe_with_marks_replays_only_signals_evicted_by_lag() {
+        let hub = EventHub::new(2);
+        let (mut rx, mut seen) = hub.subscribe_with_marks();
+        assert_eq!(seen, SignalMarks::default());
+
+        hub.emit(CoreEvent::OAuthExpired);
+        hub.emit(CoreEvent::CatalogSynced);
+        hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+            total_checked: 3,
+            total_found: 1,
+        }));
+        hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+            total_checked: 4,
+            total_found: 2,
+        }));
+        hub.emit(CoreEvent::AffinityUpdated);
+
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        // 滞后点之后仍在缓冲中的事件由新接收端起点之前的账本覆盖，旧接收端直接丢弃。
+        let (mut fresh_rx, current) = hub.subscribe_with_marks();
+        let names: Vec<&str> = current
+            .missed_since(&seen)
+            .iter()
+            .map(event_discriminant_name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "OAuthExpired",
+                "AffinityUpdated",
+                "CatalogSynced",
+                "UpdateCheckFinished"
+            ]
+        );
+        match current.missed_since(&seen).pop() {
+            Some(CoreEvent::UpdateCheckFinished(p)) => {
+                assert_eq!((p.total_checked, p.total_found), (4, 2));
+            }
+            other => panic!("expected latest UpdateCheckFinished, got {other:?}"),
+        }
+        seen = current;
+        assert!(hub.subscribe_with_marks().1.missed_since(&seen).is_empty());
+
+        hub.emit(CoreEvent::CatalogSynced);
+        let ev = fresh_rx.try_recv().expect("fresh receiver gets new events");
+        seen.observe(&ev);
+        assert!(hub.subscribe_with_marks().1.missed_since(&seen).is_empty());
     }
 
     #[test]

@@ -25,8 +25,8 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
 `src-tauri`（包名 `yezi-tauri`）与 `crates/yezi-gpui`（包名 `yezi-gpui`）作为平等的 UI 薄壳，**禁止在各自 `Cargo.toml` 中直接声明 `rusqlite` 或 `reqwest`**。壳层仅允许承载以下 6 类路径差异：
 
 1. **调用入口适配**：`src-tauri/src/commands.rs` 仅做 `#[tauri::command]` 参数解包与薄转发到 `yezi-core::services`；`yezi-gpui` 进程内经 `CoreRuntime` 门面调用。
-2. **事件通道桥接**：共享核心统一经 `EventHub::emit(CoreEvent)` 广播；`src-tauri/src/event_bridge.rs` 单点映射为 `yezi://*` Tauri 事件（`yezi://icon-ready` 保持原远端 URL 契约，滞后时经 `CoreRuntime::resync_snapshot` 重同步）；`yezi-gpui` 直接订阅 `EventHub`。
-3. **本地资源渲染与回退**：共享核心的图标/图片网关统一落盘并返回 `AppResult<PathBuf>`；GPUI 直接读取本地路径渲染；Tauri 壳层在 `src-tauri/src/icon_codec.rs` 内按目录白名单（`icons_dir` / `cache_dir`）将本地文件编码为 `data:` URI，并在 `Err` 时按基线行为回退原 URL。
+2. **事件通道桥接**：共享核心统一经 `EventHub::emit(CoreEvent)` 广播；`src-tauri/src/event_bridge.rs` 单点映射为 `yezi://*` Tauri 事件（`yezi://icon-ready` 载荷 `icon` 为远端 URL；滞后时换新接收端，按 `EventHub::subscribe_with_marks` 的 `SignalMarks` 补发被淘汰的信号类事件，并经 `CoreRuntime::resync_snapshot` 重推下载、配额与更新缓存）；`yezi-gpui` 直接订阅 `EventHub`。
+3. **本地资源渲染与回退**：共享核心的图标/图片网关统一落盘并返回 `AppResult<PathBuf>`；GPUI 直接读取本地路径渲染；Tauri 壳层在 `src-tauri/src/icon_codec.rs` 内按目录白名单（`icons_dir` / `cache_dir`）将本地文件编码为 `data:` URI，落盘或编码失败时返回原 URL；`canonicalize`、读文件与 base64 编码在阻塞线程池执行，不占用异步运行时。
 4. **原生窗口、系统对话框、单实例与深链入口**：`rfd` 文件选择、窗口句柄、协议注册入口归壳层，纯 URL 解析与几何校验归核心。
 5. **客户端自更新执行**：GPUI 复用 `yezi-core` 的纯 Rust minisign 自更新（按生效通道拉取 `latest-preview*.json` 或 `latest*.json`）；Tauri 沿用 `tauri-plugin-updater`。
 6. **启动引导与日志挂载**：共享核心经 `CoreRuntime::bootstrap(BootstrapOptions)` 引导（支持壳层注入 `channel`、`data_dir`、`cache_dir`、`log_dir` 与 `init_logger` 开关），兼容桌面默认目录、双通道隔离与移动端沙盒目录注入。

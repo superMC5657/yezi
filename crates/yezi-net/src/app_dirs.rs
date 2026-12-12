@@ -216,9 +216,10 @@ pub fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
     )
 }
 
-/// 按当前编译配置解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）。
+/// 按当前进程生效通道解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）；
+/// 不读取外部 `config.toml`，因此不会提前冻结全局配置。
 pub fn resolve_default_app_data_dir() -> PathBuf {
-    resolve_platform_app_data_dir(&crate::config::get_project_config().app)
+    resolve_platform_app_data_dir(&crate::config::active_process_app_config())
 }
 
 /// 按 OS 与应用标识解析默认日志目录（`<配置目录>/logs`）。

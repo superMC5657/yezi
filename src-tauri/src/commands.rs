@@ -35,6 +35,38 @@ use yezi_core::{AppError, AppResult};
 
 type Rt<'a> = State<'a, Arc<CoreRuntime>>;
 
+/// 在阻塞线程池执行同步闭包（SQLite / 文件 IO / 系统对话框），避免占用异步运行时工作线程。
+async fn blocking<R, F>(f: F) -> AppResult<R>
+where
+    F: FnOnce() -> AppResult<R> + Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
+}
+
+/// 在阻塞线程池内将核心返回值中位于 `icons_dir` 的本地图标路径编码为 `data:` URI
+/// （canonicalize、读文件与 base64 均为同步 IO）。
+async fn with_icons<T, F>(rt: &CoreRuntime, mut value: T, adapt: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut T, &Path) + Send + 'static,
+{
+    let icons_dir = rt.state.icons_dir();
+    blocking(move || {
+        adapt(&mut value, &icons_dir);
+        Ok(value)
+    })
+    .await
+}
+
+fn adapt_optional_summaries(rows: &mut [Option<AppSummary>], icons_dir: &Path) {
+    for row in rows.iter_mut().flatten() {
+        icon_codec::adapt_summary(row, icons_dir);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Catalog custom & sync
 // ---------------------------------------------------------------------------
@@ -112,11 +144,8 @@ pub async fn get_app_details(
     id: String,
     force_refresh: Option<bool>,
 ) -> AppResult<AppDetail> {
-    let mut detail =
-        services::get_app_details(&rt.state, id, force_refresh.unwrap_or(false)).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_detail(&mut detail, &icons_dir);
-    Ok(detail)
+    let detail = services::get_app_details(&rt.state, id, force_refresh.unwrap_or(false)).await?;
+    with_icons(&rt, detail, icon_codec::adapt_detail).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -133,12 +162,8 @@ pub async fn get_cached_app_details_batch(
     rt: Rt<'_>,
     ids: Vec<String>,
 ) -> AppResult<Vec<Option<AppSummary>>> {
-    let mut rows = services::get_cached_app_details_batch(&rt.state, ids).await?;
-    let icons_dir = rt.state.icons_dir();
-    for row in rows.iter_mut().flatten() {
-        icon_codec::adapt_summary(row, &icons_dir);
-    }
-    Ok(rows)
+    let rows = services::get_cached_app_details_batch(&rt.state, ids).await?;
+    with_icons(&rt, rows, |rows, dir| adapt_optional_summaries(rows, dir)).await
 }
 
 #[tauri::command]
@@ -148,14 +173,13 @@ pub async fn get_confirmed_icons_batch(
 ) -> AppResult<Vec<Option<String>>> {
     let icons = services::get_confirmed_icons_batch(&rt.state, ids).await?;
     let icons_dir = rt.state.icons_dir();
-    tokio::task::spawn_blocking(move || {
-        icons
+    blocking(move || {
+        Ok(icons
             .into_iter()
             .map(|opt| opt.and_then(|icon| icon_codec::confirmed_icon_to_string(icon, &icons_dir)))
-            .collect()
+            .collect())
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -163,12 +187,13 @@ pub async fn get_repo_cards_batch(
     rt: Rt<'_>,
     ids: Vec<String>,
 ) -> AppResult<Vec<Option<HydratedRepoCard>>> {
-    let mut cards = services::get_repo_cards_batch(&rt.state, ids).await?;
-    let icons_dir = rt.state.icons_dir();
-    for card in cards.iter_mut().flatten() {
-        icon_codec::adapt_repo_card(card, &icons_dir);
-    }
-    Ok(cards)
+    let cards = services::get_repo_cards_batch(&rt.state, ids).await?;
+    with_icons(&rt, cards, |cards, dir| {
+        for card in cards.iter_mut().flatten() {
+            icon_codec::adapt_repo_card(card, dir);
+        }
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -176,13 +201,14 @@ pub async fn resolve_collection_apps(
     rt: Rt<'_>,
     app_ids: Vec<String>,
 ) -> AppResult<Vec<AppSummary>> {
-    let mut apps = services::resolve_collection_apps(&rt.state, app_ids).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_summaries(&mut apps, &icons_dir);
-    Ok(apps)
+    let apps = services::resolve_collection_apps(&rt.state, app_ids).await?;
+    with_icons(&rt, apps, |apps, dir| {
+        icon_codec::adapt_summaries(apps, dir)
+    })
+    .await
 }
 
-/// Tauri 壳层图片与动态徽章代理：复用 `yezi-core` 落盘，成功转 `data:` URI，失败按基线策略回退原 URL。
+/// Tauri 壳层图片与动态徽章代理：复用 `yezi-core` 落盘，成功转 `data:` URI，落盘或编码失败时返回原 URL。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn fetch_or_cache_asset_url(
     rt: Rt<'_>,
@@ -193,12 +219,10 @@ pub async fn fetch_or_cache_asset_url(
     let cache_dir = rt.state.cache_dir();
     match services::fetch_or_cache_asset(&rt.state, url, app_id).await {
         Ok(path) => {
-            let uri = tokio::task::spawn_blocking(move || {
-                icon_codec::path_to_data_uri_in_dir(&path, &cache_dir)
-            })
-            .await
-            .ok()
-            .flatten();
+            let uri = blocking(move || Ok(icon_codec::path_to_data_uri_in_dir(&path, &cache_dir)))
+                .await
+                .ok()
+                .flatten();
             Ok(uri.unwrap_or(fallback))
         }
         Err(_) => Ok(fallback),
@@ -226,7 +250,7 @@ pub async fn get_similar_apps(
     description_en: Option<String>,
     limit: Option<usize>,
 ) -> AppResult<SimilarAppsResponse> {
-    let mut res = services::get_similar_apps(
+    let res = services::get_similar_apps(
         &rt.state,
         app_id,
         name,
@@ -237,9 +261,7 @@ pub async fn get_similar_apps(
         limit,
     )
     .await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_similar_apps(&mut res, &icons_dir);
-    Ok(res)
+    with_icons(&rt, res, icon_codec::adapt_similar_apps).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -251,15 +273,13 @@ pub async fn get_category_apps(
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeedPage> {
     let state = Arc::clone(&rt.state);
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let mut page_res =
             services::get_category_apps(&state, category, page, per_page, allowed_ids)?;
-        let icons_dir = state.icons_dir();
-        icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
+        icon_codec::adapt_feed_page(&mut page_res, &state.icons_dir());
         Ok(page_res)
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -277,15 +297,13 @@ pub async fn get_latest_catalog_apps(
         max_days: max_days.or(since_days),
     };
     let state = Arc::clone(&rt.state);
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let mut page_res =
             services::get_latest_catalog_apps(&state, window, page, per_page, allowed_ids)?;
-        let icons_dir = state.icons_dir();
-        icon_codec::adapt_feed_page(&mut page_res, &icons_dir);
+        icon_codec::adapt_feed_page(&mut page_res, &state.icons_dir());
         Ok(page_res)
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -295,10 +313,11 @@ pub async fn search_apps(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> AppResult<Vec<AppSummary>> {
-    let mut apps = services::search_apps(&rt.state, query, limit, offset).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_summaries(&mut apps, &icons_dir);
-    Ok(apps)
+    let apps = services::search_apps(&rt.state, query, limit, offset).await?;
+    with_icons(&rt, apps, |apps, dir| {
+        icon_codec::adapt_summaries(apps, dir)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -310,7 +329,7 @@ pub async fn search_apps_online(
     per_page: Option<u32>,
     force_refresh: Option<bool>,
 ) -> AppResult<OnlineSearchResult> {
-    let mut res = services::search_apps_online(
+    let res = services::search_apps_online(
         &rt.state,
         query,
         search_id,
@@ -319,9 +338,7 @@ pub async fn search_apps_online(
         force_refresh.unwrap_or(false),
     )
     .await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_online_search(&mut res, &icons_dir);
-    Ok(res)
+    with_icons(&rt, res, icon_codec::adapt_online_search).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -331,14 +348,10 @@ pub async fn enrich_trend_repos(
     board: Option<String>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<Option<AppSummary>>> {
-    let mut rows =
+    let rows =
         services::enrich_trend_repos(&rt.state, repos, board, force_refresh.unwrap_or(false))
             .await?;
-    let icons_dir = rt.state.icons_dir();
-    for row in rows.iter_mut().flatten() {
-        icon_codec::adapt_summary(row, &icons_dir);
-    }
-    Ok(rows)
+    with_icons(&rt, rows, |rows, dir| adapt_optional_summaries(rows, dir)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +371,7 @@ pub async fn list_github_starred(
     per_page: Option<u32>,
     force_refresh: Option<bool>,
 ) -> AppResult<StarredPageResult> {
-    let mut res = services::list_github_starred(
+    let res = services::list_github_starred(
         &rt.state,
         username,
         page,
@@ -366,9 +379,7 @@ pub async fn list_github_starred(
         force_refresh.unwrap_or(false),
     )
     .await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_starred_page(&mut res, &icons_dir);
-    Ok(res)
+    with_icons(&rt, res, icon_codec::adapt_starred_page).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -435,10 +446,11 @@ pub fn record_app_view(rt: Rt<'_>, app_id: String) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn get_recently_viewed_apps(rt: Rt<'_>) -> AppResult<Vec<RecentlyViewedApp>> {
-    let mut items = services::get_recently_viewed_apps(&rt.state).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_recently_viewed(&mut items, &icons_dir);
-    Ok(items)
+    let items = services::get_recently_viewed_apps(&rt.state).await?;
+    with_icons(&rt, items, |items, dir| {
+        icon_codec::adapt_recently_viewed(items, dir)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -484,9 +496,9 @@ pub async fn export_backup_file(
 ) -> AppResult<Option<String>> {
     let safe_name = services::validate_export_file_name(&file_name)?;
     let default_dir = rt.paths.log_dir.clone();
-    std::fs::create_dir_all(&default_dir)?;
 
-    tokio::task::spawn_blocking(move || -> AppResult<Option<String>> {
+    blocking(move || {
+        std::fs::create_dir_all(&default_dir)?;
         let picked = rfd::FileDialog::new()
             .set_directory(&default_dir)
             .set_file_name(&safe_name)
@@ -499,7 +511,6 @@ pub async fn export_backup_file(
         Ok(Some(saved))
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -531,12 +542,10 @@ pub async fn get_or_fetch_icon(
             &rt.state, app_id, remote_url,
         ))
         .await?;
-    let uri = tokio::task::spawn_blocking(move || {
-        icon_codec::path_to_data_uri_in_dir(&hit.path, &icons_dir)
-    })
-    .await
-    .ok()
-    .flatten();
+    let uri = blocking(move || Ok(icon_codec::path_to_data_uri_in_dir(&hit.path, &icons_dir)))
+        .await
+        .ok()
+        .flatten();
     Ok(uri.unwrap_or_default())
 }
 
@@ -547,9 +556,7 @@ pub async fn cycle_app_icon(rt: Rt<'_>, app_id: String) -> AppResult<TauriIconCy
         .state
         .scope(yezi_core::icons::cycle_app_icon(&rt.state, app_id))
         .await?;
-    tokio::task::spawn_blocking(move || TauriIconCycleResult::from_core(res, &icons_dir))
-        .await
-        .map_err(|e| AppError::new(e.to_string()))
+    blocking(move || Ok(TauriIconCycleResult::from_core(res, &icons_dir))).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -564,9 +571,7 @@ pub async fn restore_or_fetch_icon_cycle(
             &rt.state, app_id,
         ))
         .await?;
-    tokio::task::spawn_blocking(move || TauriIconCycleResult::from_core(res, &icons_dir))
-        .await
-        .map_err(|e| AppError::new(e.to_string()))
+    blocking(move || Ok(TauriIconCycleResult::from_core(res, &icons_dir))).await
 }
 
 // ---------------------------------------------------------------------------
@@ -655,10 +660,8 @@ pub async fn get_launchpad_feed(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
 ) -> AppResult<LaunchpadFeedResponse> {
-    let mut feed = services::get_launchpad_feed(&rt.state, force_refresh.unwrap_or(false)).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_launchpad_feed(&mut feed, &icons_dir);
-    Ok(feed)
+    let feed = services::get_launchpad_feed(&rt.state, force_refresh.unwrap_or(false)).await?;
+    with_icons(&rt, feed, icon_codec::adapt_launchpad_feed).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -863,14 +866,12 @@ pub async fn get_featured_page(
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeaturedPage> {
     let state = Arc::clone(&rt.state);
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let mut page = services::get_featured_page(&state, visit_seed, allowed_ids)?;
-        let icons_dir = state.icons_dir();
-        icon_codec::adapt_featured_page(&mut page, &icons_dir);
+        icon_codec::adapt_featured_page(&mut page, &state.icons_dir());
         Ok(page)
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -953,7 +954,7 @@ pub async fn select_folder(
     default_path: Option<String>,
     title: Option<String>,
 ) -> AppResult<Option<String>> {
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let dialog_title = title.unwrap_or_else(|| "选择目录".to_string());
         let mut dialog = rfd::FileDialog::new().set_title(&dialog_title);
         if let Some(ref path_str) = default_path {
@@ -962,12 +963,11 @@ pub async fn select_folder(
                 dialog = dialog.set_directory(&expanded);
             }
         }
-        dialog
+        Ok(dialog
             .pick_folder()
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| p.to_string_lossy().to_string()))
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))
 }
 
 #[tauri::command]
@@ -1042,10 +1042,11 @@ pub async fn check_for_updates(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
 ) -> AppResult<Vec<UpdateItem>> {
-    let mut items = services::check_for_updates(&rt.state, force_refresh.unwrap_or(false)).await?;
-    let icons_dir = rt.state.icons_dir();
-    icon_codec::adapt_update_items(&mut items, &icons_dir);
-    Ok(items)
+    let items = services::check_for_updates(&rt.state, force_refresh.unwrap_or(false)).await?;
+    with_icons(&rt, items, |items, dir| {
+        icon_codec::adapt_update_items(items, dir)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1059,14 +1060,12 @@ pub async fn check_watched_updates(
 #[tauri::command]
 pub async fn get_cached_updates(rt: Rt<'_>) -> AppResult<Vec<UpdateItem>> {
     let state = Arc::clone(&rt.state);
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let mut items = services::get_cached_updates(&state)?;
-        let icons_dir = state.icons_dir();
-        icon_codec::adapt_update_items(&mut items, &icons_dir);
+        icon_codec::adapt_update_items(&mut items, &state.icons_dir());
         Ok(items)
     })
     .await
-    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
