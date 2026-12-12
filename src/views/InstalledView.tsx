@@ -524,44 +524,42 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                   align="right"
                   width={196}
                 >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', width: '100%' }}>
-                    {onScanSystemApps && (
-                      <ManageMenuItem
-                        icon={<ScanLine size={13} strokeWidth={1.5} />}
-                        label={t('installed.scan_local_apps')}
-                        title={t('installed.scan_local_tooltip')}
-                        onClick={() => {
-                          setIsHeaderMenuOpen(false);
-                          onScanSystemApps();
-                        }}
-                      />
-                    )}
+                  {onScanSystemApps && (
+                    <ManageMenuItem
+                      icon={<ScanLine size={13} strokeWidth={1.5} />}
+                      label={t('installed.scan_local_apps')}
+                      title={t('installed.scan_local_tooltip')}
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        onScanSystemApps();
+                      }}
+                    />
+                  )}
 
-                    {onOpenRules && (
-                      <ManageMenuItem
-                        icon={<Shield size={13} strokeWidth={1.5} />}
-                        label={t('installed.rules')}
-                        title={t('installed.rules_tooltip')}
-                        trailing={<CountBadge value={effectiveRulesCount} hideZero />}
-                        onClick={() => {
-                          setIsHeaderMenuOpen(false);
-                          onOpenRules();
-                        }}
-                      />
-                    )}
+                  {onOpenRules && (
+                    <ManageMenuItem
+                      icon={<Shield size={13} strokeWidth={1.5} />}
+                      label={t('installed.rules')}
+                      title={t('installed.rules_tooltip')}
+                      trailing={<CountBadge value={effectiveRulesCount} hideZero />}
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        onOpenRules();
+                      }}
+                    />
+                  )}
 
-                    {shareableApps.length > 0 && (
-                      <ManageMenuItem
-                        icon={<Share2 size={13} strokeWidth={1.5} />}
-                        label={t('installed.share_collection')}
-                        title={t('installed.share_collection_tooltip')}
-                        onClick={() => {
-                          setIsHeaderMenuOpen(false);
-                          setIsShareModalOpen(true);
-                        }}
-                      />
-                    )}
-                  </div>
+                  {shareableApps.length > 0 && (
+                    <ManageMenuItem
+                      icon={<Share2 size={13} strokeWidth={1.5} />}
+                      label={t('installed.share_collection')}
+                      title={t('installed.share_collection_tooltip')}
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        setIsShareModalOpen(true);
+                      }}
+                    />
+                  )}
                 </FlyoutMenu>
               </div>
             )}

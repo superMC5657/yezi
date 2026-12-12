@@ -227,137 +227,135 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
         </button>
 
         <FlyoutMenu isOpen={isMenuOpen} onClose={onCloseMenu} align="right" width={210}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', width: '100%' }}>
-            {u && (
-              <ManageMenuItem
-                icon={<Play size={13} strokeWidth={1.5} />}
-                label={t('installed.launch')}
-                title={t('installed.launch_tooltip')}
-                onClick={() => {
-                  onCloseMenu();
-                  onLaunch(app.app_id);
-                }}
-              />
-            )}
-
-            {onOpenDetail && (
-              <ManageMenuItem
-                icon={<ExternalLink size={13} strokeWidth={1.5} />}
-                label={t('installed.view_details')}
-                onClick={() => {
-                  onCloseMenu();
-                  onOpenDetail(app.app_id);
-                }}
-              />
-            )}
-
-            {app.install_path && onCopyPath && (
-              <ManageMenuItem
-                icon={<Copy size={13} strokeWidth={1.5} />}
-                label={t('installed.copy_path_menu')}
-                onClick={() => {
-                  onCloseMenu();
-                  onCopyPath(app.app_id, app.install_path);
-                }}
-              />
-            )}
-
-            {canEditVersion && (
-              <ManageMenuItem
-                icon={<Pencil size={13} strokeWidth={1.5} />}
-                label={app.version.trim() ? t('installed.edit_version') : t('installed.set_version')}
-                title={t('installed.edit_version_tooltip')}
-                disabled={isProbingVersion || isEditingVersion}
-                onClick={() => {
-                  onCloseMenu();
-                  onEditVersion?.(app.app_id);
-                }}
-              />
-            )}
-
-            {canProbeVersion && (
-              <ManageMenuItem
-                icon={<Search size={13} strokeWidth={1.5} />}
-                label={
-                  isProbingVersion
-                    ? t('installed.probing_version')
-                    : app.version.trim()
-                      ? t('installed.reprobe_version')
-                      : t('installed.probe_version')
-                }
-                title={t('installed.probe_version_tooltip')}
-                disabled={isProbingVersion}
-                onClick={() => {
-                  onCloseMenu();
-                  onTriggerProbeVersion?.(app.app_id);
-                }}
-              />
-            )}
-
-            {hasNavItems && hasRuleItems && <div className="flyout-divider" />}
-
-            {u?.onSkip && (
-              <ManageMenuItem
-                icon={<SkipForward size={13} strokeWidth={1.5} />}
-                label={t('installed.skip_version')}
-                title={t('installed.skip_version_tooltip')}
-                onClick={async () => {
-                  onCloseMenu();
-                  await u.onSkip?.();
-                }}
-              />
-            )}
-
-            {onToggleRuleFrozen && (
-              <ManageMenuItem
-                icon={isFrozen ? <Unlock size={13} strokeWidth={1.5} /> : <Lock size={13} strokeWidth={1.5} />}
-                label={isFrozen ? t('installed.unlock_version') : t('installed.lock_version')}
-                badge={isFrozen ? t('installed.locked') : undefined}
-                title={isFrozen ? t('installed.unlock_version_tooltip') : t('installed.lock_version_tooltip')}
-                onClick={async () => {
-                  onCloseMenu();
-                  await onToggleRuleFrozen(app.app_id, !isFrozen);
-                }}
-              />
-            )}
-
-            {onToggleRuleHidden && (
-              <ManageMenuItem
-                icon={isHidden ? <Eye size={13} strokeWidth={1.5} /> : <EyeOff size={13} strokeWidth={1.5} />}
-                label={isHidden ? t('installed.unhide_app') : t('installed.hide_app')}
-                badge={isHidden ? t('installed.hidden') : undefined}
-                title={isHidden ? t('installed.unhide_app_tooltip') : t('installed.hide_app_tooltip')}
-                onClick={async () => {
-                  onCloseMenu();
-                  await onToggleRuleHidden(app.app_id, !isHidden);
-                }}
-              />
-            )}
-
-            <div className="flyout-divider" />
-
+          {u && (
             <ManageMenuItem
-              icon={<Trash2 size={13} strokeWidth={1.5} />}
-              label={t('installed.uninstall')}
-              danger
-              title={t('installed.uninstall_tooltip')}
+              icon={<Play size={13} strokeWidth={1.5} />}
+              label={t('installed.launch')}
+              title={t('installed.launch_tooltip')}
               onClick={() => {
                 onCloseMenu();
-                onTriggerUninstall(app.app_id);
+                onLaunch(app.app_id);
               }}
             />
+          )}
 
+          {onOpenDetail && (
             <ManageMenuItem
-              icon={<MinusCircle size={13} strokeWidth={1.5} />}
-              label={t('installed.unmanage')}
-              danger
-              title={t('installed.unmanage_tooltip')}
+              icon={<ExternalLink size={13} strokeWidth={1.5} />}
+              label={t('installed.view_details')}
               onClick={() => {
                 onCloseMenu();
-                onTriggerUnmanage(app.app_id);
+                onOpenDetail(app.app_id);
               }}
             />
-          </div>
+          )}
+
+          {app.install_path && onCopyPath && (
+            <ManageMenuItem
+              icon={<Copy size={13} strokeWidth={1.5} />}
+              label={t('installed.copy_path_menu')}
+              onClick={() => {
+                onCloseMenu();
+                onCopyPath(app.app_id, app.install_path);
+              }}
+            />
+          )}
+
+          {canEditVersion && (
+            <ManageMenuItem
+              icon={<Pencil size={13} strokeWidth={1.5} />}
+              label={app.version.trim() ? t('installed.edit_version') : t('installed.set_version')}
+              title={t('installed.edit_version_tooltip')}
+              disabled={isProbingVersion || isEditingVersion}
+              onClick={() => {
+                onCloseMenu();
+                onEditVersion?.(app.app_id);
+              }}
+            />
+          )}
+
+          {canProbeVersion && (
+            <ManageMenuItem
+              icon={<Search size={13} strokeWidth={1.5} />}
+              label={
+                isProbingVersion
+                  ? t('installed.probing_version')
+                  : app.version.trim()
+                    ? t('installed.reprobe_version')
+                    : t('installed.probe_version')
+              }
+              title={t('installed.probe_version_tooltip')}
+              disabled={isProbingVersion}
+              onClick={() => {
+                onCloseMenu();
+                onTriggerProbeVersion?.(app.app_id);
+              }}
+            />
+          )}
+
+          {hasNavItems && hasRuleItems && <div className="flyout-divider" />}
+
+          {u?.onSkip && (
+            <ManageMenuItem
+              icon={<SkipForward size={13} strokeWidth={1.5} />}
+              label={t('installed.skip_version')}
+              title={t('installed.skip_version_tooltip')}
+              onClick={async () => {
+                onCloseMenu();
+                await u.onSkip?.();
+              }}
+            />
+          )}
+
+          {onToggleRuleFrozen && (
+            <ManageMenuItem
+              icon={isFrozen ? <Unlock size={13} strokeWidth={1.5} /> : <Lock size={13} strokeWidth={1.5} />}
+              label={isFrozen ? t('installed.unlock_version') : t('installed.lock_version')}
+              badge={isFrozen ? t('installed.locked') : undefined}
+              title={isFrozen ? t('installed.unlock_version_tooltip') : t('installed.lock_version_tooltip')}
+              onClick={async () => {
+                onCloseMenu();
+                await onToggleRuleFrozen(app.app_id, !isFrozen);
+              }}
+            />
+          )}
+
+          {onToggleRuleHidden && (
+            <ManageMenuItem
+              icon={isHidden ? <Eye size={13} strokeWidth={1.5} /> : <EyeOff size={13} strokeWidth={1.5} />}
+              label={isHidden ? t('installed.unhide_app') : t('installed.hide_app')}
+              badge={isHidden ? t('installed.hidden') : undefined}
+              title={isHidden ? t('installed.unhide_app_tooltip') : t('installed.hide_app_tooltip')}
+              onClick={async () => {
+                onCloseMenu();
+                await onToggleRuleHidden(app.app_id, !isHidden);
+              }}
+            />
+          )}
+
+          <div className="flyout-divider" />
+
+          <ManageMenuItem
+            icon={<Trash2 size={13} strokeWidth={1.5} />}
+            label={t('installed.uninstall')}
+            danger
+            title={t('installed.uninstall_tooltip')}
+            onClick={() => {
+              onCloseMenu();
+              onTriggerUninstall(app.app_id);
+            }}
+          />
+
+          <ManageMenuItem
+            icon={<MinusCircle size={13} strokeWidth={1.5} />}
+            label={t('installed.unmanage')}
+            danger
+            title={t('installed.unmanage_tooltip')}
+            onClick={() => {
+              onCloseMenu();
+              onTriggerUnmanage(app.app_id);
+            }}
+          />
         </FlyoutMenu>
       </div>
     </div>
