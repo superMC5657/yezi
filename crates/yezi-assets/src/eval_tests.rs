@@ -12,7 +12,7 @@ fn mk_raw<'a>(items: &[(&'a str, u64)]) -> Vec<RawAsset<'a>> {
         .collect()
 }
 
-fn find_asset<'a>(res: &'a AnalyzedRelease, name: &str) -> &'a crate::models::ReleaseAsset {
+fn find_asset<'a>(res: &'a AnalyzedRelease, name: &str) -> &'a yezi_model::models::ReleaseAsset {
     res.assets
         .iter()
         .find(|a| a.name == name)
@@ -737,9 +737,9 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
     assert_eq!(analyzed.platforms, vec!["macos"]);
     assert_eq!(find_asset(&analyzed, "CoolApp-1.0-x64.zip").os, "macos");
 
-    let mut raw_models: Vec<crate::models::ReleaseAsset> = raw
+    let mut raw_models: Vec<yezi_model::models::ReleaseAsset> = raw
         .iter()
-        .map(|r| crate::models::ReleaseAsset {
+        .map(|r| yezi_model::models::ReleaseAsset {
             name: r.name.to_string(),
             download_url: r.download_url.to_string(),
             size_bytes: r.size_bytes,
@@ -776,8 +776,8 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
         SizeGate::Strict
     );
 
-    let mut detail = crate::models::AppDetail {
-        core: crate::models::AppCore {
+    let mut detail = yezi_model::models::AppDetail {
+        core: yezi_model::models::AppCore {
             id: "gitlab:inkscape/inkscape".to_string(),
             name: "Inkscape".to_string(),
             description_en: None,
@@ -807,7 +807,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
         readme_markdown: String::new(),
         readme_variants: None,
         releases: vec![
-            crate::models::ReleaseAsset {
+            yezi_model::models::ReleaseAsset {
                 name: "Inkscape-1.4-x86_64.AppImage".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-x86_64.AppImage".to_string(),
                 size_bytes: 0,
@@ -817,7 +817,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 kind: String::new(),
                 recommended: false,
             },
-            crate::models::ReleaseAsset {
+            yezi_model::models::ReleaseAsset {
                 name: "Inkscape-1.4-stub.exe".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-stub.exe".to_string(),
                 size_bytes: 512,
@@ -833,7 +833,14 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
         is_private: false,
     };
 
-    crate::github::detail_assets::heal_cached_detail(&mut detail, None);
+    let size_gate = size_gate_for_app(&detail.core.id, detail.core.forge.as_deref());
+    let deduced = heal_release_assets_with_gate(
+        &mut detail.releases,
+        &detail.core.repo,
+        TargetHost::current(),
+        size_gate,
+    );
+    detail.core.platforms = deduced;
     assert_eq!(detail.releases.len(), 1);
     assert_eq!(detail.releases[0].name, "Inkscape-1.4-x86_64.AppImage");
     assert_eq!(detail.core.platforms, vec!["linux"]);
@@ -869,9 +876,7 @@ fn windows_standalone_exe_disambiguation_across_stage1_and_stage2() {
 
 #[test]
 fn lightweight_windows_setup_exe_above_configured_500kb_gate_is_detected() {
-    let min_bytes = crate::config::ProjectConfig::default()
-        .limits
-        .installer_min_size_bytes();
+    let min_bytes = crate::installer_min_size_bytes();
 
     let raw = mk_raw(&[
         ("WinThumbsPreloader-1.0.1-setup.exe", min_bytes + 120 * 1024),

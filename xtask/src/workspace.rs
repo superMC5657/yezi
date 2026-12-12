@@ -8,7 +8,15 @@ pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";
 pub const MAIN_BINARY_NAME: &str = "yezi";
 pub const DEB_PACKAGE_NAME: &str = "ye-zi";
 pub const COPYRIGHT: &str = "Copyright (c) superMC. Licensed under GPL-3.0-only.";
-pub const WORKSPACE_PACKAGES: &[&str] = &["yezi-core", "yezi-gpui", "yezi-tauri", "xtask"];
+pub const WORKSPACE_PACKAGES: &[&str] = &[
+    "yezi-model",
+    "yezi-assets",
+    "yezi-scanner",
+    "yezi-core",
+    "yezi-gpui",
+    "yezi-tauri",
+    "xtask",
+];
 
 /// Resolve the repository root from `CARGO_MANIFEST_DIR` (preferred) or cwd.
 pub fn repo_root() -> Result<PathBuf> {

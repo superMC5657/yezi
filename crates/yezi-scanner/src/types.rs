@@ -1,5 +1,5 @@
-use crate::github::CatalogItem;
 use serde::{Deserialize, Serialize};
+use yezi_model::CatalogItem;
 
 /// 发现来源枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,7 +391,7 @@ fn default_search_subdirs() -> Vec<String> {
 
 /// 当前 Unix 秒级时间戳。
 pub(crate) fn now_secs() -> i64 {
-    crate::now_secs()
+    yezi_model::now_secs()
 }
 
 impl From<&CatalogItem> for ScanConfig {

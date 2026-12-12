@@ -3,10 +3,25 @@ use super::single::{
     SingleClassification,
 };
 use super::vocab::{DetectedArch, DetectedOs, OsConfidence};
-use crate::forge::{ForgeType, RepositoryUrlParser};
-use crate::github::models::GitHubAssetResponse;
-use crate::installer::AssetKind;
-use crate::models::ReleaseAsset;
+use std::sync::atomic::{AtomicU64, Ordering};
+use yezi_model::coord::{ForgeType, RepositoryUrlParser};
+use yezi_model::models::ReleaseAsset;
+use yezi_model::{AssetKind, GitHubAssetResponse};
+
+/// 默认安装包最小体积门禁（500 KiB）；运行期可由配置中枢经 [`set_installer_min_size_bytes`] 覆写。
+pub const DEFAULT_INSTALLER_MIN_SIZE_BYTES: u64 = 500 * 1024;
+
+static INSTALLER_MIN_SIZE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_INSTALLER_MIN_SIZE_BYTES);
+
+/// 同步配置层解析出的安装包最小体积门禁字节数。
+pub fn set_installer_min_size_bytes(bytes: u64) {
+    INSTALLER_MIN_SIZE_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+/// 读取当前生效的安装包最小体积门禁字节数。
+pub fn installer_min_size_bytes() -> u64 {
+    INSTALLER_MIN_SIZE_BYTES.load(Ordering::Relaxed)
+}
 use std::collections::{HashMap, HashSet};
 
 /// 原始 Release 资产输入（未过滤的完整列表，保留 `.blockmap`/`.yml`/`.sig` 供 Stage 2 推理使用）。
@@ -30,7 +45,7 @@ impl<'a> RawAsset<'a> {
         assets.iter().map(Self::from_release_asset).collect()
     }
 
-    pub(crate) fn from_github_asset(asset: &'a GitHubAssetResponse) -> Self {
+    pub fn from_github_asset(asset: &'a GitHubAssetResponse) -> Self {
         Self {
             name: asset.name.as_str(),
             download_url: asset.browser_download_url.as_str(),
@@ -38,7 +53,7 @@ impl<'a> RawAsset<'a> {
         }
     }
 
-    pub(crate) fn from_github_assets(assets: &'a [GitHubAssetResponse]) -> Vec<Self> {
+    pub fn from_github_assets(assets: &'a [GitHubAssetResponse]) -> Vec<Self> {
         assets.iter().map(Self::from_github_asset).collect()
     }
 }
@@ -54,12 +69,7 @@ pub enum SizeGate {
 
 impl SizeGate {
     pub(crate) fn allows(self, size_bytes: u64) -> bool {
-        self.allows_with_min(
-            size_bytes,
-            crate::config::get_project_config()
-                .limits
-                .installer_min_size_bytes(),
-        )
+        self.allows_with_min(size_bytes, installer_min_size_bytes())
     }
 
     pub(crate) fn allows_with_min(self, size_bytes: u64, min_bytes: u64) -> bool {

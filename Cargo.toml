@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/yezi-model", "crates/yezi-core", "crates/yezi-gpui", "src-tauri", "xtask"]
+members = [
+    "crates/yezi-model",
+    "crates/yezi-assets",
+    "crates/yezi-scanner",
+    "crates/yezi-core",
+    "crates/yezi-gpui",
+    "src-tauri",
+    "xtask",
+]
 default-members = ["crates/yezi-gpui", "src-tauri"]
 
 [workspace.package]
@@ -10,6 +18,8 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 yezi-model = { path = "crates/yezi-model" }
+yezi-assets = { path = "crates/yezi-assets" }
+yezi-scanner = { path = "crates/yezi-scanner" }
 yezi-core = { path = "crates/yezi-core" }
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "x11"] }

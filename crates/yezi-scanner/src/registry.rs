@@ -613,7 +613,7 @@ impl AppScanner {
 #[cfg(test)]
 mod covered_paths_tests {
     use super::CoveredPaths;
-    use crate::scanner::ScannedRawApp;
+    use crate::ScannedRawApp;
 
     fn app(loc: Option<&str>, icon: Option<&str>) -> ScannedRawApp {
         ScannedRawApp {

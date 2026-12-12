@@ -11075,6 +11075,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yezi-assets"
+version = "0.2.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yezi-model",
+]
+
+[[package]]
 name = "yezi-core"
 version = "0.2.8"
 dependencies = [
@@ -11102,8 +11111,10 @@ dependencies = [
  "windows-sys 0.59.0",
  "winreg",
  "xz2",
+ "yezi-assets",
  "yezi-core",
  "yezi-model",
+ "yezi-scanner",
  "zip 2.6.1",
 ]
 
@@ -11138,6 +11149,19 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "yezi-scanner"
+version = "0.2.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "windows-sys 0.59.0",
+ "winreg",
+ "yezi-model",
 ]
 
 [[package]]

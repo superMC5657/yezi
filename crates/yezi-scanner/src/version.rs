@@ -20,7 +20,7 @@ pub(crate) fn format_fixed_version(parts: [u16; 4]) -> Option<String> {
 }
 
 /// 去掉注册表路径值常见的首尾空白与包裹引号。
-pub(crate) fn unquote_path(raw: &str) -> &str {
+pub fn unquote_path(raw: &str) -> &str {
     raw.trim().trim_matches('"')
 }
 

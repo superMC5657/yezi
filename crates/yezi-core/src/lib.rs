@@ -16,10 +16,10 @@ pub mod models;
 pub mod oauth;
 pub mod proxy;
 pub mod recommend;
-pub mod release_assets;
+pub use yezi_assets as release_assets;
 pub mod repositories;
 pub mod runtime;
-pub mod scanner;
+pub use yezi_scanner as scanner;
 pub mod self_update;
 pub mod services;
 #[cfg(test)]

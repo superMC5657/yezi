@@ -30,7 +30,11 @@ pub use single::{
 };
 pub use vocab::{DetectedArch, DetectedOs};
 
-use crate::models::ReleaseAsset;
+use yezi_model::models::ReleaseAsset;
+
+pub use context::{
+    installer_min_size_bytes, set_installer_min_size_bytes, DEFAULT_INSTALLER_MIN_SIZE_BYTES,
+};
 use std::collections::{BTreeSet, HashMap};
 
 /// 整份 Release 资产分析输出：已过滤、分类、匹配 SHA-256、按宿主排序并标注 `recommended`，附带推导出的支持平台。

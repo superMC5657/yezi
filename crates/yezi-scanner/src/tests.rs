@@ -1,5 +1,5 @@
 use super::*;
-use crate::github::CatalogItem;
+use yezi_model::CatalogItem;
 
 const TEST_ICON_BG_VLC: &str = "#ff8800";
 const TEST_ICON_BG_OBS: &str = "#302e31";
@@ -176,11 +176,8 @@ fn test_clean_display_icon() {
 
 #[test]
 fn test_match_expanded_apps_from_catalog() {
-    let cfg = crate::config::get_project_config();
-    let catalog: Vec<CatalogItem> = cfg
-        .catalog
-        .load_catalog_items()
-        .expect("failed to load catalog via config local_path");
+    let catalog: Vec<CatalogItem> = serde_json::from_str(include_str!("../../../catalog.json"))
+        .expect("failed to parse root catalog.json");
     let scanned = vec![
         ScannedRawApp {
             display_name: "qBittorrent".to_string(),
@@ -447,7 +444,7 @@ fn scan_config_keeps_repo_candidates_alongside_curated_identifiers() {
 
 #[test]
 fn test_parse_install_date_to_unix() {
-    use crate::scanner::registry::parse_install_date_to_unix;
+    use crate::registry::parse_install_date_to_unix;
 
     // YYYYMMDD
     let ts = parse_install_date_to_unix("20260915");
@@ -582,7 +579,7 @@ fn test_resolve_installed_app_path_non_existent() {
 #[test]
 fn test_resolve_installed_app_path_deterministic() {
     let test_app_id = "deterministic-test-app";
-    let portable_dir = crate::installer::dirs_or_fallback_with_base(test_app_id, None);
+    let portable_dir = yezi_model::path_utils::dirs_or_fallback_with_base(test_app_id, None);
     std::fs::create_dir_all(&portable_dir).expect("failed to create portable test dir");
     let fake_exe = portable_dir.join("deterministic-test-app.exe");
     std::fs::write(&fake_exe, b"MZ fake executable").expect("failed to write fake exe");
@@ -638,11 +635,8 @@ fn test_resolve_installed_app_path_real() {
 #[ignore = "benchmark/exploratory scan on local host, runs across all catalog items"]
 #[test]
 fn test_batch_detect_catalog_apps() {
-    let cfg = crate::config::get_project_config();
-    let catalog: Vec<CatalogItem> = cfg
-        .catalog
-        .load_catalog_items()
-        .expect("failed to load catalog via config local_path");
+    let catalog: Vec<CatalogItem> = serde_json::from_str(include_str!("../../../catalog.json"))
+        .expect("failed to parse root catalog.json");
     let mut detected = Vec::new();
     for cat in &catalog {
         if let Some(path) =
