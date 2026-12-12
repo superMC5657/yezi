@@ -201,6 +201,15 @@ fn channel_selects_preview_vs_stable_endpoints() {
     assert_eq!(preview_endpoints, cfg.updater.endpoints_preview.as_slice());
     assert!(preview_endpoints[0].ends_with("/latest-preview-cn.json"));
     assert!(preview_endpoints[1].ends_with("/latest-preview.json"));
+
+    assert_eq!(
+        endpoints_for_channel("preview"),
+        cfg.updater.endpoints_preview
+    );
+    assert_eq!(
+        endpoints_for_channel("stable"),
+        cfg.updater.endpoints_stable
+    );
 }
 
 #[tokio::test]

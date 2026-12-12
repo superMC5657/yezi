@@ -133,8 +133,8 @@ fn query_current_process_sid_hex() -> Option<String> {
     }
 }
 
-/// 基于当前构建配置解析生产端 IPC 端点（不依赖已引导的 `CoreRuntime`）。
-pub fn default_ipc_endpoint(data_dir: &Path) -> IpcEndpoint {
+/// 基于给定通道与数据目录解析生产端 IPC 端点（不依赖已引导的 `CoreRuntime`）。
+pub fn default_ipc_endpoint(data_dir: &Path, channel: &str) -> IpcEndpoint {
     #[cfg(target_os = "windows")]
     {
         let _ = data_dir;
@@ -142,12 +142,13 @@ pub fn default_ipc_endpoint(data_dir: &Path) -> IpcEndpoint {
         let user_key = current_user_scope_key();
         IpcEndpoint::WindowsPipe(windows_pipe_name_for(
             &cfg.app.identifier,
-            &cfg.app.channel,
+            channel,
             &user_key,
         ))
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = channel;
         IpcEndpoint::UnixSocket(unix_socket_path_for(data_dir))
     }
 }
@@ -291,9 +292,10 @@ fn read_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<IpcEvent>> 
 /// 在默认端点获取单实例锁或转发给已运行实例。
 pub fn acquire_or_forward(
     data_dir: &Path,
+    channel: &str,
     cli_deep_link: Option<&str>,
 ) -> std::io::Result<AcquireOutcome> {
-    let endpoint = default_ipc_endpoint(data_dir);
+    let endpoint = default_ipc_endpoint(data_dir, channel);
     acquire_or_forward_at(endpoint, cli_deep_link)
 }
 

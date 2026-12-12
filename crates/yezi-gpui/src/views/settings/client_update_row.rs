@@ -19,7 +19,7 @@ use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::path::PathBuf;
 use tokio::sync::watch;
 use yezi_core::self_update::{
-    check_for_update, current_app_version, download_and_verify, fallback_releases_url,
+    check_for_update_for_channel, current_app_version, download_and_verify, fallback_releases_url,
     install_verified_update, relaunch_current_app, ClientUpdateProgress, InstallOutcome,
     PendingClientUpdate, SelfUpdateError,
 };
@@ -201,6 +201,7 @@ impl ClientUpdateRow {
             return;
         };
         let handle = global.tokio.handle().clone();
+        let channel = global.core.channel.clone();
         let app_store = self.app_store.clone();
         let weak = cx.entity().downgrade();
         self.stage = ClientUpdateStage::Checking;
@@ -209,7 +210,7 @@ impl ClientUpdateRow {
 
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let res = handle
-                .spawn(async move { check_for_update().await })
+                .spawn(async move { check_for_update_for_channel(&channel).await })
                 .await
                 .unwrap_or_else(|e| {
                     Err(yezi_core::self_update::SelfUpdateError::ManifestFetch(
@@ -456,7 +457,9 @@ impl Render for ClientUpdateRow {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let channel = yezi_core::config::get_project_config().app.channel.clone();
+        let channel = YeziGlobal::try_global(cx)
+            .map(|g| g.core.channel.clone())
+            .unwrap_or_else(|| yezi_core::config::get_project_config().app.channel.clone());
         let cur_ver = current_app_version();
         let checking_or_downloading = matches!(
             self.stage,

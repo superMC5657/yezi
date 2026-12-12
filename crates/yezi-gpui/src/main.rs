@@ -20,6 +20,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use yezi_core::runtime::BootstrapOptions;
 
+/// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 数据目录、协议与单实例严格隔离），
+/// 发布正式版时可在编译期设置 `YEZI_GPUI_CHANNEL=stable` 切换，无需改动共享后端。
+pub fn default_gpui_channel() -> &'static str {
+    match option_env!("YEZI_GPUI_CHANNEL") {
+        Some(raw) if raw.eq_ignore_ascii_case("stable") => "stable",
+        _ => "preview",
+    }
+}
+
 fn main() -> ExitCode {
     let tokio = match app_runtime::build_tokio_runtime() {
         Ok(rt) => rt,
@@ -32,17 +41,26 @@ fn main() -> ExitCode {
         }
     };
 
-    // 在读取配置目录与建立单实例锁前，静默将旧版数据/日志迁入配置目录，并确保默认配置模板存在。
-    yezi_core::app_dirs::migrate_legacy_dirs();
-    yezi_core::config::ensure_user_config_file();
-
-    let opts = BootstrapOptions::new(tokio.handle().clone());
+    let opts = BootstrapOptions::new(tokio.handle().clone()).with_channel(default_gpui_channel());
+    let effective_app = yezi_core::runtime::effective_app_config(&opts);
     let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);
+
+    // 在建立单实例锁前，按本通道标识幂等迁移旧版数据/日志，并确保本通道配置模板存在。
+    if !yezi_core::app_dirs::is_non_empty_os_str(std::env::var_os("YEZI_DATA_DIR").as_deref()) {
+        yezi_core::app_dirs::migrate_legacy_dirs_for_identifier(
+            &effective_app.effective_identifier(),
+            true,
+            true,
+        );
+        let _ = yezi_core::config::ensure_user_config_file_in(&data_dir);
+    }
+
     let cli_arg_link = single_instance::find_cli_deep_link_arg();
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
     let (_single_instance_guard, ipc_tx, mut ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
+        &effective_app.channel,
         cli_arg_link.as_deref(),
     ) {
         Ok(AcquireOutcome::ForwardedToExisting) => {
@@ -176,5 +194,25 @@ mod tests {
     #[test]
     fn gpui_tests_isolate_host_external_config() {
         assert_eq!(yezi_core::config::config_source_summary(), "embedded");
+    }
+
+    #[test]
+    fn gpui_shell_defaults_to_preview_channel_while_core_stays_stable() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let default_opts = BootstrapOptions::new(rt.handle().clone());
+        let default_app = yezi_core::runtime::effective_app_config(&default_opts);
+        assert_eq!(default_app.channel, "stable");
+        assert_eq!(default_app.effective_identifier(), "com.yezi.app");
+
+        let gpui_opts =
+            BootstrapOptions::new(rt.handle().clone()).with_channel(default_gpui_channel());
+        let gpui_app = yezi_core::runtime::effective_app_config(&gpui_opts);
+        if option_env!("YEZI_GPUI_CHANNEL").is_none() {
+            assert_eq!(gpui_app.channel, "preview");
+            assert_eq!(gpui_app.effective_identifier(), "com.yezi.app.preview");
+            assert!(!gpui_opts.register_protocol);
+        }
     }
 }

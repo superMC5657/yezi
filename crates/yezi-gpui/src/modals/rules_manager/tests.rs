@@ -80,6 +80,7 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
             data_dir: Some(dir.path().to_path_buf()),
             cache_dir: None,
             log_dir: None,
+            channel: None,
             tokio: tokio.handle().clone(),
             background_tasks: false,
             init_logger: false,

@@ -1,3 +1,4 @@
+use crate::latest_json::ChannelArg;
 use crate::sign::{decode_secret_key, sign_file_with_key};
 use crate::workspace::{
     app_identity, repo_root, run_checked, workspace_version, AppIdentity, ReleaseChannel,
@@ -35,6 +36,9 @@ pub struct BundleArgs {
     /// Override path to the built `yezi` binary (implies --no-build when set).
     #[arg(long)]
     pub binary: Option<PathBuf>,
+    /// Release channel for the GPUI bundle (defaults to `preview`, keeping Tauri `stable` isolated).
+    #[arg(long, value_enum, default_value_t = ChannelArg::Preview)]
+    pub channel: ChannelArg,
     /// Sign produced updater artifacts with `TAURI_SIGNING_PRIVATE_KEY`.
     #[arg(long)]
     pub sign: bool,
@@ -43,7 +47,8 @@ pub struct BundleArgs {
 pub fn run(args: BundleArgs) -> Result<()> {
     let root = repo_root()?;
     let version = workspace_version(&root)?;
-    let identity = app_identity(&root)?;
+    let mut identity = app_identity(&root)?;
+    identity.channel = args.channel.into();
     let channel = identity.channel;
 
     let target = match args.target {
@@ -106,6 +111,7 @@ fn bundle_windows(
             if !args.no_build {
                 let mut cmd = Command::new("cargo");
                 cmd.current_dir(root)
+                    .env("YEZI_GPUI_CHANNEL", identity.channel.as_str())
                     .args(["build", "--release", "-p", "yezi-gpui"]);
                 run_checked(&mut cmd, "cargo build --release -p yezi-gpui")?;
             }
@@ -213,14 +219,16 @@ fn bundle_macos(
             None => {
                 if !args.no_build {
                     let mut cmd = Command::new("cargo");
-                    cmd.current_dir(root).args([
-                        "build",
-                        "--release",
-                        "--target",
-                        rust_target,
-                        "-p",
-                        "yezi-gpui",
-                    ]);
+                    cmd.current_dir(root)
+                        .env("YEZI_GPUI_CHANNEL", identity.channel.as_str())
+                        .args([
+                            "build",
+                            "--release",
+                            "--target",
+                            rust_target,
+                            "-p",
+                            "yezi-gpui",
+                        ]);
                     run_checked(&mut cmd, &format!("cargo build --target {rust_target}"))?;
                 }
                 root.join("target")
@@ -450,6 +458,7 @@ fn bundle_linux(
             if !args.no_build {
                 let mut cmd = Command::new("cargo");
                 cmd.current_dir(root)
+                    .env("YEZI_GPUI_CHANNEL", channel.as_str())
                     .args(["build", "--release", "-p", "yezi-gpui"]);
                 run_checked(&mut cmd, "cargo build --release -p yezi-gpui")?;
             }

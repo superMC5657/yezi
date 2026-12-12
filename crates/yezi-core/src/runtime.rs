@@ -25,6 +25,9 @@ pub struct BootstrapOptions {
     pub cache_dir: Option<PathBuf>,
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
+    /// 显式覆写运行通道（`"stable"` 或 `"preview"`；缺省沿用根 `config.toml` 的 `[app].channel`）。
+    /// 仅影响数据/日志目录后缀、协议注册开关与自更新通道，不改变任何业务语义。
+    pub channel: Option<String>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
     /// 是否启动联网后台协程（静默清单同步、限额探针与画像同步）。
@@ -44,11 +47,30 @@ impl BootstrapOptions {
             data_dir: None,
             cache_dir: None,
             log_dir: None,
+            channel: None,
             tokio,
             background_tasks: true,
             register_protocol: cfg.app.is_stable(),
             init_logger: true,
         }
+    }
+
+    /// 指定本实例运行通道（`"stable"` / `"preview"`），同步联动默认 `register_protocol` 开关。
+    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
+        let ch = channel.into();
+        let app = crate::config::get_project_config().app.with_channel(&ch);
+        self.register_protocol = app.is_stable();
+        self.channel = Some(app.channel);
+        self
+    }
+}
+
+/// 结合根配置与 `BootstrapOptions.channel` 计算本次引导生效的 [`AppConfig`]。
+pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
+    let base = &crate::config::get_project_config().app;
+    match opts.channel.as_deref() {
+        Some(ch) if !ch.trim().is_empty() => base.with_channel(ch),
+        _ => base.clone(),
     }
 }
 
@@ -93,9 +115,9 @@ pub(crate) fn resolve_app_data_dir_with_env(
 /// 按优先级解析应用数据目录：
 /// `BootstrapOptions.data_dir` > `YEZI_DATA_DIR` > 平台目录 + 通道标识（`preview` 带 `.preview` 后缀）。
 pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
-    let app = &crate::config::get_project_config().app;
+    let app = effective_app_config(opts);
     let env_dir = std::env::var_os("YEZI_DATA_DIR");
-    resolve_app_data_dir_with_env(opts, app, env_dir.as_deref())
+    resolve_app_data_dir_with_env(opts, &app, env_dir.as_deref())
 }
 
 pub(crate) fn resolve_log_dir_with_env(
@@ -138,11 +160,11 @@ impl CoreRuntime {
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
         z_log::install_panic_hook();
 
-        let cfg = crate::config::get_project_config();
-        let channel = cfg.app.channel.clone();
+        let app = effective_app_config(&opts);
+        let channel = app.channel.clone();
         let env_dir = std::env::var_os("YEZI_DATA_DIR");
-        let data_dir = resolve_app_data_dir_with_env(&opts, &cfg.app, env_dir.as_deref());
-        let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &cfg.app, env_dir.as_deref());
+        let data_dir = resolve_app_data_dir_with_env(&opts, &app, env_dir.as_deref());
+        let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &app, env_dir.as_deref());
         let cache_dir = opts
             .cache_dir
             .as_ref()
@@ -166,7 +188,7 @@ impl CoreRuntime {
             .is_some_and(|p| !p.as_os_str().is_empty());
         if !data_overridden {
             crate::app_dirs::migrate_legacy_dirs_for_identifier(
-                &cfg.app.effective_identifier(),
+                &app.effective_identifier(),
                 true,
                 !log_overridden,
             );
@@ -276,7 +298,7 @@ impl CoreRuntime {
         }
 
         // 仅在稳定通道且显式开启时注册 yezi:// 深链协议，避免预览通道抢占正式版协议。
-        let protocol_registered = if opts.register_protocol && cfg.app.is_stable() {
+        let protocol_registered = if opts.register_protocol && app.is_stable() {
             crate::deeplink::register_windows_protocol().unwrap_or(false)
         } else {
             false
@@ -991,6 +1013,26 @@ mod tests {
         let rt = CoreRuntime::bootstrap(custom_opts).unwrap();
         assert_eq!(rt.channel, cfg.app.channel);
         assert_eq!(rt.paths.cache_dir, dir.path().join("sandbox-cache"));
+
+        // 壳层通过 BootstrapOptions::with_channel("preview") 可独立注入预览通道，不改根 config.toml。
+        let preview_opts =
+            BootstrapOptions::new(tokio::runtime::Handle::current()).with_channel("preview");
+        assert!(!preview_opts.register_protocol);
+        let preview_resolved = resolve_app_data_dir(&preview_opts)
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            preview_resolved.ends_with("com.yezi.app.preview")
+                || preview_resolved.ends_with(".com.yezi.app.preview"),
+            "with_channel(\"preview\") must resolve to .preview data_dir, got {preview_resolved}"
+        );
+        let preview_dir_tmp = tempfile::tempdir().unwrap();
+        let mut preview_rt_opts =
+            opts_with_dir(preview_dir_tmp.path(), false).with_channel("preview");
+        preview_rt_opts.register_protocol = true; // 即使外部误置 true，preview 通道仍强制跳过协议注册
+        let preview_rt = CoreRuntime::bootstrap(preview_rt_opts).unwrap();
+        assert_eq!(preview_rt.channel, "preview");
+        assert!(!preview_rt.protocol_registered());
 
         if let Some(v) = prev_yezi_dir {
             std::env::set_var("YEZI_DATA_DIR", v);

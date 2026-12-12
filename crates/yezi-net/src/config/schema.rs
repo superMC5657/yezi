@@ -71,6 +71,20 @@ impl AppConfig {
             id.to_string()
         }
     }
+
+    /// 按显式通道名派生副本（仅接受 `"stable"` / `"preview"`，其他值保持当前通道不变）。
+    pub fn with_channel(&self, channel: &str) -> Self {
+        let lower = channel.trim().to_ascii_lowercase();
+        let resolved = if lower == "preview" || lower == "stable" {
+            lower
+        } else {
+            self.channel.clone()
+        };
+        Self {
+            identifier: self.identifier.clone(),
+            channel: resolved,
+        }
+    }
 }
 
 impl Default for AppConfig {
@@ -515,7 +529,12 @@ fn default_updater_endpoints_preview() -> Vec<String> {
 impl UpdaterConfig {
     /// 按 `[app].channel` 选择对应通道的更新清单端点列表。
     pub fn endpoints_for_channel(&self, app: &AppConfig) -> &[String] {
-        if app.is_preview() {
+        self.endpoints_for_channel_name(&app.channel)
+    }
+
+    /// 按通道名（`"preview"` / `"stable"`）选择对应的更新清单端点列表。
+    pub fn endpoints_for_channel_name(&self, channel: &str) -> &[String] {
+        if channel.trim().eq_ignore_ascii_case("preview") {
             &self.endpoints_preview
         } else {
             &self.endpoints_stable
