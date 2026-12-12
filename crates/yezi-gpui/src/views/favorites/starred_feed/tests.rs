@@ -1,0 +1,177 @@
+use super::*;
+use gpui::TestAppContext;
+use yezi_core::events::CoreEvent;
+use yezi_core::models::AppCore;
+use yezi_core::oauth::OAuthUser;
+
+fn star_app(id: &str, platforms: Vec<&str>) -> AppSummary {
+    AppSummary {
+        core: AppCore {
+            id: id.to_string(),
+            name: id.to_string(),
+            description_en: None,
+            owner: "acme".to_string(),
+            repo: id.to_string(),
+            icon: String::new(),
+            icon_bg: String::new(),
+            description: "desc".to_string(),
+            stars: 100,
+            forks: 5,
+            license: "MIT".to_string(),
+            latest_version: "1.0.0".to_string(),
+            category: "dev".to_string(),
+            category_name: "dev".to_string(),
+            is_verified: true,
+            forge: Some("github".to_string()),
+            forge_host: Some("github.com".to_string()),
+            homepage: None,
+            platforms: platforms.into_iter().map(str::to_string).collect(),
+            is_cataloged: Some(true),
+            source: None,
+            status: None,
+            added_at: None,
+            alternatives: Vec::new(),
+        },
+    }
+}
+
+#[gpui::test]
+fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
+    cx: &mut TestAppContext,
+) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.library.oauth_user = Some(OAuthUser {
+                login: "Alice".to_string(),
+                avatar_url: String::new(),
+                has_list_scope: true,
+                has_org_scope: true,
+                is_expired: false,
+            });
+            let key = crate::stores::self_query_key("Alice");
+            s.starred_session.note_login(Some("Alice"));
+            s.starred_session.remember_query(StarredQueryMemory {
+                target: StarredTarget {
+                    username: None,
+                    key: key.clone(),
+                    input: String::new(),
+                },
+                pages: 1,
+                has_more: false,
+                empty_pages: Vec::new(),
+                page_ids: Vec::new(),
+            });
+            s.starred_session.write_page(
+                &key,
+                1,
+                &[star_app("acme/private-repo", vec!["windows"])],
+                false,
+                1_000,
+            );
+            // Also store a public query to ensure it stays intact when private clears.
+            s.starred_session.remember_query(StarredQueryMemory {
+                target: StarredTarget {
+                    username: Some("torvalds".to_string()),
+                    key: "user:torvalds".to_string(),
+                    input: "torvalds".to_string(),
+                },
+                pages: 1,
+                has_more: false,
+                empty_pages: Vec::new(),
+                page_ids: Vec::new(),
+            });
+        });
+        store
+    });
+
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert_eq!(s.starred_session.private_memory_count(), 1);
+        assert_eq!(s.starred_session.private_page_count(), 1);
+        assert_eq!(s.starred_session.memory_count(), 2);
+    });
+
+    // 1. CoreEvent::OAuthExpired immediately clears `@me:` private Star cache
+    store.update(cx, |s, cx| {
+        s.handle_core_event(&CoreEvent::OAuthExpired, cx);
+    });
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert_eq!(s.starred_session.private_memory_count(), 0);
+        assert_eq!(s.starred_session.private_page_count(), 0);
+        assert!(s
+            .starred_session
+            .get_query_memory("user:torvalds")
+            .is_some());
+    });
+
+    // 2. Switching account also clears old `@me:` private cache
+    store.update(cx, |s, _| {
+        let key_bob = crate::stores::self_query_key("Bob");
+        s.starred_session.note_login(Some("Bob"));
+        s.starred_session.write_page(
+            &key_bob,
+            1,
+            &[star_app("bob/secret", vec!["linux"])],
+            false,
+            2_000,
+        );
+        assert_eq!(s.starred_session.private_page_count(), 1);
+
+        s.starred_session.note_login(Some("Carol"));
+        assert_eq!(s.starred_session.private_page_count(), 0);
+    });
+}
+
+#[test]
+fn l2_restore_marks_every_non_last_page_as_having_more() {
+    assert!(l2_page_has_more(1, 3, false));
+    assert!(l2_page_has_more(2, 3, false));
+    assert!(!l2_page_has_more(3, 3, false));
+    assert!(l2_page_has_more(3, 3, true));
+}
+
+#[test]
+fn favoritable_ids_only_include_unfavorited_cataloged_rows() {
+    let mut uncataloged = star_app("acme/raw", vec!["windows"]);
+    uncataloged.core.is_cataloged = Some(false);
+    let rows = vec![
+        star_app("acme/a", vec!["windows"]),
+        star_app("Acme/A", vec!["windows"]),
+        star_app("acme/b", vec!["linux"]),
+        uncataloged,
+    ];
+    let favs: std::collections::BTreeSet<String> =
+        [canonical_lookup_id("acme/b")].into_iter().collect();
+    assert_eq!(
+        favoritable_cataloged_ids(&rows, &favs),
+        vec![canonical_lookup_id("acme/a")]
+    );
+}
+
+#[test]
+fn near_bottom_only_paginates_online_on_active_starred_tab() {
+    assert!(near_bottom_triggers_starred_paging(
+        ViewType::Favorites,
+        true
+    ));
+    assert!(!near_bottom_triggers_starred_paging(
+        ViewType::Favorites,
+        false
+    ));
+    assert!(!near_bottom_triggers_starred_paging(ViewType::Home, true));
+}
+
+#[test]
+fn starred_feed_footer_count_uses_filtered_rows_length() {
+    let rows = vec![
+        star_app("acme/a", vec!["windows"]),
+        star_app("acme/b", vec!["windows"]),
+    ];
+    assert_eq!(starred_footer_count(&rows), 2);
+    assert_eq!(starred_footer_count(&[]), 0);
+}

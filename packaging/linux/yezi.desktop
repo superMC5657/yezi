@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=YeZi
+Comment=Cross-platform open-source app store
+Exec=yezi %u
+Icon=yezi
+Type=Application
+Categories=Utility;System;
+StartupWMClass=yezi
+Terminal=false
+@MIME_TYPE@

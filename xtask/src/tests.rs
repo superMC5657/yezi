@@ -1,0 +1,456 @@
+use crate::bump::{
+    plan_bump, resolve_next_version, update_cargo_lock, update_workspace_cargo_toml, BumpArgs,
+};
+use crate::bundle::{
+    assemble_linux_appdir, assemble_macos_app_bundle, build_linux_deb, numeric_version_with_build,
+    render_linux_desktop, render_macos_info_plist, write_app_tar_gz,
+};
+use crate::icons::{bake_icons, DESKTOP_PNG_SPECS, ICO_SPECS};
+use crate::latest_json::{
+    build_manifest, manifest_filenames, normalize_tag_version, AssetInput, DownloadInput,
+};
+use crate::release::parse_github_repo_from_remote;
+use crate::sign::sign_file;
+use crate::workspace::{repo_root, ReleaseChannel};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use flate2::read::GzDecoder;
+use std::io::Read;
+use std::path::Path;
+use tempfile::TempDir;
+
+#[test]
+fn icons_bake_matches_baseline_png_dimensions_and_ico_entry_order() {
+    let root = repo_root().expect("repo root");
+    let source_dir = root.join("packaging/icons/source");
+    let baseline_dir = root.join("packaging/icons");
+    let tmp = TempDir::new().expect("temp dir");
+
+    bake_icons(&source_dir, tmp.path(), false).expect("bake icons");
+
+    for spec in DESKTOP_PNG_SPECS {
+        let generated = tmp.path().join(spec.filename);
+        let baseline = baseline_dir.join(spec.filename);
+        assert!(generated.is_file(), "missing generated {}", spec.filename);
+        assert!(baseline.is_file(), "missing baseline {}", spec.filename);
+
+        let (gw, gh) = read_png_dimensions(&generated);
+        let (bw, bh) = read_png_dimensions(&baseline);
+        assert_eq!((gw, gh), (spec.size, spec.size), "{}", spec.filename);
+        assert_eq!((gw, gh), (bw, bh), "baseline parity {}", spec.filename);
+    }
+
+    let ico_file = std::fs::File::open(tmp.path().join("icon.ico")).expect("open icon.ico");
+    let ico_dir = ico::IconDir::read(ico_file).expect("parse icon.ico");
+    let expected_ico_sizes: Vec<(u32, u32)> = ICO_SPECS.iter().map(|&(px, _)| (px, px)).collect();
+    let actual_ico_sizes: Vec<(u32, u32)> = ico_dir
+        .entries()
+        .iter()
+        .map(|e| (e.width(), e.height()))
+        .collect();
+    assert_eq!(actual_ico_sizes, expected_ico_sizes);
+
+    let icns_file = std::fs::File::open(tmp.path().join("icon.icns")).expect("open icon.icns");
+    let family = icns::IconFamily::read(icns_file).expect("parse icon.icns");
+    assert!(!family.elements.is_empty(), "icon.icns must not be empty");
+}
+
+#[test]
+fn sign_produces_signature_verified_by_yezi_core_self_update() {
+    let tmp = TempDir::new().expect("temp dir");
+    let artifact = tmp.path().join("YeZi_0.2.4_x64-setup.exe");
+    std::fs::write(&artifact, b"dummy installer payload bytes").expect("write artifact");
+
+    // 1. Unencrypted base64 secret key
+    let kp_unenc =
+        minisign::KeyPair::generate_unencrypted_keypair().expect("generate unencrypted keypair");
+    let pk_unenc_b64 = BASE64_STANDARD.encode(
+        kp_unenc
+            .pk
+            .to_box()
+            .expect("pk box")
+            .into_string()
+            .as_bytes(),
+    );
+    let sk_unenc_b64 = BASE64_STANDARD.encode(
+        kp_unenc
+            .sk
+            .to_box(None)
+            .expect("sk box")
+            .into_string()
+            .as_bytes(),
+    );
+    let sig_path = sign_file(&artifact, None, &sk_unenc_b64, None).expect("sign unencrypted");
+    let sig_b64 = std::fs::read_to_string(&sig_path).expect("read .sig");
+    yezi_core::self_update::verify_file(&artifact, &pk_unenc_b64, &sig_b64)
+        .expect("yezi_core verify unencrypted");
+
+    // 2. Encrypted base64 secret key with password
+    let kp_enc = minisign::KeyPair::generate_encrypted_keypair(Some("s3cret-pass".to_string()))
+        .expect("generate encrypted keypair");
+    let pk_enc_b64 =
+        BASE64_STANDARD.encode(kp_enc.pk.to_box().expect("pk box").into_string().as_bytes());
+    let sk_enc_b64 = BASE64_STANDARD.encode(
+        kp_enc
+            .sk
+            .to_box(None)
+            .expect("sk box")
+            .into_string()
+            .as_bytes(),
+    );
+    let sig_enc_path = tmp.path().join("enc.sig");
+    sign_file(
+        &artifact,
+        Some(&sig_enc_path),
+        &sk_enc_b64,
+        Some("s3cret-pass"),
+    )
+    .expect("sign encrypted");
+    let sig_enc_b64 = std::fs::read_to_string(&sig_enc_path).expect("read enc .sig");
+    yezi_core::self_update::verify_file(&artifact, &pk_enc_b64, &sig_enc_b64)
+        .expect("yezi_core verify encrypted");
+}
+
+#[test]
+fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isolation() {
+    let root = repo_root().expect("repo root");
+    let tmp = TempDir::new().expect("temp dir");
+    let dummy_bin = tmp.path().join("yezi");
+    std::fs::write(&dummy_bin, b"#!/bin/sh\necho yezi\n").expect("write dummy bin");
+
+    // macOS Info.plist & .app.tar.gz
+    let plist_tpl =
+        std::fs::read_to_string(root.join("packaging/macos/Info.plist")).expect("read plist");
+    let preview_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Preview);
+    assert!(preview_plist.contains("<string>com.yezi.app</string>"));
+    assert!(preview_plist.contains("<string>yezi</string>"));
+    assert!(!preview_plist.contains("CFBundleURLTypes"));
+
+    let stable_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Stable);
+    assert!(stable_plist.contains("CFBundleURLTypes"));
+    assert!(stable_plist.contains("<string>yezi</string>"));
+
+    let app_dir = tmp.path().join("YeZi.app");
+    assemble_macos_app_bundle(
+        &app_dir,
+        &dummy_bin,
+        &root.join("packaging/icons/icon.icns"),
+        &plist_tpl,
+        "0.2.4",
+        ReleaseChannel::Stable,
+    )
+    .expect("assemble .app");
+    assert!(app_dir.join("Contents/MacOS/yezi").is_file());
+    assert!(app_dir.join("Contents/Resources/icon.icns").is_file());
+    assert!(app_dir.join("Contents/Info.plist").is_file());
+
+    let tar_gz = tmp.path().join("YeZi_0.2.4_aarch64.app.tar.gz");
+    write_app_tar_gz(&app_dir, &tar_gz).expect("write .app.tar.gz");
+    assert!(tar_gz.is_file());
+    let f = std::fs::File::open(&tar_gz).expect("open tar.gz");
+    let mut ar = tar::Archive::new(GzDecoder::new(f));
+    let paths: Vec<String> = ar
+        .entries()
+        .expect("entries")
+        .map(|e| {
+            e.expect("entry")
+                .path()
+                .expect("path")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert!(paths.iter().any(|p| p == "YeZi.app/Contents/MacOS/yezi"));
+    assert!(paths.iter().any(|p| p == "YeZi.app/Contents/Info.plist"));
+
+    // Linux desktop + AppDir + .deb
+    let desktop_tpl =
+        std::fs::read_to_string(root.join("packaging/linux/yezi.desktop")).expect("read desktop");
+    let preview_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Preview);
+    assert!(!preview_desktop.contains("MimeType="));
+    let stable_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Stable);
+    assert!(stable_desktop.contains("MimeType=x-scheme-handler/yezi;"));
+
+    let appdir = tmp.path().join("YeZi.AppDir");
+    assemble_linux_appdir(&root, &dummy_bin, &stable_desktop, &appdir).expect("assemble AppDir");
+    assert!(appdir.join("AppRun").is_file());
+    assert!(appdir.join("usr/bin/yezi").is_file());
+    assert!(appdir.join("usr/share/applications/YeZi.desktop").is_file());
+
+    let deb_path = tmp.path().join("YeZi_0.2.4_amd64.deb");
+    build_linux_deb(&root, &dummy_bin, &stable_desktop, "0.2.4", &deb_path).expect("build deb");
+    let deb_bytes = std::fs::read(&deb_path).expect("read deb");
+    assert!(deb_bytes.starts_with(b"!<arch>\n"));
+    let deb_text = String::from_utf8_lossy(&deb_bytes);
+    assert!(deb_text.contains("debian-binary"));
+    assert!(deb_text.contains("control.tar.gz"));
+    assert!(deb_text.contains("data.tar.gz"));
+
+    assert_eq!(numeric_version_with_build("0.2.4-preview.1"), "0.2.4.0");
+}
+
+#[test]
+fn latest_json_matches_baseline_node_schema_and_channel_filenames() {
+    assert_eq!(
+        manifest_filenames(ReleaseChannel::Preview),
+        ("latest-preview.json", "latest-preview-cn.json")
+    );
+    assert_eq!(
+        manifest_filenames(ReleaseChannel::Stable),
+        ("latest.json", "latest-cn.json")
+    );
+    assert_eq!(normalize_tag_version("gpui-v0.2.4"), "0.2.4");
+    assert_eq!(normalize_tag_version("v0.2.4"), "0.2.4");
+
+    let tmp = TempDir::new().expect("temp dir");
+    let files = [
+        (
+            "windows-x86_64",
+            "YeZi_0.2.4_x64-setup.exe",
+            "win-bytes",
+            "SIG_WIN",
+        ),
+        (
+            "linux-x86_64-deb",
+            "YeZi_0.2.4_amd64.deb",
+            "deb-bytes",
+            "SIG_DEB",
+        ),
+        (
+            "linux-x86_64",
+            "YeZi_0.2.4_amd64.AppImage",
+            "appimage-bytes",
+            "SIG_APPIMG",
+        ),
+        (
+            "darwin-aarch64",
+            "YeZi_0.2.4_aarch64.app.tar.gz",
+            "mac-arm-bytes",
+            "SIG_ARM",
+        ),
+        (
+            "darwin-x86_64",
+            "YeZi_0.2.4_x64.app.tar.gz",
+            "mac-x64-bytes",
+            "SIG_X64",
+        ),
+        ("dmg", "YeZi_0.2.4_aarch64.dmg", "dmg-arm-bytes", ""),
+        ("dmg", "YeZi_0.2.4_x64.dmg", "dmg-x64-bytes", ""),
+    ];
+    for (dir, file, content, sig) in files {
+        let sub = tmp.path().join(dir);
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        std::fs::write(sub.join(file), content).expect("write bin");
+        if !sig.is_empty() {
+            std::fs::write(sub.join(format!("{file}.sig")), format!("{sig}\n")).expect("write sig");
+        }
+    }
+
+    let assets = vec![
+        AssetInput {
+            target: "windows-x86_64".into(),
+            file: "YeZi_0.2.4_x64-setup.exe".into(),
+            dir: None,
+        },
+        AssetInput {
+            target: "linux-x86_64-deb".into(),
+            file: "YeZi_0.2.4_amd64.deb".into(),
+            dir: None,
+        },
+        AssetInput {
+            target: "linux-x86_64-appimage".into(),
+            file: "YeZi_0.2.4_amd64.AppImage".into(),
+            dir: Some("linux-x86_64".into()),
+        },
+        AssetInput {
+            target: "linux-x86_64".into(),
+            file: "YeZi_0.2.4_amd64.AppImage".into(),
+            dir: None,
+        },
+        AssetInput {
+            target: "darwin-aarch64".into(),
+            file: "YeZi_0.2.4_aarch64.app.tar.gz".into(),
+            dir: None,
+        },
+        AssetInput {
+            target: "darwin-x86_64".into(),
+            file: "YeZi_0.2.4_x64.app.tar.gz".into(),
+            dir: None,
+        },
+    ];
+    let downloads = vec![
+        DownloadInput {
+            platform: "windows".into(),
+            arch: "x64".into(),
+            kind: "exe".into(),
+            file: "YeZi_0.2.4_x64-setup.exe".into(),
+            dir: Some("windows-x86_64".into()),
+        },
+        DownloadInput {
+            platform: "linux".into(),
+            arch: "x64".into(),
+            kind: "appimage".into(),
+            file: "YeZi_0.2.4_amd64.AppImage".into(),
+            dir: Some("linux-x86_64".into()),
+        },
+        DownloadInput {
+            platform: "linux".into(),
+            arch: "x64".into(),
+            kind: "deb".into(),
+            file: "YeZi_0.2.4_amd64.deb".into(),
+            dir: Some("linux-x86_64-deb".into()),
+        },
+        DownloadInput {
+            platform: "macos".into(),
+            arch: "arm64".into(),
+            kind: "dmg".into(),
+            file: "YeZi_0.2.4_aarch64.dmg".into(),
+            dir: Some("dmg".into()),
+        },
+        DownloadInput {
+            platform: "macos".into(),
+            arch: "x64".into(),
+            kind: "dmg".into(),
+            file: "YeZi_0.2.4_x64.dmg".into(),
+            dir: Some("dmg".into()),
+        },
+    ];
+
+    let manifest = build_manifest(
+        "YeZi",
+        "superMC5657/yezi",
+        "v0.2.4",
+        &assets,
+        &downloads,
+        tmp.path(),
+        "",
+        true,
+        "2026-12-06T03:04:12.982Z",
+    )
+    .expect("build direct manifest");
+    assert_eq!(manifest.version, "0.2.4");
+    assert_eq!(manifest.notes, "YeZi v0.2.4");
+    assert_eq!(manifest.platforms.len(), 6);
+    let win = &manifest.platforms["windows-x86_64"];
+    assert_eq!(win.signature, "SIG_WIN");
+    assert_eq!(
+        win.url,
+        "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64-setup.exe"
+    );
+    assert_eq!(win.size, Some(9));
+    assert_eq!(manifest.downloads.as_ref().map(|d| d.len()), Some(5));
+
+    // Also parse via yezi_core::self_update::UpdateManifest to verify runtime compatibility
+    let json_text = serde_json::to_string_pretty(&manifest).expect("serialize");
+    let parsed: yezi_core::self_update::UpdateManifest =
+        serde_json::from_str(&json_text).expect("parse by yezi_core");
+    assert_eq!(parsed.version, "0.2.4");
+
+    let cn_manifest = build_manifest(
+        "YeZi",
+        "superMC5657/yezi",
+        "gpui-v0.2.4",
+        &assets,
+        &downloads,
+        tmp.path(),
+        "https://gh-proxy.com/",
+        true,
+        "2026-12-06T03:04:12.982Z",
+    )
+    .expect("build cn manifest");
+    assert!(cn_manifest.platforms["darwin-aarch64"].url.starts_with(
+        "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/gpui-v0.2.4/"
+    ));
+}
+
+#[test]
+fn bump_updates_workspace_cargo_toml_and_all_three_lock_packages() {
+    let root = repo_root().expect("repo root");
+    let args = BumpArgs {
+        version: Some("0.0.0-test".to_string()),
+        patch: false,
+        minor: false,
+        major: false,
+        dry_run: true,
+    };
+    let plan = plan_bump(&root, &args).expect("plan bump");
+    assert_eq!(plan.next, "0.0.0-test");
+    assert!(plan.cargo_toml_changed);
+    assert!(plan.cargo_lock_changed);
+    assert!(plan.cargo_toml_updated.contains("version = \"0.0.0-test\""));
+
+    let sample_toml = "[workspace]\nmembers = [\"crates/yezi-core\"]\n\n[workspace.package]\nversion = \"0.2.4\"\n";
+    let updated_toml = update_workspace_cargo_toml(sample_toml, "0.3.0").expect("update toml");
+    assert!(updated_toml.contains("version = \"0.3.0\""));
+
+    let sample_lock = "[[package]]\nname = \"yezi-core\"\nversion = \"0.2.4\"\n\n[[package]]\nname = \"yezi-gpui\"\nversion = \"0.2.4\"\n\n[[package]]\nname = \"xtask\"\nversion = \"0.2.4\"\n";
+    let updated_lock =
+        update_cargo_lock(sample_lock, "0.3.0", &["yezi-core", "yezi-gpui", "xtask"])
+            .expect("update lock");
+    assert_eq!(updated_lock.matches("version = \"0.3.0\"").count(), 3);
+
+    assert_eq!(
+        resolve_next_version(
+            "0.2.4",
+            &BumpArgs {
+                version: None,
+                patch: true,
+                minor: false,
+                major: false,
+                dry_run: true
+            }
+        )
+        .unwrap(),
+        "0.2.5"
+    );
+    assert_eq!(
+        resolve_next_version(
+            "0.2.4",
+            &BumpArgs {
+                version: None,
+                patch: false,
+                minor: true,
+                major: false,
+                dry_run: true
+            }
+        )
+        .unwrap(),
+        "0.3.0"
+    );
+    assert_eq!(
+        resolve_next_version(
+            "0.2.4",
+            &BumpArgs {
+                version: None,
+                patch: false,
+                minor: false,
+                major: true,
+                dry_run: true
+            }
+        )
+        .unwrap(),
+        "1.0.0"
+    );
+}
+
+#[test]
+fn parse_github_remote_handles_https_and_ssh() {
+    assert_eq!(
+        parse_github_repo_from_remote("https://github.com/superMC5657/yezi.git").as_deref(),
+        Some("superMC5657/yezi")
+    );
+    assert_eq!(
+        parse_github_repo_from_remote("git@github.com:superMC5657/yezi.git").as_deref(),
+        Some("superMC5657/yezi")
+    );
+}
+
+fn read_png_dimensions(path: &Path) -> (u32, u32) {
+    let mut f = std::fs::File::open(path).expect("open png");
+    let mut buf = [0u8; 24];
+    f.read_exact(&mut buf).expect("read png header");
+    assert_eq!(&buf[..8], b"\x89PNG\r\n\x1a\n");
+    let w = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
+    let h = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
+    (w, h)
+}
