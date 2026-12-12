@@ -1,0 +1,326 @@
+use super::{clean, now_secs, Database};
+use rusqlite::{params, Result};
+use std::collections::HashMap;
+
+/// 应用详情缓存保鲜期（TTL）默认值（分钟，读取 config.toml）。
+pub fn default_detail_cache_ttl_minutes() -> i64 {
+    crate::config::get_project_config().cache.detail_ttl_minutes
+}
+/// 详情缓存 TTL 有效挡位（分钟）：0 表示每次实时校验。
+pub const DETAIL_CACHE_TTL_VALID_MINUTES: [i64; 5] = [0, 10, 60, 360, 1440];
+
+/// 通用图片磁盘缓存配额默认值（兆字节，优先读取 config.toml）。
+pub fn default_asset_cache_max_mb() -> u64 {
+    crate::config::get_project_config().cache.asset_max_mb
+}
+
+/// 通用图片磁盘缓存配额默认值（文件数，优先读取 config.toml）。
+pub fn default_asset_cache_max_files() -> usize {
+    crate::config::get_project_config().cache.asset_max_files
+}
+
+/// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
+pub fn normalize_asset_cache_max_mb(mb: u64) -> u64 {
+    if mb > 0 {
+        mb
+    } else {
+        default_asset_cache_max_mb()
+    }
+}
+
+/// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
+pub fn normalize_asset_cache_max_files(files: usize) -> usize {
+    if files > 0 {
+        files
+    } else {
+        default_asset_cache_max_files()
+    }
+}
+
+/// 运行错误策略默认值（优先读取 config.toml，缺失按构建类型回退）。
+pub fn default_strict_errors() -> bool {
+    crate::config::get_project_config().runtime.strict_errors
+}
+
+/// 解析严格开关文本：`true`/`1` 为开，`false`/`0` 为关，其余返回 None。
+pub fn parse_strict_errors(value: &str) -> Option<bool> {
+    match clean(value).to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// 将任意输入归一化到严格开关有效值；非法值回退 config.toml 默认值。
+pub fn normalize_strict_errors(value: &str) -> bool {
+    parse_strict_errors(value).unwrap_or_else(default_strict_errors)
+}
+
+/// 关注通知频率默认值（每天至多通知一次）。
+pub const WATCH_NOTIFY_FREQUENCY_DEFAULT: &str = "daily";
+/// 关注通知频率有效值：`startup`（每次启动检查即通知）/`daily`。
+pub const WATCH_NOTIFY_FREQUENCY_VALID: [&str; 2] = ["startup", "daily"];
+
+/// 将任意输入归一化到关注通知频率有效值；非法值回退默认 `daily`。
+pub fn normalize_watch_notify_frequency(value: &str) -> String {
+    let clean_value = clean(value).to_lowercase();
+    if WATCH_NOTIFY_FREQUENCY_VALID.contains(&clean_value.as_str()) {
+        clean_value
+    } else {
+        WATCH_NOTIFY_FREQUENCY_DEFAULT.to_string()
+    }
+}
+
+/// 将任意输入归一化到 TTL 有效挡位；非法值回退 config.toml 默认值。
+pub fn normalize_detail_cache_ttl(minutes: i64) -> i64 {
+    if DETAIL_CACHE_TTL_VALID_MINUTES.contains(&minutes) {
+        minutes
+    } else {
+        default_detail_cache_ttl_minutes()
+    }
+}
+
+/// 设置项写入侧统一清洗：仅对存在有效值集的键归一化，其余原样透传。
+pub fn normalize_setting_value(key: &str, value: &str) -> String {
+    if key == "detail_cache_ttl_minutes" {
+        clean(value)
+            .parse::<i64>()
+            .map(normalize_detail_cache_ttl)
+            .unwrap_or_else(|_| default_detail_cache_ttl_minutes())
+            .to_string()
+    } else if key == "asset_cache_max_mb" {
+        clean(value)
+            .parse::<u64>()
+            .map(normalize_asset_cache_max_mb)
+            .unwrap_or_else(|_| default_asset_cache_max_mb())
+            .to_string()
+    } else if key == "asset_cache_max_files" {
+        clean(value)
+            .parse::<usize>()
+            .map(normalize_asset_cache_max_files)
+            .unwrap_or_else(|_| default_asset_cache_max_files())
+            .to_string()
+    } else if key == "watch_notify_frequency" {
+        normalize_watch_notify_frequency(value)
+    } else if key == "strict_errors" {
+        normalize_strict_errors(value).to_string()
+    } else if key == "custom_scan_dirs" {
+        crate::scanner::scan_dirs::parse_and_validate_json(value)
+            .and_then(|dirs| serde_json::to_string(&dirs).map_err(|e| e.to_string()))
+            .unwrap_or_else(|_| value.to_string())
+    } else {
+        value.to_string()
+    }
+}
+
+/// 配置回退泛型（DB 设置优先，解析/归一化失败回退基线）。
+pub(crate) fn get_or_config<T>(
+    stored: Option<String>,
+    parse: impl FnOnce(&str) -> Option<T>,
+    normalize: impl FnOnce(T) -> T,
+    fallback: impl FnOnce() -> T,
+) -> T {
+    stored
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(parse)
+        .map(normalize)
+        .unwrap_or_else(fallback)
+}
+
+/// GPUI 界面偏好键名常量（`ui_prefs` 表，独立于 `user_settings` 与备份导入导出白名单）。
+pub const UI_PREF_PLATFORM_FILTER: &str = "ui.filter.platforms";
+pub const UI_PREF_TRENDS_OPTS: &str = "ui.trends.opts";
+pub const UI_PREF_STARRED_OPTS: &str = "ui.starred.opts";
+pub const UI_PREF_RECENT_VIEWS_MASK: &str = "ui.recent.views_mask";
+pub const UI_PREF_PENDING_SECTIONS: &str = "ui.pending.section_prefs";
+
+/// 校验 `ui_prefs` 键名：必须采用 `ui.<domain>.<name>` 形态，仅允许 ASCII 字母数字与 `.`/`_`/`-`。
+pub fn validate_ui_pref_key(key: &str) -> std::result::Result<&str, String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("UI 偏好键名不能为空且长度不得超过 128".to_string());
+    }
+    let Some(rest) = trimmed.strip_prefix("ui.") else {
+        return Err(format!("UI 偏好键名必须以 `ui.` 开头: {}", trimmed));
+    };
+    if rest.is_empty()
+        || !rest.contains('.')
+        || rest.starts_with('.')
+        || rest.ends_with('.')
+        || rest.contains("..")
+    {
+        return Err(format!(
+            "UI 偏好键名必须符合 `ui.<domain>.<name>`: {}",
+            trimmed
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!("UI 偏好键名包含非法字符: {}", trimmed));
+    }
+    Ok(trimmed)
+}
+
+impl Database {
+    pub fn get_ui_pref(&self, key: &str) -> Result<Option<String>> {
+        self.query_scalar_opt(
+            "SELECT value FROM ui_prefs WHERE key = ?1",
+            params![clean(key)],
+        )
+    }
+
+    pub fn set_ui_pref(&self, key: &str, value: &str) -> Result<()> {
+        let now = now_secs();
+        self.exec_write(
+            r#"
+            INSERT INTO ui_prefs (key, value, updated_at)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
+            "#,
+            params![clean(key), value, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_ui_pref(&self, key: &str) -> Result<()> {
+        self.exec_write("DELETE FROM ui_prefs WHERE key = ?1", params![clean(key)])?;
+        Ok(())
+    }
+
+    pub fn get_all_ui_prefs(&self) -> Result<HashMap<String, String>> {
+        let pairs: Vec<(String, String)> =
+            self.query_vec("SELECT key, value FROM ui_prefs", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        Ok(pairs.into_iter().collect())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        self.query_scalar_opt(
+            "SELECT value FROM user_settings WHERE key = ?1",
+            params![key],
+        )
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.exec_write(
+            r#"
+            INSERT INTO user_settings (key, value)
+            VALUES (?1, ?2)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            "#,
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_setting(&self, key: &str) -> Result<()> {
+        self.exec_write("DELETE FROM user_settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn get_all_settings(&self) -> Result<HashMap<String, String>> {
+        let pairs: Vec<(String, String)> =
+            self.query_vec("SELECT key, value FROM user_settings", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        Ok(pairs.into_iter().collect())
+    }
+
+    /// 读取应用详情缓存保鲜期 TTL（分钟，缺省回退 config.toml）。
+    pub fn get_detail_cache_ttl_minutes(&self) -> i64 {
+        get_or_config(
+            self.get_setting("detail_cache_ttl_minutes").ok().flatten(),
+            |s| clean(s).parse::<i64>().ok(),
+            normalize_detail_cache_ttl,
+            || crate::config::get_project_config().cache.detail_ttl_minutes,
+        )
+    }
+
+    /// 读取通用图片磁盘缓存配额上限（兆字节）。
+    pub fn get_asset_cache_max_mb(&self) -> u64 {
+        get_or_config(
+            self.get_setting("asset_cache_max_mb").ok().flatten(),
+            |s| clean(s).parse::<u64>().ok(),
+            normalize_asset_cache_max_mb,
+            || crate::config::get_project_config().cache.asset_max_mb,
+        )
+    }
+
+    /// 读取通用图片磁盘缓存配额上限（文件数）。
+    pub fn get_asset_cache_max_files(&self) -> usize {
+        get_or_config(
+            self.get_setting("asset_cache_max_files").ok().flatten(),
+            |s| clean(s).parse::<usize>().ok(),
+            normalize_asset_cache_max_files,
+            || crate::config::get_project_config().cache.asset_max_files,
+        )
+    }
+
+    /// 读取运行错误策略（用户设置 > config.toml > 构建类型默认值）。
+    pub fn is_strict_errors(&self) -> bool {
+        self.get_setting("strict_errors")
+            .ok()
+            .flatten()
+            .map(|v| normalize_strict_errors(&v))
+            .unwrap_or_else(default_strict_errors)
+    }
+
+    pub fn get_host_token(&self, host: &str) -> Result<Option<String>> {
+        let val: Option<String> = self.query_scalar_opt(
+            "SELECT token FROM host_tokens WHERE host = ?1",
+            params![clean(host).to_lowercase()],
+        )?;
+        Ok(val.filter(|t| !clean(t).is_empty()))
+    }
+
+    pub fn update_host_rate_limit(
+        &self,
+        host: &str,
+        remaining: Option<u32>,
+        limit: Option<u32>,
+        reset: Option<i64>,
+    ) -> Result<()> {
+        let now = now_secs();
+        self.exec_write(
+            r#"
+            INSERT INTO host_tokens (host, token, rate_limit_remaining, rate_limit_limit, rate_limit_reset, updated_at)
+            VALUES (?1, '', ?2, ?3, ?4, ?5)
+            ON CONFLICT(host) DO UPDATE SET
+                rate_limit_remaining = excluded.rate_limit_remaining,
+                rate_limit_limit = excluded.rate_limit_limit,
+                rate_limit_reset = excluded.rate_limit_reset,
+                updated_at = excluded.updated_at;
+            "#,
+            params![clean(host).to_lowercase(), remaining, limit, reset, now],
+        )?;
+        Ok(())
+    }
+
+    /// 读取已落库的主机限额快照（按 host 升序）。
+    pub fn list_host_quotas(&self) -> Result<Vec<crate::models::HostQuotaEvent>> {
+        self.query_vec(
+            r#"
+            SELECT host, rate_limit_remaining, rate_limit_limit, rate_limit_reset
+            FROM host_tokens
+            WHERE rate_limit_remaining IS NOT NULL
+               OR rate_limit_limit IS NOT NULL
+               OR rate_limit_reset IS NOT NULL
+            ORDER BY host ASC
+            "#,
+            [],
+            |row| {
+                Ok(crate::models::HostQuotaEvent {
+                    host: row.get(0)?,
+                    rate_limit_remaining: row.get(1)?,
+                    rate_limit_limit: row.get(2)?,
+                    rate_limit_reset: row.get(3)?,
+                })
+            },
+        )
+    }
+}

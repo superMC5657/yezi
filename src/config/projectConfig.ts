@@ -1,4 +1,4 @@
-import backendConfigToml from '../../src-tauri/config.toml?raw';
+import backendConfigToml from '../../config.toml?raw';
 
 export interface RuntimeConfigPayload {
   default_mirror_url: string;
