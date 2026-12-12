@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * 同步版本号到 package.json、Cargo.toml、Cargo.lock、tauri.conf.json。
+ * 同步版本号到 package.json、根 Cargo.toml ([workspace.package])、根 Cargo.lock（全部 workspace 成员）、src-tauri/tauri.conf.json。
  *
  * 用法:
- *   pnpm bump <x.y.z> | --patch | --minor | --major [--dry-run] [--name <appName>]
+ *   pnpm bump <x.y.z> | --patch | --minor | --major [--dry-run]
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -17,17 +17,51 @@ const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
 const jsonGet = (s) => s.match(/^(\s*"version":\s*")([^"]+)(")/m)?.[2]
 const jsonSet = (s, v) => s.replace(/^(\s*"version":\s*")[^"]+(")/m, `$1${v}$2`)
 
-// Cargo 系:package 段 name 行紧邻 version 行(name 由 appName 注入)
-let appName = ''
-const cargoPattern = () => new RegExp(`name = "${appName}"\nversion = "([^"]+)"`)
-const cargoGet = (s) => s.match(cargoPattern())?.[1]
-const cargoSet = (s, v) =>
-    s.replace(cargoPattern(), `name = "${appName}"\nversion = "${v}"`)
+// 根 Cargo.toml: [workspace.package] 下的 version = "x.y.z"
+const workspaceTomlRe = /(\[workspace\.package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m
+const workspaceTomlGet = (s) => s.match(workspaceTomlRe)?.[2]
+const workspaceTomlSet = (s, v) => s.replace(workspaceTomlRe, `$1${v}$3`)
+
+// 从根 Cargo.toml 解析全部 workspace.members 的 package.name
+function resolveWorkspacePackageNames() {
+  const rootToml = readFileSync(resolve(ROOT, 'Cargo.toml'), 'utf8')
+  const membersBlock = rootToml.match(/members\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? ''
+  const memberDirs = [...membersBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1])
+  const names = []
+  for (const dir of memberDirs) {
+    const memberToml = readFileSync(resolve(ROOT, dir, 'Cargo.toml'), 'utf8')
+    const name = memberToml.match(/\[package\][\s\S]*?^name\s*=\s*"([^"]+)"/m)?.[1]
+    if (name) names.push(name)
+  }
+  return names
+}
+
+const workspacePackages = resolveWorkspacePackageNames()
+
+function lockPkgPattern(pkgName) {
+  const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(name = "${escaped}"\\r?\\nversion = ")([^"]+)(")`)
+}
+
+const cargoLockGet = (s) => {
+  const versions = workspacePackages.map((name) => s.match(lockPkgPattern(name))?.[2]).filter(Boolean)
+  if (versions.length !== workspacePackages.length) return null
+  const unique = new Set(versions)
+  return unique.size === 1 ? versions[0] : `${versions[0]} (mixed)`
+}
+
+const cargoLockSet = (s, v) => {
+  let out = s
+  for (const name of workspacePackages) {
+    out = out.replace(lockPkgPattern(name), `$1${v}$3`)
+  }
+  return out
+}
 
 const TARGETS = [
   { file: 'package.json', label: 'package.json', get: jsonGet, set: jsonSet },
-  { file: 'src-tauri/Cargo.toml', label: 'Cargo.toml', get: cargoGet, set: cargoSet },
-  { file: 'src-tauri/Cargo.lock', label: 'Cargo.lock', get: cargoGet, set: cargoSet },
+  { file: 'Cargo.toml', label: 'Cargo.toml', get: workspaceTomlGet, set: workspaceTomlSet },
+  { file: 'Cargo.lock', label: 'Cargo.lock', get: cargoLockGet, set: cargoLockSet },
   { file: 'src-tauri/tauri.conf.json', label: 'tauri.conf.json', get: jsonGet, set: jsonSet },
 ]
 
@@ -37,22 +71,21 @@ function usage() {
     '  pnpm bump <x.y.z>                             直接设置版本',
     '  pnpm bump --patch|--minor|--major             基于当前版本递增',
     '  pnpm bump <...> --dry-run                     只预览,不写文件',
-    '',
-    '选项:',
-    '  --name <appName>  可选。Cargo 系 package 段名(默认自动读取 package.json 中的 name)',
   ].join('\n')
 }
 
 function parseArgs(argv) {
-  const args = { name: null, version: null, bump: null, dryRun: false, help: false }
+  const args = { version: null, bump: null, dryRun: false, help: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--name') args.name = argv[++i]
-    else if (a === '--version') args.version = argv[++i]
+    if (a === '--version') args.version = argv[++i]
     else if (a === '--patch' || a === '--minor' || a === '--major') args.bump = a.slice(2)
     else if (a === '--dry-run') args.dryRun = true
     else if (a === '--help' || a === '-h') args.help = true
-    else if (a.startsWith('-')) {
+    else if (a === '--name') {
+      // 保留旧参数向后兼容（忽略，自动从 Cargo.toml 解析全部 workspace 成员）
+      i++
+    } else if (a.startsWith('-')) {
       console.error(`未知参数: ${a}\n\n${usage()}`)
       process.exit(1)
     } else args.version = a
@@ -66,9 +99,7 @@ function loadTargets() {
     const text = readFileSync(abs, 'utf8')
     const current = t.get(text)
     if (!current) {
-      console.error(
-        `错误: 无法在 ${t.file} 中定位版本号(文件格式可能已变化,或 --name "${appName}" 不是其中的 package 名)`,
-      )
+      console.error(`错误: 无法在 ${t.file} 中定位版本号(文件格式可能已变化)`)
       process.exit(1)
     }
     return { ...t, abs, text, current }
@@ -99,15 +130,8 @@ if (args.help) {
   process.exit(0)
 }
 
-appName = args.name?.trim() ?? ''
-if (!appName) {
-  try {
-    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
-    appName = pkg.name?.trim() ?? ''
-  } catch {}
-}
-if (!appName) {
-  console.error(`错误: 缺少 --name <appName>(且无法从 package.json 读取 name)。\n\n${usage()}`)
+if (workspacePackages.length === 0) {
+  console.error('错误: 无法从根 Cargo.toml 解析 workspace.members')
   process.exit(1)
 }
 
@@ -135,7 +159,9 @@ if (outOfSync.length) {
   for (const t of outOfSync) console.warn(`  - ${t.label}: ${t.current}`)
 }
 
-console.log(`版本 ${current} -> ${next}${args.dryRun ? '  (dry-run,不写文件)' : ''}`)
+console.log(
+  `版本 ${current} -> ${next} (${workspacePackages.length} workspace crates)${args.dryRun ? '  (dry-run,不写文件)' : ''}`,
+)
 
 for (const t of targets) {
   const updated = t.set(t.text, next)

@@ -80,8 +80,6 @@ jobs:
         if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       # 核心步骤：打包安装包并签名
       - name: Build Tauri bundle (signed)
@@ -108,7 +106,7 @@ jobs:
         run: |
           set -e
           if [ "${{ runner.os }}" = "Windows" ]; then
-            EXE=$(ls src-tauri/target/release/bundle/nsis/*.exe 2>/dev/null | head -1)
+            EXE=$(ls target/release/bundle/nsis/*.exe 2>/dev/null | head -1)
             if [ -z "$EXE" ]; then
               echo "::error::未找到 windows-x86_64 安装包"
               exit 1
@@ -129,9 +127,9 @@ jobs:
               local arch_tag="$3"
 
               local tar_file
-              tar_file=$(ls "src-tauri/target/$rust_target/release/bundle/macos/"*.app.tar.gz 2>/dev/null | head -1 || true)
+              tar_file=$(ls "target/$rust_target/release/bundle/macos/"*.app.tar.gz 2>/dev/null | head -1 || true)
               local dmg_file
-              dmg_file=$(ls "src-tauri/target/$rust_target/release/bundle/dmg/"*.dmg 2>/dev/null | head -1 || true)
+              dmg_file=$(ls "target/$rust_target/release/bundle/dmg/"*.dmg 2>/dev/null | head -1 || true)
 
               if [ -z "$tar_file" ] || [ -z "$dmg_file" ]; then
                 echo "::error::未找到 $tauri_target 安装包 (.app.tar.gz / .dmg)"
@@ -161,8 +159,8 @@ jobs:
             collect_macos_arch "aarch64-apple-darwin" "darwin-aarch64" "aarch64"
             collect_macos_arch "x86_64-apple-darwin" "darwin-x86_64" "x64"
           else
-            APPIMAGE=$(ls src-tauri/target/release/bundle/appimage/*.AppImage 2>/dev/null | head -1)
-            DEB=$(ls src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | head -1)
+            APPIMAGE=$(ls target/release/bundle/appimage/*.AppImage 2>/dev/null | head -1)
+            DEB=$(ls target/release/bundle/deb/*.deb 2>/dev/null | head -1)
             if [ -z "$APPIMAGE" ] || [ -z "$DEB" ]; then
               echo "::error::未找到 linux-x86_64 安装包 (AppImage/deb)"
               exit 1

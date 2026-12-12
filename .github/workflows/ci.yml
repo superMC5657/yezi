@@ -68,8 +68,8 @@ jobs:
           Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
           Add-MpPreference -ExclusionPath "$HOME\.cargo" -ErrorAction SilentlyContinue
 
-      # Tauri v2 Linux 系统依赖（剔除推荐包加速安装，换源规避 Azure 节点限速）
-      - name: Install Tauri Linux system dependencies
+      # Tauri v2 + GPUI Linux 系统依赖（剔除推荐包加速安装，换源规避 Azure 节点限速）
+      - name: Install Linux system dependencies (Tauri + GPUI)
         if: runner.os == 'Linux'
         run: |
           sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list || true
@@ -77,7 +77,27 @@ jobs:
             sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources
           fi
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file patchelf libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            pkg-config \
+            curl \
+            wget \
+            file \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev
 
       # 下载前端单源产物供 tauri build.rs / generate_context 校验
       - name: Download frontend dist
@@ -91,16 +111,14 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       # 代码格式检查单平台运行即可，避免 Windows/macOS 重复执行
       - name: Rust Format
         if: runner.os == 'Linux'
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        run: cargo fmt --all -- --check
 
-      - name: Rust Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Rust Clippy (Full Workspace)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Cargo tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Cargo tests (Full Workspace + Architecture Guards)
+        run: cargo test --workspace
