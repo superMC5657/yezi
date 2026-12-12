@@ -49,22 +49,7 @@ struct OnlineRepoResponse {
     topics: Option<Vec<String>>,
 }
 
-/// 仓库 JSON 私有标记：`private == true` 或 `visibility == "private"`。
-fn is_private_flag(private: bool, visibility: Option<&str>) -> bool {
-    private || visibility.is_some_and(|v| v.trim().eq_ignore_ascii_case("private"))
-}
-
-/// 从 GitHub 仓库 JSON 文本读取私有标记；无法解析返回 `None`。
-pub(crate) fn repo_json_is_private(payload_json: &str) -> Option<bool> {
-    let v: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    let obj = v.as_object()?;
-    let private = obj
-        .get("private")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(false);
-    let visibility = obj.get("visibility").and_then(|p| p.as_str());
-    Some(is_private_flag(private, visibility))
-}
+pub(crate) use yezi_model::github_meta::{is_private_flag, repo_json_is_private};
 
 /// 过滤掉搜索缓存载荷中的私有仓库条目（无令牌或 401 失效回退时的纵深防御）。
 fn strip_private_search_items(data: &mut OnlineSearchResponse) {

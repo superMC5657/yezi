@@ -372,7 +372,7 @@ pub(super) fn sanitize_external_overrides(
         external.license_gate = compiled.license_gate.clone();
     }
 
-    if crate::self_update::verify::decode_public_key(&external.updater.pubkey).is_err() {
+    if crate::minisign_util::decode_public_key(&external.updater.pubkey).is_err() {
         warnings.push("updater.pubkey invalid override ignored".to_string());
         external.updater.pubkey = compiled.updater.pubkey.clone();
     } else {

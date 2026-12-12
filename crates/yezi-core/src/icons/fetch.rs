@@ -32,28 +32,7 @@ impl RepoCoord {
     }
 }
 
-/// 补探上下文（携带各调用方独立的世代计数器 `gen`）。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum IconFetchCtx {
-    Search { search_id: String, gen: u64 },
-    Trend { board: String, gen: u64 },
-    Starred { gen: u64 },
-    Launchpad { gen: u64 },
-}
-
-/// 图标就绪事件载荷（`CoreEvent::IconReady`）。
-/// `path` 为本地缓存绝对路径；`level` 为 2/3/4；`via` 为 `"live"` 或 `"m2"`。
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct IconReadyPayload {
-    /// 小写 `owner/repo`（与 DB 主键同源）。
-    pub id: String,
-    pub path: PathBuf,
-    pub level: i32,
-    /// `"live"` 或 `"m2"`。
-    pub via: String,
-    pub context: IconFetchCtx,
-}
+pub use yezi_model::icon_meta::{IconFetchCtx, IconReadyPayload};
 
 /// 根据详情图标 URL 启发式推断轮换级别（2=SimpleIcons，4=README，3=仓库树）。
 pub(crate) fn level_for_detail_icon(icon_trimmed: &str) -> i32 {

@@ -4,7 +4,7 @@
 
 pub(crate) mod discussion;
 pub(crate) mod feed;
-pub mod models;
+pub use yezi_model::launchpad_models as models;
 pub(crate) mod preflight;
 pub(crate) mod pulse;
 
@@ -25,60 +25,15 @@ use std::collections::{HashMap, HashSet};
 
 /// 顶部置顶推荐坑位硬上限。
 pub const SPOTLIGHT_MAX_SLOTS: usize = 4;
-/// 唯一支持的清单版本。
-pub const LAUNCHPAD_MANIFEST_VERSION: u32 = 1;
-/// 五端平台枚举（其余值丢弃）。
-const KNOWN_PLATFORMS: [&str; 5] = ["windows", "macos", "linux", "android", "ios"];
-
-/// 图标/头像只接受 `https://`（或空串）；`data:` 与其他协议一律剥空。
-pub(crate) fn sanitize_icon(raw: &str) -> String {
-    let t = raw.trim();
-    let is_https = t
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-    if is_https && t.len() > 8 {
-        t.to_string()
-    } else {
-        String::new()
-    }
-}
-
-pub(crate) fn normalize_platforms(raw: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for p in raw {
-        let p = p.trim().to_lowercase();
-        if KNOWN_PLATFORMS.contains(&p.as_str()) && !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
-}
+pub use yezi_model::launchpad_models::{
+    canonical_id, normalize_platforms, parse_manifest, sanitize_icon, LAUNCHPAD_MANIFEST_VERSION,
+};
 
 /// RFC3339 时间戳转 Unix 秒；无法解析返回 `None`。
 pub(crate) fn parse_rfc3339_secs(raw: &str) -> Option<i64> {
     time::OffsetDateTime::parse(raw.trim(), &time::format_description::well_known::Rfc3339)
         .ok()
         .map(|t| t.unix_timestamp())
-}
-
-/// 广场条目规范标识：在 `canonical_app_id` 之上额外拒绝 `.` / `..` 路径段。
-pub(crate) fn canonical_id(raw: &str) -> Option<String> {
-    let id = crate::forge::canonical_app_id(raw)?;
-    let coord = id.rsplit(':').next().unwrap_or(&id);
-    let ok = coord
-        .split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
-    ok.then_some(id)
-}
-
-/// 解析清单文本：版本不符或 JSON 非法返回 `Err`（整页降级），单条脏数据由分流阶段跳过。
-pub fn parse_manifest(text: &str) -> Result<RawLaunchpadManifest, String> {
-    let manifest: RawLaunchpadManifest =
-        serde_json::from_str(text).map_err(|e| format!("解析广场清单 JSON 失败: {}", e))?;
-    if manifest.version != LAUNCHPAD_MANIFEST_VERSION {
-        return Err(format!("不支持的广场清单版本: {}", manifest.version));
-    }
-    Ok(manifest)
 }
 
 /// 镜像响应严格校验：每条 `id` 必须是合法规范标识，`pinned` 引用必须存在。

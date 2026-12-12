@@ -30,57 +30,7 @@ pub(crate) fn derive_slugs(repo: &str) -> Vec<String> {
     out
 }
 
-/// README 正文插图关键词表（用于 `is_readme_body_image` 按文件名 stem 精确排除）。
-pub(crate) const BODY_IMAGE_KEYWORDS: &[&str] = &[
-    "screenshot",
-    "preview",
-    "banner",
-    "badge",
-    "demo",
-    "diagram",
-    "architecture",
-    "cover",
-    "workflow",
-    "license",
-];
-
-/// 判断路径或 URL 是否为 README 正文插图（屏蔽 `shields.io` 及精确匹配的插图文件名，含 `logo`/`icon` 放行）。
-pub(crate) fn is_readme_body_image(path_or_url: &str) -> bool {
-    let lower_full = path_or_url.to_ascii_lowercase();
-    if lower_full.contains("shields.io") {
-        return true;
-    }
-    let trimmed = path_or_url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let no_frag = trimmed.split(['#', '?']).next().unwrap_or(trimmed);
-    let path = if let Some(idx) = no_frag.find("://") {
-        let after = &no_frag[idx + 3..];
-        after.find('/').map(|i| &after[i + 1..]).unwrap_or("")
-    } else {
-        no_frag
-    };
-    let filename = path.rsplit('/').next().unwrap_or(path).trim();
-    if filename.is_empty() {
-        return false;
-    }
-    let stem = filename
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(filename)
-        .to_ascii_lowercase();
-    let stem = stem.trim();
-    if stem.is_empty() {
-        return false;
-    }
-    if stem.contains("logo") || stem.contains("icon") {
-        return false;
-    }
-    BODY_IMAGE_KEYWORDS
-        .iter()
-        .any(|k| *k == stem || (stem.len() == k.len() + 1 && stem.strip_suffix('s') == Some(*k)))
-}
+pub(crate) use yezi_model::icon_meta::is_readme_body_image;
 
 /// 启发式评分仓库文件是否为应用主图标（非 png/svg/ico 返回 -100，正分才采用）。
 pub(crate) fn score_candidate(file_path: &str, size: Option<u64>, repo: &str) -> i32 {

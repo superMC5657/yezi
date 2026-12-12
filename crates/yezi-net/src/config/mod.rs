@@ -12,19 +12,17 @@ use std::sync::OnceLock;
 
 pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config.toml");
 
-pub(crate) use license_gate::normalize_license_token;
-pub use license_gate::DEFAULT_LICENSE_ALLOWLIST;
-pub(crate) use schema::embedded_catalog_json;
+pub use license_gate::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
+pub use schema::embedded_catalog_json;
 pub use schema::{
     AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
     RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig, ONLINE_SEARCH_PER_PAGE_MAX,
     ONLINE_SEARCH_PER_PAGE_MIN,
 };
-pub use template::ensure_user_config_file;
-pub(crate) use template::ensure_user_config_file_in;
 #[cfg(test)]
 use template::render_user_config_template;
+pub use template::{ensure_user_config_file, ensure_user_config_file_in};
 
 static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
 static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();
@@ -63,7 +61,7 @@ fn external_config_candidates_for(app: &AppConfig) -> Vec<std::path::PathBuf> {
     {
         candidates.push(dir.join("config.toml"));
     }
-    candidates.push(crate::runtime::resolve_platform_app_data_dir(app).join("config.toml"));
+    candidates.push(crate::resolve_platform_app_data_dir(app).join("config.toml"));
     candidates
 }
 
@@ -124,7 +122,7 @@ pub fn is_strict_errors() -> bool {
 }
 
 /// 有效超时：取统一配置中枢 `network.api_timeout_seconds`，0 视为未设置用 `fallback`。
-pub(crate) fn api_timeout_or(fallback: std::time::Duration) -> std::time::Duration {
+pub fn api_timeout_or(fallback: std::time::Duration) -> std::time::Duration {
     let secs = get_project_config().network.api_timeout_seconds;
     if secs > 0 {
         std::time::Duration::from_secs(secs)

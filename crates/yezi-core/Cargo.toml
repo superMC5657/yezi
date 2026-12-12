@@ -12,12 +12,13 @@ path = "src/lib.rs"
 
 [features]
 default = []
-test-isolated-config = []
+test-isolated-config = ["yezi-net/test-isolated-config"]
 
 [dependencies]
 yezi-model.workspace = true
 yezi-assets.workspace = true
 yezi-scanner.workspace = true
+yezi-net.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -42,6 +43,7 @@ base64 = "0.22"
 
 [dev-dependencies]
 yezi-core = { path = ".", features = ["test-isolated-config"] }
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
 tempfile.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net"] }

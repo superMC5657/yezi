@@ -459,7 +459,7 @@ fn test_log_dir_and_export_log_bundle_includes_rotated_and_redacts() {
     use std::io::Read as _;
 
     let dir = tempfile::tempdir().unwrap();
-    let paths = crate::runtime::RuntimePaths {
+    let paths = crate::RuntimePaths {
         data_dir: dir.path().to_path_buf(),
         log_dir: dir.path().join("nested").join("logs"),
         cache_dir: dir.path().join("cache"),
@@ -481,7 +481,7 @@ fn test_log_dir_and_export_log_bundle_includes_rotated_and_redacts() {
     std::fs::write(resolved.join("ignored.json"), b"{\"skip\":true}").unwrap();
 
     let dest = dir.path().join("out").join("bundle.zip");
-    let out = export_log_bundle(&resolved, &dest).unwrap();
+    let out = export_log_bundle_raw(&resolved, &dest).unwrap();
     assert_eq!(out, dest);
 
     let file = std::fs::File::open(&dest).unwrap();
@@ -532,17 +532,6 @@ fn test_init_standalone_writes_and_reinit_returns_err() {
     let err = init_standalone(dir2.path()).unwrap_err();
     assert!(matches!(err, LogInitError::AlreadyInitialized));
     assert!(!dir2.path().join("yezi.log").exists());
-
-    // 重复初始化后 CoreRuntime::bootstrap(init_logger=true) 亦安全通过，不 panic。
-    let rt_dir = tempfile::tempdir().unwrap();
-    let tokio_rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut opts = crate::runtime::BootstrapOptions::new(tokio_rt.handle().clone());
-    opts.data_dir = Some(rt_dir.path().to_path_buf());
-    opts.background_tasks = false;
-    assert!(crate::runtime::CoreRuntime::bootstrap(opts).is_ok());
 }
 
 #[test]

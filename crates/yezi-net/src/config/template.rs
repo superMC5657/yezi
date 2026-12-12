@@ -119,7 +119,7 @@ fn warn_user_config_io(op: &str, path: &std::path::Path, err: &std::io::Error) {
 }
 
 /// 在指定配置目录不存在 `config.toml` 时独占创建并写入用户覆写配置模板；已存在时原样保留，失败仅记启动告警不阻塞启动。
-pub(crate) fn ensure_user_config_file_in(config_dir: &std::path::Path) -> bool {
+pub fn ensure_user_config_file_in(config_dir: &std::path::Path) -> bool {
     use std::io::Write;
 
     let target = config_dir.join("config.toml");
@@ -163,6 +163,6 @@ pub fn ensure_user_config_file() {
     // `app` 段受 `[compile_locks]` 锁定，此处直接读取嵌入 `[app]` 解析默认配置目录，
     // 避免在生成模板前固化 `GLOBAL_CONFIG`。
     let compiled = ProjectConfig::default();
-    let dir = crate::runtime::resolve_platform_app_data_dir(&compiled.app);
+    let dir = crate::resolve_platform_app_data_dir(&compiled.app);
     let _ = ensure_user_config_file_in(&dir);
 }

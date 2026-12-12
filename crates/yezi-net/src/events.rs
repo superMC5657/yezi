@@ -9,9 +9,11 @@
 //! [`crate::runtime::RuntimeSnapshot`]（涵盖进行中与已终结下载任务、更新缓存、主机配额及 OAuth 用户快照）
 //! 以重建本地状态。
 
-use crate::icons::IconReadyPayload;
-use crate::models::{DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload};
 use serde::Serialize;
+use yezi_model::icon_meta::IconReadyPayload;
+use yezi_model::models::{
+    DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload,
+};
 
 /// 更新检查进度事件载荷。
 #[derive(Debug, Clone, Serialize)]
@@ -86,7 +88,7 @@ impl EventHub {
     }
 
     /// 测试辅助：订阅并在指定时长内收集到达的事件（跳过中间 `Lagged` 告警计数）。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn collect_for(&self, duration: std::time::Duration) -> Vec<CoreEvent> {
         let mut recorder = EventRecorder::new(self);
         recorder.collect_for(duration).await
@@ -100,13 +102,13 @@ impl Default for EventHub {
 }
 
 /// 测试辅助事件记录器：构造即订阅，可非阻塞排空或按窗口收集 [`CoreEvent`]。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct EventRecorder {
     rx: tokio::sync::broadcast::Receiver<CoreEvent>,
     lagged: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl EventRecorder {
     /// 从给定 [`EventHub`] 立即建立订阅并返回记录器。
     pub fn new(hub: &EventHub) -> Self {
@@ -178,9 +180,11 @@ impl EventRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icons::{IconFetchCtx, IconReadyPayload};
-    use crate::models::{DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload};
     use std::time::Duration;
+    use yezi_model::icon_meta::{IconFetchCtx, IconReadyPayload};
+    use yezi_model::models::{
+        DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload,
+    };
 
     fn sample_events_all_10() -> Vec<CoreEvent> {
         vec![

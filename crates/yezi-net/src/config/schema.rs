@@ -563,7 +563,7 @@ impl Default for LicenseGateConfig {
 }
 
 /// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
-pub(crate) fn embedded_catalog_json() -> &'static str {
+pub fn embedded_catalog_json() -> &'static str {
     include_str!("../../../../catalog.json")
 }
 

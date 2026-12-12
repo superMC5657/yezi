@@ -94,7 +94,7 @@ impl OwnedPlatformEnv {
     }
 }
 
-pub(crate) fn is_non_empty_os_str(v: Option<&std::ffi::OsStr>) -> bool {
+pub fn is_non_empty_os_str(v: Option<&std::ffi::OsStr>) -> bool {
     v.is_some_and(|s| !s.to_string_lossy().trim().is_empty())
 }
 
@@ -384,7 +384,7 @@ pub(crate) fn migrate_legacy_dirs_with(
     }
 }
 
-pub(crate) fn migrate_legacy_dirs_for_identifier(
+pub fn migrate_legacy_dirs_for_identifier(
     identifier: &str,
     migrate_data: bool,
     migrate_logs: bool,

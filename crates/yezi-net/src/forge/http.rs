@@ -179,13 +179,13 @@ pub(crate) fn retry_after_delay_ms(headers: &HeaderMap) -> u64 {
 pub(crate) const D7_RETRY_BACKOFF_MS: [u64; 2] = [200, 800];
 
 /// 带重试统计的 GET 执行结果。
-pub(crate) struct D7Get {
+pub struct D7Get {
     pub result: Result<reqwest::Response, reqwest::Error>,
     pub retries: u8,
 }
 
 /// 共享 GET 重试执行器：仅对超时/连接错误、429 与 5xx 做有限次退避重试，并在传输错误时探测代理变更。
-pub(crate) async fn get_with_d7_retry_observed<F>(
+pub async fn get_with_d7_retry_observed<F>(
     client: &reqwest::Client,
     url: &str,
     headers: &HeaderMap,
@@ -259,7 +259,7 @@ pub(crate) async fn get_with_d7_retry(
 
 /// 有界响应体读取失败原因。
 #[derive(Debug)]
-pub(crate) enum BodyReadError {
+pub enum BodyReadError {
     /// 声明长度或已累积字节超过上限。
     TooLarge,
     Transport(reqwest::Error),
@@ -276,7 +276,7 @@ impl std::fmt::Display for BodyReadError {
 
 /// 有界流式读取响应体：`Content-Length` 声明超过 `cap` 直接拒绝；无长度声明的 chunked
 /// 响应逐块累积，超过 `cap` 即中断，不全量缓冲异常超大响应。
-pub(crate) async fn read_body_capped(
+pub async fn read_body_capped(
     resp: reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>, BodyReadError> {
@@ -407,9 +407,7 @@ async fn fetch_manifest_once(
 ) -> Result<RawManifestFetch, ManifestFetchError> {
     let label = req.label;
     let fail = |message: String, retryable: bool| ManifestFetchError { message, retryable };
-    let mut builder = client
-        .get(url)
-        .header(USER_AGENT, crate::github::http::GH_USER_AGENT);
+    let mut builder = client.get(url).header(USER_AGENT, USER_AGENT_VALUE);
     if let Some(etag) = cached_etag {
         builder = builder.header(reqwest::header::IF_NONE_MATCH, etag);
     }

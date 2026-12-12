@@ -5,7 +5,7 @@ mod cache;
 mod confirmed;
 mod cycle;
 mod fetch;
-mod image_sniff;
+pub use yezi_model::image_sniff;
 mod lanes;
 mod probe;
 mod quota_throttle;

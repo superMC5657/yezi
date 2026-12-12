@@ -8,7 +8,7 @@ pub mod macos;
 pub mod matcher;
 pub mod node_pm;
 pub mod registry;
-pub mod scan_dirs;
+pub use yezi_model::scan_dirs;
 pub mod types;
 pub mod version;
 
