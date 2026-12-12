@@ -11084,7 +11084,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yezi-core"
+name = "yezi-catalog"
 version = "0.2.8"
 dependencies = [
  "base64 0.22.1",
@@ -11099,13 +11099,37 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "time",
+ "tokio",
+ "urlencoding",
+ "yezi-assets",
+ "yezi-catalog",
+ "yezi-db",
+ "yezi-model",
+ "yezi-net",
+ "yezi-recommend",
+]
+
+[[package]]
+name = "yezi-core"
+version = "0.2.8"
+dependencies = [
+ "futures-util",
+ "hex",
+ "log",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror 1.0.69",
  "time",
  "tokio",
  "toml 0.8.23",
  "urlencoding",
- "winreg",
  "yezi-assets",
+ "yezi-catalog",
  "yezi-core",
  "yezi-db",
  "yezi-desktop",
@@ -11192,6 +11216,7 @@ name = "yezi-model"
 version = "0.2.8"
 dependencies = [
  "hex",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
