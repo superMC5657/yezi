@@ -1,18 +1,23 @@
 //! 原生 GPUI Markdown 渲染组件（基于 `gpui_component::text::TextView`）：
 //! - 严格遵守 ADR-0025：所有插图经 [`AssetImageCache`] 调用 `yezi-core` 磁盘缓存后以本地 `PathBuf` 渲染，
 //!   绝不向 GPUI 图像管线传入 `http(s)://` 或 `data:` 地址；
-//! - 支持 GitHub Alerts、多语言/仓库相对路径解析、Tree-sitter 浅/深色代码高亮与安全外链校验。
+//! - 支持 GitHub Alerts、`<picture>` 深浅色切换、HTML `<img>`/`<a>` 保真与居中媒体块渲染、
+//!   多语言/仓库相对路径解析、Tree-sitter 浅/深色代码高亮与安全外链校验。
 
 use crate::app_runtime::YeziGlobal;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache};
-use crate::theme::YeziTheme;
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    rems, App, ClickEvent, ElementId, Entity, ImageSource, IntoElement, RenderOnce, SharedString,
-    Styled as _, Window,
+    div, img, px, rems, AnyElement, App, ClickEvent, ElementId, Entity, ImageSource,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, Window,
 };
 use gpui_component::highlighter::HighlightTheme;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::text::{
+    markdown_ast, MarkdownExtensions, MarkdownNode, MarkdownParseContext, TextView, TextViewStyle,
+};
+use gpui_component::{h_flex, v_flex};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,17 +28,99 @@ static MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"!\[([^\]]*)\]\((\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?\)"#).expect("valid MD_IMG_RE")
 });
 
+static HTML_PICTURE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<picture\b[^>]*>(.*?)</picture>"#).expect("valid HTML_PICTURE_RE")
+});
+
+static HTML_SOURCE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<source\b([^>]*?)>"#).expect("valid HTML_SOURCE_RE"));
+
 static HTML_IMG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?is)<img\b([^>]*?)>"#).expect("valid HTML_IMG_RE"));
+    LazyLock::new(|| Regex::new(r#"(?is)<img\b([^>]*?)/?>"#).expect("valid HTML_IMG_RE"));
+
+static HTML_A_OPEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<a\b([^>]*?)>"#).expect("valid HTML_A_OPEN_RE"));
 
 static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+    Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
         .expect("valid HTML_SRC_RE")
 });
 
+static HTML_SRCSET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
+        .expect("valid HTML_SRCSET_RE")
+});
+
+static HTML_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
+        .expect("valid HTML_MEDIA_RE")
+});
+
 static HTML_ALT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+    Regex::new(r#"(?is)\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
         .expect("valid HTML_ALT_RE")
+});
+
+static HTML_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\btitle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
+        .expect("valid HTML_TITLE_RE")
+});
+
+static HTML_WIDTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
+        .expect("valid HTML_WIDTH_RE")
+});
+
+static HTML_HEIGHT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bheight\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
+        .expect("valid HTML_HEIGHT_RE")
+});
+
+static HTML_STYLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid HTML_STYLE_RE")
+});
+
+static HTML_HREF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+        .expect("valid HTML_HREF_RE")
+});
+
+static HTML_ALIGN_CENTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\balign\s*=\s*(?:"center"|'center'|center\b)"#)
+        .expect("valid HTML_ALIGN_CENTER_RE")
+});
+
+static HTML_TEXT_ALIGN_CENTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)text-align\s*:\s*center\b"#).expect("valid HTML_TEXT_ALIGN_CENTER_RE")
+});
+
+static HTML_NON_CENTER_ALIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?is)(?:\balign\s*=\s*(?:"(left|right|justify)"|'(left|right|justify)'|(left|right|justify)\b)|text-align\s*:\s*(left|right|justify)\b)"#,
+    )
+    .expect("valid HTML_NON_CENTER_ALIGN_RE")
+});
+
+static HTML_COMMENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<!--.*?-->"#).expect("valid HTML_COMMENT_RE"));
+
+static HTML_INLINE_WRAPPER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)</?(?:strong|b|em|i|span)\b[^>]*>"#).expect("valid HTML_INLINE_WRAPPER_RE")
+});
+
+static HTML_BOLD_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<\s*(?:strong|b)\b"#).expect("valid HTML_BOLD_TAG_RE"));
+
+static CENTERED_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?is)<a\b([^>]*)>\s*<img\b([^>]*?)/?>\s*</a>|<img\b([^>]*?)/?>|<a\b([^>]*)>(.*?)</a>|<em\b[^>]*>([^<]*)</em>|<(?:strong|b)\b[^>]*>([^<]*)</(?:strong|b)>|<br\s*/?>|\[!\[([^\]]*)\]\(([^\s\)]+)\)\]\(([^\s\)]+)\)|!\[([^\]]*)\]\(([^\s\)]+)\)|\[([^\]]+)\]\(([^\s\)]+)\)"#,
+    )
+    .expect("valid CENTERED_TOKEN_RE")
+});
+
+static COMPLEX_HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<\s*(table|thead|tbody|tr|td|th|ul|ol|li|pre|code|h[1-6]|blockquote|form|input|details|summary)\b"#)
+        .expect("valid COMPLEX_HTML_TAG_RE")
 });
 
 static MD_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -44,6 +131,8 @@ static ALERT_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?im)^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][^\n]*\n((?:^>[^\n]*\n?)*)"#)
         .expect("valid ALERT_BLOCK_RE")
 });
+
+const CENTERED_MEDIA_NODE_NAME: &str = "centered-html-media";
 
 /// 仓库上下文，用于将 Markdown 中的相对路径资源/链接归一为权威远端地址。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,12 +189,140 @@ pub struct PreparedMarkdown {
     pub urls_to_fetch: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CenteredMediaItem {
+    Image {
+        url: String,
+        alt: String,
+        width: Option<f32>,
+        height: Option<f32>,
+        link_url: Option<String>,
+    },
+    Link {
+        label: String,
+        url: String,
+        bold: bool,
+    },
+    Text {
+        text: String,
+        bold: bool,
+    },
+    Placeholder(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CenteredMediaBlock {
+    pub rows: Vec<Vec<CenteredMediaItem>>,
+}
+
 fn has_control_chars(s: &str) -> bool {
     s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
 }
 
 fn strip_edge_control_and_ws(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c.is_control())
+}
+
+fn escape_html_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_html_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_basic_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn capture_attr<'a>(re: &Regex, attrs: &'a str) -> Option<&'a str> {
+    re.captures(attrs)
+        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+        .map(|m| m.as_str())
+}
+
+fn sanitize_img_style(raw: &str) -> Option<String> {
+    let mut safe_decls = Vec::new();
+    for decl in raw.split(';') {
+        let Some((k, v)) = decl.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() || val.to_ascii_lowercase().contains("url(") {
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "width" | "height" | "max-width" | "max-height" | "border-radius"
+        ) {
+            safe_decls.push(format!("{key}: {val}"));
+        }
+    }
+    (!safe_decls.is_empty()).then(|| safe_decls.join("; "))
+}
+
+fn parse_px_dimension(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.ends_with('%') {
+        return None;
+    }
+    let num = trimmed.trim_end_matches("px").trim();
+    num.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn extract_img_dimensions(attrs: &str) -> (Option<f32>, Option<f32>) {
+    let mut width = capture_attr(&HTML_WIDTH_RE, attrs).and_then(parse_px_dimension);
+    let mut height = capture_attr(&HTML_HEIGHT_RE, attrs).and_then(parse_px_dimension);
+    if width.is_none() || height.is_none() {
+        if let Some(style) = capture_attr(&HTML_STYLE_RE, attrs) {
+            for decl in style.split(';') {
+                let Some((k, v)) = decl.split_once(':') else {
+                    continue;
+                };
+                let key = k.trim().to_ascii_lowercase();
+                if key == "width" && width.is_none() {
+                    width = parse_px_dimension(v);
+                } else if key == "height" && height.is_none() {
+                    height = parse_px_dimension(v);
+                }
+            }
+        }
+    }
+    (width, height)
+}
+
+fn first_srcset_url(srcset: &str) -> Option<&str> {
+    srcset
+        .split(',')
+        .next()
+        .and_then(|entry| entry.split_whitespace().next())
+        .filter(|s| !s.is_empty())
 }
 
 fn extract_scheme_prefix(compact: &str) -> Option<String> {
@@ -261,7 +478,112 @@ pub fn resolve_markdown_image_url(
     }
 }
 
-/// 提取 Markdown（含内嵌 HTML `<img>`）中全部去重后的远端图片 URL。
+/// 按围栏代码块（`` ``` `` / `~~~`）切分 Markdown，返回 `(是否为代码围栏段, 文本切片)`。
+fn split_fenced_code_segments(source: &str) -> Vec<(bool, &str)> {
+    let mut segments = Vec::new();
+    let mut active_fence: Option<(u8, usize)> = None;
+    let mut seg_start = 0usize;
+    let mut cursor = 0usize;
+
+    for line in source.split_inclusive('\n') {
+        let trimmed_line = line.trim_end_matches(['\r', '\n']);
+        let leading_spaces = trimmed_line.bytes().take_while(|&b| b == b' ').count();
+        let rest = &trimmed_line[leading_spaces..];
+        let fence_marker = if leading_spaces <= 3 {
+            let first = rest.as_bytes().first().copied();
+            if matches!(first, Some(b'`' | b'~')) {
+                let ch = first.unwrap();
+                let count = rest.bytes().take_while(|&b| b == ch).count();
+                (count >= 3).then_some((ch, count, &rest[count..]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((open_ch, open_len)) = active_fence {
+            cursor += line.len();
+            if let Some((ch, count, trailing)) = fence_marker {
+                if ch == open_ch && count >= open_len && trailing.trim().is_empty() {
+                    segments.push((true, &source[seg_start..cursor]));
+                    seg_start = cursor;
+                    active_fence = None;
+                }
+            }
+        } else if let Some((ch, count, trailing)) = fence_marker {
+            // CommonMark 规定反引号围栏 info string 中不能再含反引号
+            if ch == b'`' && trailing.contains('`') {
+                cursor += line.len();
+                continue;
+            }
+            if cursor > seg_start {
+                segments.push((false, &source[seg_start..cursor]));
+            }
+            seg_start = cursor;
+            cursor += line.len();
+            active_fence = Some((ch, count));
+        } else {
+            cursor += line.len();
+        }
+    }
+
+    if seg_start < source.len() {
+        segments.push((active_fence.is_some(), &source[seg_start..]));
+    }
+    segments
+}
+
+/// 将 `<picture>` 块按当前深/浅色主题折叠为对应的单个 `<img>` 标签。
+fn resolve_html_pictures(input: &str, is_dark: bool) -> String {
+    if !input.to_ascii_lowercase().contains("<picture") {
+        return input.to_string();
+    }
+    let desired_scheme = if is_dark { "dark" } else { "light" };
+    HTML_PICTURE_RE
+        .replace_all(input, |caps: &regex::Captures| {
+            let inner = &caps[1];
+            let mut matched_src: Option<String> = None;
+            for src_caps in HTML_SOURCE_RE.captures_iter(inner) {
+                let attrs = &src_caps[1];
+                let media = capture_attr(&HTML_MEDIA_RE, attrs)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if media.contains("prefers-color-scheme") && media.contains(desired_scheme) {
+                    if let Some(srcset) = capture_attr(&HTML_SRCSET_RE, attrs) {
+                        if let Some(url) = first_srcset_url(srcset) {
+                            matched_src = Some(unescape_basic_html_entities(url));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if let Some(img_caps) = HTML_IMG_RE.captures(inner) {
+                let img_attrs = &img_caps[1];
+                if let Some(src) = matched_src {
+                    let escaped = escape_html_attr(&src);
+                    if HTML_SRC_RE.is_match(img_attrs) {
+                        let replaced_attrs = HTML_SRC_RE
+                            .replace(img_attrs, format!(r#"src="{escaped}""#))
+                            .into_owned();
+                        format!("<img{replaced_attrs}>")
+                    } else {
+                        format!(r#"<img src="{escaped}"{img_attrs}>"#)
+                    }
+                } else {
+                    img_caps[0].to_string()
+                }
+            } else if let Some(src) = matched_src {
+                format!(r#"<img src="{}" />"#, escape_html_attr(&src))
+            } else {
+                String::new()
+            }
+        })
+        .into_owned()
+}
+
+/// 提取 Markdown（含内嵌 HTML `<img>` 与 `<picture><source srcset>`）中全部去重后的远端图片 URL。
 pub fn extract_markdown_image_urls(
     markdown: &str,
     repo_ctx: Option<&MarkdownRepoContext>,
@@ -269,25 +591,40 @@ pub fn extract_markdown_image_urls(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for caps in MD_IMG_RE.captures_iter(markdown) {
-        if let Some(resolved) = resolve_markdown_image_url(&caps[3], repo_ctx) {
-            if seen.insert(resolved.clone()) {
-                out.push(resolved);
-            }
+    for (is_code, segment) in split_fenced_code_segments(markdown) {
+        if is_code {
+            continue;
         }
-    }
-    for caps in HTML_IMG_RE.captures_iter(markdown) {
-        let attrs = &caps[1];
-        if let Some(src_caps) = HTML_SRC_RE.captures(attrs) {
-            let src = src_caps
-                .get(1)
-                .or_else(|| src_caps.get(2))
-                .or_else(|| src_caps.get(3))
-                .map(|m| m.as_str())
-                .unwrap_or("");
-            if let Some(resolved) = resolve_markdown_image_url(src, repo_ctx) {
+        for caps in MD_IMG_RE.captures_iter(segment) {
+            if let Some(resolved) = resolve_markdown_image_url(&caps[3], repo_ctx) {
                 if seen.insert(resolved.clone()) {
                     out.push(resolved);
+                }
+            }
+        }
+        for caps in HTML_IMG_RE.captures_iter(segment) {
+            let attrs = &caps[1];
+            if let Some(src) = capture_attr(&HTML_SRC_RE, attrs) {
+                let unescaped = unescape_basic_html_entities(src);
+                if let Some(resolved) = resolve_markdown_image_url(&unescaped, repo_ctx) {
+                    if seen.insert(resolved.clone()) {
+                        out.push(resolved);
+                    }
+                }
+            }
+        }
+        for pic_caps in HTML_PICTURE_RE.captures_iter(segment) {
+            let inner = &pic_caps[1];
+            for src_caps in HTML_SOURCE_RE.captures_iter(inner) {
+                if let Some(srcset) = capture_attr(&HTML_SRCSET_RE, &src_caps[1]) {
+                    if let Some(url) = first_srcset_url(srcset) {
+                        let unescaped = unescape_basic_html_entities(url);
+                        if let Some(resolved) = resolve_markdown_image_url(&unescaped, repo_ctx) {
+                            if seen.insert(resolved.clone()) {
+                                out.push(resolved);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -333,54 +670,179 @@ struct ImageRewriter<'a, F: Fn(&str) -> CachedImageState> {
     seen_fetch: HashSet<String>,
 }
 
+enum ResolvedImageAction {
+    Ready(String),
+    Loading,
+    Failed,
+    Invalid,
+}
+
 impl<F: Fn(&str) -> CachedImageState> ImageRewriter<'_, F> {
-    fn replace(&mut self, alt: &str, raw_url: &str) -> String {
-        let locale = self.locale;
-        let clean_alt = alt.trim();
+    fn resolve_image(&mut self, raw_url: &str) -> ResolvedImageAction {
         let Some(resolved_url) = resolve_markdown_image_url(raw_url, self.repo_ctx) else {
-            return if clean_alt.is_empty() {
-                String::new()
-            } else {
-                format!("[{clean_alt}]")
-            };
+            return ResolvedImageAction::Invalid;
         };
 
         match (self.lookup)(&resolved_url) {
             CachedImageState::Ready(path) if is_local_image_path(&path) => {
                 self.local_images.insert(resolved_url.clone(), path);
-                format!("![{clean_alt}]({resolved_url})")
+                ResolvedImageAction::Ready(resolved_url)
             }
             CachedImageState::Ready(_) | CachedImageState::Loading => {
                 if self.seen_fetch.insert(resolved_url.clone()) {
                     self.urls_to_fetch.push(resolved_url);
                 }
-                if clean_alt.is_empty() {
-                    format!("*{}*", t(locale, "app.loading"))
-                } else {
-                    format!("*{clean_alt} · {}*", t(locale, "app.loading"))
-                }
+                ResolvedImageAction::Loading
             }
-            CachedImageState::Failed => {
+            CachedImageState::Failed => ResolvedImageAction::Failed,
+        }
+    }
+
+    fn loading_placeholder_text(&self, clean_alt: &str) -> String {
+        let loading = t(self.locale, "app.loading");
+        if clean_alt.is_empty() {
+            loading.to_string()
+        } else {
+            format!("{clean_alt} · {loading}")
+        }
+    }
+
+    fn failed_placeholder_text(&self, clean_alt: &str) -> (bool, String) {
+        if clean_alt.is_empty() {
+            let msg = t_args(
+                self.locale,
+                "detail.readme.image_load_failed",
+                &[("name", "image")],
+            );
+            (true, format!("[{msg}]"))
+        } else {
+            (false, format!("[{clean_alt}]"))
+        }
+    }
+
+    /// 改写 Markdown 图片 `![alt](url)`。
+    fn replace_markdown_img(&mut self, alt: &str, raw_url: &str) -> String {
+        let clean_alt = alt.trim();
+        match self.resolve_image(raw_url) {
+            ResolvedImageAction::Invalid => {
                 if clean_alt.is_empty() {
-                    let msg = t_args(
-                        locale,
-                        "detail.readme.image_load_failed",
-                        &[("name", "image")],
-                    );
-                    format!("*[{msg}]*")
+                    String::new()
                 } else {
                     format!("[{clean_alt}]")
+                }
+            }
+            ResolvedImageAction::Ready(resolved_url) => format!("![{clean_alt}]({resolved_url})"),
+            ResolvedImageAction::Loading => {
+                format!("*{}*", self.loading_placeholder_text(clean_alt))
+            }
+            ResolvedImageAction::Failed => {
+                let (emph, text) = self.failed_placeholder_text(clean_alt);
+                if emph {
+                    format!("*{text}*")
+                } else {
+                    text
+                }
+            }
+        }
+    }
+
+    /// 改写 HTML `<img ...>` 标签：保留为标准 HTML `<img>`（供 `html5ever` 在 `<p>`/`<a>` 内原生解析并保留 `width`/`height`）。
+    fn replace_html_img(&mut self, attrs: &str) -> String {
+        let raw_src = capture_attr(&HTML_SRC_RE, attrs)
+            .map(unescape_basic_html_entities)
+            .unwrap_or_default();
+        let clean_alt = capture_attr(&HTML_ALT_RE, attrs)
+            .map(unescape_basic_html_entities)
+            .unwrap_or_default();
+        let clean_alt = clean_alt.trim();
+
+        match self.resolve_image(&raw_src) {
+            ResolvedImageAction::Invalid => {
+                if clean_alt.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}]", escape_html_text(clean_alt))
+                }
+            }
+            ResolvedImageAction::Ready(resolved_url) => {
+                let mut out = format!(r#"<img src="{}""#, escape_html_attr(&resolved_url));
+                if !clean_alt.is_empty() {
+                    out.push_str(&format!(r#" alt="{}""#, escape_html_attr(clean_alt)));
+                }
+                if let Some(title) = capture_attr(&HTML_TITLE_RE, attrs) {
+                    let t_clean = unescape_basic_html_entities(title);
+                    if !t_clean.trim().is_empty() {
+                        out.push_str(&format!(r#" title="{}""#, escape_html_attr(t_clean.trim())));
+                    }
+                }
+                if let Some(w) = capture_attr(&HTML_WIDTH_RE, attrs) {
+                    if !w.trim().is_empty() {
+                        out.push_str(&format!(r#" width="{}""#, escape_html_attr(w.trim())));
+                    }
+                }
+                if let Some(h) = capture_attr(&HTML_HEIGHT_RE, attrs) {
+                    if !h.trim().is_empty() {
+                        out.push_str(&format!(r#" height="{}""#, escape_html_attr(h.trim())));
+                    }
+                }
+                if let Some(style) =
+                    capture_attr(&HTML_STYLE_RE, attrs).and_then(sanitize_img_style)
+                {
+                    out.push_str(&format!(r#" style="{}""#, escape_html_attr(&style)));
+                }
+                out.push_str(" />");
+                out
+            }
+            ResolvedImageAction::Loading => {
+                let label = escape_html_text(&self.loading_placeholder_text(clean_alt));
+                format!("<em>{label}</em>")
+            }
+            ResolvedImageAction::Failed => {
+                let (emph, text) = self.failed_placeholder_text(clean_alt);
+                let escaped = escape_html_text(&text);
+                if emph {
+                    format!("<em>{escaped}</em>")
+                } else {
+                    escaped
                 }
             }
         }
     }
 }
 
-/// 预处理 Markdown：展开 GitHub Alerts、改写图片为缓存本地映射或加载/失败占位、清洗危险链接。
-pub fn preprocess_markdown_for_render(
+fn sanitize_html_links(input: &str, repo_ctx: Option<&MarkdownRepoContext>) -> String {
+    if !input.to_ascii_lowercase().contains("<a") {
+        return input.to_string();
+    }
+    HTML_A_OPEN_RE
+        .replace_all(input, |caps: &regex::Captures| {
+            let attrs = &caps[1];
+            let Some(raw_href) = capture_attr(&HTML_HREF_RE, attrs) else {
+                return caps[0].to_string();
+            };
+            let unescaped = unescape_basic_html_entities(raw_href);
+            if unescaped.trim().starts_with('#') {
+                return caps[0].to_string();
+            }
+            let replaced = if let Some(safe) = validate_safe_external_url(&unescaped, repo_ctx) {
+                HTML_HREF_RE
+                    .replace(attrs, format!(r#"href="{}""#, escape_html_attr(&safe)))
+                    .into_owned()
+            } else {
+                HTML_HREF_RE.replace(attrs, "").into_owned()
+            };
+            format!("<a{replaced}>")
+        })
+        .into_owned()
+}
+
+/// 预处理 Markdown（带主题模式）：跳过围栏代码块、展开 GitHub Alerts、折叠 `<picture>`、
+/// 保真改写 HTML `<img>` 与 Markdown 图片、清洗危险 HTML/Markdown 链接。
+pub fn preprocess_markdown_for_render_with_theme(
     raw_markdown: &str,
     repo_ctx: Option<&MarkdownRepoContext>,
     locale: Locale,
+    is_dark: bool,
     lookup: impl Fn(&str) -> CachedImageState,
 ) -> PreparedMarkdown {
     let mut images = ImageRewriter {
@@ -392,62 +854,619 @@ pub fn preprocess_markdown_for_render(
         seen_fetch: HashSet::new(),
     };
 
-    let with_alerts = preprocess_github_alerts(raw_markdown, locale);
+    let mut output = String::with_capacity(raw_markdown.len());
 
-    // 1. 改写 HTML <img> 标签（必须在 Markdown ![alt](url) 前完成，再统一经 TextView 渲染）。
-    let html_rewritten = HTML_IMG_RE.replace_all(&with_alerts, |caps: &regex::Captures| {
-        let attrs = &caps[1];
-        let src = HTML_SRC_RE
-            .captures(attrs)
-            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
-            .map(|m| m.as_str())
-            .unwrap_or("");
-        let alt = HTML_ALT_RE
-            .captures(attrs)
-            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
-            .map(|m| m.as_str())
-            .unwrap_or("");
-        images.replace(alt, src)
-    });
+    for (is_code, segment) in split_fenced_code_segments(raw_markdown) {
+        if is_code {
+            output.push_str(segment);
+            continue;
+        }
 
-    // 2. 改写 Markdown 图片语法 ![alt](url)。
-    let md_img_rewritten = MD_IMG_RE.replace_all(&html_rewritten, |caps: &regex::Captures| {
-        let alt = &caps[1];
-        let raw_url = &caps[3];
-        images.replace(alt, raw_url)
-    });
+        let with_alerts = preprocess_github_alerts(segment, locale);
+        let with_pictures = resolve_html_pictures(&with_alerts, is_dark);
 
-    // 3. 拦截危险链接协议（保留已解析本地图片的 ![alt](url) 不受影响）。
-    let sanitized_links = MD_LINK_RE.replace_all(&md_img_rewritten, |caps: &regex::Captures| {
-        let full_start = caps.get(0).map(|m| m.start()).unwrap_or(0);
-        if full_start > 0 && md_img_rewritten.as_bytes()[full_start - 1] == b'!' {
-            return caps[0].to_string();
-        }
-        let prefix = &caps[1];
-        let raw_url = &caps[3];
-        let title = caps.get(5).map(|m| m.as_str()).unwrap_or("");
-        let suffix = &caps[6];
-        if raw_url.trim().starts_with('#') {
-            return caps[0].to_string();
-        }
-        if let Some(safe) = validate_safe_external_url(raw_url, repo_ctx) {
-            format!("{prefix}{safe}{title}{suffix}")
-        } else {
-            // 去除危险链接地址，仅保留文本标签
-            let label = prefix
-                .strip_prefix('[')
-                .and_then(|s| s.strip_suffix("]("))
-                .unwrap_or(prefix);
-            label.to_string()
-        }
-    });
+        // 1. 改写 HTML <img> 标签（保留为 HTML <img>，不转成 Markdown 语法）。
+        let html_rewritten = HTML_IMG_RE.replace_all(&with_pictures, |caps: &regex::Captures| {
+            images.replace_html_img(&caps[1])
+        });
+
+        // 2. 改写 Markdown 图片语法 ![alt](url)。
+        let md_img_rewritten = MD_IMG_RE.replace_all(&html_rewritten, |caps: &regex::Captures| {
+            let alt = &caps[1];
+            let raw_url = &caps[3];
+            images.replace_markdown_img(alt, raw_url)
+        });
+
+        // 3. 清洗 HTML <a href="..."> 链接协议并补全仓库相对链接。
+        let sanitized_html_links = sanitize_html_links(&md_img_rewritten, repo_ctx);
+
+        // 4. 拦截危险 Markdown 链接协议（保留已解析本地图片的 ![alt](url) 不受影响）。
+        let sanitized_links =
+            MD_LINK_RE.replace_all(&sanitized_html_links, |caps: &regex::Captures| {
+                let full_start = caps.get(0).map(|m| m.start()).unwrap_or(0);
+                if full_start > 0 && sanitized_html_links.as_bytes()[full_start - 1] == b'!' {
+                    return caps[0].to_string();
+                }
+                let prefix = &caps[1];
+                let raw_url = &caps[3];
+                let title = caps.get(5).map(|m| m.as_str()).unwrap_or("");
+                let suffix = &caps[6];
+                if raw_url.trim().starts_with('#') {
+                    return caps[0].to_string();
+                }
+                if let Some(safe) = validate_safe_external_url(raw_url, repo_ctx) {
+                    format!("{prefix}{safe}{title}{suffix}")
+                } else {
+                    let label = prefix
+                        .strip_prefix('[')
+                        .and_then(|s| s.strip_suffix("]("))
+                        .unwrap_or(prefix);
+                    label.to_string()
+                }
+            });
+
+        output.push_str(&sanitized_links);
+    }
 
     PreparedMarkdown {
-        markdown: sanitized_links.into_owned(),
+        markdown: output,
         local_images: images.local_images,
         urls_to_fetch: images.urls_to_fetch,
     }
 }
+
+fn is_centered_tag(tag: &str, attrs: &str) -> bool {
+    if tag.eq_ignore_ascii_case("center") {
+        return true;
+    }
+    if HTML_ALIGN_CENTER_RE.is_match(attrs) {
+        return true;
+    }
+    capture_attr(&HTML_STYLE_RE, attrs).is_some_and(|s| HTML_TEXT_ALIGN_CENTER_RE.is_match(s))
+}
+
+fn is_wrapper_tag_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("p")
+        || name.eq_ignore_ascii_case("div")
+        || name.eq_ignore_ascii_case("center")
+}
+
+/// 解析起始位置处的 `<p|div|center ...>` 开始标签，返回 `(tag_name, attrs, consumed_bytes)`。
+fn parse_opening_wrapper_tag(s: &str) -> Option<(&str, &str, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'<') {
+        return None;
+    }
+    let mut name_end = 1usize;
+    while name_end < bytes.len() && bytes[name_end].is_ascii_alphabetic() {
+        name_end += 1;
+    }
+    let tag = &s[1..name_end];
+    if !is_wrapper_tag_name(tag) {
+        return None;
+    }
+    if let Some(&next) = bytes.get(name_end) {
+        if !next.is_ascii_whitespace() && next != b'>' && next != b'/' {
+            return None;
+        }
+    }
+    let mut i = name_end;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            let attrs = &s[name_end..i];
+            if attrs.trim_end().ends_with('/') {
+                return None;
+            }
+            return Some((tag, attrs, i + 1));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 解析起始位置处的 `</tag>` 闭合标签，返回消耗的字节长度。
+fn parse_closing_tag(s: &str, expected_tag: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'<' || bytes[1] != b'/' {
+        return None;
+    }
+    let mut name_end = 2usize;
+    while name_end < bytes.len() && bytes[name_end].is_ascii_alphabetic() {
+        name_end += 1;
+    }
+    if !s[2..name_end].eq_ignore_ascii_case(expected_tag) {
+        return None;
+    }
+    let mut i = name_end;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'>') {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+/// 在 `s`（位于开始标签 `>` 之后）中查找与 `tag` 配对的闭合标签，返回 `(body_end, close_end)`。
+fn find_matching_wrapper_close(s: &str, tag: &str) -> Option<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if let Some(close_len) = parse_closing_tag(&s[i..], tag) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((i, i + close_len));
+            }
+            i += close_len;
+            continue;
+        }
+        if let Some((nested_tag, _, open_len)) = parse_opening_wrapper_tag(&s[i..]) {
+            if nested_tag.eq_ignore_ascii_case(tag) {
+                depth += 1;
+            }
+            i += open_len;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 将居中容器内可能嵌套的 `<p>`/`<div>`/`<center>` 按行片段展平；若子容器显式声明非居中对齐则放弃。
+fn collect_centered_row_fragments<'a>(inner: &'a str, out: &mut Vec<&'a str>) -> Option<()> {
+    let bytes = inner.as_bytes();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+
+    while scan < bytes.len() {
+        if bytes[scan] != b'<' {
+            scan += 1;
+            continue;
+        }
+        if let Some((tag, attrs, open_len)) = parse_opening_wrapper_tag(&inner[scan..]) {
+            if HTML_NON_CENTER_ALIGN_RE.is_match(attrs) {
+                return None;
+            }
+            let prefix = inner[cursor..scan].trim();
+            if !prefix.is_empty() {
+                out.push(prefix);
+            }
+            let after_open = scan + open_len;
+            let (body_len, close_end) = find_matching_wrapper_close(&inner[after_open..], tag)?;
+            collect_centered_row_fragments(&inner[after_open..after_open + body_len], out)?;
+            scan = after_open + close_end;
+            cursor = scan;
+            continue;
+        }
+        scan += 1;
+    }
+
+    let tail = inner[cursor..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    Some(())
+}
+
+fn build_html_centered_image(
+    img_attrs: &str,
+    link_url: Option<String>,
+) -> Option<CenteredMediaItem> {
+    let url = capture_attr(&HTML_SRC_RE, img_attrs)
+        .map(unescape_basic_html_entities)
+        .unwrap_or_default();
+    if url.is_empty() {
+        return None;
+    }
+    let alt = capture_attr(&HTML_ALT_RE, img_attrs)
+        .map(unescape_basic_html_entities)
+        .unwrap_or_default();
+    let (width, height) = extract_img_dimensions(img_attrs);
+    Some(CenteredMediaItem::Image {
+        url,
+        alt,
+        width,
+        height,
+        link_url,
+    })
+}
+
+fn collapse_inline_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+fn parse_inline_gap_text(gap: &str, current_row: &mut Vec<CenteredMediaItem>) -> Option<()> {
+    let stripped = HTML_INLINE_WRAPPER_RE.replace_all(gap, "");
+    if stripped.contains('<') || stripped.contains('>') {
+        return None;
+    }
+    let text = collapse_inline_whitespace(&unescape_basic_html_entities(&stripped));
+    if !text.is_empty() {
+        current_row.push(CenteredMediaItem::Text { text, bold: false });
+    }
+    Some(())
+}
+
+fn parse_centered_fragment_rows(frag: &str, rows: &mut Vec<Vec<CenteredMediaItem>>) -> Option<()> {
+    let mut current_row: Vec<CenteredMediaItem> = Vec::new();
+    let mut cursor = 0usize;
+
+    let flush_row = |current_row: &mut Vec<CenteredMediaItem>,
+                     rows: &mut Vec<Vec<CenteredMediaItem>>|
+     -> Option<()> {
+        if current_row.is_empty() {
+            return Some(());
+        }
+        let has_image = current_row
+            .iter()
+            .any(|item| matches!(item, CenteredMediaItem::Image { .. }));
+        if !has_image {
+            let text_len: usize = current_row
+                .iter()
+                .map(|item| match item {
+                    CenteredMediaItem::Link { label, .. } => label.chars().count(),
+                    CenteredMediaItem::Text { text, .. } => text.chars().count(),
+                    CenteredMediaItem::Placeholder(t) => t.chars().count(),
+                    CenteredMediaItem::Image { .. } => 0,
+                })
+                .sum();
+            if text_len > 240 {
+                return None;
+            }
+        }
+        rows.push(std::mem::take(current_row));
+        Some(())
+    };
+
+    for tok in CENTERED_TOKEN_RE.captures_iter(frag) {
+        let m = tok.get(0)?;
+        parse_inline_gap_text(&frag[cursor..m.start()], &mut current_row)?;
+        cursor = m.end();
+
+        let matched = m.as_str();
+        if matched.to_ascii_lowercase().starts_with("<br") {
+            flush_row(&mut current_row, rows)?;
+            continue;
+        }
+
+        if let (Some(a_attrs), Some(img_attrs)) = (tok.get(1), tok.get(2)) {
+            let link_url = capture_attr(&HTML_HREF_RE, a_attrs.as_str())
+                .map(unescape_basic_html_entities)
+                .filter(|u| !u.trim().is_empty());
+            if let Some(item) = build_html_centered_image(img_attrs.as_str(), link_url) {
+                current_row.push(item);
+            }
+        } else if let Some(img_attrs) = tok.get(3) {
+            if let Some(item) = build_html_centered_image(img_attrs.as_str(), None) {
+                current_row.push(item);
+            }
+        } else if let (Some(a_attrs), Some(a_body)) = (tok.get(4), tok.get(5)) {
+            let bold = HTML_BOLD_TAG_RE.is_match(a_body.as_str());
+            let stripped = HTML_INLINE_WRAPPER_RE.replace_all(a_body.as_str(), "");
+            if stripped.contains('<') || stripped.contains('>') {
+                return None;
+            }
+            let label = collapse_inline_whitespace(&unescape_basic_html_entities(&stripped));
+            if label.is_empty() {
+                continue;
+            }
+            let href = capture_attr(&HTML_HREF_RE, a_attrs.as_str())
+                .map(unescape_basic_html_entities)
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty());
+            if let Some(url) = href {
+                current_row.push(CenteredMediaItem::Link { label, url, bold });
+            } else {
+                current_row.push(CenteredMediaItem::Text { text: label, bold });
+            }
+        } else if let Some(em_body) = tok.get(6) {
+            let text = collapse_inline_whitespace(&unescape_basic_html_entities(em_body.as_str()));
+            if !text.is_empty() {
+                current_row.push(CenteredMediaItem::Placeholder(text));
+            }
+        } else if let Some(strong_body) = tok.get(7) {
+            let text =
+                collapse_inline_whitespace(&unescape_basic_html_entities(strong_body.as_str()));
+            if !text.is_empty() {
+                current_row.push(CenteredMediaItem::Text { text, bold: true });
+            }
+        } else if let (Some(alt), Some(img_url), Some(href)) = (tok.get(8), tok.get(9), tok.get(10))
+        {
+            current_row.push(CenteredMediaItem::Image {
+                url: img_url.as_str().to_string(),
+                alt: alt.as_str().to_string(),
+                width: None,
+                height: None,
+                link_url: Some(href.as_str().to_string()),
+            });
+        } else if let (Some(alt), Some(img_url)) = (tok.get(11), tok.get(12)) {
+            current_row.push(CenteredMediaItem::Image {
+                url: img_url.as_str().to_string(),
+                alt: alt.as_str().to_string(),
+                width: None,
+                height: None,
+                link_url: None,
+            });
+        } else if let (Some(label), Some(href)) = (tok.get(13), tok.get(14)) {
+            let clean_label = collapse_inline_whitespace(label.as_str());
+            if !clean_label.is_empty() {
+                current_row.push(CenteredMediaItem::Link {
+                    label: clean_label,
+                    url: href.as_str().to_string(),
+                    bold: false,
+                });
+            }
+        }
+    }
+
+    parse_inline_gap_text(&frag[cursor..], &mut current_row)?;
+    flush_row(&mut current_row, rows)?;
+    Some(())
+}
+
+/// 解析 `<p align="center">` / `<div align="center">` / `<center>`（含嵌套 `<p>`/`<div>`）中的居中媒体与导航链接块。
+pub(crate) fn parse_centered_media_block(html: &str) -> Option<CenteredMediaBlock> {
+    let no_comments = HTML_COMMENT_RE.replace_all(html, "");
+    let trimmed = no_comments.trim();
+    if trimmed.is_empty() || COMPLEX_HTML_TAG_RE.is_match(trimmed) {
+        return None;
+    }
+
+    let mut rows: Vec<Vec<CenteredMediaItem>> = Vec::new();
+    let mut cursor = 0usize;
+
+    while cursor < trimmed.len() {
+        let rest = &trimmed[cursor..];
+        let leading_ws = rest.len() - rest.trim_start().len();
+        cursor += leading_ws;
+        if cursor >= trimmed.len() {
+            break;
+        }
+
+        let (tag, attrs, open_len) = parse_opening_wrapper_tag(&trimmed[cursor..])?;
+        if !is_centered_tag(tag, attrs) {
+            return None;
+        }
+        let after_open = cursor + open_len;
+        let (body_len, close_end) = find_matching_wrapper_close(&trimmed[after_open..], tag)?;
+        let inner = &trimmed[after_open..after_open + body_len];
+        cursor = after_open + close_end;
+
+        let mut fragments = Vec::new();
+        collect_centered_row_fragments(inner, &mut fragments)?;
+        for frag in fragments {
+            parse_centered_fragment_rows(frag, &mut rows)?;
+        }
+    }
+
+    if rows.is_empty() {
+        return None;
+    }
+
+    Some(CenteredMediaBlock { rows })
+}
+
+#[derive(Clone)]
+struct CenteredMediaRenderContext {
+    local_images: Arc<HashMap<String, PathBuf>>,
+    asset_cache: Option<Entity<AssetImageCache>>,
+    repo_ctx: Option<MarkdownRepoContext>,
+    on_open_url: Option<OpenExternalUrlFn>,
+}
+
+fn open_centered_link(
+    safe: &str,
+    opener: &Option<OpenExternalUrlFn>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(custom) = opener {
+        custom(safe, window, cx);
+    } else {
+        open_safe_url_via_core(safe, cx);
+    }
+}
+
+fn render_centered_media_block(
+    node: &MarkdownNode,
+    render_ctx: &CenteredMediaRenderContext,
+    _window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(block) = node.data::<CenteredMediaBlock>() else {
+        return div().into_any_element();
+    };
+    let theme = YeziTheme::global(cx);
+    let palette = &theme.palette;
+    let text_primary = palette.text_primary;
+    let text_secondary = palette.text_secondary;
+    let text_tertiary = palette.text_tertiary;
+    let brand_primary = palette.brand_primary;
+    let text_xs = theme.typography.xs;
+    let text_sm = theme.typography.sm;
+    let cache = render_ctx
+        .asset_cache
+        .clone()
+        .or_else(|| AssetImageCache::try_global(cx));
+
+    let row_elements: Vec<AnyElement> = block
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(row_ix, items)| {
+            let children: Vec<AnyElement> = items
+                .iter()
+                .enumerate()
+                .map(|(item_ix, item)| match item {
+                    CenteredMediaItem::Image {
+                        url,
+                        alt,
+                        width,
+                        height,
+                        link_url,
+                    } => {
+                        // ADR-0025：仅从预处理映射或注入的 AssetImageCache 读取已落盘的本地 PathBuf，绝不透传远端 URL。
+                        let local_path = render_ctx
+                            .local_images
+                            .get(url)
+                            .filter(|p| is_local_image_path(p) && p.is_file())
+                            .cloned()
+                            .or_else(|| {
+                                cache.as_ref().and_then(|c| {
+                                    c.read(cx)
+                                        .peek_cached(url)
+                                        .filter(|p| is_local_image_path(p) && p.is_file())
+                                })
+                            });
+                        let media_el: AnyElement = if let Some(path) = local_path {
+                            let mut image_el = img(ImageSource::from(path))
+                                .id(("md-centered-img", row_ix * 1024 + item_ix))
+                                .object_fit(ObjectFit::Contain)
+                                .max_w_full();
+                            if let Some(w) = *width {
+                                image_el = image_el.w(px(w));
+                            }
+                            if let Some(h) = *height {
+                                image_el = image_el.h(px(h));
+                            }
+                            image_el.into_any_element()
+                        } else {
+                            let fallback = if alt.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!("[{}]", alt.trim())
+                            };
+                            div()
+                                .text_size(text_xs)
+                                .text_color(text_tertiary)
+                                .child(fallback)
+                                .into_any_element()
+                        };
+
+                        let safe_href = link_url.as_deref().and_then(|href| {
+                            validate_safe_external_url(href, render_ctx.repo_ctx.as_ref())
+                        });
+                        if let Some(safe) = safe_href {
+                            let opener = render_ctx.on_open_url.clone();
+                            div()
+                                .id(("md-centered-link", row_ix * 1024 + item_ix))
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    open_centered_link(&safe, &opener, window, cx);
+                                })
+                                .child(media_el)
+                                .into_any_element()
+                        } else {
+                            media_el
+                        }
+                    }
+                    CenteredMediaItem::Link { label, url, bold } => {
+                        let safe_href =
+                            validate_safe_external_url(url, render_ctx.repo_ctx.as_ref());
+                        let is_anchor = url.trim().starts_with('#');
+                        let mut el = div()
+                            .id(("md-centered-text-link", row_ix * 1024 + item_ix))
+                            .text_size(text_sm)
+                            .text_color(if safe_href.is_some() || is_anchor {
+                                brand_primary
+                            } else {
+                                text_secondary
+                            });
+                        if *bold {
+                            el = el.font_weight(FONT_WEIGHT_SEMIBOLD);
+                        }
+                        if let Some(safe) = safe_href {
+                            let opener = render_ctx.on_open_url.clone();
+                            el = el.cursor_pointer().hover(|s| s.underline()).on_click(
+                                move |_, window, cx| {
+                                    open_centered_link(&safe, &opener, window, cx);
+                                },
+                            );
+                        }
+                        el.child(label.clone()).into_any_element()
+                    }
+                    CenteredMediaItem::Text { text, bold } => {
+                        let is_sep = matches!(text.as_str(), "·" | "|" | "•" | "/" | "-" | "—");
+                        let mut el = div().text_size(text_sm).text_color(if *bold {
+                            text_primary
+                        } else if is_sep {
+                            text_tertiary
+                        } else {
+                            text_secondary
+                        });
+                        if *bold {
+                            el = el.font_weight(FONT_WEIGHT_SEMIBOLD);
+                        }
+                        el.child(text.clone()).into_any_element()
+                    }
+                    CenteredMediaItem::Placeholder(text) => div()
+                        .text_size(text_xs)
+                        .text_color(text_tertiary)
+                        .italic()
+                        .child(text.clone())
+                        .into_any_element(),
+                })
+                .collect();
+
+            h_flex()
+                .w_full()
+                .justify_center()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(children)
+                .into_any_element()
+        })
+        .collect();
+
+    v_flex()
+        .w_full()
+        .items_center()
+        .gap(px(10.0))
+        .py(px(4.0))
+        .children(row_elements)
+        .into_any_element()
+}
+
+/// 进程级稳定的解析器扩展基座：`parser_revision` 恒定，渲染时挂载视图级 `block_renderer` 不会触发 `TextViewState` 重复解析。
+static CENTERED_MEDIA_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    MarkdownExtensions::default().block_parser(
+        |node: &markdown_ast::Node, _cx: &MarkdownParseContext<'_>| {
+            let markdown_ast::Node::Html(html) = node else {
+                return None;
+            };
+            let parsed = parse_centered_media_block(&html.value)?;
+            Some(MarkdownNode::new(CENTERED_MEDIA_NODE_NAME, parsed).markdown(html.value.clone()))
+        },
+    )
+});
 
 pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
@@ -516,7 +1535,7 @@ fn open_safe_url_via_core(url: &str, cx: &App) {
 
 impl RenderOnce for MarkdownView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (is_dark, code_bg, code_border, inline_bg) = {
+        let (is_dark, code_bg, code_border, inline_bg, brand_primary, text_secondary) = {
             let theme = YeziTheme::global(cx);
             let palette = &theme.palette;
             (
@@ -524,6 +1543,8 @@ impl RenderOnce for MarkdownView {
                 palette.card_bg_subtle,
                 palette.border_subtle,
                 palette.bg_hover,
+                palette.brand_primary,
+                palette.text_secondary,
             )
         };
         let locale = Locale::current(cx);
@@ -534,10 +1555,11 @@ impl RenderOnce for MarkdownView {
             .or_else(|| AssetImageCache::try_global(cx));
         let has_core = YeziGlobal::try_global(cx).is_some();
 
-        let prepared = preprocess_markdown_for_render(
+        let prepared = preprocess_markdown_for_render_with_theme(
             self.source.as_ref(),
             self.repo_ctx.as_ref(),
             locale,
+            is_dark,
             |url| {
                 let Some(cache) = &cache_ref else {
                     return CachedImageState::Loading;
@@ -574,6 +1596,18 @@ impl RenderOnce for MarkdownView {
         let local_images = Arc::new(prepared.local_images);
         let ctx_for_links = self.repo_ctx.clone();
         let custom_opener = self.on_open_url.clone();
+        let centered_render_ctx = CenteredMediaRenderContext {
+            local_images: Arc::clone(&local_images),
+            asset_cache: cache_ref,
+            repo_ctx: self.repo_ctx.clone(),
+            on_open_url: self.on_open_url.clone(),
+        };
+        let extensions = CENTERED_MEDIA_EXTENSIONS.clone().block_renderer(
+            CENTERED_MEDIA_NODE_NAME,
+            move |node, window, cx| {
+                render_centered_media_block(node, &centered_render_ctx, window, cx)
+            },
+        );
 
         let style = TextViewStyle {
             paragraph_gap: rems(0.65),
@@ -583,7 +1617,7 @@ impl RenderOnce for MarkdownView {
             } else {
                 HighlightTheme::default_light()
             },
-            code_block: gpui::StyleRefinement::default()
+            code_block: StyleRefinement::default()
                 .bg(code_bg)
                 .border_1()
                 .border_color(code_border),
@@ -594,8 +1628,16 @@ impl RenderOnce for MarkdownView {
             ..Default::default()
         };
 
+        let blockquote_style = StyleRefinement::default()
+            .border_l_3()
+            .border_color(brand_primary)
+            .pl(px(12.0))
+            .text_color(text_secondary);
+
         TextView::markdown(self.id, prepared.markdown)
             .style(style)
+            .blockquote_style(blockquote_style)
+            .markdown_extensions(extensions)
             .selectable(true)
             .scrollable(self.scrollable)
             .image_source(move |uri| {
@@ -660,15 +1702,16 @@ mod tests {
             "![Broken](https://example.com/broken.png)\n",
         );
 
-        let prepared = preprocess_markdown_for_render(md, Some(&ctx), Locale::EnUs, |url| {
-            if url.ends_with("/logo.png") {
-                CachedImageState::Ready(cached_file.clone())
-            } else if url.ends_with("/broken.png") {
-                CachedImageState::Failed
-            } else {
-                CachedImageState::Loading
-            }
-        });
+        let prepared =
+            preprocess_markdown_for_render_with_theme(md, Some(&ctx), Locale::EnUs, true, |url| {
+                if url.ends_with("/logo.png") {
+                    CachedImageState::Ready(cached_file.clone())
+                } else if url.ends_with("/broken.png") {
+                    CachedImageState::Failed
+                } else {
+                    CachedImageState::Loading
+                }
+            });
 
         let cached_url = "https://raw.githubusercontent.com/acme/demo/HEAD/logo.png";
         assert_eq!(prepared.local_images.get(cached_url), Some(&cached_file));
@@ -685,6 +1728,134 @@ mod tests {
             .contains("https://example.com/pending.png"));
         assert!(!prepared.markdown.contains("https://example.com/broken.png"));
         assert!(prepared.markdown.contains("[Broken]"));
+    }
+
+    #[test]
+    fn html_images_inside_centered_links_stay_html_and_preserve_attributes() {
+        let dir = tempfile::tempdir().unwrap();
+        let logo_svg = dir.path().join("logo-auto.svg");
+        let discord_svg = dir.path().join("discord.svg");
+        let npm_svg = dir.path().join("npm.svg");
+        fs::write(&logo_svg, b"<svg/>").unwrap();
+        fs::write(&discord_svg, b"<svg/>").unwrap();
+        fs::write(&npm_svg, b"<svg/>").unwrap();
+
+        let ctx = MarkdownRepoContext::new("earendil-works", "pi", "github.com", None);
+        let raw = concat!(
+            "<p align=\"center\">\n",
+            "  <a href=\"https://pi.dev\"><img src=\"https://pi.dev/logo-auto.svg\" alt=\"pi logo\" width=\"128\" /></a>\n",
+            "</p>\n\n",
+            "<p align=\"center\">\n",
+            "  <a href=\"https://discord.gg/pi\"><img src=\"https://img.shields.io/badge/discord-community-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white\" alt=\"Discord\" /></a>\n",
+            "  <a href=\"./CONTRIBUTING.md\"><img src=\"https://img.shields.io/npm/v/@earendil-works/pi-coding-agent?style=flat-square\" alt=\"npm\" /></a>\n",
+            "  <a href=\"javascript:alert(1)\">XSS</a>\n",
+            "</p>\n",
+        );
+
+        // 未命中时绝不泄露远端图片地址，且使用 HTML <em> 占位
+        let miss =
+            preprocess_markdown_for_render_with_theme(raw, Some(&ctx), Locale::EnUs, true, |_| {
+                CachedImageState::Loading
+            });
+        assert!(!miss.markdown.contains("logo-auto.svg"));
+        assert!(!miss.markdown.contains("img.shields.io"));
+        assert!(!miss.markdown.contains("javascript:"));
+        assert!(miss.markdown.contains("<em>pi logo ·"));
+
+        // 命中后保留 HTML <img> 与 width 属性，绝不转写成破坏 HTML 块的 `![pi logo](...)`
+        let hit =
+            preprocess_markdown_for_render_with_theme(raw, Some(&ctx), Locale::EnUs, true, |url| {
+                if url.contains("logo-auto.svg") {
+                    CachedImageState::Ready(logo_svg.clone())
+                } else if url.contains("discord-community") {
+                    CachedImageState::Ready(discord_svg.clone())
+                } else {
+                    CachedImageState::Ready(npm_svg.clone())
+                }
+            });
+        assert!(
+            !hit.markdown.contains("![pi logo]"),
+            "HTML <img> inside <p>/<a> must not be rewritten into raw Markdown image syntax"
+        );
+        assert!(hit
+            .markdown
+            .contains(r#"<img src="https://pi.dev/logo-auto.svg" alt="pi logo" width="128" />"#));
+        assert!(hit
+            .markdown
+            .contains("https://github.com/earendil-works/pi/blob/HEAD/CONTRIBUTING.md"));
+        assert!(!hit.markdown.contains("javascript:"));
+
+        // 解析居中媒体块
+        let first_block = hit.markdown.split("\n\n").next().unwrap();
+        let parsed_logo = parse_centered_media_block(first_block).expect("centered logo block");
+        assert_eq!(parsed_logo.rows.len(), 1);
+        assert_eq!(
+            parsed_logo.rows[0],
+            vec![CenteredMediaItem::Image {
+                url: "https://pi.dev/logo-auto.svg".to_string(),
+                alt: "pi logo".to_string(),
+                width: Some(128.0),
+                height: None,
+                link_url: Some("https://pi.dev".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn picture_selects_dark_or_light_source_and_fenced_code_is_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let dark_png = dir.path().join("dark.png");
+        let light_png = dir.path().join("light.png");
+        fs::write(&dark_png, b"png").unwrap();
+        fs::write(&light_png, b"png").unwrap();
+
+        let md = concat!(
+            "<picture>\n",
+            "  <source media=\"(prefers-color-scheme: dark)\" srcset=\"https://example.com/dark.png\">\n",
+            "  <source media=\"(prefers-color-scheme: light)\" srcset=\"https://example.com/light.png\">\n",
+            "  <img src=\"https://example.com/light.png\" alt=\"Brand\" width=\"160\">\n",
+            "</picture>\n\n",
+            "```markdown\n",
+            "![Sample](https://example.com/not-fetched.png)\n",
+            "<img src=\"https://example.com/also-not-fetched.png\" />\n",
+            "```\n",
+        );
+
+        let extracted = extract_markdown_image_urls(md, None);
+        assert!(extracted.contains(&"https://example.com/dark.png".to_string()));
+        assert!(extracted.contains(&"https://example.com/light.png".to_string()));
+        assert!(!extracted.contains(&"https://example.com/not-fetched.png".to_string()));
+
+        let dark_out =
+            preprocess_markdown_for_render_with_theme(md, None, Locale::EnUs, true, |u| {
+                if u.ends_with("dark.png") {
+                    CachedImageState::Ready(dark_png.clone())
+                } else {
+                    CachedImageState::Ready(light_png.clone())
+                }
+            });
+        assert!(dark_out
+            .markdown
+            .contains(r#"<img src="https://example.com/dark.png" alt="Brand" width="160" />"#));
+        // 围栏代码块内容必须原样保留
+        assert!(dark_out
+            .markdown
+            .contains("![Sample](https://example.com/not-fetched.png)"));
+        assert!(dark_out
+            .markdown
+            .contains("<img src=\"https://example.com/also-not-fetched.png\" />"));
+
+        let light_out =
+            preprocess_markdown_for_render_with_theme(md, None, Locale::EnUs, false, |u| {
+                if u.ends_with("dark.png") {
+                    CachedImageState::Ready(dark_png.clone())
+                } else {
+                    CachedImageState::Ready(light_png.clone())
+                }
+            });
+        assert!(light_out
+            .markdown
+            .contains(r#"<img src="https://example.com/light.png" alt="Brand" width="160" />"#));
     }
 
     #[test]
@@ -716,10 +1887,11 @@ mod tests {
             Some("https://github.com/acme/demo/blob/HEAD/docs/GUIDE.md")
         );
 
-        let sanitized = preprocess_markdown_for_render(
+        let sanitized = preprocess_markdown_for_render_with_theme(
             "Click [XSS](javascript:alert(1)) or [Docs](./README.md)",
             Some(&ctx),
             Locale::EnUs,
+            true,
             |_| CachedImageState::Loading,
         );
         assert!(!sanitized.markdown.contains("javascript:"));
@@ -758,7 +1930,9 @@ mod tests {
         };
 
         // 1. 首次未命中：全部进入 urls_to_fetch，绝不透传远端 URL 到 TextView Markdown
-        let miss = preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+        let miss = preprocess_markdown_for_render_with_theme(&md, None, Locale::EnUs, true, |u| {
+            lookup(&cache, u)
+        });
         assert_eq!(
             miss.urls_to_fetch,
             vec![camo_url, shields_url, workflow_url]
@@ -772,7 +1946,9 @@ mod tests {
         assert!(cache.insert_cached(shields_url, shields_svg.clone()));
         assert!(cache.insert_cached(workflow_url, workflow_svg.clone()));
         assert!(cache.insert_cached(camo_url, camo_png.clone()));
-        let hit = preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+        let hit = preprocess_markdown_for_render_with_theme(&md, None, Locale::EnUs, true, |u| {
+            lookup(&cache, u)
+        });
         assert!(hit.urls_to_fetch.is_empty());
         assert_eq!(hit.local_images.get(shields_url), Some(&shields_svg));
         assert_eq!(hit.local_images.get(workflow_url), Some(&workflow_svg));
@@ -786,11 +1962,96 @@ mod tests {
         ));
         fs::remove_file(&camo_png).unwrap();
         let refreshed =
-            preprocess_markdown_for_render(&md, None, Locale::EnUs, |u| lookup(&cache, u));
+            preprocess_markdown_for_render_with_theme(&md, None, Locale::EnUs, true, |u| {
+                lookup(&cache, u)
+            });
         assert_eq!(refreshed.urls_to_fetch, vec![camo_url, shields_url]);
         assert_eq!(
             refreshed.local_images.get(workflow_url),
             Some(&workflow_svg)
         );
+    }
+
+    #[test]
+    fn nested_centered_div_with_link_rows_and_badges_parses_cleanly() {
+        let html = concat!(
+            "<div align=\"center\">\n",
+            "  <p><img src=\"https://example.com/herdr.png\" alt=\"herdr\" width=\"128\" /></p>\n",
+            "  <p>\n",
+            "    <a href=\"https://herdr.dev\">herdr.dev</a> ·\n",
+            "    <a href=\"#install\">安装</a> ·\n",
+            "    <a href=\"./docs/quickstart.md\">快速开始</a>\n",
+            "  </p>\n",
+            "  <p><a href=\"./README.md\">English</a> · <strong>简体中文</strong></p>\n",
+            "  <p>\n",
+            "    <a href=\"https://github.com/herdrdev/herdr\"><img src=\"https://img.shields.io/badge/stars-55k-111\" alt=\"Stars\" /></a>\n",
+            "    [![release](https://img.shields.io/badge/release-v0.9.5-222)](./CHANGELOG.md)\n",
+            "  </p>\n",
+            "</div>",
+        );
+
+        let block = parse_centered_media_block(html).expect("nested centered div must parse");
+        assert_eq!(block.rows.len(), 4);
+        assert_eq!(
+            block.rows[0],
+            vec![CenteredMediaItem::Image {
+                url: "https://example.com/herdr.png".to_string(),
+                alt: "herdr".to_string(),
+                width: Some(128.0),
+                height: None,
+                link_url: None,
+            }]
+        );
+        assert_eq!(
+            block.rows[1],
+            vec![
+                CenteredMediaItem::Link {
+                    label: "herdr.dev".to_string(),
+                    url: "https://herdr.dev".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Text {
+                    text: "·".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Link {
+                    label: "安装".to_string(),
+                    url: "#install".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Text {
+                    text: "·".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Link {
+                    label: "快速开始".to_string(),
+                    url: "./docs/quickstart.md".to_string(),
+                    bold: false,
+                },
+            ]
+        );
+        assert_eq!(
+            block.rows[2],
+            vec![
+                CenteredMediaItem::Link {
+                    label: "English".to_string(),
+                    url: "./README.md".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Text {
+                    text: "·".to_string(),
+                    bold: false,
+                },
+                CenteredMediaItem::Text {
+                    text: "简体中文".to_string(),
+                    bold: true,
+                },
+            ]
+        );
+        assert_eq!(block.rows[3].len(), 2);
+
+        // 显式非居中子块必须回退默认 HTML 渲染器
+        let non_centered = "<div align=\"center\"><p align=\"left\">left aligned</p></div>";
+        assert!(parse_centered_media_block(non_centered).is_none());
     }
 }

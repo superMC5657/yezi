@@ -83,6 +83,7 @@ define_yezi_icons! {
         Bold => "bold.svg",
         BookOpen => "book-open.svg",
         Bookmark => "bookmark.svg",
+        BookmarkFill => "bookmark-fill.svg",
         BookmarkPlus => "bookmark-plus.svg",
         Bug => "bug.svg",
         Building2 => "building-2.svg",
