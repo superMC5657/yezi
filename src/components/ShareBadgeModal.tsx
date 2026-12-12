@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, X } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import '../i18n';
 import { ModalShell, type ModalLayer } from './ModalShell';
+import { ModalHeader } from './ModalHeader';
 import { SegmentedControl } from './SegmentedControl';
 import { InlineNotice } from './InlineNotice';
 import { useFeedbackState } from './useFeedbackState';
@@ -125,25 +126,19 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
     <ModalShell
       layer={layer}
       onClose={onClose}
+      size="md"
       panelClassName="share-badge-modal"
       ariaLabelledBy={titleId}
     >
-      <div className="share-badge-header">
-        <div className="share-badge-heading">
-          <h3 id={titleId}>{t('share_badge.title')}</h3>
-          <p>{t('share_badge.subtitle')}</p>
-        </div>
-        <button
-          type="button"
-          className="modal-header-btn"
-          onClick={onClose}
-          aria-label={t('share_badge.close')}
-        >
-          <X size={14} strokeWidth={1.5} aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        titleId={titleId}
+        title={t('share_badge.title')}
+        subtitle={t('share_badge.subtitle')}
+        onClose={onClose}
+        closeLabel={t('share_badge.close')}
+      />
 
-      <div className="modal-body share-badge-body">
+      <div className="modal-body">
         <div className="share-badge-style-row">
           <span className="share-badge-style-label">{t('share_badge.style_label')}</span>
           <SegmentedControl<ShareBadgeStyle>

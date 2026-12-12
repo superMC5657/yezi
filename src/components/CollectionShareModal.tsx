@@ -1,6 +1,6 @@
 import React, { useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, Copy, Link2, Search, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Link2, Search } from 'lucide-react';
 import '../i18n';
 import type { AppSummary } from '../types';
 import { matchesAppText } from '../app/selectors';
@@ -19,6 +19,7 @@ import { AppIconFrame } from './AppIconFrame';
 import { CountBadge } from './CountBadge';
 import { InlineNotice } from './InlineNotice';
 import { ModalShell } from './ModalShell';
+import { ModalHeader } from './ModalHeader';
 import { useFeedbackState } from './useFeedbackState';
 
 interface CollectionShareModalProps {
@@ -157,25 +158,17 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     <ModalShell
       layer="base"
       onClose={onClose}
+      size="md"
       panelClassName="collection-modal"
       ariaLabelledBy={titleId}
     >
-      <div className="collection-modal-header">
-        <div className="collection-modal-heading">
-          <h3 id={titleId} className="collection-modal-title-row">
-            <span>{t('collection.share.title')}</span>
-          </h3>
-          <p className="collection-modal-subtitle">{t('collection.share.subtitle')}</p>
-        </div>
-        <button
-          type="button"
-          className="modal-header-btn"
-          onClick={onClose}
-          aria-label={t('collection.share.close')}
-        >
-          <X size={14} strokeWidth={1.5} aria-hidden="true" />
-        </button>
-      </div>
+      <ModalHeader
+        titleId={titleId}
+        title={t('collection.share.title')}
+        subtitle={t('collection.share.subtitle')}
+        onClose={onClose}
+        closeLabel={t('collection.share.close')}
+      />
 
       <div className="modal-body collection-modal-body">
         <div className="collection-share-form">
@@ -257,9 +250,9 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
 
         <div className="collection-picker-list">
           {candidates.length === 0 ? (
-            <p className="collection-modal-subtitle">{t('collection.share.empty_candidates')}</p>
+            <p className="collection-modal-empty">{t('collection.share.empty_candidates')}</p>
           ) : filteredCandidates.length === 0 ? (
-            <p className="collection-modal-subtitle">{t('collection.share.empty_search')}</p>
+            <p className="collection-modal-empty">{t('collection.share.empty_search')}</p>
           ) : (
             filteredCandidates.map(({ key, app }) => {
               const isChecked = selectedIds.has(key);
@@ -326,8 +319,8 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
         </div>
       </div>
 
-      <div className="modal-footer collection-footer">
-        <div className="collection-footer-left">
+      <div className="modal-footer">
+        <div className="modal-footer-note">
           {feedback.text && (
             <InlineNotice
               tone={feedback.tone}
@@ -340,10 +333,10 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             </InlineNotice>
           )}
         </div>
-        <div className="collection-footer-right">
+        <div className="modal-footer-actions">
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact"
+            className="btn-fluent btn-secondary"
             data-testid="collection-copy-markdown"
             disabled={selectedApps.length === 0}
             onClick={() => void handleCopy('markdown', markdown)}
@@ -357,7 +350,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
           </button>
           <button
             type="button"
-            className="btn-fluent btn-primary btn-compact"
+            className="btn-fluent btn-primary"
             data-testid="collection-copy-deeplink"
             disabled={selectedApps.length === 0 || deepLink.exceedsMaxLen}
             onClick={() => void handleCopy('deeplink', deepLink.url)}

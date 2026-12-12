@@ -85,7 +85,7 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
       }}
     >
       <div
-        className="flyout-menu"
+        className="popover-surface flyout-menu"
         style={{ width: '100%' }}
         onClick={(e) => e.stopPropagation()}
       >

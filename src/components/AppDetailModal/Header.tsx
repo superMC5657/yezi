@@ -349,8 +349,8 @@ export const Header: React.FC<HeaderProps> = ({
   }, [app.alternatives, targetAlternatives]);
 
   return (
-    <div className="modal-header">
-      <div className="modal-actions-header" style={{ position: 'absolute', top: '16px', right: '16px', display: 'flex', gap: '8px', zIndex: 10 }}>
+    <div className="modal-header modal-header-hero">
+      <div className="modal-actions-header">
         {onRefresh && (
           <button
             className={`modal-header-btn ${effectiveRefreshing ? 'btn-refreshing' : ''}`}
@@ -488,7 +488,7 @@ export const Header: React.FC<HeaderProps> = ({
       />
 
       <div className="modal-header-info">
-        <div className="modal-app-title">
+        <div className="modal-hero-title">
           <span>{displayName}</span>
           {(() => {
             const variant = resolveVerifiedBadgeVariant(
