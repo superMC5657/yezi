@@ -5,7 +5,7 @@ use std::path::PathBuf;
 pub const MAX_CUSTOM_SCAN_DIRS: usize = 20;
 
 fn expand_custom_scan_env_for_check(raw: &str) -> String {
-    let base = crate::installer::paths::expand_env_path(raw)
+    let base = yezi_model::path_utils::expand_env_path(raw)
         .to_string_lossy()
         .to_string();
     let mut out = base;
@@ -24,7 +24,7 @@ fn expand_custom_scan_env_for_check(raw: &str) -> String {
     out
 }
 
-pub(crate) fn is_drive_or_root_path(path_str: &str) -> bool {
+pub fn is_drive_or_root_path(path_str: &str) -> bool {
     let s = path_str.trim();
     if s == "/" || s == "\\" {
         return true;
@@ -41,7 +41,7 @@ pub(crate) fn is_drive_or_root_path(path_str: &str) -> bool {
     false
 }
 
-pub(crate) fn is_protected_system_scan_dir(path_str: &str) -> bool {
+pub fn is_protected_system_scan_dir(path_str: &str) -> bool {
     let trimmed = path_str.trim();
     let lower_raw = trimmed.to_ascii_lowercase();
     if lower_raw == "%windir%"
@@ -154,7 +154,7 @@ pub fn validate_and_normalize(dirs: &[String]) -> Result<Vec<String>, String> {
         if trimmed.is_empty() {
             return Err("自定义扫描路径不能为空".to_string());
         }
-        if crate::installer::paths::is_windows_network_path(trimmed)
+        if yezi_model::path_utils::is_windows_network_path(trimmed)
             || trimmed.starts_with("//")
             || trimmed.starts_with("\\\\")
         {
@@ -204,7 +204,7 @@ pub fn entries_with_existence(dirs: &[String]) -> Vec<CustomScanDirEntry> {
     dirs.iter()
         .map(|p| CustomScanDirEntry {
             path: p.clone(),
-            exists: crate::installer::paths::expand_env_path(p).is_dir(),
+            exists: yezi_model::path_utils::expand_env_path(p).is_dir(),
         })
         .collect()
 }
@@ -212,7 +212,7 @@ pub fn entries_with_existence(dirs: &[String]) -> Vec<CustomScanDirEntry> {
 /// 展开环境变量并只保留当前存在的目录，作为本轮扫描输入。
 pub fn existing_scan_roots(dirs: &[String]) -> Vec<PathBuf> {
     dirs.iter()
-        .map(|s| crate::installer::paths::expand_env_path(s))
+        .map(|s| yezi_model::path_utils::expand_env_path(s))
         .filter(|p| p.is_dir())
         .collect()
 }

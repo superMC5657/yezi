@@ -1,5 +1,5 @@
 use super::vocab::{self, DetectedArch, DetectedOs};
-use crate::models::ReleaseAsset;
+use yezi_model::models::ReleaseAsset;
 
 /// 资产评分权重常量
 pub const SCORE_ASSET_OS_MATCH: i32 = 100;
@@ -183,9 +183,7 @@ pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetH
     let repo_key = alnum_lower(repo);
     if a.kind == "portable_binary"
         && !repo_key.is_empty()
-        && alnum_lower(&crate::installer::portable::clean_portable_binary_name(
-            &a.name,
-        )) == repo_key
+        && alnum_lower(&yezi_model::path_utils::clean_portable_binary_name(&a.name)) == repo_key
     {
         score += SCORE_ASSET_NAME_MATCHES_REPO;
     }

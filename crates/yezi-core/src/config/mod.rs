@@ -98,6 +98,9 @@ pub fn get_project_config() -> &'static ProjectConfig {
                     for w in warnings {
                         push_startup_warning(w);
                     }
+                    yezi_assets::set_installer_min_size_bytes(
+                        effective.limits.installer_min_size_bytes(),
+                    );
                     return effective;
                 }
                 Err(reason) => {
@@ -110,6 +113,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
             }
         }
         let _ = CONFIG_SOURCE.set("embedded".to_string());
+        yezi_assets::set_installer_min_size_bytes(compiled.limits.installer_min_size_bytes());
         compiled
     })
 }

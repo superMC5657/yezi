@@ -6,8 +6,8 @@ use super::types::{
 };
 use super::version::same_version;
 use super::{AppMatchResult, AppScanner, ScannedRawApp};
-use crate::github::CatalogItem;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use yezi_model::CatalogItem;
 
 /// 原生主程序 / 应用包标识精确命中（精校标识）
 pub const SCORE_CURATED_EXECUTABLE: f32 = 0.48;
@@ -628,9 +628,9 @@ impl<'a> IndexedEntry<'a> {
             .map(|(_, markers)| *markers)
             .collect();
 
-        let canonical_id = crate::forge::canonical_lookup_id(&cat.id);
-        let owner_repo_id = crate::forge::canonical_app_id_from_parts(&cat.owner, &cat.repo);
-        let portable_dir_key = crate::installer::paths::sanitize_dir_name(&cat.id).to_lowercase();
+        let canonical_id = yezi_model::canonical_lookup_id(&cat.id);
+        let owner_repo_id = yezi_model::canonical_app_id_from_parts(&cat.owner, &cat.repo);
+        let portable_dir_key = yezi_model::path_utils::sanitize_dir_name(&cat.id).to_lowercase();
 
         Self {
             cat,
@@ -1339,12 +1339,12 @@ impl AppScanner {
     ) -> Vec<AppMatchResult> {
         let managed: HashSet<String> = installed_ids
             .into_iter()
-            .map(|id| crate::forge::canonical_lookup_id(&id))
+            .map(|id| yezi_model::canonical_lookup_id(&id))
             .filter(|k| !k.is_empty())
             .collect();
         let platform = CatalogItem::current_platform_key();
         let eligible = catalog.iter().filter(|cat| {
-            !managed.contains(&crate::forge::canonical_lookup_id(&cat.id))
+            !managed.contains(&yezi_model::canonical_lookup_id(&cat.id))
                 && (cat.platforms.is_empty()
                     || cat
                         .platforms

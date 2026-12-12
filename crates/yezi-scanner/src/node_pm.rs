@@ -100,7 +100,7 @@ pub fn normalize_repo_coord(raw: &str) -> Option<String> {
             if !host.is_empty() && !path.is_empty() && !host.contains('/') {
                 let path = path.trim_start_matches('/');
                 let url = format!("https://{host}/{path}");
-                return crate::forge::canonical_app_id(&url);
+                return yezi_model::canonical_app_id(&url);
             }
         }
     }
@@ -110,11 +110,11 @@ pub fn normalize_repo_coord(raw: &str) -> Option<String> {
         if let Some(rest) = s.strip_prefix(scheme) {
             let without_user = rest.split_once('@').map(|(_, after)| after).unwrap_or(rest);
             let url = format!("https://{without_user}");
-            return crate::forge::canonical_app_id(&url);
+            return yezi_model::canonical_app_id(&url);
         }
     }
 
-    crate::forge::canonical_app_id(s)
+    yezi_model::canonical_app_id(s)
 }
 
 /// `homepage` 仅在明确指向已知托管平台（GitHub / GitLab / Codeberg）时归一化为仓库坐标，
@@ -124,12 +124,12 @@ pub fn normalize_homepage_repo_coord(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let coord = crate::forge::RepositoryUrlParser::parse(trimmed)?;
+    let coord = yezi_model::RepositoryUrlParser::parse(trimmed)?;
     if matches!(
         coord.forge,
-        crate::forge::ForgeType::GitHub
-            | crate::forge::ForgeType::GitLab
-            | crate::forge::ForgeType::Codeberg
+        yezi_model::ForgeType::GitHub
+            | yezi_model::ForgeType::GitLab
+            | yezi_model::ForgeType::Codeberg
     ) && coord.forge.matches_host(&coord.host)
     {
         Some(coord.to_app_id().to_lowercase())
@@ -140,7 +140,7 @@ pub fn normalize_homepage_repo_coord(raw: &str) -> Option<String> {
 
 /// 逐行读取 npm / pnpm 的 ini 风格 rc 内容，产出 `(键, 去引号与行尾注释后的值)`；
 /// 跳过注释行、空值与含控制字符的值。调用方只按需挑选键，凭据键从不被读取。
-pub(crate) fn rc_entries(content: &str) -> impl Iterator<Item = (&str, String)> {
+pub fn rc_entries(content: &str) -> impl Iterator<Item = (&str, String)> {
     content.lines().filter_map(|raw_line| {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
@@ -196,9 +196,9 @@ pub fn parse_pnpm_rc(content: &str) -> (Option<String>, Option<String>) {
 }
 
 /// 用户与系统级 npmrc 的候选路径（用户 `~/.npmrc` 优先）。
-pub(crate) fn npmrc_candidate_files() -> Vec<PathBuf> {
+pub fn npmrc_candidate_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if let Some(home) = crate::installer::paths::user_home_dir() {
+    if let Some(home) = yezi_model::path_utils::user_home_dir() {
         files.push(home.join(".npmrc"));
     }
     #[cfg(target_os = "windows")]
@@ -274,7 +274,7 @@ fn extract_author(val: &serde_json::Value) -> Option<String> {
 }
 
 /// `package.json` 的首选 `bin` 命令名：字符串形态取去 scope 的包名；映射形态优先取与包名同名的键。
-pub(crate) fn extract_cli_command(val: &serde_json::Value, unscoped_name: &str) -> Option<String> {
+pub fn extract_cli_command(val: &serde_json::Value, unscoped_name: &str) -> Option<String> {
     match val.get("bin") {
         Some(serde_json::Value::String(s)) => (!s.trim().is_empty()
             && is_safe_bin_name(unscoped_name))
@@ -310,7 +310,7 @@ fn extract_repo_coord(val: &serde_json::Value) -> Option<String> {
 }
 
 /// 在 bin 目录中定位命令的 shim（Windows 依次 `.cmd` / `.ps1` / `.exe` / 无扩展名）。
-pub(crate) fn resolve_shim_in_bin_dir(bin_dir: &Path, cli_cmd: &str) -> Option<PathBuf> {
+pub fn resolve_shim_in_bin_dir(bin_dir: &Path, cli_cmd: &str) -> Option<PathBuf> {
     if !bin_dir.is_dir() || !is_safe_bin_name(cli_cmd) {
         return None;
     }
@@ -337,13 +337,13 @@ pub fn read_package_json(dir: &Path) -> Option<serde_json::Value> {
 }
 
 /// `package.json` 的完整包名与去 scope 包名。
-pub(crate) fn package_names(val: &serde_json::Value) -> Option<(String, String)> {
+pub fn package_names(val: &serde_json::Value) -> Option<(String, String)> {
     let full = val.get("name").and_then(|v| v.as_str())?.trim().to_string();
     let unscoped = full.rsplit('/').next().unwrap_or(&full).trim().to_string();
     (!full.is_empty() && !unscoped.is_empty()).then_some((full, unscoped))
 }
 
-pub(crate) fn package_version(val: &serde_json::Value) -> String {
+pub fn package_version(val: &serde_json::Value) -> String {
     val.get("version")
         .and_then(|v| v.as_str())
         .unwrap_or("")
@@ -753,7 +753,7 @@ pub(crate) fn discover_roots_from_inputs(
 
 /// 宿主机各平台的默认发现输入。
 fn host_discovery_inputs() -> DiscoveryInputs {
-    let home = crate::installer::paths::user_home_dir();
+    let home = yezi_model::path_utils::user_home_dir();
     let mut inputs = DiscoveryInputs {
         npmrc_files: npmrc_candidate_files(),
         ..Default::default()
@@ -1112,11 +1112,10 @@ prefix = "D:\nodejs\node_global" # trailing comment
         );
 
         // Layout 4 via scan_custom_dir
-        let layout4 = crate::scanner::custom_paths::scan_custom_dir(&npm_prefix);
+        let layout4 = crate::custom_paths::scan_custom_dir(&npm_prefix);
         assert_eq!(layout4.len(), 1);
         assert_eq!(layout4[0].package_name.as_deref(), Some("opencode-ai"));
-        let layout4_direct =
-            crate::scanner::custom_paths::scan_custom_dir(&npm_prefix.join("node_modules"));
+        let layout4_direct = crate::custom_paths::scan_custom_dir(&npm_prefix.join("node_modules"));
         assert_eq!(layout4_direct.len(), 1);
     }
 }

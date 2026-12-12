@@ -3,7 +3,7 @@ use super::vocab::{
     normalize_template_key, strip_asset_extension, tail_has_bare_binary_platform_token,
     DetectedArch, DetectedOs, OsConfidence,
 };
-use crate::installer::AssetKind;
+use yezi_model::AssetKind;
 
 const NON_BINARY_BARE_NAMES: &[&str] = &[
     "readme",

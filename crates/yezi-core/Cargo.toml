@@ -16,6 +16,8 @@ test-isolated-config = []
 
 [dependencies]
 yezi-model.workspace = true
+yezi-assets.workspace = true
+yezi-scanner.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true

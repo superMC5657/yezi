@@ -4,7 +4,6 @@ pub mod executable;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux;
 pub mod lnk_target;
-#[cfg(any(target_os = "macos", test))]
 pub mod macos;
 pub mod matcher;
 pub mod node_pm;
@@ -66,7 +65,7 @@ impl AppScanner {
 
     /// 扫描全部四源已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的来源。
     pub fn scan_unmanaged(
-        catalog: &[crate::github::CatalogItem],
+        catalog: &[yezi_model::CatalogItem],
         installed_ids: impl IntoIterator<Item = String>,
         portable_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],

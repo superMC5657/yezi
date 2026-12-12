@@ -54,20 +54,64 @@ fn visit_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn core_crate_never_depends_on_ui_or_shell_crates() {
     let root = workspace_root();
-    let deps = dependency_keys(&root.join("crates/yezi-core/Cargo.toml"));
-    for forbidden in [
-        "tauri",
-        "tauri-build",
-        "tauri-plugin-log",
-        "tauri-plugin-updater",
-        "gpui",
-        "gpui-platform",
-        "gpui-component",
-        "rfd",
+    for core_manifest in [
+        "crates/yezi-model/Cargo.toml",
+        "crates/yezi-assets/Cargo.toml",
+        "crates/yezi-scanner/Cargo.toml",
+        "crates/yezi-core/Cargo.toml",
     ] {
+        let deps = dependency_keys(&root.join(core_manifest));
+        for forbidden in [
+            "tauri",
+            "tauri-build",
+            "tauri-plugin-log",
+            "tauri-plugin-updater",
+            "gpui",
+            "gpui-platform",
+            "gpui-component",
+            "rfd",
+        ] {
+            assert!(
+                !deps.iter().any(|d| d == forbidden),
+                "`{core_manifest}` must not depend on shell/UI crate `{forbidden}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn mobile_universal_foundation_crates_have_no_db_http_or_desktop_os_deps() {
+    let root = workspace_root();
+    for manifest in [
+        "crates/yezi-model/Cargo.toml",
+        "crates/yezi-assets/Cargo.toml",
+    ] {
+        let deps = dependency_keys(&root.join(manifest));
+        for forbidden in [
+            "rusqlite",
+            "reqwest",
+            "tokio",
+            "windows-sys",
+            "winreg",
+            "xz2",
+            "tar",
+        ] {
+            assert!(
+                !deps.iter().any(|d| d == forbidden),
+                "universal crate `{manifest}` must not depend on `{forbidden}` (keep iOS/Android clean)"
+            );
+        }
+    }
+}
+
+#[test]
+fn desktop_scanner_crate_has_no_db_or_http_deps() {
+    let root = workspace_root();
+    let deps = dependency_keys(&root.join("crates/yezi-scanner/Cargo.toml"));
+    for forbidden in ["rusqlite", "reqwest", "tokio"] {
         assert!(
             !deps.iter().any(|d| d == forbidden),
-            "yezi-core must not depend on shell/UI crate `{forbidden}`"
+            "yezi-scanner must stay pure filesystem/registry scanner without `{forbidden}`"
         );
     }
 }
