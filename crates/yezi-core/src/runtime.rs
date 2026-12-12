@@ -1,6 +1,6 @@
 //! 核心运行时引导与生命周期管理：[`CoreRuntime::bootstrap`] 与滞后快照重建。
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ReleaseChannel};
 use crate::db::Database;
 use crate::events::{CoreEvent, EventHub};
 use crate::github::CatalogService;
@@ -25,9 +25,9 @@ pub struct BootstrapOptions {
     pub cache_dir: Option<PathBuf>,
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
-    /// 显式覆写运行通道（`"stable"` 或 `"preview"`；缺省沿用根 `config.toml` 的 `[app].channel`）。
+    /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用根 `config.toml` 的 `[app].channel`）。
     /// 仅影响数据/日志目录后缀、协议注册开关与自更新通道，不改变任何业务语义。
-    pub channel: Option<String>,
+    pub channel: Option<ReleaseChannel>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
     /// 是否启动联网后台协程（静默清单同步、限额探针与画像同步）。
@@ -56,30 +56,27 @@ impl BootstrapOptions {
         }
     }
 
-    /// 指定本实例运行通道（`"stable"` / `"preview"`），同步联动默认 `register_protocol` 开关。
-    /// 若传入非法通道名，保留原值供 [`CoreRuntime::bootstrap`] 显式拒绝（同时关闭协议注册）。
-    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
-        let raw = channel.into();
-        match AppConfig::parse_channel(&raw) {
-            Some(normalized) => {
-                self.register_protocol = normalized == "stable";
-                self.channel = Some(normalized.to_string());
-            }
-            None => {
-                self.register_protocol = false;
-                self.channel = Some(raw);
-            }
-        }
+    /// 指定本实例强类型运行通道，同步联动默认 `register_protocol` 开关。
+    pub fn with_channel(mut self, channel: ReleaseChannel) -> Self {
+        self.register_protocol = channel.is_stable();
+        self.channel = Some(channel);
         self
+    }
+
+    /// 从外部字符串解析并设置运行通道，非法通道名立即返回 [`BootstrapError::InvalidChannel`]。
+    pub fn try_with_channel_str(self, raw: &str) -> Result<Self, BootstrapError> {
+        let parsed = ReleaseChannel::parse(raw)
+            .ok_or_else(|| BootstrapError::InvalidChannel(raw.to_string()))?;
+        Ok(self.with_channel(parsed))
     }
 }
 
 /// 结合根配置与 `BootstrapOptions.channel` 计算本次引导生效的 [`AppConfig`]（不提前冻结外部配置）。
 pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
     let base = crate::config::active_process_app_config();
-    match opts.channel.as_deref() {
-        Some(ch) if !ch.trim().is_empty() => base.with_channel(ch),
-        _ => base,
+    match opts.channel {
+        Some(ch) => base.with_channel(ch),
+        None => base,
     }
 }
 
@@ -157,7 +154,7 @@ pub(crate) fn resolve_log_dir_with_env(
 /// 避免在迁移前固化外部 `config.toml` 或删除已被活动日志器持有的文件。
 pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
     let app = effective_app_config(opts);
-    let _ = crate::config::set_process_channel(&app.channel);
+    let _ = crate::config::set_process_channel(app.channel);
     let env_dir = std::env::var_os("YEZI_DATA_DIR");
     let data_dir = resolve_app_data_dir_with_env(opts, &app, env_dir.as_deref());
     let log_dir = resolve_log_dir_with_env(opts, &data_dir, &app, env_dir.as_deref());
@@ -181,12 +178,12 @@ pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
     log_dir
 }
 
-/// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与通道名。
+/// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
     pub state: Arc<AppState>,
     pub events: Arc<EventHub>,
     pub paths: RuntimePaths,
-    pub channel: String,
+    pub channel: ReleaseChannel,
     signals: RuntimeSignals,
     protocol_registered: bool,
     /// 关停信号：随 `CoreRuntime` Drop 关闭，联网后台协程据此提前退出并释放 `AppState`。
@@ -199,14 +196,9 @@ impl CoreRuntime {
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
         z_log::install_panic_hook();
 
-        if let Some(raw_ch) = opts.channel.as_deref().filter(|s| !s.trim().is_empty()) {
-            if AppConfig::parse_channel(raw_ch).is_none() {
-                return Err(BootstrapError::InvalidChannel(raw_ch.to_string()));
-            }
-        }
         let app = effective_app_config(&opts);
-        let channel = app.channel.clone();
-        let _ = crate::config::set_process_channel(&channel);
+        let channel = app.channel;
+        let _ = crate::config::set_process_channel(channel);
         let env_dir = std::env::var_os("YEZI_DATA_DIR");
         let data_dir = resolve_app_data_dir_with_env(&opts, &app, env_dir.as_deref());
         let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &app, env_dir.as_deref());
@@ -325,7 +317,7 @@ impl CoreRuntime {
             install_locks: crate::installer::InstallLockRegistry::new(),
             data_dir,
             cache_dir,
-            channel: channel.clone(),
+            channel,
             events: Arc::clone(&events),
             signals: signals.clone(),
         });
@@ -531,7 +523,6 @@ impl CoreRuntime {
     pub fn catalog(&self) -> crate::services::CatalogFacade {
         crate::services::CatalogFacade {
             state: Arc::clone(&self.state),
-            events: Arc::clone(&self.events),
         }
     }
 
@@ -553,7 +544,6 @@ impl CoreRuntime {
     pub fn installer(&self) -> crate::services::InstallerFacade {
         crate::services::InstallerFacade {
             state: Arc::clone(&self.state),
-            events: Arc::clone(&self.events),
         }
     }
 
@@ -561,7 +551,6 @@ impl CoreRuntime {
     pub fn updates(&self) -> crate::services::UpdatesFacade {
         crate::services::UpdatesFacade {
             state: Arc::clone(&self.state),
-            events: Arc::clone(&self.events),
         }
     }
 
@@ -583,7 +572,6 @@ impl CoreRuntime {
     pub fn forge(&self) -> crate::services::ForgeFacade {
         crate::services::ForgeFacade {
             state: Arc::clone(&self.state),
-            events: Arc::clone(&self.events),
         }
     }
 
@@ -591,7 +579,6 @@ impl CoreRuntime {
     pub fn launchpad(&self) -> crate::services::LaunchpadFacade {
         crate::services::LaunchpadFacade {
             state: Arc::clone(&self.state),
-            events: Arc::clone(&self.events),
         }
     }
 
@@ -1048,7 +1035,7 @@ mod tests {
 
         let preview_cfg = AppConfig {
             identifier: "com.yezi.app".to_string(),
-            channel: "preview".to_string(),
+            channel: ReleaseChannel::Preview,
         };
         let preview_dir = resolve_platform_app_data_dir(&preview_cfg);
         let preview_s = preview_dir.to_string_lossy();
@@ -1060,7 +1047,7 @@ mod tests {
 
         let stable_cfg = AppConfig {
             identifier: "com.yezi.app".to_string(),
-            channel: "stable".to_string(),
+            channel: ReleaseChannel::Stable,
         };
         let stable_dir = resolve_platform_app_data_dir(&stable_cfg);
         let stable_s = stable_dir.to_string_lossy();
@@ -1077,9 +1064,9 @@ mod tests {
         assert_eq!(rt.paths.cache_dir, dir.path().join("sandbox-cache"));
         assert_eq!(rt.state.cache_dir(), dir.path().join("sandbox-cache"));
 
-        // 壳层通过 BootstrapOptions::with_channel("preview") 可独立注入预览通道，不改根 config.toml。
-        let preview_opts =
-            BootstrapOptions::new(tokio::runtime::Handle::current()).with_channel("preview");
+        // 壳层通过 BootstrapOptions::with_channel(ReleaseChannel::Preview) 可独立注入预览通道，不改根 config.toml。
+        let preview_opts = BootstrapOptions::new(tokio::runtime::Handle::current())
+            .with_channel(ReleaseChannel::Preview);
         assert!(!preview_opts.register_protocol);
         let preview_resolved = resolve_app_data_dir(&preview_opts)
             .to_string_lossy()
@@ -1087,14 +1074,14 @@ mod tests {
         assert!(
             preview_resolved.ends_with("com.yezi.app.preview")
                 || preview_resolved.ends_with(".com.yezi.app.preview"),
-            "with_channel(\"preview\") must resolve to .preview data_dir, got {preview_resolved}"
+            "with_channel(Preview) must resolve to .preview data_dir, got {preview_resolved}"
         );
         let preview_dir_tmp = tempfile::tempdir().unwrap();
         let mut preview_rt_opts =
-            opts_with_dir(preview_dir_tmp.path(), false).with_channel("preview");
+            opts_with_dir(preview_dir_tmp.path(), false).with_channel(ReleaseChannel::Preview);
         preview_rt_opts.register_protocol = true; // 即使外部误置 true，preview 通道仍强制跳过协议注册
         let preview_rt = CoreRuntime::bootstrap(preview_rt_opts).unwrap();
-        assert_eq!(preview_rt.channel, "preview");
+        assert_eq!(preview_rt.channel, ReleaseChannel::Preview);
         assert!(!preview_rt.protocol_registered());
 
         if let Some(v) = prev_yezi_dir {
@@ -1223,11 +1210,9 @@ mod tests {
     #[tokio::test]
     async fn bootstrap_rejects_invalid_channel_override() {
         let dir = tempfile::tempdir().unwrap();
-        let opts = opts_with_dir(dir.path(), false).with_channel("canary");
-        assert!(!opts.register_protocol);
-        let err = CoreRuntime::bootstrap(opts)
-            .err()
-            .expect("invalid channel must fail bootstrap");
+        let err = opts_with_dir(dir.path(), false)
+            .try_with_channel_str("canary")
+            .expect_err("invalid channel must fail parsing");
         assert!(matches!(err, BootstrapError::InvalidChannel(ref ch) if ch == "canary"));
     }
 }

@@ -1,4 +1,3 @@
-use crate::events::EventHub;
 use crate::installer::{InstallEngine, InstallRequest};
 use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
@@ -8,17 +7,13 @@ pub(crate) use crate::installer::engine::record_install_outcome;
 
 /// 安装/更新应用核心服务（在本实例信号作用域内执行，确保 401 吊销与限流事件路由到所属运行时）。
 /// 校验并规范化 `app_id`，空白的 `custom_install_dir` 视为未指定。
-pub async fn install_app(
-    hub: &EventHub,
-    state: &AppState,
-    req: InstallRequest,
-) -> AppResult<InstalledApp> {
+pub async fn install_app(state: &AppState, req: InstallRequest) -> AppResult<InstalledApp> {
     state
         .scope(async move {
             let app_id = super::require_app_id(&req.app_id)?;
             let custom_install_dir = req.custom_install_dir.filter(|s| !s.trim().is_empty());
             InstallEngine::install_or_update(
-                hub,
+                state.events.as_ref(),
                 state,
                 InstallRequest {
                     app_id,

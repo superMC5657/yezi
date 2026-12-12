@@ -1,5 +1,8 @@
 use crate::latest_json::ChannelArg;
-use crate::workspace::{repo_root, run_capture, run_checked, workspace_version, ReleaseChannel};
+use crate::workspace::{
+    repo_root, run_capture, run_checked, workspace_version, ReleaseChannel,
+    ReleaseChannelPackagingExt,
+};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use serde::Deserialize;

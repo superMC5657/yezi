@@ -1,4 +1,3 @@
-use crate::events::EventHub;
 use crate::icons::{IconFetchCtx, IconLane, RepoCoord};
 use crate::models::{AppCore, AppSummary};
 use crate::repositories::card_hydrator::{self, CardWrite, LocalHitSource, RemoteRow};
@@ -44,7 +43,6 @@ struct DirectLookupHit {
 /// 派生搜索结果后台流式图标探测（`Search` 通道世代推进后协作取消）。
 fn spawn_search_icon_stream(
     state: &AppState,
-    hub: &EventHub,
     candidates: Vec<RepoCoord>,
     token: Option<String>,
     search_id: &str,
@@ -52,7 +50,7 @@ fn spawn_search_icon_stream(
 ) {
     crate::icons::spawn_icon_fetch_lane(
         std::sync::Arc::clone(&state.db),
-        hub,
+        state.events.as_ref(),
         state.icons_dir(),
         IconFetchCtx::Search {
             search_id: search_id.to_string(),
@@ -217,7 +215,6 @@ pub fn paginate_optional<T: Clone>(
 /// 在线搜索：支持多源/GitHub 单仓直查（第 1 页返回单条）与 GitHub 关键词分页搜索。
 /// 非强制刷新走 ETag 条件请求并合并本地缓存，缺图标的未收录项后台流式补齐。
 pub async fn search_apps_online(
-    hub: &EventHub,
     state: &AppState,
     query: String,
     search_id: Option<String>,
@@ -227,7 +224,6 @@ pub async fn search_apps_online(
 ) -> crate::AppResult<OnlineSearchResult> {
     state
         .scope(search_apps_online_inner(
-            hub,
             state,
             query,
             search_id,
@@ -239,7 +235,6 @@ pub async fn search_apps_online(
 }
 
 async fn search_apps_online_inner(
-    hub: &EventHub,
     state: &AppState,
     query: String,
     search_id: Option<String>,
@@ -383,7 +378,6 @@ async fn search_apps_online_inner(
                     };
                     spawn_search_icon_stream(
                         state,
-                        hub,
                         vec![icon_coord],
                         token,
                         &actual_search_id,
@@ -527,14 +521,7 @@ async fn search_apps_online_inner(
             .collect()
     };
 
-    spawn_search_icon_stream(
-        state,
-        hub,
-        candidates,
-        token,
-        &actual_search_id,
-        current_gen,
-    );
+    spawn_search_icon_stream(state, candidates, token, &actual_search_id, current_gen);
 
     let row_ids: Vec<String> = filtered_results
         .iter()
@@ -668,25 +655,17 @@ fn normalize_trend_board_name(board: Option<&str>) -> String {
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
 /// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
 pub async fn enrich_trend_repos(
-    hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<Option<AppSummary>>> {
     state
-        .scope(enrich_trend_repos_inner(
-            hub,
-            state,
-            repos,
-            board,
-            force_refresh,
-        ))
+        .scope(enrich_trend_repos_inner(state, repos, board, force_refresh))
         .await
 }
 
 async fn enrich_trend_repos_inner(
-    hub: &EventHub,
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
@@ -800,7 +779,7 @@ async fn enrich_trend_repos_inner(
         .collect();
     crate::icons::spawn_icon_fetch_lane(
         std::sync::Arc::clone(&state.db),
-        hub,
+        state.events.as_ref(),
         state.icons_dir(),
         IconFetchCtx::Trend {
             board: board_name.clone(),

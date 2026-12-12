@@ -2,6 +2,7 @@ use super::SelfUpdateError;
 use reqwest::header::{ACCEPT, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use yezi_model::ReleaseChannel;
 use yezi_net::forge::http::{
     manifest_client, read_body_capped, BodyReadError, JSON_ACCEPT_VALUE, USER_AGENT_VALUE,
 };
@@ -138,21 +139,21 @@ pub fn select_platform_asset(
     ))
 }
 
-/// 按指定通道名（`"stable"` / `"preview"`）返回对应的更新清单端点列表。
-pub fn endpoints_for_channel(channel: &str) -> Vec<String> {
+/// 按指定发布通道返回对应的更新清单端点列表。
+pub fn endpoints_for_channel(channel: ReleaseChannel) -> Vec<String> {
     let cfg = yezi_net::config::get_project_config();
-    cfg.updater.endpoints_for_channel_name(channel).to_vec()
+    cfg.updater.endpoints_for(channel).to_vec()
 }
 
 /// 按当前生效通道返回对应的更新清单端点列表。
 pub fn endpoints_for_active_channel() -> Vec<String> {
     let app = yezi_net::config::active_process_app_config();
-    endpoints_for_channel(&app.channel)
+    endpoints_for_channel(app.channel)
 }
 
 /// 使用指定通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
 pub async fn check_for_update_for_channel(
-    channel: &str,
+    channel: ReleaseChannel,
 ) -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
     let endpoints = endpoints_for_channel(channel);
     let target = TargetPlatform::detect()?;
@@ -162,7 +163,7 @@ pub async fn check_for_update_for_channel(
 /// 使用当前生效通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
 pub async fn check_for_update() -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
     let app = yezi_net::config::active_process_app_config();
-    check_for_update_for_channel(&app.channel).await
+    check_for_update_for_channel(app.channel).await
 }
 
 /// 按给定端点顺序拉取更新清单，任一端点请求或解析失败时自动回退到下一个端点。

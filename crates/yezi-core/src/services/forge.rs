@@ -1,5 +1,4 @@
 use super::resolve_active_github_token;
-use crate::events::EventHub;
 use crate::models::{DeveloperProfile, StarredFeedCacheEntry, StarredPageResult};
 use crate::AppState;
 
@@ -54,7 +53,6 @@ pub async fn get_developer_profile(
 /// Star 列表单页查询（按 Star 时间倒序）：走 ETag 条件请求，失败时回退旧载荷并标 `is_stale`。
 /// 图标在后台流式补齐；`force_refresh` 仍携带 ETag 进行条件校验。
 pub async fn list_github_starred(
-    hub: &EventHub,
     state: &AppState,
     username: Option<String>,
     page: Option<u32>,
@@ -63,7 +61,6 @@ pub async fn list_github_starred(
 ) -> crate::AppResult<StarredPageResult> {
     state
         .scope(list_github_starred_inner(
-            hub,
             state,
             username,
             page,
@@ -74,7 +71,6 @@ pub async fn list_github_starred(
 }
 
 async fn list_github_starred_inner(
-    hub: &EventHub,
     state: &AppState,
     username: Option<String>,
     page: Option<u32>,
@@ -179,7 +175,7 @@ async fn list_github_starred_inner(
     let rows = cards.rows;
     crate::icons::spawn_starred_icon_stream(
         std::sync::Arc::clone(&state.db),
-        hub,
+        state.events.as_ref(),
         state.icons_dir(),
         cards.need_icon,
         token,

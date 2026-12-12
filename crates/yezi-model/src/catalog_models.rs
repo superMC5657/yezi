@@ -237,7 +237,7 @@ impl CatalogItem {
             &core.owner,
             &core.repo,
         );
-        if let Some(clean) = crate::clean_catalog_platforms(&self.platforms) {
+        if let Some(clean) = clean_catalog_platforms(&self.platforms) {
             core.platforms = clean;
         }
         if !Self::is_concrete_version(&core.latest_version)
@@ -422,6 +422,26 @@ pub struct AppRepoCoordinates {
     pub description: String,
     pub icon: String,
     pub icon_bg: String,
+}
+
+/// 收录库平台清洗：去空白、剔除空串与 `other`，保持收录库原序；清洗后为空返回 `None`。
+pub fn clean_catalog_platforms(catalog_platforms: &[String]) -> Option<Vec<String>> {
+    let clean: Vec<String> = catalog_platforms
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("other"))
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// 详情/轻量通道平台决议 SSOT（收录库优先，空 `[]` 时回退 Release 推导）。
+pub fn resolve_platforms_catalog_first(
+    deduced: Vec<String>,
+    catalog_platforms: Option<&[String]>,
+) -> Vec<String> {
+    catalog_platforms
+        .and_then(clean_catalog_platforms)
+        .unwrap_or(deduced)
 }
 
 #[cfg(test)]

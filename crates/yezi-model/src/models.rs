@@ -434,7 +434,7 @@ mod download_state_tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadProgressPayload {
     pub task_id: String,
     pub downloaded_bytes: u64,
@@ -447,23 +447,79 @@ pub struct DownloadProgressPayload {
 }
 
 /// 下载任务状态快照（供 `DownloadRegistry::snapshot` 与 `CoreRuntime::resync_snapshot` 重建状态）。
+/// 内嵌 [`DownloadProgressPayload`] 并经 `#[serde(flatten)]` 保持平面 JSON 线缆契约不变。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadTask {
-    pub task_id: String,
-    pub downloaded_bytes: u64,
-    pub total_bytes: u64,
-    pub speed_bytes_per_sec: u64,
-    pub state: DownloadState,
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_name: Option<String>,
+    #[serde(flatten)]
+    pub progress: DownloadProgressPayload,
     pub updated_at: i64,
 }
 
 impl DownloadTask {
+    pub fn from_progress(progress: DownloadProgressPayload, updated_at: i64) -> Self {
+        Self {
+            progress,
+            updated_at,
+        }
+    }
+
     /// 任务是否已进入终态（`verified` / `completed_unverified` / `cancelled` / `error` / `tampered`）。
     pub fn is_terminal(&self) -> bool {
-        self.state.is_terminal()
+        self.progress.state.is_terminal()
+    }
+}
+
+impl std::ops::Deref for DownloadTask {
+    type Target = DownloadProgressPayload;
+
+    fn deref(&self) -> &Self::Target {
+        &self.progress
+    }
+}
+
+impl std::ops::DerefMut for DownloadTask {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.progress
+    }
+}
+
+#[cfg(test)]
+mod download_task_wire_tests {
+    use super::*;
+
+    #[test]
+    fn download_task_serializes_flat_and_roundtrips_wire_json() {
+        let task = DownloadTask::from_progress(
+            DownloadProgressPayload {
+                task_id: "acme/tool".to_string(),
+                downloaded_bytes: 512,
+                total_bytes: 1024,
+                speed_bytes_per_sec: 128,
+                state: DownloadState::Verified,
+                message: Some("ok".to_string()),
+                file_name: Some("tool.zip".to_string()),
+            },
+            1_700_000_000,
+        );
+
+        let val = serde_json::to_value(&task).unwrap();
+        assert!(
+            val.get("progress").is_none(),
+            "DownloadTask 序列化不得出现 progress 包装键"
+        );
+        assert_eq!(val["task_id"], "acme/tool");
+        assert_eq!(val["downloaded_bytes"], 512);
+        assert_eq!(val["total_bytes"], 1024);
+        assert_eq!(val["speed_bytes_per_sec"], 128);
+        assert_eq!(val["state"], "verified");
+        assert_eq!(val["message"], "ok");
+        assert_eq!(val["file_name"], "tool.zip");
+        assert_eq!(val["updated_at"], 1_700_000_000);
+
+        let decoded: DownloadTask = serde_json::from_value(val).unwrap();
+        assert_eq!(decoded, task);
+        assert_eq!(decoded.task_id, "acme/tool");
+        assert!(decoded.is_terminal());
     }
 }
 

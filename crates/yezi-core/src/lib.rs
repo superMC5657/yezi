@@ -17,6 +17,7 @@ pub mod userdata;
 pub mod z_log;
 
 pub use error::{AppError, AppErrorKind, AppResult};
+pub use yezi_model::ReleaseChannel;
 
 use db::Database;
 use events::EventHub;
@@ -43,8 +44,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// 实例级缓存根目录（缺省 `<data_dir>/cache`，可经 `BootstrapOptions.cache_dir` 覆写）。
     pub cache_dir: PathBuf,
-    /// 实例级生效发布通道（`"stable"` / `"preview"`）。
-    pub channel: String,
+    /// 实例级生效发布通道（[`ReleaseChannel::Stable`] / [`ReleaseChannel::Preview`]）。
+    pub channel: ReleaseChannel,
     /// 实例级强类型领域事件总线。
     pub events: Arc<EventHub>,
     /// 实例级信号路由（配额落库、401 吊销与事件广播）。

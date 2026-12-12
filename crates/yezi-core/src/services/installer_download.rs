@@ -1,4 +1,3 @@
-use crate::events::EventHub;
 use crate::{AppError, AppResult, AppState};
 
 pub use crate::installer::DownloadAssetResult;
@@ -6,7 +5,6 @@ pub use crate::installer::DownloadAssetResult;
 /// 仅下载：复用安装通道（经用户配置镜像加速）+ 流式下载 + SHA-256 校验 + 进度事件，
 /// 但不调用任何安装器。文件落盘至用户配置的下载目录，前端展示进度并提供“打开所在文件夹”。
 pub async fn download_asset(
-    hub: &EventHub,
     state: &AppState,
     app_id: String,
     asset_name: Option<String>,
@@ -14,8 +12,13 @@ pub async fn download_asset(
     state
         .scope(async move {
             let app_id = super::require_app_id(&app_id)?;
-            crate::installer::download::download_only(hub, state, &app_id, asset_name.as_deref())
-                .await
+            crate::installer::download::download_only(
+                state.events.as_ref(),
+                state,
+                &app_id,
+                asset_name.as_deref(),
+            )
+            .await
         })
         .await
 }

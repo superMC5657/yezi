@@ -393,8 +393,8 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     use yezi_core::events::{CoreEvent, UpdateCheckFinished, UpdateCheckProgress};
     use yezi_core::icons::{IconFetchCtx, IconReadyPayload};
     use yezi_core::models::{
-        AppCore, AppDetail, AppSummary, DownloadProgressPayload, DownloadState, HostQuotaEvent,
-        InstallMode, InstallScope, UpdateItem, WatchUpdatedPayload,
+        AppCore, AppDetail, AppSummary, DownloadProgressPayload, DownloadState, DownloadTask,
+        HostQuotaEvent, InstallMode, InstallScope, UpdateItem, WatchUpdatedPayload,
     };
 
     let progress = DownloadProgressPayload {
@@ -410,6 +410,12 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     assert_eq!(val["task_id"], "acme/tool");
     assert_eq!(val["state"], "verified");
     assert_eq!(val["file_name"], "tool.zip");
+
+    let task = DownloadTask::from_progress(progress.clone(), 1_700_000_000);
+    let task_val = serde_json::to_value(&task).unwrap();
+    assert!(task_val.get("progress").is_none());
+    assert_eq!(task_val["task_id"], "acme/tool");
+    assert_eq!(task_val["updated_at"], 1_700_000_000);
 
     assert_eq!(
         serde_json::to_string(&InstallMode::Update).unwrap(),
@@ -559,4 +565,29 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         distinct_tags.insert(tag);
     }
     assert_eq!(distinct_tags.len(), 10);
+}
+
+#[test]
+fn static_assets_stay_single_source() {
+    let root = workspace_root();
+
+    assert!(
+        root.join("src/data/builtin-alternatives.json").is_file(),
+        "canonical src/data/builtin-alternatives.json must exist"
+    );
+    assert!(
+        !root
+            .join("crates/yezi-model/src/builtin-alternatives.json")
+            .exists(),
+        "duplicate crates/yezi-model/src/builtin-alternatives.json must not exist"
+    );
+
+    assert!(root.join("app-icon.svg").is_file());
+    assert!(root.join("app-icon-small.svg").is_file());
+    assert!(root.join("src-tauri/icons/icon.ico").is_file());
+    assert!(root.join("src-tauri/icons/icon.icns").is_file());
+    assert!(
+        !root.join("packaging/icons").exists(),
+        "duplicate packaging/icons/ must not exist; share src-tauri/icons/ and root SVGs"
+    );
 }

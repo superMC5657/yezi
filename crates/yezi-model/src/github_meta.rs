@@ -46,3 +46,26 @@ pub fn repo_json_is_private(payload_json: &str) -> Option<bool> {
     let visibility = obj.get("visibility").and_then(|p| p.as_str());
     Some(is_private_flag(private, visibility))
 }
+
+/// 校验 GitHub 用户名格式：1–39 个 ASCII 字母/数字/连字符，首尾非 `-`，不含 `--`。
+pub fn is_valid_github_username(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 39 {
+        return false;
+    }
+    if raw.starts_with('-') || raw.ends_with('-') || raw.contains("--") {
+        return false;
+    }
+    raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// 去除首尾空白并校验 GitHub 开发者账号。
+pub fn validate_github_username(raw: &str) -> Result<&str, String> {
+    let dev = raw.trim();
+    if dev.is_empty() {
+        return Err("开发者账号不能为空".to_string());
+    }
+    if !is_valid_github_username(dev) {
+        return Err("无效的开发者账号名称".to_string());
+    }
+    Ok(dev)
+}

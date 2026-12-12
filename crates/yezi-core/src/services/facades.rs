@@ -1,7 +1,6 @@
 //! 面向进程内 GPUI 调用的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
 
 use crate::db::{CustomAppEntry, FeedbackScope};
-use crate::events::EventHub;
 use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};
 use crate::launchpad::{
@@ -59,7 +58,6 @@ impl SimilarAppsQuery {
 #[derive(Clone)]
 pub struct CatalogFacade {
     pub(crate) state: Arc<AppState>,
-    pub(crate) events: Arc<EventHub>,
 }
 
 impl CatalogFacade {
@@ -81,7 +79,6 @@ impl CatalogFacade {
         force_refresh: bool,
     ) -> AppResult<OnlineSearchResult> {
         super::catalog_search::search_apps_online(
-            &self.events,
             &self.state,
             query.to_string(),
             search_id.map(str::to_string),
@@ -99,7 +96,6 @@ impl CatalogFacade {
         force_refresh: bool,
     ) -> AppResult<Vec<Option<AppSummary>>> {
         super::catalog_search::enrich_trend_repos(
-            &self.events,
             &self.state,
             repos,
             board.map(|b| b.as_str().to_string()),
@@ -316,7 +312,6 @@ impl CustomAppsFacade {
 #[derive(Clone)]
 pub struct InstallerFacade {
     pub(crate) state: Arc<AppState>,
-    pub(crate) events: Arc<EventHub>,
 }
 
 impl InstallerFacade {
@@ -328,7 +323,7 @@ impl InstallerFacade {
         &self,
         req: crate::installer::InstallRequest,
     ) -> AppResult<InstalledApp> {
-        super::installer_install::install_app(&self.events, &self.state, req).await
+        super::installer_install::install_app(&self.state, req).await
     }
 
     pub async fn download_asset(
@@ -337,7 +332,6 @@ impl InstallerFacade {
         asset_name: Option<&str>,
     ) -> AppResult<DownloadAssetResult> {
         super::installer_download::download_asset(
-            &self.events,
             &self.state,
             app_id.to_string(),
             asset_name.map(str::to_string),
@@ -390,12 +384,11 @@ impl InstallerFacade {
 #[derive(Clone)]
 pub struct UpdatesFacade {
     pub(crate) state: Arc<AppState>,
-    pub(crate) events: Arc<EventHub>,
 }
 
 impl UpdatesFacade {
     pub async fn check_for_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
-        super::updates_check::check_for_updates(&self.events, &self.state, force_refresh).await
+        super::updates_check::check_for_updates(&self.state, force_refresh).await
     }
 
     pub fn get_cached_updates(&self) -> AppResult<Vec<UpdateItem>> {
@@ -569,7 +562,6 @@ impl SocialFacade {
 #[derive(Clone)]
 pub struct ForgeFacade {
     pub(crate) state: Arc<AppState>,
-    pub(crate) events: Arc<EventHub>,
 }
 
 impl ForgeFacade {
@@ -585,7 +577,6 @@ impl ForgeFacade {
         force_refresh: bool,
     ) -> AppResult<StarredPageResult> {
         super::forge::list_github_starred(
-            &self.events,
             &self.state,
             username.map(str::to_string),
             page,
@@ -620,7 +611,6 @@ impl ForgeFacade {
 #[derive(Clone)]
 pub struct LaunchpadFacade {
     pub(crate) state: Arc<AppState>,
-    pub(crate) events: Arc<EventHub>,
 }
 
 impl LaunchpadFacade {
@@ -628,7 +618,7 @@ impl LaunchpadFacade {
         &self,
         force_refresh: bool,
     ) -> AppResult<LaunchpadFeedResponse> {
-        super::launchpad::get_launchpad_feed(&self.events, &self.state, force_refresh).await
+        super::launchpad::get_launchpad_feed(&self.state, force_refresh).await
     }
 
     pub async fn sync_launchpad_discussions(

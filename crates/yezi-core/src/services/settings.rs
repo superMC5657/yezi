@@ -186,7 +186,7 @@ pub(crate) fn save_setting_inner(
 
     if key == "launch_on_startup" {
         let enabled = value == "true" || value == "1";
-        sync_launch_on_startup_for_channel(enabled, &state.channel);
+        sync_launch_on_startup_for_channel(enabled, state.channel);
     } else if key == "active_mirror" {
         sync_active_mirror(state, &value);
     } else if key == "enable_local_affinity" || key == "enable_github_affinity" {

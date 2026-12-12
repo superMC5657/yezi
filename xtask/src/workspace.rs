@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const PRODUCT_NAME: &str = "YeZi";
-pub const PREVIEW_PRODUCT_NAME: &str = "YeZi Preview";
 /// Fallback identifier when `[app].identifier` is absent; mirrors `yezi-core` schema default.
 pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";
 pub const MAIN_BINARY_NAME: &str = "yezi-gpui";
@@ -35,60 +34,47 @@ pub fn repo_root() -> Result<PathBuf> {
     bail!("could not locate repository root containing Cargo.toml and config.toml");
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleaseChannel {
-    Preview,
-    Stable,
+pub use yezi_model::ReleaseChannel;
+
+/// Packaging-specific naming helpers layered on top of shared [`ReleaseChannel`].
+pub trait ReleaseChannelPackagingExt {
+    fn tag_prefix(self) -> &'static str;
+    fn artifact_prefix(self) -> &'static str;
+    fn deb_package_name(self) -> &'static str;
+    fn linux_desktop_stem(self) -> &'static str;
+    fn linux_icon_name(self) -> &'static str;
 }
 
-impl ReleaseChannel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Preview => "preview",
-            Self::Stable => "stable",
-        }
-    }
-
-    pub fn is_stable(self) -> bool {
-        matches!(self, Self::Stable)
-    }
-
-    pub fn tag_prefix(self) -> &'static str {
+impl ReleaseChannelPackagingExt for ReleaseChannel {
+    fn tag_prefix(self) -> &'static str {
         match self {
             Self::Preview => "gpui-v",
             Self::Stable => "v",
         }
     }
 
-    pub fn product_name(self) -> &'static str {
-        match self {
-            Self::Preview => PREVIEW_PRODUCT_NAME,
-            Self::Stable => PRODUCT_NAME,
-        }
-    }
-
-    pub fn artifact_prefix(self) -> &'static str {
+    fn artifact_prefix(self) -> &'static str {
         match self {
             Self::Preview => "YeZi-Preview",
             Self::Stable => PRODUCT_NAME,
         }
     }
 
-    pub fn deb_package_name(self) -> &'static str {
+    fn deb_package_name(self) -> &'static str {
         match self {
             Self::Preview => PREVIEW_DEB_PACKAGE_NAME,
             Self::Stable => DEB_PACKAGE_NAME,
         }
     }
 
-    pub fn linux_desktop_stem(self) -> &'static str {
+    fn linux_desktop_stem(self) -> &'static str {
         match self {
             Self::Preview => "YeZi-Preview",
             Self::Stable => "YeZi",
         }
     }
 
-    pub fn linux_icon_name(self) -> &'static str {
+    fn linux_icon_name(self) -> &'static str {
         match self {
             Self::Preview => "yezi-preview",
             Self::Stable => "yezi",
@@ -155,10 +141,7 @@ impl AppIdentity {
     /// Data-directory and bundle identifier; `preview` appends `.preview` so preview installs,
     /// macOS LaunchServices registration, and uninstallers stay isolated from `stable`.
     pub fn effective_identifier(&self) -> String {
-        match self.channel {
-            ReleaseChannel::Preview => format!("{}.preview", self.identifier),
-            ReleaseChannel::Stable => self.identifier.clone(),
-        }
+        self.channel.effective_identifier(&self.identifier)
     }
 
     /// Display / install-folder / Windows uninstall & Run key name for this channel.
@@ -195,13 +178,8 @@ fn config_str<'a>(doc: &'a toml::Value, section: &str, key: &str) -> Option<&'a 
 }
 
 fn parse_channel(raw: &str) -> Result<ReleaseChannel> {
-    if raw.eq_ignore_ascii_case("stable") {
-        Ok(ReleaseChannel::Stable)
-    } else if raw.eq_ignore_ascii_case("preview") {
-        Ok(ReleaseChannel::Preview)
-    } else {
-        bail!("unsupported [app].channel in config.toml: {raw}");
-    }
+    ReleaseChannel::parse(raw)
+        .ok_or_else(|| anyhow::anyhow!("unsupported [app].channel in config.toml: {raw}"))
 }
 
 /// Parse packaging identity from `config.toml` text.

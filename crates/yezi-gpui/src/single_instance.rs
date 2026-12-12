@@ -47,21 +47,11 @@ impl IpcEndpoint {
 /// （确保 `preview` 与 `stable` 以及不同 `YEZI_DATA_DIR` 均严格隔离）。
 pub fn windows_pipe_name_for_dir(
     identifier: &str,
-    channel: &str,
+    channel: yezi_core::ReleaseChannel,
     user_key: &str,
     data_dir: &Path,
 ) -> String {
-    let base = identifier.trim();
-    let id = if base.is_empty() {
-        "com.yezi.app"
-    } else {
-        base
-    };
-    let effective_id = if channel.trim().eq_ignore_ascii_case("preview") {
-        format!("{id}.preview")
-    } else {
-        id.to_string()
-    };
+    let effective_id = channel.effective_identifier(identifier);
     let normalized_dir = data_dir
         .to_string_lossy()
         .replace('\\', "/")
@@ -77,7 +67,11 @@ pub fn windows_pipe_name_for_dir(
 }
 
 /// 根据 `[app].identifier`、`[app].channel` 与用户标识计算 Windows 命名管道名称（确保 `preview` 与 `stable` 严格隔离）。
-pub fn windows_pipe_name_for(identifier: &str, channel: &str, user_key: &str) -> String {
+pub fn windows_pipe_name_for(
+    identifier: &str,
+    channel: yezi_core::ReleaseChannel,
+    user_key: &str,
+) -> String {
     windows_pipe_name_for_dir(identifier, channel, user_key, Path::new(""))
 }
 
@@ -150,7 +144,7 @@ fn query_current_process_sid_hex() -> Option<String> {
 }
 
 /// 基于给定通道与数据目录解析生产端 IPC 端点（不依赖已引导的 `CoreRuntime`）。
-pub fn default_ipc_endpoint(data_dir: &Path, channel: &str) -> IpcEndpoint {
+pub fn default_ipc_endpoint(data_dir: &Path, channel: yezi_core::ReleaseChannel) -> IpcEndpoint {
     #[cfg(target_os = "windows")]
     {
         let app = yezi_core::config::active_process_app_config();
@@ -308,7 +302,7 @@ fn read_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<IpcEvent>> 
 /// 在默认端点获取单实例锁或转发给已运行实例。
 pub fn acquire_or_forward(
     data_dir: &Path,
-    channel: &str,
+    channel: yezi_core::ReleaseChannel,
     cli_deep_link: Option<&str>,
 ) -> std::io::Result<AcquireOutcome> {
     let endpoint = default_ipc_endpoint(data_dir, channel);
@@ -730,24 +724,25 @@ mod tests {
 
     #[test]
     fn preview_and_stable_endpoints_are_distinct() {
-        let preview = windows_pipe_name_for("com.yezi.app", "preview", "user-1");
-        let stable = windows_pipe_name_for("com.yezi.app", "stable", "user-1");
+        use yezi_core::ReleaseChannel;
+        let preview = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Preview, "user-1");
+        let stable = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Stable, "user-1");
         assert_ne!(preview, stable);
         assert!(preview.contains(".preview.single_instance."));
         assert!(!stable.contains(".preview."));
 
-        let other_user = windows_pipe_name_for("com.yezi.app", "preview", "user-2");
+        let other_user = windows_pipe_name_for("com.yezi.app", ReleaseChannel::Preview, "user-2");
         assert_ne!(preview, other_user);
 
         let dir_a = windows_pipe_name_for_dir(
             "com.yezi.app",
-            "preview",
+            ReleaseChannel::Preview,
             "user-1",
             Path::new(r"C:\Temp\yezi-a"),
         );
         let dir_b = windows_pipe_name_for_dir(
             "com.yezi.app",
-            "preview",
+            ReleaseChannel::Preview,
             "user-1",
             Path::new(r"C:\Temp\yezi-b"),
         );

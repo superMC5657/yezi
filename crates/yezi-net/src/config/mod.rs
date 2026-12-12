@@ -17,8 +17,8 @@ pub use schema::embedded_catalog_json;
 pub use schema::{
     AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
-    RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig, ONLINE_SEARCH_PER_PAGE_MAX,
-    ONLINE_SEARCH_PER_PAGE_MIN,
+    ReleaseChannel, RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig,
+    ONLINE_SEARCH_PER_PAGE_MAX, ONLINE_SEARCH_PER_PAGE_MIN,
 };
 #[cfg(test)]
 use template::render_user_config_template;
@@ -26,24 +26,19 @@ pub use template::{ensure_user_config_file, ensure_user_config_file_in};
 
 static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
 static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();
-static PROCESS_CHANNEL: OnceLock<String> = OnceLock::new();
+static PROCESS_CHANNEL: OnceLock<ReleaseChannel> = OnceLock::new();
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// 在首次冻结全局配置前声明当前进程生效通道（`"stable"` / `"preview"`），
-/// 使外部 `config.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源。
-/// 仅首调生效；传入非法通道名返回 `Err`。
-pub fn set_process_channel(channel: &str) -> Result<&'static str, String> {
-    let normalized = AppConfig::parse_channel(channel).ok_or_else(|| {
-        format!("unsupported channel '{channel}' (expected 'stable' or 'preview')")
-    })?;
-    let _ = PROCESS_CHANNEL.set(normalized.to_string());
-    Ok(normalized)
+/// 在首次冻结全局配置前声明当前进程生效通道（[`ReleaseChannel::Stable`] / [`ReleaseChannel::Preview`]），
+/// 使外部 `config.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源；仅首调生效。
+pub fn set_process_channel(channel: ReleaseChannel) -> ReleaseChannel {
+    *PROCESS_CHANNEL.get_or_init(|| channel)
 }
 
 /// 返回当前进程生效的 [`AppConfig`]（不触发读取外部 `config.toml`，避免过早冻结 `GLOBAL_CONFIG`）。
 pub fn active_process_app_config() -> AppConfig {
     let base = ProjectConfig::default().app;
-    match PROCESS_CHANNEL.get() {
+    match PROCESS_CHANNEL.get().copied() {
         Some(ch) => base.with_channel(ch),
         None => base,
     }
@@ -110,7 +105,7 @@ fn sync_downstream_runtime_policies(cfg: &ProjectConfig) {
 pub fn get_project_config() -> &'static ProjectConfig {
     GLOBAL_CONFIG.get_or_init(|| {
         let mut compiled = ProjectConfig::default();
-        if let Some(ch) = PROCESS_CHANNEL.get() {
+        if let Some(ch) = PROCESS_CHANNEL.get().copied() {
             compiled.app = compiled.app.with_channel(ch);
         }
         // 测试环境（含 yezi-core 集成测试与 yezi-gpui 测试，经 dev-dependency feature `test-isolated-config` 启用）
@@ -178,7 +173,7 @@ mod channel_candidate_tests {
     fn external_config_candidates_follow_effective_channel() {
         let stable = AppConfig {
             identifier: "com.yezi.app".to_string(),
-            channel: "stable".to_string(),
+            channel: ReleaseChannel::Stable,
         };
         let stable_cfg = external_config_candidates_for(&stable)
             .pop()
@@ -189,7 +184,7 @@ mod channel_candidate_tests {
             "stable channel must look up com.yezi.app config dir, got {stable_parent}"
         );
 
-        let preview = stable.with_channel("preview");
+        let preview = stable.with_channel(ReleaseChannel::Preview);
         let preview_cfg = external_config_candidates_for(&preview)
             .pop()
             .expect("preview user config candidate");
@@ -199,7 +194,7 @@ mod channel_candidate_tests {
             "preview channel must look up com.yezi.app.preview config dir, got {preview_parent}"
         );
 
-        let unknown = stable.with_channel("canary");
+        let unknown = stable.with_channel_str("canary");
         assert!(
             unknown.is_preview(),
             "unknown channel must fail-safe to preview, got {}",

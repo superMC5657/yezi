@@ -1,6 +1,5 @@
 //! 广场（Launchpad）服务门面：参数透传至 `crate::launchpad` 领域接口。
 
-use crate::events::EventHub;
 use crate::launchpad::discussion::LaunchpadDiscussions;
 use crate::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
@@ -48,7 +47,6 @@ impl ReactionContent {
 
 /// 广场清单：按需拉取（启动阶段不预取），失败降级本地快照；缺图标条目交后台补图。
 pub async fn get_launchpad_feed(
-    hub: &EventHub,
     state: &AppState,
     force_refresh: bool,
 ) -> crate::AppResult<LaunchpadFeedResponse> {
@@ -60,7 +58,7 @@ pub async fn get_launchpad_feed(
         .scope(async {
             crate::icons::spawn_launchpad_icon_stream(
                 std::sync::Arc::clone(&state.db),
-                hub,
+                state.events.as_ref(),
                 state.icons_dir(),
                 feed.missing_icons,
                 token,

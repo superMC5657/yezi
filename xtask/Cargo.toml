@@ -27,6 +27,7 @@ toml = { workspace = true }
 toml_edit = "0.22"
 urlencoding = { workspace = true }
 usvg = "0.49"
+yezi-model = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

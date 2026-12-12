@@ -304,19 +304,19 @@ async fn gpui_preview_v10_database_migrates_to_v11_preserving_ui_prefs_and_addin
 }
 
 /// Parse the repository `config.toml` as if compiled for the given channel.
-fn project_config_for_channel(channel: &str) -> ProjectConfig {
+fn project_config_for_channel(channel: yezi_core::ReleaseChannel) -> ProjectConfig {
     let raw =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml"))
             .expect("read root config.toml");
     let mut cfg: ProjectConfig = toml::from_str(&raw).expect("parse root config.toml");
-    cfg.app.channel = channel.to_string();
+    cfg.app.channel = channel;
     cfg
 }
 
 #[tokio::test]
 async fn stable_channel_reuses_tauri_data_dir_and_stable_manifests_while_preview_stays_isolated() {
-    let stable = project_config_for_channel("stable");
-    let preview = project_config_for_channel("preview");
+    let stable = project_config_for_channel(yezi_core::ReleaseChannel::Stable);
+    let preview = project_config_for_channel(yezi_core::ReleaseChannel::Preview);
 
     // Stable resolves the exact Tauri v0.2.4 data directory name; preview never touches it.
     assert_eq!(stable.app.effective_identifier(), "com.yezi.app");
@@ -342,7 +342,7 @@ async fn stable_channel_reuses_tauri_data_dir_and_stable_manifests_while_preview
     // Compiled defaults agree with the shipped config.toml.
     let defaults = AppConfig {
         identifier: "com.yezi.app".to_string(),
-        channel: "stable".to_string(),
+        channel: yezi_core::ReleaseChannel::Stable,
     };
     assert_eq!(
         defaults.effective_identifier(),

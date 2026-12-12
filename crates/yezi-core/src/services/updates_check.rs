@@ -1,4 +1,4 @@
-use crate::events::{CoreEvent, EventHub, UpdateCheckFinished, UpdateCheckProgress};
+use crate::events::{CoreEvent, UpdateCheckFinished, UpdateCheckProgress};
 use crate::installer::managed::{is_version_newer, should_include_update};
 use crate::models::{UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
 use crate::repositories::detail_service::{self, LightweightRelease};
@@ -79,20 +79,19 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
 }
 
 pub async fn check_for_updates(
-    hub: &EventHub,
     state: &AppState,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     state
-        .scope(check_for_updates_inner(hub, state, force_refresh))
+        .scope(check_for_updates_inner(state, force_refresh))
         .await
 }
 
 async fn check_for_updates_inner(
-    hub: &EventHub,
     state: &AppState,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
+    let hub = state.events.as_ref();
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
     let is_force = force_refresh;
     let check_start = std::time::Instant::now();
