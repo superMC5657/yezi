@@ -16,7 +16,8 @@ pub struct ReleaseArgs {
     /// Preflight branch, working tree, tag availability, and CI status without pushing a tag.
     #[arg(long)]
     pub dry_run: bool,
-    /// Release channel to publish (defaults to `preview` for GPUI).
+    /// Release channel to tag: `preview` pushes `gpui-v*` (GPUI, `release-gpui.yml`), `stable` pushes
+    /// `v*` (Tauri, `release-tauri.yml`).
     #[arg(long, value_enum, default_value_t = ChannelArg::Preview)]
     pub channel: ChannelArg,
     /// Override branch check (defaults to `main` for both channels in the unified workspace).

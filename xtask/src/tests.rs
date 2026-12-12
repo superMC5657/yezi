@@ -4,6 +4,7 @@ use crate::bump::{
 use crate::bundle::{
     assemble_linux_appdir, assemble_macos_app_bundle, build_linux_deb, numeric_version_with_build,
     render_linux_desktop, render_macos_info_plist, verify_binary_channel, write_app_tar_gz,
+    GPUI_CHANNEL_MARKER_PREFIX,
 };
 use crate::icons::{bake_icons, DESKTOP_PNG_SPECS, ICO_SPECS};
 use crate::latest_json::{
@@ -11,7 +12,7 @@ use crate::latest_json::{
 };
 use crate::release::parse_github_repo_from_remote;
 use crate::sign::sign_file;
-use crate::workspace::{repo_root, ReleaseChannel};
+use crate::workspace::{repo_root, ReleaseChannel, ReleaseChannelPackagingExt};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use flate2::read::GzDecoder;
@@ -175,10 +176,12 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(!preview_desktop.contains("MimeType="));
     assert!(preview_desktop.contains("Name=YeZi Preview"));
     assert!(preview_desktop.contains("Icon=yezi-preview"));
+    assert!(preview_desktop.contains("Exec=yezi-gpui-preview %u"));
     let stable_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Stable);
     assert!(stable_desktop.contains("MimeType=x-scheme-handler/yezi;"));
     assert!(stable_desktop.contains("Name=YeZi"));
     assert!(stable_desktop.contains("Icon=yezi"));
+    assert!(stable_desktop.contains("Exec=yezi-gpui %u"));
 
     let preview_appdir = tmp.path().join("YeZi-Preview.AppDir");
     assemble_linux_appdir(
@@ -193,6 +196,11 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
         .join("usr/share/applications/YeZi-Preview.desktop")
         .is_file());
     assert!(preview_appdir.join("yezi-preview.png").is_file());
+    assert!(preview_appdir.join("usr/bin/yezi-gpui-preview").is_file());
+    assert!(!preview_appdir.join("usr/bin/yezi-gpui").exists());
+    let preview_apprun =
+        std::fs::read_to_string(preview_appdir.join("AppRun")).expect("read preview AppRun");
+    assert!(preview_apprun.contains("usr/bin/yezi-gpui-preview"));
 
     let appdir = tmp.path().join("YeZi.AppDir");
     assemble_linux_appdir(
@@ -217,9 +225,13 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
         &preview_deb_path,
     )
     .expect("build preview deb");
-    assert!(std::fs::read(&preview_deb_path)
-        .expect("read preview deb")
-        .starts_with(b"!<arch>\n"));
+    let preview_deb = std::fs::read(&preview_deb_path).expect("read preview deb");
+    assert!(preview_deb.starts_with(b"!<arch>\n"));
+    let preview_data = deb_data_paths(&preview_deb);
+    assert!(preview_data
+        .iter()
+        .any(|p| p == "usr/bin/yezi-gpui-preview"));
+    assert!(!preview_data.iter().any(|p| p == "usr/bin/yezi-gpui"));
 
     let deb_path = tmp.path().join("YeZi_0.2.4_amd64.deb");
     build_linux_deb(
@@ -237,6 +249,12 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(deb_text.contains("debian-binary"));
     assert!(deb_text.contains("control.tar.gz"));
     assert!(deb_text.contains("data.tar.gz"));
+    let stable_data = deb_data_paths(&deb_bytes);
+    assert!(stable_data.iter().any(|p| p == "usr/bin/yezi-gpui"));
+    assert!(
+        preview_data.iter().all(|p| !stable_data.contains(p)),
+        "preview and stable .deb must not share any installed path"
+    );
 
     assert_eq!(numeric_version_with_build("0.2.4-preview.1"), "0.2.4.0");
 }
@@ -541,6 +559,77 @@ fn parse_github_remote_handles_https_and_ssh() {
         parse_github_repo_from_remote("git@github.com:superMC5657/yezi.git").as_deref(),
         Some("superMC5657/yezi")
     );
+}
+
+#[test]
+fn gpui_shell_embeds_marker_prefix_verified_by_bundle() {
+    let root = repo_root().expect("repo root");
+    let main_rs = std::fs::read_to_string(root.join("crates/yezi-gpui/src/main.rs"))
+        .expect("read yezi-gpui main.rs");
+    assert!(
+        main_rs.contains(&format!("\"{GPUI_CHANNEL_MARKER_PREFIX}\"")),
+        "yezi-gpui main.rs must embed the marker prefix checked by verify_binary_channel"
+    );
+}
+
+#[test]
+fn installed_binary_names_are_channel_isolated() {
+    assert_eq!(ReleaseChannel::Stable.installed_binary_name(), "yezi-gpui");
+    assert_eq!(
+        ReleaseChannel::Preview.installed_binary_name(),
+        "yezi-gpui-preview"
+    );
+}
+
+#[test]
+fn gpui_release_workflow_only_publishes_preview() {
+    let root = repo_root().expect("repo root");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/release-gpui.yml"))
+        .expect("read release-gpui.yml");
+    let preview_prefix = ReleaseChannel::Preview.tag_prefix();
+    assert!(workflow.contains(&format!("tags: ['{preview_prefix}*']")));
+    assert!(workflow.contains(&format!("^{preview_prefix}${{SEMVER}}$")));
+    let (stable_manifest, stable_cn_manifest) = manifest_filenames(ReleaseChannel::Stable);
+    assert!(
+        workflow.contains(&format!("for f in {stable_manifest} {stable_cn_manifest}")),
+        "workflow must refuse to upload the Tauri stable manifests"
+    );
+    for forbidden in ["TAG_CHANNEL=stable", "--latest", "^v${SEMVER}$"] {
+        assert!(
+            !workflow.contains(forbidden),
+            "release-gpui.yml must not contain stable publishing path `{forbidden}`"
+        );
+    }
+}
+
+/// Entry paths inside the `data.tar.gz` member of an `ar`-format `.deb`.
+fn deb_data_paths(deb: &[u8]) -> Vec<String> {
+    let mut offset = 8;
+    while offset + 60 <= deb.len() {
+        let header = &deb[offset..offset + 60];
+        let name = String::from_utf8_lossy(&header[..16]).trim().to_string();
+        let size: usize = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse()
+            .expect("ar member size");
+        let body = &deb[offset + 60..offset + 60 + size];
+        if name.trim_end_matches('/') == "data.tar.gz" {
+            let mut ar = tar::Archive::new(GzDecoder::new(body));
+            return ar
+                .entries()
+                .expect("data entries")
+                .map(|e| {
+                    e.expect("entry")
+                        .path()
+                        .expect("path")
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect();
+        }
+        offset += 60 + size + (size % 2);
+    }
+    panic!("data.tar.gz member not found");
 }
 
 fn read_png_dimensions(path: &Path) -> (u32, u32) {

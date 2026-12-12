@@ -168,7 +168,10 @@ fn bundle_windows(
     }
     cmd.arg(format!("-DINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!("-DUNINSTALLERICON={}", icon_ico.display()));
-    cmd.arg(format!("-DMAINBINARYNAME={MAIN_BINARY_NAME}"));
+    cmd.arg(format!(
+        "-DMAINBINARYNAME={}",
+        identity.channel.installed_binary_name()
+    ));
     cmd.arg(format!("-DMAINBINARYSRCPATH={}", binary_path.display()));
     cmd.arg(format!("-DBUNDLEID={}", identity.effective_identifier()));
     cmd.arg(format!("-DCOPYRIGHT={}", crate::workspace::COPYRIGHT));
@@ -565,7 +568,7 @@ pub fn render_linux_desktop(template: &str, channel: ReleaseChannel) -> String {
     };
     template
         .replace("@PRODUCT_NAME@", channel.product_name())
-        .replace("@EXECUTABLE@", MAIN_BINARY_NAME)
+        .replace("@EXECUTABLE@", channel.installed_binary_name())
         .replace("@ICON_NAME@", channel.linux_icon_name())
         .replace("@WM_CLASS@", MAIN_BINARY_NAME)
         .replace("@MIME_TYPE@\n", mime)
@@ -589,7 +592,8 @@ pub fn assemble_linux_appdir(
     std::fs::create_dir_all(&usr_bin)?;
     std::fs::create_dir_all(&usr_apps)?;
 
-    let bin_dest = usr_bin.join(MAIN_BINARY_NAME);
+    let bin_name = channel.installed_binary_name();
+    let bin_dest = usr_bin.join(bin_name);
     std::fs::copy(binary_path, &bin_dest)?;
     set_executable(&bin_dest)?;
 
@@ -605,7 +609,7 @@ pub fn assemble_linux_appdir(
     let apprun = appdir.join("AppRun");
     std::fs::write(
         &apprun,
-        format!("#!/bin/sh\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/usr/bin/{MAIN_BINARY_NAME}\" \"$@\"\n"),
+        format!("#!/bin/sh\nHERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"$HERE/usr/bin/{bin_name}\" \"$@\"\n"),
     )?;
     set_executable(&apprun)?;
     Ok(())
@@ -660,7 +664,7 @@ pub fn build_linux_deb(
         let mut tar = tar::Builder::new(enc);
         append_tar_bytes(
             &mut tar,
-            &format!("usr/bin/{MAIN_BINARY_NAME}"),
+            &format!("usr/bin/{}", channel.installed_binary_name()),
             &bin_bytes,
             0o755,
         )?;
@@ -793,20 +797,26 @@ fn parse_bundle_kinds(raw: Option<&str>, defaults: &[&str]) -> Vec<String> {
     }
 }
 
+/// Prefix of the compile-time channel marker that `crates/yezi-gpui/src/main.rs` embeds via
+/// `concat!` (which only accepts literals, so the shell repeats it; `tests.rs` guards the parity).
+pub const GPUI_CHANNEL_MARKER_PREFIX: &str = "YEZI_GPUI_BUILD_CHANNEL=";
+
+/// Full marker bytes embedded by a `yezi-gpui` binary built for `channel`.
+pub fn gpui_channel_marker(channel: ReleaseChannel) -> String {
+    format!("{GPUI_CHANNEL_MARKER_PREFIX}{}", channel.as_str())
+}
+
 /// Verify that a built `yezi-gpui` binary carries the embedded compile-time channel marker
 /// matching the requested bundle channel, preventing cross-channel packaging mismatches.
 pub fn verify_binary_channel(binary_path: &Path, expected: ReleaseChannel) -> Result<()> {
-    const PREVIEW_MARKER: &[u8] = b"YEZI_GPUI_BUILD_CHANNEL=preview";
-    const STABLE_MARKER: &[u8] = b"YEZI_GPUI_BUILD_CHANNEL=stable";
-
     let bytes = std::fs::read(binary_path)
         .with_context(|| format!("read binary for channel check {}", binary_path.display()))?;
-    let has_preview = bytes
-        .windows(PREVIEW_MARKER.len())
-        .any(|w| w == PREVIEW_MARKER);
-    let has_stable = bytes
-        .windows(STABLE_MARKER.len())
-        .any(|w| w == STABLE_MARKER);
+    let contains = |channel: ReleaseChannel| {
+        let marker = gpui_channel_marker(channel);
+        bytes.windows(marker.len()).any(|w| w == marker.as_bytes())
+    };
+    let has_preview = contains(ReleaseChannel::Preview);
+    let has_stable = contains(ReleaseChannel::Stable);
 
     match (has_preview, has_stable, expected) {
         (true, false, ReleaseChannel::Preview) | (false, true, ReleaseChannel::Stable) => Ok(()),
