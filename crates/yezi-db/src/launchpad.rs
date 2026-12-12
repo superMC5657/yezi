@@ -253,7 +253,7 @@ impl Database {
             )
             .ok()?;
         for raw in payloads {
-            let Ok(manifest) = crate::launchpad::parse_manifest(&raw) else {
+            let Ok(manifest) = yezi_model::launchpad_models::parse_manifest(&raw) else {
                 continue;
             };
             for item in manifest.items {
@@ -442,7 +442,7 @@ impl Database {
         )?;
         let now = now_secs();
         for raw in payloads {
-            let Ok(manifest) = crate::launchpad::parse_manifest(&raw) else {
+            let Ok(manifest) = yezi_model::launchpad_models::parse_manifest(&raw) else {
                 continue;
             };
             for item in manifest.items {
@@ -451,7 +451,8 @@ impl Database {
                 if !is_gh || item.discussion_number == 0 {
                     continue;
                 }
-                let item_id = crate::launchpad::canonical_id(&item.id).unwrap_or_default();
+                let item_id =
+                    yezi_model::launchpad_models::canonical_id(&item.id).unwrap_or_default();
                 if item_id != target_id {
                     continue;
                 }

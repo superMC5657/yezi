@@ -1,0 +1,22 @@
+[package]
+name = "yezi-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform SQLite persistence layer and unified AppError for YeZi (mobile-ready, zero UI/desktop OS deps)"
+authors = ["superMC"]
+
+[dependencies]
+yezi-model.workspace = true
+yezi-assets.workspace = true
+yezi-net.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log = { workspace = true, features = ["std"] }
+reqwest.workspace = true
+
+[dev-dependencies]
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config"] }
+tempfile.workspace = true

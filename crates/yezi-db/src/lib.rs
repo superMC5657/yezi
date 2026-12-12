@@ -4,6 +4,7 @@ pub mod cache;
 pub mod catalog;
 pub mod custom_apps;
 pub mod details;
+pub mod error;
 pub mod etag;
 pub mod history;
 pub mod icon_cycle;
@@ -14,6 +15,8 @@ pub mod schema;
 pub mod settings;
 pub mod update_results;
 pub mod watch;
+
+pub use error::{AppError, AppErrorKind, AppResult};
 
 pub use affinity::{
     FeedFeedback, FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief,
@@ -92,11 +95,21 @@ impl ValidatedTable {
 }
 
 /// SystemTime 唯一落点：返回当前 Unix 秒数（db 内统一使用，避免散落样板）。
-pub(crate) fn now_secs() -> i64 {
-    crate::now_secs()
+pub fn now_secs() -> i64 {
+    yezi_model::now_secs()
 }
 
 impl Database {
+    /// 由已有 `rusqlite::Connection` 构造实例（供跨 Crate 测试夹具使用）。
+    pub fn from_connection(conn: Connection) -> Self {
+        Self { conn }
+    }
+
+    /// 只读访问底层 SQLite 连接（供跨 Crate 事务/集成测试直接执行语句）。
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     /// 静态 SQL 查询：语句经 `prepare_cached` 复用（LRU 容量见 [`STATEMENT_CACHE_CAPACITY`]）。
     pub(crate) fn query_vec<T, P, F>(&self, sql: &str, params: P, f: F) -> Result<Vec<T>>
     where
@@ -144,7 +157,7 @@ impl Database {
     }
 
     /// 以 `BEGIN IMMEDIATE` 包裹一组写操作，失败时回滚并返回错误。
-    pub(crate) fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let res = f();
         match res {
@@ -165,7 +178,7 @@ impl Database {
     }
 
     /// 统一写入口（静态 SQL）：INSERT/UPDATE/DELETE 经 `prepare_cached` 复用编译后的语句。
-    pub(crate) fn exec_write<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<usize> {
+    pub fn exec_write<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<usize> {
         self.conn.prepare_cached(sql)?.execute(params)
     }
 

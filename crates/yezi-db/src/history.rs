@@ -29,12 +29,12 @@ impl Database {
     }
 
     /// 收藏条目（含收录标记）：与 `get_favorites` 同序，形状见 `FavoriteEntry`。
-    pub fn get_favorite_entries(&self) -> Result<Vec<crate::models::FavoriteEntry>> {
+    pub fn get_favorite_entries(&self) -> Result<Vec<yezi_model::models::FavoriteEntry>> {
         self.query_vec(
             "SELECT app_id, is_cataloged, favorited_at FROM user_favorites ORDER BY favorited_at DESC",
             [],
             |row| {
-                Ok(crate::models::FavoriteEntry {
+                Ok(yezi_model::models::FavoriteEntry {
                     app_id: row.get(0)?,
                     is_cataloged: row.get::<_, i64>(1)? != 0,
                     favorited_at: row.get(2)?,
@@ -89,7 +89,7 @@ impl Database {
             "#,
                 params![q, now],
             )?;
-            let limit = crate::config::get_project_config()
+            let limit = yezi_net::config::get_project_config()
                 .limits
                 .search_history_limit;
             self.prune_history_table(ValidatedTable::SearchHistory, limit as u64)?;
@@ -98,7 +98,7 @@ impl Database {
     }
 
     pub fn get_search_history(&self) -> Result<Vec<String>> {
-        let limit = crate::config::get_project_config()
+        let limit = yezi_net::config::get_project_config()
             .limits
             .search_history_limit;
         self.query_vec(
@@ -150,7 +150,7 @@ impl Database {
                 "INSERT INTO view_history (app_id, viewed_at) VALUES (?1, ?2)",
                 params![id, now],
             )?;
-            let limit = crate::config::get_project_config()
+            let limit = yezi_net::config::get_project_config()
                 .limits
                 .view_history_limit;
             self.prune_history_table(ValidatedTable::ViewHistory, limit as u64)?;
@@ -176,9 +176,8 @@ impl Database {
         )
     }
 
-    #[cfg(test)]
     pub fn get_recently_viewed_app_ids(&self) -> Result<Vec<String>> {
-        let limit = crate::config::get_project_config()
+        let limit = yezi_net::config::get_project_config()
             .limits
             .view_history_limit;
         Ok(self

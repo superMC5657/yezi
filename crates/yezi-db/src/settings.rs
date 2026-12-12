@@ -4,19 +4,21 @@ use std::collections::HashMap;
 
 /// 应用详情缓存保鲜期（TTL）默认值（分钟，读取 config.toml）。
 pub fn default_detail_cache_ttl_minutes() -> i64 {
-    crate::config::get_project_config().cache.detail_ttl_minutes
+    yezi_net::config::get_project_config()
+        .cache
+        .detail_ttl_minutes
 }
 /// 详情缓存 TTL 有效挡位（分钟）：0 表示每次实时校验。
 pub const DETAIL_CACHE_TTL_VALID_MINUTES: [i64; 5] = [0, 10, 60, 360, 1440];
 
 /// 通用图片磁盘缓存配额默认值（兆字节，优先读取 config.toml）。
 pub fn default_asset_cache_max_mb() -> u64 {
-    crate::config::get_project_config().cache.asset_max_mb
+    yezi_net::config::get_project_config().cache.asset_max_mb
 }
 
 /// 通用图片磁盘缓存配额默认值（文件数，优先读取 config.toml）。
 pub fn default_asset_cache_max_files() -> usize {
-    crate::config::get_project_config().cache.asset_max_files
+    yezi_net::config::get_project_config().cache.asset_max_files
 }
 
 /// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
@@ -39,7 +41,7 @@ pub fn normalize_asset_cache_max_files(files: usize) -> usize {
 
 /// 运行错误策略默认值（优先读取 config.toml，缺失按构建类型回退）。
 pub fn default_strict_errors() -> bool {
-    crate::config::get_project_config().runtime.strict_errors
+    yezi_net::config::get_project_config().runtime.strict_errors
 }
 
 /// 解析严格开关文本：`true`/`1` 为开，`false`/`0` 为关，其余返回 None。
@@ -105,7 +107,7 @@ pub fn normalize_setting_value(key: &str, value: &str) -> String {
     } else if key == "strict_errors" {
         normalize_strict_errors(value).to_string()
     } else if key == "custom_scan_dirs" {
-        crate::scanner::scan_dirs::parse_and_validate_json(value)
+        yezi_model::scan_dirs::parse_and_validate_json(value)
             .and_then(|dirs| serde_json::to_string(&dirs).map_err(|e| e.to_string()))
             .unwrap_or_else(|_| value.to_string())
     } else {
@@ -237,7 +239,11 @@ impl Database {
             self.get_setting("detail_cache_ttl_minutes").ok().flatten(),
             |s| clean(s).parse::<i64>().ok(),
             normalize_detail_cache_ttl,
-            || crate::config::get_project_config().cache.detail_ttl_minutes,
+            || {
+                yezi_net::config::get_project_config()
+                    .cache
+                    .detail_ttl_minutes
+            },
         )
     }
 
@@ -247,7 +253,7 @@ impl Database {
             self.get_setting("asset_cache_max_mb").ok().flatten(),
             |s| clean(s).parse::<u64>().ok(),
             normalize_asset_cache_max_mb,
-            || crate::config::get_project_config().cache.asset_max_mb,
+            || yezi_net::config::get_project_config().cache.asset_max_mb,
         )
     }
 
@@ -257,7 +263,7 @@ impl Database {
             self.get_setting("asset_cache_max_files").ok().flatten(),
             |s| clean(s).parse::<usize>().ok(),
             normalize_asset_cache_max_files,
-            || crate::config::get_project_config().cache.asset_max_files,
+            || yezi_net::config::get_project_config().cache.asset_max_files,
         )
     }
 
@@ -302,7 +308,7 @@ impl Database {
     }
 
     /// 读取已落库的主机限额快照（按 host 升序）。
-    pub fn list_host_quotas(&self) -> Result<Vec<crate::models::HostQuotaEvent>> {
+    pub fn list_host_quotas(&self) -> Result<Vec<yezi_model::models::HostQuotaEvent>> {
         self.query_vec(
             r#"
             SELECT host, rate_limit_remaining, rate_limit_limit, rate_limit_reset
@@ -314,7 +320,7 @@ impl Database {
             "#,
             [],
             |row| {
-                Ok(crate::models::HostQuotaEvent {
+                Ok(yezi_model::models::HostQuotaEvent {
                     host: row.get(0)?,
                     rate_limit_remaining: row.get(1)?,
                     rate_limit_limit: row.get(2)?,

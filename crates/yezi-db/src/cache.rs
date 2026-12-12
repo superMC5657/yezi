@@ -338,7 +338,7 @@ pub const ASSET_CACHE_MAX_BYTES: u64 = 500 * 1024 * 1024;
 /// 读取当前生效的图片缓存配额（文件数，字节数）。
 /// 经 `get_asset_cache_max_*`（内用 `get_or_config`，DB 设置优先、缺省回退 config 基线）取值；
 /// 此处常量回退仅为防御性兜底（config 基线本身为 0 的极端情形）。图标侧共用此口径。
-pub(crate) fn asset_quota_limits(db: &Database) -> (u64, u64) {
+pub fn asset_quota_limits(db: &Database) -> (u64, u64) {
     let files = db.get_asset_cache_max_files() as u64;
     let bytes = db.get_asset_cache_max_mb().saturating_mul(1024 * 1024);
     let files = if files > 0 {
@@ -393,7 +393,7 @@ pub fn asset_hash_for_url(url: &str) -> String {
     if canonical.is_empty() {
         return String::new();
     }
-    let full = crate::sha256_digest_hex(canonical.as_bytes());
+    let full = yezi_model::sha256_digest_hex(canonical.as_bytes());
     full[..16.min(full.len())].to_string()
 }
 
@@ -461,8 +461,8 @@ impl Database {
         let canonical = canonical_asset_url(&raw);
         let hash = asset_hash_for_url(&raw);
         // 落盘扩展名：地址后缀优先命中即用，否则按 content-type 映射，未知回退 `png`。
-        let ext = crate::icons::infer_ext_from_url(&canonical)
-            .unwrap_or_else(|| crate::icons::mime_to_ext(content_type));
+        let ext = yezi_model::image_sniff::infer_ext_from_url(&canonical)
+            .unwrap_or_else(|| yezi_model::image_sniff::mime_to_ext(content_type));
         let local_path = asset_local_path(&hash, ext);
         let content_type_clean = clean(content_type).to_string();
         let size_clean = size.max(0);
@@ -665,7 +665,7 @@ fn asset_record_from_row(row: &rusqlite::Row<'_>) -> Result<AssetCacheRecord> {
 }
 
 /// 递归扫描配额目录下全部文件：`(路径, 字节数, mtime)`。
-pub(crate) fn scan_asset_files(
+pub fn scan_asset_files(
     dir: &std::path::Path,
 ) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
@@ -730,7 +730,7 @@ mod cache_quota_tests {
         std::fs::create_dir_all(assets.join("cd")).unwrap();
         std::fs::write(assets.join("ab").join("x.png"), vec![7u8; 10]).unwrap();
         std::fs::write(assets.join("cd").join("y.png"), vec![7u8; 10]).unwrap();
-        let expires = crate::now_secs() + 3600;
+        let expires = yezi_model::now_secs() + 3600;
         let rec = db
             .save_asset(
                 "https://example.com/stale.png",
@@ -797,8 +797,8 @@ mod cache_quota_tests {
         assert!(db.get_etag("https://api.github.com/2").unwrap().is_some());
         assert!(db.get_etag("https://api.github.com/3").unwrap().is_some());
 
-        let mk_detail = |id: &str| crate::models::AppDetail {
-            core: crate::models::AppCore {
+        let mk_detail = |id: &str| yezi_model::models::AppDetail {
+            core: yezi_model::models::AppCore {
                 id: id.to_string(),
                 name: id.to_string(),
                 owner: "o".to_string(),

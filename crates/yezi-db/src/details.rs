@@ -1,9 +1,9 @@
 //! `app_details` 持久化 DAO：应用深度详情缓存表。
 
 use super::{clean, dedup_clean_refs, now_secs, Database};
-use crate::models::{AppCore, AppDetail, ReadmeVariant, ReleaseAsset};
 use rusqlite::{params, Result};
 use std::collections::HashMap;
+use yezi_model::models::{AppCore, AppDetail, ReadmeVariant, ReleaseAsset};
 
 /// 应用详情表最大保留行数（按 `cached_at DESC` LRU 淘汰，资产关联行豁免）。
 pub const APP_DETAILS_CACHE_MAX_ROWS: usize = 500;

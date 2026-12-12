@@ -1,9 +1,9 @@
 //! 本地自维护草稿与本地收录表（`custom_apps`）的 CRUD、校验与转正归档。
 
 use super::{clean, now_secs, Database};
-use crate::github::models::CatalogItem;
 use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
+use yezi_model::catalog_models::CatalogItem;
 
 #[cfg(test)]
 pub const CUSTOM_APP_STATUS_DRAFT: &str = "draft";
@@ -23,7 +23,7 @@ pub struct CustomAppEntry {
     pub archived: bool,
 }
 
-use crate::config::{normalize_license_token, LicenseGateConfig};
+use yezi_net::config::{normalize_license_token, LicenseGateConfig};
 
 /// 检查 `license` 是否命中允许名单（大小写与空白归一化后比对）。
 pub fn is_allowed_license(license: &str, allowed: &[String]) -> bool {
@@ -33,7 +33,7 @@ pub fn is_allowed_license(license: &str, allowed: &[String]) -> bool {
 
 /// 读取编译时嵌入的开源协议门禁配置。
 pub fn resolve_license_gate() -> LicenseGateConfig {
-    crate::config::get_project_config().license_gate.clone()
+    yezi_net::config::get_project_config().license_gate.clone()
 }
 
 /// 官方支持的 10 个标准应用分类
@@ -66,8 +66,8 @@ pub fn validate_custom_item(
             item.id
         ));
     }
-    if let Some(coord) = crate::forge::RepositoryUrlParser::parse(&item.id) {
-        if coord.forge != crate::forge::ForgeType::GitHub {
+    if let Some(coord) = yezi_net::forge::RepositoryUrlParser::parse(&item.id) {
+        if coord.forge != yezi_net::forge::ForgeType::GitHub {
             return Err(format!(
                 "仅支持 GitHub owner/repo，forge 形态 id 暂不收录：'{}'",
                 item.id
@@ -83,7 +83,7 @@ pub fn validate_custom_item(
     if item.owner.contains(char::is_whitespace) || item.repo.contains(char::is_whitespace) {
         return Err("仓库坐标 owner/repo 不可包含空白字符".to_string());
     }
-    let canonical = crate::forge::canonical_app_id(&item.id)
+    let canonical = yezi_net::forge::canonical_app_id(&item.id)
         .ok_or_else(|| format!("无法识别的应用标识: {}", item.id))?;
     if canonical != item.id {
         return Err(format!(
@@ -91,7 +91,7 @@ pub fn validate_custom_item(
             canonical, item.id
         ));
     }
-    let coord_suffix = crate::forge::canonical_app_id_from_parts(&item.owner, &item.repo);
+    let coord_suffix = yezi_net::forge::canonical_app_id_from_parts(&item.owner, &item.repo);
     if canonical != coord_suffix {
         return Err(format!(
             "草稿 id 必须与仓库坐标一致：id='{}'，owner/repo='{}'",
@@ -130,7 +130,7 @@ pub fn validate_custom_item(
     }
     if !gate.enabled {
         // 门禁关闭：仅本地放行（官方生态仓仍以 OSI 为准），记 WARN 供审计。
-        let mut ev = crate::z_log::WideEvent::new("catalog", "license gate disabled");
+        let mut ev = yezi_net::z_log::WideEvent::new("catalog", "license gate disabled");
         ev.field("id", &item.id).field("license", &item.license);
         ev.warn();
         return Ok(canonical);
@@ -165,7 +165,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
     let archived_int: i64 = row.get(6)?;
     let created_at: i64 = row.get(4)?;
     if item.added_at.is_none() {
-        item.added_at = Some(crate::date_utils::format_epoch_secs_ymd(created_at));
+        item.added_at = Some(yezi_model::date_utils::format_epoch_secs_ymd(created_at));
     }
     Ok(CustomAppEntry {
         id: row.get(0)?,
@@ -179,7 +179,6 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
 }
 
 /// 库内成员判定（测试专用断言谓词）：`status` 为 collected 系或 `submitted`，且未归档。
-#[cfg(test)]
 pub fn is_local_library_entry(entry: &CustomAppEntry) -> bool {
     is_local_library_status(&entry.status) && !entry.archived
 }
@@ -484,10 +483,10 @@ impl Database {
     }
 
     /// 在调用方已开启的事务内执行转正归档（供 `CatalogService::apply_remote_manifest` 组合事务复用）。
-    pub(crate) fn retire_custom_apps_in_tx(&self, remote_ids: &[String]) -> Result<Vec<String>> {
+    pub fn retire_custom_apps_in_tx(&self, remote_ids: &[String]) -> Result<Vec<String>> {
         let mut remote_set = std::collections::HashSet::new();
         for raw in remote_ids {
-            if let Some(canon) = crate::forge::canonical_app_id(raw) {
+            if let Some(canon) = yezi_net::forge::canonical_app_id(raw) {
                 remote_set.insert(canon);
             } else {
                 let lower = raw.trim().to_lowercase();
@@ -523,7 +522,6 @@ impl Database {
         Ok(staged_ids)
     }
 
-    #[cfg(test)]
     pub fn retire_custom_apps_on_sync(&self, remote_ids: &[String]) -> Result<Vec<String>> {
         self.with_immediate_transaction(|| self.retire_custom_apps_in_tx(remote_ids))
     }
@@ -533,7 +531,7 @@ impl Database {
         id: &str,
         mutate: impl FnOnce(&mut CatalogItem) -> bool,
     ) -> Result<bool> {
-        let Some(key) = crate::forge::canonical_app_id(id) else {
+        let Some(key) = yezi_net::forge::canonical_app_id(id) else {
             return Ok(false);
         };
         let Some(mut entry) = self.get_custom_app(&key)? else {
@@ -562,7 +560,10 @@ impl Database {
     /// 从应用详情回写更新本地库 `custom_apps`（与 `catalog_apps` 语义对齐：stale 跳过，
     /// 仅更新未归档的库内成员 `collected`/`local_collected`/`submitted`，不动 `draft`/`archived`；
     /// 保持 `added_at` 磁盘剥离与原 `updated_at` 排序稳定）。
-    pub fn update_custom_app_from_detail(&self, detail: &crate::models::AppDetail) -> Result<bool> {
+    pub fn update_custom_app_from_detail(
+        &self,
+        detail: &yezi_model::models::AppDetail,
+    ) -> Result<bool> {
         if detail.is_stale == Some(true) {
             return Ok(false);
         }

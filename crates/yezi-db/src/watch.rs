@@ -34,12 +34,12 @@ impl Database {
         Ok(rows > 0)
     }
 
-    pub fn get_watched_apps(&self) -> Result<Vec<crate::models::WatchedApp>> {
+    pub fn get_watched_apps(&self) -> Result<Vec<yezi_model::models::WatchedApp>> {
         self.query_vec(
             "SELECT app_id, added_at, last_notified_version, is_cataloged FROM watched_apps ORDER BY added_at DESC",
             [],
             |row| {
-                Ok(crate::models::WatchedApp {
+                Ok(yezi_model::models::WatchedApp {
                     app_id: row.get(0)?,
                     added_at: row.get(1)?,
                     last_notified_version: row.get(2)?,
@@ -80,7 +80,7 @@ impl Database {
     /// 静默基线不写该列故不计入）且用户尚未确认。提醒在重启后仍可读回，直至确认或取消关注。
     pub fn get_pending_watch_notifications(
         &self,
-    ) -> Result<Vec<crate::models::WatchUpdatedPayload>> {
+    ) -> Result<Vec<yezi_model::models::WatchUpdatedPayload>> {
         self.query_vec(
             "SELECT app_id, last_notified_version FROM watched_apps \
              WHERE last_notified_at IS NOT NULL \
@@ -89,7 +89,7 @@ impl Database {
              ORDER BY last_notified_at DESC, app_id",
             [],
             |row| {
-                Ok(crate::models::WatchUpdatedPayload {
+                Ok(yezi_model::models::WatchUpdatedPayload {
                     app_id: row.get(0)?,
                     version: row.get(1)?,
                 })
@@ -112,7 +112,7 @@ impl Database {
     /// 之后若有更新的 Release，该应用回到待处理列表，不再出现在此。
     pub fn get_dismissed_watch_notifications(
         &self,
-    ) -> Result<Vec<crate::models::WatchDismissedEntry>> {
+    ) -> Result<Vec<yezi_model::models::WatchDismissedEntry>> {
         self.query_vec(
             "SELECT app_id, dismissed_version, COALESCE(dismissed_at, last_notified_at) AS at \
              FROM watched_apps \
@@ -122,7 +122,7 @@ impl Database {
              ORDER BY at DESC, app_id",
             [],
             |row| {
-                Ok(crate::models::WatchDismissedEntry {
+                Ok(yezi_model::models::WatchDismissedEntry {
                     app_id: row.get(0)?,
                     version: row.get(1)?,
                     dismissed_at: row.get(2)?,

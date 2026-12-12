@@ -1,6 +1,6 @@
 use super::{clean, now_secs, Database};
-use crate::models::UpdateItem;
 use rusqlite::{params, Result};
+use yezi_model::models::UpdateItem;
 
 /// 更新中心检查结果持久化行。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,10 +1,10 @@
 //! `catalog_apps` 持久化 DAO：远端精选目录主表。
 
 use super::{clean, now_secs, Database};
-use crate::github::models::CatalogItem;
-use crate::models::AppDetail;
 use rusqlite::{params, Result};
 use std::collections::HashMap;
+use yezi_model::catalog_models::CatalogItem;
+use yezi_model::models::AppDetail;
 
 fn parse_json_vec<T: serde::de::DeserializeOwned>(raw: &str) -> Vec<T> {
     if raw.trim().is_empty() {
@@ -68,7 +68,7 @@ const SELECT_CATALOG_COLS: &str =
 
 impl Database {
     fn insert_catalog_item_row(&self, item: &CatalogItem, now: i64) -> Result<()> {
-        let canon_id = crate::forge::canonical_app_id(&item.id)
+        let canon_id = yezi_net::forge::canonical_app_id(&item.id)
             .unwrap_or_else(|| clean(&item.id).to_lowercase());
         if canon_id.is_empty() {
             return Ok(());
@@ -186,7 +186,7 @@ impl Database {
     }
 
     /// 在调用方已开启的事务内全量覆盖 `catalog_apps`（Repository 组合事务复用）。
-    pub(crate) fn replace_catalog_apps_in_tx(&self, items: &[CatalogItem]) -> Result<()> {
+    pub fn replace_catalog_apps_in_tx(&self, items: &[CatalogItem]) -> Result<()> {
         let now = now_secs();
         self.exec_write("DELETE FROM catalog_apps", [])?;
         for item in items {
@@ -223,7 +223,7 @@ impl Database {
         Ok(ids
             .into_iter()
             .map(|id| {
-                crate::forge::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase())
+                yezi_net::forge::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase())
             })
             .collect())
     }
@@ -231,7 +231,7 @@ impl Database {
     /// 按 canonical id 精确查询单个目录项。
     pub fn get_catalog_app(&self, id: &str) -> Result<Option<CatalogItem>> {
         let cleaned =
-            crate::forge::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
+            yezi_net::forge::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
         if cleaned.is_empty() {
             return Ok(None);
         }
@@ -253,7 +253,7 @@ impl Database {
         if detail.is_stale == Some(true) {
             return Ok(false);
         }
-        let Some(key) = crate::forge::canonical_app_id(&detail.core.id) else {
+        let Some(key) = yezi_net::forge::canonical_app_id(&detail.core.id) else {
             return Ok(false);
         };
         let Some(mut existing) = self.get_catalog_app(&key)? else {
@@ -300,7 +300,7 @@ impl Database {
         if platforms.is_empty() {
             return Ok(false);
         }
-        let Some(key) = crate::forge::canonical_app_id(id) else {
+        let Some(key) = yezi_net::forge::canonical_app_id(id) else {
             return Ok(false);
         };
         let Some(existing) = self.get_catalog_app(&key)? else {
@@ -322,7 +322,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::AppCore;
+    use yezi_model::models::AppCore;
 
     fn sample_item(id: &str, stars: u64) -> CatalogItem {
         CatalogItem {

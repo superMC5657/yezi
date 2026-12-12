@@ -1,7 +1,7 @@
+pub use yezi_db as db;
+pub use yezi_db::error;
 pub use yezi_model::date_utils;
-pub mod db;
 pub mod deeplink;
-pub mod error;
 pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
 pub mod github;
 pub mod icons;

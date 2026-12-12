@@ -8,7 +8,7 @@ fn draft_item(id: &str, owner: &str, repo: &str) -> CatalogItem {
         owner: owner.to_string(),
         repo: repo.to_string(),
         icon: String::new(),
-        icon_bg: crate::github::http::DEFAULT_ICON_BG.to_string(),
+        icon_bg: yezi_model::github_meta::DEFAULT_ICON_BG.to_string(),
         description: "本地自维护草稿".to_string(),
         description_en: None,
         category: "dev".to_string(),
@@ -73,7 +73,7 @@ fn gate_custom_subset_restricts_range() {
 fn resolve_license_gate_reads_compile_time_config() {
     // 门禁配置与 config.toml 基线保持一致。
     let gate = resolve_license_gate();
-    let expected = &crate::config::get_project_config().license_gate;
+    let expected = &yezi_net::config::get_project_config().license_gate;
     assert_eq!(gate.enabled, expected.enabled);
     assert_eq!(gate.allowed, expected.allowed);
     if gate.enabled {
@@ -809,8 +809,8 @@ fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     db.mark_custom_app_collected("o/col").unwrap();
     let before_updated_at = db.get_custom_app("o/col").unwrap().unwrap().updated_at;
 
-    let make_detail = |id: &str| crate::models::AppDetail {
-        core: crate::models::AppCore {
+    let make_detail = |id: &str| yezi_model::models::AppDetail {
+        core: yezi_model::models::AppCore {
             id: id.to_string(),
             name: "Detail Name".to_string(),
             description_en: None,
@@ -1001,7 +1001,7 @@ fn parity_item(item: &ParityItem) -> CatalogItem {
 fn draft_validation_matches_shared_parity_cases() {
     let raw = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/draft-validation-cases.json"
+        "/../yezi-core/tests/fixtures/draft-validation-cases.json"
     ));
     let fixture: ParityFixture = serde_json::from_str(raw).expect("parity fixture parses");
     assert!(
