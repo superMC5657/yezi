@@ -145,7 +145,7 @@ fn valid_host_segment(s: &str) -> bool {
 }
 
 /// owner/repo 段校验：拒绝空值、`.`/`..` 路径穿越段、控制/空白字符以及 URL 注入分隔符。
-pub(crate) fn is_valid_repo_segment(s: &str) -> bool {
+pub fn is_valid_repo_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
         && s != ".."
@@ -341,7 +341,7 @@ impl RepoRef {
 }
 
 /// `app_id` 维度候选键（顺序即查询顺序，去重）：原值 → `canonical_app_id` → 小写。
-pub(crate) fn app_id_lookup_keys(app_id: &str) -> Vec<String> {
+pub fn app_id_lookup_keys(app_id: &str) -> Vec<String> {
     let clean_id = app_id.trim();
     if clean_id.is_empty() {
         return Vec::new();
@@ -361,7 +361,7 @@ pub(crate) fn app_id_lookup_keys(app_id: &str) -> Vec<String> {
 
 /// `owner/repo` 维度候选键（顺序即查询顺序，去重）：解析器推导原值 → 其小写。
 /// 解析器推导为唯一真相源（上游已有 `canonical_app_id` 守卫）。
-pub(crate) fn repo_lookup_keys(app_id: &str, fallback: &RepoRef) -> Vec<RepoRef> {
+pub fn repo_lookup_keys(app_id: &str, fallback: &RepoRef) -> Vec<RepoRef> {
     let clean_id = app_id.trim();
     let eff = match RepositoryUrlParser::parse(clean_id) {
         Some(coord) if !coord.owner.is_empty() && !coord.repo.is_empty() => {
@@ -403,20 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn test_three_keys_unified_db_event_keys_identical() {
-        // `canonical_app_id` / `icon_key`（事件 id）/
-        // `resolve_icon_coord` canonical（DB 主键）全同。
+    fn test_canonical_app_id_and_parts_identical() {
         let joined = canonical_app_id_from_parts("SuperMC5657", "YeZi");
         assert_eq!(
-            crate::forge::canonical_app_id("SuperMC5657/YeZi").as_deref(),
+            canonical_app_id("SuperMC5657/YeZi").as_deref(),
             Some(joined.as_str())
-        );
-        assert_eq!(crate::icons::icon_key("SuperMC5657", "YeZi"), joined);
-        assert_eq!(
-            crate::icons::resolve_icon_coord("SuperMC5657/YeZi")
-                .unwrap()
-                .0,
-            joined
         );
     }
 

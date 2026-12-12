@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use super::models::CatalogItem;
+use crate::catalog_models::CatalogItem;
 
 const BUILTIN_ALTERNATIVES_JSON: &str = include_str!("builtin-alternatives.json");
 

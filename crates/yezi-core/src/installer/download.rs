@@ -1,7 +1,9 @@
 use super::plan::{select_asset_for_plan, InstalledLayout};
 use super::InstallMode;
 use crate::events::EventHub;
-use crate::models::{AppDetail, DownloadProgressPayload, DownloadState, ReleaseAsset};
+use crate::models::{
+    AppDetail, DownloadProgressEventExt, DownloadProgressPayload, DownloadState, ReleaseAsset,
+};
 use crate::release_assets::TargetHost;
 use crate::{AppError, AppResult, AppState};
 use serde::{Deserialize, Serialize};

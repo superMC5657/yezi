@@ -1,26 +1,6 @@
 use crate::models::ReleaseAsset;
 
-/// 详情/轻量通道平台决议 SSOT（收录库优先，空 `[]` 时回退 Release 推导）：
-/// - 收录库 `catalog_platforms` 为 `Some` 且含有效非空平台时，直接以收录库为准；
-/// - 否则（未收录或收录库为 `[]`），使用 Release 资产推导的 `deduced`。
-pub fn resolve_platforms_catalog_first(
-    deduced: Vec<String>,
-    catalog_platforms: Option<&[String]>,
-) -> Vec<String> {
-    catalog_platforms
-        .and_then(clean_catalog_platforms)
-        .unwrap_or(deduced)
-}
-
-/// 收录库平台清洗：去空白、剔除空串与 `other`，保持收录库原序；清洗后为空返回 `None`。
-pub fn clean_catalog_platforms(catalog_platforms: &[String]) -> Option<Vec<String>> {
-    let clean: Vec<String> = catalog_platforms
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("other"))
-        .collect();
-    (!clean.is_empty()).then_some(clean)
-}
+pub use yezi_model::{clean_catalog_platforms, resolve_platforms_catalog_first};
 
 /// 一步完成：先查收录库平台（非空即用），为空或未收录时按指定体积门禁从 Release 资产推导。
 pub fn platforms_with_catalog_priority_and_gate(

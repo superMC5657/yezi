@@ -1,6 +1,6 @@
 pub mod app_dirs;
 pub mod config;
-pub mod date_utils;
+pub use yezi_model::date_utils;
 pub mod db;
 pub mod deeplink;
 pub mod error;
@@ -86,36 +86,7 @@ impl AppState {
     }
 }
 
-/// 集中统一秒级 Unix 时间戳，替换各模块手写 SystemTime::now() 样板。
-pub fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// 集中统一毫秒级 Unix 时间戳。
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// 计算数据的 SHA-256 哈希并返回小写十六进制字符串。
-pub fn sha256_digest_hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
-}
-
-/// 校验实际 SHA-256 哈希值与期望哈希值是否匹配（大小写不敏感且去除首尾空白）。
-pub fn verify_sha256_str(actual_hex: &str, expected_hex: &str) -> bool {
-    let exp = expected_hex.trim();
-    let act = actual_hex.trim();
-    !exp.is_empty() && !act.is_empty() && act.eq_ignore_ascii_case(exp)
-}
+pub use yezi_model::{now_ms, now_secs, sha256_digest_hex, verify_sha256_str};
 
 /// 从带序戳的有界映射表中驱逐序戳最小（最早写入或最久未用）的一条记录。
 pub(crate) fn evict_oldest_by_order<K, V, O>(map: &mut std::collections::HashMap<K, (V, O)>)

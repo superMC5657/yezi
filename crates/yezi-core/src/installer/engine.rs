@@ -9,7 +9,9 @@ use super::portable::{self, clean_portable_binary_name, ShortcutPolicy, DEFAULT_
 use super::uninstall;
 use super::{AssetKind, InstallMode, InstallScope};
 use crate::events::EventHub;
-use crate::models::{DownloadProgressPayload, DownloadState, InstalledApp, VersionSource};
+use crate::models::{
+    DownloadProgressEventExt, DownloadProgressPayload, DownloadState, InstalledApp, VersionSource,
+};
 use crate::release_assets::{DetectedOs, TargetHost};
 use crate::repositories::DetailSources;
 use crate::{AppResult, AppState};

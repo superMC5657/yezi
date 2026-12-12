@@ -1,6 +1,6 @@
 /// 显式 `http(s)://` 前缀（ASCII 大小写不敏感）归一为小写协议头，其余原样保留；
 /// 非 `http(s)://` 开头返回 `None`。
-pub(crate) fn lowercase_http_scheme(trimmed: &str) -> Option<String> {
+pub fn lowercase_http_scheme(trimmed: &str) -> Option<String> {
     for scheme in ["https://", "http://"] {
         if let Some(prefix) = trimmed.get(..scheme.len()) {
             if prefix.eq_ignore_ascii_case(scheme) {
@@ -21,7 +21,7 @@ fn is_network_host(host: &str) -> bool {
 }
 
 /// 清洗并规范化主页 URL，拒绝占位词、非 `http(s)` 协议与内嵌凭据。
-pub(crate) fn normalize_http_homepage(raw: &str) -> Option<String> {
+pub fn normalize_http_homepage(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return None;
@@ -41,7 +41,7 @@ pub(crate) fn normalize_http_homepage(raw: &str) -> Option<String> {
             format!("https://{}", trimmed)
         }
     };
-    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    let parsed = url::Url::parse(&candidate).ok()?;
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -54,7 +54,7 @@ pub(crate) fn normalize_http_homepage(raw: &str) -> Option<String> {
 
 /// 可比较主机：小写、去尾点、剥单一前导 `www.`，非默认端口拼 `:port`
 ///（`Url` 已把 `http:80` / `https:443` 抹平为 `None`）。
-fn comparable_host(u: &reqwest::Url) -> Option<String> {
+fn comparable_host(u: &url::Url) -> Option<String> {
     let host = u.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
     Some(match u.port() {
@@ -83,13 +83,13 @@ fn comparable_repo_segments<'a>(segments: impl Iterator<Item = &'a str>) -> Vec<
 }
 
 /// 判断主页 URL 是否指向当前仓库自身页面。
-pub(crate) fn is_same_repo_homepage(
+pub fn is_same_repo_homepage(
     homepage_url: &str,
     forge_host: &str,
     owner: &str,
     repo: &str,
 ) -> bool {
-    let Ok(hp) = reqwest::Url::parse(homepage_url.trim()) else {
+    let Ok(hp) = url::Url::parse(homepage_url.trim()) else {
         return false;
     };
     let forge = forge_host.trim();
@@ -106,7 +106,7 @@ pub(crate) fn is_same_repo_homepage(
     } else {
         forge
     };
-    let Ok(repo_url) = reqwest::Url::parse(&format!("https://{}/", forge)) else {
+    let Ok(repo_url) = url::Url::parse(&format!("https://{}/", forge)) else {
         return false;
     };
     let (Some(hp_host), Some(repo_host)) = (comparable_host(&hp), comparable_host(&repo_url))
@@ -127,7 +127,7 @@ pub(crate) fn is_same_repo_homepage(
 
 /// 主页决议：收录库与远端各自清洗；收录库优先（合法且非仓库自链时恒取收录库，
 /// 仅当收录库缺失/无效，或收录库仅为仓库自链而远端带独立官网时取远端）。
-pub(crate) fn resolve_homepage(
+pub fn resolve_homepage(
     remote: Option<&str>,
     curated: Option<&str>,
     forge_host: &str,

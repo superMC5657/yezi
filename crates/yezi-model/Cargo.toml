@@ -1,0 +1,15 @@
+[package]
+name = "yezi-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure domain models, coordinates, deeplinks and utilities for YeZi (zero IO/DB/HTTP)"
+authors = ["superMC"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+url = "2"
+urlencoding.workspace = true
