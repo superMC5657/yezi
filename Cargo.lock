@@ -11114,6 +11114,7 @@ dependencies = [
  "yezi-assets",
  "yezi-core",
  "yezi-model",
+ "yezi-net",
  "yezi-scanner",
  "zip 2.6.1",
 ]
@@ -11149,6 +11150,31 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "yezi-net"
+version = "0.2.8"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "log",
+ "minisign-verify 0.2.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "time",
+ "tokio",
+ "toml 0.8.23",
+ "urlencoding",
+ "windows-sys 0.59.0",
+ "winreg",
+ "yezi-assets",
+ "yezi-model",
+ "yezi-net",
+ "zip 2.6.1",
 ]
 
 [[package]]

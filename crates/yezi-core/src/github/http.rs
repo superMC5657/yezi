@@ -196,10 +196,7 @@ pub(crate) struct CategoryMeta {
     pub gradient: &'static str,
 }
 
-/// 应用缺省底色渐变（图标占位/未收录兜底的唯一来源）：
-/// 与 `yezi-gpui` 的 `theme::DEFAULT_ICON_BG` 同值（`theme/tests.rs` 断言守护）；
-/// 新代码一律引用本常量，禁止手写字面渐变。
-pub(crate) const DEFAULT_ICON_BG: &str = "linear-gradient(135deg, #475569, #334155)";
+pub(crate) use yezi_model::github_meta::DEFAULT_ICON_BG;
 
 /// 与 `yezi-catalog` 仓库 `guessCategory` 同源的分类关键词表（system/network/media/security/dev/graphics/office/reading/ops/games）。
 /// 依据 description（含中文与英文）及 GitHub topics 标签推断最贴切的分类。

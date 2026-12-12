@@ -7,10 +7,15 @@ pub mod catalog_models;
 pub mod coord;
 pub mod date_utils;
 pub mod deeplink;
+pub mod github_meta;
 pub mod homepage;
+pub mod icon_meta;
+pub mod image_sniff;
+pub mod launchpad_models;
 pub mod license;
 pub mod models;
 pub mod path_utils;
+pub mod scan_dirs;
 
 pub use asset_kind::AssetKind;
 pub use catalog_models::{
@@ -96,4 +101,19 @@ pub fn resolve_platforms_catalog_first(
     catalog_platforms
         .and_then(clean_catalog_platforms)
         .unwrap_or(deduced)
+}
+
+/// 从带序戳的有界映射表中驱逐序戳最小（最早写入或最久未用）的一条记录。
+pub fn evict_oldest_by_order<K, V, O>(map: &mut std::collections::HashMap<K, (V, O)>)
+where
+    K: Eq + std::hash::Hash + Clone,
+    O: Ord + Copy,
+{
+    let oldest = map
+        .iter()
+        .min_by_key(|(_, (_, order))| *order)
+        .map(|(k, _)| k.clone());
+    if let Some(k) = oldest {
+        map.remove(&k);
+    }
 }

@@ -2,7 +2,7 @@ pub use yezi_model::coord;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;
-pub(crate) mod http;
+pub mod http;
 pub mod provider;
 
 #[cfg(test)]

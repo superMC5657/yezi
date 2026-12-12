@@ -169,7 +169,7 @@ impl MirrorManager {
         }
     }
 
-    pub(crate) fn apply_initial_mirror(&mut self, id_or_url: &str) -> bool {
+    pub fn apply_initial_mirror(&mut self, id_or_url: &str) -> bool {
         self.set_active_mirror_inner(id_or_url, false)
     }
 

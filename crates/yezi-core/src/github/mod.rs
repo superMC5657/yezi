@@ -27,30 +27,9 @@ use std::sync::RwLock;
 pub const DEVELOPER_REPOS_PAGE_SIZE: usize = 100;
 /// GitHub Starred 列表单页最大数量（GitHub 允许的最大上限，单次拉取最大化配额效益）
 pub const GITHUB_STARRED_MAX_PAGE_SIZE: usize = 100;
-/// GitHub API 基址（生产默认；测试经 `api_base` 覆写指向本地 mock，键仍用此基址保持与
-/// `api_etag_cache` 表中既有 `https://api.github.com/...` 键一致）。
-pub const GITHUB_API_BASE: &str = "https://api.github.com";
-
-/// GitHub `/repos/{owner}/{repo}` 端点（`api_etag_cache` 键）。`owner`/`repo` 段一律
-/// percent-encoding，所有调用点共用以保证缓存键与请求 URL 同形。
-pub fn github_repo_endpoint(owner: &str, repo: &str) -> String {
-    format!(
-        "{}/repos/{}/{}",
-        GITHUB_API_BASE,
-        urlencoding::encode(owner),
-        urlencoding::encode(repo)
-    )
-}
-
-/// GitHub `/repos/{owner}/{repo}/releases/latest` 端点（编码口径同 [`github_repo_endpoint`]）。
-pub fn github_latest_release_endpoint(owner: &str, repo: &str) -> String {
-    format!("{}/releases/latest", github_repo_endpoint(owner, repo))
-}
-
-/// GitHub `/repos/{owner}/{repo}/readme` 端点（编码口径同 [`github_repo_endpoint`]）。
-pub fn github_readme_endpoint(owner: &str, repo: &str) -> String {
-    format!("{}/readme", github_repo_endpoint(owner, repo))
-}
+pub use yezi_model::github_meta::{
+    github_latest_release_endpoint, github_readme_endpoint, github_repo_endpoint, GITHUB_API_BASE,
+};
 
 pub struct CatalogService {
     /// 远端精选目录与本地收录 overlay（`custom_apps` 中 collected 系/`submitted` 且未归档行）

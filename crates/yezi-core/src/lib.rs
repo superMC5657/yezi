@@ -1,20 +1,14 @@
-pub mod app_dirs;
-pub mod config;
 pub use yezi_model::date_utils;
 pub mod db;
 pub mod deeplink;
 pub mod error;
-pub mod events;
-pub mod forge;
+pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
 pub mod github;
 pub mod icons;
 pub mod installer;
 pub mod launchpad;
-pub mod log_support;
-pub mod mirror;
 pub mod models;
 pub mod oauth;
-pub mod proxy;
 pub mod recommend;
 pub use yezi_assets as release_assets;
 pub mod repositories;
@@ -23,7 +17,7 @@ pub use yezi_scanner as scanner;
 pub mod self_update;
 pub mod services;
 #[cfg(test)]
-pub(crate) mod test_support;
+pub(crate) use yezi_net::test_support;
 pub mod trends;
 pub mod userdata;
 pub mod window_size;
@@ -37,7 +31,7 @@ use github::CatalogService;
 use mirror::MirrorManager;
 use runtime::RuntimeSignals;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
@@ -86,22 +80,9 @@ impl AppState {
     }
 }
 
-pub use yezi_model::{now_ms, now_secs, sha256_digest_hex, verify_sha256_str};
-
-/// 从带序戳的有界映射表中驱逐序戳最小（最早写入或最久未用）的一条记录。
-pub(crate) fn evict_oldest_by_order<K, V, O>(map: &mut std::collections::HashMap<K, (V, O)>)
-where
-    K: Eq + std::hash::Hash + Clone,
-    O: Ord + Copy,
-{
-    let oldest = map
-        .iter()
-        .min_by_key(|(_, (_, order))| *order)
-        .map(|(k, _)| k.clone());
-    if let Some(k) = oldest {
-        map.remove(&k);
-    }
-}
+pub use yezi_model::{
+    evict_oldest_by_order, now_ms, now_secs, sha256_digest_hex, verify_sha256_str,
+};
 
 impl AppState {
     /// 集中收敛 `state.db.lock()` 样板（含毒锁映射）。
@@ -161,191 +142,32 @@ impl AppState {
     }
 }
 
-/// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
-/// 30 秒内并发请求命中 401 仅记录一条日志，避免详情并发子请求重复刷屏。
-pub(crate) fn check_auth_expired_with(
-    signals: Option<&RuntimeSignals>,
-    status: u16,
-    ctx: &str,
-) -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST_401_LOG_MS: AtomicU64 = AtomicU64::new(0);
-    if status == 401 {
-        if let Some(sig) = signals {
-            sig.notify_auth_expired();
-        } else {
-            notify_auth_expired();
-        }
-        let now = now_ms();
-        let prev = LAST_401_LOG_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(prev) >= 30_000
-            && LAST_401_LOG_MS
-                .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
-        {
-            log::warn!(target: "oauth", "auth expired status=401 {}", ctx);
-        }
-        true
-    } else {
-        false
-    }
-}
-
-/// 401 统一收敛（经当前 Tokio 任务局部 [`RuntimeSignals`] 路由），返回是否命中过期。
-pub(crate) fn check_auth_expired(status: u16, ctx: &str) -> bool {
-    check_auth_expired_with(None, status, ctx)
-}
-
-/// 共享 API 连接池（与 `forge::http::new_api_client` 同一池，跟随当前系统代理快照热重建）。
-/// 命令层每次调用即取当前池，不持有启动期 Client。
-pub fn shared_http_client() -> reqwest::Client {
-    crate::forge::http::api_client(config::get_project_config().network.api_timeout_seconds)
-}
-
-/// 经当前 Tokio 任务局部 [`RuntimeSignals`] 触发 401 吊销与 `CoreEvent::OAuthExpired` 广播。
-pub(crate) fn notify_auth_expired() {
-    if let Some(sig) = RuntimeSignals::current() {
-        sig.notify_auth_expired();
-    }
-}
-
-pub fn extract_rate_limit_headers(
-    headers: &reqwest::header::HeaderMap,
-) -> Option<(u32, u32, Option<i64>)> {
-    let remaining = headers
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u32>().ok())?;
-    let limit = headers
-        .get("x-ratelimit-limit")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u32>().ok())?;
-    let reset = headers
-        .get("x-ratelimit-reset")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok());
-    Some((remaining, limit, reset))
-}
-
-pub(crate) fn notify_rate_limit_with(
-    signals: Option<&RuntimeSignals>,
-    host: &str,
-    headers: &reqwest::header::HeaderMap,
-) {
-    if let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) {
-        let ev = models::HostQuotaEvent {
-            host: host.to_lowercase(),
-            rate_limit_remaining: Some(remaining),
-            rate_limit_limit: Some(limit),
-            rate_limit_reset: reset,
-        };
-        if let Some(sig) = signals {
-            sig.notify_rate_limit_event(ev);
-        } else if let Some(sig) = RuntimeSignals::current() {
-            sig.notify_rate_limit_event(ev);
-        }
-        log_rate_limit_water_mark(host, remaining, limit);
-    }
-}
-
-/// 提取响应头中的限额信息并路由到当前 Tokio 任务局部 [`RuntimeSignals`]。
-pub fn notify_rate_limit(host: &str, headers: &reqwest::header::HeaderMap) {
-    notify_rate_limit_with(None, host, headers);
-}
-
-/// 限额低水位日志：remaining<=10% warn，用尽 error；每进程每 host 每种只记一次。
-fn log_rate_limit_water_mark(host: &str, remaining: u32, limit: u32) {
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    if limit == 0 {
-        return;
-    }
-    let kind: Option<&str> = if remaining == 0 {
-        Some("exhausted")
-    } else if remaining.saturating_mul(10) <= limit {
-        Some("low")
-    } else {
-        None
-    };
-    let Some(kind) = kind else { return };
-    let key = format!("{}:{}", host.to_lowercase(), kind);
-    let first = WARNED
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .map(|mut g| g.insert(key))
-        .unwrap_or(false);
-    if !first {
-        return;
-    }
-    if kind == "exhausted" {
-        log::error!(
-            target: "network",
-            "rate limit exhausted host={} remaining=0 limit={}",
-            host.to_lowercase(),
-            limit
-        );
-    } else {
-        log::warn!(
-            target: "network",
-            "rate limit low host={} remaining={}/{}",
-            host.to_lowercase(),
-            remaining,
-            limit
-        );
-    }
-}
-
-/// 探针请求头收敛（委托 `forge::http` SSOT，与 `oauth::star::auth_headers` 同值）。
-fn probe_headers(token: Option<&str>) -> reqwest::header::HeaderMap {
-    crate::forge::http::api_headers(
-        crate::forge::http::GITHUB_ACCEPT_VALUE,
-        token,
-        crate::forge::http::AuthScheme::Bearer,
-    )
-}
-
-/// 主动探测 GitHub 配额并经指定 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
-pub(crate) async fn probe_and_announce_rate_limit_with(
-    signals: Option<&RuntimeSignals>,
-    token: Option<&str>,
-) -> Option<(u32, u32, Option<i64>)> {
-    let client = shared_http_client();
-    let headers = probe_headers(token);
-    if let Ok(resp) = client
-        .get("https://api.github.com/rate_limit")
-        .headers(headers)
-        .send()
-        .await
-    {
-        let quotas = extract_rate_limit_headers(resp.headers());
-        notify_rate_limit_with(signals, "github.com", resp.headers());
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            if let Some(sig) = signals {
-                sig.notify_auth_expired();
-            } else {
-                notify_auth_expired();
-            }
-        }
-        quotas
-    } else {
-        None
-    }
-}
-
-/// 主动探测 GitHub 配额并经当前 Tokio 任务局部 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
-pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, u32, Option<i64>)> {
-    probe_and_announce_rate_limit_with(None, token).await
-}
-
-/// 按当前编译配置解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）。
-pub fn resolve_default_app_data_dir() -> std::path::PathBuf {
-    runtime::resolve_platform_app_data_dir(&config::get_project_config().app)
-}
+pub use yezi_net::{
+    check_auth_expired, check_auth_expired_with, extract_rate_limit_headers, notify_auth_expired,
+    notify_rate_limit, notify_rate_limit_with, probe_and_announce_rate_limit,
+    probe_and_announce_rate_limit_with, resolve_default_app_data_dir, shared_http_client,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_seed_catalog_windows_identifiers_are_not_installer_assets() {
+        let items: Vec<yezi_model::CatalogItem> =
+            serde_json::from_str(config::embedded_catalog_json()).expect("seed catalog.json");
+        for item in &items {
+            for v in item.get_identifiers("windows") {
+                assert!(
+                    !crate::scanner::types::is_installer_asset_identifier(
+                        &v, &item.repo, &item.name
+                    ),
+                    "{} identifiers[windows] 是安装包资产名而非主程序：{v}",
+                    item.id
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_resolve_default_app_data_dir() {

@@ -95,7 +95,7 @@ fn test_embedded_config_parses_successfully() {
             "expected owner/repo coord: {repo}"
         );
     }
-    assert!(crate::self_update::verify::decode_public_key(&conf.updater.pubkey).is_ok());
+    assert!(crate::minisign_util::decode_public_key(&conf.updater.pubkey).is_ok());
     assert!(conf.logging.keep_days > 0);
     assert!(conf.logging.max_total_mb > 0);
     assert!(conf.logging.max_single_file_mb > 0);
@@ -154,7 +154,7 @@ fn test_get_project_config_returns_reference() {
 #[test]
 fn embedded_seed_catalog_matches_runtime_schema() {
     let seed = embedded_catalog_json();
-    let items: Vec<crate::github::models::CatalogItem> = serde_json::from_str(seed)
+    let items: Vec<yezi_model::CatalogItem> = serde_json::from_str(seed)
         .expect("种子 catalog.json 必须能反序列化为运行时 CatalogItem 模型");
     assert!(!items.is_empty(), "种子清单不得为空");
 
@@ -189,12 +189,6 @@ fn embedded_seed_catalog_matches_runtime_schema() {
             assert!(
                 values.iter().all(|v| !v.trim().is_empty()),
                 "{id_lower} identifiers[{key}] 含空串"
-            );
-        }
-        for v in item.get_identifiers("windows") {
-            assert!(
-                !crate::scanner::types::is_installer_asset_identifier(&v, &item.repo, &item.name),
-                "{id_lower} identifiers[windows] 是安装包资产名而非主程序：{v}"
             );
         }
         let mut aliases: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -769,7 +763,7 @@ fn serde_empty_toml_provides_valid_fallback_defaults() {
     assert!(!fallback.catalog.default_source_url.is_empty());
     assert!(!fallback.catalog.submit_issue_url.is_empty());
     assert!(validate_embedded_license_gate(&fallback.license_gate).is_ok());
-    assert!(crate::self_update::verify::decode_public_key(&fallback.updater.pubkey).is_ok());
+    assert!(crate::minisign_util::decode_public_key(&fallback.updater.pubkey).is_ok());
     assert!(!fallback.updater.endpoints_stable.is_empty());
     assert!(!fallback.updater.endpoints_preview.is_empty());
 

@@ -102,7 +102,7 @@ pub fn mime_to_ext(mime: &str) -> &'static str {
 
 /// 地址 path 末段原始扩展名（小写）：无点/空/非典型后缀（如纯数字版本号或含连字符动态路径段）返回 `None`。
 pub fn url_path_ext(url: &str) -> Option<String> {
-    let path = if let Ok(parsed) = reqwest::Url::parse(url) {
+    let path = if let Ok(parsed) = url::Url::parse(url) {
         parsed.path().to_string()
     } else {
         let no_hash = url.split('#').next().unwrap_or(url);
@@ -136,7 +136,7 @@ pub fn infer_ext_from_url(url: &str) -> Option<&'static str> {
     if raw.is_empty() {
         return None;
     }
-    let path = if let Ok(parsed) = reqwest::Url::parse(raw) {
+    let path = if let Ok(parsed) = url::Url::parse(raw) {
         parsed.path().to_string()
     } else {
         let no_hash = raw.split('#').next().unwrap_or(raw);

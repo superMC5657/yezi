@@ -51,7 +51,7 @@ impl ForgeProvider for GitHubProvider {
 
             // owner/repo 段统一 percent-encoding（对齐 gitlab.rs）：解析出口已校验，
             // 此处兜底非 coord 来源的脏段（`/`→`%2F`、空格→`%20`），不致路径注入。
-            let url = crate::github::github_repo_endpoint(owner, repo);
+            let url = yezi_model::github_meta::github_repo_endpoint(owner, repo);
             let resp = get_github(&client, &url, &headers, "forge-repo", owner, repo).await?;
             if !resp.status().is_success() {
                 return Err(format!("GitHub API 响应失败: {}", resp.status()));
@@ -114,7 +114,7 @@ impl ForgeProvider for GitHubProvider {
             let client = new_api_client(timeout_sec)?;
             let headers = api_headers(GITHUB_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
-            let url = crate::github::github_latest_release_endpoint(owner, repo);
+            let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);
             let resp = get_github(&client, &url, &headers, "forge-release", owner, repo).await?;
             if !resp.status().is_success() {
                 return Err(format!("获取 GitHub Release 失败: HTTP {}", resp.status()));

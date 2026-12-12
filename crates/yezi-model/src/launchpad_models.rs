@@ -172,7 +172,56 @@ pub struct LaunchpadFeedResponse {
     pub is_stale: bool,
 }
 
-pub(crate) fn non_empty(s: &Option<String>) -> Option<String> {
+/// 唯一支持的清单版本。
+pub const LAUNCHPAD_MANIFEST_VERSION: u32 = 1;
+/// 五端平台枚举（其余值丢弃）。
+const KNOWN_PLATFORMS: [&str; 5] = ["windows", "macos", "linux", "android", "ios"];
+
+/// 图标/头像只接受 `https://`（或空串）；`data:` 与其他协议一律剥空。
+pub fn sanitize_icon(raw: &str) -> String {
+    let t = raw.trim();
+    let is_https = t
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if is_https && t.len() > 8 {
+        t.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn normalize_platforms(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in raw {
+        let p = p.trim().to_lowercase();
+        if KNOWN_PLATFORMS.contains(&p.as_str()) && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// 广场条目规范标识：在 `canonical_app_id` 之上额外拒绝 `.` / `..` 路径段。
+pub fn canonical_id(raw: &str) -> Option<String> {
+    let id = crate::coord::canonical_app_id(raw)?;
+    let coord = id.rsplit(':').next().unwrap_or(&id);
+    let ok = coord
+        .split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+    ok.then_some(id)
+}
+
+/// 解析清单文本：版本不符或 JSON 非法返回 `Err`（整页降级），单条脏数据由分流阶段跳过。
+pub fn parse_manifest(text: &str) -> Result<RawLaunchpadManifest, String> {
+    let manifest: RawLaunchpadManifest =
+        serde_json::from_str(text).map_err(|e| format!("解析广场清单 JSON 失败: {}", e))?;
+    if manifest.version != LAUNCHPAD_MANIFEST_VERSION {
+        return Err(format!("不支持的广场清单版本: {}", manifest.version));
+    }
+    Ok(manifest)
+}
+
+pub fn non_empty(s: &Option<String>) -> Option<String> {
     s.as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -181,7 +230,7 @@ pub(crate) fn non_empty(s: &Option<String>) -> Option<String> {
 
 impl RawLaunchpadItem {
     /// 投影为全站卡片摘要（`canonical_id` 须为已归一的规范标识；图标剥离 `data:`）。
-    pub(crate) fn to_summary(&self, canonical_id: &str) -> AppSummary {
+    pub fn to_summary(&self, canonical_id: &str) -> AppSummary {
         let forge = self.forge.trim().to_lowercase();
         let forge = if forge.is_empty() {
             "github".to_string()
@@ -202,7 +251,7 @@ impl RawLaunchpadItem {
                 description_en: non_empty(&self.description_en),
                 owner: self.owner.trim().to_string(),
                 repo: self.repo.trim().to_string(),
-                icon: super::sanitize_icon(&self.icon),
+                icon: sanitize_icon(&self.icon),
                 icon_bg: self.icon_bg.trim().to_string(),
                 description: self.description.trim().to_string(),
                 stars: self.stars,
@@ -219,7 +268,7 @@ impl RawLaunchpadItem {
                 forge: Some(forge),
                 forge_host: (!host.is_empty()).then(|| host.to_string()),
                 homepage: non_empty(&self.homepage),
-                platforms: super::normalize_platforms(&self.platforms),
+                platforms: normalize_platforms(&self.platforms),
                 is_cataloged: None,
                 source: None,
                 status: None,

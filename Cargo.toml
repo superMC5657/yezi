@@ -4,6 +4,7 @@ members = [
     "crates/yezi-model",
     "crates/yezi-assets",
     "crates/yezi-scanner",
+    "crates/yezi-net",
     "crates/yezi-core",
     "crates/yezi-gpui",
     "src-tauri",
@@ -20,6 +21,7 @@ license = "GPL-3.0-only"
 yezi-model = { path = "crates/yezi-model" }
 yezi-assets = { path = "crates/yezi-assets" }
 yezi-scanner = { path = "crates/yezi-scanner" }
+yezi-net = { path = "crates/yezi-net" }
 yezi-core = { path = "crates/yezi-core" }
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["wayland", "x11"] }

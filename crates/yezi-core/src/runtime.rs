@@ -11,66 +11,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
-tokio::task_local! {
-    static TASK_SIGNALS: RuntimeSignals;
-}
-
-/// 实例级信号路由：绑定特定 [`CoreRuntime`] 的事件总线与后台落库/吊销通道，
-/// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
-#[derive(Clone)]
-pub(crate) struct RuntimeSignals {
-    events: Arc<EventHub>,
-    quota_tx: Option<mpsc::UnboundedSender<models::HostQuotaEvent>>,
-    auth_tx: Option<mpsc::UnboundedSender<()>>,
-}
-
-impl RuntimeSignals {
-    /// 仅事件总线、无落库/吊销通道的信号路由（单测内手工构造 `AppState` 使用）。
-    #[cfg(test)]
-    pub(crate) fn with_hub(events: Arc<EventHub>) -> Self {
-        Self {
-            events,
-            quota_tx: None,
-            auth_tx: None,
-        }
-    }
-
-    pub(crate) fn with_channels(
-        events: Arc<EventHub>,
-        quota_tx: mpsc::UnboundedSender<models::HostQuotaEvent>,
-        auth_tx: mpsc::UnboundedSender<()>,
-    ) -> Self {
-        Self {
-            events,
-            quota_tx: Some(quota_tx),
-            auth_tx: Some(auth_tx),
-        }
-    }
-
-    pub(crate) fn current() -> Option<Self> {
-        TASK_SIGNALS.try_with(Clone::clone).ok()
-    }
-
-    pub(crate) async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
-        TASK_SIGNALS.scope(self.clone(), fut).await
-    }
-
-    pub(crate) fn notify_affinity_updated(&self) {
-        self.events.emit(CoreEvent::AffinityUpdated);
-    }
-
-    pub(crate) fn notify_auth_expired(&self) {
-        if let Some(ref tx) = self.auth_tx {
-            let _ = tx.send(());
-        }
-    }
-
-    pub(crate) fn notify_rate_limit_event(&self, ev: models::HostQuotaEvent) {
-        if let Some(ref tx) = self.quota_tx {
-            let _ = tx.send(ev);
-        }
-    }
-}
+pub use yezi_net::{
+    resolve_platform_app_data_dir, resolve_platform_app_data_dir_for_os, RuntimePaths,
+    RuntimeSignals,
+};
 
 /// [`CoreRuntime::bootstrap`] 引导选项。
 #[derive(Debug, Clone)]
@@ -108,14 +52,6 @@ impl BootstrapOptions {
     }
 }
 
-/// 运行时解析出的关键目录路径集合。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimePaths {
-    pub data_dir: PathBuf,
-    pub log_dir: PathBuf,
-    pub cache_dir: PathBuf,
-}
-
 /// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeSnapshot {
@@ -132,42 +68,6 @@ pub enum BootstrapError {
     DatabaseOpen { path: PathBuf, reason: String },
     #[error("failed to open fallback in-memory database: {0}")]
     InMemoryDatabase(String),
-}
-
-#[cfg(test)]
-pub(crate) fn resolve_platform_app_data_dir_for_os(
-    os: &str,
-    identifier: &str,
-    app_data: Option<&str>,
-    xdg_config_home: Option<&str>,
-    home: Option<&str>,
-    user_profile: Option<&str>,
-) -> PathBuf {
-    crate::app_dirs::resolve_platform_config_dir_for_os(
-        os,
-        identifier,
-        crate::app_dirs::PlatformEnv {
-            app_data,
-            xdg_config_home,
-            home,
-            user_profile,
-            ..Default::default()
-        },
-    )
-}
-
-/// 按 `[app]` 配置解析平台默认应用数据（配置）目录：
-/// - Windows：`%APPDATA%/<effective_id>`
-/// - macOS：`~/Library/Application Support/<effective_id>`
-/// - Linux：`$XDG_CONFIG_HOME/<effective_id>` 或 `~/.config/<effective_id>`
-/// - 回退：`$HOME/.<effective_id>` / `%USERPROFILE%/.<effective_id>` / `temp_dir/<effective_id>`
-pub(crate) fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
-    let env = crate::app_dirs::OwnedPlatformEnv::from_process();
-    crate::app_dirs::resolve_platform_config_dir_for_os(
-        std::env::consts::OS,
-        &app.effective_identifier(),
-        env.as_ref(),
-    )
 }
 
 pub(crate) fn resolve_app_data_dir_with_env(

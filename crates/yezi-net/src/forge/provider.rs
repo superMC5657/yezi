@@ -95,7 +95,7 @@ pub(crate) fn parse_assets(
             recommended: false,
         })
         .collect();
-    crate::release_assets::refresh_assets_classification(&mut assets);
+    yezi_assets::refresh_assets_classification(&mut assets);
     assets
 }
 
