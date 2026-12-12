@@ -3,7 +3,7 @@ use crate::bump::{
 };
 use crate::bundle::{
     assemble_linux_appdir, assemble_macos_app_bundle, build_linux_deb, numeric_version_with_build,
-    render_linux_desktop, render_macos_info_plist, write_app_tar_gz,
+    render_linux_desktop, render_macos_info_plist, verify_binary_channel, write_app_tar_gz,
 };
 use crate::icons::{bake_icons, DESKTOP_PNG_SPECS, ICO_SPECS};
 use crate::latest_json::{
@@ -240,6 +240,44 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(deb_text.contains("data.tar.gz"));
 
     assert_eq!(numeric_version_with_build("0.2.4-preview.1"), "0.2.4.0");
+}
+
+#[test]
+fn verify_binary_channel_enforces_compile_time_marker_parity() {
+    let tmp = TempDir::new().expect("temp dir");
+
+    let preview_bin = tmp.path().join("yezi-gpui-preview");
+    std::fs::write(
+        &preview_bin,
+        b"\x7fELF...YEZI_GPUI_BUILD_CHANNEL=preview\0...",
+    )
+    .unwrap();
+    verify_binary_channel(&preview_bin, ReleaseChannel::Preview).expect("preview matches");
+    let err = verify_binary_channel(&preview_bin, ReleaseChannel::Stable)
+        .expect_err("preview must not pass stable check");
+    assert!(err.to_string().contains("compiled for channel 'preview'"));
+
+    let stable_bin = tmp.path().join("yezi-gpui-stable");
+    std::fs::write(&stable_bin, b"MZ...YEZI_GPUI_BUILD_CHANNEL=stable\0...").unwrap();
+    verify_binary_channel(&stable_bin, ReleaseChannel::Stable).expect("stable matches");
+    let err = verify_binary_channel(&stable_bin, ReleaseChannel::Preview)
+        .expect_err("stable must not pass preview check");
+    assert!(err.to_string().contains("compiled for channel 'stable'"));
+
+    let unmarked_bin = tmp.path().join("yezi-gpui-unmarked");
+    std::fs::write(&unmarked_bin, b"raw-binary-without-marker").unwrap();
+    let err = verify_binary_channel(&unmarked_bin, ReleaseChannel::Preview)
+        .expect_err("unmarked binary must be rejected");
+    assert!(err.to_string().contains("missing YEZI_GPUI_BUILD_CHANNEL"));
+
+    let ambiguous_bin = tmp.path().join("yezi-gpui-ambiguous");
+    std::fs::write(
+        &ambiguous_bin,
+        b"YEZI_GPUI_BUILD_CHANNEL=preview|YEZI_GPUI_BUILD_CHANNEL=stable",
+    )
+    .unwrap();
+    verify_binary_channel(&ambiguous_bin, ReleaseChannel::Preview)
+        .expect_err("ambiguous markers must be rejected");
 }
 
 #[test]

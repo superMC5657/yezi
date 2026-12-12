@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=YEZI_GPUI_CHANNEL");
     let channel = resolve_gpui_channel();
+    println!("cargo:rustc-env=YEZI_GPUI_RESOLVED_CHANNEL={channel}");
     configure_windows_stack();
     #[cfg(target_os = "windows")]
     windows::embed_resources(channel);

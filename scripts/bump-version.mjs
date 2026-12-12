@@ -82,10 +82,7 @@ function parseArgs(argv) {
     else if (a === '--patch' || a === '--minor' || a === '--major') args.bump = a.slice(2)
     else if (a === '--dry-run') args.dryRun = true
     else if (a === '--help' || a === '-h') args.help = true
-    else if (a === '--name') {
-      // 保留旧参数向后兼容（忽略，自动从 Cargo.toml 解析全部 workspace 成员）
-      i++
-    } else if (a.startsWith('-')) {
+    else if (a.startsWith('-')) {
       console.error(`未知参数: ${a}\n\n${usage()}`)
       process.exit(1)
     } else args.version = a

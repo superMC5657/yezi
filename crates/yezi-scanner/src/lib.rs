@@ -7,8 +7,9 @@ pub mod lnk_target;
 pub mod macos;
 pub mod matcher;
 pub mod node_pm;
+pub mod paths;
 pub mod registry;
-pub use yezi_model::scan_dirs;
+pub mod scan_dirs;
 pub mod types;
 pub mod version;
 

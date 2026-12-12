@@ -582,7 +582,7 @@ fn test_resolve_installed_app_path_non_existent() {
 #[test]
 fn test_resolve_installed_app_path_deterministic() {
     let test_app_id = "deterministic-test-app";
-    let portable_dir = yezi_model::path_utils::dirs_or_fallback_with_base(test_app_id, None);
+    let portable_dir = crate::paths::dirs_or_fallback_with_base(test_app_id, None);
     std::fs::create_dir_all(&portable_dir).expect("failed to create portable test dir");
     let fake_exe = portable_dir.join("deterministic-test-app.exe");
     std::fs::write(&fake_exe, b"MZ fake executable").expect("failed to write fake exe");

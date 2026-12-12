@@ -3,26 +3,13 @@ use super::single::{
     SingleClassification,
 };
 use super::vocab::{DetectedArch, DetectedOs, OsConfidence};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
 use yezi_model::coord::{ForgeType, RepositoryUrlParser};
 use yezi_model::models::ReleaseAsset;
+pub use yezi_model::runtime_policy::{
+    installer_min_size_bytes, set_installer_min_size_bytes, DEFAULT_INSTALLER_MIN_SIZE_BYTES,
+};
 use yezi_model::{AssetKind, GitHubAssetResponse};
-
-/// 默认安装包最小体积门禁（500 KiB）；运行期可由配置中枢经 [`set_installer_min_size_bytes`] 覆写。
-pub const DEFAULT_INSTALLER_MIN_SIZE_BYTES: u64 = 500 * 1024;
-
-static INSTALLER_MIN_SIZE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_INSTALLER_MIN_SIZE_BYTES);
-
-/// 同步配置层解析出的安装包最小体积门禁字节数。
-pub fn set_installer_min_size_bytes(bytes: u64) {
-    INSTALLER_MIN_SIZE_BYTES.store(bytes, Ordering::Relaxed);
-}
-
-/// 读取当前生效的安装包最小体积门禁字节数。
-pub fn installer_min_size_bytes() -> u64 {
-    INSTALLER_MIN_SIZE_BYTES.load(Ordering::Relaxed)
-}
-use std::collections::{HashMap, HashSet};
 
 /// 原始 Release 资产输入（未过滤的完整列表，保留 `.blockmap`/`.yml`/`.sig` 供 Stage 2 推理使用）。
 #[derive(Debug, Clone, Copy)]

@@ -1,28 +1,7 @@
-//! 用户自定义本地扫描目录（`custom_scan_dirs` 设置）的校验、归一化与存在性探测。
-
-use std::path::PathBuf;
+//! 用户自定义本地扫描目录（`custom_scan_dirs`）的纯数据类型、校验与归一化规则（零 IO / 零环境变量）。
+//! 涉及宿主环境变量展开与磁盘 `is_dir()` 探测的入口由 `yezi-scanner::scan_dirs` 提供。
 
 pub const MAX_CUSTOM_SCAN_DIRS: usize = 20;
-
-fn expand_custom_scan_env_for_check(raw: &str) -> String {
-    let base = crate::path_utils::expand_env_path(raw)
-        .to_string_lossy()
-        .to_string();
-    let mut out = base;
-    for var in ["WINDIR", "SystemRoot", "ProgramData"] {
-        let token = format!("%{var}%");
-        if let Some(pos) = out.to_ascii_lowercase().find(&token.to_ascii_lowercase()) {
-            if let Ok(val) = std::env::var(var) {
-                let mut replaced = String::with_capacity(out.len() + val.len());
-                replaced.push_str(&out[..pos]);
-                replaced.push_str(&val);
-                replaced.push_str(&out[pos + token.len()..]);
-                out = replaced;
-            }
-        }
-    }
-    out
-}
 
 pub fn is_drive_or_root_path(path_str: &str) -> bool {
     let s = path_str.trim();
@@ -41,7 +20,8 @@ pub fn is_drive_or_root_path(path_str: &str) -> bool {
     false
 }
 
-pub fn is_protected_system_scan_dir(path_str: &str) -> bool {
+/// 纯函数判断路径是否指向受保护的系统目录；调用方可传入已读取的 `WINDIR` 值做动态匹配。
+pub fn is_protected_system_scan_dir_with_windir(path_str: &str, windir: Option<&str>) -> bool {
     let trimmed = path_str.trim();
     let lower_raw = trimmed.to_ascii_lowercase();
     if lower_raw == "%windir%"
@@ -73,7 +53,7 @@ pub fn is_protected_system_scan_dir(path_str: &str) -> bool {
             return true;
         }
     }
-    if let Ok(windir) = std::env::var("WINDIR") {
+    if let Some(windir) = windir {
         let wd = windir
             .replace('/', "\\")
             .trim_end_matches('\\')
@@ -135,8 +115,13 @@ fn scan_dir_dedup_key(normalized: &str) -> String {
     }
 }
 
-/// 校验并归一化自定义本地扫描目录列表：拒绝空串、控制字符、UNC 网络路径、盘符根与系统关键目录，去重并限制 20 条。
-pub fn validate_and_normalize(dirs: &[String]) -> Result<Vec<String>, String> {
+/// 校验并归一化自定义本地扫描目录列表：由调用方注入环境展开器与可选 `WINDIR`，
+/// 拒绝空串、控制字符、UNC 网络路径、盘符根与系统关键目录，去重并限制 20 条。
+pub fn validate_and_normalize_with(
+    dirs: &[String],
+    expand: impl Fn(&str) -> String,
+    windir: Option<&str>,
+) -> Result<Vec<String>, String> {
     if dirs.len() > MAX_CUSTOM_SCAN_DIRS {
         return Err(format!(
             "自定义扫描路径最多支持 {} 个目录",
@@ -161,11 +146,13 @@ pub fn validate_and_normalize(dirs: &[String]) -> Result<Vec<String>, String> {
             return Err(format!("不支持网络共享路径 (UNC): {}", trimmed));
         }
 
-        let expanded = expand_custom_scan_env_for_check(trimmed);
+        let expanded = expand(trimmed);
         if is_drive_or_root_path(trimmed) || is_drive_or_root_path(&expanded) {
             return Err(format!("不允许添加磁盘或文件系统根目录: {}", trimmed));
         }
-        if is_protected_system_scan_dir(trimmed) || is_protected_system_scan_dir(&expanded) {
+        if is_protected_system_scan_dir_with_windir(trimmed, windir)
+            || is_protected_system_scan_dir_with_windir(&expanded, windir)
+        {
             return Err(format!("不允许添加系统关键目录: {}", trimmed));
         }
 
@@ -178,13 +165,19 @@ pub fn validate_and_normalize(dirs: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// 纯静态规则校验与归一化（不读取环境变量，供 `yezi-db` 等全平台无桌面层使用）。
+pub fn validate_and_normalize_pure(dirs: &[String]) -> Result<Vec<String>, String> {
+    validate_and_normalize_with(dirs, str::to_string, None)
+}
+
+/// 解析并按纯静态规则校验 `custom_scan_dirs` JSON 字符串数组。
 pub fn parse_and_validate_json(value: &str) -> Result<Vec<String>, String> {
     if value.chars().any(char::is_control) {
         return Err("custom_scan_dirs 不得包含控制字符".to_string());
     }
     let dirs: Vec<String> = serde_json::from_str(value)
         .map_err(|e| format!("custom_scan_dirs 必须是 JSON 字符串数组: {}", e))?;
-    validate_and_normalize(&dirs)
+    validate_and_normalize_pure(&dirs)
 }
 
 /// 前端展示用的目录条目：失效目录（`exists: false`）扫描时静默跳过。
@@ -200,27 +193,10 @@ pub fn parse_stored(raw: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn entries_with_existence(dirs: &[String]) -> Vec<CustomScanDirEntry> {
-    dirs.iter()
-        .map(|p| CustomScanDirEntry {
-            path: p.clone(),
-            exists: crate::path_utils::expand_env_path(p).is_dir(),
-        })
-        .collect()
-}
-
-/// 展开环境变量并只保留当前存在的目录，作为本轮扫描输入。
-pub fn existing_scan_roots(dirs: &[String]) -> Vec<PathBuf> {
-    dirs.iter()
-        .map(|s| crate::path_utils::expand_env_path(s))
-        .filter(|p| p.is_dir())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
-    fn custom_scan_dirs_validation_rejects_unsafe_paths_and_deduplicates() {
+    fn pure_scan_dirs_validation_rejects_unsafe_paths_and_deduplicates() {
         for bad in [
             r"C:\",
             "D:",
@@ -241,15 +217,15 @@ mod tests {
             "D:\\Apps\u{0}Evil",
         ] {
             assert!(
-                super::validate_and_normalize(&[bad.to_string()]).is_err(),
+                super::validate_and_normalize_pure(&[bad.to_string()]).is_err(),
                 "{bad:?} must be rejected"
             );
         }
 
         let too_many: Vec<String> = (0..21).map(|i| format!(r"D:\Portable\App{i}")).collect();
-        assert!(super::validate_and_normalize(&too_many).is_err());
+        assert!(super::validate_and_normalize_pure(&too_many).is_err());
 
-        let ok = super::validate_and_normalize(&[
+        let ok = super::validate_and_normalize_pure(&[
             r" D:\PortableApps\ ".to_string(),
             r"d:/PortableApps".to_string(),
             r"~/bin/".to_string(),

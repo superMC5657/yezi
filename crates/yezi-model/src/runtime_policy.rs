@@ -3,6 +3,7 @@
 //! 使 `yezi-db` / `yezi-recommend` 无需依赖 `yezi-net`、`reqwest` 或 `tokio`。
 
 use crate::license::LicenseGateConfig;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 pub const DEFAULT_DETAIL_TTL_MINUTES: i64 = 60;
@@ -10,8 +11,23 @@ pub const DEFAULT_ASSET_MAX_MB: u64 = 500;
 pub const DEFAULT_ASSET_MAX_FILES: usize = 2000;
 pub const DEFAULT_SEARCH_HISTORY_LIMIT: usize = 20;
 pub const DEFAULT_VIEW_HISTORY_LIMIT: usize = 1000;
+/// 默认安装包最小体积门禁（500 KiB，按 1024 字节换算）；运行期由配置中枢经 [`set_installer_min_size_bytes`] 覆写。
+pub const DEFAULT_INSTALLER_MIN_SIZE_KB: u64 = 500;
+pub const DEFAULT_INSTALLER_MIN_SIZE_BYTES: u64 = DEFAULT_INSTALLER_MIN_SIZE_KB * 1024;
 pub const DEFAULT_CATALOG_SOURCE_URL: &str =
     "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json";
+
+static INSTALLER_MIN_SIZE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_INSTALLER_MIN_SIZE_BYTES);
+
+/// 同步配置层解析出的安装包最小体积门禁字节数。
+pub fn set_installer_min_size_bytes(bytes: u64) {
+    INSTALLER_MIN_SIZE_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+/// 读取当前生效的安装包最小体积门禁字节数。
+pub fn installer_min_size_bytes() -> u64 {
+    INSTALLER_MIN_SIZE_BYTES.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbRuntimePolicy {

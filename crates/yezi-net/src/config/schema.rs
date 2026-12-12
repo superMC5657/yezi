@@ -164,15 +164,15 @@ pub struct CacheConfig {
 }
 
 fn default_detail_ttl_minutes() -> i64 {
-    60
+    yezi_model::runtime_policy::DEFAULT_DETAIL_TTL_MINUTES
 }
 
 fn default_asset_max_mb() -> u64 {
-    500
+    yezi_model::runtime_policy::DEFAULT_ASSET_MAX_MB
 }
 
 fn default_asset_max_files() -> usize {
-    2000
+    yezi_model::runtime_policy::DEFAULT_ASSET_MAX_FILES
 }
 
 impl Default for CacheConfig {
@@ -277,16 +277,16 @@ impl Default for IconFetchConfig {
 }
 
 fn default_search_history_limit() -> usize {
-    20
+    yezi_model::runtime_policy::DEFAULT_SEARCH_HISTORY_LIMIT
 }
 fn default_view_history_limit() -> usize {
-    1000
+    yezi_model::runtime_policy::DEFAULT_VIEW_HISTORY_LIMIT
 }
 fn default_online_search_page_size() -> usize {
     20
 }
 fn default_installer_min_size_kb() -> u64 {
-    500
+    yezi_model::runtime_policy::DEFAULT_INSTALLER_MIN_SIZE_KB
 }
 
 /// 在线搜索分页钳制边界：前后端统一钳制 1-50。

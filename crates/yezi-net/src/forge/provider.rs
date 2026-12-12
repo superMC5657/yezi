@@ -76,13 +76,12 @@ pub(crate) fn extract_license_value(val: Option<&serde_json::Value>) -> Option<S
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// 三家 `classify_asset_fields` + 集合上下文消歧共用映射的唯一落点。
-/// 调用方保留合法差异：GitLab permalink/latest 回退与 `direct_asset_url` 回退、
-/// Gitea `assets: Option` 的 `unwrap_or_default`，此处对整批 `(name, url, size)` 执行上下文解析。
+/// 将各 Forge 原始 `(name, url, size)` 列表映射为未分类的 [`ReleaseAsset`] 列表；
+/// 平台/架构/类型上下文消歧与宿主打分统一由上层消费方经 `yezi-assets` 执行。
 pub(crate) fn parse_assets(
     items: impl IntoIterator<Item = (String, String, u64)>,
 ) -> Vec<ReleaseAsset> {
-    let mut assets: Vec<ReleaseAsset> = items
+    items
         .into_iter()
         .map(|(name, download_url, size_bytes)| ReleaseAsset {
             name,
@@ -94,9 +93,7 @@ pub(crate) fn parse_assets(
             kind: String::new(),
             recommended: false,
         })
-        .collect();
-    yezi_assets::refresh_assets_classification(&mut assets);
-    assets
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

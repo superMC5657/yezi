@@ -92,7 +92,7 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
 }
 
 fn sync_downstream_runtime_policies(cfg: &ProjectConfig) {
-    yezi_assets::set_installer_min_size_bytes(cfg.limits.installer_min_size_bytes());
+    yezi_model::runtime_policy::set_installer_min_size_bytes(cfg.limits.installer_min_size_bytes());
     yezi_model::runtime_policy::sync_db_runtime_policy(
         yezi_model::runtime_policy::DbRuntimePolicy {
             detail_ttl_minutes: cfg.cache.detail_ttl_minutes,

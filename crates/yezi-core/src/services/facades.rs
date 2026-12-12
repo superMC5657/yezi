@@ -102,7 +102,7 @@ impl CatalogFacade {
             &self.events,
             &self.state,
             repos,
-            board,
+            board.map(|b| b.as_str().to_string()),
             force_refresh,
         )
         .await

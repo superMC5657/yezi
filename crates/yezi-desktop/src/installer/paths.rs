@@ -2,9 +2,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-pub use yezi_model::path_utils::{
+pub use yezi_model::path_utils::{is_windows_network_path, sanitize_dir_name};
+pub use yezi_scanner::paths::{
     default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
-    expand_env_path, is_windows_network_path, sanitize_dir_name, user_home_dir,
+    expand_env_path, user_home_dir,
 };
 
 /// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
