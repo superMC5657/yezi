@@ -7,7 +7,7 @@ description = "Native GPUI desktop client for YeZi"
 authors = ["superMC"]
 
 [[bin]]
-name = "yezi"
+name = "yezi-gpui"
 path = "src/main.rs"
 
 [dependencies]

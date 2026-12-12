@@ -13,10 +13,10 @@ fn configure_windows_stack() {
     const STACK_RESERVE_BYTES: usize = 8 * 1024 * 1024;
     match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") => {
-            println!("cargo:rustc-link-arg-bin=yezi=/STACK:{STACK_RESERVE_BYTES}");
+            println!("cargo:rustc-link-arg-bin=yezi-gpui=/STACK:{STACK_RESERVE_BYTES}");
         }
         Ok("gnu") => {
-            println!("cargo:rustc-link-arg-bin=yezi=-Wl,--stack,{STACK_RESERVE_BYTES}");
+            println!("cargo:rustc-link-arg-bin=yezi-gpui=-Wl,--stack,{STACK_RESERVE_BYTES}");
         }
         _ => {}
     }
@@ -46,7 +46,7 @@ mod windows {
         }
         res.set("ProductName", "YeZi");
         res.set("FileDescription", "YeZi");
-        res.set("OriginalFilename", "yezi.exe");
+        res.set("OriginalFilename", "yezi-gpui.exe");
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
         if let Err(err) = res.compile() {

@@ -57,10 +57,10 @@ ${UnStrLoc}
   !define UNINSTALLERICON ""
 !endif
 !ifndef MAINBINARYNAME
-  !define MAINBINARYNAME "yezi"
+  !define MAINBINARYNAME "yezi-gpui"
 !endif
 !ifndef MAINBINARYSRCPATH
-  !define MAINBINARYSRCPATH "yezi.exe"
+  !define MAINBINARYSRCPATH "yezi-gpui.exe"
 !endif
 !ifndef BUNDLEID
   !define BUNDLEID "com.yezi.app"

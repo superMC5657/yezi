@@ -115,19 +115,20 @@ fn sign_produces_signature_verified_by_yezi_core_self_update() {
 fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isolation() {
     let root = repo_root().expect("repo root");
     let tmp = TempDir::new().expect("temp dir");
-    let dummy_bin = tmp.path().join("yezi");
-    std::fs::write(&dummy_bin, b"#!/bin/sh\necho yezi\n").expect("write dummy bin");
+    let dummy_bin = tmp.path().join("yezi-gpui");
+    std::fs::write(&dummy_bin, b"#!/bin/sh\necho yezi-gpui\n").expect("write dummy bin");
 
     // macOS Info.plist & .app.tar.gz
     let plist_tpl =
         std::fs::read_to_string(root.join("packaging/macos/Info.plist")).expect("read plist");
     let preview_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Preview);
     assert!(preview_plist.contains("<string>com.yezi.app</string>"));
-    assert!(preview_plist.contains("<string>yezi</string>"));
+    assert!(preview_plist.contains("<string>yezi-gpui</string>"));
     assert!(!preview_plist.contains("CFBundleURLTypes"));
 
     let stable_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Stable);
     assert!(stable_plist.contains("CFBundleURLTypes"));
+    assert!(stable_plist.contains("<string>yezi-gpui</string>"));
     assert!(stable_plist.contains("<string>yezi</string>"));
 
     let app_dir = tmp.path().join("YeZi.app");
@@ -140,7 +141,7 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
         ReleaseChannel::Stable,
     )
     .expect("assemble .app");
-    assert!(app_dir.join("Contents/MacOS/yezi").is_file());
+    assert!(app_dir.join("Contents/MacOS/yezi-gpui").is_file());
     assert!(app_dir.join("Contents/Resources/icon.icns").is_file());
     assert!(app_dir.join("Contents/Info.plist").is_file());
 
@@ -160,7 +161,9 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
                 .replace('\\', "/")
         })
         .collect();
-    assert!(paths.iter().any(|p| p == "YeZi.app/Contents/MacOS/yezi"));
+    assert!(paths
+        .iter()
+        .any(|p| p == "YeZi.app/Contents/MacOS/yezi-gpui"));
     assert!(paths.iter().any(|p| p == "YeZi.app/Contents/Info.plist"));
 
     // Linux desktop + AppDir + .deb
@@ -174,7 +177,7 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     let appdir = tmp.path().join("YeZi.AppDir");
     assemble_linux_appdir(&root, &dummy_bin, &stable_desktop, &appdir).expect("assemble AppDir");
     assert!(appdir.join("AppRun").is_file());
-    assert!(appdir.join("usr/bin/yezi").is_file());
+    assert!(appdir.join("usr/bin/yezi-gpui").is_file());
     assert!(appdir.join("usr/share/applications/YeZi.desktop").is_file());
 
     let deb_path = tmp.path().join("YeZi_0.2.4_amd64.deb");

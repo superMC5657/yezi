@@ -115,7 +115,9 @@ fn bundle_windows(
                     .args(["build", "--release", "-p", "yezi-gpui"]);
                 run_checked(&mut cmd, "cargo build --release -p yezi-gpui")?;
             }
-            root.join("target").join("release").join("yezi.exe")
+            root.join("target")
+                .join("release")
+                .join(format!("{MAIN_BINARY_NAME}.exe"))
         }
     };
     if !binary_path.is_file() {
