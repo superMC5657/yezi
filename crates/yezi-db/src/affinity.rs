@@ -127,7 +127,7 @@ impl Database {
         default_now: i64,
     ) -> Result<()> {
         for sig in signals {
-            let Some(full_name) = yezi_net::forge::canonical_app_id(&sig.full_name) else {
+            let Some(full_name) = yezi_model::canonical_app_id(&sig.full_name) else {
                 continue;
             };
             let relation = clean(&sig.relation).to_lowercase();
@@ -197,7 +197,7 @@ impl Database {
 
     /// 移除单条用户仓库特征信号（如应用内取消 Star 时同步清理 `'starred'` 信号）。
     pub fn remove_user_repo_signal(&self, full_name: &str, relation: &str) -> Result<()> {
-        let name = yezi_net::forge::canonical_app_id(full_name)
+        let name = yezi_model::canonical_app_id(full_name)
             .unwrap_or_else(|| clean(full_name).to_lowercase());
         let rel = clean(relation).to_lowercase();
         self.exec_write(
@@ -422,7 +422,7 @@ impl Database {
                 let repo: String = row.get(1)?;
                 let starred_at: i64 = row.get(2)?;
                 Ok((
-                    yezi_net::forge::canonical_app_id_from_parts(&owner, &repo),
+                    yezi_model::canonical_app_id_from_parts(&owner, &repo),
                     starred_at,
                 ))
             },
@@ -455,9 +455,7 @@ impl Database {
                 Ok((app_id.to_lowercase(), installed_at))
             },
         )?;
-        let view_limit = yezi_net::config::get_project_config()
-            .limits
-            .view_history_limit;
+        let view_limit = yezi_model::runtime_policy::get_db_runtime_policy().view_history_limit;
         let views = self.query_vec(
             &format!(
                 "SELECT app_id, viewed_at FROM view_history ORDER BY viewed_at DESC, id DESC LIMIT {}",

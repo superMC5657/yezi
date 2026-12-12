@@ -15,13 +15,13 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(z_log::init())
         .on_window_event(window_size::on_window_event)
         .setup(move |app| {
             use tauri::Manager;
 
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
-            // Tauri 壳已通过 `tauri-plugin-log` 接管全局日志与 WebView 转发。
+            // Tauri 壳通过 `tauri-plugin-log` 接管全局日志与 WebView 转发，
+            // 在 `CoreRuntime::bootstrap` 完成目录迁移与旧日志清理后再按同一 `runtime.paths.log_dir` 挂载。
             opts.init_logger = false;
             #[cfg(mobile)]
             {
@@ -32,6 +32,9 @@ pub fn run() {
                     opts.cache_dir = Some(cache_dir);
                 }
             }
+
+            let log_dir = yezi_core::runtime::prepare_logging_dir(&opts);
+            app.handle().plugin(z_log::init_in(log_dir))?;
 
             let runtime =
                 CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;

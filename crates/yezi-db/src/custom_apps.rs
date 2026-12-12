@@ -23,7 +23,7 @@ pub struct CustomAppEntry {
     pub archived: bool,
 }
 
-use yezi_net::config::{normalize_license_token, LicenseGateConfig};
+use yezi_model::{normalize_license_token, LicenseGateConfig};
 
 /// 检查 `license` 是否命中允许名单（大小写与空白归一化后比对）。
 pub fn is_allowed_license(license: &str, allowed: &[String]) -> bool {
@@ -31,9 +31,9 @@ pub fn is_allowed_license(license: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| normalize_license_token(a) == norm)
 }
 
-/// 读取编译时嵌入的开源协议门禁配置。
+/// 读取当前持久层生效的开源协议门禁配置。
 pub fn resolve_license_gate() -> LicenseGateConfig {
-    yezi_net::config::get_project_config().license_gate.clone()
+    yezi_model::runtime_policy::get_db_runtime_policy().license_gate
 }
 
 /// 官方支持的 10 个标准应用分类
@@ -66,8 +66,8 @@ pub fn validate_custom_item(
             item.id
         ));
     }
-    if let Some(coord) = yezi_net::forge::RepositoryUrlParser::parse(&item.id) {
-        if coord.forge != yezi_net::forge::ForgeType::GitHub {
+    if let Some(coord) = yezi_model::RepositoryUrlParser::parse(&item.id) {
+        if coord.forge != yezi_model::ForgeType::GitHub {
             return Err(format!(
                 "仅支持 GitHub owner/repo，forge 形态 id 暂不收录：'{}'",
                 item.id
@@ -83,7 +83,7 @@ pub fn validate_custom_item(
     if item.owner.contains(char::is_whitespace) || item.repo.contains(char::is_whitespace) {
         return Err("仓库坐标 owner/repo 不可包含空白字符".to_string());
     }
-    let canonical = yezi_net::forge::canonical_app_id(&item.id)
+    let canonical = yezi_model::canonical_app_id(&item.id)
         .ok_or_else(|| format!("无法识别的应用标识: {}", item.id))?;
     if canonical != item.id {
         return Err(format!(
@@ -91,7 +91,7 @@ pub fn validate_custom_item(
             canonical, item.id
         ));
     }
-    let coord_suffix = yezi_net::forge::canonical_app_id_from_parts(&item.owner, &item.repo);
+    let coord_suffix = yezi_model::canonical_app_id_from_parts(&item.owner, &item.repo);
     if canonical != coord_suffix {
         return Err(format!(
             "草稿 id 必须与仓库坐标一致：id='{}'，owner/repo='{}'",
@@ -130,9 +130,12 @@ pub fn validate_custom_item(
     }
     if !gate.enabled {
         // 门禁关闭：仅本地放行（官方生态仓仍以 OSI 为准），记 WARN 供审计。
-        let mut ev = yezi_net::z_log::WideEvent::new("catalog", "license gate disabled");
-        ev.field("id", &item.id).field("license", &item.license);
-        ev.warn();
+        log::warn!(
+            target: "catalog",
+            "license gate disabled id={} license={}",
+            item.id,
+            item.license
+        );
         return Ok(canonical);
     }
     if !is_allowed_license(&item.license, &gate.allowed) {
@@ -486,7 +489,7 @@ impl Database {
     pub fn retire_custom_apps_in_tx(&self, remote_ids: &[String]) -> Result<Vec<String>> {
         let mut remote_set = std::collections::HashSet::new();
         for raw in remote_ids {
-            if let Some(canon) = yezi_net::forge::canonical_app_id(raw) {
+            if let Some(canon) = yezi_model::canonical_app_id(raw) {
                 remote_set.insert(canon);
             } else {
                 let lower = raw.trim().to_lowercase();
@@ -531,7 +534,7 @@ impl Database {
         id: &str,
         mutate: impl FnOnce(&mut CatalogItem) -> bool,
     ) -> Result<bool> {
-        let Some(key) = yezi_net::forge::canonical_app_id(id) else {
+        let Some(key) = yezi_model::canonical_app_id(id) else {
             return Ok(false);
         };
         let Some(mut entry) = self.get_custom_app(&key)? else {

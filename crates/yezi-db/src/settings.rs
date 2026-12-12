@@ -2,23 +2,21 @@ use super::{clean, now_secs, Database};
 use rusqlite::{params, Result};
 use std::collections::HashMap;
 
-/// 应用详情缓存保鲜期（TTL）默认值（分钟，读取 config.toml）。
+/// 应用详情缓存保鲜期（TTL）默认值（分钟，读取同步后的策略快照）。
 pub fn default_detail_cache_ttl_minutes() -> i64 {
-    yezi_net::config::get_project_config()
-        .cache
-        .detail_ttl_minutes
+    yezi_model::runtime_policy::get_db_runtime_policy().detail_ttl_minutes
 }
 /// 详情缓存 TTL 有效挡位（分钟）：0 表示每次实时校验。
 pub const DETAIL_CACHE_TTL_VALID_MINUTES: [i64; 5] = [0, 10, 60, 360, 1440];
 
-/// 通用图片磁盘缓存配额默认值（兆字节，优先读取 config.toml）。
+/// 通用图片磁盘缓存配额默认值（兆字节）。
 pub fn default_asset_cache_max_mb() -> u64 {
-    yezi_net::config::get_project_config().cache.asset_max_mb
+    yezi_model::runtime_policy::get_db_runtime_policy().asset_max_mb
 }
 
-/// 通用图片磁盘缓存配额默认值（文件数，优先读取 config.toml）。
+/// 通用图片磁盘缓存配额默认值（文件数）。
 pub fn default_asset_cache_max_files() -> usize {
-    yezi_net::config::get_project_config().cache.asset_max_files
+    yezi_model::runtime_policy::get_db_runtime_policy().asset_max_files
 }
 
 /// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
@@ -39,9 +37,9 @@ pub fn normalize_asset_cache_max_files(files: usize) -> usize {
     }
 }
 
-/// 运行错误策略默认值（优先读取 config.toml，缺失按构建类型回退）。
+/// 运行错误策略默认值（读取同步后的策略快照）。
 pub fn default_strict_errors() -> bool {
-    yezi_net::config::get_project_config().runtime.strict_errors
+    yezi_model::runtime_policy::get_db_runtime_policy().strict_errors
 }
 
 /// 解析严格开关文本：`true`/`1` 为开，`false`/`0` 为关，其余返回 None。
@@ -239,11 +237,7 @@ impl Database {
             self.get_setting("detail_cache_ttl_minutes").ok().flatten(),
             |s| clean(s).parse::<i64>().ok(),
             normalize_detail_cache_ttl,
-            || {
-                yezi_net::config::get_project_config()
-                    .cache
-                    .detail_ttl_minutes
-            },
+            default_detail_cache_ttl_minutes,
         )
     }
 
@@ -253,7 +247,7 @@ impl Database {
             self.get_setting("asset_cache_max_mb").ok().flatten(),
             |s| clean(s).parse::<u64>().ok(),
             normalize_asset_cache_max_mb,
-            || yezi_net::config::get_project_config().cache.asset_max_mb,
+            default_asset_cache_max_mb,
         )
     }
 
@@ -263,7 +257,7 @@ impl Database {
             self.get_setting("asset_cache_max_files").ok().flatten(),
             |s| clean(s).parse::<usize>().ok(),
             normalize_asset_cache_max_files,
-            || yezi_net::config::get_project_config().cache.asset_max_files,
+            default_asset_cache_max_files,
         )
     }
 

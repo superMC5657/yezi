@@ -90,6 +90,22 @@ fn external_config_candidates() -> Vec<std::path::PathBuf> {
     external_config_candidates_for(&ProjectConfig::default().app)
 }
 
+fn sync_downstream_runtime_policies(cfg: &ProjectConfig) {
+    yezi_assets::set_installer_min_size_bytes(cfg.limits.installer_min_size_bytes());
+    yezi_model::runtime_policy::sync_db_runtime_policy(
+        yezi_model::runtime_policy::DbRuntimePolicy {
+            detail_ttl_minutes: cfg.cache.detail_ttl_minutes,
+            asset_max_mb: cfg.cache.asset_max_mb,
+            asset_max_files: cfg.cache.asset_max_files,
+            search_history_limit: cfg.limits.search_history_limit,
+            view_history_limit: cfg.limits.view_history_limit,
+            strict_errors: cfg.runtime.strict_errors,
+            default_catalog_source_url: cfg.catalog.default_source_url.clone(),
+            license_gate: cfg.license_gate.clone(),
+        },
+    );
+}
+
 pub fn get_project_config() -> &'static ProjectConfig {
     GLOBAL_CONFIG.get_or_init(|| {
         let mut compiled = ProjectConfig::default();
@@ -101,7 +117,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
         // 外部覆写逻辑由 config::tests 针对临时目录与 load_external_config 独立验证。
         if cfg!(any(test, feature = "test-isolated-config")) {
             let _ = CONFIG_SOURCE.set("embedded".to_string());
-            yezi_assets::set_installer_min_size_bytes(compiled.limits.installer_min_size_bytes());
+            sync_downstream_runtime_policies(&compiled);
             return compiled;
         }
         let candidates = external_config_candidates_for(&compiled.app);
@@ -120,9 +136,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
                     for w in warnings {
                         push_startup_warning(w);
                     }
-                    yezi_assets::set_installer_min_size_bytes(
-                        effective.limits.installer_min_size_bytes(),
-                    );
+                    sync_downstream_runtime_policies(&effective);
                     return effective;
                 }
                 Err(reason) => {
@@ -135,7 +149,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
             }
         }
         let _ = CONFIG_SOURCE.set("embedded".to_string());
-        yezi_assets::set_installer_min_size_bytes(compiled.limits.installer_min_size_bytes());
+        sync_downstream_runtime_policies(&compiled);
         compiled
     })
 }

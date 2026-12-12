@@ -206,7 +206,7 @@ fn merge_platform_state(
 /// 非破坏单调合并：入站值清洗后与旧行逐字段合并；无效坐标返回 `None`。
 fn merge_card(prev: Option<&CardRow>, inc: &RepoCardUpsert, now: i64) -> Option<CardRow> {
     let core = &inc.summary.core;
-    let id = yezi_net::forge::canonical_app_id(&core.id)?;
+    let id = yezi_model::canonical_app_id(&core.id)?;
     let owner = core.owner.trim();
     let repo = core.repo.trim();
     if owner.is_empty() || repo.is_empty() {
@@ -406,7 +406,7 @@ const CATALOGED_IDS_SQL: &str = "SELECT lower(id) FROM catalog_apps \
 fn dedup_canonical_ids<'a>(raws: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     raws.into_iter()
-        .filter_map(yezi_net::forge::canonical_app_id)
+        .filter_map(yezi_model::canonical_app_id)
         .filter(|id| seen.insert(id.clone()))
         .collect()
 }
@@ -498,7 +498,7 @@ impl Database {
 
     /// 单条合并写（不开事务，可在外层事务内调用）；已收录或坐标无效返回 `false`。
     fn upsert_repo_card_at(&self, inc: &RepoCardUpsert, now: i64) -> Result<bool> {
-        let Some(id) = yezi_net::forge::canonical_app_id(&inc.summary.core.id) else {
+        let Some(id) = yezi_model::canonical_app_id(&inc.summary.core.id) else {
             return Ok(false);
         };
         if self.is_cataloged_card_id(&id)? {
@@ -563,7 +563,7 @@ impl Database {
         let mut prev_rows = self.get_card_rows_batch(&ids)?;
         let mut written = 0usize;
         for inc in items {
-            let Some(id) = yezi_net::forge::canonical_app_id(&inc.summary.core.id) else {
+            let Some(id) = yezi_model::canonical_app_id(&inc.summary.core.id) else {
                 continue;
             };
             if cataloged.contains(&id) {
@@ -638,7 +638,7 @@ impl Database {
         latest_version: Option<&str>,
         confirmed_other: bool,
     ) -> Result<()> {
-        let Some(id) = yezi_net::forge::canonical_app_id(raw_id) else {
+        let Some(id) = yezi_model::canonical_app_id(raw_id) else {
             return Ok(());
         };
         let (owner, repo) = (clean(owner), clean(repo));
@@ -699,7 +699,7 @@ impl Database {
         new_icon: &str,
         allow_clear: bool,
     ) -> Result<bool> {
-        let Some(id) = yezi_net::forge::canonical_app_id(raw_id) else {
+        let Some(id) = yezi_model::canonical_app_id(raw_id) else {
             return Ok(false);
         };
         let icon = sanitize_card_icon(new_icon);
@@ -715,7 +715,7 @@ impl Database {
 
     /// 读取完整卡片（`updated_at > 0`，平台预写壳不可见）。
     pub fn get_repo_card(&self, raw_id: &str) -> Result<Option<StoredRepoCard>> {
-        let Some(id) = yezi_net::forge::canonical_app_id(raw_id) else {
+        let Some(id) = yezi_model::canonical_app_id(raw_id) else {
             return Ok(None);
         };
         Ok(self
@@ -729,7 +729,7 @@ impl Database {
         &self,
         raw_id: &str,
     ) -> Result<Option<RepoCardPlatformState>> {
-        let Some(id) = yezi_net::forge::canonical_app_id(raw_id) else {
+        let Some(id) = yezi_model::canonical_app_id(raw_id) else {
             return Ok(None);
         };
         Ok(self.get_card_row(&id)?.as_ref().map(card_to_platform_state))

@@ -68,7 +68,7 @@ const SELECT_CATALOG_COLS: &str =
 
 impl Database {
     fn insert_catalog_item_row(&self, item: &CatalogItem, now: i64) -> Result<()> {
-        let canon_id = yezi_net::forge::canonical_app_id(&item.id)
+        let canon_id = yezi_model::canonical_app_id(&item.id)
             .unwrap_or_else(|| clean(&item.id).to_lowercase());
         if canon_id.is_empty() {
             return Ok(());
@@ -223,7 +223,7 @@ impl Database {
         Ok(ids
             .into_iter()
             .map(|id| {
-                yezi_net::forge::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase())
+                yezi_model::canonical_app_id(&id).unwrap_or_else(|| id.trim().to_lowercase())
             })
             .collect())
     }
@@ -231,7 +231,7 @@ impl Database {
     /// 按 canonical id 精确查询单个目录项。
     pub fn get_catalog_app(&self, id: &str) -> Result<Option<CatalogItem>> {
         let cleaned =
-            yezi_net::forge::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
+            yezi_model::canonical_app_id(id).unwrap_or_else(|| clean(id).to_lowercase());
         if cleaned.is_empty() {
             return Ok(None);
         }
@@ -253,7 +253,7 @@ impl Database {
         if detail.is_stale == Some(true) {
             return Ok(false);
         }
-        let Some(key) = yezi_net::forge::canonical_app_id(&detail.core.id) else {
+        let Some(key) = yezi_model::canonical_app_id(&detail.core.id) else {
             return Ok(false);
         };
         let Some(mut existing) = self.get_catalog_app(&key)? else {
@@ -300,7 +300,7 @@ impl Database {
         if platforms.is_empty() {
             return Ok(false);
         }
-        let Some(key) = yezi_net::forge::canonical_app_id(id) else {
+        let Some(key) = yezi_model::canonical_app_id(id) else {
             return Ok(false);
         };
         let Some(existing) = self.get_catalog_app(&key)? else {

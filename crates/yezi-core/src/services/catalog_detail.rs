@@ -118,8 +118,13 @@ pub async fn fetch_or_cache_asset(
     app_id: Option<String>,
 ) -> crate::AppResult<std::path::PathBuf> {
     let app = app_id.unwrap_or_default();
-    crate::github::asset_fetch::fetch_or_cache_asset_inner(&state.data_dir, &state.db, &url, &app)
-        .await
+    crate::github::asset_fetch::fetch_or_cache_asset_in_cache_dir(
+        &state.cache_dir,
+        &state.db,
+        &url,
+        &app,
+    )
+    .await
 }
 
 /// 按需获取应用的多语言 README 变体：`force_refresh = true` 跳过本地缓存直探远端。

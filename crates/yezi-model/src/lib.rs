@@ -15,6 +15,7 @@ pub mod launchpad_models;
 pub mod license;
 pub mod models;
 pub mod path_utils;
+pub mod runtime_policy;
 pub mod scan_dirs;
 pub mod version;
 
@@ -28,7 +29,7 @@ pub use coord::{
     app_id_lookup_keys, canonical_app_id, canonical_app_id_from_parts, canonical_lookup_id,
     repo_lookup_keys, ForgeType, RepoRef, RepositoryUrlParser, UniversalRepoCoord,
 };
-pub use license::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
+pub use license::{normalize_license_token, LicenseGateConfig, DEFAULT_LICENSE_ALLOWLIST};
 pub use version::{is_node_pm_install_method, is_version_newer};
 
 /// 集中统一秒级 Unix 时间戳。

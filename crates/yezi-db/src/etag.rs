@@ -182,7 +182,7 @@ impl Database {
                 continue;
             };
             if !owner.is_empty() && !repo.is_empty() {
-                ids.push(yezi_net::forge::canonical_app_id_from_parts(owner, repo));
+                ids.push(yezi_model::canonical_app_id_from_parts(owner, repo));
             }
         }
         Ok(ids)

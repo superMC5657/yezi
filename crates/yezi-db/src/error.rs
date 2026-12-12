@@ -40,13 +40,17 @@ pub enum AppError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 
-    #[error(transparent)]
-    Http(#[from] reqwest::Error),
+    #[error("{0}")]
+    Http(String),
 }
 
 impl AppError {
     pub fn new(msg: impl Into<String>) -> Self {
         Self::Message(msg.into())
+    }
+
+    pub fn http(msg: impl Into<String>) -> Self {
+        Self::Http(msg.into())
     }
 
     pub fn unverified_checksum(app_id: impl Into<String>, asset_name: impl Into<String>) -> Self {

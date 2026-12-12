@@ -1,4 +1,35 @@
-//! 开源协议默认许可名单与协议名归一化纯函数。
+//! 开源协议默认许可名单、配置模型与协议名归一化纯函数。
+
+use serde::{Deserialize, Serialize};
+
+/// 开源协议门禁配置（默认在 `[compile_locks]` 锁定；解锁后经防呆校验回退编译期基线）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseGateConfig {
+    #[serde(default = "default_license_gate_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_license_gate_allowed")]
+    pub allowed: Vec<String>,
+}
+
+fn default_license_gate_enabled() -> bool {
+    true
+}
+
+fn default_license_gate_allowed() -> Vec<String> {
+    DEFAULT_LICENSE_ALLOWLIST
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+impl Default for LicenseGateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_license_gate_enabled(),
+            allowed: default_license_gate_allowed(),
+        }
+    }
+}
 
 /// 编译期默认开源协议许可名单（运行时源为嵌入的 `config.toml`）。
 pub const DEFAULT_LICENSE_ALLOWLIST: &[&str] = &[

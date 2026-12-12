@@ -89,18 +89,14 @@ impl Database {
             "#,
                 params![q, now],
             )?;
-            let limit = yezi_net::config::get_project_config()
-                .limits
-                .search_history_limit;
+            let limit = yezi_model::runtime_policy::get_db_runtime_policy().search_history_limit;
             self.prune_history_table(ValidatedTable::SearchHistory, limit as u64)?;
             Ok(())
         })
     }
 
     pub fn get_search_history(&self) -> Result<Vec<String>> {
-        let limit = yezi_net::config::get_project_config()
-            .limits
-            .search_history_limit;
+        let limit = yezi_model::runtime_policy::get_db_runtime_policy().search_history_limit;
         self.query_vec(
             &format!(
                 "SELECT query FROM search_history ORDER BY searched_at DESC LIMIT {}",
@@ -150,9 +146,7 @@ impl Database {
                 "INSERT INTO view_history (app_id, viewed_at) VALUES (?1, ?2)",
                 params![id, now],
             )?;
-            let limit = yezi_net::config::get_project_config()
-                .limits
-                .view_history_limit;
+            let limit = yezi_model::runtime_policy::get_db_runtime_policy().view_history_limit;
             self.prune_history_table(ValidatedTable::ViewHistory, limit as u64)?;
             Ok(true)
         })
@@ -177,9 +171,7 @@ impl Database {
     }
 
     pub fn get_recently_viewed_app_ids(&self) -> Result<Vec<String>> {
-        let limit = yezi_net::config::get_project_config()
-            .limits
-            .view_history_limit;
+        let limit = yezi_model::runtime_policy::get_db_runtime_policy().view_history_limit;
         Ok(self
             .get_recently_viewed_entries(limit)?
             .into_iter()
