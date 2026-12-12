@@ -727,6 +727,7 @@ pub struct InlineConfirmButton {
     confirm_variant: InlineConfirmVariant,
     disabled: bool,
     compact: bool,
+    outline: bool,
     timeout: Duration,
     on_confirm: ConfirmCallback,
 }
@@ -749,6 +750,7 @@ impl InlineConfirmButton {
             confirm_variant: InlineConfirmVariant::Danger,
             disabled: false,
             compact: false,
+            outline: false,
             timeout: Duration::from_millis(INLINE_CONFIRM_TIMEOUT_MS),
             on_confirm: Rc::new(on_confirm),
         }
@@ -786,6 +788,11 @@ impl InlineConfirmButton {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    pub fn outline(mut self, outline: bool) -> Self {
+        self.outline = outline;
         self
     }
 
@@ -869,7 +876,11 @@ impl RenderOnce for InlineConfirmButton {
         if self.compact {
             trigger_btn = trigger_btn.compact();
         }
-        apply_confirm_variant(trigger_btn, self.variant)
+        let mut trigger_btn = apply_confirm_variant(trigger_btn, self.variant);
+        if self.outline {
+            trigger_btn = trigger_btn.outline();
+        }
+        trigger_btn
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 state_trigger.update(cx, |s, cx| s.begin(cx));
