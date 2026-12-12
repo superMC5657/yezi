@@ -8,9 +8,14 @@ mod window_size;
 pub mod z_log;
 
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+use yezi_core::ReleaseChannel;
+
+/// Tauri 壳固定运行于 `stable` 通道（数据目录 `com.yezi.app`、注册 `yezi://`、`latest.json` 更新清单）。
+const TAURI_CHANNEL: ReleaseChannel = ReleaseChannel::Stable;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = yezi_core::config::set_process_channel(TAURI_CHANNEL);
     z_log::install_panic_hook();
 
     tauri::Builder::default()
@@ -19,7 +24,8 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
 
-            let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
+            let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
+                .with_channel(TAURI_CHANNEL);
             // Tauri 壳通过 `tauri-plugin-log` 接管全局日志与 WebView 转发，
             // 在 `CoreRuntime::bootstrap` 完成目录迁移与旧日志清理后再按同一 `runtime.paths.log_dir` 挂载。
             opts.init_logger = false;
@@ -40,11 +46,7 @@ pub fn run() {
                 CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;
 
             window_size::apply_startup_size(app, &runtime);
-            event_bridge::spawn(
-                app.handle().clone(),
-                std::sync::Arc::clone(&runtime),
-                runtime.events.subscribe(),
-            );
+            event_bridge::spawn(app.handle().clone(), std::sync::Arc::clone(&runtime));
             app.manage(runtime);
 
             Ok(())

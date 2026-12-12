@@ -459,7 +459,7 @@ impl Render for ClientUpdateRow {
         let palette = &theme.palette;
         let channel = YeziGlobal::try_global(cx)
             .map(|g| g.core.channel)
-            .unwrap_or_else(|| yezi_core::config::get_project_config().app.channel);
+            .unwrap_or_else(|| yezi_core::config::active_process_app_config().channel);
         let cur_ver = current_app_version();
         let checking_or_downloading = matches!(
             self.stage,
