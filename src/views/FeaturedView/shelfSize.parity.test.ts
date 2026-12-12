@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readRustSource, rustNumberConst } from '../../test-utils/rustSource';
 import { SHELF_CARD_MAX } from './ShelfCard';
 
-const FEATURED_RS = 'crates/yezi-core/src/recommend/featured.rs';
+const FEATURED_RS = 'crates/yezi-recommend/src/featured.rs';
 
 describe('featured shelf size parity', () => {
   it('SHELF_CARD_MAX equals Rust SHELF_SIZE', () => {

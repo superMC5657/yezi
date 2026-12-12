@@ -1,7 +1,7 @@
 use super::profile::Reason;
 use super::text::{self, CatalogIdf};
-use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
+use yezi_model::models::AppSummary;
 
 /// 共享关键词作为理由展示时的最低 IDF（整条别名 / 平替短语不受此限）。
 const SHARED_TOKEN_MIN_IDF: f64 = 0.5;
@@ -45,7 +45,7 @@ const PHRASE_FULL_HITS: f64 = 1.5;
 pub const KEYWORD_RELEVANCE_MIN: f64 = 0.15;
 /// 相似度 = 关键词相关度 × 占比 + 同分类 / 同作者加分（仅在关键词相关度达标后叠加）。
 const SIM_KEYWORD_SHARE: f64 = 0.80;
-pub(super) const SIM_CATEGORY_BONUS: f64 = 0.12;
+pub const SIM_CATEGORY_BONUS: f64 = 0.12;
 const SIM_OWNER_BONUS: f64 = 0.08;
 
 fn normalize_phrase(raw: &str) -> String {
@@ -62,7 +62,7 @@ fn is_cjk_token(t: &str) -> bool {
 /// `longer` 是否包含 `shorter`：纯汉字短语按子串匹配；含 ASCII 的短语要求两端不紧邻
 /// ASCII 字母数字（`编辑器` ⊂ `vim编辑器`、`editor` ⊂ `code editor`、`rust` ⊂ `rust编辑器`，
 /// 但 `go` ⊄ `google`）。
-pub(super) fn phrase_contains(longer: &str, shorter: &str) -> bool {
+pub fn phrase_contains(longer: &str, shorter: &str) -> bool {
     if shorter.chars().count() < 2 {
         return false;
     }
@@ -105,7 +105,7 @@ pub fn keyword_relevance(a: &SimilarityTokens, b: &SimilarityTokens, idf: &Catal
 /// 先列两侧命中的别名 / 平替短语，再列共享的高 IDF 词元（按 IDF 降序）；
 /// 汉字词元按候选全文里的双字链拼回原词（见 [`stitched_shared_cjk_terms`]），
 /// 已被所列短语按词边界覆盖的词元不再重复。
-pub(super) fn shared_high_idf_keywords(
+pub fn shared_high_idf_keywords(
     seed: &SimilarityTokens,
     candidate: &SimilarityTokens,
     idf: &CatalogIdf,
@@ -227,7 +227,7 @@ pub fn explain_similarity_reasons(
 }
 
 /// 提取应用的相似度词元：全文取名称、仓库、别名与中英简介；关键词取目录别名与开源平替元数据。
-pub(crate) fn similarity_tokens(
+pub fn similarity_tokens(
     app: &AppSummary,
     aliases_map: Option<&HashMap<String, Vec<String>>>,
 ) -> SimilarityTokens {
@@ -278,7 +278,7 @@ pub fn seed_similarity_with_idf(
 }
 
 /// 种子相似度公式本体（见 `seed_similarity_with_idf`），词元由调用方给出。
-pub(crate) fn similarity_from_tokens(
+pub fn similarity_from_tokens(
     seed: &SimilarityTokens,
     candidate: &SimilarityTokens,
     idf: &CatalogIdf,

@@ -4,13 +4,13 @@ use super::similarity::{
 };
 use super::text::{self, CatalogIdf};
 use super::AffinitySources;
-use crate::db::{
-    FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal,
-};
-use crate::github::models::CatalogItem;
-use crate::models::AppSummary;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use yezi_db::{
+    FeedbackScope, RawAffinitySignals, RepoRelation, UncatalogedSignalBrief, UserRepoSignal,
+};
+use yezi_model::catalog_models::CatalogItem;
+use yezi_model::models::AppSummary;
 
 /// 推荐种子与用户的关系（推荐理由「因为你 X 了 Y」中的 X）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
@@ -151,7 +151,7 @@ impl AffinityCatalog for SliceCatalog<'_> {
 
 /// 各信号的时间衰减半衰期（天）。
 const DECAY_HALF_LIFE_DAYS: f64 = 30.0;
-pub(super) const SHORT_DECAY_HALF_LIFE_DAYS: f64 = 7.0;
+pub const SHORT_DECAY_HALF_LIFE_DAYS: f64 = 7.0;
 /// 浏览历史单应用权重模型参数：基准权重 0.6，5 分钟突发防抖，log2 上限系数 3.5（封顶 2.1）。
 const VIEW_BASE_WEIGHT: f64 = 0.6;
 const VIEW_BURST_DEBOUNCE_SECS: i64 = 300;
@@ -175,7 +175,7 @@ const TOKEN_RANK_COEFFS: [f64; 3] = [0.60, 0.25, 0.15];
 
 /// 计算同一应用多次浏览的衰减对数权重：`0.6 * min(log2(1 + c_eff), 3.5)`。
 /// 5 分钟窗口内的连续浏览只计一次；其余每次按 7 天半衰期衰减后求和得到 `c_eff`。
-pub(super) fn compute_effective_view_weight(timestamps: &[i64], now_secs: i64) -> f64 {
+pub fn compute_effective_view_weight(timestamps: &[i64], now_secs: i64) -> f64 {
     if timestamps.is_empty() {
         return 0.0;
     }
@@ -201,17 +201,12 @@ pub(super) fn compute_effective_view_weight(timestamps: &[i64], now_secs: i64) -
 }
 
 /// 30 天半衰期时间衰减函数，保底系数 `0.25`。
-pub(super) fn time_decay(timestamp: i64, now_secs: i64) -> f64 {
+pub fn time_decay(timestamp: i64, now_secs: i64) -> f64 {
     time_decay_with(timestamp, now_secs, DECAY_HALF_LIFE_DAYS, 0.25)
 }
 
 /// 指定半衰期与保底系数的时间衰减。
-pub(super) fn time_decay_with(
-    timestamp: i64,
-    now_secs: i64,
-    half_life_days: f64,
-    floor: f64,
-) -> f64 {
+pub fn time_decay_with(timestamp: i64, now_secs: i64, half_life_days: f64, floor: f64) -> f64 {
     if timestamp <= 0 || now_secs <= timestamp {
         return 1.0;
     }

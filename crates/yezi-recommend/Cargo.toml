@@ -1,0 +1,17 @@
+[package]
+name = "yezi-recommend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform local recommendation, affinity profiling, similarity scoring, and featured shelf engine for YeZi (zero HTTP/Tokio/UI)"
+authors = ["superMC"]
+
+[dependencies]
+yezi-model.workspace = true
+yezi-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config"] }
