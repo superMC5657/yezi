@@ -718,8 +718,43 @@ fn static_assets_stay_single_source() {
         "duplicate apps/tauri/src/data/builtin-alternatives.json must not exist; the demo imports the crate copy"
     );
 
-    assert!(root.join("app-icon.svg").is_file());
-    assert!(root.join("app-icon-small.svg").is_file());
+    let shared = [
+        "assets/brand/app-icon.svg",
+        "assets/brand/app-icon-small.svg",
+        "assets/data/catalog.json",
+        "config/config.toml",
+    ];
+    for path in shared {
+        assert!(root.join(path).is_file(), "missing {path}");
+    }
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().unwrap().is_dir() {
+                if !name.starts_with('.') && !matches!(&*name, "target" | "node_modules" | "dist") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if dir == root {
+                let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
+                assert!(
+                    !matches!(ext.to_str(), Some("svg" | "png" | "ico" | "icns"))
+                        && (ext != "json" || name == "package.json"),
+                    "move shared resources out of the workspace root: {name}"
+                );
+            }
+            for source in shared {
+                if Path::new(source).file_name() == path.file_name() {
+                    assert_eq!(path, root.join(source), "use the shared copy of {source}");
+                }
+            }
+        }
+    }
     let icons = root.join("assets/brand/icons");
     let tauri = root.join("apps/tauri/src-tauri");
     let config: serde_json::Value =
@@ -735,6 +770,6 @@ fn static_assets_stay_single_source() {
     assert!(root.join("assets/brand/icons/icon.icns").is_file());
     assert!(
         !root.join("packaging/icons").exists(),
-        "duplicate packaging/icons/ must not exist; share assets/brand/icons/ and root SVGs"
+        "duplicate packaging/icons/ must not exist; share assets/brand/"
     );
 }

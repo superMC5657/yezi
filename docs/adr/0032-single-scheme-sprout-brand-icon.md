@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-11-30
 - 取代：ADR-0005（跨平台多模式应用图标）
-- 实现：`scripts/gen-app-icon.mjs`、`app-icon.svg`、`app-icon-small.svg`、`src-tauri/icons/*`、`src/components/BrandLogo.tsx`、`index.html`
+- 实现：`scripts/gen-app-icon.mjs`、`assets/brand/app-icon.svg`、`assets/brand/app-icon-small.svg`、`assets/brand/icons/*`、`apps/tauri/src/components/BrandLogo.tsx`、`apps/tauri/index.html`
 
 ## 1. 背景
 
@@ -23,13 +23,13 @@ SVG 原生不支持沿路径的渐变，也不支持变宽描边，所以笔画�
 
 | 文件 | 用途 | 和母版的差异 |
 |---|---|---|
-| `app-icon.svg` | ICO 的 64/96/256 档，以及 ICO 以外 32 px 以上的所有尺寸 | — |
-| `app-icon-small.svg` | 网页标签图标、应用内 Logo、`32x32.png`、`Square30x30Logo.png`，以及 ICO 的 16/20/24/32/40/48 档（标题栏和任务栏在 100%–150% 缩放下取用的尺寸） | 底板边距更小、笔画更粗、收尾不那么尖、颜色不会淡到最浅，保证缩小后仍认得出 |
+| `assets/brand/app-icon.svg` | ICO 的 64/96/256 档，以及 ICO 以外 32 px 以上的所有尺寸 | — |
+| `assets/brand/app-icon-small.svg` | 网页标签图标、应用内 Logo、`32x32.png`、`Square30x30Logo.png`，以及 ICO 的 16/20/24/32/40/48 档（标题栏和任务栏在 100%–150% 缩放下取用的尺寸） | 底板边距更小、笔画更粗、收尾不那么尖、颜色不会淡到最浅，保证缩小后仍认得出 |
 
 ### 2.3 烘焙流程
 
 ```bash
-pnpm icons            # 重新生成两份 SVG，并烘焙 src-tauri/icons/*
+pnpm icons            # 重新生成两份 SVG，并烘焙 assets/brand/icons/*
 pnpm icons --svg-only # 只重新生成两份 SVG
 ```
 
@@ -39,7 +39,7 @@ ICO 的第一个条目固定为 48 px：Tauri 把 ICO 的第一个条目嵌进�
 
 ### 2.4 应用内 Logo
 
-`BrandLogo` 直接引用 `app-icon-small.svg` 作为图片，与当前明暗主题无关。
+`BrandLogo` 直接引用 `assets/brand/app-icon-small.svg` 作为图片，与当前明暗主题无关。
 
 ## 3. 后果
 

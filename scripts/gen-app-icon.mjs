@@ -6,11 +6,11 @@
 // stroke width, so the stroke is emitted as overlapping round stamps, each with its own radius
 // and colour.
 //
-// Outputs:
+// Outputs under assets/brand/:
 //   app-icon.svg        master, used for 64 px and up and for every non-Windows size above 32 px
 //   app-icon-small.svg  heavier, less tapered cut on a fuller tile: favicon, in-app logo, 32x32.png,
 //                       Square30x30Logo.png and the 16–48 px entries of icon.ico (title bar, taskbar)
-//   assets/brand/icons/*   via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
+//   icons/*                via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
 //
 // Usage: pnpm icons            (pass --svg-only to rewrite just the two SVGs)
 
@@ -21,7 +21,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ICONS_DIR = path.join(ROOT, 'assets', 'brand', 'icons');
+const BRAND_DIR = path.join(ROOT, 'assets', 'brand');
+const ICONS_DIR = path.join(BRAND_DIR, 'icons');
 
 // One continuous stroke on a 48-unit grid: start point, then cubic Bézier segments.
 const STROKE_START = [22, 42];
@@ -204,11 +205,11 @@ function writeIco(file, images) {
 
 function tauriIcon(input, output, pngSizes) {
   const png = pngSizes ? ` --png ${pngSizes.join(',')}` : '';
-  execSync(`pnpm --dir apps/tauri exec tauri icon "${path.resolve(ROOT, input)}" --output "${output}"${png}`, { cwd: ROOT, stdio: 'inherit' });
+  execSync(`pnpm --dir apps/tauri exec tauri icon "${path.resolve(BRAND_DIR, input)}" --output "${output}"${png}`, { cwd: ROOT, stdio: 'inherit' });
 }
 
 const pts = sampleStroke();
-for (const v of Object.values(VARIANTS)) writeFileSync(path.join(ROOT, v.file), renderVariant(v, pts));
+for (const v of Object.values(VARIANTS)) writeFileSync(path.join(BRAND_DIR, v.file), renderVariant(v, pts));
 if (process.argv.includes('--svg-only')) process.exit(0);
 
 tauriIcon(VARIANTS.master.file, ICONS_DIR);
@@ -232,4 +233,4 @@ try {
   rmSync(renderDir, { recursive: true, force: true });
 }
 
-console.log('Brand icon written: app-icon.svg, app-icon-small.svg, assets/brand/icons/');
+console.log('Brand icon written under assets/brand/: app-icon.svg, app-icon-small.svg, icons/');
