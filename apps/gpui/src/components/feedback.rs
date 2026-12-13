@@ -172,6 +172,7 @@ impl ToastStore {
         let duration = toast_duration(tone);
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             cx.background_executor().timer(duration).await;
+            crate::frame_trace::count("wake.toast");
             let _ = this.update(cx, |store, cx| {
                 store.dismiss(id, cx);
             });
@@ -234,6 +235,7 @@ impl ToastLayer {
 
 impl RenderOnce for ToastLayer {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::frame_trace::count("render.toast");
         let Some(toast) = self.store.read(cx).current().cloned() else {
             return div().into_any_element();
         };

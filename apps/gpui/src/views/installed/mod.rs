@@ -852,6 +852,7 @@ impl InstalledView {
 
 impl Render for InstalledView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.installed");
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
 

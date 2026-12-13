@@ -519,6 +519,7 @@ pub fn merge_apps_for_platform_counts(
 
 /// 生成 `canonical_lookup_id` -> `AppSummary` 快速查表索引。
 pub fn build_apps_by_id(apps: &[AppSummary]) -> HashMap<String, AppSummary> {
+    crate::frame_trace::count("build.catalog");
     let mut map = HashMap::with_capacity(apps.len());
     for app in apps {
         let key = canonical_lookup_id(&app.core.id);
@@ -578,6 +579,7 @@ pub fn resolve_installed_platform_rows(
     cached_details_by_id: &HashMap<String, AppSummary>,
     host: PlatformId,
 ) -> Vec<InstalledPlatformRow> {
+    crate::frame_trace::count("build.platform");
     installed_apps
         .iter()
         .map(|inst| {

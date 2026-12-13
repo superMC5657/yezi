@@ -77,6 +77,7 @@ pub fn render_installed_row(
     theme: &YeziTheme,
     cx: &App,
 ) -> AnyElement {
+    crate::frame_trace::count("build.installed_row");
     let palette = &theme.palette;
     let app = props.app;
     let key = canonical_lookup_id(&app.app_id);
