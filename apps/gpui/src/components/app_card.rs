@@ -712,7 +712,10 @@ impl AppCard {
 }
 
 impl RenderOnce for AppCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(store) = &self.app_store {
+            store.read(cx).track_task(&self.app.core.id, window);
+        }
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;

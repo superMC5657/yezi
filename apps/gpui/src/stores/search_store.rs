@@ -250,7 +250,7 @@ impl SearchListCache {
 
     pub fn patch_icon(&mut self, target_id: &str, icon_path: &str) {
         let norm = canonical_lookup_id(target_id);
-        if norm.is_empty() || icon_path.trim().is_empty() {
+        if norm.is_empty() {
             return;
         }
         if let Some(card) = self.cards.get_mut(&norm) {

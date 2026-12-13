@@ -14,7 +14,7 @@ use crate::utils::app_helper::strip_version_prefix;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -48,7 +48,6 @@ pub struct AppImportModal {
     is_importing: bool,
     error: Option<String>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for AppImportModal {
@@ -59,12 +58,6 @@ impl Focusable for AppImportModal {
 
 impl AppImportModal {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let subs = app_store
-            .read(cx)
-            .icon_store()
-            .map(|icon_store| cx.observe(&icon_store, |_, _, cx| cx.notify()))
-            .into_iter()
-            .collect();
         let mut modal = Self {
             app_store,
             scan_seq: 0,
@@ -79,7 +72,6 @@ impl AppImportModal {
             is_importing: false,
             error: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: subs,
         };
         modal.reload_custom_dirs(cx);
         modal.run_scan(cx);

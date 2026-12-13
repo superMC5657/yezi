@@ -341,3 +341,312 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     });
     report("S3.stack");
 }
+
+fn progress(id: &str, bytes: u64) -> CoreEvent {
+    CoreEvent::DownloadProgress(DownloadProgressPayload {
+        task_id: id.to_owned(),
+        downloaded_bytes: bytes,
+        total_bytes: 100,
+        speed_bytes_per_sec: 5,
+        state: yezi_core::models::DownloadState::Downloading,
+        message: None,
+        file_name: None,
+    })
+}
+
+#[gpui::test]
+fn progress_targets_the_matching_detail_once_per_batch(cx: &mut TestAppContext) {
+    use crate::modals::ModalViewInstance;
+    let (mut window, store, shell) = main_window(cx, ViewType::Settings);
+    store.update(&mut window, |s, cx| {
+        s.open_modal(
+            OpenModal::AppDetail {
+                app_id: "acme/app2".into(),
+                force_refresh: false,
+            },
+            cx,
+        )
+    });
+    draw(&mut window);
+    let detail = cx.read(|cx| {
+        let top = shell.read(cx).modal_host().read(cx).stack().top().unwrap();
+        let ModalViewInstance::AppDetail(detail) = &top.view else {
+            panic!()
+        };
+        detail.clone()
+    });
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _sub = cx.update(|cx| {
+        let seen = seen.clone();
+        cx.observe(&detail, move |_, _| seen.set(seen.get() + 1))
+    });
+    frame_trace::enable_for_test();
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&progress("acme/app1", 25), cx)
+    });
+    assert_eq!(seen.get(), 0);
+    store.update(&mut window, |s, cx| {
+        for bytes in 1..=64 {
+            s.handle_core_event(&progress("ACME/app2", bytes), cx);
+        }
+    });
+    assert_eq!(seen.get(), 1);
+    assert_eq!(frame_trace::value("observe.sidebar"), 0);
+    assert_eq!(frame_trace::value("derive.modal_stack"), 0);
+    assert_eq!(frame_trace::value("notify.store"), 0);
+    cx.read(|cx| {
+        let store = store.read(cx);
+        assert_eq!(
+            store.downloads.get("acme/app2").unwrap().downloaded_bytes,
+            64
+        );
+        assert_eq!(
+            store.install_status("acme/app2").download_progress_pct,
+            Some(64)
+        );
+    });
+    store.update(&mut window, |s, cx| {
+        s.close_top_modal(cx);
+    });
+    draw(&mut window);
+    let after_close = seen.get();
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&progress("acme/app2", 65), cx)
+    });
+    assert_eq!(seen.get(), after_close);
+}
+
+struct Cards(
+    Entity<AppStore>,
+    Entity<crate::views::installed::InstalledView>,
+);
+
+impl gpui::Render for Cards {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::ParentElement as _;
+        gpui::div()
+            .child(self.1.clone())
+            .children(["acme/a", "acme/b"].map(|id| {
+                AppCard::new(id, make_summary(id, &["windows"])).bind_app_store(self.0.clone(), cx)
+            }))
+    }
+}
+
+#[gpui::test]
+fn task_and_check_batches_reach_only_rendered_cards_and_downloads(cx: &mut TestAppContext) {
+    use crate::views::installed::{manage_model::InstalledFilterTabId, InstalledView};
+    let (store, cards, installed, handle) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| s.navigate(ViewType::Installed, cx));
+        let mut cards = None;
+        let mut installed = None;
+        let handle = cx
+            .open_window(Default::default(), |window, cx| {
+                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+                installed = Some(view.clone());
+                let content = cx.new(|_| Cards(store.clone(), view));
+                cards = Some(content.clone());
+                cx.new(|cx| Root::new(content, window, cx))
+            })
+            .unwrap();
+        (store, cards.unwrap(), installed.unwrap(), handle)
+    });
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    draw(&mut window);
+    let counts = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let _subs = cx.update(|cx| {
+        let a = counts.clone();
+        let b = counts.clone();
+        (
+            cx.observe(&cards, move |_, _| a.set((a.get().0 + 1, a.get().1))),
+            cx.observe(&installed, move |_, _| b.set((b.get().0, b.get().1 + 1))),
+        )
+    });
+    store.update(&mut window, |s, cx| {
+        for id in ["acme/a", "acme/b", "acme/c"] {
+            s.handle_core_event(&progress(id, 10), cx);
+        }
+    });
+    assert_eq!(counts.get(), (1, 1));
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&progress("acme/a", 20), cx)
+    });
+    assert_eq!(counts.get(), (2, 1));
+    installed.update(&mut window, |v, cx| {
+        v.set_active_tab(InstalledFilterTabId::Downloads, cx)
+    });
+    draw(&mut window);
+    counts.set((0, 0));
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&progress("acme/c", 20), cx)
+    });
+    assert_eq!(counts.get(), (0, 1));
+    store.update(&mut window, |s, cx| {
+        for checked in 1..=10 {
+            s.handle_core_event(
+                &CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+                    checked,
+                    total: 10,
+                    app_id: "acme/c".into(),
+                    app_name: "C".into(),
+                }),
+                cx,
+            );
+        }
+    });
+    assert_eq!(counts.get(), (0, 2));
+}
+
+#[gpui::test]
+fn icon_lanes_notify_only_changed_targets_and_patch_all_mirrors(cx: &mut TestAppContext) {
+    let (mut window, store, shell) = main_window(cx, ViewType::Settings);
+    let icons = store.update(&mut window, |s, cx| {
+        let rows = [
+            make_summary("acme/app2", &["windows"]),
+            make_summary("acme/app3", &["windows"]),
+        ];
+        s.search.list_cache.write(
+            &SearchPageWrite {
+                query: "app",
+                page: 1,
+                per_page: 10,
+                rows: &rows,
+                has_more: false,
+                has_private: false,
+                now_ms: 10,
+            },
+            &mut s.enrich_cache,
+        );
+        s.starred_session.write_page("user", 1, &rows, false, 10);
+        s.open_modal(
+            OpenModal::AppDetail {
+                app_id: "acme/app2".into(),
+                force_refresh: false,
+            },
+            cx,
+        );
+        s.icon_store().unwrap()
+    });
+    icons.update(&mut window, |s, _| {
+        s.set_search_gate(Some("query".into()), Some(7));
+        s.set_trend_gate(Some("board".into()), Some(7));
+        s.set_starred_gate(Some(7));
+        s.set_launchpad_gate(Some(7));
+    });
+    draw(&mut window);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _sub = cx.update(|cx| {
+        let top = shell.read(cx).modal_host().read(cx).stack().top().unwrap();
+        let crate::modals::ModalViewInstance::AppDetail(detail) = &top.view else {
+            panic!()
+        };
+        let seen = seen.clone();
+        cx.observe(&detail.clone(), move |_, _| seen.set(seen.get() + 1))
+    });
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons/32x32.png");
+    let hit = |id: &str, context| {
+        CoreEvent::IconReady(IconReadyPayload {
+            id: id.into(),
+            path: path.clone(),
+            url: String::new(),
+            level: 2,
+            via: "live".into(),
+            context,
+        })
+    };
+    let lanes = |gen| {
+        [
+            IconFetchCtx::Search {
+                search_id: "query".into(),
+                gen,
+            },
+            IconFetchCtx::Trend {
+                board: "board".into(),
+                gen,
+            },
+            IconFetchCtx::Starred { gen },
+            IconFetchCtx::Launchpad { gen },
+        ]
+    };
+    frame_trace::enable_for_test();
+    store.update(&mut window, |s, cx| {
+        for lane in lanes(6) {
+            s.handle_core_event(&hit("ACME/app2", lane), cx);
+        }
+    });
+    assert_eq!(seen.get(), 0);
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&hit("acme/app3", IconFetchCtx::Starred { gen: 7 }), cx)
+    });
+    assert_eq!(seen.get(), 0);
+    for _ in 0..2 {
+        store.update(&mut window, |s, cx| {
+            for lane in lanes(7) {
+                s.handle_core_event(&hit("ACME/app2", lane), cx);
+            }
+        });
+        assert_eq!(seen.get(), 1);
+    }
+    let assert_mirrors = |window: &mut VisualTestContext, first: &str| {
+        store.update(window, |s, _| {
+            let search = s.search.list_cache.read("app", 1, 10, 11).unwrap();
+            let (starred, ..) = s.starred_session.read_page("user", 1, 11).unwrap();
+            for (index, id) in ["acme/app2", "acme/app3"].iter().enumerate() {
+                let expected = if index == 0 {
+                    first
+                } else {
+                    path.to_str().unwrap()
+                };
+                assert_eq!(s.catalog.find_by_id(id).unwrap().core.icon, expected);
+                assert_eq!(search.rows[index].core.icon, expected);
+                assert_eq!(starred[index].core.icon, expected);
+            }
+        })
+    };
+    assert_mirrors(&mut window, path.to_str().unwrap());
+    icons.update(&mut window, |s, cx| {
+        s.admit_icon_hit(
+            AdmitIconHitArgs::explicit_badge("acme/app2").force(true),
+            cx,
+        )
+    });
+    assert_mirrors(&mut window, "");
+    assert_eq!(seen.get(), 2);
+    assert_eq!(frame_trace::value("notify.store"), 0);
+}
+
+#[gpui::test]
+fn pagination_and_toast_emit_events_without_store_changes(cx: &mut TestAppContext) {
+    let (mut window, store, _) = main_window(cx, ViewType::Settings);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _sub = cx.update(|cx| {
+        let seen = seen.clone();
+        cx.subscribe(&store, move |_, event: &AppEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+    });
+    let events = [
+        AppEvent::ViewNearBottom {
+            view: ViewType::Settings,
+        },
+        AppEvent::toast("Done", NoticeTone::Success),
+    ];
+    frame_trace::enable_for_test();
+    store.update(&mut window, |s, cx| {
+        for event in &events {
+            s.trigger_app_event(event.clone(), cx);
+        }
+    });
+    assert_eq!(seen.borrow().as_slice(), &events);
+    assert_eq!(frame_trace::value("notify.store"), 0);
+    assert_eq!(frame_trace::value("observe.sidebar"), 0);
+    assert_eq!(frame_trace::value("derive.modal_stack"), 0);
+}

@@ -376,11 +376,14 @@ impl OAuthAccountCard {
 }
 
 impl Render for OAuthAccountCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
+        self.app_store
+            .read(cx)
+            .track(crate::stores::Resource::Quotas, window);
         let (oauth_user, quota_lines) = {
             let s = self.app_store.read(cx);
             (

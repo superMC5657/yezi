@@ -135,6 +135,9 @@ impl RenderOnce for HeroBanner {
         )
         .map(|b| b.size(VerifiedBadgeSize::Sm));
 
+        self.app_store
+            .read(cx)
+            .track_task(&self.app.core.id, window);
         let install_status = self.app_store.read(cx).install_status(&self.app.core.id);
 
         let app_id = self.app.core.id.clone();

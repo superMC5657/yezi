@@ -1,15 +1,69 @@
 //! 核心事件消费：`CoreEvent` 实时帧、`Lagged` 快照重建与强类型 `AppEvent` 分发。
 
 use super::*;
+use crate::stores::Resource;
+
+#[derive(Default)]
+pub(super) struct CoreChanges {
+    resources: HashSet<Resource>,
+    structural: bool,
+}
 
 impl AppStore {
+    pub(crate) fn track_task(&self, id: &str, window: &mut gpui::Window) {
+        self.track(Resource::Task(canonical_lookup_id(id)), window);
+    }
+
+    pub(crate) fn track(&self, resource: Resource, window: &mut gpui::Window) {
+        self.views.track(resource, window);
+    }
+
+    pub(super) fn bind_icon_writes(&mut self, cx: &mut Context<Self>) {
+        if self.icon_subscription.is_some() {
+            return;
+        }
+        if let Some(icons) = &self.icon_store {
+            self.icon_subscription = Some(cx.subscribe(
+                icons,
+                |store, _, writes: &crate::stores::icon_store::IconWrites, _| {
+                    store.catalog.patch_icon_batch(&writes.0);
+                    for (key, path) in &writes.0 {
+                        store.search.list_cache.patch_icon(key, path);
+                        store.starred_session.patch_icon(key, path);
+                    }
+                },
+            ));
+        }
+    }
+
     /// 消费来自 `CoreRuntime` 的全部 10 类领域事件。
     pub fn handle_core_event(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        let mut changes = self.pending_changes.take().unwrap_or_else(|| {
+            let store = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = store.update(cx, |store, cx| {
+                    let Some(changes) = store.pending_changes.take() else {
+                        return;
+                    };
+                    if !changes.resources.is_empty() {
+                        crate::frame_trace::count("notify.resources");
+                        store.views.notify(&changes.resources, cx);
+                    }
+                    if changes.structural {
+                        crate::frame_trace::count("notify.store");
+                        cx.notify();
+                    }
+                });
+            });
+            CoreChanges::default()
+        });
         match event {
             CoreEvent::QuotaUpdated(ev) => {
+                changes.resources.insert(Resource::Quotas);
                 self.library.upsert_host_quota(ev.clone());
             }
             CoreEvent::WatchUpdated(payload) => {
+                changes.structural = true;
                 self.library.push_watch_notification(payload.clone());
                 let name = self
                     .catalog
@@ -28,6 +82,7 @@ impl AppStore {
                 self.push_toast_internal(msg, NoticeTone::Info, cx);
             }
             CoreEvent::OAuthExpired => {
+                changes.structural = true;
                 self.library.oauth_user = None;
                 self.starred_session.note_login(None);
                 self.clear_private_search_cache(cx);
@@ -41,42 +96,47 @@ impl AppStore {
                 cx.emit(AppEvent::AffinityUpdated);
             }
             CoreEvent::CatalogSynced => {
+                changes.structural = true;
                 self.live_catalog_sync_received = true;
                 self.reload_catalog_and_custom(cx);
                 cx.emit(AppEvent::CatalogSynced);
                 cx.emit(AppEvent::CustomAppsChanged { app_id: None });
             }
             CoreEvent::IconReady(payload) => {
+                self.bind_icon_writes(cx);
                 if let Some(icon_store) = &self.icon_store {
-                    let result =
-                        icon_store.update(cx, |store, cx| store.admit_core_icon_ready(payload, cx));
-                    if result.accepted {
-                        if let Some(path) = result.path {
-                            let path_str = path.to_string_lossy().to_string();
-                            self.catalog.patch_icons(&result.target_id, &path_str);
-                            self.search
-                                .list_cache
-                                .patch_icon(&result.target_id, &path_str);
-                            self.starred_session
-                                .patch_icon(&result.target_id, &path_str);
-                        }
-                    }
+                    icon_store.update(cx, |store, cx| store.admit_core_icon_ready(payload, cx));
                 }
             }
             CoreEvent::DownloadProgress(payload) => {
-                self.downloads.apply_progress_with(payload, |key| {
-                    resolve_download_meta_from(&self.catalog, &self.library, key, &payload.task_id)
-                });
+                if let Some((key, list_changed)) =
+                    self.downloads.apply_progress_with(payload, |key| {
+                        resolve_download_meta_from(
+                            &self.catalog,
+                            &self.library,
+                            key,
+                            &payload.task_id,
+                        )
+                    })
+                {
+                    changes.resources.insert(Resource::Task(key));
+                    if list_changed {
+                        changes.resources.insert(Resource::DownloadList);
+                    }
+                }
             }
             CoreEvent::UpdateCheckProgress(payload) => {
+                changes.resources.insert(Resource::UpdateCheck);
                 self.library.is_checking_updates = true;
                 self.library.update_check_progress = Some(payload.clone());
             }
             CoreEvent::UpdateItemFound(item) => {
+                changes.resources.insert(Resource::Updates);
                 self.library.upsert_update_item(item.clone());
                 cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
             }
             CoreEvent::UpdateCheckFinished(_) => {
+                changes.resources.insert(Resource::Updates);
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;
                 if let Some(global) = YeziGlobal::try_global(cx) {
@@ -87,18 +147,7 @@ impl AppStore {
             }
         }
 
-        // 保留每条事件的副作用与顺序，在本次 GPUI 更新的末尾统一通知观察者。
-        if !self.core_notify_pending {
-            self.core_notify_pending = true;
-            let store = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = store.update(cx, |store, cx| {
-                    store.core_notify_pending = false;
-                    crate::frame_trace::count("notify.store");
-                    cx.notify();
-                });
-            });
-        }
+        self.pending_changes = Some(changes);
     }
 
     /// 消费事件泵 `Lagged` 触发的 `RuntimeSnapshot`：重建下载终态、更新快照、配额与 OAuth 用户态。
@@ -156,8 +205,17 @@ impl AppStore {
             AppEvent::AffinityUpdated => {}
             AppEvent::ViewNearBottom { .. } => {}
         }
+        let notify = !matches!(
+            event,
+            AppEvent::ViewNearBottom { .. }
+                | AppEvent::Toast(_)
+                | AppEvent::DetailCacheInvalidate { .. }
+                | AppEvent::AffinityUpdated
+        );
         cx.emit(event);
-        crate::frame_trace::count("notify.store");
-        cx.notify();
+        if notify {
+            crate::frame_trace::count("notify.store");
+            cx.notify();
+        }
     }
 }

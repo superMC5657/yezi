@@ -387,6 +387,16 @@ impl ModalHost {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         init_keybindings(cx);
         let subscription = cx.observe_in(&app_store, window, |this, _, window, cx| {
+            let desired = &this.app_store.read(cx).navigation.modal_stack;
+            if this
+                .stack
+                .entries()
+                .iter()
+                .map(|entry| &entry.spec)
+                .eq(desired)
+            {
+                return;
+            }
             crate::frame_trace::count("observe.modal");
             this.sync_stack(window, cx);
             cx.notify();
@@ -474,9 +484,8 @@ impl ModalHost {
 }
 
 impl Render for ModalHost {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.modal");
-        self.sync_stack(window, cx);
         if self.stack.is_empty() {
             return div().into_any_element();
         }

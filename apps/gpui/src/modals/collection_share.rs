@@ -225,10 +225,7 @@ impl CollectionShareModal {
             },
         );
         let sub_fb = cx.observe(&feedback, |_, _, cx| cx.notify());
-        let mut subs = vec![sub_title, sub_note, sub_search, sub_fb];
-        if let Some(icon_store) = app_store.read(cx).icon_store() {
-            subs.push(cx.observe(&icon_store, |_, _, cx| cx.notify()));
-        }
+        let subs = vec![sub_title, sub_note, sub_search, sub_fb];
 
         Self {
             app_store,

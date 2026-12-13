@@ -12,6 +12,8 @@ pub mod repo_enrich_cache;
 pub mod search_store;
 pub mod selectors;
 pub mod starred_store;
+mod view_dependencies;
+pub(crate) use view_dependencies::Resource;
 
 #[cfg(test)]
 mod tests;

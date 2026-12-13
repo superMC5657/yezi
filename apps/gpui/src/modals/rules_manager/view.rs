@@ -3,11 +3,14 @@
 use super::*;
 
 impl Render for RulesManagerModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
+        self.app_store
+            .read(cx)
+            .track(crate::stores::Resource::Updates, window);
         let store_snap = self.app_store.read(cx);
         let update_rules = store_snap.library.update_rules.clone();
         let dismissed_watches = store_snap.library.dismissed_watches.clone();

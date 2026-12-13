@@ -806,12 +806,19 @@ impl InstalledView {
 }
 
 impl Render for InstalledView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.installed");
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
 
         let store = self.app_store.read(cx);
+        for resource in [
+            crate::stores::Resource::DownloadList,
+            crate::stores::Resource::UpdateCheck,
+            crate::stores::Resource::Updates,
+        ] {
+            store.track(resource, window);
+        }
         let library = &store.library;
         let catalog = &store.catalog;
         let filtered_installed = store.filtered_installed_apps();
@@ -883,6 +890,9 @@ impl Render for InstalledView {
         });
 
         let body: AnyElement = if self.active_tab == InstalledFilterTabId::Downloads {
+            for task in &visible_downloads {
+                store.track_task(&task.app_id, window);
+            }
             self.render_downloads_body(
                 download_tasks.is_empty(),
                 &visible_downloads,
