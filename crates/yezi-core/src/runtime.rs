@@ -660,8 +660,8 @@ mod tests {
         let dir1 = tempfile::tempdir().unwrap();
         let dir2 = tempfile::tempdir().unwrap();
 
-        let rt1 = CoreRuntime::bootstrap(opts_with_dir(dir1.path(), true)).unwrap();
-        let rt2 = CoreRuntime::bootstrap(opts_with_dir(dir2.path(), true)).unwrap();
+        let rt1 = CoreRuntime::bootstrap(opts_with_dir(dir1.path(), false)).unwrap();
+        let rt2 = CoreRuntime::bootstrap(opts_with_dir(dir2.path(), false)).unwrap();
 
         assert_eq!(rt1.paths.data_dir, dir1.path());
         assert_eq!(rt2.paths.data_dir, dir2.path());
