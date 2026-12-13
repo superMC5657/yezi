@@ -11,3 +11,6 @@ pub use titlebar::{
     SEARCH_DEBOUNCE_MS, TITLEBAR_HEIGHT, TITLEBAR_LEFT_COLLAPSED_WIDTH,
     TITLEBAR_LEFT_EXPANDED_WIDTH,
 };
+
+#[cfg(all(test, target_os = "windows"))]
+mod scroll_benchmark;
