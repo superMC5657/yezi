@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use yezi_core::events::CoreEvent;
 use yezi_core::runtime::{BootstrapError, BootstrapOptions, CoreRuntime, RuntimeSnapshot};
 
@@ -169,7 +169,7 @@ where
     })
 }
 
-type CoreEventCallback = Rc<dyn Fn(&CoreEvent, &mut App)>;
+type CoreEventCallback = Rc<dyn Fn(&CoreEvent, bool, &mut App)>;
 type ResyncCallback = Rc<dyn Fn(&RuntimeSnapshot, &mut App)>;
 
 #[derive(Default)]
@@ -219,10 +219,18 @@ impl Drop for CoreEventSubscription {
     }
 }
 
-/// 注册 `CoreEvent` 主线程监听器（`AppStore` 等经此订阅核心事件）。
+/// 原始监听器按接收顺序处理全部事件，含滞后后仍留在队列中的事件。
 pub fn on_core_event<F>(cx: &mut App, handler: F) -> CoreEventSubscription
 where
     F: Fn(&CoreEvent, &mut App) + 'static,
+{
+    on_core_event_with_coverage(cx, move |event, _, cx| handler(event, cx))
+}
+
+/// 第二个回调参数表示本条进度已由恢复快照覆盖。
+pub(crate) fn on_core_event_with_coverage<F>(cx: &mut App, handler: F) -> CoreEventSubscription
+where
+    F: Fn(&CoreEvent, bool, &mut App) + 'static,
 {
     let registry = ensure_registry(cx);
     let id = {
@@ -259,7 +267,7 @@ where
     }
 }
 
-fn dispatch_core_event(event: &CoreEvent, cx: &mut App) {
+fn dispatch_core_event(event: &CoreEvent, covered: bool, cx: &mut App) {
     crate::frame_trace::count(match event {
         CoreEvent::QuotaUpdated(_) => "event.quota",
         CoreEvent::WatchUpdated(_) => "event.watch",
@@ -283,7 +291,7 @@ fn dispatch_core_event(event: &CoreEvent, cx: &mut App) {
     };
     for cb in listeners {
         crate::frame_trace::count("callback.event");
-        cb(event, cx);
+        cb(event, covered, cx);
     }
 }
 
@@ -310,6 +318,9 @@ pub fn spawn_core_event_pump(cx: &mut App) -> Task<()> {
     spawn_core_event_pump_with_rx(rx, core, cx)
 }
 
+const MAX_BATCH_EVENTS: usize = 64;
+const BATCH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// 使用指定广播接收端启动 `CoreEvent` 事件泵（便于测试注入小容量通道触发 `Lagged`）。
 pub fn spawn_core_event_pump_with_rx(
     mut rx: tokio::sync::broadcast::Receiver<CoreEvent>,
@@ -317,28 +328,69 @@ pub fn spawn_core_event_pump_with_rx(
     cx: &mut App,
 ) -> Task<()> {
     let _ = ensure_registry(cx);
+    let mut retained = 0;
+    let mut restored = std::collections::HashSet::new();
     cx.spawn(async move |cx: &mut AsyncApp| loop {
-        match rx.recv().await {
-            Ok(event) => {
-                if crate::frame_trace::enabled() {
-                    crate::frame_trace::batch(1, rx.len());
-                }
-                cx.update(|cx| {
-                    dispatch_core_event(&event, cx);
+        let error = match rx.recv().await {
+            Ok(mut event) => {
+                let deadline = cx.background_executor().now() + BATCH_BUDGET;
+                let mut count = 0;
+                let end = cx.update(|cx| loop {
+                    let covered = retained > 0
+                        && matches!(&event, CoreEvent::DownloadProgress(p)
+                        if restored.contains(&yezi_core::forge::canonical_lookup_id(&p.task_id)));
+                    if retained > 0 {
+                        retained -= 1;
+                        if retained == 0 {
+                            restored.clear();
+                        }
+                    }
+                    dispatch_core_event(&event, covered, cx);
+                    count += 1;
+                    if count >= MAX_BATCH_EVENTS || cx.background_executor().now() >= deadline {
+                        break None;
+                    }
+                    match rx.try_recv() {
+                        Ok(next) => event = next,
+                        Err(err) => break Some(err),
+                    }
                 });
+                if crate::frame_trace::enabled() {
+                    crate::frame_trace::batch(count, rx.len());
+                }
+                match end {
+                    None => {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                    Some(TryRecvError::Empty) => continue,
+                    Some(TryRecvError::Closed) => RecvError::Closed,
+                    Some(TryRecvError::Lagged(skipped)) => RecvError::Lagged(skipped),
+                }
             }
-            Err(RecvError::Lagged(skipped)) => {
+            Err(err) => err,
+        };
+        match error {
+            RecvError::Lagged(skipped) => {
                 crate::frame_trace::count("event.lagged");
                 log::warn!(
                     target: "app",
                     "core event pump lagged by {skipped} events; resyncing snapshot"
                 );
+                // 只屏蔽取快照前已入队且已重建的进度，恢复回调期间新入队的事件仍须消费。
+                retained = rx.len();
                 let snapshot = core.resync_snapshot();
+                restored = snapshot
+                    .downloads
+                    .iter()
+                    .map(|task| task.task_id.clone())
+                    .collect();
                 cx.update(|cx| {
                     dispatch_resync_snapshot(&snapshot, cx);
                 });
+                tokio::task::yield_now().await;
             }
-            Err(RecvError::Closed) => {
+            RecvError::Closed => {
                 crate::frame_trace::count("event.closed");
                 log::debug!(target: "app", "core event hub closed; stopping event pump");
                 break;
@@ -480,6 +532,174 @@ mod tests {
             !callback_called.load(Ordering::SeqCst),
             "on_done must not run after entity is released"
         );
+    }
+
+    fn progress(id: &str, bytes: u64) -> CoreEvent {
+        CoreEvent::DownloadProgress(DownloadProgressPayload {
+            task_id: id.to_owned(),
+            downloaded_bytes: bytes,
+            total_bytes: 512,
+            speed_bytes_per_sec: 1,
+            state: yezi_core::models::DownloadState::Downloading,
+            message: None,
+            file_name: None,
+        })
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_batches_ordered_backlog_and_yields_to_foreground(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::frame_trace;
+        use std::cell::Cell;
+
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let (tx, rx) = tokio::sync::broadcast::channel(512);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let foreground_at = Rc::new(Cell::new(None));
+        let (pump, listener) = cx.update(|cx| {
+            let seen = events.clone();
+            let foreground_at = foreground_at.clone();
+            let listener = on_core_event(cx, move |event, cx| {
+                let CoreEvent::DownloadProgress(payload) = event else {
+                    unreachable!()
+                };
+                seen.borrow_mut().push(payload.downloaded_bytes);
+                if payload.downloaded_bytes == 1 {
+                    let seen = seen.clone();
+                    let foreground_at = foreground_at.clone();
+                    cx.spawn(async move |_| foreground_at.set(Some(seen.borrow().len())))
+                        .detach();
+                }
+            });
+            (spawn_core_event_pump_with_rx(rx, core, cx), listener)
+        });
+        tx.send(progress("acme/a", 0)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(events.take(), [0]);
+
+        frame_trace::enable_for_test();
+        for n in 1..=256 {
+            tx.send(progress("acme/a", n)).unwrap();
+        }
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), (1..=256).collect::<Vec<_>>());
+        assert_eq!(frame_trace::value("batch.events"), 256);
+        assert!((4..256).contains(&frame_trace::value("batch.count")));
+        assert!(frame_trace::value("batch.max") <= 64);
+        assert!((1..256).contains(&foreground_at.get().unwrap()));
+
+        drop(listener);
+        tx.send(progress("acme/a", 257)).unwrap();
+        drop(tx);
+        pump.await;
+        assert_eq!(events.borrow().len(), 256);
+        assert_eq!(frame_trace::value("batch.events"), 257);
+        assert_eq!(frame_trace::value("event.closed"), 1);
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_counts_listener_time_towards_batch_budget(cx: &mut TestAppContext) {
+        use crate::frame_trace;
+
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        for _ in 0..5 {
+            tx.send(CoreEvent::AffinityUpdated).unwrap();
+        }
+        drop(tx);
+
+        frame_trace::enable_for_test();
+        let clock = cx.executor();
+        let pump = cx.update(|cx| {
+            on_core_event(cx, move |_, _| {
+                clock.advance_clock(Duration::from_millis(1))
+            })
+            .detach();
+            spawn_core_event_pump_with_rx(rx, core, cx)
+        });
+        pump.await;
+        assert_eq!(frame_trace::value("batch.events"), 5);
+        assert_eq!(frame_trace::value("batch.max"), 2);
+        assert_eq!(frame_trace::value("batch.count"), 3);
+        assert_eq!(frame_trace::value("event.closed"), 1);
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_commits_prefix_before_mid_batch_lag(cx: &mut TestAppContext) {
+        use crate::stores::{AppStore, DownloadTaskStatus};
+        use yezi_core::models::DownloadState;
+
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let CoreEvent::DownloadProgress(mut terminal) = progress("acme/done", 512) else {
+            unreachable!();
+        };
+        terminal.state = DownloadState::Verified;
+        core.state.downloads.record_progress(&terminal);
+
+        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let (store, pump, listener, resync) = cx.update(|cx| {
+            let store = AppStore::init(cx);
+            let tx = tx.clone();
+            let seen = order.clone();
+            let listener = on_core_event(cx, move |event, _| {
+                let CoreEvent::DownloadProgress(p) = event else {
+                    unreachable!()
+                };
+                seen.borrow_mut().push(p.downloaded_bytes);
+                if p.downloaded_bytes == 1 {
+                    // 在首次 recv 和下一次 try_recv 之间溢出。
+                    tx.send(progress("acme/prefix", 2)).unwrap();
+                    tx.send(progress("ACME/Done", 3)).unwrap();
+                    tx.send(progress("acme/peer", 4)).unwrap();
+                }
+            });
+            let seen = order.clone();
+            let resync = on_resync_snapshot(cx, move |_, cx| {
+                let downloads = &AppStore::global(cx).read(cx).downloads;
+                assert_eq!(downloads.get("acme/prefix").unwrap().downloaded_bytes, 1);
+                assert_eq!(
+                    downloads.get("acme/done").unwrap().status,
+                    DownloadTaskStatus::Completed
+                );
+                seen.borrow_mut().push(0);
+            });
+            (
+                store,
+                spawn_core_event_pump_with_rx(rx, core, cx),
+                listener,
+                resync,
+            )
+        });
+        tx.send(progress("acme/prefix", 1)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(*order.borrow(), [1, 0, 3, 4]);
+        cx.read(|cx| {
+            let downloads = &store.read(cx).downloads;
+            assert_eq!(downloads.get("acme/peer").unwrap().downloaded_bytes, 4);
+            let done = downloads.get("acme/done").unwrap();
+            assert_eq!(done.status, DownloadTaskStatus::Completed);
+            assert_eq!(done.downloaded_bytes, 512);
+        });
+        drop((listener, resync));
+        tx.send(progress("acme/done", 5)).unwrap();
+        drop(tx);
+        pump.await;
+        cx.read(|cx| {
+            assert_eq!(
+                store
+                    .read(cx)
+                    .downloads
+                    .get("acme/done")
+                    .unwrap()
+                    .downloaded_bytes,
+                5
+            )
+        });
     }
 
     #[gpui::test]
