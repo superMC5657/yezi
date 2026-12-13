@@ -6,7 +6,7 @@
 
 ## 背景
 
-`src-tauri/config.toml` 是项目级超参与外部源配置的单一数据源（SSOT）。除需要将散落在前后端常量中的外部域名、仓库坐标与日志配额统一迁入 `config.toml` 外，还需要支持在 `config.toml` 自身声明哪些配置段或字段在编译期锁死（避免在 Rust 代码中硬编码锁定清单），同时在任意字段被主动解锁时仍守住防呆与安全底线。
+`config.toml` 是项目级超参与外部源配置的单一数据源（SSOT）。除需要将散落在前后端常量中的外部域名、仓库坐标与日志配额统一迁入 `config.toml` 外，还需要支持在 `config.toml` 自身声明哪些配置段或字段在编译期锁死（避免在 Rust 代码中硬编码锁定清单），同时在任意字段被主动解锁时仍守住防呆与安全底线。
 
 ## 决策
 
@@ -27,10 +27,10 @@
 
 ### 2. 前后端同源与运行期同步
 
-- 前端通过 `src/config/projectConfig.ts` 直接解析 `src-tauri/config.toml?raw` 生成编译期配置快照 `PROJECT_CONFIG`（零依赖 `services/api/client.ts`，保证演示站 mock 图谱与测试隔离）。
+- 前端通过 `src/config/projectConfig.ts` 直接解析 `config.toml?raw` 生成编译期配置快照 `PROJECT_CONFIG`（零依赖 `services/api/client.ts`，保证演示站 mock 图谱与测试隔离）。
 - 后端提供只读命令 `get_runtime_config`，前端启动时拉取并经 `applyRuntimeConfigOverride` 同步运行期生效字段；各消费点通过运行期 getter 读取，确保在 `config.toml` 解锁并由外部文件覆写后前后端行为保持一致。
 
 ## 后果
 
 - **正面**：编译期锁定范围完全配置化，可在 `config.toml` 中按段或细粒度字段灵活收紧或放开，无需改动 Rust 锁定逻辑；同时保持零硬编码与外部输入的 fail-closed 安全性。
-- **中性**：`src-tauri/config.toml` 作为前后端构建共同输入，新增配置段或路径须在 `src-tauri/src/config.rs` 与 `src/config/projectConfig.ts` 同步覆盖并由各自单测锁定。
+- **中性**：`config.toml` 作为前后端构建共同输入，新增配置段或路径须在 `crates/yezi-net/src/config/` 与 `src/config/projectConfig.ts` 同步覆盖并由各自单测锁定。

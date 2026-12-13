@@ -21,8 +21,8 @@
    - 确保初次安装、弱网或断网启动时能够 0 延迟展示精选应用列表，无白屏阻塞。
 
 3. **客户端同步源与配置对齐**：
-   - `src-tauri/config.toml` 中 `default_source_url` 指向 `https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json`；
-   - `src-tauri/src/config.rs` 内置兜底地址与 `config.toml` 同为该直连 URL（不带镜像前缀）；
+   - `config.toml` 中 `default_source_url` 指向 `https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json`；
+   - `crates/yezi-net/src/config/` 内置兜底地址与 `config.toml` 同为该直连 URL（不带镜像前缀）；
    - 客户端以 ETag 条件协商对该独立仓库做增量同步。
 
 4. **清单 CI 归属隔离**：

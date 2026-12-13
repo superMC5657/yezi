@@ -1,6 +1,6 @@
 # ADR-0001: 采用 Tauri 2 与 React 19 + Fluent 矢量图标架构
 
-- **状态**: Accepted
+- **状态**: Accepted（稳定版 Tauri 壳；与 GPUI 原生壳共用分层核心并存，见 [ADR-0036](0036-gpui-native-frontend-architecture.md)、[ADR-0037](0037-unified-core-workspace-and-layered-crates.md)）
 - **日期**: 2026-09-03
 - **决策者**: 架构与产品团队
 

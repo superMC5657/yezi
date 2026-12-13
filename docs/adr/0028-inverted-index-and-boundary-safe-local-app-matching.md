@@ -4,7 +4,7 @@
 - 日期：2026-11-16
 - 关联：ADR-0009（独立生态清单仓库）、ADR-0010（规范应用标识）、ADR-0022（「我的应用」合并已安装与更新视图）
 - 落地计划：`.scratch/028-local-app-matcher-v2/`
-- 实现：`src-tauri/src/scanner/`（`registry.rs`、`executable.rs`、`macos.rs`、`display_icon.rs`、`lnk_target.rs`、`types.rs`、`matcher.rs`、`mod.rs`、`version.rs`）、`src-tauri/src/commands/installer_query.rs`、`src-tauri/src/commands/updates_check.rs`、`src/components/AppImportModal.tsx`、`src/demo/handlers/catalog.ts`
+- 实现：`crates/yezi-scanner/src/`（`registry.rs`、`executable.rs`、`macos.rs`、`display_icon.rs`、`lnk_target.rs`、`types.rs`、`matcher.rs`、`mod.rs`、`version.rs`）、`crates/yezi-core/src/services/installer_query.rs`、`crates/yezi-core/src/services/updates_check.rs`、`src/components/AppImportModal.tsx`、`src/demo/handlers/catalog.ts`
 
 ## 1. 背景
 
@@ -64,4 +64,4 @@
 
 ## 4. 验证
 
-`src-tauri/src/scanner/matcher_eval_tests.rs` 在真实 `catalog.json` 上锁定三条基准：常见非收录软件（Miniconda、WPS、Visual Studio、Factorio、Twitch、AnyDesk、1Password、Postman、Firefox、Docker Desktop、官方 7-Zip 等）零误报；带版本号、作用域标注、Squirrel 目录与中文名的真实安装形态全部召回且 VS Code/VSCodium、Notepad++/Notepad Next 并存不串；400 条注册表快照对全库匹配结果稳定且在 100ms 内完成。
+`crates/yezi-scanner/src/matcher_eval_tests.rs` 在真实 `catalog.json` 上锁定三条基准：常见非收录软件（Miniconda、WPS、Visual Studio、Factorio、Twitch、AnyDesk、1Password、Postman、Firefox、Docker Desktop、官方 7-Zip 等）零误报；带版本号、作用域标注、Squirrel 目录与中文名的真实安装形态全部召回且 VS Code/VSCodium、Notepad++/Notepad Next 并存不串；400 条注册表快照对全库匹配结果稳定且在 100ms 内完成。

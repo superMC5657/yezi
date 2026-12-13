@@ -1,4 +1,4 @@
-# ADR-0035: 统一安装与原位更新引擎（`src-tauri/src/installer/`）
+# ADR-0035: 统一安装与原位更新引擎（`crates/yezi-desktop/src/installer/`）
 
 - **状态**: 已采纳
 - **日期**: 2026-12-06
@@ -16,9 +16,9 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 ## 决策
 
-### 1. 单组件收口架构（`src-tauri/src/installer/`）
+### 1. 单组件收口架构（`crates/yezi-desktop/src/installer/`）
 
-将安装、原位更新、卸载与受控下载的领域模型与全部编排收口为单一业务组件 `src-tauri/src/installer/`，外层 `src-tauri/src/commands/installer_*.rs` 仅承担 IPC 参数归一与错误字符串映射，不持有任何安装域分支逻辑：
+将安装、原位更新、卸载与受控下载的领域模型与全部编排收口为单一业务组件 `crates/yezi-desktop/src/installer/`，外层 `crates/yezi-core/src/services/installer_*.rs` 与 `src-tauri/src/commands.rs` 仅承担参数归一与错误映射，不持有任何安装域分支逻辑：
 - **`InstallEngine`（`engine.rs`）**：统一入口 `install_or_update` 与 `uninstall`，维护大小写归一的并发操作互斥锁 `InstallLockRegistry`，并向前端暴露 `mode: "install" | "update" | "auto"`。
 - **规划引擎（`plan.rs`）**：纯函数管线 `inspect_existing_layout` → `select_asset_for_plan` → `resolve_exe_disposition` → `build_install_plan`，决定安装策略、目标作用域与资产形态约束。
 - **原子原位与便携执行（`inplace.rs`、`portable.rs`）**：承接文件级原子替换、归档内单文件精确提取、外部独立目录安全覆盖与自管便携目录清单差分。

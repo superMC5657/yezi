@@ -103,7 +103,7 @@ Signing in with GitHub is optional and uses Device Flow. It raises API rate limi
 
 ## Build from source
 
-Requires [Node.js](https://nodejs.org/) (>= 18), [pnpm](https://pnpm.io/) (>= 9), [Rust](https://rustup.rs/) (>= 1.77), and your platform's C++ / WebKitGTK build tools.
+Requires [Node.js](https://nodejs.org/) (>= 18), [pnpm](https://pnpm.io/) (>= 9), [Rust](https://rustup.rs/) (>= 1.92), and your platform's C++ / WebKitGTK build tools.
 
 ```sh
 pnpm install

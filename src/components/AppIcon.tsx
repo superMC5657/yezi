@@ -168,7 +168,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
   }, [activeIcon, displaySrc]);
 
   // 真实 Tauri 下远端图标统一由后端落盘后以 data: 渲染：未命中 data: 且未失败时显示占位等待后端；
-  // 后端失败进入退避期后直接定格首字母徽章，不再回退 WebView 直连远端 <img>。
+  // 后端失败进入退避期后直接定格首字母徽章，绝不回退 WebView 直连远端 <img>。
   const realTauri = isRealTauriRuntime();
   const inBackoff = realTauri && isIconInPreloadBackoff(activeIcon);
   // 粘滞记录当前 activeIcon 的后端失败态，避免退避过期后在已挂载状态下退回等待底板

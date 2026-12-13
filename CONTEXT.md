@@ -1,6 +1,6 @@
 # CONTEXT.md: YeZi 领域模型与核心契约
 
-本项目为 **YeZi**，一个基于 **Tauri 2 + Rust + React 19** 构建的轻量级跨平台开源应用商店（界面以 Linear 去彩单色为主，Fluent 仅指 `lucide-react` 矢量图标体系，不要求 Acrylic/品牌蓝）。
+本项目为 **YeZi**，一个轻量级跨平台开源应用商店：同一套 Rust 分层核心（`crates/`，见 ADR-0037）之上并存两个桌面壳——稳定版 **Tauri 2 + React 19**（`src-tauri/` + `src/`）与原生预览版 **GPUI**（`crates/yezi-gpui`，见 ADR-0036）。界面以 Linear 去彩单色为主，Fluent 仅指矢量图标体系（React 壳为 `lucide-react`，GPUI 壳为内嵌单色 SVG `YeziAssets`），不要求 Acrylic/品牌蓝。
 
 ---
 
@@ -35,7 +35,7 @@
 | **存量应用管理** | `External App Management` | 多源扫描操作系统已安装软件、内置便携目录、自定义扫描目录与零子进程发现的 Node 全局包，经倒排索引与边界打分匹配并归并多来源候选，用户核对后一键纳入管理并接管桌面或包管理器全生命周期更新（ADR-0028、ADR-0033）。 | 软件扫描、外部导入、应用纳管 |
 | **自定义扫描路径** | `Custom Scan Paths` (`custom_scan_dirs`) | 用户添加的本地目录列表（至多 20 项，拒绝根目录、系统关键目录与网络路径），存量扫描按 Node 全局目录 / 单应用目录 / 多应用父目录 / 裸 CLI 目录四种摆放形态识别其中的应用；内置便携目录是独立扫描源，不计入其中（ADR-0033）。 | 自定义扫描目录、扫描范围、自定义路径 |
 | **Node 全局包** | `Node Global Package` | 由 npm / pnpm / yarn / bun 全局安装、经零子进程发现的包（`install_method` 为对应包管理器名）；纳管后由所属包管理器在其自身全局目录内升级与卸载，以终端启动其 CLI（ADR-0033）。 | npm 应用、全局 CLI、Node 包管理器应用 |
-| **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用 `lucide-react` 与单色矢量 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，整体遵循 D4 Linear 去彩单色规范。 | 功能Emoji、彩色贴图、图标库 |
+| **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用单色矢量图标并遵循 D4 Linear 去彩单色规范：React 壳为 `lucide-react` 与单色 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，GPUI 壳为内嵌单色 SVG 资产 `YeziAssets`。 | 功能Emoji、彩色贴图、图标库 |
 | **主机配额指示器** | `Host Quota Indicator` | 各托管平台 API 调用配额的监听机制：后端解析限流头并广播 `yezi://quota-updated`。 | 配额胶囊、限流状态 |
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
 | **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
@@ -100,7 +100,7 @@
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
 4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
-   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）。
+   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `crates/yezi-gpui/src/theme/palette.rs` 为唯一真源。
    - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:

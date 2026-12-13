@@ -103,7 +103,7 @@ GitHub 登录是可选的，通过 Device Flow 完成，用于提升 API 配额�
 
 ## 从源码构建
 
-需要 [Node.js](https://nodejs.org/)（>= 18）、[pnpm](https://pnpm.io/)（>= 9）、[Rust](https://rustup.rs/)（>= 1.77），以及对应平台的 C++ / WebKitGTK 构建依赖。
+需要 [Node.js](https://nodejs.org/)（>= 18）、[pnpm](https://pnpm.io/)（>= 9）、[Rust](https://rustup.rs/)（>= 1.92），以及对应平台的 C++ / WebKitGTK 构建依赖。
 
 ```sh
 pnpm install

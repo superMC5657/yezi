@@ -4,7 +4,7 @@
 - 日期：2026-11-20
 - 关联：CONTEXT.md（D1 纯粹开源、D2 零服务器成本、D4 Linear 去彩单色界面）、ADR-0009（独立生态清单仓库）、ADR-0010（规范应用标识）、ADR-0023（可解释本地推荐）、ADR-0024（亲和度词袋 IDF 与种子相似度）、ADR-0031（修订本 ADR §2.3 的相似度公式与排序）
 - 落地计划：`.scratch/039-feature-similar-and-alternatives/`
-- 实现：`src-tauri/src/github/alternatives.rs`、`src-tauri/src/github/models.rs`、`src-tauri/src/github/catalog_feed_score.rs`、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/recommend/`、`src-tauri/src/commands/catalog_detail.rs`、`src-tauri/src/db/schema.rs`、`src-tauri/src/db/catalog.rs`、`src/components/AppDetailModal/SimilarAppsSection.tsx`、`src/components/AppDetailModal/Header.tsx`、`src/views/SearchResultsView.tsx`、`src/demo/alternatives.ts`
+- 实现：`crates/yezi-model/src/alternatives.rs`、`crates/yezi-model/src/models.rs`、`crates/yezi-catalog/src/github/catalog_service/`、`crates/yezi-catalog/src/recommend/`、`crates/yezi-core/src/services/catalog_detail.rs`、`crates/yezi-db/src/schema.rs`、`crates/yezi-db/src/catalog.rs`、`src/components/AppDetailModal/SimilarAppsSection.tsx`、`src/components/AppDetailModal/Header.tsx`、`src/views/SearchResultsView.tsx`、`src/demo/alternatives.ts`
 
 ## 1. 背景
 
@@ -17,7 +17,7 @@
 
 ### 2.1 D1 纯粹开源边界与商业平替元数据隔离
 
-- `CatalogItem.alternatives` 与客户端内置静态映射 `src-tauri/src/github/alternatives.rs`（`builtin_alternatives_for`）中的商业/闭源软件名称**仅作为搜索关键词与可解释平替提示标签**附着在已通过 D1 门禁的开源应用元数据上。
+- `CatalogItem.alternatives` 与客户端内置静态映射 `crates/yezi-model/src/alternatives.rs`（`builtin_alternatives_for`）中的商业/闭源软件名称**仅作为搜索关键词与可解释平替提示标签**附着在已通过 D1 门禁的开源应用元数据上。
 - **绝不**将商业闭源软件作为可安装条目写入 `catalog_apps`、`custom_apps`、精选货架或相似推荐结果。
 - 为向后兼容独立生态仓 `yezi-catalog` 的 `catalog.json` 结构：`CatalogItem.alternatives` 与 `AppCore.alternatives` 均声明 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`，`catalog_apps` 通过幂等补列 `alternatives_json` 持久化远端补充的字段；客户端通过 `resolved_alternatives` 将上游清单与内置映射按大小写不敏感去重并集生效。
 

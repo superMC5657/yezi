@@ -12,7 +12,7 @@
 
 ## 2. Key 归一（小写，读写同源）
 
-- 前端 `buildTrendsCacheKey(board, opts)=board|lang|cat`（`src/services/trends/cache.ts`）与后端 `build_trends_cache_key` / `build_doforce_cache_key`（`src-tauri/src/trends/service.rs`）统一按 `trim().to_ascii_lowercase()` 生成三段缓存键，各榜仓 ID 经 `canonical_app_id` 归一化为小写 `owner/repo`。
+- 前端 `buildTrendsCacheKey(board, opts)=board|lang|cat`（`src/services/trends/cache.ts`）与后端 `build_trends_cache_key` / `build_doforce_cache_key`（`crates/yezi-catalog/src/trends/service.rs`）统一按 `trim().to_ascii_lowercase()` 生成三段缓存键，各榜仓 ID 经 `canonical_app_id` 归一化为小写 `owner/repo`。
 
 ## 3. TTL / 抖动 / 清扫双档
 
