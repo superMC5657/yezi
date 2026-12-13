@@ -825,7 +825,7 @@ mod tests {
     #[tokio::test]
     async fn http_401_revokes_oauth_token_before_emitting_oauth_expired() {
         let dir = tempfile::tempdir().unwrap();
-        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), true)).unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
 
         {
             let db = rt.state.db().unwrap();
