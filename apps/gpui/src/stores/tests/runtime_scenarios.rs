@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::AppCard;
+use crate::frame_trace;
 use crate::shell::MainShellView;
 use crate::views::installed::manage_model::{
     build_rules_map, build_updates_map, select_updatable_installed,
@@ -25,7 +26,9 @@ fn s1_catalog_and_cards(cx: &mut TestAppContext) {
         });
     };
     bind();
+    frame_trace::reset();
     bind();
+    report("S1.bind");
 
     for _ in 0..10 {
         window.update(|window, cx| {
@@ -38,6 +41,7 @@ fn s1_catalog_and_cards(cx: &mut TestAppContext) {
         );
     }
 
+    report("S1.draw");
     store.update(&mut window, |s, cx| {
         let mut replacement = catalog();
         replacement[2] = make_summary("acme/app2", &["linux"]);
@@ -47,6 +51,7 @@ fn s1_catalog_and_cards(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut window);
+    report("S1.replace");
     store.read_with(&window, |s, _| {
         assert_eq!(s.full_merged_catalog_apps().len(), 1_000);
         assert!(s.catalog.find_by_id("acme/app998").is_none());
@@ -85,6 +90,7 @@ fn main_window(
     cx: &mut TestAppContext,
     route: ViewType,
 ) -> (VisualTestContext, Entity<AppStore>, Entity<MainShellView>) {
+    frame_trace::init();
     let (store, shell, handle) = cx.update(|cx| {
         crate::window::init_components(cx);
         Locale::init(cx, Locale::EnUs);
@@ -141,6 +147,13 @@ fn main_window(
     (window, store, shell)
 }
 
+fn report(phase: &str) {
+    if frame_trace::enabled() {
+        eprintln!("{phase} {}", frame_trace::report());
+    }
+    frame_trace::reset();
+}
+
 fn draw(window: &mut VisualTestContext) {
     window.run_until_parked();
     window.update(|window, cx| window.draw(cx).clear(cx));
@@ -177,6 +190,7 @@ fn s2_background_progress(cx: &mut TestAppContext) {
 
     window.simulate_keystrokes(SEARCH);
     draw(&mut window);
+    frame_trace::reset();
     for i in 1..=256 {
         tx.send(CoreEvent::DownloadProgress(DownloadProgressPayload {
             task_id: format!("acme/app{}", i % 2),
@@ -192,6 +206,7 @@ fn s2_background_progress(cx: &mut TestAppContext) {
     drop(tx);
     window.simulate_input("abc");
     draw(&mut window);
+    report("S2.progress");
     assert_eq!(*seen.borrow(), (1..=256).collect::<Vec<_>>());
     cx.read(|cx| {
         let titlebar = shell.read(cx).titlebar().read(cx);
@@ -204,6 +219,7 @@ fn s2_background_progress(cx: &mut TestAppContext) {
 
     store.update(&mut window, |s, cx| s.navigate(ViewType::Latest, cx));
     draw(&mut window);
+    report("S2.return");
 }
 
 #[gpui::test]
@@ -224,6 +240,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
             toasts.read_with(&window, |s, _| s.current().unwrap().id),
             id
         );
+        frame_trace::reset();
         if auto {
             cx.executor()
                 .advance_clock(toast_duration(NoticeTone::Info));
@@ -231,6 +248,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
             assert!(toasts.update(&mut window, |s, cx| s.dismiss(id, cx)));
         }
         draw(&mut window);
+        report(if auto { "S3.auto" } else { "S3.dismiss" });
         assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
     }
 
@@ -264,6 +282,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         detail.clone()
     });
 
+    report("S3.detail");
     const IMAGE: &str = "https://example.invalid/fixture.png";
     detail.update(&mut window, |modal, cx| {
         let detail = AppDetail {
@@ -282,6 +301,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         assert!(modal.apply_loaded_detail(modal.req_seq(), detail, cx));
     });
     draw(&mut window);
+    report("S3.readme");
     let image =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons/32x32.png");
     assert!(image.is_file());
@@ -295,6 +315,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     });
     draw(&mut window);
 
+    report("S3.image");
     store.update(&mut window, |s, cx| {
         s.open_modal(OpenModal::ShareBadge { app_id }, cx);
     });
@@ -316,4 +337,5 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         assert!(shell.read(cx).modal_stack(cx).is_empty());
         assert!(search.is_focused(window));
     });
+    report("S3.stack");
 }
