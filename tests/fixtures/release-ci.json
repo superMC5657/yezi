@@ -1,0 +1,8 @@
+[
+  {"databaseId":1,"url":"","event":"pull_request","headBranch":"main","headSha":"abc","conclusion":"success"},
+  {"databaseId":2,"url":"","event":"push","headBranch":"other","headSha":"abc"},
+  {"databaseId":3,"url":"","event":"push","headBranch":"main","headSha":"old"},
+  {"databaseId":4,"url":"","event":"unknown","headBranch":"main","headSha":"abc"},
+  {"databaseId":5,"url":"","event":"workflow_dispatch","headBranch":"main","headSha":"abc","conclusion":"failure"},
+  {"databaseId":6,"url":"","event":"push","headBranch":"main","headSha":"abc","conclusion":"success"}
+]

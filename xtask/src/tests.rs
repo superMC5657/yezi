@@ -24,6 +24,7 @@ use tempfile::TempDir;
 fn icons_bake_matches_baseline_png_dimensions_and_ico_entry_order() {
     let root = repo_root().expect("repo root");
     let baseline_dir = root.join("assets/brand/icons");
+    assert_eq!(root.join(crate::workspace::DESKTOP_ICONS_DIR), baseline_dir);
     let tmp = TempDir::new().expect("temp dir");
 
     bake_icons(&root, tmp.path(), false).expect("bake icons");
@@ -472,7 +473,7 @@ fn latest_json_matches_baseline_node_schema_and_channel_filenames() {
 }
 
 #[test]
-fn bump_updates_workspace_cargo_toml_and_all_three_lock_packages() {
+fn bump_updates_workspace_and_tauri_config() {
     let root = repo_root().expect("repo root");
     let args = BumpArgs {
         version: Some("0.0.0-test".to_string()),
@@ -487,6 +488,13 @@ fn bump_updates_workspace_cargo_toml_and_all_three_lock_packages() {
     assert!(plan.cargo_lock_changed);
     assert!(plan.package_json_changed);
     assert!(plan.tauri_conf_changed);
+    let tauri = std::fs::read_to_string(root.join("apps/tauri/src-tauri/tauri.conf.json")).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(&tauri).unwrap();
+    expected["version"] = serde_json::json!(plan.next);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&plan.tauri_conf_updated).unwrap(),
+        expected
+    );
     assert!(plan.cargo_toml_updated.contains("version = \"0.0.0-test\""));
     assert!(plan
         .package_json_updated

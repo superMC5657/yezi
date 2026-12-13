@@ -1,12 +1,24 @@
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from ci_plan import ALL, passed, plan, select
 
 
 class SelectionTests(unittest.TestCase):
+    def test_gpui_only_pr_runs_packaging_contracts(self):
+        jobs = select(["apps/gpui/src/main.rs"])
+        self.assertEqual(jobs, {"architecture", "gpui"})
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        checks = (workflows / "rust-checks.yml").read_text(encoding="utf-8")
+        self.assertRegex(
+            checks,
+            r"(?m)^\s*if: inputs\.scope == 'gpui' && runner\.os == 'Linux'\s+"
+            r"run: cargo test --locked -p xtask[ \t]*$",
+        )
+
     def test_paths(self):
         gpui = {"architecture", "gpui"}
         tauri = {"architecture", "tauri", "quality"}

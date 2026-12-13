@@ -51,6 +51,8 @@ jobs:
       - name: Frontend Check (lint + typecheck + test)
         run: pnpm check
 
+      - run: node --test scripts/release-ci.test.mjs
+
       - name: Build frontend
         run: pnpm build
 
