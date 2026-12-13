@@ -16,7 +16,7 @@ class SelectionTests(unittest.TestCase):
             ("apps/tauri/src-tauri/src/lib.rs", "tauri"),
             ("apps/tauri/src/main.tsx", "web"),
             ("pnpm-lock.yaml", "web"),
-            ("docs/logging.md", "docs"),
+            ("docs/guides/logging.md", "docs"),
             (".scratch/topic/spec.md", "docs"),
             ("apps/gpui/README.md", "gpui"),
             ("Cargo.lock", "workspace"),

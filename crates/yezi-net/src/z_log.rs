@@ -314,7 +314,7 @@ pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
         level,
         max_single_file_bytes,
         rotation_keep_count,
-        // dev 构建或 `YEZI_LOG=debug`（含 release）均同时输出 Stdout（docs/logging.md §2）。
+        // dev 构建或 `YEZI_LOG=debug`（含 release）均同时输出 Stdout（docs/guides/logging.md §2）。
         cfg!(debug_assertions) || level >= log::LevelFilter::Debug,
     )?;
 
@@ -355,7 +355,7 @@ pub fn short_level(level: log::Level) -> &'static str {
     }
 }
 
-/// 将 Rust 模块路径统一映射为紧凑领域标签（规范标签见 docs/logging.md §3）。
+/// 将 Rust 模块路径统一映射为紧凑领域标签（规范标签见 docs/guides/logging.md §3）。
 pub fn domain_tag(target: &str) -> &str {
     const CRATE_PREFIXES: &[&str] = &[
         "yezi_core::",

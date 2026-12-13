@@ -41,7 +41,7 @@ pub fn matches_affinity_search(query: &str, locale: Locale) -> bool {
     hay.contains(&q)
 }
 
-/// 画像看板的计数项（标签 + `CountBadge`，见 `docs/count-display.md` 形态 A）。
+/// 画像看板的计数项（标签 + `CountBadge`，见 `docs/guides/count-display.md` 形态 A）。
 pub fn affinity_count_items(sum: &AffinityProfileSummary) -> Vec<(&'static str, usize)> {
     vec![
         ("affinity_privacy.label_favorites", sum.favorites_count),

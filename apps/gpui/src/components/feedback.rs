@@ -1,4 +1,4 @@
-//! 五态通知与操作反馈原语（规范：`docs/notifications.md`）。
+//! 五态通知与操作反馈原语（规范：`docs/guides/notifications.md`）。
 //!
 //! 统一覆盖：
 //! - 全局 Toast：`ToastStore` + `ToastLayer`（3800/3800/4500/5000ms、手动关闭、同类去重）
@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// `Toast` 四档自动消失时长（毫秒，对应 `docs/notifications.md`）。
+/// `Toast` 四档自动消失时长（毫秒，对应 `docs/guides/notifications.md`）。
 pub const TOAST_DURATION_INFO_MS: u64 = 3800;
 pub const TOAST_DURATION_SUCCESS_MS: u64 = 3800;
 pub const TOAST_DURATION_WARNING_MS: u64 = 4500;

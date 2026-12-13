@@ -1,4 +1,4 @@
-/** 检查 i18n 文案与源码是否符合数量角标显示规范（`docs/count-display.md`）。 */
+/** 检查 i18n 文案与源码是否符合数量角标显示规范（`docs/guides/count-display.md`）。 */
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';

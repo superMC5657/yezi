@@ -1,4 +1,4 @@
-//! 数量角标原语（规范：`docs/count-display.md`）。
+//! 数量角标原语（规范：`docs/guides/count-display.md`）。
 //!
 //! 全站唯一合法的数量角标容器，严禁在视图内自造 `*-count` / `*-pill` 样式或括号计数。
 

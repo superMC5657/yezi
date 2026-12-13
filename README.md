@@ -121,7 +121,7 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/).
+Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), [development guides](docs/README.md), and [ADRs](docs/adr/).
 
 ## License
 

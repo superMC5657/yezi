@@ -38,7 +38,7 @@ impl Default for YeziRadii {
     }
 }
 
-/// 通知与操作反馈四档语义（对应 `docs/notifications.md`）。
+/// 通知与操作反馈四档语义（对应 `docs/guides/notifications.md`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoticeTone {
     Info,

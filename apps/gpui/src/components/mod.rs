@@ -322,7 +322,7 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "docs/count-display.md static guard failed:\n{}",
+            "docs/guides/count-display.md static guard failed:\n{}",
             violations.join("\n")
         );
     }

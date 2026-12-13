@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn locales_have_no_parenthesized_count_placeholders() {
-        // 守护 docs/count-display.md「禁止括号计数」。
+        // 守护 docs/guides/count-display.md「禁止括号计数」。
         let non_count_whitelist: BTreeSet<&str> = ["arch"].into_iter().collect();
 
         for (lang, raw) in [("zh-CN", ZH_CN_RAW), ("en-US", EN_US_RAW)] {
@@ -418,7 +418,7 @@ mod tests {
             }
             assert!(
                 offenders.is_empty(),
-                "{lang} contains parenthesized count copy forbidden by docs/count-display.md: {offenders:?}"
+                "{lang} contains parenthesized count copy forbidden by docs/guides/count-display.md: {offenders:?}"
             );
         }
     }
