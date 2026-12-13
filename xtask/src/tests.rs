@@ -27,7 +27,7 @@ fn icons_bake_matches_baseline_png_dimensions_and_ico_entry_order() {
     assert_eq!(root.join(crate::workspace::DESKTOP_ICONS_DIR), baseline_dir);
     let tmp = TempDir::new().expect("temp dir");
 
-    bake_icons(&root, tmp.path(), false).expect("bake icons");
+    bake_icons(&root.join("assets/brand"), tmp.path(), false).expect("bake icons");
 
     for spec in DESKTOP_PNG_SPECS {
         let generated = tmp.path().join(spec.filename);

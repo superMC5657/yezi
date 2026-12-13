@@ -141,7 +141,7 @@ pub fn run(args: IconsArgs) -> Result<()> {
     let icons_dir = args
         .output_dir
         .unwrap_or_else(|| root.join(DESKTOP_ICONS_DIR));
-    bake_icons(&root, &icons_dir, args.svg_only)
+    bake_icons(&root.join("assets/brand"), &icons_dir, args.svg_only)
 }
 
 pub fn bake_icons(source_dir: &Path, output_dir: &Path, svg_only: bool) -> Result<()> {

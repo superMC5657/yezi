@@ -1,5 +1,5 @@
 import React from 'react';
-import brandIconUrl from '../../../../app-icon-small.svg';
+import brandIconUrl from '../../../../assets/brand/app-icon-small.svg';
 
 interface BrandLogoProps {
   size?: number;

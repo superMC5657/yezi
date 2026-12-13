@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Bake brand icons (PNGs, multi-size icon.ico, icon.icns) from root SVGs into assets/brand/icons/.
+    /// Bake brand icons (PNGs, multi-size icon.ico, icon.icns) from assets/brand SVGs into assets/brand/icons/.
     Icons(icons::IconsArgs),
     /// Sign an artifact with TAURI_SIGNING_PRIVATE_KEY (base64 minisign secret key).
     Sign(sign::SignArgs),
