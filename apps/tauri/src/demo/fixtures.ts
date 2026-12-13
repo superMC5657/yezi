@@ -8,7 +8,7 @@ import type {
   UpdateItem,
   UpdateRule,
 } from '../types';
-import catalogRaw from '../../../../catalog.json';
+import catalogRaw from '../../../../assets/data/catalog.json';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { resolveAlternatives } from './alternatives';
 import { DEMO_TREND_SNAPSHOT, type DemoTrendRow } from './trendSnapshot';

@@ -176,8 +176,9 @@ fn test_clean_display_icon() {
 
 #[test]
 fn test_match_expanded_apps_from_catalog() {
-    let catalog: Vec<CatalogItem> = serde_json::from_str(include_str!("../../../catalog.json"))
-        .expect("failed to parse root catalog.json");
+    let catalog: Vec<CatalogItem> =
+        serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
+            .expect("failed to parse assets/data/catalog.json");
     let scanned = vec![
         ScannedRawApp {
             display_name: "qBittorrent".to_string(),
@@ -638,8 +639,9 @@ fn test_resolve_installed_app_path_real() {
 #[ignore = "benchmark/exploratory scan on local host, runs across all catalog items"]
 #[test]
 fn test_batch_detect_catalog_apps() {
-    let catalog: Vec<CatalogItem> = serde_json::from_str(include_str!("../../../catalog.json"))
-        .expect("failed to parse root catalog.json");
+    let catalog: Vec<CatalogItem> =
+        serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
+            .expect("failed to parse assets/data/catalog.json");
     let mut detected = Vec::new();
     for cat in &catalog {
         if let Some(path) =

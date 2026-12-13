@@ -17,7 +17,7 @@
    - 生态仓库独立管理 `catalog.json`、保鲜定时任务 CI、PR 准入格式自动化校验流与社区贡献规范（`CONTRIBUTING.md`）。
 
 2. **客户端离线种子兜底（Offline Seed Fallback）**：
-   - 客户端仓库根目录维护随包打包的 `catalog.json` 离线种子；
+   - 客户端仓库维护随包打包的 `assets/data/catalog.json` 离线种子；
    - 确保初次安装、弱网或断网启动时能够 0 延迟展示精选应用列表，无白屏阻塞。
 
 3. **客户端同步源与配置对齐**：
