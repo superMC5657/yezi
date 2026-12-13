@@ -1,6 +1,6 @@
 # CONTEXT.md: YeZi 领域模型与核心契约
 
-本项目为 **YeZi**，一个轻量级跨平台开源应用商店：同一套 Rust 分层核心（`crates/`，见 ADR-0037）之上并存两个桌面壳——稳定版 **Tauri 2 + React 19**（`src-tauri/` + `src/`）与原生预览版 **GPUI**（`crates/yezi-gpui`，见 ADR-0036）。界面以 Linear 去彩单色为主，Fluent 仅指矢量图标体系（React 壳为 `lucide-react`，GPUI 壳为内嵌单色 SVG `YeziAssets`），不要求 Acrylic/品牌蓝。
+本项目为 **YeZi**，一个轻量级跨平台开源应用商店：同一套 Rust 分层核心（`crates/`，见 ADR-0037）之上并存两个桌面壳——稳定版 **Tauri 2 + React 19**（`src-tauri/` + `src/`）与原生预览版 **GPUI**（`apps/gpui`，见 ADR-0036）。界面以 Linear 去彩单色为主，Fluent 仅指矢量图标体系（React 壳为 `lucide-react`，GPUI 壳为内嵌单色 SVG `YeziAssets`），不要求 Acrylic/品牌蓝。
 
 ---
 
@@ -100,7 +100,7 @@
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
 4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
-   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `crates/yezi-gpui/src/theme/palette.rs` 为唯一真源。
+   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `apps/gpui/src/theme/palette.rs` 为唯一真源。
    - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:

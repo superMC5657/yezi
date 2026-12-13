@@ -1,6 +1,6 @@
 # 通知与操作反馈规范
 
-界面中所有「操作后的结果通知、状态提示与异常反馈」只允许使用以下五种形态。下表组件名以 React 壳为例；GPUI 壳的同名原语（`ToastStore` / `ToastLayer`、`FeedbackState` / `InlineNotice`、`StatusBanner`、`InlineConfirmButton`）与四档 `NoticeTone` 实现于 [feedback.rs](../crates/yezi-gpui/src/components/feedback.rs) 与 [palette.rs](../crates/yezi-gpui/src/theme/palette.rs)。选型只看一个核心问题：**用户的视线当前停留在哪里，以及这个状态是否需要持续存在或人工决策？**
+界面中所有「操作后的结果通知、状态提示与异常反馈」只允许使用以下五种形态。下表组件名以 React 壳为例；GPUI 壳的同名原语（`ToastStore` / `ToastLayer`、`FeedbackState` / `InlineNotice`、`StatusBanner`、`InlineConfirmButton`）与四档 `NoticeTone` 实现于 [feedback.rs](../apps/gpui/src/components/feedback.rs) 与 [palette.rs](../apps/gpui/src/theme/palette.rs)。选型只看一个核心问题：**用户的视线当前停留在哪里，以及这个状态是否需要持续存在或人工决策？**
 
 | 形态 | 适用场景 | 组件 / 入口 | 字体与色彩规则 |
 | :--- | :--- | :--- | :--- |
