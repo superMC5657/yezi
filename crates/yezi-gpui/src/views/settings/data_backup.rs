@@ -550,6 +550,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
         let core = CoreRuntime::bootstrap(opts).unwrap();
 
         core.state
