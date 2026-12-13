@@ -343,11 +343,11 @@ impl Render for CategoriesView {
         }
 
         // 单分类详情态
-        let by_id = build_apps_by_id(&filtered_apps);
+        let store = self.app_store.read(cx);
         let visible_apps: Vec<AppSummary> = self
             .paged_ids
             .iter()
-            .filter_map(|id| by_id.get(id).cloned())
+            .filter_map(|id| self.candidates.lookup(store, id).cloned())
             .collect();
         let settled = !self.loading && !self.error;
         let show_empty = platform_empty || (settled && !self.has_more && visible_apps.is_empty());

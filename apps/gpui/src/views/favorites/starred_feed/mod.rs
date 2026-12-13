@@ -97,6 +97,7 @@ impl StarredFeed {
                     .library
                     .oauth_user
                     .as_ref()
+                    .filter(|u| !u.is_expired)
                     .map(|u| u.login.to_ascii_lowercase());
                 if let Some(ref qk) = this.query_key {
                     if is_private_starred_key(qk) {
@@ -121,6 +122,7 @@ impl StarredFeed {
                 .library
                 .oauth_user
                 .as_ref()
+                .filter(|u| !u.is_expired)
                 .map(|u| u.login.to_ascii_lowercase());
             if let Some(ref qk) = this.query_key {
                 if is_private_starred_key(qk) {
@@ -130,7 +132,9 @@ impl StarredFeed {
                     }
                 }
             }
-            cx.notify();
+            if this.active {
+                cx.notify();
+            }
         });
 
         let mut feed = Self {
@@ -190,6 +194,7 @@ impl StarredFeed {
 
     fn clear_active_private_view(&mut self, cx: &mut Context<Self>) {
         self.query_gen = self.query_gen.wrapping_add(1);
+        self.begin_icon_gate(cx);
         self.active_target = None;
         self.query_key = None;
         self.rows.clear();

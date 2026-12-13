@@ -8,10 +8,9 @@ use crate::components::{
     SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
-use crate::stores::{
-    build_apps_by_id, select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType,
-};
+use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, Context, Entity, InteractiveElement as _,
     IntoElement, ListSizingBehavior, ParentElement as _, Render, SharedString, Styled as _,
@@ -68,19 +67,6 @@ pub fn compute_window_platform_counts(
     select_platform_counts(&rows, resolved_other_ids)
 }
 
-/// 构造传给后端 `get_latest_catalog_apps` 的 `allowed_ids`：空选择时返回 `Some(vec![])`（绝不传 `None`）。
-pub fn allowed_ids_for_store(store: &AppStore) -> (Vec<String>, String) {
-    let mut ids: Vec<String> = store
-        .catalog_platform_filtered_apps()
-        .into_iter()
-        .map(|a| a.core.id.to_lowercase())
-        .collect();
-    ids.sort();
-    ids.dedup();
-    let sig = ids.join("\n");
-    (ids, sig)
-}
-
 pub struct LatestView {
     app_store: Entity<AppStore>,
     active_window: LatestTimeWindow,
@@ -92,36 +78,23 @@ pub struct LatestView {
     matched_ids: Option<Vec<String>>,
     next_page: u32,
     gen_seq: u64,
-    last_allowed_sig: String,
-    was_route_active: bool,
+    candidates: RouteCandidates,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl LatestView {
     pub fn new(app_store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sub_store = cx.observe(&app_store, |this, store, cx| {
-            this.on_store_changed(store, cx);
+        let sub_store = cx.observe(&app_store, |this, _, cx| {
+            crate::frame_trace::count("observe.latest");
+            this.sync_route(cx);
         });
         let sub_ev = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
-            AppEvent::CatalogSynced => {
-                let is_active = this.app_store.read(cx).current_view() == ViewType::Latest;
-                if is_active {
-                    this.reset_and_fetch(cx);
-                }
-            }
             AppEvent::ViewNearBottom { view } if *view == ViewType::Latest => {
                 this.on_near_bottom(cx);
             }
             _ => {}
         });
-
-        let (is_active, sig) = {
-            let s = app_store.read(cx);
-            crate::frame_trace::count("filter.latest");
-            let (_, sig) = allowed_ids_for_store(s);
-            (s.current_view() == ViewType::Latest, sig)
-        };
 
         let mut view = Self {
             app_store,
@@ -134,15 +107,12 @@ impl LatestView {
             matched_ids: None,
             next_page: 2,
             gen_seq: 0,
-            last_allowed_sig: sig,
-            was_route_active: is_active,
+            candidates: RouteCandidates::default(),
             last_reported_counts: None,
             _subscriptions: vec![sub_store, sub_ev],
         };
 
-        if is_active {
-            view.reset_and_fetch(cx);
-        }
+        view.sync_route(cx);
         view
     }
 
@@ -202,15 +172,21 @@ impl LatestView {
     }
 
     fn request_page(&mut self, win: LatestTimeWindow, page: u32, gen: u64, cx: &mut Context<Self>) {
+        if ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Latest {
+            return;
+        }
         crate::frame_trace::count("request.latest");
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             self.loading = false;
             cx.notify();
             return;
         };
-        crate::frame_trace::count("filter.latest");
-        let (allowed_ids, sig) = allowed_ids_for_store(self.app_store.read(cx));
-        self.last_allowed_sig = sig;
+        let allowed_ids = self
+            .app_store
+            .read(cx)
+            .allowed_catalog_ids()
+            .as_ref()
+            .clone();
         self.loading = true;
         self.error = false;
         cx.notify();
@@ -307,26 +283,18 @@ impl LatestView {
         icon_store.update(cx, |ic, cx| ic.queue_row_icons(&rows, cx));
     }
 
-    fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
-        crate::frame_trace::count("observe.latest");
-        let (is_active, sig) = {
-            let s = store.read(cx);
-            crate::frame_trace::count("filter.latest");
-            let (_, sig) = allowed_ids_for_store(s);
-            (s.current_view() == ViewType::Latest, sig)
-        };
-        let became_active = !self.was_route_active && is_active;
-        self.was_route_active = is_active;
-
-        if !is_active {
-            self.last_reported_counts = None;
-            return;
-        }
-
-        if became_active || sig != self.last_allowed_sig {
-            self.reset_and_fetch(cx);
-        } else {
-            self.sync_sidebar_counts(cx);
+    fn sync_route(&mut self, cx: &mut Context<Self>) {
+        match self
+            .candidates
+            .sync(ViewRoute::Latest, self.app_store.read(cx))
+        {
+            RouteChange::Entered | RouteChange::Changed => self.reset_and_fetch(cx),
+            RouteChange::Left => {
+                self.last_reported_counts = None;
+                self.gen_seq = self.gen_seq.wrapping_add(1);
+                self.loading = false;
+            }
+            RouteChange::Inactive | RouteChange::Unchanged => {}
         }
     }
 }
@@ -339,24 +307,16 @@ impl Render for LatestView {
 
         let (platform_empty, visible_apps) = {
             let s = self.app_store.read(cx);
-            let filtered = s.catalog_platform_filtered_apps();
-            let by_id = build_apps_by_id(&filtered);
-            let rows: Vec<AppSummary> = if self.matched_ids.is_some() {
-                self.fetched_apps
-                    .iter()
-                    .map(|a| {
-                        by_id
-                            .get(&canonical_lookup_id(&a.core.id))
-                            .cloned()
-                            .unwrap_or_else(|| a.clone())
-                    })
-                    .collect()
-            } else {
-                self.fetched_apps
-                    .iter()
-                    .filter_map(|a| by_id.get(&canonical_lookup_id(&a.core.id)).cloned())
-                    .collect()
-            };
+            let rows: Vec<AppSummary> = self
+                .fetched_apps
+                .iter()
+                .filter_map(|row| {
+                    self.candidates
+                        .lookup(s, &canonical_lookup_id(&row.core.id))
+                        .or_else(|| self.matched_ids.is_some().then_some(row))
+                        .cloned()
+                })
+                .collect();
             (s.platform_filter.is_empty(), rows)
         };
 
@@ -634,6 +594,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn allowed_ids_follow_platform_changes_and_same_length_replacements(cx: &mut TestAppContext) {
+        use crate::stores::PlatformId;
+        let store = cx.update(AppStore::init);
+        store.update(cx, |s, cx| {
+            s.catalog.set_full_catalog_apps(vec![
+                sample_summary("acme/z", vec![], None),
+                sample_summary("Acme/A", vec!["windows"], None),
+                sample_summary("acme/a", vec!["windows"], None),
+            ]);
+            s.set_selected_platforms(BTreeSet::from([PlatformId::Windows]), cx);
+            assert_eq!(s.allowed_catalog_ids().as_slice(), ["acme/a", "acme/z"]);
+            s.confirm_platform_other_ids(&["acme/z".into()], cx);
+            assert_eq!(s.allowed_catalog_ids().as_slice(), ["acme/a"]);
+            s.apply_detail_write_through(
+                &yezi_core::models::AppDetail {
+                    core: sample_summary("acme/a", vec!["linux"], None).core,
+                    changelog: String::new(),
+                    readme_markdown: String::new(),
+                    readme_variants: None,
+                    releases: vec![],
+                    cached_at: None,
+                    is_stale: None,
+                    is_private: false,
+                },
+                cx,
+            );
+            assert!(s.allowed_catalog_ids().is_empty());
+            s.catalog.set_full_catalog_apps(vec![
+                sample_summary("acme/b", vec!["linux"], None),
+                sample_summary("acme/c", vec!["windows"], None),
+                sample_summary("acme/z", vec![], None),
+            ]);
+            assert_eq!(s.allowed_catalog_ids().as_slice(), ["acme/c"]);
+            s.set_selected_platforms(BTreeSet::from([PlatformId::Other]), cx);
+            assert_eq!(s.allowed_catalog_ids().as_slice(), ["acme/z"]);
+        });
+    }
+
+    #[gpui::test]
     fn latest_view_title_badge_matches_backend_total_and_clears_sidebar_on_leave(
         cx: &mut TestAppContext,
     ) {
@@ -730,7 +729,7 @@ mod tests {
 
         cx.read(|cx| {
             let s = store.read(cx);
-            let (allowed, _) = allowed_ids_for_store(s);
+            let allowed = s.allowed_catalog_ids().as_ref().clone();
             let core_res = core
                 .catalog()
                 .get_latest_catalog_apps(LatestWindow::Days7, Some(1), Some(20), Some(allowed))
@@ -748,7 +747,7 @@ mod tests {
         });
         wait_until(cx, |cx| !view.read(cx).loading);
         cx.read(|cx| {
-            let (allowed, _) = allowed_ids_for_store(store.read(cx));
+            let allowed = store.read(cx).allowed_catalog_ids();
             assert!(allowed.is_empty());
             assert_eq!(view.read(cx).total_count(), Some(0));
         });

@@ -15,6 +15,7 @@ use crate::components::{AppCard, AppCardVariant, CountBadge, FilterEmptyState, S
 use crate::i18n::{t, Locale};
 use crate::stores::{AppEvent, AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::ViewRoute;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
@@ -42,7 +43,7 @@ impl SearchResultsView {
             if let AppEvent::ViewNearBottom { view } = event {
                 if *view == ViewType::Home {
                     let s = store.read(cx);
-                    if !s.catalog.search_query.trim().is_empty() {
+                    if ViewRoute::from_store(s) == ViewRoute::HomeSearch {
                         let total_local = s.search_platform_filtered_apps().len();
                         this.on_near_bottom(total_local, cx);
                     }
@@ -75,7 +76,8 @@ impl SearchResultsView {
         cx.defer(move |cx| {
             store.update(cx, |s, cx| {
                 let q = s.catalog.search_query.clone();
-                if s.search.is_searching_local && !q.trim().is_empty() {
+                if s.search.is_searching_local && ViewRoute::from_store(s) == ViewRoute::HomeSearch
+                {
                     s.submit_catalog_search(q, cx);
                 }
             });
@@ -83,25 +85,31 @@ impl SearchResultsView {
     }
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
-        let q = store.read(cx).catalog.search_query.clone();
-        if q != self.last_query {
-            self.last_query = q;
+        let s = store.read(cx);
+        if ViewRoute::from_store(s) != ViewRoute::HomeSearch {
+            if s.catalog.search_query != self.last_query {
+                self.last_query.clear();
+            }
+            return;
+        }
+        if s.catalog.search_query != self.last_query {
+            self.last_query.clone_from(&s.catalog.search_query);
             self.local_visible_count = SEARCH_LOCAL_PAGE;
             Self::kick_pending_local_search(&store, cx);
         }
-        let s = store.read(cx);
-        if s.current_view() == ViewType::Home && !s.catalog.search_query.trim().is_empty() {
-            let local_slice: Vec<_> = s
-                .search_platform_filtered_apps()
-                .into_iter()
-                .take(self.local_visible_count)
-                .collect();
-            if !local_slice.is_empty() {
-                let store_c = store.clone();
-                cx.defer(move |cx| {
+        let local_slice: Vec<_> = store
+            .read(cx)
+            .search_platform_filtered_apps()
+            .into_iter()
+            .take(self.local_visible_count)
+            .collect();
+        if !local_slice.is_empty() {
+            let store_c = store.clone();
+            cx.defer(move |cx| {
+                if ViewRoute::from_store(store_c.read(cx)) == ViewRoute::HomeSearch {
                     queue_row_icons(&store_c, &local_slice, cx);
-                });
-            }
+                }
+            });
         }
         cx.notify();
     }
@@ -434,6 +442,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn account_switch_offscreen_forgets_private_results_and_rejects_late_pages(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::{oauth::OAuthUser, runtime::RuntimeSnapshot};
+        let snapshot = |login: &str| RuntimeSnapshot {
+            downloads: vec![],
+            cached_updates: vec![],
+            host_quotas: vec![],
+            oauth_user: Some(OAuthUser {
+                login: login.into(),
+                avatar_url: String::new(),
+                has_list_scope: true,
+                has_org_scope: true,
+                is_expired: false,
+            }),
+        };
+        let store = cx.update(AppStore::init);
+        let (seq, sid) = store.update(cx, |s, cx| {
+            s.handle_resync_snapshot(&snapshot("alice"), cx);
+            s.set_search_query("demo", cx);
+            let request = s.search.begin_online_search("demo", 1);
+            let private = make_alt_app("alice/demo", "Demo", vec![], vec!["linux"]);
+            s.enrich_cache
+                .record_private_repos(std::slice::from_ref(&private.core.id));
+            s.set_online_apps(vec![private], cx);
+            s.navigate(ViewType::Settings, cx);
+            request
+        });
+        store.update(cx, |s, cx| s.handle_resync_snapshot(&snapshot("bob"), cx));
+        store.read_with(cx, |s, _| {
+            assert!(s.catalog.online_apps.is_empty());
+            assert!(!s.search.should_accept_online_response(seq, Some(&sid)));
+            assert!(!s.search.is_searching_online);
+            assert_eq!(s.catalog.search_query, "demo");
+        });
+    }
+
+    #[gpui::test]
     fn external_search_query_rewrite_triggers_local_search(cx: &mut TestAppContext) {
         let (store, _handle) = cx.update(|cx| {
             gpui_component::init(cx);
@@ -580,6 +626,11 @@ mod tests {
         // 其他视图触底不驱动搜索续拉。
         near_bottom(ViewType::Latest, cx);
         assert_eq!(online_ids(&store, cx).0, 1);
+
+        store.update(cx, |s, cx| s.navigate(ViewType::Settings, cx));
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(online_ids(&store, cx).0, 1);
+        store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
 
         // 搜索页触底：续拉恰好一页。
         near_bottom(ViewType::Home, cx);

@@ -210,11 +210,11 @@ impl AppDetailModal {
                         .oauth_user
                         .as_ref()
                         .is_none_or(|u| u.is_expired);
-                    if logged_out_or_expired {
+                    if logged_out_or_expired || this.detail.as_ref().is_some_and(|d| d.is_private) {
                         this.is_starred = false;
-                        if this.detail.as_ref().is_some_and(|d| d.is_private) {
-                            this.detail = None;
-                        }
+                    }
+                    if this.detail.as_ref().is_some_and(|d| d.is_private) {
+                        this.detail = None;
                     }
                     this.begin_load_for_current(false, cx);
                 }

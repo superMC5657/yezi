@@ -71,6 +71,48 @@ impl ViewRoute {
     }
 }
 
+/// 离屏时丢弃引用，重入直接读取最新候选，不逐条回放离屏期间的变更。
+#[derive(Default)]
+struct RouteCandidates(Option<Rc<Vec<String>>>);
+
+enum RouteChange {
+    Entered,
+    Changed,
+    Unchanged,
+    Left,
+    Inactive,
+}
+
+impl RouteCandidates {
+    fn lookup<'a>(
+        &self,
+        store: &'a AppStore,
+        key: &str,
+    ) -> Option<&'a yezi_core::models::AppSummary> {
+        self.0
+            .as_ref()?
+            .binary_search_by(|id| id.as_str().cmp(key))
+            .ok()?;
+        store.catalog.merged_by_key(key)
+    }
+
+    fn sync(&mut self, route: ViewRoute, store: &AppStore) -> RouteChange {
+        if ViewRoute::from_store(store) != route {
+            return if self.0.take().is_some() {
+                RouteChange::Left
+            } else {
+                RouteChange::Inactive
+            };
+        }
+        let ids = store.allowed_catalog_ids();
+        match self.0.replace(ids.clone()) {
+            None => RouteChange::Entered,
+            Some(prev) if Rc::ptr_eq(&ids, &prev) => RouteChange::Unchanged,
+            Some(_) => RouteChange::Changed,
+        }
+    }
+}
+
 pub type ViewBuilderFn = Rc<dyn Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement>;
 
 /// 集中视图路由器：按 [`ViewRoute`] 注册视图构建器，未注册路由渲染为空容器。

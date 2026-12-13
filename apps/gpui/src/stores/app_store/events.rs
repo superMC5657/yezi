@@ -33,7 +33,8 @@ impl AppStore {
             }
             CoreEvent::OAuthExpired => {
                 self.library.oauth_user = None;
-                self.clear_private_search_cache();
+                self.starred_session.note_login(None);
+                self.clear_private_search_cache(cx);
                 let locale = Locale::current(cx);
                 let msg = t(locale, "toast.github_auth_expired").to_string();
                 self.push_toast_internal(msg, NoticeTone::Warning, cx);
@@ -118,9 +119,7 @@ impl AppStore {
         self.library.updates = snapshot.cached_updates.clone();
         self.library
             .replace_host_quotas(snapshot.host_quotas.clone());
-        self.library.oauth_user = snapshot.oauth_user.clone();
-        self.starred_session
-            .note_login(self.library.oauth_user.as_ref().map(|u| u.login.as_str()));
+        self.apply_oauth_user(snapshot.oauth_user.clone(), cx);
         crate::frame_trace::count("notify.store");
         cx.notify();
     }
@@ -139,7 +138,7 @@ impl AppStore {
             }
             AppEvent::OAuthChanged => {
                 if self.library.oauth_user.is_none() {
-                    self.clear_private_search_cache();
+                    self.clear_private_search_cache(cx);
                 }
                 self.refresh_oauth_user(cx);
                 self.refresh_cached_updates(cx);

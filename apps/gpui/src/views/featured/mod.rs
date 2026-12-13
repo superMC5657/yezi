@@ -26,6 +26,7 @@ use crate::stores::{
     build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, OpenModal, ViewFocus, ViewType,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -60,9 +61,7 @@ pub struct FeaturedView {
     loading: bool,
     failed: bool,
     issued_seq: u64,
-    applied_seq: u64,
-    last_allowed_sig: String,
-    was_route_active: bool,
+    candidates: RouteCandidates,
     dismissed_app_ids: HashSet<String>,
     dismissed_categories: HashSet<String>,
     picker_skipped: bool,
@@ -71,6 +70,7 @@ pub struct FeaturedView {
     interest_empty_error: bool,
     interest_saving: bool,
     debounce_task: Option<Task<()>>,
+    fetch_pending: bool,
     fetch_count_for_test: usize,
     /// 最近浏览列表签名（`app_id@viewed_at`），变化时重绘 `RecentStrip`。
     recent_sig: String,
@@ -85,21 +85,26 @@ impl FeaturedView {
             this.on_store_changed(store, cx);
         });
         let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
-            this.on_app_event(event, cx);
+            if matches!(event, AppEvent::AffinityUpdated) {
+                this.trigger_fetch(cx);
+            }
         });
 
-        let (is_active, allowed_ids, sig) = Self::read_route_and_allowed(app_store.read(cx));
-        let (recent_sig, detail_sig) = Self::read_recent_signatures(app_store.read(cx));
+        let mut candidates = RouteCandidates::default();
+        candidates.sync(ViewRoute::Featured, app_store.read(cx));
+        let (recent_sig, detail_sig) = if candidates.0.is_some() {
+            Self::read_recent_signatures(app_store.read(cx))
+        } else {
+            Default::default()
+        };
         let mut view = Self {
             app_store,
             visit_seed: next_visit_seed(),
             page: None,
-            loading: is_active && !allowed_ids.is_empty(),
+            loading: false,
             failed: false,
             issued_seq: 0,
-            applied_seq: 0,
-            last_allowed_sig: sig,
-            was_route_active: is_active,
+            candidates,
             dismissed_app_ids: HashSet::new(),
             dismissed_categories: HashSet::new(),
             picker_skipped: false,
@@ -108,34 +113,15 @@ impl FeaturedView {
             interest_empty_error: false,
             interest_saving: false,
             debounce_task: None,
+            fetch_pending: false,
             fetch_count_for_test: 0,
             recent_sig,
             detail_sig,
             _subscriptions: vec![sub_store, sub_events],
         };
 
-        if is_active && !allowed_ids.is_empty() {
-            view.trigger_fetch(allowed_ids, cx);
-        }
+        view.trigger_fetch(cx);
         view
-    }
-
-    fn is_featured_route(store: &AppStore) -> bool {
-        store.current_view() == ViewType::Home && store.catalog.search_query.trim().is_empty()
-    }
-
-    fn read_route_and_allowed(store: &AppStore) -> (bool, Vec<String>, String) {
-        crate::frame_trace::count("filter.featured");
-        let active = Self::is_featured_route(store);
-        let mut ids: Vec<String> = store
-            .catalog_platform_filtered_apps()
-            .into_iter()
-            .map(|a| a.core.id.to_lowercase())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        let sig = ids.join("\n");
-        (active, ids, sig)
     }
 
     fn read_recent_signatures(store: &AppStore) -> (String, String) {
@@ -171,7 +157,11 @@ impl FeaturedView {
         if detail_sig != self.detail_sig {
             self.detail_sig = detail_sig;
             let store = store.clone();
-            cx.defer(move |cx| store.update(cx, |s, cx| s.reload_recent_views(cx)));
+            cx.defer(move |cx| {
+                if ViewRoute::from_store(store.read(cx)) == ViewRoute::Featured {
+                    store.update(cx, |s, cx| s.reload_recent_views(cx));
+                }
+            });
         }
         if recent_sig != self.recent_sig {
             self.recent_sig = recent_sig;
@@ -205,13 +195,7 @@ impl FeaturedView {
         self.visit_seed = rotate_visit_seed(self.visit_seed);
         self.dismissed_app_ids.clear();
         self.dismissed_categories.clear();
-        let (_, allowed_ids, sig) = Self::read_route_and_allowed(self.app_store.read(cx));
-        self.last_allowed_sig = sig;
-        if !allowed_ids.is_empty() {
-            self.trigger_fetch(allowed_ids, cx);
-        } else {
-            cx.notify();
-        }
+        self.trigger_fetch(cx);
     }
 
     /// 本地立即剔除负反馈应用或整类货架，同时异步写入后端；失败时回滚并提示。
@@ -266,80 +250,73 @@ impl FeaturedView {
         .detach();
     }
 
-    fn on_app_event(&mut self, event: &AppEvent, cx: &mut Context<Self>) {
-        match event {
-            AppEvent::AffinityUpdated | AppEvent::CatalogSynced => {
-                let (active, allowed_ids, sig) =
-                    Self::read_route_and_allowed(self.app_store.read(cx));
-                self.last_allowed_sig = sig;
-                if active && !allowed_ids.is_empty() {
-                    self.trigger_fetch(allowed_ids, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
         crate::frame_trace::count("observe.featured");
-        let (active, allowed_ids, sig) = Self::read_route_and_allowed(store.read(cx));
-        let became_active = !self.was_route_active && active;
-        self.was_route_active = active;
-        self.sync_recent_strip(&store, cx);
-
-        if !active {
-            self.debounce_task = None;
-            return;
-        }
-
-        if became_active {
-            self.visit_seed = rotate_visit_seed(self.visit_seed);
-            self.dismissed_app_ids.clear();
-            self.dismissed_categories.clear();
-            self.last_allowed_sig = sig;
-            if !allowed_ids.is_empty() {
-                self.trigger_fetch(allowed_ids, cx);
-            } else {
+        match self.candidates.sync(ViewRoute::Featured, store.read(cx)) {
+            RouteChange::Inactive => return,
+            RouteChange::Left => {
+                self.debounce_task = None;
+                self.issued_seq = self.issued_seq.wrapping_add(1);
                 self.loading = false;
-                cx.notify();
-            }
-            return;
-        }
-
-        if sig != self.last_allowed_sig {
-            self.last_allowed_sig = sig;
-            self.debounce_task = None;
-            if allowed_ids.is_empty() {
-                self.loading = false;
-                cx.notify();
                 return;
             }
-            if self.page.is_none() {
-                self.trigger_fetch(allowed_ids, cx);
-            } else {
-                let ids_debounced = allowed_ids;
+            RouteChange::Entered => self.rotate_batch(cx),
+            RouteChange::Changed
+                if self.page.is_some()
+                    && self
+                        .candidates
+                        .0
+                        .as_ref()
+                        .is_some_and(|ids| !ids.is_empty()) =>
+            {
+                self.issued_seq = self.issued_seq.wrapping_add(1);
                 self.debounce_task = Some(cx.spawn(
                     async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                         cx.background_executor()
                             .timer(Duration::from_millis(ALLOWED_IDS_DEBOUNCE_MS))
                             .await;
-                        let _ = this.update(cx, |view, cx| {
-                            view.trigger_fetch(ids_debounced, cx);
-                        });
+                        let _ = this.update(cx, |view, cx| view.trigger_fetch(cx));
                     },
                 ));
             }
+            RouteChange::Changed => self.trigger_fetch(cx),
+            RouteChange::Unchanged => {}
         }
+        self.sync_recent_strip(&store, cx);
     }
 
-    fn trigger_fetch(&mut self, allowed_ids: Vec<String>, cx: &mut Context<Self>) {
-        crate::frame_trace::count("request.featured");
-        if allowed_ids.is_empty() {
+    /// 同轮路由激活和画像事件只提交一次请求，等观察回调同步最新候选。
+    fn trigger_fetch(&mut self, cx: &mut Context<Self>) {
+        if self.fetch_pending
+            || ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Featured
+        {
+            return;
+        }
+        self.fetch_pending = true;
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |view, cx| {
+                view.fetch_pending = false;
+                view.fetch_page(cx);
+            });
+        });
+    }
+
+    fn fetch_page(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.candidates.0.as_ref() else {
+            return;
+        };
+        if ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Featured {
+            return;
+        }
+        self.debounce_task = None;
+        self.issued_seq = self.issued_seq.wrapping_add(1);
+        if ids.is_empty() {
             self.loading = false;
             cx.notify();
             return;
         }
-        self.issued_seq = self.issued_seq.wrapping_add(1);
+        crate::frame_trace::count("request.featured");
         let seq = self.issued_seq;
         self.fetch_count_for_test += 1;
         self.loading = true;
@@ -352,30 +329,26 @@ impl FeaturedView {
             return;
         };
 
+        let allowed_ids = ids.as_ref().clone();
         let seed = self.visit_seed as u64;
         let core = Arc::clone(&global.core);
         spawn_core(
             cx,
             async move { core.catalog().get_featured_page(seed, Some(allowed_ids)) },
             move |this, res, cx| {
-                if seq <= this.applied_seq {
+                if seq != this.issued_seq {
                     return;
                 }
                 match res {
                     Ok(page) => {
-                        this.applied_seq = seq;
                         this.page = Some(page);
                         this.failed = false;
-                        if seq == this.issued_seq {
-                            this.loading = false;
-                        }
+                        this.loading = false;
                         this.queue_visible_icons(cx);
                     }
                     Err(_) => {
-                        if seq == this.issued_seq {
-                            this.failed = true;
-                            this.loading = false;
-                        }
+                        this.failed = true;
+                        this.loading = false;
                     }
                 }
                 cx.notify();
@@ -393,7 +366,6 @@ impl FeaturedView {
         let Some(icon_store) = store.icon_store() else {
             return;
         };
-        let by_id = build_apps_by_id(&store.catalog.full_merged_catalog_apps);
 
         let mut rows: Vec<(String, String)> = Vec::new();
         for pick in page
@@ -401,8 +373,9 @@ impl FeaturedView {
             .iter()
             .chain(page.shelves.iter().flat_map(|s| s.items.iter()))
         {
-            let resolved = by_id
-                .get(&canonical_lookup_id(&pick.app.core.id))
+            let resolved = store
+                .catalog
+                .merged_by_key(&canonical_lookup_id(&pick.app.core.id))
                 .unwrap_or(&pick.app);
             let icon = resolved.core.icon.trim();
             if !icon.is_empty() {
@@ -446,9 +419,7 @@ impl FeaturedView {
                 this.interest_saving = false;
                 match res {
                     Ok(()) => {
-                        let (_, allowed_ids, _) =
-                            Self::read_route_and_allowed(this.app_store.read(cx));
-                        this.trigger_fetch(allowed_ids, cx);
+                        this.trigger_fetch(cx);
                     }
                     Err(_) => {
                         let msg = t(Locale::current(cx), "featured.interest.failed").to_string();
