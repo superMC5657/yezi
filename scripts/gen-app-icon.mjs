@@ -10,7 +10,7 @@
 //   app-icon.svg        master, used for 64 px and up and for every non-Windows size above 32 px
 //   app-icon-small.svg  heavier, less tapered cut on a fuller tile: favicon, in-app logo, 32x32.png,
 //                       Square30x30Logo.png and the 16–48 px entries of icon.ico (title bar, taskbar)
-//   src-tauri/icons/*   via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
+//   assets/brand/icons/*   via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
 //
 // Usage: pnpm icons            (pass --svg-only to rewrite just the two SVGs)
 
@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ICONS_DIR = path.join(ROOT, 'src-tauri', 'icons');
+const ICONS_DIR = path.join(ROOT, 'assets', 'brand', 'icons');
 
 // One continuous stroke on a 48-unit grid: start point, then cubic Bézier segments.
 const STROKE_START = [22, 42];
@@ -232,4 +232,4 @@ try {
   rmSync(renderDir, { recursive: true, force: true });
 }
 
-console.log('Brand icon written: app-icon.svg, app-icon-small.svg, src-tauri/icons/');
+console.log('Brand icon written: app-icon.svg, app-icon-small.svg, assets/brand/icons/');

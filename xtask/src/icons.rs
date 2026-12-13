@@ -8,7 +8,7 @@ pub struct IconsArgs {
     /// Only parse and validate the source SVGs; writes nothing (no PNG/ICO/ICNS outputs).
     #[arg(long)]
     pub svg_only: bool,
-    /// Override output directory (defaults to src-tauri/icons).
+    /// Override output directory (defaults to assets/brand/icons).
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
 }
@@ -28,7 +28,7 @@ pub struct PngIconSpec {
     pub cut: IconCut,
 }
 
-/// All desktop PNG files produced under `src-tauri/icons/`.
+/// All desktop PNG files produced under `assets/brand/icons/`.
 pub const DESKTOP_PNG_SPECS: &[PngIconSpec] = &[
     PngIconSpec {
         filename: "32x32.png",
@@ -139,7 +139,7 @@ pub fn run(args: IconsArgs) -> Result<()> {
     let root = crate::workspace::repo_root()?;
     let icons_dir = args
         .output_dir
-        .unwrap_or_else(|| root.join("src-tauri").join("icons"));
+        .unwrap_or_else(|| root.join("assets/brand/icons"));
     bake_icons(&root, &icons_dir, args.svg_only)
 }
 

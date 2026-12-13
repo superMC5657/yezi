@@ -717,10 +717,21 @@ fn static_assets_stay_single_source() {
 
     assert!(root.join("app-icon.svg").is_file());
     assert!(root.join("app-icon-small.svg").is_file());
-    assert!(root.join("src-tauri/icons/icon.ico").is_file());
-    assert!(root.join("src-tauri/icons/icon.icns").is_file());
+    let icons = root.join("assets/brand/icons");
+    let tauri = root.join("src-tauri");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tauri.join("tauri.conf.json")).unwrap()).unwrap();
+    let paths = config["bundle"]["icon"].as_array().unwrap();
+    assert!(!paths.is_empty());
+    for path in paths {
+        let icon = tauri.join(path.as_str().unwrap()).canonicalize().unwrap();
+        assert!(icon.starts_with(icons.canonicalize().unwrap()));
+    }
+    assert!(!tauri.join("icons").exists());
+    assert!(icons.join("icon.ico").is_file());
+    assert!(root.join("assets/brand/icons/icon.icns").is_file());
     assert!(
         !root.join("packaging/icons").exists(),
-        "duplicate packaging/icons/ must not exist; share src-tauri/icons/ and root SVGs"
+        "duplicate packaging/icons/ must not exist; share assets/brand/icons/ and root SVGs"
     );
 }
