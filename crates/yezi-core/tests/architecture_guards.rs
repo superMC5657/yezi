@@ -740,17 +740,40 @@ fn is_product_config(path: &Path) -> bool {
     else {
         return false;
     };
-    [
+    let field = |section: &str, key: &str| doc.get(section)?.get(key);
+    if [
         ("catalog", "local_path"),
         ("catalog", "default_source_url"),
         ("compile_locks", "locked"),
     ]
     .iter()
-    .any(|(section, key)| {
-        doc.get(*section)
-            .and_then(|table| table.get(*key))
-            .is_some()
-    })
+    .any(|(section, key)| field(section, key).is_some())
+    {
+        return true;
+    }
+
+    // xtask 需要两个打包地址。省略应用标识时，仅凭两个字段名无法区分普通工具。
+    let text = |section, key| {
+        field(section, key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(site), Some(mirror)) = (
+        text("site", "web_base_url"),
+        text("network", "default_mirror_url"),
+    ) else {
+        return false;
+    };
+    let bundled = yezi_core::config::ProjectConfig::default();
+    match text("app", "identifier") {
+        Some(id) => id == bundled.app.identifier,
+        None => {
+            site.trim_end_matches('/') == bundled.site.web_base_url.trim_end_matches('/')
+                && mirror.trim_end_matches('/')
+                    == bundled.network.default_mirror_url.trim_end_matches('/')
+        }
+    }
 }
 
 fn locale_files(root: &Path) -> Vec<Vec<u8>> {
@@ -887,12 +910,20 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
     );
 }
 
+fn scan_config_fixtures(files: &[(&str, &str)]) -> BTreeSet<PathBuf> {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, content) in files {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    misplaced_resources(dir.path())
+}
+
 #[test]
 fn resource_guard_checks_config_contents_outside_the_workspace_root() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
     let tool = "[tool]\nformat = true";
-    for (file, content) in [
+    let violations = scan_config_fixtures(&[
         ("config/yezi.toml", "[compile_locks]\nlocked = ['app']"),
         ("scripts/YeZi.TOML", "[compile_locks]\nlocked = ['app']"),
         (
@@ -902,18 +933,53 @@ fn resource_guard_checks_config_contents_outside_the_workspace_root() {
         ("tools/YEZI.toml", tool),
         ("yezi.toml", tool),
         ("config.toml", tool),
-    ] {
-        let path = root.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
+    ]);
     assert_eq!(
-        misplaced_resources(root),
+        violations,
         [
             "scripts/YeZi.TOML",
             "scripts/config.toml",
             "yezi.toml",
             "config.toml"
+        ]
+        .map(PathBuf::from)
+        .into()
+    );
+}
+
+#[test]
+fn resource_guard_distinguishes_yezi_packaging_identity_from_tool_settings() {
+    let bundled = yezi_core::config::ProjectConfig::default();
+    let urls = format!(
+        "[site]\nweb_base_url = '{}/'\n[network]\ndefault_mirror_url = '{}'",
+        bundled.site.web_base_url, bundled.network.default_mirror_url
+    );
+    let preview = format!("[app]\nidentifier = 'com.yezi.app'\nchannel = 'preview'\n{urls}");
+    let other_urls = "[site]\nweb_base_url = 'https://example.org'\n\
+                      [network]\ndefault_mirror_url = 'https://mirror.example.org'";
+    let stable = format!("[app]\nidentifier = ' com.yezi.app '\n{other_urls}");
+    let other_app = format!("[app]\nidentifier = 'example.tool'\nchannel = 'preview'\n{urls}");
+    let violations = scan_config_fixtures(&[
+        ("apps/gpui/assets/yezi.toml", &preview),
+        ("scripts/config.toml", &stable),
+        ("tools/YeZi.TOML", &urls),
+        ("tools/other/yezi.toml", &other_app),
+        (
+            "tools/metadata/yezi.toml",
+            "[app]\nidentifier = 'com.yezi.app'",
+        ),
+        (
+            "tools/site/yezi.toml",
+            "[app]\nidentifier = 'com.yezi.app'\n[site]\nweb_base_url = 'https://example.org'",
+        ),
+        ("tools/network/config.toml", other_urls),
+    ]);
+    assert_eq!(
+        violations,
+        [
+            "apps/gpui/assets/yezi.toml",
+            "scripts/config.toml",
+            "tools/YeZi.TOML"
         ]
         .map(PathBuf::from)
         .into()

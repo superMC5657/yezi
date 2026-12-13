@@ -14,15 +14,16 @@ OSI 全量名单。用户需求希望门禁可配置、可控范围（例如本�
 
 ## 2. 决策
 
-1. **`config/yezi.toml [license_gate]`**：`enabled=true`（默认开）、`allowed=[...]`
-   （默认与 OSI 全量名单同序同值）；运行时名单源为编译进发行的
-   `config/yezi.toml [license_gate] allowed`，`config::DEFAULT_LICENSE_ALLOWLIST`
-   为编译期兜底（serde 缺段回落），两者由逐项相等测试
-   （`license_allowed_matches_constant_item_by_item`）锁定同序同值。
+1. **门禁默认开启**。`config/yezi.toml` 的 `[license_gate].allowed`
+   可以收窄为 `DEFAULT_LICENSE_ALLOWLIST` 的子集。反序列化内置配置时，缺少该段
+   或 `allowed` 字段会使用默认名单。`crates/yezi-net/src/config/tests.rs` 中的
+   `license_allowed_entries_are_valid_non_empty_osi_tokens` 校验门禁开启时名单非空，
+   并逐项检查归一化后的许可名非空且属于默认名单。测试不要求顺序或条目数量相同。
 2. **解析**：`config::LicenseGateConfig{enabled, allowed}`，名单匹配两侧均经
    `normalize_license_token` 归一（config 子集大小写/空格形态同样命中）。
-   门禁唯一源为编译时 config：行为只由 `config/yezi.toml` 在编译发行时确定，
-   无运行时覆盖、无用户提醒，静默生效。
+   内置 `[compile_locks].locked` 默认锁定 `license_gate`，外部 `config.toml`
+   无法覆写该段。构建时显式解锁后，外部覆写遵循
+   [ADR-0034](0034-unified-config-layering-and-compile-locks.md) 的合并与校验规则。
 3. **生效点**：仅提交档（`mark_submitted` / Issue 预填链接）；
    暂存档（`DraftLenient`）行为不变。门禁关闭放行任意非空 license，但记
    WARN 审计日志（`license gate DISABLED … (local-only bypass, non-official)`，
@@ -40,8 +41,8 @@ OSI 全量名单。用户需求希望门禁可配置、可控范围（例如本�
 
 - 默认开启 + 全量名单维持 D1 严格校验语义；
   显式关闭才会放宽，且每次放行均记录 WARN 日志用于审计与回溯。
-- 名单可配子集用于显式收窄允许范围（`allowed=[MIT]` 即仅 MIT 可提交），
-  空名单或非法配置回退至内置基线，避免误配置导致异常放行或全拒。
+- `allowed = ["MIT"]` 将提交范围收窄至 MIT。解锁后若外部覆写开启门禁，
+  但名单为空或所有条目归一化后均为空，则整段回退到内置基线并记录启动告警。
 
 ## 4. 后果
 
