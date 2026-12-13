@@ -23,7 +23,7 @@ use crate::components::{
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::selectors::annotate_is_cataloged;
 use crate::stores::{
-    build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, OpenModal, ViewFocus, ViewType,
+    build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, ViewFocus, ViewType,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
@@ -72,10 +72,6 @@ pub struct FeaturedView {
     debounce_task: Option<Task<()>>,
     fetch_pending: bool,
     fetch_count_for_test: usize,
-    /// 最近浏览列表签名（`app_id@viewed_at`），变化时重绘 `RecentStrip`。
-    recent_sig: String,
-    /// 详情弹层栈签名，变化（打开/切换/关闭详情）时拉取最新浏览记录。
-    detail_sig: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,11 +88,9 @@ impl FeaturedView {
 
         let mut candidates = RouteCandidates::default();
         candidates.sync(ViewRoute::Featured, app_store.read(cx));
-        let (recent_sig, detail_sig) = if candidates.0.is_some() {
-            Self::read_recent_signatures(app_store.read(cx))
-        } else {
-            Default::default()
-        };
+        if candidates.ids.is_some() {
+            app_store.update(cx, |store, cx| store.refresh_recent_views_if_needed(cx));
+        }
         let mut view = Self {
             app_store,
             visit_seed: next_visit_seed(),
@@ -115,58 +109,11 @@ impl FeaturedView {
             debounce_task: None,
             fetch_pending: false,
             fetch_count_for_test: 0,
-            recent_sig,
-            detail_sig,
             _subscriptions: vec![sub_store, sub_events],
         };
 
         view.trigger_fetch(cx);
         view
-    }
-
-    fn read_recent_signatures(store: &AppStore) -> (String, String) {
-        let recent = store
-            .catalog
-            .recently_viewed
-            .iter()
-            .map(|r| format!("{}@{}", r.summary.core.id, r.viewed_at))
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        let detail = store
-            .navigation
-            .modal_stack
-            .iter()
-            .filter_map(|m| match m {
-                OpenModal::AppDetail { app_id, .. } => Some(app_id.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
-        (recent, detail)
-    }
-
-    /// 详情打开/关闭后重新拉取浏览记录，浏览记录变化后重绘 `RecentStrip`。
-    fn sync_recent_strip(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
-        let (recent_sig, detail_sig) = Self::read_recent_signatures(store.read(cx));
-        if detail_sig != self.detail_sig {
-            self.detail_sig = detail_sig;
-            let store = store.clone();
-            cx.defer(move |cx| {
-                if ViewRoute::from_store(store.read(cx)) == ViewRoute::Featured {
-                    store.update(cx, |s, cx| s.reload_recent_views(cx));
-                }
-            });
-        }
-        if recent_sig != self.recent_sig {
-            self.recent_sig = recent_sig;
-            cx.notify();
-        }
     }
 
     pub fn visit_seed(&self) -> u32 {
@@ -253,19 +200,20 @@ impl FeaturedView {
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
         crate::frame_trace::count("observe.featured");
         match self.candidates.sync(ViewRoute::Featured, store.read(cx)) {
-            RouteChange::Inactive => return,
             RouteChange::Left => {
                 self.debounce_task = None;
                 self.issued_seq = self.issued_seq.wrapping_add(1);
                 self.loading = false;
-                return;
             }
-            RouteChange::Entered => self.rotate_batch(cx),
+            RouteChange::Entered => {
+                store.update(cx, |s, cx| s.refresh_recent_views_if_needed(cx));
+                self.rotate_batch(cx);
+            }
             RouteChange::Changed
                 if self.page.is_some()
                     && self
                         .candidates
-                        .0
+                        .ids
                         .as_ref()
                         .is_some_and(|ids| !ids.is_empty()) =>
             {
@@ -280,9 +228,8 @@ impl FeaturedView {
                 ));
             }
             RouteChange::Changed => self.trigger_fetch(cx),
-            RouteChange::Unchanged => {}
+            RouteChange::Inactive | RouteChange::Unchanged | RouteChange::CountsChanged => {}
         }
-        self.sync_recent_strip(&store, cx);
     }
 
     /// 同轮路由激活和画像事件只提交一次请求，等观察回调同步最新候选。
@@ -303,7 +250,7 @@ impl FeaturedView {
     }
 
     fn fetch_page(&mut self, cx: &mut Context<Self>) {
-        let Some(ids) = self.candidates.0.as_ref() else {
+        let Some(ids) = self.candidates.ids.as_ref() else {
             return;
         };
         if ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Featured {

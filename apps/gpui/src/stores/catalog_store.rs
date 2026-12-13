@@ -123,7 +123,7 @@ pub struct CatalogStore {
     pub full_merged_catalog_apps: Vec<AppSummary>,
     merged_positions: std::cell::OnceCell<HashMap<String, usize>>,
     pub(super) merged_revision: u64,
-    pub(super) platform_revision: u64,
+    pub(crate) platform_revision: u64,
     /// 最近浏览展示条目（经 `RecentViewsMask` 过滤并叠加本地收录标记）。
     pub recently_viewed: Vec<RecentlyViewedApp>,
     /// 最近浏览清空掩码。

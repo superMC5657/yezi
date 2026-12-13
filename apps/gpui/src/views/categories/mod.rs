@@ -298,6 +298,10 @@ impl CategoriesView {
                 self.reset_to_hall_state();
                 return;
             }
+            RouteChange::CountsChanged if store.navigation.category_focus.is_none() => {
+                self.sync_sidebar_counts(cx);
+                return;
+            }
             RouteChange::Unchanged if store.navigation.category_focus.is_none() => return,
             _ => {}
         }
@@ -305,7 +309,9 @@ impl CategoriesView {
             let focus = self
                 .app_store
                 .update(cx, |s, _| s.navigation.category_focus.take());
-            if focus != self.selected_category || matches!(change, RouteChange::Unchanged) {
+            if focus != self.selected_category
+                || matches!(change, RouteChange::Unchanged | RouteChange::CountsChanged)
+            {
                 self.select_category(focus, cx);
                 return;
             }

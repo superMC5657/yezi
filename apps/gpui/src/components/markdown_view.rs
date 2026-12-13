@@ -661,7 +661,7 @@ pub fn preprocess_github_alerts(markdown: &str, locale: Locale) -> String {
 }
 
 /// 图片改写器：把图片引用改写为缓存本地映射或加载/失败占位，并累计待拉取远端图片。
-struct ImageRewriter<'a, F: Fn(&str) -> CachedImageState> {
+struct ImageRewriter<'a, F: FnMut(&str) -> CachedImageState> {
     repo_ctx: Option<&'a MarkdownRepoContext>,
     locale: Locale,
     lookup: F,
@@ -677,7 +677,7 @@ enum ResolvedImageAction {
     Invalid,
 }
 
-impl<F: Fn(&str) -> CachedImageState> ImageRewriter<'_, F> {
+impl<F: FnMut(&str) -> CachedImageState> ImageRewriter<'_, F> {
     fn resolve_image(&mut self, raw_url: &str) -> ResolvedImageAction {
         let Some(resolved_url) = resolve_markdown_image_url(raw_url, self.repo_ctx) else {
             return ResolvedImageAction::Invalid;
@@ -843,7 +843,7 @@ pub fn preprocess_markdown_for_render_with_theme(
     repo_ctx: Option<&MarkdownRepoContext>,
     locale: Locale,
     is_dark: bool,
-    lookup: impl Fn(&str) -> CachedImageState,
+    lookup: impl FnMut(&str) -> CachedImageState,
 ) -> PreparedMarkdown {
     crate::frame_trace::count("scan.readme");
     let mut images = ImageRewriter {
@@ -1556,7 +1556,6 @@ impl RenderOnce for MarkdownView {
             .or_else(|| AssetImageCache::try_global(cx));
         let has_core = YeziGlobal::try_global(cx).is_some();
 
-        let has_images = std::cell::Cell::new(false);
         let prepared = preprocess_markdown_for_render_with_theme(
             self.source.as_ref(),
             self.repo_ctx.as_ref(),
@@ -1566,8 +1565,8 @@ impl RenderOnce for MarkdownView {
                 let Some(cache) = &cache_ref else {
                     return CachedImageState::Loading;
                 };
-                has_images.set(true);
                 let guard = cache.read(cx);
+                guard.track(url, window);
                 if let Some(path) = guard.peek_cached(url) {
                     if is_local_image_path(&path) && path.is_file() {
                         return CachedImageState::Ready(path);
@@ -1580,9 +1579,6 @@ impl RenderOnce for MarkdownView {
             },
         );
 
-        if let Some(cache) = cache_ref.as_ref().filter(|_| has_images.get()) {
-            AssetImageCache::observe_in_view(cache, window, cx);
-        }
         if !prepared.urls_to_fetch.is_empty() && has_core {
             if let Some(cache) = cache_ref.clone() {
                 let app_id = self.repo_ctx.as_ref().and_then(|c| c.app_id.clone());

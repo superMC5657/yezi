@@ -38,6 +38,15 @@ impl AppStore {
 
     /// 消费来自 `CoreRuntime` 的全部 10 类领域事件。
     pub fn handle_core_event(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        self.handle_pumped_event(event, false, cx);
+    }
+
+    pub(super) fn handle_pumped_event(
+        &mut self,
+        event: &CoreEvent,
+        covered: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut changes = self.pending_changes.take().unwrap_or_else(|| {
             let store = cx.weak_entity();
             cx.defer(move |cx| {
@@ -110,7 +119,7 @@ impl AppStore {
             }
             CoreEvent::DownloadProgress(payload) => {
                 if let Some((key, list_changed)) =
-                    self.downloads.apply_progress_with(payload, |key| {
+                    self.downloads.apply_progress_with(payload, covered, |key| {
                         resolve_download_meta_from(
                             &self.catalog,
                             &self.library,

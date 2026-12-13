@@ -701,6 +701,14 @@ impl IconStore {
         }
 
         let next_level = if args.force {
+            // 同 URL 也可能有较早的预热请求。保留其他应用共享的请求，移除本轮换目标。
+            for aliases in self
+                .preload_queue
+                .values_mut()
+                .chain(self.pending_urls.values_mut())
+            {
+                aliases.remove(&target_id);
+            }
             pure_level.unwrap_or(0)
         } else if via == "m2" {
             existing.as_ref().map(|e| e.level).unwrap_or(0)
@@ -715,6 +723,8 @@ impl IconStore {
                 self.source_url_by_id
                     .insert(target_id.clone(), url.to_string());
                 self.remember_url_path(norm, path.clone(), cx);
+            } else if args.force || existing.as_ref().and_then(|e| e.path.as_ref()) != Some(&path) {
+                self.source_url_by_id.remove(&target_id);
             }
             self.remember_entry(
                 target_id.clone(),
@@ -753,6 +763,7 @@ impl IconStore {
                 );
             }
             self.retried_decode_failures.remove(&target_id);
+            self.source_url_by_id.remove(&target_id);
             self.remember_entry(
                 target_id.clone(),
                 IconEntry {
@@ -886,8 +897,20 @@ impl IconStore {
             return false;
         }
         let norm_id = app_id.map(canonical_lookup_id).unwrap_or_default();
-        if !norm_id.is_empty() && self.is_explicit_badge(&norm_id) {
-            return false;
+        if !norm_id.is_empty() {
+            // 列表中的旧 URL 不能替换已选图标或抢占另一来源的轮换请求。
+            if self.entries.get(&norm_id).is_some_and(|entry| {
+                entry.is_explicit_badge
+                    || entry.path.is_some()
+                    || self
+                        .source_url_by_id
+                        .get(&norm_id)
+                        .is_some_and(|source| !source.eq_ignore_ascii_case(trimmed))
+            }) {
+                return false;
+            }
+            self.source_url_by_id
+                .insert(norm_id.clone(), trimmed.to_owned());
         }
         let norm_url = normalize_url_key(trimmed);
         if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
@@ -907,11 +930,6 @@ impl IconStore {
                 return false;
             }
             self.url_to_path.remove(&norm_url);
-        }
-        if !norm_id.is_empty() {
-            self.source_url_by_id
-                .entry(norm_id.clone())
-                .or_insert_with(|| trimmed.to_string());
         }
         self.enqueue_remote_fetch(&norm_id, trimmed, cx)
     }
@@ -1051,7 +1069,7 @@ impl IconStore {
             let norm_url = normalize_url_key(&url);
             if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
                 if is_local_image_path(&cached) && cached.is_file() {
-                    self.apply_fetched_path(&aliases, &cached, None, cx);
+                    self.apply_fetched_path(&aliases, &norm_url, &cached, None, cx);
                     continue;
                 }
             }
@@ -1086,7 +1104,7 @@ impl IconStore {
                             this.backoff_until.remove(&norm_for_done);
                             this.remember_url_path(norm_for_done.clone(), hit.path.clone(), cx);
                             let level = hit.level.and_then(|l| u8::try_from(l).ok());
-                            this.apply_fetched_path(&aliases, &hit.path, level, cx);
+                            this.apply_fetched_path(&aliases, &norm_for_done, &hit.path, level, cx);
                         }
                         _ => {
                             this.backoff_until.insert(
@@ -1104,42 +1122,22 @@ impl IconStore {
     fn apply_fetched_path(
         &mut self,
         aliases: &HashSet<String>,
+        norm_url: &str,
         path: &Path,
         level: Option<u8>,
         cx: &mut Context<Self>,
     ) {
-        let pure = level.filter(|&l| is_pure_level(l));
         for id in aliases {
-            if id.is_empty() {
+            let Some(source) = self.source_url_by_id.get(id) else {
+                continue;
+            };
+            if !source.eq_ignore_ascii_case(norm_url) {
                 continue;
             }
-            let existing = self.entries.get(id).cloned();
-            if let Some(cur) = &existing {
-                if cur.is_explicit_badge || cur.level == 5 {
-                    continue;
-                }
-            }
-            let next_level = match (existing.as_ref().map(|e| e.level), pure) {
-                (Some(cur), Some(inc)) if is_pure_level(cur) => {
-                    if compare_icon_priority(inc, cur) == Ordering::Less {
-                        inc
-                    } else {
-                        cur
-                    }
-                }
-                (_, Some(inc)) => inc,
-                (Some(cur), None) => cur,
-                (None, None) => 0,
-            };
-            self.remember_entry(
-                id.clone(),
-                IconEntry {
-                    path: Some(path.to_path_buf()),
-                    level: next_level,
-                    is_explicit_badge: false,
-                },
-                cx,
-            );
+            let mut args = AdmitIconHitArgs::local(id, path.to_path_buf());
+            args.remote_url = Some(source.clone());
+            args.level = level;
+            self.admit_icon_hit(args, cx);
         }
     }
 }
@@ -1196,6 +1194,7 @@ impl AssetCacheEntries {
 /// 头像与详情/讨论插图的远端资产磁盘缓存（`detail().fetch_or_cache_asset` + 内存 LRU）。
 /// 动态徽章条目附加与后端一致的 5 分钟短时过期时间戳，过期或临时文件被清理后自动重拉。
 pub struct AssetImageCache {
+    views: ViewDependencies,
     entries: std::cell::RefCell<AssetCacheEntries>,
     in_flight: HashSet<String>,
     failed_backoff: HashMap<String, Instant>,
@@ -1216,6 +1215,7 @@ impl AssetImageCache {
 
     pub fn with_capacity(max_entries: usize) -> Self {
         Self {
+            views: Default::default(),
             entries: std::cell::RefCell::new(AssetCacheEntries::default()),
             in_flight: HashSet::new(),
             failed_backoff: HashMap::new(),
@@ -1241,26 +1241,21 @@ impl AssetImageCache {
         self.entries.borrow().entries.is_empty()
     }
 
-    /// 跟随实际绘制头像或插图的元素生命周期，复用缓存时保留订阅，元素退出时释放。
-    pub(crate) fn observe_in_view(
-        cache: &gpui::Entity<Self>,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) {
-        let view = window.current_view();
-        window.with_element_namespace(("asset-cache", cache.entity_id()), |window| {
-            window.with_global_id(("reader", view).into(), |id, window| {
-                window.with_element_state(id, |prev: Option<gpui::Subscription>, _| {
-                    let subscription = prev.unwrap_or_else(|| {
-                        cx.observe(cache, move |_, cx| {
-                            crate::frame_trace::count("observe.asset");
-                            cx.notify(view);
-                        })
-                    });
-                    ((), subscription)
-                });
-            });
-        });
+    /// 元素移除后自动解除该 URL 的依赖，其他图片落盘不影响本视图。
+    pub(crate) fn track(&self, url: &str, window: &mut gpui::Window) {
+        self.views
+            .track(Resource::Asset(url.trim().to_owned()), window);
+    }
+
+    fn notify_url(&self, url: &str, cx: &mut Context<Self>) {
+        self.views
+            .notify(&[Resource::Asset(url.trim().to_owned())], cx);
+    }
+
+    pub(crate) fn publish_cached(&mut self, url: &str, path: PathBuf, cx: &mut Context<Self>) {
+        if self.insert_cached(url, path) {
+            self.notify_url(url, cx);
+        }
     }
 
     /// 渲染阶段只读判断：该远端资产是否正在后台下载落盘中。
@@ -1420,15 +1415,14 @@ impl AssetImageCache {
                         Ok(path) if is_local_image_path(&path) => {
                             this.failed_backoff.remove(&url_key);
                             this.retried_decode.remove(&url_key);
-                            this.insert_cached(&url_key, path);
-                            cx.notify();
+                            this.publish_cached(&url_key, path, cx);
                         }
                         _ => {
+                            this.notify_url(&url_key, cx);
                             this.failed_backoff.insert(
                                 url_key,
                                 Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
                             );
-                            cx.notify();
                         }
                     }
                 }
@@ -1450,7 +1444,7 @@ impl AssetImageCache {
             return false;
         }
         self.entries.get_mut().remove(&key);
-        cx.notify();
+        self.notify_url(&key, cx);
         if !is_remote_http_url(&key) || !self.retried_decode.insert(key.clone()) {
             return false;
         }
@@ -1728,6 +1722,42 @@ mod tests {
             )
         });
         assert!(ok_lp.accepted);
+    }
+
+    #[gpui::test]
+    fn late_preload_cannot_overwrite_rotation_or_downgrade_current_path(cx: &mut TestAppContext) {
+        let store = cx.new(|_| IconStore::new());
+        let old = "https://example.invalid/old.png";
+        let new = "https://example.invalid/new.png";
+        let id = "acme/tool";
+        let peer = "acme/peer";
+        store.update(cx, |s, cx| {
+            for key in [id, peer] {
+                assert!(s.ensure_remote_icon(Some(key), old, cx));
+            }
+            let aliases = s.preload_queue[old].clone();
+            let mut rotation = AdmitIconHitArgs::local(id, "new.png".into())
+                .level(1)
+                .force(true);
+            rotation.remote_url = Some(new.to_owned());
+            assert!(s.admit_icon_hit(rotation, cx).accepted);
+            s.apply_fetched_path(&aliases, old, Path::new("old.png"), Some(1), cx);
+            assert_eq!(s.resolved_path(peer).unwrap(), Path::new("old.png"));
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("new.png"));
+            s.apply_fetched_path(&aliases, new, Path::new("lower.png"), Some(3), cx);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("new.png"));
+            assert_eq!(s.entry(id).unwrap().level, 1);
+            assert!(!s.ensure_remote_icon(Some(id), old, cx));
+            assert!(
+                s.admit_icon_hit(
+                    AdmitIconHitArgs::local(id, "local.png".into()).force(true),
+                    cx
+                )
+                .accepted
+            );
+            s.apply_fetched_path(&aliases, new, Path::new("new.png"), Some(1), cx);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("local.png"));
+        });
     }
 
     #[gpui::test]

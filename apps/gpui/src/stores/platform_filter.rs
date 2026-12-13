@@ -345,7 +345,6 @@ pub fn select_list_lite_targets(
 pub struct PlatformFilterStore {
     pub selected_platforms: BTreeSet<PlatformId>,
     pub resolved_other_ids: HashSet<String>,
-    pub(super) other_revision: u64,
     pub view_platform_counts: Option<(ViewType, PlatformCounts)>,
     pub inflight_backfill: HashSet<String>,
     pub backfill_seq: u64,
@@ -362,7 +361,6 @@ impl PlatformFilterStore {
         Self {
             selected_platforms: PlatformId::all_set(),
             resolved_other_ids: HashSet::new(),
-            other_revision: 0,
             view_platform_counts: None,
             inflight_backfill: HashSet::new(),
             backfill_seq: 0,
@@ -405,26 +403,11 @@ impl PlatformFilterStore {
         platform_load_state(app_id, platforms, &self.resolved_other_ids)
     }
 
-    /// 确认一批空平台应用的真实归属为 `Other`。
-    pub fn confirm_other_ids(&mut self, ids: &[String]) -> bool {
-        let mut changed = false;
-        for raw in ids {
-            let key = canonical_lookup_id(raw);
-            if !key.is_empty() && self.resolved_other_ids.insert(key) {
-                self.other_revision = self.other_revision.wrapping_add(1);
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    /// 当已有具体平台到达时移除 `resolved_other_ids` 中的旧记录。
-    pub fn clear_resolved_other_for_patched(&mut self, ids: impl IntoIterator<Item = String>) {
-        for raw in ids {
-            let key = canonical_lookup_id(&raw);
-            if self.resolved_other_ids.remove(&key) {
-                self.other_revision = self.other_revision.wrapping_add(1);
-            }
+    pub(super) fn set_confirmed_other(&mut self, key: &str, confirmed: bool) -> bool {
+        if confirmed {
+            !key.is_empty() && self.resolved_other_ids.insert(key.to_owned())
+        } else {
+            self.resolved_other_ids.remove(key)
         }
     }
 

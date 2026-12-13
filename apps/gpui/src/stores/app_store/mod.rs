@@ -137,6 +137,8 @@ pub struct AppStore {
     live_catalog_sync_received: bool,
     oauth_load_seq: u64,
     catalog_load_seq: u64,
+    recent_views_dirty: bool,
+    recent_views_revision: u64,
     custom_reload_seq: u64,
     installed_hydrate_seq: u64,
     allowed_catalog: std::cell::RefCell<Option<queries::AllowedCatalog>>,
@@ -192,6 +194,8 @@ impl AppStore {
             live_catalog_sync_received: false,
             oauth_load_seq: 0,
             catalog_load_seq: 0,
+            recent_views_dirty: false,
+            recent_views_revision: 0,
             custom_reload_seq: 0,
             installed_hydrate_seq: 0,
             allowed_catalog: Default::default(),
@@ -214,11 +218,8 @@ impl AppStore {
 
         let weak_ev = entity.downgrade();
         let ev_sub = on_core_event_with_coverage(cx, move |event, covered, cx| {
-            if covered {
-                return;
-            }
             let _ = weak_ev.update(cx, |store, cx| {
-                store.handle_core_event(event, cx);
+                store.handle_pumped_event(event, covered, cx);
             });
         });
 

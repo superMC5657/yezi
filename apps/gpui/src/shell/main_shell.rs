@@ -128,7 +128,12 @@ impl MainShellView {
         if self.app_store.read(cx).navigation.modal_stack.is_empty() {
             return None;
         }
-        Some(self.modal_host.clone().into_any_element())
+        Some(
+            self.modal_host
+                .clone()
+                .cached(StyleRefinement::default().absolute().inset_0().size_full())
+                .into_any_element(),
+        )
     }
 }
 

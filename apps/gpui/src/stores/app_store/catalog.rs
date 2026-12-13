@@ -205,11 +205,9 @@ impl AppStore {
         }
         self.refresh_installed_platform(&key);
         if !detail.core.platforms.is_empty() {
-            self.platform_filter
-                .clear_resolved_other_for_patched([key.clone()]);
+            self.set_platform_other(&key, false);
         } else if detail.is_stale != Some(true) {
-            self.platform_filter
-                .confirm_other_ids(std::slice::from_ref(&key));
+            self.set_platform_other(&key, true);
         }
         if let Some(icon_store) = &self.icon_store {
             let raw_icon = detail.core.icon.trim();
@@ -316,7 +314,7 @@ impl AppStore {
         .detach();
     }
 
-    /// 记录一次应用浏览并在写入后刷新「最近浏览」（`RecentStrip`）。
+    /// 写入完成后标记「最近浏览」待刷新，离屏期间的多次浏览合并到下次进入精选。
     pub fn record_app_view(&mut self, app_id: &str, cx: &mut Context<Self>) {
         let id = app_id.trim().to_string();
         if id.is_empty() {
@@ -328,18 +326,14 @@ impl AppStore {
         let core = Arc::clone(&global.core);
         spawn_core(
             cx,
-            async move {
-                if let Err(err) = core.social().record_app_view(&id) {
-                    log::warn!(target: "app", "failed to record app view: {err}");
-                }
-                core.social().get_recently_viewed_apps().await
-            },
+            async move { core.social().record_app_view(&id) },
             |this, res, cx| match res {
-                Ok(items) => {
-                    this.catalog.set_recently_viewed(items);
-                    cx.notify();
+                Ok(()) => {
+                    this.recent_views_revision = this.recent_views_revision.wrapping_add(1);
+                    this.recent_views_dirty = true;
+                    this.refresh_recent_views_if_needed(cx);
                 }
-                Err(err) => log::warn!(target: "app", "failed to reload recent views: {err}"),
+                Err(err) => log::warn!(target: "app", "record_app_view failed reason={err}"),
             },
         )
         .detach();
@@ -385,18 +379,32 @@ impl AppStore {
         .detach();
     }
 
-    pub fn reload_recent_views(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_recent_views_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.recent_views_dirty
+            || self.current_view() != ViewType::Home
+            || !self.catalog.search_query.trim().is_empty()
+        {
+            return;
+        }
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
+        self.recent_views_dirty = false;
+        let revision = self.recent_views_revision;
+        crate::frame_trace::count("request.recent_views");
         let core = Arc::clone(&global.core);
         spawn_core(
             cx,
             async move { core.social().get_recently_viewed_apps().await },
-            |this, res, cx| {
+            move |this, res, cx| {
+                if revision != this.recent_views_revision {
+                    return;
+                }
                 if let Ok(items) = res {
                     this.catalog.set_recently_viewed(items);
                     cx.notify();
+                } else {
+                    this.recent_views_dirty = true;
                 }
             },
         )

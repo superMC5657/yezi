@@ -91,10 +91,7 @@ impl ShareBadgeModal {
             )
         };
         let feedback = cx.new(|_| FeedbackState::new());
-        let mut subs = vec![cx.observe(&feedback, |_, _, cx| cx.notify())];
-        if let Some(cache) = AssetImageCache::try_global(cx) {
-            subs.push(cx.observe(&cache, |_, _, cx| cx.notify()));
-        }
+        let subs = vec![cx.observe(&feedback, |_, _, cx| cx.notify())];
 
         let modal = Self {
             app_store,
@@ -175,7 +172,7 @@ impl ShareBadgeModal {
 }
 
 impl Render for ShareBadgeModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
@@ -184,7 +181,11 @@ impl Render for ShareBadgeModal {
         let badge_url = artifacts.shields_badge_url.clone();
         // 只读查询；未命中或过期时仅在运行时可用且不在退避期时经 `defer` 触发重新代理，落盘后经观察者重绘
         let cache_global = AssetImageCache::try_global(cx);
-        let cached_badge_path: Option<PathBuf> = Self::lookup_cached_badge_path(&badge_url, cx);
+        let cached_badge_path = cache_global.as_ref().and_then(|cache| {
+            let cache = cache.read(cx);
+            cache.track(&badge_url, window);
+            cache.peek_cached(&badge_url)
+        });
         if cached_badge_path.is_none() && YeziGlobal::try_global(cx).is_some() {
             if let Some(cache) = cache_global {
                 if cache.read(cx).should_request_cached(&badge_url) {

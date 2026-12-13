@@ -114,39 +114,47 @@ fn shelf_size_matches_core_constant() {
 }
 
 #[gpui::test]
-fn featured_view_tracks_recent_views_and_detail_stack_for_recent_strip(cx: &mut TestAppContext) {
-    let (store, view) = cx.update(|cx| {
+fn featured_reloads_offscreen_visits_once_on_return(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    use crate::test_support::wait_until;
+
+    cx.executor().allow_parking();
+    let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(dir.path().to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let (store, _view) = cx.update(|cx| {
         gpui_component::init(cx);
         Locale::init(cx, Locale::EnUs);
         theme::init(cx);
         let store = AppStore::init(cx);
-        let mut view_slot = None;
-        let st_win = store.clone();
+        let mut view = None;
         cx.open_window(Default::default(), |window, cx| {
-            let v = cx.new(|cx| FeaturedView::new(st_win, window, cx));
-            view_slot = Some(v.clone());
-            cx.new(|cx| Root::new(v, window, cx))
+            view = Some(cx.new(|cx| FeaturedView::new(store.clone(), window, cx)));
+            cx.new(|_| gpui::Empty)
         })
         .unwrap();
-        (store, view_slot.unwrap())
+        YeziGlobal::init(cx, core, tokio);
+        (store, view.unwrap())
     });
-
-    store.update(cx, |s, cx| {
-        s.catalog
-            .set_recently_viewed(vec![yezi_core::services::history::RecentlyViewedApp {
-                summary: sample_summary("acme/a", "App A", "dev", vec!["windows"]),
-                viewed_at: 5,
-            }]);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    cx.read(|cx| assert_eq!(view.read(cx).recent_sig, "acme/a@5"));
-
-    store.update(cx, |s, cx| {
-        s.replace_or_open_app_detail("acme/b".to_string(), false, cx);
-    });
-    cx.run_until_parked();
-    cx.read(|cx| assert_eq!(view.read(cx).detail_sig, "acme/b"));
+    frame_trace::enable_for_test();
+    store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
+    for id in ["microsoft/powertoys", "microsoft/vscode"] {
+        store.update(cx, |s, cx| {
+            s.replace_or_open_app_detail(id.to_string(), false, cx);
+            s.record_app_view(id, cx);
+        });
+        store.update(cx, |s, cx| s.close_top_modal(cx));
+    }
+    wait_until(cx, |_| frame_trace::value("wake.core_result") >= 2);
+    assert_eq!(frame_trace::value("request.recent_views"), 0);
+    store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
+    store.update(cx, |_, cx| cx.notify());
+    wait_until(cx, |cx| !store.read(cx).catalog.recently_viewed.is_empty());
+    assert_eq!(frame_trace::value("request.recent_views"), 1);
 }
 
 #[gpui::test]

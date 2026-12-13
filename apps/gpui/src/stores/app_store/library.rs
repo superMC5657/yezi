@@ -47,19 +47,13 @@ impl AppStore {
     }
 
     pub(super) fn apply_oauth_user(&mut self, user: Option<OAuthUser>, cx: &mut Context<Self>) {
-        fn login(user: &Option<OAuthUser>) -> Option<&str> {
-            user.as_ref()
-                .filter(|u| !u.is_expired)
-                .map(|u| u.login.as_str())
-        }
         self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
-        let changed = match (login(&self.library.oauth_user), login(&user)) {
-            (Some(prev), Some(next)) => !prev.eq_ignore_ascii_case(next),
-            (Some(_), None) => true,
-            _ => false,
-        };
-        self.starred_session.note_login(login(&user));
+        let previous = self.library.active_login().map(str::to_owned);
         self.library.oauth_user = user;
+        let current = self.library.active_login();
+        let changed = previous
+            .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
+        self.starred_session.note_login(current);
         if changed {
             self.clear_private_search_cache(cx);
             cx.emit(AppEvent::OAuthChanged);

@@ -12,7 +12,7 @@
 
 ### 采样口径
 
-`YEZI_FRAME_TRACE=1` 开启主线程统计。关闭对照时将设置该变量的命令换成 `Remove-Item Env:YEZI_FRAME_TRACE -ErrorAction SilentlyContinue`。应用启动时读取一次开关，退出时汇总。S1–S4 直接创建窗口，启动耗时由独立进程另测。
+`YEZI_FRAME_TRACE=1` 开启主线程统计。关闭对照时将设置该变量的命令换成 `Remove-Item Env:YEZI_FRAME_TRACE -ErrorAction SilentlyContinue`。应用启动时读取一次开关，退出时以 `frame_trace summary=<JSON>` 记录汇总。S1–S4 直接创建窗口，启动耗时由独立进程另测。
 
 `paint` 统计主窗口画布进入 GPUI 绘制的次数。相邻两次进入的单调时钟差构成一个样本，包含其间的输入、调度及等待。每阶段最多保留最近 4,096 个间隔，升序取第 ⌈0.50n⌉ 和第 ⌈0.95n⌉ 个值。超预算比例为严格大于 16.7 ms 的样本占比，仅供 60 Hz 参考。样本数为零时分位数与比例均不可用。没有 GPU 提交或屏幕实际呈现数据。
 
@@ -42,7 +42,7 @@ cargo test -p yezi-gpui runtime_scenarios -- --ignored --nocapture --test-thread
 
 ### S1 · 目录与卡片
 
-999 个目录应用加 1 个本地库应用，包含平台未确认项、20 个已安装项和 4 个候选更新，其中隐藏、锁定各 1 个。预热后再绑定全部卡片，绘制安装页 10 次，接着变更平台、替换一项并反转目录。同长度替换后，旧 ID 消失，大小写无关定位命中，Windows 和 Linux 分布为 18 和 1，更新角标从 2 变为 1，「全部更新」只选中 1 项。
+999 个目录应用加 1 个本地库应用，包含平台未确认项、20 个已安装项和 4 个候选更新，其中隐藏、锁定各 1 个。预热后再绑定全部卡片，绘制「我的应用」 10 次，接着变更平台、替换一项并反转目录。同长度替换后，旧 ID 消失，大小写无关定位命中，Windows 和 Linux 分布为 18 和 1，更新角标从 2 变为 1，「全部更新」只选中 1 项。
 
 | 阶段 | 计数器 | 次数 |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ cargo test -p yezi-gpui runtime_scenarios -- --ignored --nocapture --test-thread
 
 ### S3 · 浮层与详情
 
-在安装页分别推进测试时钟和手动关闭 Toast。通过搜索框进入应用详情，加载含 256 节的 README，将本地插图放入缓存，再打开第二层弹窗。两次 Esc 后焦点依次恢复到详情、标题栏搜索框。
+在「我的应用」分别推进测试时钟和手动关闭 Toast。通过搜索框进入应用详情，加载含 256 节的 README，将本地插图放入缓存，再打开第二层弹窗。两次 Esc 后焦点依次恢复到详情、标题栏搜索框。
 
 | 阶段 | 计数器 | 次数 |
 | --- | --- | --- |
@@ -91,6 +91,17 @@ cargo test -p yezi-gpui runtime_scenarios -- --ignored --nocapture --test-thread
 | S3.stack | 6 | 5 | 87.9123 | 99.3968 | 100% |
 
 单样本阶段的两个分位值均为同一个间隔。测试窗口的主要比较依据为事件、回调、筛选和构建次数，不能由这些间隔推断实际屏幕掉帧率。
+
+### 联合回归检查
+
+在仓库根目录运行 `cargo test -p yezi-gpui` 可覆盖满批让出时命令收尾、滞后恢复校验结论、离屏浏览记录、平台计数与分页、迟到预热回包、过期账号和头像通知。完整窗口场景使用以下命令。
+
+```powershell
+$env:YEZI_FRAME_TRACE='1'
+cargo test -p yezi-gpui runtime_scenarios -- --include-ignored --nocapture --test-threads=1
+```
+
+11 项窗口测试通过。S1 预热后目录索引和平台投影均重建 0 次，同长度替换各重建 1 次。S2 的 256 条进度按序消费，分 4 批，返回最新入库请求 1 次。S3 中长 README 插图就绪时正文扫描 3 次，背景行构建和侧栏计算均为 0 次。详情保持打开时关闭 Toast（`S3.dismiss_with_readme`），窗口绘制 1 次，弹窗渲染和正文扫描均为 0 次。登录状态下，无关插图就绪不触发侧栏计算，头像本身就绪时更新侧栏。
 
 ## S4 · Windows 原生窗口初测
 

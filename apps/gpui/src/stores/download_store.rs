@@ -86,6 +86,52 @@ pub struct DownloadTaskItem {
     pub last_core_state: Option<DownloadState>,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+    /// 命令回调与事件泵独立调度。收尾后只有 begin_task 能开启下一轮。
+    pub(crate) command_finished: bool,
+}
+
+impl DownloadTaskItem {
+    /// 快照只含最新一帧，安装帧可能缺少校验结果。迟到帧只能补缺，不能回退进度或终态。
+    fn merge_late_metadata(&mut self, payload: &DownloadProgressPayload) -> Option<bool> {
+        let mut changed = false;
+        let mut list_changed = false;
+        if self.asset_name.is_empty() {
+            if let Some(name) = payload.file_name.as_ref().filter(|n| !n.is_empty()) {
+                self.asset_name.clone_from(name);
+                list_changed = true;
+            }
+        }
+        if self.verified.is_none()
+            && matches!(
+                payload.state,
+                DownloadState::Verified | DownloadState::CompletedUnverified
+            )
+        {
+            self.verified = Some(payload.state == DownloadState::Verified);
+            changed = true;
+        }
+        if self.command_finished
+            && self.status == DownloadTaskStatus::Completed
+            && self.total_bytes == 0
+            && payload.total_bytes > 0
+        {
+            self.total_bytes = payload.total_bytes;
+            self.downloaded_bytes = payload.total_bytes;
+            changed = true;
+        }
+        if !self.command_finished && self.message.is_none() && payload.message.is_some() {
+            self.message.clone_from(&payload.message);
+            changed = true;
+        }
+        if self.status == DownloadTaskStatus::Error
+            && payload.state == DownloadState::Tampered
+            && self.last_core_state != Some(DownloadState::Tampered)
+        {
+            self.last_core_state = Some(DownloadState::Tampered);
+            changed = true;
+        }
+        (changed || list_changed).then_some(list_changed)
+    }
 }
 
 fn now_millis() -> u64 {
@@ -179,6 +225,7 @@ impl DownloadStore {
             last_core_state: Some(DownloadState::Downloading),
             started_at_ms: now_millis(),
             finished_at_ms: None,
+            command_finished: false,
         };
         self.upsert(key, item);
     }
@@ -211,6 +258,7 @@ impl DownloadStore {
         item.sha256 = Some(res.sha256.clone());
         item.verified = Some(res.verified);
         item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
     }
 
     /// 安装 / 更新成功收尾：解除活跃态并标记 `Completed`；已被用户取消的任务保持 `Cancelled`。
@@ -231,6 +279,7 @@ impl DownloadStore {
             item.downloaded_bytes = item.total_bytes;
         }
         item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
     }
 
     pub fn mark_cancelled(&mut self, id: &str) {
@@ -244,6 +293,7 @@ impl DownloadStore {
         item.is_cancelling = false;
         item.message = None;
         item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
     }
 
     /// 失败收尾：用户已发起取消（`is_cancelling`）或核心已上报 `cancelled` 时记为 `Cancelled`，
@@ -264,6 +314,7 @@ impl DownloadStore {
         item.is_cancelling = false;
         item.message = Some(message.into());
         item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
         TaskFailureOutcome::Error
     }
 
@@ -291,12 +342,13 @@ impl DownloadStore {
 
     /// 消费实时 `CoreEvent::DownloadProgress`。
     pub fn apply_progress(&mut self, payload: &DownloadProgressPayload, meta: DownloadTaskMeta) {
-        self.apply_progress_with(payload, |_| meta);
+        self.apply_progress_with(payload, false, |_| meta);
     }
 
     pub(crate) fn apply_progress_with(
         &mut self,
         payload: &DownloadProgressPayload,
+        covered: bool,
         meta_for: impl FnOnce(&str) -> DownloadTaskMeta,
     ) -> Option<(String, bool)> {
         let key = canonical_lookup_id(&payload.task_id);
@@ -307,6 +359,7 @@ impl DownloadStore {
         let mut list_changed = previous.is_none();
         let idx = match previous {
             Some(&idx) => idx,
+            None if covered => return None,
             None => {
                 self.begin_task(
                     &payload.task_id,
@@ -320,6 +373,11 @@ impl DownloadStore {
         };
         let item = &mut self.tasks[idx];
 
+        if covered || item.command_finished {
+            return item
+                .merge_late_metadata(payload)
+                .map(|list_changed| (key, list_changed));
+        }
         let status = item.status;
         if let Some(ref name) = payload.file_name {
             if !name.is_empty() && *name != item.asset_name {
@@ -395,10 +453,14 @@ impl DownloadStore {
             if key.is_empty() {
                 continue;
             }
-            let existing = self
-                .index_by_id
-                .get(&key)
-                .and_then(|&idx| self.tasks.get(idx));
+            let existing = match self.index_by_id.get(&key) {
+                Some(&idx) if self.tasks[idx].command_finished => {
+                    self.tasks[idx].merge_late_metadata(task);
+                    continue;
+                }
+                Some(&idx) => Some(&self.tasks[idx]),
+                None => None,
+            };
             let meta = if existing.is_some_and(|item| {
                 !item.app_name.is_empty() && item.icon.is_some() && item.icon_bg.is_some()
             }) {
@@ -481,6 +543,7 @@ impl DownloadStore {
                     .map(|e| e.started_at_ms)
                     .unwrap_or((task.updated_at.max(0) as u64).saturating_mul(1000)),
                 finished_at_ms,
+                command_finished: false,
             };
             self.upsert(key, item);
         }
@@ -573,6 +636,28 @@ mod lifecycle_tests {
             ds.get("acme/b").unwrap().status,
             DownloadTaskStatus::Downloading
         );
+    }
+
+    #[test]
+    fn late_frames_and_snapshots_cannot_reopen_finished_commands_but_retry_can() {
+        let mut ds = DownloadStore::new();
+        let id = "acme/a";
+        begin(&mut ds, id, DownloadTaskMode::Install);
+        ds.mark_error(id, "failed");
+        let late = progress(id, DownloadState::Downloading);
+        ds.apply_progress(&late, DownloadTaskMeta::default());
+        ds.apply_resync_snapshot(
+            &[DownloadTask::from_progress(late.clone(), 1)],
+            |_| unreachable!(),
+        );
+        let task = ds.get(id).unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert_eq!(task.message.as_deref(), Some("failed"));
+        begin(&mut ds, id, DownloadTaskMode::Install);
+        ds.apply_progress(&late, DownloadTaskMeta::default());
+        let task = ds.get(id).unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Downloading);
+        assert_eq!(task.downloaded_bytes, 10);
     }
 
     #[test]
