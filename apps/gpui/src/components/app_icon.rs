@@ -356,18 +356,18 @@ impl RenderOnce for AppIcon {
         };
 
         let valid_local_path = match candidate_path {
-            Some(path) if path.is_file() => Some(path),
-            Some(_) => {
-                // 本地磁盘文件已被 core LRU 淘汰：清除记忆并仅重请一次。
-                if let (Some(store), Some(id)) = (store_ref.clone(), self.app_id.clone()) {
-                    cx.defer(move |cx| {
-                        store.update(cx, |s, cx| {
-                            s.report_decode_failure(&id, cx);
-                        });
+            Some(path) => crate::stores::local_image::local_image(&path, window, cx, |cx| {
+                if let Some(store) = &store_ref {
+                    store.update(cx, |s, cx| {
+                        s.reject_path(
+                            self.app_id.as_deref(),
+                            self.remote_url_hint.as_deref(),
+                            &path,
+                            cx,
+                        )
                     });
                 }
-                None
-            }
+            }),
             None => {
                 if should_fetch_remote {
                     if let (Some(store), Some(url)) =
@@ -612,7 +612,7 @@ impl RenderOnce for AppIconFrame {
         let palette = &theme.palette;
         let locale = Locale::current(cx);
 
-        let frame_px = px(self.size.frame_px());
+        let frame_px = theme.space(self.size.frame_px());
         let radius = match self.size {
             AppIconFrameSize::Sm => theme.radii.sm,
             AppIconFrameSize::Md | AppIconFrameSize::Lg => theme.radii.lg,
@@ -626,9 +626,9 @@ impl RenderOnce for AppIconFrame {
         let mut icon = AppIcon::new(self.name.clone())
             .size(frame_px)
             .fit(ObjectFit::Contain)
-            .inset_padding(px(self.size.inset_px()))
+            .inset_padding(theme.space(self.size.inset_px()))
             .radius(radius)
-            .badge_font_size(px(self.size.badge_font_px()))
+            .badge_font_size(theme.control(self.size.badge_font_px()))
             .force_badge(self.force_badge);
         if let Some(app_id) = self.app_id {
             icon = icon.app_id(app_id);
@@ -837,18 +837,14 @@ impl RenderOnce for CachedAvatar {
         };
 
         let valid_path = match cached_path {
-            Some(path) if is_local_image_path(&path) && path.is_file() => Some(path),
-            Some(_) => {
-                if let (Some(cache), Some(url)) = (cache_ref.clone(), self.src_url.clone()) {
-                    let app_id = self.app_id.clone();
-                    cx.defer(move |cx| {
-                        cache.update(cx, |c, cx| {
-                            c.report_decode_failure(url.as_ref(), app_id.as_deref(), cx);
-                        });
-                    });
-                }
-                None
-            }
+            Some(path) => crate::stores::local_image::asset_image(
+                &path,
+                cache_ref.as_ref(),
+                self.src_url.as_deref(),
+                self.app_id.as_deref(),
+                window,
+                cx,
+            ),
             None => {
                 if should_fetch_asset {
                     if let (Some(cache), Some(url)) = (cache_ref.clone(), self.src_url.clone()) {
@@ -1042,5 +1038,14 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
+        crate::frame_trace::enable_for_test();
+        for _ in 0..10 {
+            vcx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+        assert_eq!(crate::frame_trace::value("image.background_read"), 0);
     }
 }

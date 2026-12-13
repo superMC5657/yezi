@@ -11,6 +11,7 @@ pub mod search;
 pub mod settings;
 pub mod trends;
 pub mod view_shell;
+pub(crate) mod viewport;
 
 pub use view_shell::{ViewScrollMemory, ViewShell, CONTENT_MAX_WIDTH};
 

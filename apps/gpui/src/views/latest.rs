@@ -116,6 +116,14 @@ impl LatestView {
         view
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_rows(&mut self, rows: Vec<AppSummary>) {
+        self.total_count = Some(rows.len());
+        self.fetched_apps = rows;
+        self.loading = false;
+        self.error = false;
+    }
+
     pub fn active_window(&self) -> LatestTimeWindow {
         self.active_window
     }
@@ -476,6 +484,7 @@ impl Render for LatestView {
             .when(!filter_empty && !window_empty && row_count > 0, |this| {
                 let apps_clone = Rc::clone(&visible_rc);
                 let store_clone = self.app_store.clone();
+                let keys = visible_rc.clone();
                 this.child(
                     AppRowList::new("latest-app-row-list", row_count, move |ix, _, cx| {
                         let app = apps_clone[ix].clone();
@@ -485,6 +494,7 @@ impl Render for LatestView {
                         )
                         .bind_app_store(store_clone.clone(), cx)
                     })
+                    .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
                     .sizing_behavior(ListSizingBehavior::Infer),
                 )
             })

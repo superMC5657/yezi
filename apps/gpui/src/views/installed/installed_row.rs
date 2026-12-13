@@ -52,7 +52,7 @@ pub struct InstalledRowProps<'a> {
     pub catalog: &'a CatalogStore,
     pub rule: Option<&'a UpdateRule>,
     pub update: Option<&'a UpdateItem>,
-    pub is_changelog_open: bool,
+    pub changelog: Option<&'a super::MarkdownDocument>,
     pub is_copied: bool,
     pub is_updating_row: bool,
     pub is_uninstalling: bool,
@@ -127,6 +127,7 @@ pub fn render_installed_row(
         let initial_ver = app.version.clone();
         let on_edit = Rc::clone(&callbacks.on_start_edit_version);
         Button::new(SharedString::from(format!("ver-edit-{}", app.app_id)))
+            .debug_selector(|| format!("ver-edit-{}", app.app_id))
             .ghost()
             .xsmall()
             .compact()
@@ -171,7 +172,7 @@ pub fn render_installed_row(
         .border_color(palette.border_subtle)
         .child(
             h_flex()
-                .id(hit_id)
+                .id(hit_id).debug_selector(||format!("installed-{}",app.app_id))
                 .w_full()
                 .items_center()
                 .justify_between()
@@ -381,9 +382,9 @@ pub fn render_installed_row(
                     locale,
                 )),
         )
-        .when(props.is_changelog_open, |this| {
-            if let Some(upd) = props.update {
-                this.child(render_changelog_drawer(upd, app_store, locale, theme))
+        .when(props.changelog.is_some(), |this| {
+            if let (Some(upd),Some(body)) = (props.update,props.changelog) {
+                this.child(render_changelog_drawer(upd, body.clone(),app_store, locale, theme))
             } else {
                 this
             }
@@ -701,11 +702,12 @@ fn render_update_action_buttons(
         )
         .child(
             Button::new(SharedString::from(format!("row-log-{}", app.app_id)))
+                .debug_selector(|| format!("row-log-{}", app.app_id))
                 .ghost()
                 .xsmall()
                 .compact()
                 .icon(Icon::new(YeziIcon::FileText).size(px(13.0)))
-                .tooltip(if props.is_changelog_open {
+                .tooltip(if props.changelog.is_some() {
                     t(locale, "installed.collapse_changelog")
                 } else {
                     t(locale, "installed.view_changelog")

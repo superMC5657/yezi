@@ -6,6 +6,7 @@ pub mod catalog_store;
 pub mod download_store;
 pub mod icon_store;
 pub mod library_store;
+pub(crate) mod local_image;
 pub mod navigation;
 pub mod platform_filter;
 pub mod repo_enrich_cache;

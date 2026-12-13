@@ -176,6 +176,8 @@ impl MarkdownRepoContext {
 /// 图片在本地磁盘缓存中的当前状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachedImageState {
+    /// 生成稳定正文时保留经校验的图片引用，由资源表负责占位与替换。
+    Reference,
     Ready(PathBuf),
     Loading,
     Failed,
@@ -684,6 +686,7 @@ impl<F: FnMut(&str) -> CachedImageState> ImageRewriter<'_, F> {
         };
 
         match (self.lookup)(&resolved_url) {
+            CachedImageState::Reference => ResolvedImageAction::Ready(resolved_url),
             CachedImageState::Ready(path) if is_local_image_path(&path) => {
                 self.local_images.insert(resolved_url.clone(), path);
                 ResolvedImageAction::Ready(resolved_url)
@@ -1276,8 +1279,7 @@ pub(crate) fn parse_centered_media_block(html: &str) -> Option<CenteredMediaBloc
 
 #[derive(Clone)]
 struct CenteredMediaRenderContext {
-    local_images: Arc<HashMap<String, PathBuf>>,
-    asset_cache: Option<Entity<AssetImageCache>>,
+    local_images: Arc<HashMap<String, Arc<gpui::RenderImage>>>,
     repo_ctx: Option<MarkdownRepoContext>,
     on_open_url: Option<OpenExternalUrlFn>,
 }
@@ -1312,11 +1314,6 @@ fn render_centered_media_block(
     let brand_primary = palette.brand_primary;
     let text_xs = theme.typography.xs;
     let text_sm = theme.typography.sm;
-    let cache = render_ctx
-        .asset_cache
-        .clone()
-        .or_else(|| AssetImageCache::try_global(cx));
-
     let row_elements: Vec<AnyElement> = block
         .rows
         .iter()
@@ -1334,42 +1331,31 @@ fn render_centered_media_block(
                         link_url,
                     } => {
                         // ADR-0025：仅从预处理映射或注入的 AssetImageCache 读取已落盘的本地 PathBuf，绝不透传远端 URL。
-                        let local_path = render_ctx
-                            .local_images
-                            .get(url)
-                            .filter(|p| is_local_image_path(p) && p.is_file())
-                            .cloned()
-                            .or_else(|| {
-                                cache.as_ref().and_then(|c| {
-                                    c.read(cx)
-                                        .peek_cached(url)
-                                        .filter(|p| is_local_image_path(p) && p.is_file())
-                                })
-                            });
-                        let media_el: AnyElement = if let Some(path) = local_path {
-                            let mut image_el = img(ImageSource::from(path))
-                                .id(("md-centered-img", row_ix * 1024 + item_ix))
-                                .object_fit(ObjectFit::Contain)
-                                .max_w_full();
-                            if let Some(w) = *width {
-                                image_el = image_el.w(px(w));
-                            }
-                            if let Some(h) = *height {
-                                image_el = image_el.h(px(h));
-                            }
-                            image_el.into_any_element()
-                        } else {
-                            let fallback = if alt.trim().is_empty() {
-                                String::new()
+                        let media_el: AnyElement =
+                            if let Some(source) = render_ctx.local_images.get(url) {
+                                let mut image_el = img(source.clone())
+                                    .id(("md-centered-img", row_ix * 1024 + item_ix))
+                                    .object_fit(ObjectFit::Contain)
+                                    .max_w_full();
+                                if let Some(w) = *width {
+                                    image_el = image_el.w(px(w));
+                                }
+                                if let Some(h) = *height {
+                                    image_el = image_el.h(px(h));
+                                }
+                                image_el.into_any_element()
                             } else {
-                                format!("[{}]", alt.trim())
+                                let fallback = if alt.trim().is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("[{}]", alt.trim())
+                                };
+                                div()
+                                    .text_size(text_xs)
+                                    .text_color(text_tertiary)
+                                    .child(fallback)
+                                    .into_any_element()
                             };
-                            div()
-                                .text_size(text_xs)
-                                .text_color(text_tertiary)
-                                .child(fallback)
-                                .into_any_element()
-                        };
 
                         let safe_href = link_url.as_deref().and_then(|href| {
                             validate_safe_external_url(href, render_ctx.repo_ctx.as_ref())
@@ -1471,11 +1457,77 @@ static CENTERED_MEDIA_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|
 
 pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
+/// 每份不可变正文拥有一个缓存槽。替换文档即更换修订，视图关闭即释放。
+#[derive(Clone, Default)]
+pub struct MarkdownDocument {
+    source: SharedString,
+    prepared: std::rc::Rc<std::cell::RefCell<Option<PreparedDocument>>>,
+}
+
+#[derive(Clone)]
+struct PreparedDocument {
+    repo: Option<MarkdownRepoContext>,
+    locale: Locale,
+    dark: bool,
+    text: SharedString,
+    urls: std::rc::Rc<Vec<String>>,
+}
+
+impl From<String> for MarkdownDocument {
+    fn from(source: String) -> Self {
+        Self {
+            source: source.into(),
+            ..Default::default()
+        }
+    }
+}
+
+impl MarkdownDocument {
+    pub fn matches(&self, raw: &str) -> bool {
+        self.source.as_ref() == raw
+    }
+    pub fn is_empty(&self) -> bool {
+        self.source.trim().is_empty()
+    }
+
+    fn prepare(
+        &self,
+        repo: Option<&MarkdownRepoContext>,
+        locale: Locale,
+        dark: bool,
+    ) -> PreparedDocument {
+        let mut slot = self.prepared.borrow_mut();
+        if let Some(doc) = slot.as_ref() {
+            if doc.repo.as_ref() == repo && doc.locale == locale && doc.dark == dark {
+                return doc.clone();
+            }
+        }
+        let mut urls = Vec::new();
+        let mut seen = HashSet::new();
+        let prepared =
+            preprocess_markdown_for_render_with_theme(&self.source, repo, locale, dark, |url| {
+                if seen.insert(url.to_owned()) {
+                    urls.push(url.to_owned());
+                }
+                CachedImageState::Reference
+            });
+        let doc = PreparedDocument {
+            repo: repo.cloned(),
+            locale,
+            dark,
+            text: prepared.markdown.into(),
+            urls: std::rc::Rc::new(urls),
+        };
+        *slot = Some(doc.clone());
+        doc
+    }
+}
+
 /// 原生 Markdown 富文本视图：封装 `gpui_component::text::TextView`、`AssetImageCache` 零直连图片代理与安全外链点击。
 #[derive(IntoElement)]
 pub struct MarkdownView {
     id: ElementId,
-    source: SharedString,
+    source: MarkdownDocument,
     repo_ctx: Option<MarkdownRepoContext>,
     asset_cache: Option<Entity<AssetImageCache>>,
     scrollable: bool,
@@ -1483,7 +1535,7 @@ pub struct MarkdownView {
 }
 
 impl MarkdownView {
-    pub fn new(id: impl Into<ElementId>, source: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, source: impl Into<MarkdownDocument>) -> Self {
         Self {
             id: id.into(),
             source: source.into(),
@@ -1554,53 +1606,43 @@ impl RenderOnce for MarkdownView {
             .asset_cache
             .clone()
             .or_else(|| AssetImageCache::try_global(cx));
-        let has_core = YeziGlobal::try_global(cx).is_some();
-
-        let prepared = preprocess_markdown_for_render_with_theme(
-            self.source.as_ref(),
-            self.repo_ctx.as_ref(),
-            locale,
-            is_dark,
-            |url| {
-                let Some(cache) = &cache_ref else {
-                    return CachedImageState::Loading;
-                };
+        let prepared = self.source.prepare(self.repo_ctx.as_ref(), locale, is_dark);
+        let mut local_images = HashMap::new();
+        if let Some(cache) = cache_ref {
+            let app_id = self.repo_ctx.as_ref().and_then(|c| c.app_id.clone());
+            let mut pending = Vec::new();
+            for url in prepared.urls.iter() {
                 let guard = cache.read(cx);
                 guard.track(url, window);
                 if let Some(path) = guard.peek_cached(url) {
-                    if is_local_image_path(&path) && path.is_file() {
-                        return CachedImageState::Ready(path);
+                    if let Some(image) = crate::stores::local_image::asset_image(
+                        &path,
+                        Some(&cache),
+                        Some(url),
+                        app_id.as_deref(),
+                        window,
+                        cx,
+                    ) {
+                        crate::frame_trace::count("image.resolved");
+                        local_images.insert(url.clone(), image);
                     }
+                } else if guard.should_request_cached(url) {
+                    pending.push(url.clone());
                 }
-                if guard.is_failed_backoff(url) {
-                    return CachedImageState::Failed;
-                }
-                CachedImageState::Loading
-            },
-        );
-
-        if !prepared.urls_to_fetch.is_empty() && has_core {
-            if let Some(cache) = cache_ref.clone() {
-                let app_id = self.repo_ctx.as_ref().and_then(|c| c.app_id.clone());
-                let urls = prepared.urls_to_fetch.clone();
-                cx.defer(move |cx| {
-                    cache.update(cx, |c, cx| {
-                        for url in urls {
-                            if c.should_request_cached(&url) {
-                                c.ensure_cached(&url, app_id.as_deref(), cx);
-                            }
-                        }
-                    });
+            }
+            if !pending.is_empty() && YeziGlobal::try_global(cx).is_some() {
+                cache.update(cx, |c, cx| {
+                    for url in pending {
+                        c.ensure_cached(&url, app_id.as_deref(), cx);
+                    }
                 });
             }
         }
-
-        let local_images = Arc::new(prepared.local_images);
+        let local_images = Arc::new(local_images);
         let ctx_for_links = self.repo_ctx.clone();
         let custom_opener = self.on_open_url.clone();
         let centered_render_ctx = CenteredMediaRenderContext {
             local_images: Arc::clone(&local_images),
-            asset_cache: cache_ref,
             repo_ctx: self.repo_ctx.clone(),
             on_open_url: self.on_open_url.clone(),
         };
@@ -1636,7 +1678,7 @@ impl RenderOnce for MarkdownView {
             .pl(px(12.0))
             .text_color(text_secondary);
 
-        TextView::markdown(self.id, prepared.markdown)
+        TextView::markdown(self.id, prepared.text)
             .style(style)
             .blockquote_style(blockquote_style)
             .markdown_extensions(extensions)
@@ -1644,10 +1686,8 @@ impl RenderOnce for MarkdownView {
             .scrollable(self.scrollable)
             .image_source(move |uri| {
                 // ADR-0025 绝对兜底：只允许返还已验证本地文件 PathBuf，绝不透传任何远端 URL。
-                if let Some(local_path) = local_images.get(uri.as_ref()) {
-                    if is_local_image_path(local_path) && local_path.is_file() {
-                        return ImageSource::from(local_path.clone());
-                    }
+                if let Some(source) = local_images.get(uri.as_ref()) {
+                    return ImageSource::Render(source.clone());
                 }
                 ImageSource::Custom(Arc::new(|_, _| None))
             })
@@ -1669,6 +1709,28 @@ impl RenderOnce for MarkdownView {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn document_reuses_preparation_and_releases_its_only_slot() {
+        let doc = MarkdownDocument::from("![asset](a.png)\n\n> [!NOTE]\n> text".to_owned());
+        let repo = MarkdownRepoContext::new("owner", "one", "github.com", None);
+        let first = doc.prepare(Some(&repo), Locale::EnUs, false);
+        for _ in 0..10 {
+            assert!(std::rc::Rc::ptr_eq(
+                &first.urls,
+                &doc.prepare(Some(&repo), Locale::EnUs, false).urls
+            ));
+        }
+        assert_eq!(first.urls.len(), 1);
+        let next = MarkdownRepoContext::new("owner", "two", "github.com", None);
+        assert_ne!(
+            first.urls,
+            doc.prepare(Some(&next), Locale::EnUs, false).urls
+        );
+        let weak = std::rc::Rc::downgrade(&doc.prepared);
+        drop(doc);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn extract_and_resolve_markdown_and_html_images() {
@@ -1963,11 +2025,12 @@ mod tests {
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
         ));
         fs::remove_file(&camo_png).unwrap();
+        assert_eq!(cache.peek_cached(camo_url), Some(camo_png));
         let refreshed =
             preprocess_markdown_for_render_with_theme(&md, None, Locale::EnUs, true, |u| {
                 lookup(&cache, u)
             });
-        assert_eq!(refreshed.urls_to_fetch, vec![camo_url, shields_url]);
+        assert_eq!(refreshed.urls_to_fetch, vec![shields_url]);
         assert_eq!(
             refreshed.local_images.get(workflow_url),
             Some(&workflow_svg)

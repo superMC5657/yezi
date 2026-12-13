@@ -42,6 +42,7 @@ pub fn render_download_task_row(
     let is_downloading = task.status == DownloadTaskStatus::Downloading;
     let is_installing = task.status == DownloadTaskStatus::Installing;
     let is_completed = task.status == DownloadTaskStatus::Completed;
+    crate::frame_trace::count("build.task");
     let is_cancelled = task.status == DownloadTaskStatus::Cancelled;
     let is_error = task.status == DownloadTaskStatus::Error;
     let is_tampered =
@@ -248,6 +249,7 @@ pub fn render_download_task_row(
                 .when(is_downloading, |this| {
                     this.child(
                         Button::new(SharedString::from(format!("dl-cancel-{}", task.app_id)))
+                            .debug_selector(|| format!("cancel-{}", task.app_id))
                             .secondary()
                             .xsmall()
                             .compact()

@@ -130,6 +130,7 @@ impl AppStore {
                 {
                     changes.resources.insert(Resource::Task(key));
                     if list_changed {
+                        self.downloads_revision = self.downloads_revision.wrapping_add(1);
                         changes.resources.insert(Resource::DownloadList);
                     }
                 }
@@ -140,11 +141,13 @@ impl AppStore {
                 self.library.update_check_progress = Some(payload.clone());
             }
             CoreEvent::UpdateItemFound(item) => {
+                self.updates_revision = self.updates_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Updates);
                 self.library.upsert_update_item(item.clone());
                 cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
             }
             CoreEvent::UpdateCheckFinished(_) => {
+                self.updates_revision = self.updates_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Updates);
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;

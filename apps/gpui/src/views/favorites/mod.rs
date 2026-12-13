@@ -10,8 +10,8 @@ pub mod watch_releases_panel;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppCardVariant, EmptyState, FeaturedCardGrid, FilterEmptyState, SegmentedControl,
-    SegmentedOption, SegmentedSize,
+    AppCard, AppCardVariant, EmptyState, FilterEmptyState, SegmentedControl, SegmentedOption,
+    SegmentedSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{
@@ -173,7 +173,18 @@ pub fn compute_tab_platform_counts(
     }
 }
 
+use std::rc::Rc;
+
+struct Pools {
+    query: String,
+    favorites: Vec<AppSummary>,
+    watched: Vec<AppSummary>,
+    visible_favs: Rc<Vec<AppSummary>>,
+    visible_watched: Rc<Vec<AppSummary>>,
+}
+
 pub struct FavoritesView {
+    pools: Option<Rc<Pools>>,
     app_store: Entity<AppStore>,
     starred_feed: Entity<StarredFeed>,
     active_tab: FavoritesTab,
@@ -218,6 +229,7 @@ impl FavoritesView {
             },
         );
         let sub_store = cx.observe(&app_store, |this, _, cx| {
+            this.pools = None;
             this.sync_route_and_hydration(cx);
             cx.notify();
         });
@@ -227,6 +239,7 @@ impl FavoritesView {
         });
 
         let mut view = Self {
+            pools: None,
             app_store,
             starred_feed,
             active_tab: FavoritesTab::Local,
@@ -275,7 +288,16 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn build_pools(&self, cx: &App) -> (Vec<AppSummary>, Vec<AppSummary>) {
+    #[cfg(test)]
+    pub(crate) fn feed(&self) -> Entity<StarredFeed> {
+        self.starred_feed.clone()
+    }
+
+    fn pools(&mut self, cx: &App) -> Rc<Pools> {
+        if let Some(p) = self.pools.as_ref().filter(|p| p.query == self.search_query) {
+            return p.clone();
+        }
+
         let store = self.app_store.read(cx);
         let fav_ids: Vec<String> = store.library.favorite_ids.iter().cloned().collect();
         let watch_ids: Vec<String> = store.library.watched_ids.iter().cloned().collect();
@@ -289,7 +311,32 @@ impl FavoritesView {
             &store.catalog.full_merged_catalog_apps,
             &store.catalog.uncataloged_extra_apps,
         );
-        (fav_pool, watch_pool)
+        let filter = &store.platform_filter;
+        let visible = |pool: &[AppSummary]| {
+            Rc::new(
+                pool.iter()
+                    .filter(|app| {
+                        matches_favorites_search(app, &self.search_query)
+                            && match_platform_set_with_loading(
+                                Some(&app.core.id),
+                                &app.core.platforms,
+                                &filter.selected_platforms,
+                                &filter.resolved_other_ids,
+                            )
+                    })
+                    .cloned()
+                    .collect(),
+            )
+        };
+        let pools = Rc::new(Pools {
+            query: self.search_query.clone(),
+            visible_favs: visible(&fav_pool),
+            visible_watched: visible(&watch_pool),
+            favorites: fav_pool,
+            watched: watch_pool,
+        });
+        self.pools = Some(pools.clone());
+        pools
     }
 
     fn sync_route_and_hydration(&mut self, cx: &mut Context<Self>) {
@@ -366,13 +413,14 @@ impl FavoritesView {
         if self.app_store.read(cx).navigation.current_view != ViewType::Favorites {
             return;
         }
-        let (fav_pool, watch_pool) = self.build_pools(cx);
+        let pools = self.pools(cx);
+        let (fav_pool, watch_pool) = (&pools.favorites, &pools.watched);
         let starred_counts = self.starred_feed.read(cx).platform_counts(cx);
         let resolved_other = &self.app_store.read(cx).platform_filter.resolved_other_ids;
         let next = compute_tab_platform_counts(
             self.active_tab,
-            &fav_pool,
-            &watch_pool,
+            fav_pool,
+            watch_pool,
             starred_counts,
             resolved_other,
         );
@@ -383,24 +431,55 @@ impl FavoritesView {
             });
         }
     }
+}
 
-    fn render_card_grid(&self, apps: &[AppSummary], prefix: &str, cx: &App) -> AnyElement {
-        let cards: Vec<AnyElement> = apps
-            .iter()
-            .enumerate()
-            .map(|(ix, app)| {
-                AppCard::new(
-                    SharedString::from(format!("{prefix}-{ix}-{}", app.core.id)),
-                    app.clone(),
-                )
-                .variant(AppCardVariant::FeaturedCard)
-                .bind_app_store(self.app_store.clone(), cx)
+fn card_grid(
+    apps: Rc<Vec<AppSummary>>,
+    prefix: &'static str,
+    store: Entity<AppStore>,
+    starred: bool,
+    cx: &App,
+) -> AnyElement {
+    let keys = apps.clone();
+    let theme = YeziTheme::global(cx);
+    let gap = theme.space(10.);
+    crate::views::viewport::Viewport::new(
+        prefix,
+        apps.len(),
+        theme.control(150.),
+        move |start, columns, _, cx| {
+            h_flex()
+                .w_full()
+                .gap(gap)
+                .pb(gap)
+                .children((start..start + columns).map(|ix| {
+                    let slot = div().flex_1().min_w_0();
+                    let Some(app) = apps.get(ix) else {
+                        return slot;
+                    };
+                    let mut card = AppCard::new(
+                        SharedString::from(format!(
+                            "{prefix}-{}",
+                            canonical_lookup_id(&app.core.id)
+                        )),
+                        app.clone(),
+                    )
+                    .variant(AppCardVariant::FeaturedCard)
+                    .bind_app_store(store.clone(), cx);
+                    if starred {
+                        let store = store.clone();
+                        card = card.on_move_in(move |summary, _, cx| {
+                            store.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
+                        });
+                    }
+                    slot.child(card)
+                }))
                 .into_any_element()
-            })
-            .collect();
-        FeaturedCardGrid::new(SharedString::from(format!("{prefix}-grid")), cards)
-            .into_any_element()
-    }
+        },
+    )
+    .grid()
+    .keyed(move |ix| canonical_lookup_id(&keys[ix].core.id))
+    .into_any_element()
 }
 
 impl Render for FavoritesView {
@@ -409,33 +488,17 @@ impl Render for FavoritesView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (fav_pool, watch_pool) = self.build_pools(cx);
+        let pools = self.pools(cx);
+        let (fav_pool, watch_pool) = (&pools.favorites, &pools.watched);
         let store = self.app_store.read(cx);
         let selected_platforms = store.platform_filter.selected_platforms.clone();
-        let resolved_other_ids = store.platform_filter.resolved_other_ids.clone();
-        let watch_notifications = store.library.watch_notifications.clone();
+        let watch_notifications = &store.library.watch_notifications;
         let watch_refreshing = store.is_refreshing_watched;
-
-        let filter_pool = |pool: &[AppSummary]| -> Vec<AppSummary> {
-            pool.iter()
-                .filter(|app| {
-                    matches_favorites_search(app, &self.search_query)
-                        && match_platform_set_with_loading(
-                            Some(app.core.id.as_str()),
-                            &app.core.platforms,
-                            &selected_platforms,
-                            &resolved_other_ids,
-                        )
-                })
-                .cloned()
-                .collect()
-        };
-
-        let visible_favs = filter_pool(&fav_pool);
-        let visible_watched = filter_pool(&watch_pool);
+        let visible_favs = pools.visible_favs.clone();
+        let visible_watched = pools.visible_watched.clone();
         let visible_watch_notifications = filter_visible_watch_notifications(
-            &watch_notifications,
-            &watch_pool,
+            watch_notifications,
+            watch_pool,
             &visible_watched,
             &self.search_query,
         );
@@ -468,7 +531,9 @@ impl Render for FavoritesView {
                 platform_empty,
                 has_query,
             ) {
-                PoolEmptyKind::None => self.render_card_grid(&visible_favs, "fav-card", cx),
+                PoolEmptyKind::None => {
+                    card_grid(visible_favs, "fav-card", self.app_store.clone(), false, cx)
+                }
                 PoolEmptyKind::PoolEmpty => EmptyState::new()
                     .icon(YeziIcon::Star)
                     .title(t(locale, "favorites.empty_fav_title"))
@@ -514,7 +579,7 @@ impl Render for FavoritesView {
                 let mut children: Vec<AnyElement> = Vec::new();
                 if let Some(panel) = render_watch_releases_panel(
                     &visible_watch_notifications,
-                    &watch_pool,
+                    watch_pool,
                     &store.library,
                     self.app_store.clone(),
                     locale,
@@ -531,7 +596,13 @@ impl Render for FavoritesView {
                 );
                 match kind {
                     PoolEmptyKind::None => {
-                        children.push(self.render_card_grid(&visible_watched, "watch-card", cx));
+                        children.push(card_grid(
+                            visible_watched,
+                            "watch-card",
+                            self.app_store.clone(),
+                            false,
+                            cx,
+                        ));
                     }
                     PoolEmptyKind::PoolEmpty if !has_notices => children.push(
                         EmptyState::new()

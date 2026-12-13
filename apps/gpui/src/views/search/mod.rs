@@ -6,8 +6,8 @@ pub mod search_controller;
 
 pub use online_section::{render_online_section, OnlineSectionProps};
 pub use search_controller::{
-    load_more_online, match_alternative_hint, queue_row_icons, trigger_online_search,
-    ONLINE_PULL_COOLDOWN_MS, SEARCH_LOCAL_PAGE,
+    load_more_online, match_alternative_hint, trigger_online_search, ONLINE_PULL_COOLDOWN_MS,
+    SEARCH_LOCAL_PAGE,
 };
 
 use crate::assets::YeziIcon;
@@ -17,8 +17,8 @@ use crate::stores::{AppEvent, AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewRoute;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -44,7 +44,7 @@ impl SearchResultsView {
                 if *view == ViewType::Home {
                     let s = store.read(cx);
                     if ViewRoute::from_store(s) == ViewRoute::HomeSearch {
-                        let total_local = s.search_platform_filtered_apps().len();
+                        let total_local = s.search_projection().local.len();
                         this.on_near_bottom(total_local, cx);
                     }
                 }
@@ -58,6 +58,11 @@ impl SearchResultsView {
             last_pull_at: None,
             _subscriptions: vec![sub, sub_ev],
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expand_for_test(&mut self) {
+        self.local_visible_count = usize::MAX;
     }
 
     /// 外部（如 `yezi://search?q=` 深链）仅改写 `catalog.search_query` 时，`begin_query` 会把本地检索
@@ -95,21 +100,14 @@ impl SearchResultsView {
         if s.catalog.search_query != self.last_query {
             self.last_query.clone_from(&s.catalog.search_query);
             self.local_visible_count = SEARCH_LOCAL_PAGE;
+            self.last_pull_at = None;
+            if let Some(shell) = crate::views::ViewShell::try_global(cx) {
+                shell.update(cx, |v, cx| {
+                    v.set_scroll_y(0.);
+                    cx.notify();
+                });
+            }
             Self::kick_pending_local_search(&store, cx);
-        }
-        let local_slice: Vec<_> = store
-            .read(cx)
-            .search_platform_filtered_apps()
-            .into_iter()
-            .take(self.local_visible_count)
-            .collect();
-        if !local_slice.is_empty() {
-            let store_c = store.clone();
-            cx.defer(move |cx| {
-                if ViewRoute::from_store(store_c.read(cx)) == ViewRoute::HomeSearch {
-                    queue_row_icons(&store_c, &local_slice, cx);
-                }
-            });
         }
         cx.notify();
     }
@@ -160,12 +158,13 @@ impl Render for SearchResultsView {
             online_error,
         ) = {
             let s = self.app_store.read(cx);
+            let projection = s.search_projection();
             (
                 s.catalog.search_query.clone(),
                 s.platform_filter.is_empty(),
-                s.catalog.search_merged_apps().len(),
-                s.search_platform_filtered_apps(),
-                s.platform_filtered_online_apps(),
+                projection.raw_local,
+                projection.local.clone(),
+                projection.online.clone(),
                 s.catalog.online_apps.len(),
                 s.search.is_searching_local,
                 s.search.is_searching_online,
@@ -202,29 +201,37 @@ impl Render for SearchResultsView {
             !is_searching_local && local_total == 0 && local_unfiltered_count > 0;
         let store_reset_local = self.app_store.clone();
         let local_has_more = self.local_visible_count < local_total;
-        let local_cards: Vec<AnyElement> = local_filtered
-            .into_iter()
-            .take(self.local_visible_count)
-            .enumerate()
-            .map(|(ix, app)| {
-                let alt_hint = match_alternative_hint(&app, &query);
+        let local_count = self.local_visible_count.min(local_total);
+        let store = self.app_store.clone();
+        let term = query.clone();
+        let seq = self.app_store.read(cx).search.search_seq;
+        let keys = local_filtered.clone();
+        let local_cards =
+            crate::components::AppRowList::new("search-local", local_count, move |ix, _, cx| {
+                let app = local_filtered[ix].clone();
+                let alt_hint = match_alternative_hint(&app, &term);
                 let mut card = AppCard::new(
-                    SharedString::from(format!("search-local-{ix}-{}", app.core.id)),
+                    SharedString::from(format!(
+                        "search-local-{}",
+                        yezi_core::forge::canonical_lookup_id(&app.core.id)
+                    )),
                     app,
                 )
                 .variant(AppCardVariant::CompactRow)
-                .bind_app_store(self.app_store.clone(), cx);
+                .bind_app_store(store.clone(), cx);
                 if let Some(target) = alt_hint {
                     card = card.alternative_hint(target);
                 }
-                card.into_any_element()
+                card
             })
-            .collect();
+            .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
+            .sizing_behavior(gpui::ListSizingBehavior::Infer);
 
         let online_el = render_online_section(
             OnlineSectionProps {
                 app_store: &self.app_store,
-                online_filtered_apps: &online_filtered,
+                online_filtered_apps: online_filtered,
+                view: cx.weak_entity(),
                 raw_online_count,
                 is_searching_local,
                 is_searching_online,
@@ -277,7 +284,7 @@ impl Render for SearchResultsView {
                     .description(t(locale, "featured.empty_desc").to_string()),
                 )
             })
-            .when(local_cards.is_empty() && !local_filtered_out, |this| {
+            .when(local_count == 0 && !local_filtered_out, |this| {
                 this.child(
                     div()
                         .id("search-local-empty")
@@ -291,9 +298,7 @@ impl Render for SearchResultsView {
                         .child(t(locale, "search.local_empty").to_string()),
                 )
             })
-            .when(!local_cards.is_empty(), |this| {
-                this.child(v_flex().w_full().gap(px(4.0)).children(local_cards))
-            })
+            .when(local_count > 0, |this| this.child(local_cards))
             .when(local_has_more, |this| {
                 this.child(
                     div().w_full().flex().justify_center().py(px(6.0)).child(
@@ -301,7 +306,12 @@ impl Render for SearchResultsView {
                             .secondary()
                             .small()
                             .label(t(locale, "search.local_load_more").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.local_visible_count != local_count
+                                    || this.app_store.read(cx).search.search_seq != seq
+                                {
+                                    return;
+                                }
                                 this.local_visible_count += SEARCH_LOCAL_PAGE;
                                 cx.notify();
                             })),
@@ -598,6 +608,36 @@ mod tests {
 
         // 已无下一页：再次触发保持原样（渲染侧回到「到底了」终态）。
         cx.update(|cx| load_more_online(&store, cx));
+        assert_eq!(online_ids(&store, cx).0, 2);
+    }
+
+    #[gpui::test]
+    fn manual_page_and_near_bottom_share_the_l1_cooldown(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, _| {
+            seed_l1_page(s, "editor", 2, &["acme/two"], true);
+            seed_l1_page(s, "editor", 3, &["acme/three"], false);
+        });
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let v = cx.new(|cx| SearchResultsView::new(store.clone(), window, cx));
+                cx.new(|cx| Root::new(v, window, cx))
+            })
+            .unwrap()
+        });
+        let mut window = VisualTestContext::from_window(handle.into(), cx);
+        window.simulate_resize(size(px(1280.), px(860.)));
+        window.run_until_parked();
+        let button = window.debug_bounds("online-more").unwrap();
+        window.simulate_click(button.center(), gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(online_ids(&store, cx).0, 2);
+        store.update(cx, |_, cx| {
+            cx.emit(AppEvent::ViewNearBottom {
+                view: ViewType::Home,
+            })
+        });
+        window.run_until_parked();
         assert_eq!(online_ids(&store, cx).0, 2);
     }
 

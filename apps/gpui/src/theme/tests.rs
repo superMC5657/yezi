@@ -879,3 +879,31 @@ mod tests {
     assert!(found[1].contains("bad_hsla"));
     assert!(found[2].contains("bad_hex"));
 }
+
+#[gpui::test]
+fn controls_cover_all_ui_and_font_scales(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::window::init_components(cx);
+        super::init(cx);
+        for ui in [
+            UiScale::Scale100,
+            UiScale::Scale110,
+            UiScale::Scale125,
+            UiScale::Scale150,
+        ] {
+            super::set_ui_scale(ui, None, cx);
+            for font in [FontScale::Small, FontScale::Standard, FontScale::Large] {
+                super::set_font_scale(font, None, cx);
+                let t = YeziTheme::global(cx);
+                assert_eq!(t.space(36.), gpui::px(36. * ui.factor()));
+                assert_eq!(
+                    t.control(18.),
+                    gpui::px(18. * ui.factor() * font.factor().max(1.))
+                );
+                assert!(t.control(18.) >= t.typography.xs + t.space(6.));
+                assert!(t.control(26.) >= t.typography.base * 1.4 + t.space(6.));
+                assert_eq!(t.rem_size(), t.space(16.));
+            }
+        }
+    });
+}

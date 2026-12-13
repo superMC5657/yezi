@@ -574,7 +574,7 @@ impl TitleBar {
             deferred(
                 anchored()
                     .anchor(Anchor::TopLeft)
-                    .offset(Point::new(px(0.0), px(34.0)))
+                    .offset(Point::new(px(0.0), theme.control(34.0)))
                     .child(panel),
             )
             .with_priority(2),
@@ -672,6 +672,7 @@ impl Render for TitleBar {
         let shortcut_tip: SharedString = t(locale, "titlebar.search_shortcut_title").into();
         let lang_tip: SharedString = t(locale, "titlebar.lang_toggle_tooltip").into();
         let theme_tip: SharedString = t(locale, "titlebar.theme_toggle").into();
+        let show_shortcut = window.viewport_size().width > theme.space(720.);
         let kbd_label = if is_macos { "⌘K" } else { "Ctrl+K" };
         let lang_label: SharedString = if locale == Locale::EnUs {
             t(locale, "titlebar.lang_target_zh").into()
@@ -680,9 +681,9 @@ impl Render for TitleBar {
         };
 
         let left_width = if self.is_sidebar_collapsed {
-            px(TITLEBAR_LEFT_COLLAPSED_WIDTH)
+            theme.space(TITLEBAR_LEFT_COLLAPSED_WIDTH)
         } else {
-            px(TITLEBAR_LEFT_EXPANDED_WIDTH)
+            theme.space(TITLEBAR_LEFT_EXPANDED_WIDTH)
         };
 
         h_flex()
@@ -692,9 +693,9 @@ impl Render for TitleBar {
                 this.focus_search(window, cx);
             }))
             .w_full()
-            .h(px(TITLEBAR_HEIGHT))
-            .min_h(px(TITLEBAR_HEIGHT))
-            .max_h(px(TITLEBAR_HEIGHT))
+            .h(theme.control(TITLEBAR_HEIGHT))
+            .min_h(theme.control(TITLEBAR_HEIGHT))
+            .max_h(theme.control(TITLEBAR_HEIGHT))
             .px(px(10.0))
             .items_center()
             .justify_between()
@@ -724,7 +725,8 @@ impl Render for TitleBar {
                     .child(
                         div()
                             .id("titlebar-sidebar-toggle")
-                            .size(px(28.0))
+                            .debug_selector(|| "titlebar-sidebar-toggle".into())
+                            .size(theme.space(28.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -788,8 +790,11 @@ impl Render for TitleBar {
                     .id("titlebar-search-wrapper")
                     .relative()
                     .flex_1()
+                    .when(window.viewport_size().width < theme.space(760.), |this| {
+                        this.flex_basis(theme.space(120.))
+                    })
                     .max_w(px(640.0))
-                    .min_w(px(220.0))
+                    .min_w_0()
                     .key_context("YeziSearchBox")
                     .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
                         this.escape_search(window, cx);
@@ -806,8 +811,9 @@ impl Render for TitleBar {
                     .child(
                         h_flex()
                             .id("titlebar-search-box")
+                            .debug_selector(|| "titlebar-search-box".into())
                             .w_full()
-                            .h(px(30.0))
+                            .h(theme.control(30.0))
                             .px(px(8.0))
                             .gap(px(6.0))
                             .items_center()
@@ -840,36 +846,39 @@ impl Render for TitleBar {
                                         .bordered(false)
                                         .focus_bordered(false)
                                         .cleanable(true)
-                                        .h(px(26.0)),
+                                        .text_size(theme.typography.base)
+                                        .h(theme.control(26.0)),
                                 ),
                             )
-                            .child(
-                                div()
-                                    .id("titlebar-search-kbd")
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_hover)
-                                    .border_1()
-                                    .border_color(palette.border_subtle)
-                                    .text_color(palette.text_tertiary)
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .line_height(relative(1.2))
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.text_color(palette.text_primary)
-                                            .border_color(palette.border_highlight)
-                                    })
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(shortcut_tip.clone()).build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.focus_search(window, cx);
-                                    }))
-                                    .child(kbd_label),
-                            ),
+                            .when(show_shortcut, |this| {
+                                this.child(
+                                    div()
+                                        .id("titlebar-search-kbd")
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(theme.radii.xs)
+                                        .bg(palette.bg_hover)
+                                        .border_1()
+                                        .border_color(palette.border_subtle)
+                                        .text_color(palette.text_tertiary)
+                                        .text_size(theme.typography.xs)
+                                        .font_weight(FONT_WEIGHT_MEDIUM)
+                                        .line_height(relative(1.2))
+                                        .whitespace_nowrap()
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.text_color(palette.text_primary)
+                                                .border_color(palette.border_highlight)
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(shortcut_tip.clone()).build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus_search(window, cx);
+                                        }))
+                                        .child(kbd_label),
+                                )
+                            }),
                     )
                     .when_some(history_popover, |this, pop| this.child(pop)),
             )
@@ -885,8 +894,9 @@ impl Render for TitleBar {
                     .child(
                         div()
                             .id("titlebar-lang-toggle")
-                            .w(px(40.0))
-                            .h(px(28.0))
+                            .debug_selector(|| "titlebar-lang-toggle".into())
+                            .w(theme.control(40.0))
+                            .h(theme.control(28.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -913,7 +923,7 @@ impl Render for TitleBar {
                     .child(
                         div()
                             .id("titlebar-theme-toggle")
-                            .size(px(28.0))
+                            .size(theme.space(28.0))
                             .flex()
                             .items_center()
                             .justify_center()

@@ -75,6 +75,11 @@ impl InlineVersionEditor {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn draft(&self, cx: &App) -> SharedString {
+        self.input.read(cx).value()
+    }
+
     pub fn app_id(&self) -> &str {
         &self.app_id
     }
@@ -114,7 +119,8 @@ impl InlineVersionEditor {
             })
             .child(
                 div()
-                    .w(px(128.0))
+                    .debug_selector(|| "inline-version".into())
+                    .w(theme.space(128.0))
                     .child(Input::new(&self.input).xsmall().cleanable(false)),
             )
             .child(

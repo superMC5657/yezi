@@ -5,8 +5,8 @@
 use crate::assets::YeziIcon;
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, App, Empty, FontFeatures, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, relative, App, Empty, FontFeatures, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
 };
 use gpui_component::{h_flex, Icon};
 use std::sync::Arc;
@@ -97,9 +97,10 @@ impl RenderOnce for CountBadge {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .h(px(18.0))
-            .min_w(px(18.0))
-            .px(px(5.0))
+            .debug_selector(|| format!("badge-{}", self.value))
+            .h(theme.control(18.0))
+            .min_w(theme.control(18.0))
+            .px(theme.space(5.0))
             .rounded(theme.radii.xs)
             .border_1()
             .border_color(border)
@@ -163,9 +164,13 @@ impl RenderOnce for CountLabel {
 
         h_flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(theme.space(6.0))
             .when_some(self.icon, |this, icon| {
-                this.child(Icon::new(icon).size(px(13.0)).text_color(text_color))
+                this.child(
+                    Icon::new(icon)
+                        .size(theme.space(13.0))
+                        .text_color(text_color),
+                )
             })
             .child(div().child(self.label))
             .child(

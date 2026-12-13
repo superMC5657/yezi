@@ -178,7 +178,9 @@ impl RenderOnce for ModalShell {
                 .ghost()
                 .xsmall()
                 .compact()
-                .icon(Icon::new(YeziIcon::X).size(px(14.0)))
+                .min_w(theme.space(24.))
+                .min_h(theme.space(24.))
+                .icon(Icon::new(YeziIcon::X).size(theme.space(14.0)))
                 .tooltip(tip)
                 .on_click(move |ev, window, cx| {
                     if let Some(cb) = &on_close {
@@ -302,8 +304,10 @@ impl RenderOnce for ModalShell {
                         .w_full()
                         .flex_shrink_0()
                         .px(pad)
-                        .py(px(12.0))
-                        .gap(px(10.0))
+                        .flex_wrap()
+                        .min_h(theme.control(50.0))
+                        .py(theme.space(12.0))
+                        .gap(theme.space(10.0))
                         .items_center()
                         .justify_between()
                         .border_t_1()

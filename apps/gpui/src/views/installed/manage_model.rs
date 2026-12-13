@@ -299,11 +299,10 @@ pub fn matches_download_task_search(task: &DownloadTaskItem, query: &str) -> boo
 pub fn filter_and_sort_download_tasks(
     tasks: &[DownloadTaskItem],
     search_query: &str,
-) -> Vec<DownloadTaskItem> {
-    let mut out: Vec<DownloadTaskItem> = tasks
+) -> Vec<String> {
+    let mut out: Vec<_> = tasks
         .iter()
         .filter(|t| matches_download_task_search(t, search_query))
-        .cloned()
         .collect();
     out.sort_by(|a, b| {
         let a_active = a.status.is_active();
@@ -314,7 +313,7 @@ pub fn filter_and_sort_download_tasks(
             tb.cmp(&ta)
         })
     });
-    out
+    out.into_iter().map(|task| task.app_id.clone()).collect()
 }
 
 pub fn format_bytes(bytes: u64) -> String {

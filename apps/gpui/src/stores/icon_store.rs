@@ -276,6 +276,7 @@ impl gpui::EventEmitter<IconWrites> for IconStore {}
 
 /// 原生 GPUI 图标状态机与本地落盘调度器（挂在 GPUI `Entity<IconStore>` 中）。
 pub struct IconStore {
+    session: u64,
     views: ViewDependencies,
     changed: HashSet<Resource>,
     entries: HashMap<String, IconEntry>,
@@ -303,6 +304,7 @@ impl Default for IconStore {
 impl IconStore {
     pub fn new() -> Self {
         Self {
+            session: 0,
             views: Default::default(),
             changed: HashSet::new(),
             entries: HashMap::new(),
@@ -378,7 +380,7 @@ impl IconStore {
         }
         let norm_url = normalize_url_key(trimmed);
         if let Some(cached) = self.url_to_path.get(&norm_url) {
-            if is_local_image_path(cached) && cached.is_file() {
+            if is_local_image_path(cached) {
                 return false;
             }
         }
@@ -615,6 +617,27 @@ impl IconStore {
         );
     }
 
+    pub(super) fn clear_session(&mut self, cx: &mut Context<Self>) {
+        self.session = self.session.wrapping_add(1);
+        self.pending_urls.clear();
+        self.preload_queue.clear();
+        self.source_url_by_id.clear();
+        self.backoff_until.clear();
+        self.retried_decode_failures.clear();
+        self.entries.retain(|_, e| e.is_explicit_badge);
+        self.url_to_path.clear();
+        for id in std::mem::take(&mut self.entry_order) {
+            if self.entries.contains_key(&id) {
+                self.entry_order.push_back(id);
+            } else {
+                self.changed(Resource::Icon(id), cx);
+            }
+        }
+        for url in std::mem::take(&mut self.url_order) {
+            self.changed(Resource::IconUrl(url), cx);
+        }
+    }
+
     /// 统一图标准入入口：执行四路世代门控、L1–L5 优先级单调检查与 `force` 手动轮换覆盖，
     /// 并对仅含远端 URL 的条目通过防重队列调用 `yezi-core` 落盘。
     pub fn admit_icon_hit(
@@ -717,7 +740,12 @@ impl IconStore {
         };
 
         if let Some(path) = local_path {
-            self.retried_decode_failures.remove(&target_id);
+            if args.force || remote_url.is_none() {
+                self.retried_decode_failures.remove(&target_id);
+            }
+            if args.force {
+                super::local_image::invalidate(&path, cx);
+            }
             if let Some(url) = remote_url.as_deref().filter(|u| is_remote_http_url(u)) {
                 let norm = normalize_url_key(url);
                 self.source_url_by_id
@@ -784,12 +812,14 @@ impl IconStore {
         }
 
         let norm_url = normalize_url_key(&url);
+        if args.force || self.source_url_by_id.get(&target_id) != Some(&url) {
+            self.retried_decode_failures.remove(&target_id);
+        }
         self.source_url_by_id.insert(target_id.clone(), url.clone());
-        self.retried_decode_failures.remove(&target_id);
 
         // 先查 URL 维度的已落盘本地缓存。
         if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
-            if is_local_image_path(&cached) && cached.is_file() {
+            if is_local_image_path(&cached) {
                 self.remember_entry(
                     target_id.clone(),
                     IconEntry {
@@ -914,7 +944,7 @@ impl IconStore {
         }
         let norm_url = normalize_url_key(trimmed);
         if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
-            if is_local_image_path(&cached) && cached.is_file() {
+            if is_local_image_path(&cached) {
                 if !norm_id.is_empty() {
                     let level = self.entries.get(&norm_id).map(|e| e.level).unwrap_or(0);
                     self.remember_entry(
@@ -974,6 +1004,30 @@ impl IconStore {
         }
     }
 
+    /// 同路径可能只命中 URL 索引。显式覆盖失败不应删除另一个应用图标。
+    pub(crate) fn reject_path(
+        &mut self,
+        id: Option<&str>,
+        url: Option<&str>,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = id.filter(|id| self.resolved_path(id).is_some_and(|p| p == path)) {
+            self.report_decode_failure(id, cx);
+        } else if let Some(url) =
+            url.filter(|url| self.cached_path_for_url(url).is_some_and(|p| p == path))
+        {
+            let norm = normalize_url_key(url);
+            self.url_to_path.remove(&norm);
+            self.url_order.retain(|k| k != &norm);
+            self.changed(Resource::IconUrl(norm.clone()), cx);
+            self.backoff_until.insert(
+                norm,
+                Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
+            );
+        }
+    }
+
     /// 当已入库路径在磁盘被 core LRU 淘汰或 GPUI 解码失败时，清除坏条目并仅重请一次。
     pub fn report_decode_failure(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let key = canonical_lookup_id(id);
@@ -985,18 +1039,32 @@ impl IconStore {
             entry.path = None;
         }
         if let Some(bad_path) = old_path {
-            self.url_to_path.retain(|_, p| p != &bad_path);
+            let stale: Vec<_> = self
+                .url_to_path
+                .iter()
+                .filter(|(_, p)| **p == bad_path)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for url in stale {
+                self.url_to_path.remove(&url);
+                self.url_order.retain(|k| k != &url);
+                self.changed(Resource::IconUrl(url), cx);
+            }
             self.changed(Resource::Icon(key.clone()), cx);
         }
         let source_url = self.source_url_by_id.get(&key).cloned();
 
-        if !self.retried_decode_failures.insert(key.clone()) {
-            return false;
-        }
         let Some(url) = source_url.filter(|u| is_remote_http_url(u)) else {
             return false;
         };
         let norm_url = normalize_url_key(&url);
+        if !self.retried_decode_failures.insert(key.clone()) {
+            self.backoff_until.insert(
+                norm_url,
+                Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
+            );
+            return false;
+        }
         self.backoff_until.remove(&norm_url);
         self.enqueue_remote_fetch(&key, &url, cx)
     }
@@ -1068,7 +1136,7 @@ impl IconStore {
         for (url, aliases) in batch {
             let norm_url = normalize_url_key(&url);
             if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
-                if is_local_image_path(&cached) && cached.is_file() {
+                if is_local_image_path(&cached) {
                     self.apply_fetched_path(&aliases, &norm_url, &cached, None, cx);
                     continue;
                 }
@@ -1088,6 +1156,7 @@ impl IconStore {
             let core_cloned = core.clone();
             let url_for_fetch = url.clone();
             let norm_for_done = norm_url.clone();
+            let session = self.session;
 
             spawn_core(
                 cx,
@@ -1098,10 +1167,17 @@ impl IconStore {
                         .await
                 },
                 move |this, res, cx| {
+                    if this.session != session {
+                        return;
+                    }
                     let aliases = this.pending_urls.remove(&norm_for_done).unwrap_or_default();
                     match res {
                         Ok(hit) if is_local_image_path(&hit.path) => {
                             this.backoff_until.remove(&norm_for_done);
+                            if this.url_to_path.contains_key(&norm_for_done) {
+                                return;
+                            }
+                            super::local_image::invalidate(&hit.path, cx);
                             this.remember_url_path(norm_for_done.clone(), hit.path.clone(), cx);
                             let level = hit.level.and_then(|l| u8::try_from(l).ok());
                             this.apply_fetched_path(&aliases, &norm_for_done, &hit.path, level, cx);
@@ -1160,9 +1236,7 @@ struct AssetCacheEntry {
 
 impl AssetCacheEntry {
     fn is_valid_at(&self, now: Instant) -> bool {
-        is_local_image_path(&self.path)
-            && self.expires_at.is_none_or(|exp| exp > now)
-            && self.path.is_file()
+        is_local_image_path(&self.path) && self.expires_at.is_none_or(|exp| exp > now)
     }
 }
 
@@ -1194,11 +1268,12 @@ impl AssetCacheEntries {
 /// 头像与详情/讨论插图的远端资产磁盘缓存（`detail().fetch_or_cache_asset` + 内存 LRU）。
 /// 动态徽章条目附加与后端一致的 5 分钟短时过期时间戳，过期或临时文件被清理后自动重拉。
 pub struct AssetImageCache {
+    session: u64,
     views: ViewDependencies,
     entries: std::cell::RefCell<AssetCacheEntries>,
     in_flight: HashSet<String>,
     failed_backoff: HashMap<String, Instant>,
-    retried_decode: HashSet<String>,
+    retried_decode: std::cell::RefCell<HashSet<String>>,
     max_entries: usize,
 }
 
@@ -1215,11 +1290,12 @@ impl AssetImageCache {
 
     pub fn with_capacity(max_entries: usize) -> Self {
         Self {
+            session: 0,
             views: Default::default(),
             entries: std::cell::RefCell::new(AssetCacheEntries::default()),
             in_flight: HashSet::new(),
             failed_backoff: HashMap::new(),
-            retried_decode: HashSet::new(),
+            retried_decode: Default::default(),
             max_entries: max_entries.max(1),
         }
     }
@@ -1253,8 +1329,30 @@ impl AssetImageCache {
     }
 
     pub(crate) fn publish_cached(&mut self, url: &str, path: PathBuf, cx: &mut Context<Self>) {
+        if self.retried_decode.get_mut().contains(url)
+            || yezi_core::github::asset_fetch::is_dynamic_asset_url(url)
+        {
+            super::local_image::invalidate(&path, cx);
+        }
         if self.insert_cached(url, path) {
             self.notify_url(url, cx);
+        }
+    }
+
+    pub(crate) fn decoded(&self, url: &str) {
+        self.retried_decode.borrow_mut().remove(url);
+    }
+
+    pub(super) fn clear_session(&mut self, cx: &mut Context<Self>) {
+        self.session = self.session.wrapping_add(1);
+        let old = std::mem::take(self.entries.get_mut());
+        for key in std::mem::take(&mut self.in_flight) {
+            self.notify_url(&key, cx);
+        }
+        self.failed_backoff.clear();
+        self.retried_decode.get_mut().clear();
+        for key in old.entries.keys() {
+            self.notify_url(key, cx);
         }
     }
 
@@ -1270,7 +1368,7 @@ impl AssetImageCache {
             .is_some_and(|until| *until > Instant::now())
     }
 
-    /// 渲染阶段判断是否需要调度后台落盘（遇到已过期或失踪条目时立即剔除陈旧缓存）。
+    /// 渲染阶段判断是否需要调度后台落盘（遇到已过期条目时立即剔除陈旧缓存）。
     pub fn should_request_cached(&self, url: &str) -> bool {
         let trimmed = url.trim();
         if !is_remote_http_url(trimmed) {
@@ -1296,7 +1394,7 @@ impl AssetImageCache {
         true
     }
 
-    /// 渲染阶段查询已缓存的本地路径（遇到已过期或失踪条目时视作未命中并剔除旧项）。
+    /// 渲染阶段查询已缓存的本地路径（遇到已过期条目时视作未命中并剔除旧项）。
     pub fn peek_cached(&self, url_or_path: &str) -> Option<PathBuf> {
         let trimmed = url_or_path.trim();
         if trimmed.is_empty() {
@@ -1399,6 +1497,7 @@ impl AssetImageCache {
         let url_owned = trimmed.to_string();
         let app_owned = app_id.map(str::to_string);
         self.in_flight.insert(url_owned.clone());
+        let session = self.session;
 
         spawn_core(
             cx,
@@ -1410,11 +1509,12 @@ impl AssetImageCache {
             {
                 let url_key = trimmed.to_string();
                 move |this, res, cx| {
-                    this.in_flight.remove(&url_key);
+                    if this.session != session || !this.in_flight.remove(&url_key) {
+                        return;
+                    }
                     match res {
                         Ok(path) if is_local_image_path(&path) => {
                             this.failed_backoff.remove(&url_key);
-                            this.retried_decode.remove(&url_key);
                             this.publish_cached(&url_key, path, cx);
                         }
                         _ => {
@@ -1445,7 +1545,11 @@ impl AssetImageCache {
         }
         self.entries.get_mut().remove(&key);
         self.notify_url(&key, cx);
-        if !is_remote_http_url(&key) || !self.retried_decode.insert(key.clone()) {
+        if !is_remote_http_url(&key) || !self.retried_decode.get_mut().insert(key.clone()) {
+            self.failed_backoff.insert(
+                key,
+                Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
+            );
             return false;
         }
         self.failed_backoff.remove(&key);
@@ -1875,12 +1979,9 @@ mod tests {
         assert!(!cache.entries.borrow().entries.contains_key(expired_url));
         assert!(cache.get_cached(expired_url).is_none());
 
-        // 磁盘文件被清理后：`peek_cached` 立即失效并清除陈旧条目
+        // 渲染只读取内存，文件删除由后台解码反馈。
         fs::remove_file(&badge_path).unwrap();
-        assert!(cache.peek_cached(badge_url).is_none());
-        assert!(!cache.entries.borrow().entries.contains_key(badge_url));
-        assert!(cache.should_request_cached(badge_url));
-        assert!(cache.get_cached(badge_url).is_none());
+        assert_eq!(cache.peek_cached(badge_url), Some(badge_path));
 
         // 非动态 URL 仍保持长驻 LRU
         assert_eq!(cache.peek_cached(avatar_url), Some(avatar_path));

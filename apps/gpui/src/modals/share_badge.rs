@@ -19,8 +19,8 @@ use crate::utils::share_badge::{
 };
 use gpui::{
     div, img, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window,
+    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -181,11 +181,23 @@ impl Render for ShareBadgeModal {
         let badge_url = artifacts.shields_badge_url.clone();
         // 只读查询；未命中或过期时仅在运行时可用且不在退避期时经 `defer` 触发重新代理，落盘后经观察者重绘
         let cache_global = AssetImageCache::try_global(cx);
-        let cached_badge_path = cache_global.as_ref().and_then(|cache| {
-            let cache = cache.read(cx);
-            cache.track(&badge_url, window);
-            cache.peek_cached(&badge_url)
-        });
+        let cached_badge_path = cache_global
+            .as_ref()
+            .and_then(|cache| {
+                let cache = cache.read(cx);
+                cache.track(&badge_url, window);
+                cache.peek_cached(&badge_url)
+            })
+            .and_then(|path| {
+                crate::stores::local_image::asset_image(
+                    &path,
+                    cache_global.as_ref(),
+                    Some(&badge_url),
+                    None,
+                    window,
+                    cx,
+                )
+            });
         if cached_badge_path.is_none() && YeziGlobal::try_global(cx).is_some() {
             if let Some(cache) = cache_global {
                 if cache.read(cx).should_request_cached(&badge_url) {
@@ -507,6 +519,8 @@ impl Render for ShareBadgeModal {
             )
             .child(
                 Button::new("share-badge-done-btn")
+                    .debug_selector(|| "share-done".into())
+                    .min_h(theme.control(30.))
                     .secondary()
                     .label(SharedString::from(t(locale, "share_badge.close")))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -712,6 +726,10 @@ mod tests {
             assert_eq!(m.cached_preview_path(cx), Some(light_svg.clone()));
         });
         std::fs::remove_file(&light_svg).unwrap();
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.run_until_parked();
         modal.read_with(&vcx, |m, cx| {
             assert!(m.cached_preview_path(cx).is_none());
         });
