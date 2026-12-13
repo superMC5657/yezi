@@ -951,6 +951,12 @@ impl Render for TitleBar {
                         } else {
                             YeziIcon::WindowMaximize
                         };
+                        #[cfg(test)]
+                        crate::frame_trace::count(match &max_icon {
+                            YeziIcon::WindowRestore => "glyph.restore",
+                            YeziIcon::WindowMaximize => "glyph.maximize",
+                            _ => unreachable!(),
+                        });
 
                         this.child(
                             h_flex()
