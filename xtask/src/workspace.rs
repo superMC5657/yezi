@@ -29,14 +29,14 @@ pub fn repo_root() -> Result<PathBuf> {
     }
     let mut cur = std::env::current_dir().context("read current working directory")?;
     loop {
-        if cur.join("Cargo.toml").is_file() && cur.join("config.toml").is_file() {
+        if cur.join("Cargo.toml").is_file() && cur.join("xtask/Cargo.toml").is_file() {
             return Ok(cur);
         }
         if !cur.pop() {
             break;
         }
     }
-    bail!("could not locate repository root containing Cargo.toml and config.toml");
+    bail!("could not locate repository root containing Cargo.toml and xtask/Cargo.toml");
 }
 
 pub use yezi_model::ReleaseChannel;
@@ -137,7 +137,7 @@ pub fn discover_workspace_packages(root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Packaging identity read from the root `config.toml` SSOT.
+/// Packaging identity read from `config/config.toml` SSOT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppIdentity {
     /// `[app].identifier` (base application identifier, e.g. `com.yezi.app`).
@@ -178,8 +178,9 @@ impl AppIdentity {
 }
 
 fn read_config_doc(root: &Path) -> Result<toml::Value> {
-    let raw = std::fs::read_to_string(root.join("config.toml")).context("read root config.toml")?;
-    toml::from_str(&raw).context("parse root config.toml")
+    let raw = std::fs::read_to_string(root.join("config/config.toml"))
+        .context("read config/config.toml")?;
+    toml::from_str(&raw).context("parse config/config.toml")
 }
 
 fn config_str<'a>(doc: &'a toml::Value, section: &str, key: &str) -> Option<&'a str> {
@@ -222,7 +223,7 @@ pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
     })
 }
 
-/// Read packaging identity (`[app]`, `[site]`, `[network]`) from root `config.toml`.
+/// Read packaging identity (`[app]`, `[site]`, `[network]`) from `config/config.toml`.
 pub fn app_identity(root: &Path) -> Result<AppIdentity> {
     parse_app_identity(&read_config_doc(root)?)
 }

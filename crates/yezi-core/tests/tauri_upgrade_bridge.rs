@@ -305,10 +305,11 @@ async fn gpui_preview_v10_database_migrates_to_v11_preserving_ui_prefs_and_addin
 
 /// Parse the repository `config.toml` as if compiled for the given channel.
 fn project_config_for_channel(channel: yezi_core::ReleaseChannel) -> ProjectConfig {
-    let raw =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.toml"))
-            .expect("read root config.toml");
-    let mut cfg: ProjectConfig = toml::from_str(&raw).expect("parse root config.toml");
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/config.toml"),
+    )
+    .expect("read config/config.toml");
+    let mut cfg: ProjectConfig = toml::from_str(&raw).expect("parse config/config.toml");
     cfg.app.channel = channel;
     cfg
 }
