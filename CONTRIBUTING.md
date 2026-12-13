@@ -19,3 +19,9 @@ This ensures the project stays open source under `GPL-3.0-only` while allowing t
 Run commands from the repository root. See [Build from source](README.md#build-from-source) for client setup. The Linux packages for each target are listed in the corresponding release workflow. Use separate worktrees or terminal-specific `CARGO_TARGET_DIR` values for simultaneous builds. Use the default target directory for packaging.
 
 Both apps consume `yezi-core`. Test the shared crates and tools with `cargo test --locked --workspace --exclude yezi-tauri --exclude yezi-gpui`. For cross-client changes, run `pnpm check`, `pnpm build` and `cargo test --locked --workspace`. Set `DEMO_OUT_DIR` to a dedicated absolute output directory when previewing the Demo outside the website repo. Vite empties that directory during the build.
+
+## Pull request checks
+
+The [CI selector](.github/scripts/ci_plan.py) checks both sides of renames. GPUI changes run the native checks. Tauri changes run Web and Tauri checks, with a separate Demo build for Web changes. Both paths include architecture checks. Shared and unclassified paths, pushes to main and manual runs select every job. Documentation-only changes still run the selector tests and the result check.
+
+Run `python3 -B .github/scripts/test_ci_plan.py` when editing selection rules. The **CI Result** check fails if a selected job fails, is cancelled or is skipped. The existing Rust Gate checks mirror its result.
