@@ -25,7 +25,7 @@ pub struct BootstrapOptions {
     pub cache_dir: Option<PathBuf>,
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
-    /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用根 `config.toml` 的 `[app].channel`）。
+    /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用内置 `config/config.toml` 的 `[app].channel`）。
     /// 仅影响数据/日志目录后缀、协议注册开关与自更新通道，不改变任何业务语义。
     pub channel: Option<ReleaseChannel>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(rt.paths.cache_dir, dir.path().join("sandbox-cache"));
         assert_eq!(rt.state.cache_dir(), dir.path().join("sandbox-cache"));
 
-        // 壳层通过 BootstrapOptions::with_channel(ReleaseChannel::Preview) 可独立注入预览通道，不改根 config.toml。
+        // 壳层通过 BootstrapOptions::with_channel(ReleaseChannel::Preview) 可独立注入预览通道，不改内置 config/config.toml。
         let preview_opts = BootstrapOptions::new(tokio::runtime::Handle::current())
             .with_channel(ReleaseChannel::Preview);
         assert!(!preview_opts.register_protocol);
