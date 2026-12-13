@@ -15,8 +15,7 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{
-    build_apps_by_id, resolve_installed_platform_rows, select_platform_counts, AppStore,
-    DownloadTaskItem, OpenModal, PlatformCounts, ViewFocus, ViewType,
+    AppStore, CatalogStore, DownloadTaskItem, OpenModal, PlatformCounts, ViewFocus, ViewType,
 };
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use check_progress_banner::render_check_progress_banner;
@@ -34,16 +33,15 @@ use installed_row::{
     render_installed_row, ConfirmActionKind, InstalledRowCallbacks, InstalledRowProps,
 };
 use manage_model::{
-    build_catalog_lookup, build_rules_map, build_updates_map, compute_installed_stats,
-    filter_and_sort_download_tasks, filter_and_sort_installed_apps, matches_installed_search,
-    select_platform_scope_apps, select_updatable_installed, InstalledFilterTabId,
-    InstalledRuleStats, InstalledSortOrder,
+    build_rules_map, build_updates_map, compute_installed_stats, filter_and_sort_download_tasks,
+    filter_and_sort_installed_apps, matches_installed_search, select_updatable_installed,
+    InstalledFilterTabId, InstalledRuleStats, InstalledSortOrder,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{AppCore, AppSummary, InstalledApp, UpdateItem, UpdateRule};
+use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
 
 /// 「我的应用」视图组件。
 pub struct InstalledView {
@@ -167,51 +165,8 @@ impl InstalledView {
             self.last_reported_counts = None;
             return;
         }
-        let rules_by_id = build_rules_map(&store.library.update_rules);
-        let apps_by_id = build_apps_by_id(&store.catalog.full_merged_catalog_apps);
-        let visible_installed = select_platform_scope_apps(
-            &store.library.installed_apps,
-            &rules_by_id,
-            self.active_tab,
-        );
-        let rows = resolve_installed_platform_rows(
-            &visible_installed,
-            &apps_by_id,
-            &store.library.installed_hydrated_by_id,
-            crate::stores::host_platform(),
-        );
-        let summaries: Vec<AppSummary> = rows
-            .into_iter()
-            .map(|r| AppSummary {
-                core: AppCore {
-                    id: r.id,
-                    name: String::new(),
-                    description_en: None,
-                    owner: String::new(),
-                    repo: String::new(),
-                    icon: String::new(),
-                    icon_bg: String::new(),
-                    description: String::new(),
-                    stars: 0,
-                    forks: 0,
-                    license: String::new(),
-                    latest_version: String::new(),
-                    category: String::new(),
-                    category_name: String::new(),
-                    is_verified: false,
-                    forge: None,
-                    forge_host: None,
-                    homepage: None,
-                    platforms: r.platforms,
-                    is_cataloged: None,
-                    source: None,
-                    status: None,
-                    added_at: None,
-                    alternatives: Vec::new(),
-                },
-            })
-            .collect();
-        let counts = select_platform_counts(&summaries, &store.platform_filter.resolved_other_ids);
+        let counts =
+            store.installed_platform_counts(self.active_tab == InstalledFilterTabId::Hidden);
         if self.last_reported_counts != Some(counts) {
             self.last_reported_counts = Some(counts);
             self.app_store.update(cx, |s, cx| {
@@ -645,7 +600,7 @@ impl InstalledView {
         &self,
         download_tasks_empty: bool,
         visible_downloads: &[DownloadTaskItem],
-        catalog_by_id: &HashMap<String, AppSummary>,
+        catalog: &CatalogStore,
         locale: Locale,
         theme: &YeziTheme,
         cx: &Context<Self>,
@@ -687,8 +642,8 @@ impl InstalledView {
             .bg(palette.bg_card)
             .overflow_hidden()
             .children(visible_downloads.iter().map(|task| {
-                let icon = catalog_by_id
-                    .get(&task.app_id)
+                let icon = catalog
+                    .merged_by_key(&task.app_id)
                     .map(|s| s.core.icon.as_str());
                 render_download_task_row(task, icon, self.app_store.clone(), locale, theme)
             }))
@@ -796,7 +751,7 @@ impl InstalledView {
     fn render_installed_list(
         &self,
         visible_apps: &[InstalledApp],
-        catalog_by_id: &HashMap<String, AppSummary>,
+        catalog: &CatalogStore,
         rules_by_id: &HashMap<String, UpdateRule>,
         updates_by_id: &HashMap<String, UpdateItem>,
         installing_ids: &HashSet<String>,
@@ -827,7 +782,7 @@ impl InstalledView {
                 render_installed_row(
                     InstalledRowProps {
                         app,
-                        catalog_by_id,
+                        catalog,
                         rule,
                         update,
                         is_changelog_open: update.is_some()
@@ -856,46 +811,18 @@ impl Render for InstalledView {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
 
-        let (
-            total_installed_count,
-            filtered_installed,
-            filtered_updates,
-            update_rules,
-            catalog_apps,
-            download_tasks,
-            is_checking,
-            is_updating_all,
-            check_progress,
-            installing_ids,
-            uninstalling_ids,
-            load_error,
-            platform_empty,
-        ) = {
-            let store = self.app_store.read(cx);
-            (
-                store.library.installed_apps.len(),
-                store.filtered_installed_apps(),
-                store.filtered_updates(),
-                store.library.update_rules.clone(),
-                store.catalog.full_merged_catalog_apps.clone(),
-                store.downloads.tasks().to_vec(),
-                store.library.is_checking_updates,
-                store.library.is_updating_all,
-                store.library.update_check_progress.clone(),
-                store.library.installing_app_ids.clone(),
-                store.library.uninstalling_app_ids.clone(),
-                store.library.install_load_error.clone(),
-                store.platform_filter.selected_platforms.is_empty(),
-            )
-        };
-
-        let catalog_by_id = build_catalog_lookup(&catalog_apps);
-        let rules_by_id = build_rules_map(&update_rules);
-        let updates_by_id = build_updates_map(&filtered_updates);
-
+        let store = self.app_store.read(cx);
+        let library = &store.library;
+        let catalog = &store.catalog;
+        let filtered_installed = store.filtered_installed_apps();
+        let rules_by_id = build_rules_map(&library.update_rules);
+        let updates_by_id = build_updates_map(&store.filtered_updates());
+        let download_tasks = store.downloads.tasks();
+        let is_checking = library.is_checking_updates;
+        let is_updating_all = library.is_updating_all;
         let search_matched_apps: Vec<_> = filtered_installed
             .iter()
-            .filter(|a| matches_installed_search(a, &catalog_by_id, &self.search_query))
+            .filter(|a| matches_installed_search(a, catalog, &self.search_query))
             .cloned()
             .collect();
         let stats = compute_installed_stats(&search_matched_apps, &rules_by_id, &updates_by_id);
@@ -903,11 +830,11 @@ impl Render for InstalledView {
             select_updatable_installed(&filtered_installed, &rules_by_id, &updates_by_id);
         let has_updates = !updatable_targets.is_empty();
 
-        let visible_downloads = filter_and_sort_download_tasks(&download_tasks, &self.search_query);
+        let visible_downloads = filter_and_sort_download_tasks(download_tasks, &self.search_query);
         let has_finished_downloads = download_tasks.iter().any(|t| t.status.is_terminal());
         let visible_apps = filter_and_sort_installed_apps(
             &filtered_installed,
-            &catalog_by_id,
+            catalog,
             &rules_by_id,
             &updates_by_id,
             self.active_tab,
@@ -916,8 +843,8 @@ impl Render for InstalledView {
         );
 
         // 0/6 全不选时恒给出重置入口（优先于「暂无已安装应用」引导）。
-        let is_platform_filtered_empty =
-            filtered_installed.is_empty() && (total_installed_count > 0 || platform_empty);
+        let is_platform_filtered_empty = filtered_installed.is_empty()
+            && (!library.installed_apps.is_empty() || store.platform_filter.is_empty());
         let show_filter_bar = !filtered_installed.is_empty()
             || is_platform_filtered_empty
             || !download_tasks.is_empty();
@@ -933,7 +860,7 @@ impl Render for InstalledView {
             .collect();
 
         let header = self.render_header(
-            update_rules.len(),
+            library.update_rules.len(),
             share_ids,
             updatable_targets,
             has_updates,
@@ -942,8 +869,9 @@ impl Render for InstalledView {
             locale,
             theme,
         );
-        let progress_banner = is_checking
-            .then(|| render_check_progress_banner(check_progress.as_ref(), locale, theme));
+        let progress_banner = is_checking.then(|| {
+            render_check_progress_banner(library.update_check_progress.as_ref(), locale, theme)
+        });
         let filter_bar = show_filter_bar.then(|| {
             self.render_filter_bar(
                 &stats,
@@ -958,13 +886,16 @@ impl Render for InstalledView {
             self.render_downloads_body(
                 download_tasks.is_empty(),
                 &visible_downloads,
-                &catalog_by_id,
+                catalog,
                 locale,
                 theme,
                 cx,
             )
-        } else if filtered_installed.is_empty() && load_error.is_some() {
-            self.render_load_failed_body(load_error.unwrap_or_default(), locale)
+        } else if filtered_installed.is_empty() && library.install_load_error.is_some() {
+            self.render_load_failed_body(
+                library.install_load_error.clone().unwrap_or_default(),
+                locale,
+            )
         } else if is_platform_filtered_empty {
             self.render_platform_empty_body(locale)
         } else if filtered_installed.is_empty() {
@@ -997,11 +928,11 @@ impl Render for InstalledView {
         } else {
             self.render_installed_list(
                 &visible_apps,
-                &catalog_by_id,
+                catalog,
                 &rules_by_id,
                 &updates_by_id,
-                &installing_ids,
-                &uninstalling_ids,
+                &library.installing_app_ids,
+                &library.uninstalling_app_ids,
                 is_checking || is_updating_all,
                 locale,
                 theme,

@@ -191,6 +191,7 @@ impl AppStore {
         if let Some(hydrated) = self.library.installed_hydrated_by_id.get_mut(&key) {
             hydrated.core = detail.core.clone();
         }
+        self.refresh_installed_platform(&key);
         if !detail.core.platforms.is_empty() {
             self.platform_filter
                 .clear_resolved_other_for_patched([key.clone()]);

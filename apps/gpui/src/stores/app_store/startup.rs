@@ -195,13 +195,6 @@ impl AppStore {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let catalog_keys: HashSet<String> = self
-            .catalog
-            .full_merged_catalog_apps
-            .iter()
-            .map(|a| canonical_lookup_id(&a.core.id))
-            .collect();
-
         let missing: Vec<String> = self
             .library
             .installed_apps
@@ -209,7 +202,7 @@ impl AppStore {
             .map(|inst| canonical_lookup_id(&inst.app_id))
             .filter(|key| {
                 !key.is_empty()
-                    && !catalog_keys.contains(key)
+                    && self.catalog.merged_by_key(key).is_none()
                     && !self.library.installed_hydrated_by_id.contains_key(key)
             })
             .collect();
@@ -237,14 +230,16 @@ impl AppStore {
                     for (req_key, item_opt) in requested.into_iter().zip(rows) {
                         if let Some(summary) = item_opt {
                             let canonical = canonical_lookup_id(&summary.core.id);
-                            this.library
-                                .installed_hydrated_by_id
-                                .insert(req_key, summary.clone());
-                            if !canonical.is_empty() {
+                            if !canonical.is_empty() && canonical != req_key {
                                 this.library
                                     .installed_hydrated_by_id
-                                    .insert(canonical, summary);
+                                    .insert(canonical.clone(), summary.clone());
+                                this.refresh_installed_platform(&canonical);
                             }
+                            this.library
+                                .installed_hydrated_by_id
+                                .insert(req_key.clone(), summary);
+                            this.refresh_installed_platform(&req_key);
                             changed = true;
                         }
                     }

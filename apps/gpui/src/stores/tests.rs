@@ -1638,4 +1638,210 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     .await;
 }
 
+#[gpui::test]
+fn installed_queries_reuse_catalog_and_platforms_during_progress(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| {
+            frame_trace::enable_for_test();
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/a", &["windows"]),
+                make_summary("ACME/A", &["linux"]),
+                make_summary("gitlab:acme/a", &["macos"]),
+            ]);
+            s.library.set_installed_apps(vec![
+                make_installed("ACME/a", "deb"),
+                make_installed("gitlab:acme/a", "msi"),
+            ]);
+            s.library.updates = vec![make_update("acme/a"), make_update("gitlab:acme/a")];
+            s.platform_filter
+                .set_selected(BTreeSet::from([PlatformId::Windows]));
+            assert_eq!(s.sidebar_updates_count(), 1);
+            assert_eq!(s.filtered_updates()[0].app_id, "acme/a");
+            frame_trace::reset();
+            s.catalog.patch_icons("ACME/A", "icon.png");
+            s.handle_core_event(
+                &CoreEvent::DownloadProgress(DownloadProgressPayload {
+                    task_id: "acme/a".into(),
+                    downloaded_bytes: 1,
+                    total_bytes: 2,
+                    speed_bytes_per_sec: 1,
+                    state: yezi_core::models::DownloadState::Downloading,
+                    message: None,
+                    file_name: None,
+                }),
+                cx,
+            );
+            for _ in 0..10 {
+                assert_eq!(
+                    s.catalog.find_by_id("acme/a").unwrap().core.icon,
+                    "icon.png"
+                );
+                assert!(s
+                    .catalog
+                    .find_by_id("gitlab:acme/a")
+                    .unwrap()
+                    .core
+                    .icon
+                    .is_empty());
+                assert_eq!(s.filtered_installed_apps()[0].app_id, "ACME/a");
+                assert_eq!(s.filtered_updates()[0].app_id, "acme/a");
+                assert_eq!(s.sidebar_updates_count(), 1);
+            }
+            assert_eq!(
+                (
+                    frame_trace::value("build.catalog"),
+                    frame_trace::value("build.platform")
+                ),
+                (0, 0)
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| {
+            let mut catalog = vec![
+                make_summary("acme/a", &["windows"]),
+                make_summary("gitlab:acme/a", &["macos"]),
+                make_summary("acme/unknown", &[]),
+            ];
+            s.catalog.set_full_catalog_apps(catalog.clone());
+            s.library.set_installed_apps(vec![
+                make_installed("ACME/a", "deb"),
+                make_installed("gitlab:acme/a", "msi"),
+                make_installed("acme/unknown", "msi"),
+                make_installed("acme/hydrated", "dmg"),
+                make_installed("acme/missing", "deb"),
+            ]);
+            s.library.installed_hydrated_by_id.insert(
+                "acme/hydrated".into(),
+                make_summary("acme/hydrated", &["linux"]),
+            );
+            s.library.updates = [
+                "acme/a",
+                "gitlab:acme/a",
+                "acme/unknown",
+                "acme/hydrated",
+                "acme/missing",
+                "acme/orphan",
+            ]
+            .map(make_update)
+            .into();
+            s.library.update_rules = ["gitlab:acme/a", "acme/unknown"]
+                .map(|key| UpdateRule {
+                    app_id: key.into(),
+                    skipped_version: None,
+                    is_frozen: key == "acme/unknown",
+                    is_hidden: key == "gitlab:acme/a",
+                    updated_at: 1,
+                })
+                .into();
+            s.library.set_favorites_from_raw(&["acme/unknown".into()]);
+            s.platform_filter
+                .set_selected(BTreeSet::from([PlatformId::Windows]));
+            assert_eq!(s.sidebar_favorites_count(), 1);
+            assert_eq!(s.sidebar_updates_count(), 1);
+            assert_eq!(s.installed_platform_counts(true).macos, 1);
+            frame_trace::enable_for_test();
+            s.mark_platform_other_ids(&["acme/unknown".into()]);
+            assert_eq!(s.sidebar_favorites_count(), 0);
+            assert_eq!(s.sidebar_platform_counts().other, 1);
+            assert_eq!(s.installed_platform_counts(false).windows, 2);
+            for id in ["acme/a", "acme/hydrated"] {
+                let detail = yezi_core::models::AppDetail {
+                    core: make_summary(id, &["ios"]).core,
+                    readme_markdown: String::new(),
+                    readme_variants: None,
+                    changelog: String::new(),
+                    releases: vec![],
+                    cached_at: None,
+                    is_stale: None,
+                    is_private: false,
+                };
+                s.apply_detail_write_through(&detail, cx);
+            }
+            assert_eq!(s.installed_platform_counts(false).ios, 2);
+            s.platform_filter
+                .set_selected(BTreeSet::from([PlatformId::Ios]));
+            assert_eq!(s.sidebar_updates_count(), 2);
+            assert_eq!(
+                (
+                    frame_trace::value("build.catalog"),
+                    frame_trace::value("build.platform")
+                ),
+                (0, 0)
+            );
+
+            catalog.reverse();
+            catalog[2] = make_summary("acme/a", &["android"]);
+            s.catalog.set_full_catalog_apps(catalog);
+            s.catalog
+                .sync_local_library_from_entries(&[make_custom_entry(
+                    "acme/missing",
+                    "collected",
+                    false,
+                    &["windows"],
+                )]);
+            let lookup = build_apps_by_id(s.full_merged_catalog_apps());
+            let rows = resolve_installed_platform_rows(
+                &s.library.installed_apps,
+                &lookup,
+                &s.library.installed_hydrated_by_id,
+                host_platform(),
+            );
+            for selected in [
+                BTreeSet::new(),
+                PlatformId::all_set(),
+                BTreeSet::from([PlatformId::Other]),
+                BTreeSet::from([PlatformId::Windows]),
+                BTreeSet::from([PlatformId::Android]),
+            ] {
+                s.platform_filter.set_selected(selected.clone());
+                let other = &s.platform_filter.resolved_other_ids;
+                let expected = select_platform_filtered_installed(
+                    &s.library.installed_apps,
+                    &rows,
+                    &selected,
+                    other,
+                );
+                assert_eq!(
+                    s.filtered_installed_apps()
+                        .into_iter()
+                        .map(|a| a.app_id)
+                        .collect::<Vec<_>>(),
+                    expected.into_iter().map(|a| a.app_id).collect::<Vec<_>>()
+                );
+                let updates =
+                    select_platform_filtered_updates(&s.library.updates, &rows, &selected, other);
+                assert_eq!(
+                    s.filtered_updates()
+                        .into_iter()
+                        .map(|a| a.app_id)
+                        .collect::<Vec<_>>(),
+                    updates.into_iter().map(|a| a.app_id).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    s.sidebar_updates_count(),
+                    sidebar_updates_count(&SidebarUpdatesInput {
+                        installed_apps: &s.library.installed_apps,
+                        updates: &s.library.updates,
+                        rules: &s.library.update_rules,
+                        apps_by_id: &lookup,
+                        cached_details_by_id: &s.library.installed_hydrated_by_id,
+                        selected: &selected,
+                        resolved_other_ids: other,
+                        host: host_platform(),
+                    })
+                );
+            }
+        });
+    });
+}
+
 mod runtime_scenarios;

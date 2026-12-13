@@ -1,7 +1,7 @@
 //! 「我的应用」纯领域模型与筛选/统计/排序推导。
 
 use crate::stores::selectors::is_node_pm_app;
-use crate::stores::DownloadTaskItem;
+use crate::stores::{CatalogStore, DownloadTaskItem};
 use std::collections::HashMap;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, UpdateRule};
@@ -129,24 +129,8 @@ pub fn build_updates_map(updates: &[UpdateItem]) -> HashMap<String, UpdateItem> 
     map
 }
 
-pub fn build_catalog_lookup(apps: &[AppSummary]) -> HashMap<String, AppSummary> {
-    crate::frame_trace::count("build.catalog");
-    let mut map = HashMap::with_capacity(apps.len());
-    for a in apps {
-        let key = canonical_lookup_id(&a.core.id);
-        if !key.is_empty() {
-            map.entry(key).or_insert_with(|| a.clone());
-        }
-    }
-    map
-}
-
-pub fn resolve_installed_app_name(
-    app: &InstalledApp,
-    catalog_by_id: &HashMap<String, AppSummary>,
-) -> String {
-    let key = canonical_lookup_id(&app.app_id);
-    if let Some(summary) = catalog_by_id.get(&key) {
+pub fn resolve_installed_app_name(app: &InstalledApp, summary: Option<&AppSummary>) -> String {
+    if let Some(summary) = summary {
         if !summary.core.name.trim().is_empty() {
             return summary.core.name.clone();
         }
@@ -231,18 +215,17 @@ pub fn select_platform_scope_apps(
         .collect()
 }
 
-pub fn matches_installed_search(
-    app: &InstalledApp,
-    catalog_by_id: &HashMap<String, AppSummary>,
-    query: &str,
-) -> bool {
+pub fn matches_installed_search(app: &InstalledApp, catalog: &CatalogStore, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
-    resolve_installed_app_name(app, catalog_by_id)
-        .to_lowercase()
-        .contains(&q)
+    resolve_installed_app_name(
+        app,
+        catalog.merged_by_key(&canonical_lookup_id(&app.app_id)),
+    )
+    .to_lowercase()
+    .contains(&q)
         || app.app_name.to_lowercase().contains(&q)
         || app.app_id.to_lowercase().contains(&q)
         || app.install_path.to_lowercase().contains(&q)
@@ -250,7 +233,7 @@ pub fn matches_installed_search(
 
 pub fn filter_and_sort_installed_apps(
     installed_apps: &[InstalledApp],
-    catalog_by_id: &HashMap<String, AppSummary>,
+    catalog: &CatalogStore,
     rules_by_id: &HashMap<String, UpdateRule>,
     updates_by_id: &HashMap<String, UpdateItem>,
     tab: InstalledFilterTabId,
@@ -285,7 +268,7 @@ pub fn filter_and_sort_installed_apps(
                 InstalledFilterTabId::Hidden => {}
                 InstalledFilterTabId::Downloads => return false,
             }
-            matches_installed_search(app, catalog_by_id, search_query)
+            matches_installed_search(app, catalog, search_query)
         })
         .cloned()
         .collect();
@@ -293,9 +276,18 @@ pub fn filter_and_sort_installed_apps(
     match sort_order {
         InstalledSortOrder::Name => {
             filtered.sort_by(|a, b| {
-                resolve_installed_app_name(a, catalog_by_id)
-                    .to_lowercase()
-                    .cmp(&resolve_installed_app_name(b, catalog_by_id).to_lowercase())
+                resolve_installed_app_name(
+                    a,
+                    catalog.merged_by_key(&canonical_lookup_id(&a.app_id)),
+                )
+                .to_lowercase()
+                .cmp(
+                    &resolve_installed_app_name(
+                        b,
+                        catalog.merged_by_key(&canonical_lookup_id(&b.app_id)),
+                    )
+                    .to_lowercase(),
+                )
             });
         }
         InstalledSortOrder::Recent => {
@@ -496,7 +488,7 @@ mod tests {
             sample_update("acme/beta", "1.0", "2.0"),
             sample_update("ACME/GAMMA", "1.0", "2.0"),
         ]);
-        let catalog = HashMap::new();
+        let catalog = CatalogStore::new();
 
         for query in ["", "a", "alpha", "beta"] {
             let searched: Vec<InstalledApp> = installed
@@ -545,6 +537,71 @@ mod tests {
         assert_eq!(updatable[0].app_id, "acme/alpha");
     }
 
+    #[gpui::test]
+    fn search_uses_current_catalog_names_without_narrowing_update_all(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::frame_trace;
+        cx.update(|cx| {
+            let mut store = crate::stores::AppStore::new(cx);
+            let app = sample_installed("ACME/a", "Old", "1", VersionSource::Manual, "msi", 1);
+            let other = sample_installed("acme/b", "Other", "1", VersionSource::Manual, "msi", 2);
+            store.library.set_installed_apps(vec![app, other]);
+            store.library.updates = vec![
+                sample_update("acme/a", "1", "2"),
+                sample_update("acme/b", "1", "2"),
+            ];
+            let mut catalog_app: AppSummary = serde_json::from_str(
+                r#"{"id":"acme/a","name":"New Name","owner":"acme","repo":"a","icon":"",
+                    "icon_bg":"","description":"","stars":0,"forks":0,"license":"",
+                    "latest_version":"","category":"","category_name":"","is_verified":false,
+                    "platforms":["windows"]}"#,
+            )
+            .unwrap();
+            frame_trace::enable_for_test();
+            store
+                .catalog
+                .set_full_catalog_apps(vec![catalog_app.clone()]);
+            assert_eq!(store.sidebar_updates_count(), 2);
+            for (name, expected) in [("New Name", 1), ("Renamed", 0)] {
+                catalog_app.core.name = name.into();
+                store
+                    .catalog
+                    .set_full_catalog_apps(vec![catalog_app.clone()]);
+                assert_eq!(store.sidebar_updates_count(), 2);
+                frame_trace::reset();
+                let catalog = &store.catalog;
+                let installed = store.filtered_installed_apps();
+                let rules = build_rules_map(&store.library.update_rules);
+                let updates = build_updates_map(&store.filtered_updates());
+                let matched = filter_and_sort_installed_apps(
+                    &installed,
+                    catalog,
+                    &rules,
+                    &updates,
+                    InstalledFilterTabId::All,
+                    "new name",
+                    InstalledSortOrder::Name,
+                );
+                assert_eq!(
+                    compute_installed_stats(&matched, &rules, &updates).updatable_count,
+                    expected
+                );
+                assert_eq!(
+                    select_updatable_installed(&installed, &rules, &updates).len(),
+                    2
+                );
+                assert_eq!(
+                    (
+                        frame_trace::value("build.catalog"),
+                        frame_trace::value("build.platform")
+                    ),
+                    (0, 0)
+                );
+            }
+        });
+    }
+
     #[test]
     fn hidden_tab_lists_only_hidden_apps_and_scopes_platform_report() {
         let installed = vec![
@@ -567,7 +624,7 @@ mod tests {
         ];
         let rules = build_rules_map(&[sample_rule("acme/gamma", false, true)]);
         let updates = HashMap::new();
-        let catalog = HashMap::new();
+        let catalog = CatalogStore::new();
 
         let stats = compute_installed_stats(&installed, &rules, &updates);
         assert_eq!((stats.all_count, stats.hidden_count), (1, 1));
