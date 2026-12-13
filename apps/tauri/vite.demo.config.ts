@@ -1,11 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { brandIcon } from './vite.shared';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const localWebPublic = resolve(__dirname, '../../web_workplace/yezi-web/public');
+const localWebPublic = resolve(__dirname, '../../../../web_workplace/yezi-web/public');
 const defaultOutDir = existsSync(localWebPublic)
   ? resolve(localWebPublic, 'live-demo')
   : 'dist-demo';
@@ -18,7 +19,7 @@ process.env.VITE_DEMO ??= '1';
 
 // Vite 配置文档参考：https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), brandIcon],
 
   base: process.env.VITE_BASE || './',
 

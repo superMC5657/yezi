@@ -55,7 +55,10 @@ pub fn run(args: BumpArgs) -> Result<()> {
         ("package.json", plan.package_json_changed),
         ("Cargo.toml", plan.cargo_toml_changed),
         ("Cargo.lock", plan.cargo_lock_changed),
-        ("src-tauri/tauri.conf.json", plan.tauri_conf_changed),
+        (
+            "apps/tauri/src-tauri/tauri.conf.json",
+            plan.tauri_conf_changed,
+        ),
     ] {
         println!(
             "  {} {label}: {} -> {}",
@@ -83,10 +86,10 @@ pub fn run(args: BumpArgs) -> Result<()> {
     }
     if plan.tauri_conf_changed {
         std::fs::write(
-            root.join("src-tauri/tauri.conf.json"),
+            root.join("apps/tauri/src-tauri/tauri.conf.json"),
             &plan.tauri_conf_updated,
         )
-        .context("write src-tauri/tauri.conf.json")?;
+        .context("write apps/tauri/src-tauri/tauri.conf.json")?;
     }
 
     let verified = workspace_version(&root)?;
@@ -97,7 +100,7 @@ pub fn run(args: BumpArgs) -> Result<()> {
         );
     }
     println!(
-        "Updated package.json, Cargo.toml, Cargo.lock, and src-tauri/tauri.conf.json to {}",
+        "Updated package.json, Cargo.toml, Cargo.lock, and apps/tauri/src-tauri/tauri.conf.json to {}",
         plan.next
     );
     Ok(())
@@ -124,8 +127,8 @@ pub fn plan_bump(root: &Path, args: &BumpArgs) -> Result<BumpPlan> {
     let package_json_updated = update_json_top_version(&package_json_raw, &next)?;
     let package_json_changed = package_json_updated != package_json_raw;
 
-    let tauri_conf_raw = std::fs::read_to_string(root.join("src-tauri/tauri.conf.json"))
-        .context("read src-tauri/tauri.conf.json")?;
+    let tauri_conf_raw = std::fs::read_to_string(root.join("apps/tauri/src-tauri/tauri.conf.json"))
+        .context("read apps/tauri/src-tauri/tauri.conf.json")?;
     let tauri_conf_updated = update_json_top_version(&tauri_conf_raw, &next)?;
     let tauri_conf_changed = tauri_conf_updated != tauri_conf_raw;
 

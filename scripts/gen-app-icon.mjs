@@ -204,7 +204,7 @@ function writeIco(file, images) {
 
 function tauriIcon(input, output, pngSizes) {
   const png = pngSizes ? ` --png ${pngSizes.join(',')}` : '';
-  execSync(`pnpm exec tauri icon "${input}" --output "${output}"${png}`, { cwd: ROOT, stdio: 'inherit' });
+  execSync(`pnpm --dir apps/tauri exec tauri icon "${path.resolve(ROOT, input)}" --output "${output}"${png}`, { cwd: ROOT, stdio: 'inherit' });
 }
 
 const pts = sampleStroke();

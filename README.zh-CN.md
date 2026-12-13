@@ -103,19 +103,22 @@ GitHub 登录是可选的，通过 Device Flow 完成，用于提升 API 配额�
 
 ## 从源码构建
 
-需要 [Node.js](https://nodejs.org/)（>= 18）、[pnpm](https://pnpm.io/)（>= 9）、[Rust](https://rustup.rs/)（>= 1.92），以及对应平台的 C++ / WebKitGTK 构建依赖。
+从仓库根目录运行以下命令。两个客户端共用 Rust 工作区（Rust >= 1.92），各自安装所需的平台构建依赖。
+
+**原生预览版**（`apps/gpui`）只需 Rust 和 GPUI 平台依赖。
 
 ```sh
-pnpm install
-pnpm tauri dev      # 以开发模式启动桌面端
-pnpm tauri build    # 构建安装包
+cargo run --locked -p yezi-gpui
+cargo test --locked -p yezi-gpui
 ```
 
-运行测试与检查：
+**稳定版**（`apps/tauri`）使用 Node.js 22、根 package.json 指定的 pnpm 和 Tauri 平台依赖。仅开发 Web 界面时使用 `pnpm dev`。
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml
+pnpm install --frozen-lockfile
 pnpm check
+pnpm tauri dev
+pnpm tauri build
 ```
 
 架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。

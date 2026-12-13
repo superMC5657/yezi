@@ -24,7 +24,7 @@ function formatLocalStamp(date: Date = new Date()): string {
 }
 
 // 出于安全考虑，github_token（PAT 凭据）永不写入备份文件；
-// 导入侧白名单（src-tauri/src/userdata/mod.rs `IMPORT_SETTINGS_ALLOWLIST`）同样拒绝该键。
+// 导入侧白名单（crates/yezi-core/src/userdata/mod.rs `IMPORT_SETTINGS_ALLOWLIST`）同样拒绝该键。
 export const BACKUP_EXCLUDED_KEYS = ['github_token'] as const;
 
 const toOptionalNumber = (v: unknown): number | undefined => {

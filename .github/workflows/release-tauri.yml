@@ -50,7 +50,7 @@ jobs:
             exit 1
           fi
           VERSION="${TAG#v}"
-          TAURI_VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
+          TAURI_VERSION=$(jq -r '.version' apps/tauri/src-tauri/tauri.conf.json)
           CARGO_VERSION=$(awk '
             /^\[/ { in_pkg = ($0 ~ /^\[workspace\.package\][[:space:]]*$/) }
             in_pkg && /^[[:space:]]*version[[:space:]]*=/ {

@@ -8,8 +8,8 @@
 //!    - `yezi-db` / `yezi-recommend`：零网络、Tokio、`yezi-net` 与桌面依赖；
 //!    - `yezi-catalog`：允许网络与 Tokio，零 `yezi-scanner` / `yezi-desktop` / 归档依赖，且自身不直接声明桌面 OS 依赖；
 //!    - `yezi-model` 源码零运行时 IO / 环境变量访问，编译期嵌入资源不得越出 crate 目录；
-//! 3. 双端薄壳（`src-tauri` 与 `apps/gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite`/`reqwest`
-//!    或绕过 `yezi-core` 直连下层内部 Crate，且 `src-tauri/src/` 文件树受白名单锁死；
+//! 3. 双端薄壳（`apps/tauri/src-tauri` 与 `apps/gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite`/`reqwest`
+//!    或绕过 `yezi-core` 直连下层内部 Crate，且 `apps/tauri/src-tauri/src/` 文件树受白名单锁死；
 //! 4. 跨端核心 DTO 与 `CoreEvent` 线缆契约保持向后兼容（含穷举变体校验）。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +78,7 @@ fn workspace_manifest_map(root: &Path) -> BTreeMap<String, PathBuf> {
         "crates/yezi-catalog/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
         "apps/gpui/Cargo.toml",
-        "src-tauri/Cargo.toml",
+        "apps/tauri/src-tauri/Cargo.toml",
         "xtask/Cargo.toml",
     ] {
         let full = root.join(rel);
@@ -485,7 +485,7 @@ fn thin_shells_never_depend_directly_on_db_http_or_internal_backend_crates() {
         "yezi-recommend",
         "yezi-catalog",
     ];
-    for shell_manifest in ["src-tauri/Cargo.toml", "apps/gpui/Cargo.toml"] {
+    for shell_manifest in ["apps/tauri/src-tauri/Cargo.toml", "apps/gpui/Cargo.toml"] {
         let deps = dependency_names(&root.join(shell_manifest), true);
         assert_no_forbidden_deps(shell_manifest, &deps, &forbidden);
     }
@@ -494,10 +494,13 @@ fn thin_shells_never_depend_directly_on_db_http_or_internal_backend_crates() {
 #[test]
 fn tauri_shell_source_tree_stays_within_thin_bridge_allowlist() {
     let root = workspace_root();
-    let tauri_src = root.join("src-tauri/src");
+    let tauri_src = root.join("apps/tauri/src-tauri/src");
     let mut files = Vec::new();
     visit_rs_files(&tauri_src, &mut files);
-    assert!(!files.is_empty(), "expected Rust sources in src-tauri/src");
+    assert!(
+        !files.is_empty(),
+        "expected Rust sources in apps/tauri/src-tauri/src"
+    );
 
     const ALLOWED: &[&str] = &[
         "commands.rs",
@@ -517,7 +520,7 @@ fn tauri_shell_source_tree_stays_within_thin_bridge_allowlist() {
             .replace('\\', "/");
         assert!(
             ALLOWED.contains(&rel.as_str()),
-            "src-tauri/src/{rel} is outside thin-shell allowlist {ALLOWED:?}; put shared backend logic in crates/yezi-* instead (ADR-0037)"
+            "apps/tauri/src-tauri/src/{rel} is outside thin-shell allowlist {ALLOWED:?}; put shared backend logic in crates/yezi-* instead (ADR-0037)"
         );
     }
 }
@@ -711,14 +714,14 @@ fn static_assets_stay_single_source() {
         "canonical crates/yezi-model/data/builtin-alternatives.json must exist"
     );
     assert!(
-        !root.join("src/data/builtin-alternatives.json").exists(),
-        "duplicate src/data/builtin-alternatives.json must not exist; the demo imports the crate copy"
+        !root.join("apps/tauri/src/data/builtin-alternatives.json").exists(),
+        "duplicate apps/tauri/src/data/builtin-alternatives.json must not exist; the demo imports the crate copy"
     );
 
     assert!(root.join("app-icon.svg").is_file());
     assert!(root.join("app-icon-small.svg").is_file());
     let icons = root.join("assets/brand/icons");
-    let tauri = root.join("src-tauri");
+    let tauri = root.join("apps/tauri/src-tauri");
     let config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(tauri.join("tauri.conf.json")).unwrap()).unwrap();
     let paths = config["bundle"]["icon"].as_array().unwrap();

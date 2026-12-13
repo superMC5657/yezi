@@ -1,2 +1,5 @@
+packages:
+  - apps/tauri
+
 allowBuilds:
   esbuild: true

@@ -36,7 +36,7 @@ jobs:
 
       - name: Build Demo
         env:
-          DEMO_OUT_DIR: dist-demo
+          DEMO_OUT_DIR: ${{ github.workspace }}/dist-demo
         run: pnpm run build:demo
 
       - name: Deploy to Cloudflare Pages

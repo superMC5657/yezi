@@ -1,6 +1,6 @@
 /** 验证 TS 侧 `validatePendingDraft` 与 Rust 侧 `validate_custom_item` 的校验对齐。 */
 import { describe, expect, it } from 'vitest';
-import casesFixture from '../../tests/fixtures/draft-validation-cases.json';
+import casesFixture from '../../../../tests/fixtures/draft-validation-cases.json';
 import type { LicenseAllowlistResult } from '../services/api/catalog';
 import { PENDING_EMPTY_DRAFT, validatePendingDraft, type PendingDraftItem } from './pending/draftModel';
 
