@@ -641,7 +641,9 @@ mod tests {
         let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
 
         // Populate core catalog with items dated in the 7d/30d window
-        let now_ymd = "2026-12-05";
+        let now_ymd = yezi_core::date_utils::format_epoch_secs_ymd(
+            (yezi_core::date_utils::today_days() - 1) * 86_400,
+        );
         let items: Vec<CatalogItem> = (0..5)
             .map(|i| CatalogItem {
                 id: format!("acme/app-{i}"),
@@ -657,7 +659,7 @@ mod tests {
                 aliases: vec![],
                 alternatives: vec![],
                 default_version: "1.0.0".to_string(),
-                added_at: Some(now_ymd.to_string()),
+                added_at: Some(now_ymd.clone()),
                 license: "MIT".to_string(),
                 stars: 100 + i as u64,
                 forks: 2,
