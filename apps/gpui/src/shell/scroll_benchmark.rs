@@ -1,4 +1,4 @@
-//! Windows S4. Use a separate test process so that native GPUI owns the event loop.
+//! Windows native window tests. Use a separate test process so that native GPUI owns the event loop.
 use super::MainShellView;
 use crate::{
     assets::YeziAssets,
@@ -29,8 +29,168 @@ const PHASE: Duration = Duration::from_secs(30);
 #[test]
 #[ignore = "native 1280×860 S4 benchmark, run alone"]
 fn s4_scroll_and_idle() {
-    let phases = run_benchmark();
+    let phases = on_private_desktop(run_benchmark);
     assert_eq!(phases, 12);
+}
+
+fn native_shell(cx: &mut gpui::App) -> WindowHandle<Root> {
+    window::init_components(cx);
+    Locale::init(cx, Locale::EnUs);
+    theme::init(cx);
+    let store = AppStore::init(cx);
+    let mut options = window::build_main_window_options(1280., 860., cx);
+    options.focus = false;
+    options.inactive_frame_interval = None;
+    let handle = cx
+        .open_window(options, |window, cx| {
+            let shell =
+                cx.new(|cx| MainShellView::with_router(store, ViewRouter::new(), window, cx));
+            cx.new(|cx| Root::new(shell, window, cx))
+        })
+        .unwrap();
+    cx.on_window_closed(|cx, _| cx.quit()).detach();
+    handle
+}
+
+fn on_private_desktop<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::ptr::null;
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,
+        DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
+    };
+
+    // Create and use the test desktop on a dedicated worker.
+    // We never switch the interactive desktop.
+    let (desktop, result) = std::thread::spawn(move || {
+        let name: Vec<_> = format!("yezi-window-{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        let access =
+            DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+        // SAFETY: the name is NUL terminated and the desktop stays open until the worker exits.
+        let desktop =
+            unsafe { CreateDesktopW(name.as_ptr(), null(), null(), 0, access, null()) } as usize;
+        assert_ne!(desktop, 0, "{}", std::io::Error::last_os_error());
+        assert_ne!(
+            unsafe { SetThreadDesktop(desktop as _) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        (desktop, run())
+    })
+    .join()
+    .unwrap();
+    // Native worker threads can keep the desktop in use until this standalone
+    // test process exits, when Windows closes the remaining handles.
+    if unsafe { CloseDesktop(desktop as _) } == 0 {
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(windows_sys::Win32::Foundation::ERROR_BUSY as i32)
+        );
+    }
+    result
+}
+
+#[test]
+#[ignore = "native Windows maximize/restore on a private desktop, run alone"]
+fn native_maximize_and_restore() {
+    on_private_desktop(|| {
+        use std::ptr::null;
+        frame_trace::enable_for_test();
+        let done = Rc::new(Cell::new(false));
+        let finished = done.clone();
+        gpui_platform::application()
+            .with_assets(YeziAssets)
+            .run(move |cx| {
+                let handle = native_shell(cx);
+                cx.spawn(async move |cx| {
+                    let initial = check_titlebar(handle, false, cx).await;
+                    frame_trace::reset();
+                    handle
+                        .update(cx, |_, window, _| window.zoom_window())
+                        .unwrap();
+                    let maximized = check_titlebar(handle, true, cx).await;
+                    assert_ne!(initial, maximized);
+
+                    // GPUI's Windows zoom() only maximizes. Its native Max button restores with SW_NORMAL.
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        FindWindowW, GetWindowThreadProcessId, ShowWindowAsync, SW_NORMAL,
+                    };
+                    let title = format!("YeZi test {}", std::process::id());
+                    handle
+                        .update(cx, |_, window, _| window.set_window_title(&title))
+                        .unwrap();
+                    let title: Vec<_> = title.encode_utf16().chain([0]).collect();
+                    let mut pid = 0;
+                    // SAFETY: NUL-terminated title, own desktop and process, window remains open.
+                    let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
+                    assert!(!hwnd.is_null());
+                    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                    assert_eq!(pid, std::process::id());
+                    frame_trace::reset();
+                    assert_ne!(unsafe { ShowWindowAsync(hwnd, SW_NORMAL) }, 0);
+                    assert_eq!(check_titlebar(handle, false, cx).await, initial);
+                    finished.set(true);
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        assert!(done.get());
+    });
+}
+
+async fn check_titlebar(
+    handle: WindowHandle<Root>,
+    maximized: bool,
+    cx: &mut AsyncApp,
+) -> gpui::Size<gpui::Pixels> {
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+    let glyph = if maximized {
+        "glyph.restore"
+    } else {
+        "glyph.maximize"
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let ready = handle
+            .update(cx, |root, window, cx| {
+                let viewport = window.viewport_size();
+                if window.is_maximized() != maximized
+                    || window.bounds().size != viewport
+                    || frame_trace::value(glyph) == 0
+                    || frame_trace::value("paint.window_controls") == 0
+                {
+                    return None;
+                }
+                let shell = root.view().clone().downcast::<MainShellView>().unwrap();
+                let title = shell.read(cx).titlebar().read(cx);
+                let hit = |x| title.window_control_at(point(x, px(20.)), window);
+                assert_eq!(hit(px(160.)), Some(Drag));
+                assert_eq!(hit(viewport.width / 2.), None);
+                assert_eq!(hit(viewport.width - px(92.)), Some(Min));
+                assert_eq!(hit(viewport.width - px(59.)), Some(Max));
+                assert_eq!(hit(viewport.width - px(26.)), Some(Close));
+                assert!(frame_trace::value("render.titlebar") > 0);
+                println!(
+                    "maximized={maximized} viewport={viewport:?} {glyph} {}",
+                    frame_trace::report()
+                );
+                Some(viewport)
+            })
+            .unwrap();
+        if let Some(viewport) = ready {
+            return viewport;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{glyph} {}",
+            frame_trace::report()
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
 }
 
 fn run_benchmark() -> usize {
@@ -40,21 +200,7 @@ fn run_benchmark() -> usize {
     gpui_platform::application()
         .with_assets(YeziAssets)
         .run(move |cx| {
-            window::init_components(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut options = window::build_main_window_options(1280., 860., cx);
-            options.focus = false;
-            options.inactive_frame_interval = None;
-            let handle = cx
-                .open_window(options, |window, cx| {
-                    let shell = cx
-                        .new(|cx| MainShellView::with_router(store, ViewRouter::new(), window, cx));
-                    cx.new(|cx| Root::new(shell, window, cx))
-                })
-                .unwrap();
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let handle = native_shell(cx);
             cx.spawn(async move |cx| {
                 for rows in [400, 1000] {
                     let (view, scroll) = mount_list(handle, rows, cx);
@@ -72,14 +218,18 @@ fn run_benchmark() -> usize {
                                     <= px(1.)
                             );
                         }
-                        let viewport = handle
-                            .update(cx, |_, window, _| window.viewport_size())
-                            .unwrap();
-                        assert_eq!(viewport, size(px(1280.), px(860.)));
+                        assert_s4_window(handle, cx);
                         println!("S4 rows={rows} round={round} viewport=1280x860");
                         frame_trace::reset();
                         let inputs = sweep(&view, &scroll, cx).await;
                         assert_eq!(scroll.is_scrolled_to_end(), Some(true));
+                        assert_s4_window(handle, cx);
+                        if frame_trace::enabled() {
+                            assert!(
+                                frame_trace::value("build.row") > 0,
+                                "S4 rows={rows} round={round}: no scrolling rows drawn"
+                            );
+                        }
                         println!(
                             "S4 rows={rows} round={round} scroll inputs={inputs} {}",
                             frame_trace::report()
@@ -88,6 +238,7 @@ fn run_benchmark() -> usize {
 
                         frame_trace::reset();
                         cx.background_executor().timer(PHASE).await;
+                        assert_s4_window(handle, cx);
                         println!(
                             "S4 rows={rows} round={round} idle inputs=0 {}",
                             frame_trace::report()
@@ -100,6 +251,18 @@ fn run_benchmark() -> usize {
             .detach();
         });
     phases.get()
+}
+
+fn assert_s4_window(handle: WindowHandle<Root>, cx: &mut AsyncApp) {
+    handle
+        .update(cx, |root, window, cx| {
+            assert_eq!(window.viewport_size(), size(px(1280.), px(860.)));
+            let shell = root.view().clone().downcast::<MainShellView>().unwrap();
+            let store = shell.read(cx).app_store().read(cx);
+            assert_eq!(ViewRoute::from_store(store), ViewRoute::Featured);
+            assert!(!store.navigation.has_open_modal());
+        })
+        .unwrap();
 }
 
 fn mount_list(
