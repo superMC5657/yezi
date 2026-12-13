@@ -800,7 +800,7 @@ fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
                 && name
                     .rsplit_once('.')
                     .is_some_and(|(_, ext)| IMAGES.contains(&ext));
-            let reserved = if name == "config.toml" {
+            let reserved = if matches!(name.as_str(), "config.toml" | "yezi.toml") {
                 dir == root || (kind.is_file() && is_product_config(&path))
             } else {
                 SHARED_RESOURCES
@@ -833,6 +833,8 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
     let misplaced = [
         "catalog.json",
         "config.toml",
+        "yezi.toml",
+        "config/config.toml",
         "builtin-alternatives.json",
         "screenshot.JPG",
         "photo.JfIf",
@@ -850,18 +852,21 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
         "scripts/app-icon.svg",
         "new-client/public/app-icon-small.svg",
         "scripts/config.toml",
+        "apps/gpui/assets/yezi.toml",
     ];
     let allowed = [
         "package.json",
         "tsconfig.json",
         "renovate.json",
         "tests/fixtures/config.toml",
+        "tests/fixtures/yezi.toml",
         "crates/yezi-net/tests/fixtures/catalog.json",
         "apps/tauri/src/__fixtures__/config.toml",
         "publish/yezi-catalog/catalog.json",
         "apps/tauri/dist-demo/catalog.json",
         "apps/tauri/node_modules/pkg/config.toml",
         "apps/tauri/tools/config.toml",
+        "apps/tauri/tools/yezi.toml",
         "crates/yezi-net/target-debug/config.toml",
         ".cargo/config.toml",
         ".scratch/example/catalog.json",
@@ -883,6 +888,39 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
 }
 
 #[test]
+fn resource_guard_checks_config_contents_outside_the_workspace_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let tool = "[tool]\nformat = true";
+    for (file, content) in [
+        ("config/yezi.toml", "[compile_locks]\nlocked = ['app']"),
+        ("scripts/YeZi.TOML", "[compile_locks]\nlocked = ['app']"),
+        (
+            "scripts/config.toml",
+            "[catalog]\ndefault_source_url = 'https://example.org'",
+        ),
+        ("tools/YEZI.toml", tool),
+        ("yezi.toml", tool),
+        ("config.toml", tool),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    assert_eq!(
+        misplaced_resources(root),
+        [
+            "scripts/YeZi.TOML",
+            "scripts/config.toml",
+            "yezi.toml",
+            "config.toml"
+        ]
+        .map(PathBuf::from)
+        .into()
+    );
+}
+
+#[test]
 fn resource_guard_detects_renamed_copies_and_root_product_json() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -892,6 +930,7 @@ fn resource_guard_detects_renamed_copies_and_root_product_json() {
         ("assets/brand/app-icon.svg", "scripts/logo.bin"),
         ("assets/brand/app-icon-small.svg", "new-client/favicon.svg"),
         ("config/yezi.toml", "scripts/defaults.toml"),
+        ("config/yezi.toml", "scripts/defaults.bin"),
         (
             "crates/yezi-model/data/builtin-alternatives.json",
             "apps/tauri/public/alternatives.json",

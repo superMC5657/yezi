@@ -40,7 +40,7 @@
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
 | **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
 | **设置中心分组** | `Settings Groups` | `SettingsView` 规范 6 组结构：外观 / 更新与规则 / 存储与安装 / 网络（含 `#settings-account`）/ 用户画像（含 `#settings-affinity`）/ 数据与备份。 | 设置页、选项卡 |
-| **OAuth Device Flow** | `OAuth Device Flow` | GitHub 登录设备码流程，Client ID 取自统一配置中枢 `config.toml`（支持设置覆盖）；含连续失败熔断与过期/拒绝独立状态。 | 网页登录、PAT 登录 |
+| **OAuth Device Flow** | `OAuth Device Flow` | GitHub 登录设备码流程，Client ID 默认值来自 `config/yezi.toml` 的 `[oauth].default_client_id`（支持设置覆盖）；含连续失败熔断与过期/拒绝独立状态。 | 网页登录、PAT 登录 |
 | **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `yezi://update-check-progress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
 | **统一配置中枢** | `Unified Project Config` | 仓库内置 `config/yezi.toml` 作为超参、外部地址与日志配额的单一配置源 (SSOT)，前后端共享解析并经 `get_runtime_config` 同步运行期值；由 `[compile_locks].locked` 声明式控制编译期锁定段/路径（本段自身恒锁），其余参数支持外部 `config.toml` 校验覆写（ADR-0034）。 | 配置文件、硬编码常量 |
 | **规范应用标识** | `Canonical App Id` | 全系统唯一应用标识，统一为小写 `owner/repo`（GitHub）、`forge:owner/repo` 或 `forge:host/owner/repo`；所有入站标识均须经 `canonical_app_id()` 归一化。详见 ADR-0010。 | 随机 UUID、应用别名 ID |

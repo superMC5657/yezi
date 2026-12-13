@@ -2,7 +2,7 @@
 #
 # This workflow only publishes the GPUI `preview` channel: it triggers on `gpui-v*` tags and mirrors
 # `latest-preview*.json` to the fixed `gpui-preview-latest` prerelease (matching
-# `[updater].endpoints_preview` in `config.toml`). The `v*` tags, `latest.json` / `latest-cn.json`, and
+# `[updater].endpoints_preview` in `config/yezi.toml`). The `v*` tags, `latest.json` / `latest-cn.json`, and
 # `YeZi_<ver>_*` artifact names belong to the Tauri stable channel (`release-tauri.yml`); publishing a
 # GPUI stable build here would overwrite them, so `v*` tags are rejected.
 #

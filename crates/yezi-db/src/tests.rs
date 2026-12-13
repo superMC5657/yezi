@@ -437,7 +437,7 @@ fn test_app_details_cache_crud() {
 #[test]
 fn test_detail_cache_ttl_config_baseline() {
     let db = fixtures::test_db();
-    // 1. 全新数据库未预置 detail_cache_ttl_minutes，直接回落至 config.toml 基线配置
+    // 1. 全新数据库未预置 detail_cache_ttl_minutes，直接回落至运行期策略的默认值
     assert!(db
         .get_setting("detail_cache_ttl_minutes")
         .unwrap()

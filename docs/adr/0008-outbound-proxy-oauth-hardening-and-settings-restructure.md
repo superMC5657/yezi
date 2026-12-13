@@ -33,7 +33,7 @@
 
 3. **OAuth 加固（Device Flow）**：
    - Client ID 二级优先级公式为设置覆盖优先：
-     - `github_oauth_client_id`（`SETTING_OAUTH_CLIENT_ID`）大于 `config.toml [oauth].default_client_id`（当前为 `Ov23lik0b7fDGMLTiOYH`）。
+     - `github_oauth_client_id`（`SETTING_OAUTH_CLIENT_ID`）大于 `config/yezi.toml [oauth].default_client_id`（当前为 `Ov23lik0b7fDGMLTiOYH`）。
      - 实现为 `resolve_oauth_client_id`（`oauth/mod.rs`）与 `resolve_oauth_client_id_from_db`（`commands/mod.rs`）；无编译期环境变量注入。
    - 占位拦截文案固定：
      - 占位值为 `YOUR_CLIENT_ID_HERE`（`OAUTH_CLIENT_ID_PLACEHOLDER`，`oauth/mod.rs`）。
@@ -48,7 +48,7 @@
    - 协议常量固定：
      - 端点为 `https://github.com/login/device/code`（`DEVICE_CODE_URL`）与 `https://github.com/login/oauth/access_token`（`ACCESS_TOKEN_URL`），定义于 `oauth/mod.rs`。
      - 权限为 `OAUTH_SCOPE = "public_repo user read:org"`（`oauth/mod.rs`），覆盖 Star、Star 清单管理与组织关注。
-     - 发起与轮询复用共享 HTTP 客户端统一 API 超时（`config.toml` 的 `api_timeout_seconds`，默认 `12s`；实现经 `shared_http_client`，见 `oauth/mod.rs`），无独立 `10s` 超时。
+     - 发起与轮询复用共享 HTTP 客户端统一 API 超时（`config/yezi.toml` 的 `api_timeout_seconds`，默认 `12s`；实现经 `shared_http_client`，见 `oauth/mod.rs`），无独立 `10s` 超时。
    - 前端容错为连续 `10` 次失败才停：
      - `OAuthAccountCard` 以 `pollFailRef` 计数，抖动只提示 `网络波动，自动重试中` 并继续下一轮。
      - 攒够 `10` 次才停轮询，且保留用户码展示，提示检查网络后取消重来。
@@ -57,7 +57,7 @@
      - `handleLogin` 成功后调 `api.openUrl(verificationUri)`（`OAuthAccountCard.tsx`，经 `services/api/settings.ts::openUrl`，由 `services/api.ts` 再导出）。
      - 拉起失败不阻塞，卡片保留手动前往授权页按钮。
    - Client ID 默认值来源：
-     - 默认值收敛于 `config.toml [oauth].default_client_id` 单一配置源；`.github/workflows/release-tauri.yml` 不注入任何 OAuth Client ID 变量，不存在编译期环境变量覆盖。
+     - 默认值收敛于 `config/yezi.toml [oauth].default_client_id` 单一配置源；`.github/workflows/release-tauri.yml` 不注入任何 OAuth Client ID 变量，不存在编译期环境变量覆盖。
      - 该值为公开标识，非密钥；访问令牌只存 `user_settings.github_oauth_token`（`SETTING_OAUTH_TOKEN`），永不打印日志。
 
 4. **设置页重组为六组**：
@@ -68,7 +68,7 @@
    - 第五组为用户画像（`AffinityPrivacyRow`，锚点 `settings-affinity`）：本地亲和度画像的隐私数据看板、本地应用信息与 GitHub 用户信息两个推荐信号源开关、立即增量同步与推荐反馈清空。
    - 第六组为数据与备份（`DataManagementSection` → `DataBackupRow`）：导出与备份统一操作行（应用列表 JSON 导出、用户数据导出/导入、脱敏诊断日志导出与日志目录打开入口；三项导出均弹出系统保存对话框并默认定位至日志目录）。
    - 状态指示保留：账号卡片内展示登录态、头像/过期提示与锚点跳转（`#settings-account`）；设置项不渲染静态说明文字。
-   - 详情缓存 TTL 由 `config.toml` 单一基线控制（基线 60 分钟，30 为非法挡位故按 60 生效），不在设置页暴露调节项（缓存策略详见 ADR-0007）。
+   - 详情缓存 TTL 由 `config/yezi.toml` 单一基线控制（基线 60 分钟，30 为非法挡位故按 60 生效），不在设置页暴露调节项（缓存策略详见 ADR-0007）。
 
 5. **开发与构建配置（单一主配置 `src-tauri/tauri.conf.json`）**：
    - 开发与生产构建共用主配置 `src-tauri/tauri.conf.json`，无独立开发配置文件。

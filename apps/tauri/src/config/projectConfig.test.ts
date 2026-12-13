@@ -17,8 +17,8 @@ afterEach(() => {
   resetRuntimeConfigOverrideForTest();
 });
 
-describe('projectConfig (SSOT from config.toml)', () => {
-  it('parses valid structural config from embedded config.toml without hardcoding literals', () => {
+describe('projectConfig (SSOT from config/yezi.toml)', () => {
+  it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
     expect(PROJECT_CONFIG.network.defaultMirrorUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);

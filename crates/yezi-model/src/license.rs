@@ -31,7 +31,7 @@ impl Default for LicenseGateConfig {
     }
 }
 
-/// 编译期默认开源协议许可名单（运行时源为嵌入的 `config.toml`）。
+/// 编译期默认开源协议许可名单（运行时源为嵌入的 `config/yezi.toml`）。
 pub const DEFAULT_LICENSE_ALLOWLIST: &[&str] = &[
     "MIT",
     "ISC",

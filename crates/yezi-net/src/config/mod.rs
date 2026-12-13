@@ -1,4 +1,4 @@
-//! 运行时统一配置中心：加载编译期嵌入的 `config.toml`，并在启动时按 `[compile_locks]`
+//! 运行时统一配置中心：加载编译期嵌入的 `config/yezi.toml`，并在启动时按 `[compile_locks]`
 //! 与防呆校验策略合并外部 `config.toml` 覆写。
 
 mod license_gate;
@@ -150,7 +150,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
     })
 }
 
-/// 运行错误策略当前值（config.toml 缺失时按构建类型回退）。
+/// 运行错误策略当前值（未配置 `runtime.strict_errors` 时按构建类型回退）。
 pub fn is_strict_errors() -> bool {
     get_project_config().runtime.strict_errors
 }

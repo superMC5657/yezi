@@ -424,7 +424,7 @@ fn baseline_v0_2_4_manifest_and_sig_fixture_are_compatible() {
     );
 
     let baseline_pubkey = &get_project_config().updater.pubkey;
-    decode_public_key(baseline_pubkey).expect("baseline pubkey in config.toml must decode");
+    decode_public_key(baseline_pubkey).expect("baseline pubkey in config/yezi.toml must decode");
 
     // 对真实 .sig 传入占位字节，应命中 InvalidSignature（而非 UnexpectedKeyId 或解码错误），
     // 证明基线公钥的 Key ID 与 Tauri 签名格式完全兼容。

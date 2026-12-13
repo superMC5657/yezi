@@ -202,12 +202,12 @@ function parseLicenseGateSection(
   return { enabled, allowed };
 }
 
-/** 解析后端 `config.toml` 的 `[license_gate]` 段作为唯一许可名单来源。 */
+/** 解析后端 `config/yezi.toml` 的 `[license_gate]` 段作为唯一许可名单来源。 */
 export function parseLicenseGate(toml: string): { enabled: boolean; allowed: string[] } {
   return parseLicenseGateSection(parseTomlSections(toml)['license_gate']);
 }
 
-/** 解析 `config.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */
+/** 解析 `config/yezi.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */
 export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
   const sections = parseTomlSections(toml);
   const defaultMirrorUrl = strField(

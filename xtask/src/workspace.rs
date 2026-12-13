@@ -178,9 +178,9 @@ impl AppIdentity {
 }
 
 fn read_config_doc(root: &Path) -> Result<toml::Value> {
-    let raw =
-        std::fs::read_to_string(root.join("config/yezi.toml")).context("read config/yezi.toml")?;
-    toml::from_str(&raw).context("parse config/yezi.toml")
+    let path = root.join("config/yezi.toml");
+    let raw = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    toml::from_str(&raw).with_context(|| format!("parse {}", path.display()))
 }
 
 fn config_str<'a>(doc: &'a toml::Value, section: &str, key: &str) -> Option<&'a str> {
@@ -287,9 +287,9 @@ default_mirror_url = "https://gh-proxy.com"
     }
 
     #[test]
-    fn repo_config_toml_provides_packaging_identity() {
+    fn bundled_defaults_provide_packaging_identity() {
         let root = repo_root().expect("repo root");
-        let id = app_identity(&root).expect("identity from yezi.toml");
+        let id = app_identity(&root).expect("identity from bundled defaults");
         assert_eq!(id.identifier, "com.yezi.app");
         assert!(id.homepage.starts_with("https://"));
         assert!(id.mirror_prefix.starts_with("https://") && id.mirror_prefix.ends_with('/'));

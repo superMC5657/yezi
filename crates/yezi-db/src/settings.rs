@@ -19,7 +19,7 @@ pub fn default_asset_cache_max_files() -> usize {
     yezi_model::runtime_policy::get_db_runtime_policy().asset_max_files
 }
 
-/// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
+/// 将任意输入归一化到图片缓存配额有效值；非法值回退运行期策略的默认值。
 pub fn normalize_asset_cache_max_mb(mb: u64) -> u64 {
     if mb > 0 {
         mb
@@ -28,7 +28,7 @@ pub fn normalize_asset_cache_max_mb(mb: u64) -> u64 {
     }
 }
 
-/// 将任意输入归一化到图片缓存配额有效值；非法值回退 config.toml 默认值。
+/// 将任意输入归一化到图片缓存配额有效值；非法值回退运行期策略的默认值。
 pub fn normalize_asset_cache_max_files(files: usize) -> usize {
     if files > 0 {
         files
@@ -51,7 +51,7 @@ pub fn parse_strict_errors(value: &str) -> Option<bool> {
     }
 }
 
-/// 将任意输入归一化到严格开关有效值；非法值回退 config.toml 默认值。
+/// 将任意输入归一化到严格开关有效值；非法值回退运行期策略的默认值。
 pub fn normalize_strict_errors(value: &str) -> bool {
     parse_strict_errors(value).unwrap_or_else(default_strict_errors)
 }
@@ -71,7 +71,7 @@ pub fn normalize_watch_notify_frequency(value: &str) -> String {
     }
 }
 
-/// 将任意输入归一化到 TTL 有效挡位；非法值回退 config.toml 默认值。
+/// 将任意输入归一化到 TTL 有效挡位；非法值回退运行期策略的默认值。
 pub fn normalize_detail_cache_ttl(minutes: i64) -> i64 {
     if DETAIL_CACHE_TTL_VALID_MINUTES.contains(&minutes) {
         minutes
@@ -231,7 +231,7 @@ impl Database {
         Ok(pairs.into_iter().collect())
     }
 
-    /// 读取应用详情缓存保鲜期 TTL（分钟，缺省回退 config.toml）。
+    /// 读取应用详情缓存保鲜期 TTL（分钟，缺省回退运行期策略的默认值）。
     pub fn get_detail_cache_ttl_minutes(&self) -> i64 {
         get_or_config(
             self.get_setting("detail_cache_ttl_minutes").ok().flatten(),
@@ -261,7 +261,7 @@ impl Database {
         )
     }
 
-    /// 读取运行错误策略（用户设置 > config.toml > 构建类型默认值）。
+    /// 读取运行错误策略（用户设置 > 运行期配置 > 构建类型默认值）。
     pub fn is_strict_errors(&self) -> bool {
         self.get_setting("strict_errors")
             .ok()
