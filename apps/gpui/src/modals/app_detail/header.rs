@@ -177,7 +177,7 @@ pub fn render_detail_header(
     let is_watched = store_ref.library.watched_ids.contains(&key);
     let is_logged_in = store_ref.library.oauth_user.is_some();
     let is_custom_existing = store_ref.library.is_custom_or_moved_in(&snap.id);
-    let is_moving_in = store_ref.library.moved_in_ids.contains(&key);
+    let is_moving_in = store_ref.library.is_moving_in(&key);
     let is_cataloged = resolve_header_cataloged(
         icon_cycle,
         snap.is_cataloged,

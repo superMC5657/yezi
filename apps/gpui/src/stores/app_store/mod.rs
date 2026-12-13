@@ -106,11 +106,7 @@ fn resolve_download_meta_from(
             icon_bg: (!s.core.icon_bg.trim().is_empty()).then(|| s.core.icon_bg.clone()),
         };
     }
-    if let Some(inst) = library
-        .installed_apps
-        .iter()
-        .find(|i| canonical_lookup_id(&i.app_id) == lookup_key)
-    {
+    if let Some(inst) = library.installed_by_key(&lookup_key) {
         return DownloadTaskMeta {
             app_name: inst.app_name.clone(),
             icon: inst.icon.clone(),
