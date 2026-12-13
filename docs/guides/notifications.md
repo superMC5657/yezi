@@ -1,10 +1,10 @@
 # 通知与操作反馈规范
 
-界面中所有「操作后的结果通知、状态提示与异常反馈」只允许使用以下五种形态。下表组件名以 React 壳为例；GPUI 壳的同名原语（`ToastStore` / `ToastLayer`、`FeedbackState` / `InlineNotice`、`StatusBanner`、`InlineConfirmButton`）与四档 `NoticeTone` 实现于 [feedback.rs](../apps/gpui/src/components/feedback.rs) 与 [palette.rs](../apps/gpui/src/theme/palette.rs)。选型只看一个核心问题：**用户的视线当前停留在哪里，以及这个状态是否需要持续存在或人工决策？**
+界面中所有「操作后的结果通知、状态提示与异常反馈」只允许使用以下五种形态。下表组件名以 React 壳为例；GPUI 壳的同名原语（`ToastStore` / `ToastLayer`、`FeedbackState` / `InlineNotice`、`StatusBanner`、`InlineConfirmButton`）与四档 `NoticeTone` 实现于 [feedback.rs](../../apps/gpui/src/components/feedback.rs) 与 [palette.rs](../../apps/gpui/src/theme/palette.rs)。选型只看一个核心问题：**用户的视线当前停留在哪里，以及这个状态是否需要持续存在或人工决策？**
 
 | 形态 | 适用场景 | 组件 / 入口 | 字体与色彩规则 |
 | :--- | :--- | :--- | :--- |
-| **A. 全局 Toast** | 跨视图/后台推送、弹窗关闭后汇报、跳离应用回流（OAuth）、安装/更新/卸载终态 | `notifyToast` / [Toast.tsx](../apps/tauri/src/components/Toast.tsx) | 正文固定 `--text-primary`，左侧 20px 语义图标徽章着色 |
+| **A. 全局 Toast** | 跨视图/后台推送、弹窗关闭后汇报、跳离应用回流（OAuth）、安装/更新/卸载终态 | `notifyToast` / [Toast.tsx](../../apps/tauri/src/components/Toast.tsx) | 正文固定 `--text-primary`，左侧 20px 语义图标徽章着色 |
 | **B. 行内反馈** | 留在当前设置行、表单或弹窗页脚的原地操作结果 | `<InlineNotice>` + `useFeedbackState` | 图标与文字使用对应语义色（`info` 正文用 `--text-secondary` 配 `--brand-primary` 图标） |
 | **C. 状态横幅** | 页面或卡片内的持续性降级/告警，或需附带修复按钮（重试/刷新/重授权） | `<StatusBanner>` | 语义底色 + 细描边 + 语义文字，右侧可挂操作按钮 |
 | **D. 控件自身态** | 结果直接体现在触发控件自身（已复制、二次确认、进度条、收藏/关注高亮） | 按钮态、`InlineConfirmButton`、进度条 | 不额外追加文字反馈或 Toast |
@@ -12,7 +12,7 @@
 
 ## 统一语义等级与生命周期
 
-全站只允许四档 `NoticeTone`（定义于 [apps/tauri/src/types/index.ts](../apps/tauri/src/types/index.ts)），颜色 100% 取自 [apps/tauri/src/styles/tokens.css](../apps/tauri/src/styles/tokens.css)：
+全站只允许四档 `NoticeTone`（定义于 [apps/tauri/src/types/index.ts](../../apps/tauri/src/types/index.ts)），颜色 100% 取自 [apps/tauri/src/styles/tokens.css](../../apps/tauri/src/styles/tokens.css)：
 
 | `NoticeTone` | 适用语义 | 图标与主色 | 底色 Token | 自动消失时长 |
 | :--- | :--- | :--- | :--- | :--- |

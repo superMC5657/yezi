@@ -121,7 +121,7 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md) 和 [docs/adr/](docs/adr/)。
+架构说明与设计决策记录（ADR）见 [CONTEXT.md](CONTEXT.md)、[AGENTS.md](AGENTS.md)、[开发指南](docs/README.md) 和 [架构决策](docs/adr/)。
 
 ## 许可协议
 

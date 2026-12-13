@@ -1,7 +1,7 @@
 //! 分享与 README 徽章弹窗（`ShareBadgeModal`）。
 //!
 //! 严格遵守：
-//! - `docs/notifications.md` 形态 D：复制动作仅更新按钮原地「已复制」状态与行内反馈，不触发全局 `Toast`；
+//! - `docs/guides/notifications.md` 形态 D：复制动作仅更新按钮原地「已复制」状态与行内反馈，不触发全局 `Toast`；
 //! - ADR-0025：远程徽章预览图经 `AssetImageCache` 代理落盘读取，不直接拼远程 URL 给 `img()`。
 
 use crate::app_runtime::YeziGlobal;

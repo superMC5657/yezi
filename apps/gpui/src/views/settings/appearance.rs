@@ -1,6 +1,6 @@
 //! 设置第 1 节：外观（`AppearanceSection`）：
 //! 主题模式（light/dark/system）、语言（zh-CN/en-US）、界面缩放（100/110/125/150%）、
-//! 字号（small/standard/large）；成功切换保持静默，失败仅行内展示（`docs/notifications.md`）。
+//! 字号（small/standard/large）；成功切换保持静默，失败仅行内展示（`docs/guides/notifications.md`）。
 
 use crate::components::InlineNotice;
 use crate::i18n::{t, Locale};

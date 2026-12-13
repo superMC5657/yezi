@@ -1,0 +1,22 @@
+# YeZi 开发文档
+
+先读 [领域词汇与核心契约](../CONTEXT.md) 了解业务边界。跨端改动还需查阅 [双端架构与分层约定](adr/0037-unified-core-workspace-and-layered-crates.md)。
+
+## 开发指南
+
+- [数量显示](guides/count-display.md) 规定 Tauri 和 GPUI 如何展示计数。
+- [通知与操作反馈](guides/notifications.md) 说明如何选择提示方式和显示位置。
+- [日志](guides/logging.md) 说明日志级别、模块标签和输出规则。
+
+## 共享资源
+
+| 用途 | 路径 | 设计决策 |
+| --- | --- | --- |
+| 品牌 SVG 与平台图标 | [assets/brand](../assets/brand/) | [ADR-0032](adr/0032-single-scheme-sprout-brand-icon.md) |
+| 种子清单兜底 | [assets/data/catalog.json](../assets/data/catalog.json) | [ADR-0009](adr/0009-catalog-manifest-repository-decoupling.md) |
+| 产品默认配置 | [config/config.toml](../config/config.toml) | [ADR-0034](adr/0034-unified-config-layering-and-compile-locks.md) |
+
+## 工程协作
+
+- [架构决策记录](adr/)
+- [Agent 工作规范](../AGENTS.md) · [领域文档](agents/domain.md) · [任务管理](agents/issue-tracker.md) · [分诊标签](agents/triage-labels.md)

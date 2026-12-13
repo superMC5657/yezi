@@ -9,7 +9,7 @@
 
 ## A. 数量角标
 
-实现：React 壳为 [apps/tauri/src/components/CountBadge.tsx](../apps/tauri/src/components/CountBadge.tsx)，样式 [components-count-badge.css](../apps/tauri/src/styles/components-count-badge.css)；GPUI 壳为 [count_badge.rs](../apps/gpui/src/components/count_badge.rs)（`CountBadge` / `CountLabel`）。
+实现：React 壳为 [apps/tauri/src/components/CountBadge.tsx](../../apps/tauri/src/components/CountBadge.tsx)，样式 [components-count-badge.css](../../apps/tauri/src/styles/components-count-badge.css)；GPUI 壳为 [count_badge.rs](../../apps/gpui/src/components/count_badge.rs)（`CountBadge` / `CountLabel`）。
 
 外观（唯一一套，不分尺寸）：
 
@@ -84,7 +84,7 @@ tab / 分段选项用 `<CountLabel icon label count active />`，它负责图标
 
 ## 不属于数量的标记
 
-- **状态标签**（已归档、本地收录、已提交、已锁定）：文字型标记，用 `.status-tag`（[components-status-tag.css](../apps/tauri/src/styles/components-status-tag.css)），外观与数量角标同族但不承载数字
+- **状态标签**（已归档、本地收录、已提交、已锁定）：文字型标记，用 `.status-tag`（[components-status-tag.css](../../apps/tauri/src/styles/components-status-tag.css)），外观与数量角标同族但不承载数字
 - **平台筛选芯片内计数**（侧边栏平台栅格中图标下方的小号数字）：芯片本身就是标签，数字作为芯片的第二行注脚，不另加角标
 - **版本号、进度（`3 / 12`）、星数增量（`+120`）**：属于数据值，按各自组件展示
 
