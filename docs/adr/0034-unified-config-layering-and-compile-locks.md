@@ -12,7 +12,7 @@
 
 ### 1. 声明式编译期锁定（`[compile_locks]`）
 
-1. **`src-tauri/config.toml [compile_locks]`**：
+1. **`config/config.toml [compile_locks]`**：
    - `locked` 数组声明需要忽略外部 `config.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
    - `[compile_locks]` 段自身恒取编译期嵌入值，外部 `config.toml` 对本段的修改会被直接忽略并记录启动告警。
    - 默认锁定清单为 `["license_gate", "launchpad", "trends", "site"]`，`config.rs` 单测校验锁定清单中的每条路径均真实存在于 `ProjectConfig` 结构树中。
