@@ -71,23 +71,39 @@ impl MainShellView {
         let modal_host = cx.new(|cx| ModalHost::new(app_store.clone(), window, cx));
 
         let sub_store = cx.observe(&app_store, |this, _, cx| {
+            crate::frame_trace::count("observe.shell");
             this.view_shell.update(cx, |_, cx| cx.notify());
             cx.notify();
         });
-        let sub_sidebar = cx.observe(&sidebar, |_, _, cx| cx.notify());
-        let sub_modal = cx.observe(&modal_host, |_, _, cx| cx.notify());
+        let sub_sidebar = cx.observe(&sidebar, |_, _, cx| {
+            crate::frame_trace::count("observe.shell.sidebar");
+            cx.notify();
+        });
+        let sub_modal = cx.observe(&modal_host, |_, _, cx| {
+            crate::frame_trace::count("observe.shell.modal_host");
+            cx.notify();
+        });
         let mut subscriptions = vec![sub_store, sub_sidebar, sub_modal];
 
         // `ToastLayer` 是 `RenderOnce`，Toast 自动消失 / 手动关闭只会通知 `ToastStore`，需由壳层转发重绘。
         if let Some(toasts) = app_store.read(cx).toast_store() {
-            subscriptions.push(cx.observe(&toasts, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&toasts, |_, _, cx| {
+                crate::frame_trace::count("observe.shell.toasts");
+                cx.notify();
+            }));
         }
         // 图标与资产缓存落盘后重绘壳层（标题栏 / 弹窗层中的图标）。
         if let Some(icons) = IconStore::try_global(cx) {
-            subscriptions.push(cx.observe(&icons, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&icons, |_, _, cx| {
+                crate::frame_trace::count("observe.shell.icons");
+                cx.notify();
+            }));
         }
         if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&assets, |_, _, cx| {
+                crate::frame_trace::count("observe.shell.assets");
+                cx.notify();
+            }));
         }
         ViewShell::install_global(cx, &view_shell);
 
@@ -154,6 +170,7 @@ impl MainShellView {
 
 impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.shell");
         let toast_store = self.app_store.read(cx).toast_store();
         let modal_overlay = self.render_modal_host_slot(cx);
         let theme = YeziTheme::global(cx);
@@ -175,6 +192,11 @@ impl Render for MainShellView {
             .font(ui_font_with_fallbacks(theme.ui_font_family.clone()))
             .bg(palette.bg_canvas)
             .text_color(palette.text_primary)
+            .when(crate::frame_trace::enabled(), |this| {
+                this.child(
+                    gpui::canvas(|_, _, _| (), |_, _, _, _| crate::frame_trace::draw()).absolute(),
+                )
+            })
             .child(self.titlebar.clone())
             .child(
                 h_flex()

@@ -125,6 +125,7 @@ impl FeaturedView {
     }
 
     fn read_route_and_allowed(store: &AppStore) -> (bool, Vec<String>, String) {
+        crate::frame_trace::count("filter.featured");
         let active = Self::is_featured_route(store);
         let mut ids: Vec<String> = store
             .catalog_platform_filtered_apps()
@@ -280,6 +281,7 @@ impl FeaturedView {
     }
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
+        crate::frame_trace::count("observe.featured");
         let (active, allowed_ids, sig) = Self::read_route_and_allowed(store.read(cx));
         let became_active = !self.was_route_active && active;
         self.was_route_active = active;
@@ -331,6 +333,7 @@ impl FeaturedView {
     }
 
     fn trigger_fetch(&mut self, allowed_ids: Vec<String>, cx: &mut Context<Self>) {
+        crate::frame_trace::count("request.featured");
         if allowed_ids.is_empty() {
             self.loading = false;
             cx.notify();
@@ -382,6 +385,7 @@ impl FeaturedView {
     }
 
     fn queue_visible_icons(&self, cx: &mut App) {
+        crate::frame_trace::count("preheat.featured");
         let Some(page) = &self.page else {
             return;
         };

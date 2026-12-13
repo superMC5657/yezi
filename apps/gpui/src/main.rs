@@ -4,6 +4,7 @@ pub mod app_runtime;
 pub mod assets;
 pub mod components;
 pub mod deeplink_router;
+mod frame_trace;
 pub mod i18n;
 pub mod modals;
 pub mod shell;
@@ -39,6 +40,7 @@ pub fn default_gpui_channel() -> ReleaseChannel {
 }
 
 fn main() -> ExitCode {
+    frame_trace::init();
     std::hint::black_box(GPUI_CHANNEL_MARKER);
     let channel = default_gpui_channel();
     let _ = yezi_core::config::set_process_channel(channel);
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
         }
     };
 
+    frame_trace::milestone("tokio_ready");
     let opts = BootstrapOptions::new(tokio.handle().clone()).with_channel(channel);
     let effective_app = yezi_core::runtime::effective_app_config(&opts);
     let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);
@@ -97,6 +100,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    frame_trace::milestone("core_ready");
     if let Some(err) = single_instance_warn {
         log::warn!(
             target: "app",
@@ -120,6 +124,15 @@ fn main() -> ExitCode {
 
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
+        frame_trace::milestone("platform_ready");
+        if frame_trace::enabled() {
+            cx.on_app_quit(|_| {
+                log::info!(target: "app", "frame_trace {}", frame_trace::report());
+                log::logger().flush();
+                std::future::ready(())
+            })
+            .detach();
+        }
         window::init_components(cx);
         i18n::Locale::init(cx, initial_locale);
         app_runtime::YeziGlobal::init(cx, core, tokio);
