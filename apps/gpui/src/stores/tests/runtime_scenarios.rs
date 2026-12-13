@@ -233,6 +233,9 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     use yezi_core::models::AppDetail;
 
     let (mut window, store, shell) = main_window(cx, ViewType::Installed);
+    if frame_trace::enabled() {
+        assert!(frame_trace::value("build.installed_row") > 0);
+    }
     let toasts = store.read_with(&window, |s, _| s.toast_store().unwrap());
 
     for auto in [true, false] {
@@ -250,6 +253,18 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
             assert!(toasts.update(&mut window, |s, cx| s.dismiss(id, cx)));
         }
         draw(&mut window);
+        if frame_trace::enabled() {
+            assert!(frame_trace::value("render.toast") > 0);
+            for key in [
+                "build.installed_row",
+                "render.content",
+                "render.sidebar",
+                "derive.sidebar",
+                "render.titlebar",
+            ] {
+                assert_eq!(frame_trace::value(key), 0, "{key} on dismiss (auto={auto})");
+            }
+        }
         report(if auto { "S3.auto" } else { "S3.dismiss" });
         assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
     }
@@ -317,6 +332,12 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     });
     draw(&mut window);
 
+    if frame_trace::enabled() {
+        assert!(frame_trace::value("observe.asset") > 0);
+        assert!(frame_trace::value("scan.readme") > 0);
+        assert_eq!(frame_trace::value("build.installed_row"), 0);
+        assert_eq!(frame_trace::value("derive.sidebar"), 0);
+    }
     report("S3.image");
     store.update(&mut window, |s, cx| {
         s.open_modal(OpenModal::ShareBadge { app_id }, cx);
@@ -340,6 +361,192 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         assert!(search.is_focused(window));
     });
     report("S3.stack");
+}
+
+#[gpui::test]
+fn cached_view_shell_scroll_keeps_navigation_and_native_controls(cx: &mut TestAppContext) {
+    use gpui::{point, ScrollDelta, ScrollEvent};
+    let (mut window, store, shell) = main_window(cx, ViewType::Installed);
+    let content = shell.read_with(&window, |s, _| s.view_shell().clone());
+    let area = content.read_with(&window, |s, _| s.scroll_handle().bounds());
+    assert_eq!(area.origin, point(px(220.), px(40.)));
+    assert_eq!(area.size, size(px(1060.), px(820.)));
+    frame_trace::enable_for_test();
+    window.simulate_event(ScrollEvent {
+        position: area.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+        ..Default::default()
+    });
+    draw(&mut window);
+    let y = content.read_with(&window, |s, _| s.current_scroll_y());
+    assert!(y > 0.);
+    assert_eq!(frame_trace::value("render.titlebar"), 0);
+    assert_eq!(frame_trace::value("render.sidebar"), 0);
+    assert_eq!(
+        frame_trace::value("paint.window_controls"),
+        frame_trace::value("paint")
+    );
+    window.update(|window, cx| {
+        use gpui::WindowControlArea::*;
+        let title = shell.read(cx).titlebar().read(cx);
+        let hit = |x| title.window_control_at(point(px(x), px(20.)), window);
+        assert_eq!(hit(160.), Some(Drag));
+        assert_eq!(hit(640.), None);
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            [hit(1188.), hit(1221.), hit(1254.)],
+            [Some(Min), Some(Max), Some(Close)]
+        );
+    });
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Latest, cx));
+    draw(&mut window);
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Installed, cx));
+    draw(&mut window);
+    assert_eq!(content.read_with(&window, |s, _| s.current_scroll_y()), y);
+    let pages = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _events = cx.update(|cx| {
+        let pages = pages.clone();
+        cx.subscribe(&store, move |_, event: &AppEvent, _| {
+            if matches!(
+                event,
+                AppEvent::ViewNearBottom {
+                    view: ViewType::Installed
+                }
+            ) {
+                pages.set(pages.get() + 1);
+            }
+        })
+    });
+    for _ in 0..2 {
+        window.simulate_event(ScrollEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        draw(&mut window);
+    }
+    assert_eq!(pages.get(), 1);
+}
+
+#[gpui::test]
+fn cached_shell_reacts_to_appearance_and_collapse_with_toast_visible(cx: &mut TestAppContext) {
+    use crate::theme::{ThemePreference, UiScale};
+    use gpui::{point, Modifiers};
+    let (mut window, store, shell) = main_window(cx, ViewType::Installed);
+    frame_trace::enable_for_test();
+    for change in 0..3 {
+        frame_trace::reset();
+        window.update(|window, cx| match change {
+            0 => Locale::set(cx, Locale::ZhCn),
+            1 => theme::set_theme_preference(ThemePreference::Dark, Some(window), cx),
+            _ => theme::set_ui_scale(UiScale::Scale125, Some(window), cx),
+        });
+        draw(&mut window);
+        for key in ["render.titlebar", "render.sidebar", "render.content"] {
+            assert!(frame_trace::value(key) > 0, "{key} after change {change}");
+        }
+    }
+    window.simulate_resize(size(px(1120.), px(800.)));
+    draw(&mut window);
+    store.update(&mut window, |s, cx| {
+        s.emit_toast("OK", NoticeTone::Info, cx)
+    });
+    draw(&mut window);
+    #[cfg(target_os = "windows")]
+    window.update(|window, cx| {
+        let title = shell.read(cx).titlebar().read(cx);
+        assert_eq!(
+            title.window_control_at(point(px(1094.), px(20.)), window),
+            Some(gpui::WindowControlArea::Close)
+        );
+        assert_eq!(
+            title.window_control_at(point(px(1254.), px(20.)), window),
+            None
+        );
+    });
+    let toggle_x = if cfg!(target_os = "macos") { 92. } else { 24. };
+    window.simulate_click(point(px(toggle_x), px(20.)), Modifiers::none());
+    draw(&mut window);
+    shell.read_with(&window, |s, cx| {
+        assert!(s.sidebar().read(cx).is_collapsed());
+        let area = s.view_shell().read(cx).scroll_handle().bounds();
+        assert_eq!(area.origin, point(px(56.), px(40.)));
+        assert_eq!(area.size, size(px(1064.), px(760.)));
+    });
+}
+
+#[gpui::test]
+fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppContext) {
+    use crate::stores::{InstallConfirmKind, InstallConfirmRequest};
+    use gpui::{point, Focusable as _, Modifiers};
+    let (mut window, store, shell) = main_window(cx, ViewType::Installed);
+    let toasts = store.read_with(&window, |s, _| s.toast_store().unwrap());
+    frame_trace::enable_for_test();
+    toasts.update(&mut window, |s, cx| s.show_info("Hello", cx));
+    draw(&mut window);
+    frame_trace::reset();
+    window.simulate_click(point(px(1232.), px(816.)), Modifiers::none());
+    draw(&mut window);
+    assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
+    assert_eq!(frame_trace::value("build.installed_row"), 0);
+    assert_eq!(frame_trace::value("derive.sidebar"), 0);
+    toasts.update(&mut window, |s, cx| s.show_info("Timed", cx));
+    draw(&mut window);
+    frame_trace::reset();
+    cx.executor()
+        .advance_clock(crate::components::toast_duration(NoticeTone::Info));
+    draw(&mut window);
+    assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
+    assert_eq!(frame_trace::value("build.installed_row"), 0);
+    assert_eq!(frame_trace::value("derive.sidebar"), 0);
+    window.simulate_keystrokes(SEARCH);
+    let title = shell.read_with(&window, |s, _| s.titlebar().clone());
+    title.update(&mut window, |t, cx| {
+        t.set_search_history_for_test(vec!["example".into()], cx)
+    });
+    draw(&mut window);
+    let input = shell.read_with(&window, |s, cx| {
+        s.titlebar().read(cx).search_input().clone()
+    });
+    toasts.update(&mut window, |s, cx| s.show_info("Hello", cx));
+    draw(&mut window);
+    assert!(title.read_with(&window, |t, _| t.is_dropdown_open()));
+    window.simulate_input("test");
+    draw(&mut window);
+    assert_eq!(input.read_with(&window, |i, _| i.value()), "test");
+    store.update(&mut window, |s, cx| {
+        s.open_modal(
+            OpenModal::InstallConfirm(InstallConfirmRequest {
+                app_id: "acme/app2".into(),
+                kind: InstallConfirmKind::DeepLink,
+            }),
+            cx,
+        );
+    });
+    draw(&mut window);
+    window.update(|window, cx| {
+        let title = shell.read(cx).titlebar().read(cx);
+        assert_eq!(
+            title.window_control_at(point(px(160.), px(20.)), window),
+            None
+        );
+    });
+    for key in ["tab", "shift-tab", SEARCH, "escape"] {
+        window.simulate_keystrokes(key);
+        draw(&mut window);
+        window.update(|window, cx| {
+            let stack = shell.read(cx).modal_host().read(cx).stack();
+            assert_eq!(stack.len(), 1);
+            assert!(stack
+                .top()
+                .unwrap()
+                .focus_handle(cx)
+                .contains_focused(window, cx));
+        });
+    }
+    store.update(&mut window, |s, cx| s.close_top_modal(cx));
+    draw(&mut window);
+    window.update(|window, cx| assert!(input.read(cx).focus_handle(cx).is_focused(window)));
 }
 
 fn progress(id: &str, bytes: u64) -> CoreEvent {

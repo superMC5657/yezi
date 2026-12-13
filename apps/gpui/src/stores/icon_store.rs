@@ -1241,6 +1241,28 @@ impl AssetImageCache {
         self.entries.borrow().entries.is_empty()
     }
 
+    /// 跟随实际绘制头像或插图的元素生命周期，复用缓存时保留订阅，元素退出时释放。
+    pub(crate) fn observe_in_view(
+        cache: &gpui::Entity<Self>,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
+        let view = window.current_view();
+        window.with_element_namespace(("asset-cache", cache.entity_id()), |window| {
+            window.with_global_id(("reader", view).into(), |id, window| {
+                window.with_element_state(id, |prev: Option<gpui::Subscription>, _| {
+                    let subscription = prev.unwrap_or_else(|| {
+                        cx.observe(cache, move |_, cx| {
+                            crate::frame_trace::count("observe.asset");
+                            cx.notify(view);
+                        })
+                    });
+                    ((), subscription)
+                });
+            });
+        });
+    }
+
     /// 渲染阶段只读判断：该远端资产是否正在后台下载落盘中。
     pub fn is_in_flight(&self, url: &str) -> bool {
         self.in_flight.contains(url.trim())

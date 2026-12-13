@@ -221,10 +221,7 @@ impl AppDetailModal {
                 _ => {}
             },
         );
-        let mut subs = vec![sub_store, sub_events];
-        if let Some(cache) = &asset_cache {
-            subs.push(cx.observe(cache, |_, _, cx| cx.notify()));
-        }
+        let subs = vec![sub_store, sub_events];
 
         let mut modal = Self {
             app_store,

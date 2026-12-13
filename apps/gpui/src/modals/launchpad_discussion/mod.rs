@@ -90,10 +90,7 @@ impl LaunchpadDiscussionModal {
             },
         );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
-        let mut subs = vec![sub_input, sub_store];
-        if let Some(cache) = AssetImageCache::try_global(cx) {
-            subs.push(cx.observe(&cache, |_, _, cx| cx.notify()));
-        }
+        let subs = vec![sub_input, sub_store];
 
         let mut modal = Self {
             app_store,
