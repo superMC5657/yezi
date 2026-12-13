@@ -23,9 +23,50 @@ permissions:
   contents: read
 
 jobs:
+  # 步骤 0: 校验 tag 格式并与 tauri.conf.json / Cargo.toml 版本号对齐，
+  # 避免 latest.json 宣告的版本与客户端自报版本不一致导致反复提示更新。
+  resolve:
+    name: Resolve & verify tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Verify tag and app version
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
+          if [[ ! "$TAG" =~ ^v${SEMVER}$ ]]; then
+            echo "::error::非法 tag 格式，必须符合 SemVer 格式 (如 v0.1.0 或 v1.0.0-rc.1，当前: $TAG)"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          TAURI_VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
+          CARGO_VERSION=$(awk '
+            /^\[/ { in_pkg = ($0 ~ /^\[workspace\.package\][[:space:]]*$/) }
+            in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
+              v = $0; sub(/^[^=]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v); print v; exit
+            }' Cargo.toml)
+          if [ "$TAURI_VERSION" != "$VERSION" ] || [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "::error::Tag 版本 '$VERSION' 与 tauri.conf.json '$TAURI_VERSION' / [workspace.package].version '$CARGO_VERSION' 不一致"
+            exit 1
+          fi
+          echo "Resolved $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   # 步骤 1: Windows/Linux/macOS 并行打包 (带签名并上传 artifacts)
   build:
     name: Build ${{ matrix.platform }}
+    needs: [resolve]
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.tag }}
 
       # 优化 Windows 磁盘 IO，避免杀毒实时扫描海量编译临时文件
       - name: Optimize Windows Defender for Rust builds
@@ -188,12 +229,12 @@ jobs:
   # 步骤 2: 统一发布 —— 合并三平台产物，一次性写 latest.json 并原子发布
   publish:
     name: Publish Release
-    needs: [build]
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.resolve.outputs.tag }}
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
@@ -202,15 +243,11 @@ jobs:
           merge-multiple: true
           path: artifacts
 
-      - name: Load config & validate tag
+      - name: Load config
         shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::非法 tag 格式，必须符合 SemVer 格式 (如 v0.1.0 或 v1.0.0-rc.1，当前: $TAG)"
-            exit 1
-          fi
-
           if [ ! -f .github/release.env ]; then
             echo "::error::未找到配置文件 .github/release.env，请创建该文件并定义 APP_NAME 与 RELEASES_REPO"
             exit 1
