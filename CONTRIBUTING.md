@@ -22,6 +22,8 @@ Both apps consume `yezi-core`. Test the shared crates and tools with `cargo test
 
 ## Pull request checks
 
-The [CI selector](.github/scripts/ci_plan.py) checks both sides of renames. GPUI changes run the native checks. Tauri changes run Web and Tauri checks, with a separate Demo build for Web changes. Both paths include architecture checks. Shared and unclassified paths, pushes to main and manual runs select every job. Documentation-only changes still run the selector tests and the result check.
+The [CI selector](.github/scripts/ci_plan.py) checks both sides of renames. Documentation-only PRs run the selector tests and the result check. Other PRs run one Windows, Linux and macOS matrix. GPUI-only changes skip Web setup. Tauri changes run the frontend checks and build, including the Demo when Web files change. Linux checks formatting, architecture and the applicable packaging contracts.
 
-Run `python3 -B .github/scripts/test_ci_plan.py` when editing selection rules. The **CI Result** check fails if a selected job fails, is cancelled or is skipped. The existing Rust Gate checks mirror its result.
+Shared, mixed-client and unclassified changes run the full workspace. Pushes to main and manual runs of [CI](.github/workflows/ci.yml) always require the full workspace, Web and Demo for the release gate. Require **CI Result** in branch protection. It rejects missing, cancelled, failed or unexpectedly skipped jobs. The three **Rust Gate** checks run the actual platform builds. Run `python3 -B .github/scripts/test_ci_plan.py` to test selection, gate results and Cargo commands.
+
+Use [Independent builds](.github/workflows/independent-builds.yml) from the Actions tab to check core, GPUI and Tauri separately on clean runners across all three platforms. Only Tauri installs frontend dependencies. The desktop jobs build local packages without updater signing or publication. This manual workflow cannot satisfy the release gate.

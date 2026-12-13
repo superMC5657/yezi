@@ -1,0 +1,75 @@
+name: Independent builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+        scope: [core, gpui, tauri]
+    runs-on: ${{ matrix.os }}
+    env:
+      SCOPE: ${{ matrix.scope }}
+      CARGO_PROFILE_DEV_DEBUG: 0
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: pnpm/action-setup@v6
+        if: matrix.scope == 'tauri'
+      - uses: actions/setup-node@v7
+        if: matrix.scope == 'tauri'
+        with:
+          node-version: 22
+      - name: Build Tauri frontend
+        if: matrix.scope == 'tauri'
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - run: bash .github/scripts/check-rust.sh
+        shell: bash
+
+      - name: Install both macOS targets
+        if: runner.os == 'macOS' && matrix.scope != 'core'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install NSIS
+        if: runner.os == 'Windows' && matrix.scope == 'gpui'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y
+          }
+      - name: Install GPUI packaging dependencies
+        if: runner.os == 'Linux' && matrix.scope == 'gpui'
+        run: |
+          sudo apt-get install -y --no-install-recommends file patchelf desktop-file-utils libfuse2 curl
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+      - name: Package GPUI preview without signing
+        if: matrix.scope == 'gpui'
+        run: cargo xtask bundle --channel preview
+      - name: Package Tauri without updater signing
+        if: matrix.scope == 'tauri'
+        shell: bash
+        run: |
+          config="$RUNNER_TEMP/unsigned.json"
+          echo '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":false}}' > "$config"
+          case "$RUNNER_OS" in
+            Windows) pnpm tauri build --config "$config" --bundles nsis ;;
+            Linux) pnpm tauri build --config "$config" --bundles deb,appimage ;;
+            macOS)
+              for target in aarch64-apple-darwin x86_64-apple-darwin; do
+                pnpm tauri build --config "$config" --target "$target" --bundles app,dmg
+              done ;;
+          esac
