@@ -1,3 +1,4 @@
+use crate::workspace::DESKTOP_ICONS_DIR;
 use anyhow::{Context, Result};
 use clap::Args;
 use std::io::Cursor;
@@ -139,7 +140,7 @@ pub fn run(args: IconsArgs) -> Result<()> {
     let root = crate::workspace::repo_root()?;
     let icons_dir = args
         .output_dir
-        .unwrap_or_else(|| root.join("assets/brand/icons"));
+        .unwrap_or_else(|| root.join(DESKTOP_ICONS_DIR));
     bake_icons(&root, &icons_dir, args.svg_only)
 }
 

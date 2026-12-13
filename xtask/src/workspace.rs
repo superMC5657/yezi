@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub const DESKTOP_ICONS_DIR: &str = "assets/brand/icons";
 pub const PRODUCT_NAME: &str = "YeZi";
 /// Fallback identifier when `[app].identifier` is absent; mirrors `yezi-core` schema default.
 pub const DEFAULT_IDENTIFIER: &str = "com.yezi.app";

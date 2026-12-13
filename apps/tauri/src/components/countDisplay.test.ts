@@ -51,7 +51,9 @@ describe('count display spec', () => {
 
   it('source has no hand-written parenthesized counts or per-view count classes', () => {
     const offenders: string[] = [];
-    for (const file of listSourceFiles(SRC)) {
+    const files = listSourceFiles(SRC);
+    expect(files).toContain(join(SRC, 'components', 'CountBadge.tsx'));
+    for (const file of files) {
       const rel = relative(SRC, file);
       readFileSync(file, 'utf8')
         .split(/\r?\n/)

@@ -56,3 +56,6 @@ jobs:
           esac
           cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
           cargo test --locked "${packages[@]}"
+      - name: Check GPUI packaging contracts
+        if: inputs.scope == 'gpui' && runner.os == 'Linux'
+        run: cargo test --locked -p xtask

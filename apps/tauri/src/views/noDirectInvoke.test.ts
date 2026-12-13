@@ -48,7 +48,11 @@ function walkSources(rootDirs: [string, string][]): { layer: string; file: strin
       });
     }
   };
-  for (const [layer, dir] of rootDirs) walk(layer, dir);
+  for (const [layer, dir] of rootDirs) {
+    const before = out.length;
+    walk(layer, dir);
+    expect(out.length, `No production sources in ${dir}`).toBeGreaterThan(before);
+  }
   return out;
 }
 
@@ -77,6 +81,7 @@ function walkProductionFiles(): { file: string; text: string }[] {
     }
   };
   walk(srcDir);
+  expect(out.map(({ file }) => file)).toContain(invokeExit);
   return out;
 }
 

@@ -2,7 +2,7 @@ use crate::latest_json::ChannelArg;
 use crate::sign::{decode_secret_key, sign_file_with_key};
 use crate::workspace::{
     app_identity, repo_root, run_checked, workspace_version, AppIdentity, ReleaseChannel,
-    ReleaseChannelPackagingExt, MAIN_BINARY_NAME,
+    ReleaseChannelPackagingExt, DESKTOP_ICONS_DIR, MAIN_BINARY_NAME,
 };
 use anyhow::{bail, Context, Result};
 use clap::{Args, ValueEnum};
@@ -746,9 +746,6 @@ fn write_ar_member<W: Write>(out: &mut W, name: &str, data: &[u8]) -> Result<()>
     }
     Ok(())
 }
-
-/// Single-source directory for baked desktop brand icons shared by Tauri and GPUI.
-const DESKTOP_ICONS_DIR: &str = "assets/brand/icons";
 
 /// `hicolor` theme size directories and their `assets/brand/icons` sources;
 /// `128x128@2x.png` is a 256 px raster, so it belongs in the plain `256x256` bucket.

@@ -5,6 +5,8 @@ use semver::Version;
 use std::path::Path;
 use toml_edit::DocumentMut;
 
+const TAURI_CONFIG: &str = "apps/tauri/src-tauri/tauri.conf.json";
+
 #[derive(Debug, Args)]
 pub struct BumpArgs {
     /// Explicit SemVer version (e.g., `0.2.5` or `0.3.0-preview.1`).
@@ -55,10 +57,7 @@ pub fn run(args: BumpArgs) -> Result<()> {
         ("package.json", plan.package_json_changed),
         ("Cargo.toml", plan.cargo_toml_changed),
         ("Cargo.lock", plan.cargo_lock_changed),
-        (
-            "apps/tauri/src-tauri/tauri.conf.json",
-            plan.tauri_conf_changed,
-        ),
+        (TAURI_CONFIG, plan.tauri_conf_changed),
     ] {
         println!(
             "  {} {label}: {} -> {}",
@@ -85,11 +84,8 @@ pub fn run(args: BumpArgs) -> Result<()> {
             .context("write Cargo.lock")?;
     }
     if plan.tauri_conf_changed {
-        std::fs::write(
-            root.join("apps/tauri/src-tauri/tauri.conf.json"),
-            &plan.tauri_conf_updated,
-        )
-        .context("write apps/tauri/src-tauri/tauri.conf.json")?;
+        std::fs::write(root.join(TAURI_CONFIG), &plan.tauri_conf_updated)
+            .with_context(|| format!("write {TAURI_CONFIG}"))?;
     }
 
     let verified = workspace_version(&root)?;
@@ -100,7 +96,7 @@ pub fn run(args: BumpArgs) -> Result<()> {
         );
     }
     println!(
-        "Updated package.json, Cargo.toml, Cargo.lock, and apps/tauri/src-tauri/tauri.conf.json to {}",
+        "Updated package.json, Cargo.toml, Cargo.lock, and {TAURI_CONFIG} to {}",
         plan.next
     );
     Ok(())
@@ -127,8 +123,8 @@ pub fn plan_bump(root: &Path, args: &BumpArgs) -> Result<BumpPlan> {
     let package_json_updated = update_json_top_version(&package_json_raw, &next)?;
     let package_json_changed = package_json_updated != package_json_raw;
 
-    let tauri_conf_raw = std::fs::read_to_string(root.join("apps/tauri/src-tauri/tauri.conf.json"))
-        .context("read apps/tauri/src-tauri/tauri.conf.json")?;
+    let tauri_conf_raw = std::fs::read_to_string(root.join(TAURI_CONFIG))
+        .with_context(|| format!("read {TAURI_CONFIG}"))?;
     let tauri_conf_updated = update_json_top_version(&tauri_conf_raw, &next)?;
     let tauri_conf_changed = tauri_conf_updated != tauri_conf_raw;
 

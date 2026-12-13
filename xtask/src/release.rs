@@ -30,6 +30,11 @@ struct GhRunListItem {
     #[serde(rename = "databaseId")]
     database_id: u64,
     url: String,
+    event: String,
+    #[serde(rename = "headBranch")]
+    head_branch: Option<String>,
+    #[serde(rename = "headSha")]
+    head_sha: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,7 +130,7 @@ pub fn run(args: ReleaseArgs) -> Result<()> {
     println!("Channel:       {}", channel.as_str());
     println!("==================================================");
 
-    let (run_id, run_url) = wait_for_ci_run(&root, &repo, &head_sha)?;
+    let (run_id, run_url) = wait_for_ci_run(&root, &repo, &current_branch, &head_sha)?;
     println!("CI run: {run_url}");
 
     let conclusion = poll_ci_completion(&root, &repo, run_id)?;
@@ -205,7 +210,31 @@ pub fn parse_github_repo_from_remote(remote: &str) -> Option<String> {
     None
 }
 
-fn wait_for_ci_run(root: &Path, repo: &str, head_sha: &str) -> Result<(u64, String)> {
+fn select_release_run<'a>(
+    items: &'a [GhRunListItem],
+    branch: &str,
+    sha: &str,
+) -> Option<&'a GhRunListItem> {
+    items.iter().find(|run| {
+        run.head_branch.as_deref() == Some(branch)
+            && run.head_sha == sha
+            && matches!(run.event.as_str(), "push" | "workflow_dispatch")
+    })
+}
+
+#[test]
+fn release_requires_full_ci_for_the_release_branch_and_commit() {
+    let runs: Vec<GhRunListItem> =
+        serde_json::from_str(include_str!("../../tests/fixtures/release-ci.json")).unwrap();
+    let selected = |items: &[GhRunListItem]| {
+        select_release_run(items, "main", "abc").map(|run| run.database_id)
+    };
+    assert_eq!(selected(&runs[..4]), None);
+    assert_eq!(selected(&runs), Some(5));
+    assert_eq!(selected(&runs[5..]), Some(6));
+}
+
+fn wait_for_ci_run(root: &Path, repo: &str, branch: &str, head_sha: &str) -> Result<(u64, String)> {
     let start = Instant::now();
     let timeout = Duration::from_secs(90);
     while start.elapsed() < timeout {
@@ -217,22 +246,24 @@ fn wait_for_ci_run(root: &Path, repo: &str, head_sha: &str) -> Result<(u64, Stri
                 repo,
                 "--commit",
                 head_sha,
+                "--branch",
+                branch,
                 "--workflow",
                 "ci.yml",
                 "--json",
-                "databaseId,url",
+                "databaseId,url,event,headBranch,headSha",
             ]),
             "gh run list",
         ) {
             if let Ok(items) = serde_json::from_str::<Vec<GhRunListItem>>(&json_str) {
-                if let Some(first) = items.into_iter().next() {
-                    return Ok((first.database_id, first.url));
+                if let Some(first) = select_release_run(&items, branch, head_sha) {
+                    return Ok((first.database_id, first.url.clone()));
                 }
             }
         }
         sleep(Duration::from_secs(3));
     }
-    bail!("no ci.yml workflow run found for commit {head_sha}");
+    bail!("no push or workflow_dispatch ci.yml run found for {branch} at {head_sha}");
 }
 
 /// Upper bound for waiting on the CI gate; the full `ci.yml` matrix finishes well within this.

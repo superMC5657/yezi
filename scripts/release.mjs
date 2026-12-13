@@ -10,6 +10,7 @@ import { execSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { selectReleaseRun } from './release-ci.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -164,12 +165,12 @@ async function main() {
   while (!runId && Date.now() - searchStart < searchTimeout) {
     try {
       const jsonStr = run(
-        `gh run list --repo ${repo} --commit ${headSha} --workflow ci.yml --json databaseId,status,conclusion,url`,
+        `gh run list --repo ${repo} --branch ${currentBranch} --commit ${headSha} --workflow ci.yml --json databaseId,url,event,headBranch,headSha`,
       )
-      const list = JSON.parse(jsonStr)
-      if (list && list.length > 0) {
-        runId = list[0].databaseId
-        runUrl = list[0].url
+      const selected = selectReleaseRun(JSON.parse(jsonStr), currentBranch, headSha)
+      if (selected) {
+        runId = selected.databaseId
+        runUrl = selected.url
         break
       }
     } catch {}
@@ -179,8 +180,7 @@ async function main() {
   console.log('')
 
   if (!runId) {
-    console.error(`❌ 未在 GitHub 上找到 Commit (${headSha.slice(0, 8)}) 的 CI 任务！`)
-    console.error(`   请确认最新 commit 是否已推送至远端 main 分支。`)
+    console.error(`❌ 未找到 ${currentBranch} 分支提交 ${headSha.slice(0, 8)} 的 push 或 workflow_dispatch 全量 CI 任务。`)
     process.exit(1)
   }
 
