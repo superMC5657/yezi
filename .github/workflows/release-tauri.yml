@@ -121,6 +121,9 @@ jobs:
         if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        with:
+          # tag 缓存只对同一 tag 重跑可见，下个版本读不到，保存只会挤占 main 的缓存额度
+          save-if: false
 
       # 核心步骤：打包安装包并签名
       - name: Build Tauri bundle (signed)
