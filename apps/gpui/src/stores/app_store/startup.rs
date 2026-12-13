@@ -131,9 +131,9 @@ impl AppStore {
                 this.catalog.set_full_catalog_apps(snap.catalog_apps);
                 this.library.set_installed_apps(snap.installed_apps);
                 this.catalog.set_recently_viewed(snap.recent_views);
-                this.library.oauth_user = snap.oauth_user;
-                this.starred_session
-                    .note_login(this.library.oauth_user.as_ref().map(|u| u.login.as_str()));
+                if this.oauth_load_seq == 0 {
+                    this.apply_oauth_user(snap.oauth_user, cx);
+                }
                 if !snap.host_quotas.is_empty() {
                     this.library.replace_host_quotas(snap.host_quotas);
                 }

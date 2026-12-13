@@ -365,8 +365,6 @@ impl OAuthAccountCard {
                     this.app_store.update(cx, |s, cx| {
                         s.library.oauth_user = None;
                         s.starred_session.note_login(None);
-                        s.starred_session.forget_private_queries();
-                        s.clear_private_search_cache();
                         s.trigger_app_event(AppEvent::OAuthChanged, cx);
                     });
                 }

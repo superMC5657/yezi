@@ -149,8 +149,10 @@ impl LaunchpadView {
         .detach();
         let store_sub = cx.observe(&app_store, |this, _, cx| {
             this.sync_route(cx);
-            this.report_counts_if_needed(cx);
-            cx.notify();
+            if this.was_active {
+                this.report_counts_if_needed(cx);
+                cx.notify();
+            }
         });
         // 登录态变化后 viewer 的 Star/顶帖状态随之改变，需强刷清单与讨论脉冲。
         let event_sub = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {

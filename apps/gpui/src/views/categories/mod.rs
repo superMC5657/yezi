@@ -7,11 +7,9 @@ use crate::components::{
     FeaturedGridVariant, FilterEmptyState, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{
-    build_apps_by_id, select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType,
-};
+use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
-use crate::views::latest::allowed_ids_for_store;
+use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Context, Entity,
     InteractiveElement as _, IntoElement, ListSizingBehavior, ParentElement as _, Render,
@@ -43,47 +41,27 @@ pub struct CategoriesView {
     matched_ids: Option<Vec<String>>,
     next_page: u32,
     gen_seq: u64,
-    last_allowed_sig: String,
-    was_route_active: bool,
+    candidates: RouteCandidates,
     last_reported_counts: Option<Option<PlatformCounts>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl CategoriesView {
     pub fn new(app_store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sub_store = cx.observe(&app_store, |this, store, cx| {
-            this.on_store_changed(store, cx);
+        let sub_store = cx.observe(&app_store, |this, _, cx| {
+            crate::frame_trace::count("observe.categories");
+            this.sync_route(cx);
         });
         let sub_ev = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
-            AppEvent::CatalogSynced => {
-                let is_active = this.app_store.read(cx).current_view() == ViewType::Categories;
-                if is_active && this.selected_category.is_some() {
-                    this.reset_and_fetch(cx);
-                }
-            }
             AppEvent::ViewNearBottom { view } if *view == ViewType::Categories => {
                 this.on_near_bottom(cx);
             }
             _ => {}
         });
 
-        let (is_active, initial_cat, sig) = {
-            let mut focus_cat = None;
-            let active = {
-                let s = app_store.read(cx);
-                s.current_view() == ViewType::Categories
-            };
-            if active {
-                focus_cat = app_store.update(cx, |s, _| s.navigation.category_focus.take());
-            }
-            crate::frame_trace::count("filter.categories");
-            let (_, sig) = allowed_ids_for_store(app_store.read(cx));
-            (active, focus_cat, sig)
-        };
-
         let mut view = Self {
             app_store,
-            selected_category: initial_cat,
+            selected_category: None,
             paged_ids: Vec::new(),
             has_more: false,
             loading: false,
@@ -91,20 +69,12 @@ impl CategoriesView {
             matched_ids: None,
             next_page: 2,
             gen_seq: 0,
-            last_allowed_sig: sig,
-            was_route_active: is_active,
+            candidates: RouteCandidates::default(),
             last_reported_counts: None,
             _subscriptions: vec![sub_store, sub_ev],
         };
 
-        if is_active {
-            if view.selected_category.is_some() {
-                view.reset_and_fetch(cx);
-            } else {
-                view.sync_sidebar_counts(cx);
-                view.queue_visible_icons(cx);
-            }
-        }
+        view.sync_route(cx);
         view
     }
 
@@ -113,6 +83,9 @@ impl CategoriesView {
     }
 
     pub fn select_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        if self.app_store.read(cx).current_view() != ViewType::Categories {
+            return;
+        }
         let normalized = category
             .map(|c| c.trim().to_ascii_lowercase())
             .filter(|c| !c.is_empty());
@@ -185,6 +158,9 @@ impl CategoriesView {
     }
 
     fn request_page(&mut self, page: u32, gen: u64, cx: &mut Context<Self>) {
+        if ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Categories {
+            return;
+        }
         crate::frame_trace::count("request.categories");
         let Some(cat) = self.selected_category.clone() else {
             return;
@@ -194,9 +170,12 @@ impl CategoriesView {
             cx.notify();
             return;
         };
-        crate::frame_trace::count("filter.categories");
-        let (allowed_ids, sig) = allowed_ids_for_store(self.app_store.read(cx));
-        self.last_allowed_sig = sig;
+        let allowed_ids = self
+            .app_store
+            .read(cx)
+            .allowed_catalog_ids()
+            .as_ref()
+            .clone();
         self.loading = true;
         self.error = false;
         cx.notify();
@@ -287,17 +266,15 @@ impl CategoriesView {
         let Some(icon_store) = s.icon_store() else {
             return;
         };
-        let filtered = s.catalog_platform_filtered_apps();
         let to_queue: Vec<(String, String)> = if self.selected_category.is_some() {
-            let by_id = build_apps_by_id(&filtered);
             self.paged_ids
                 .iter()
-                .filter_map(|id| by_id.get(id))
+                .filter_map(|id| self.candidates.lookup(s, id))
                 .filter(|a| !a.core.icon.trim().is_empty())
                 .map(|a| (a.core.id.clone(), a.core.icon.trim().to_string()))
                 .collect()
         } else {
-            let (entries, _, _) = compute_category_stats(&filtered);
+            let (entries, _, _) = compute_category_stats(&s.catalog_platform_filtered_apps());
             entries
                 .into_iter()
                 .flat_map(|e| e.preview_apps.into_iter())
@@ -311,57 +288,34 @@ impl CategoriesView {
         icon_store.update(cx, |ic, cx| ic.queue_row_icons(&to_queue, cx));
     }
 
-    fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
-        crate::frame_trace::count("observe.categories");
-        let (is_active, sig, has_focus) = {
-            let s = store.read(cx);
-            crate::frame_trace::count("filter.categories");
-            let (_, sig) = allowed_ids_for_store(s);
-            (
-                s.current_view() == ViewType::Categories,
-                sig,
-                s.navigation.category_focus.is_some(),
-            )
-        };
-        let became_active = !self.was_route_active && is_active;
-        let left_route = self.was_route_active && !is_active;
-        self.was_route_active = is_active;
-
-        if !is_active {
-            self.last_reported_counts = None;
-            if left_route && self.selected_category.is_some() {
-                // 离页回大厅：下次从侧栏进入展示大厅，深链/货架入口经 `category_focus` 重新选中。
+    fn sync_route(&mut self, cx: &mut Context<Self>) {
+        let store = self.app_store.read(cx);
+        let change = self.candidates.sync(ViewRoute::Categories, store);
+        match change {
+            RouteChange::Inactive => return,
+            RouteChange::Left => {
+                self.last_reported_counts = None;
                 self.reset_to_hall_state();
+                return;
             }
-            return;
+            RouteChange::Unchanged if store.navigation.category_focus.is_none() => return,
+            _ => {}
         }
-
-        if has_focus {
-            let focus = store.update(cx, |s, _| s.navigation.category_focus.take());
-            if let Some(cat) = focus {
-                self.select_category(Some(cat), cx);
+        if store.navigation.category_focus.is_some() {
+            let focus = self
+                .app_store
+                .update(cx, |s, _| s.navigation.category_focus.take());
+            if focus != self.selected_category || matches!(change, RouteChange::Unchanged) {
+                self.select_category(focus, cx);
                 return;
             }
         }
-
-        if became_active {
-            if self.selected_category.is_some() {
-                self.reset_and_fetch(cx);
-            } else {
-                self.sync_sidebar_counts(cx);
-                self.queue_visible_icons(cx);
-            }
-            return;
-        }
-
-        if sig != self.last_allowed_sig {
-            self.last_allowed_sig = sig;
-            if self.selected_category.is_some() {
-                self.reset_and_fetch(cx);
-            } else {
-                self.queue_visible_icons(cx);
-                cx.notify();
-            }
+        if self.selected_category.is_some() {
+            self.reset_and_fetch(cx);
+        } else {
+            self.sync_sidebar_counts(cx);
+            self.queue_visible_icons(cx);
+            cx.notify();
         }
     }
 

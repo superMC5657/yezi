@@ -129,8 +129,10 @@ impl TrendsView {
         .detach();
         let store_sub = cx.observe(&app_store, |this, _, cx| {
             this.sync_route(cx);
-            this.report_counts_if_needed(cx);
-            cx.notify();
+            if this.was_active {
+                this.report_counts_if_needed(cx);
+                cx.notify();
+            }
         });
         let was_active = app_store.read(cx).current_view() == ViewType::Trends;
         Self {

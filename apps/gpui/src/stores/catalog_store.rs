@@ -123,6 +123,7 @@ pub struct CatalogStore {
     pub full_merged_catalog_apps: Vec<AppSummary>,
     merged_positions: std::cell::OnceCell<HashMap<String, usize>>,
     pub(super) merged_revision: u64,
+    pub(super) platform_revision: u64,
     /// 最近浏览展示条目（经 `RecentViewsMask` 过滤并叠加本地收录标记）。
     pub recently_viewed: Vec<RecentlyViewedApp>,
     /// 最近浏览清空掩码。
@@ -150,6 +151,7 @@ impl CatalogStore {
             full_merged_catalog_apps: Vec::new(),
             merged_positions: Default::default(),
             merged_revision: 0,
+            platform_revision: 0,
             recently_viewed: Vec::new(),
             recent_views_mask: RecentViewsMask::default(),
             uncataloged_extra_apps: Vec::new(),
@@ -158,7 +160,12 @@ impl CatalogStore {
 
     /// 只缓存首个规范键的位置，图标与详情写透后仍读取同一行的最新内容。
     pub fn merged_by_key(&self, key: &str) -> Option<&AppSummary> {
-        let positions = self.merged_positions.get_or_init(|| {
+        self.full_merged_catalog_apps
+            .get(*self.merged_positions().get(key)?)
+    }
+
+    pub(super) fn merged_positions(&self) -> &HashMap<String, usize> {
+        self.merged_positions.get_or_init(|| {
             crate::frame_trace::count("build.catalog");
             let mut positions = HashMap::with_capacity(self.full_merged_catalog_apps.len());
             for (index, app) in self.full_merged_catalog_apps.iter().enumerate() {
@@ -168,8 +175,7 @@ impl CatalogStore {
                 }
             }
             positions
-        });
-        self.full_merged_catalog_apps.get(*positions.get(key)?)
+        })
     }
 
     pub fn recompute_merged(&mut self) {
@@ -333,6 +339,13 @@ impl CatalogStore {
         let key = canonical_lookup_id(&detail.core.id);
         if key.is_empty() {
             return;
+        }
+        if !detail.core.platforms.is_empty()
+            && self
+                .merged_by_key(&key)
+                .is_some_and(|row| row.core.platforms != detail.core.platforms)
+        {
+            self.platform_revision = self.platform_revision.wrapping_add(1);
         }
         let apply_one = |core: &mut yezi_core::models::AppCore| {
             core.stars = detail.core.stars;

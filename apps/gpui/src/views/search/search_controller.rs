@@ -59,6 +59,9 @@ fn queue_rows_into(icon_store: Option<&Entity<IconStore>>, rows: &[AppSummary], 
 
 /// 将已组装的行预热到 `IconStore`（在 `AppStore` 更新回调内使用）。
 fn queue_store_rows(store: &AppStore, rows: &[AppSummary], cx: &mut Context<AppStore>) {
+    if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch {
+        return;
+    }
     let icon_store = store.icon_store();
     queue_rows_into(icon_store.as_ref(), rows, cx);
 }

@@ -46,22 +46,41 @@ impl AppStore {
         }
     }
 
+    pub(super) fn apply_oauth_user(&mut self, user: Option<OAuthUser>, cx: &mut Context<Self>) {
+        fn login(user: &Option<OAuthUser>) -> Option<&str> {
+            user.as_ref()
+                .filter(|u| !u.is_expired)
+                .map(|u| u.login.as_str())
+        }
+        self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
+        let changed = match (login(&self.library.oauth_user), login(&user)) {
+            (Some(prev), Some(next)) => !prev.eq_ignore_ascii_case(next),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        self.starred_session.note_login(login(&user));
+        self.library.oauth_user = user;
+        if changed {
+            self.clear_private_search_cache(cx);
+            cx.emit(AppEvent::OAuthChanged);
+        }
+    }
+
     pub fn refresh_oauth_user(&mut self, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
+        self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
+        let seq = self.oauth_load_seq;
         spawn_core(
             cx,
             async move { core.oauth().get_oauth_user().await },
-            |this, res, cx| {
-                this.library.oauth_user = res.ok().flatten();
-                this.starred_session
-                    .note_login(this.library.oauth_user.as_ref().map(|u| u.login.as_str()));
-                if this.library.oauth_user.is_none() {
-                    this.clear_private_search_cache();
+            move |this, res, cx| {
+                if seq == this.oauth_load_seq {
+                    this.apply_oauth_user(res.ok().flatten(), cx);
+                    cx.notify();
                 }
-                cx.notify();
             },
         )
         .detach();

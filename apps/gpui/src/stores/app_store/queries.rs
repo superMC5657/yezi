@@ -3,6 +3,7 @@
 use super::*;
 use crate::components::InstallStatus;
 use crate::stores::platform_filter::is_summary_platform_loading;
+use std::rc::Rc;
 
 /// 应用卡片所需的 `AppStore` 聚合快照（安装态、收藏/关注、平台加载与收录态）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -59,7 +60,57 @@ impl InstalledPlatforms {
     }
 }
 
+pub(super) struct AllowedCatalog {
+    revisions: (u64, u64, u64),
+    selected: BTreeSet<PlatformId>,
+    ids: Rc<Vec<String>>,
+}
+
 impl AppStore {
+    /// 三个发现页共享筛选快照。只在请求交给核心时复制 ID，空选择也显式传空列表。
+    pub(crate) fn allowed_catalog_ids(&self) -> Rc<Vec<String>> {
+        let filter = &self.platform_filter;
+        let revisions = (
+            self.catalog.merged_revision,
+            self.catalog.platform_revision,
+            filter.other_revision,
+        );
+        let mut cache = self.allowed_catalog.borrow_mut();
+        if let Some(cached) = cache.as_ref() {
+            if cached.revisions == revisions && cached.selected == filter.selected_platforms {
+                return cached.ids.clone();
+            }
+        }
+        crate::frame_trace::count(match self.current_view() {
+            ViewType::Home => "filter.featured",
+            ViewType::Latest => "filter.latest",
+            ViewType::Categories => "filter.categories",
+            _ => "filter.catalog",
+        });
+        let mut ids = Vec::new();
+        if !filter.is_empty() {
+            for (key, &index) in self.catalog.merged_positions() {
+                let row = &self.catalog.full_merged_catalog_apps[index];
+                if crate::stores::match_platform_set_with_loading(
+                    Some(key),
+                    &row.core.platforms,
+                    &filter.selected_platforms,
+                    &filter.resolved_other_ids,
+                ) {
+                    ids.push(key.clone());
+                }
+            }
+            ids.sort_unstable();
+        }
+        let ids = Rc::new(ids);
+        *cache = Some(AllowedCatalog {
+            revisions,
+            selected: filter.selected_platforms.clone(),
+            ids: ids.clone(),
+        });
+        ids
+    }
+
     // ── 派生选择器（委托 `selectors.rs`，全站同源闭合） ────────────────────────
 
     pub fn full_merged_catalog_apps(&self) -> &[AppSummary] {

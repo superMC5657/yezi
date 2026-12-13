@@ -381,3 +381,192 @@ impl gpui::Render for HeroBannerHarness {
             )
     }
 }
+
+#[gpui::test]
+fn retained_routes_ignore_background_updates_and_consume_latest_inputs_once(
+    cx: &mut TestAppContext,
+) {
+    use crate::frame_trace::{enable_for_test, reset, value};
+    use crate::views::ViewRouter;
+    enable_for_test();
+    let router = ViewRouter::with_discovery_routes();
+    let (store, handle) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.catalog.set_full_catalog_apps(vec![sample_summary(
+                "acme/a",
+                "A",
+                "dev",
+                vec!["windows"],
+            )])
+        });
+        let handle = cx
+            .open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty))
+            .unwrap();
+        (store, handle)
+    });
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    for _ in 0..2 {
+        for route in [ViewType::Home, ViewType::Latest, ViewType::Categories] {
+            store.update(&mut window, |s, cx| s.navigate(route, cx));
+            window.update(|w, cx| {
+                let _ = router.render_active(&store, w, cx);
+            });
+        }
+    }
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Settings, cx));
+    reset();
+    store.update(&mut window, |_, cx| cx.notify());
+    for route in ["featured", "latest", "categories"] {
+        assert_eq!(value(&format!("observe.{route}")), 1);
+    }
+    store.update(&mut window, |s, cx| {
+        s.set_selected_platforms(BTreeSet::new(), cx);
+        s.trigger_app_event(AppEvent::CatalogSynced, cx);
+        s.trigger_app_event(AppEvent::AffinityUpdated, cx);
+        s.trigger_app_event(AppEvent::DataImported, cx);
+        s.trigger_app_event(AppEvent::OAuthChanged, cx);
+        s.catalog
+            .set_full_catalog_apps(vec![sample_summary("acme/b", "B", "dev", vec!["linux"])]);
+        s.reset_platform_filter(cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    for route in ["featured", "latest", "categories"] {
+        for op in ["filter", "request", "preheat"] {
+            assert_eq!(value(&format!("{op}.{route}")), 0, "{op}.{route}");
+        }
+    }
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Latest, cx));
+    store.update(&mut window, |s, cx| s.open_category("dev", cx));
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Home, cx));
+    store.update(&mut window, |_, cx| cx.notify());
+    cx.run_until_parked();
+    for route in ["featured", "latest", "categories"] {
+        assert_eq!(value(&format!("request.{route}")), 1, "{route}");
+    }
+    assert_eq!(
+        value("filter.latest") + value("filter.featured") + value("filter.categories"),
+        1
+    );
+}
+
+#[gpui::test]
+fn home_search_cancels_debounce_and_rotates_once_on_return(cx: &mut TestAppContext) {
+    let (store, view) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        let mut slot = None;
+        cx.open_window(Default::default(), |window, cx| {
+            slot = Some(cx.new(|cx| FeaturedView::new(store.clone(), window, cx)));
+            cx.new(|_| gpui::Empty)
+        })
+        .unwrap();
+        (store, slot.unwrap())
+    });
+    let seed = view.update(cx, |v, cx| {
+        v.set_page_for_test(
+            FeaturedPage {
+                profile_state: ProfileState::Cold,
+                hero: vec![],
+                shelves: vec![],
+            },
+            cx,
+        );
+        v.visit_seed()
+    });
+    store.update(cx, |s, cx| {
+        s.catalog.set_full_catalog_apps(vec![sample_summary(
+            "acme/a",
+            "A",
+            "dev",
+            vec!["windows"],
+        )]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| s.set_search_query("editor", cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.fetch_count()), 0);
+    store.update(cx, |s, cx| {
+        s.set_search_query("   ", cx);
+        s.trigger_app_event(AppEvent::AffinityUpdated, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_ne!(seed, v.visit_seed());
+        assert_eq!(v.fetch_count(), 1);
+    });
+}
+
+#[gpui::test]
+fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mut TestAppContext) {
+    use crate::frame_trace::{enable_for_test, value};
+    use crate::views::{categories::CategoriesView, latest::LatestView};
+    cx.executor().allow_parking();
+    let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(dir.path().to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let (store, featured, latest, categories) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        YeziGlobal::init(cx, core, tokio);
+        let store = cx.new(|cx| AppStore::new(cx));
+        store.update(cx, |s, _| {
+            s.catalog.set_full_catalog_apps(vec![sample_summary(
+                "acme/a",
+                "A",
+                "dev",
+                vec!["windows"],
+            )]);
+        });
+        let mut slots = None;
+        enable_for_test();
+        cx.open_window(Default::default(), |w, cx| {
+            slots = Some((
+                cx.new(|cx| FeaturedView::new(store.clone(), w, cx)),
+                cx.new(|cx| LatestView::new(store.clone(), w, cx)),
+                cx.new(|cx| CategoriesView::new(store.clone(), w, cx)),
+            ));
+            cx.new(|_| gpui::Empty)
+        })
+        .unwrap();
+        let (featured, latest, categories) = slots.unwrap();
+        (store, featured, latest, categories)
+    });
+    store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
+    store.update(cx, |s, cx| s.open_category("dev", cx));
+    assert_eq!(
+        categories
+            .read_with(cx, |v, _| v.selected_category().map(str::to_string))
+            .as_deref(),
+        Some("dev")
+    );
+    store.update(cx, |s, cx| s.navigate(ViewType::Settings, cx));
+    crate::test_support::wait_until(cx, |_| value("wake.core_result") >= 3);
+    for route in ["featured", "latest", "categories"] {
+        assert_eq!(value(&format!("request.{route}")), 1);
+        assert_eq!(value(&format!("preheat.{route}")), 0);
+    }
+    cx.read(|cx| {
+        assert!(featured.read(cx).page().is_none());
+        assert!(latest.read(cx).total_count().is_none());
+        assert!(categories.read(cx).selected_category().is_none());
+        assert!(store
+            .read(cx)
+            .platform_filter
+            .view_platform_counts
+            .is_none());
+    });
+}

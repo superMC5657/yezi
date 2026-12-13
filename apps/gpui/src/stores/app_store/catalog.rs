@@ -139,7 +139,19 @@ impl AppStore {
         })
     }
 
-    pub fn clear_private_search_cache(&mut self) {
+    pub(super) fn clear_private_search_cache(&mut self, cx: &mut Context<Self>) {
+        // L2 页只记录整页是否包含私有仓；丢弃当前在线页及在途请求，保留本地搜索。
+        if !self.search.online_query.is_empty() || !self.catalog.online_apps.is_empty() {
+            self.catalog.online_apps.clear();
+            self.search.search_seq = self.search.search_seq.wrapping_add(1);
+            self.search.reset_online_state(self.search.search_seq);
+            self.platform_filter.advance_backfill_seq();
+            if let Some(icons) = &self.icon_store {
+                icons.update(cx, |icons, _| {
+                    icons.advance_search_gate(Some(self.search.current_search_id.clone()));
+                });
+            }
+        }
         self.search.clear_private_cache(&mut self.enrich_cache);
         self.starred_session.forget_private_queries();
     }
