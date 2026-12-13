@@ -216,6 +216,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.settings");
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;

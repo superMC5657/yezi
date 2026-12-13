@@ -76,6 +76,7 @@ impl CategoriesView {
             if active {
                 focus_cat = app_store.update(cx, |s, _| s.navigation.category_focus.take());
             }
+            crate::frame_trace::count("filter.categories");
             let (_, sig) = allowed_ids_for_store(app_store.read(cx));
             (active, focus_cat, sig)
         };
@@ -184,6 +185,7 @@ impl CategoriesView {
     }
 
     fn request_page(&mut self, page: u32, gen: u64, cx: &mut Context<Self>) {
+        crate::frame_trace::count("request.categories");
         let Some(cat) = self.selected_category.clone() else {
             return;
         };
@@ -192,6 +194,7 @@ impl CategoriesView {
             cx.notify();
             return;
         };
+        crate::frame_trace::count("filter.categories");
         let (allowed_ids, sig) = allowed_ids_for_store(self.app_store.read(cx));
         self.last_allowed_sig = sig;
         self.loading = true;
@@ -279,6 +282,7 @@ impl CategoriesView {
     }
 
     fn queue_visible_icons(&self, cx: &mut App) {
+        crate::frame_trace::count("preheat.categories");
         let s = self.app_store.read(cx);
         let Some(icon_store) = s.icon_store() else {
             return;
@@ -308,8 +312,10 @@ impl CategoriesView {
     }
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
+        crate::frame_trace::count("observe.categories");
         let (is_active, sig, has_focus) = {
             let s = store.read(cx);
+            crate::frame_trace::count("filter.categories");
             let (_, sig) = allowed_ids_for_store(s);
             (
                 s.current_view() == ViewType::Categories,

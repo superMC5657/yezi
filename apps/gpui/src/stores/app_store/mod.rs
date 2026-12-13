@@ -92,6 +92,7 @@ fn resolve_download_meta_from(
     key: &str,
     raw_id: &str,
 ) -> DownloadTaskMeta {
+    crate::frame_trace::count("derive.download_meta");
     let lookup_key = canonical_lookup_id(key);
     let summary = catalog
         .full_merged_catalog_apps
