@@ -143,6 +143,9 @@ jobs:
         if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        with:
+          # tag 缓存只对同一 tag 重跑可见，下个版本读不到，保存只会挤占 main 的缓存额度
+          save-if: false
 
       - name: Build and sign bundles via xtask
         run: cargo xtask bundle --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --channel ${{ needs.resolve.outputs.channel }} --sign
@@ -237,6 +240,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # tag 缓存只对同一 tag 重跑可见，下个版本读不到，保存只会挤占 main 的缓存额度
+          save-if: false
 
       - name: Load config & verify artifact channel
         shell: bash

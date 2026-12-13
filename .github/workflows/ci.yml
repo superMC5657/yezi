@@ -57,6 +57,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # CI 只编译与跑测试，不需要调试信息：编译/链接更快，缓存更小
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
 
@@ -110,7 +113,10 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # 仅 main 保存缓存；PR 照常读取 main 的缓存，不再各存一份占额度
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # 代码格式检查单平台运行即可，避免 Windows/macOS 重复执行
       - name: Rust Format
