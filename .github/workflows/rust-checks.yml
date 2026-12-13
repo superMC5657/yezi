@@ -1,0 +1,58 @@
+name: Rust checks
+on:
+  workflow_call:
+    inputs:
+      scope:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      SCOPE: ${{ inputs.scope }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.scope }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          packages=(build-essential pkg-config libssl-dev)
+          if [[ "$SCOPE" == tauri || "$SCOPE" == workspace ]]; then
+            packages+=(libwebkit2gtk-4.1-dev curl wget file patchelf libxdo-dev libayatana-appindicator3-dev librsvg2-dev)
+          fi
+          if [[ "$SCOPE" == gpui || "$SCOPE" == workspace ]]; then
+            packages+=(libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev)
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - uses: actions/download-artifact@v8
+        if: inputs.scope == 'tauri' || inputs.scope == 'workspace'
+        with:
+          name: frontend-dist
+          path: apps/tauri/dist
+      - name: Clippy and tests
+        shell: bash
+        run: |
+          case "$SCOPE" in
+            core) packages=(--workspace --exclude yezi-tauri --exclude yezi-gpui) ;;
+            tauri|gpui) packages=(-p "yezi-$SCOPE") ;;
+            workspace) packages=(--workspace) ;;
+            *) exit 1 ;;
+          esac
+          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+          cargo test --locked "${packages[@]}"
