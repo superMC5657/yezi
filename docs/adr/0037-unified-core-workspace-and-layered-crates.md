@@ -35,7 +35,7 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
 
 工作区按严格无环 DAG 划分为 12 个 Crate：
 
-- **Layer 0 — `yezi-model`**：纯类型与策略快照底座（DTO、`coord`、`deeplink`、`license`、`icon_meta`、`image_sniff`、`runtime_policy`），零 DB/HTTP/Tokio/桌面 OS 依赖，源码零运行时 IO 与环境变量访问，编译期嵌入数据（如 `data/builtin-alternatives.json`）位于 crate 目录内。`runtime_policy` 是唯一的进程级可变状态：仅由 `yezi-net` 在加载 `config.toml` 后写入标量策略快照，下层只读，使 `yezi-db` / `yezi-recommend` 不必依赖 `yezi-net`。
+- **Layer 0 — `yezi-model`**：纯类型与策略快照底座（DTO、`coord`、`deeplink`、`license`、`icon_meta`、`image_sniff`、`runtime_policy`），零 DB/HTTP/Tokio/桌面 OS 依赖，源码零运行时 IO 与环境变量访问，编译期嵌入数据（如 `data/builtin-alternatives.json`）位于 crate 目录内。`runtime_policy` 是唯一的进程级可变状态：仅由 `yezi-net` 在合并内置 `config/yezi.toml` 和外部 `config.toml` 后写入标量策略快照，下层只读，使 `yezi-db` / `yezi-recommend` 不必依赖 `yezi-net`。
 - **Layer 1 — `yezi-assets` / `yezi-net` / `yezi-scanner`**：
   - `yezi-assets`（全平台）：Release 资产分类、排序与校验和解析（零 DB/HTTP/Tokio）。
   - `yezi-net`（全平台）：配置中心（支持进程级通道注入 `set_process_channel`）、目录解析与迁移、滚动脱敏日志 `z_log`、代理与镜像、Forge HTTP 池、`EventHub`/`CoreEvent`、`RuntimeSignals` 与 minisign 验签（Windows 已知文件夹与注册表代理探测经 `cfg(windows)` 条件依赖隔离）。

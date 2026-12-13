@@ -260,7 +260,7 @@ fn runtime_strict_errors_missing_key_falls_back_to_build_default() {
 
 #[test]
 fn license_allowed_entries_are_valid_non_empty_osi_tokens() {
-    // config.toml 允许关闭门禁或按需收窄许可子集；开启时名单非空，且已有条目均落在合法 OSI 集合内。
+    // config/yezi.toml 允许关闭门禁或按需收窄许可子集；开启时名单非空，且已有条目均落在合法 OSI 集合内。
     let conf = ProjectConfig::default();
     if conf.license_gate.enabled {
         assert!(!conf.license_gate.allowed.is_empty());
@@ -771,7 +771,7 @@ fn invalid_url_override_warning_masks_sensitive_query_params() {
 
 #[test]
 fn serde_empty_toml_provides_valid_fallback_defaults() {
-    // 缺段/空 TOML 解析必须可回退为结构完整的合法基线（不依赖 config.toml 具体字面量）。
+    // 缺段/空 TOML 解析必须可回退为结构完整的合法基线（不依赖 config/yezi.toml 具体字面量）。
     let fallback: ProjectConfig = toml::from_str("").expect("empty config must deserialize");
     assert_eq!(fallback.runtime.strict_errors, cfg!(debug_assertions));
     assert!(!fallback.app.identifier.trim().is_empty());
@@ -788,7 +788,7 @@ fn serde_empty_toml_provides_valid_fallback_defaults() {
 }
 
 #[test]
-fn embedded_config_toml_declares_every_section() {
+fn bundled_defaults_declare_every_section() {
     // 逐段存在性与类型锁：避免漏段导致静默回退默认值。
     let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
     for section in [
@@ -809,7 +809,7 @@ fn embedded_config_toml_declares_every_section() {
     ] {
         assert!(
             doc.get(section).is_some_and(|v| v.is_table()),
-            "嵌入 config.toml 缺 [{section}] 段"
+            "嵌入 config/yezi.toml 缺 [{section}] 段"
         );
     }
     assert!(
@@ -817,18 +817,18 @@ fn embedded_config_toml_declares_every_section() {
             .and_then(|v| v.get("installer_min_size_kb"))
             .and_then(|v| v.as_integer())
             .is_some_and(|n| n >= 0),
-        "嵌入 config.toml 缺合法 limits.installer_min_size_kb"
+        "嵌入 config/yezi.toml 缺合法 limits.installer_min_size_kb"
     );
     assert!(
         doc.get("limits")
             .and_then(|v| v.get("icon_fetch"))
             .is_some_and(|v| v.is_table()),
-        "嵌入 config.toml 缺 [limits.icon_fetch] 段"
+        "嵌入 config/yezi.toml 缺 [limits.icon_fetch] 段"
     );
     let gate = doc
         .get("license_gate")
         .and_then(|v| v.as_table())
-        .expect("嵌入 config.toml 缺 [license_gate] 段");
+        .expect("嵌入 config/yezi.toml 缺 [license_gate] 段");
     let enabled = gate
         .get("enabled")
         .and_then(|v| v.as_bool())

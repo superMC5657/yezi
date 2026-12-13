@@ -303,13 +303,13 @@ async fn gpui_preview_v10_database_migrates_to_v11_preserving_ui_prefs_and_addin
     assert_domain_data_preserved(&rt, &db).await;
 }
 
-/// Parse the repository `config.toml` as if compiled for the given channel.
+/// Parse the bundled defaults as if compiled for the given channel.
 fn project_config_for_channel(channel: yezi_core::ReleaseChannel) -> ProjectConfig {
-    let raw = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/yezi.toml"),
-    )
-    .expect("read config/yezi.toml");
-    let mut cfg: ProjectConfig = toml::from_str(&raw).expect("parse config/yezi.toml");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/yezi.toml");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let mut cfg: ProjectConfig =
+        toml::from_str(&raw).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()));
     cfg.app.channel = channel;
     cfg
 }
@@ -340,7 +340,7 @@ async fn stable_channel_reuses_tauri_data_dir_and_stable_manifests_while_preview
         .contains("/releases/download/gpui-preview-latest/latest-preview")
         && !u.contains("/releases/latest/")));
 
-    // Compiled defaults agree with the shipped config.toml.
+    // Compiled defaults agree with the bundled config/yezi.toml.
     let defaults = AppConfig {
         identifier: "com.yezi.app".to_string(),
         channel: yezi_core::ReleaseChannel::Stable,

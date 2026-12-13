@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-10-17
 - 关联：ADR-0017（本地自维护草稿 overlay）、D1 纯粹开源
-- 范围：仅后端（`config.toml [license_gate]` + `LicenseGateConfig` 解析 +
+- 范围：仅后端（`config/yezi.toml [license_gate]` + `LicenseGateConfig` 解析 +
   提交档门禁判定）；不在 SettingsView 暴露前端开关 UI，门禁静默生效。
 
 ## 1. 背景
@@ -14,14 +14,14 @@ OSI 全量名单。用户需求希望门禁可配置、可控范围（例如本�
 
 ## 2. 决策
 
-1. **`config.toml [license_gate]`**：`enabled=true`（默认开）、`allowed=[...]`
+1. **`config/yezi.toml [license_gate]`**：`enabled=true`（默认开）、`allowed=[...]`
    （默认与 OSI 全量名单同序同值）；运行时名单源为编译进发行的
-   `config.toml [license_gate] allowed`，`config::DEFAULT_LICENSE_ALLOWLIST`
+   `config/yezi.toml [license_gate] allowed`，`config::DEFAULT_LICENSE_ALLOWLIST`
    为编译期兜底（serde 缺段回落），两者由逐项相等测试
    （`license_allowed_matches_constant_item_by_item`）锁定同序同值。
 2. **解析**：`config::LicenseGateConfig{enabled, allowed}`，名单匹配两侧均经
    `normalize_license_token` 归一（config 子集大小写/空格形态同样命中）。
-   门禁唯一源为编译时 config：行为只由 `config.toml` 在编译发行时确定，
+   门禁唯一源为编译时 config：行为只由 `config/yezi.toml` 在编译发行时确定，
    无运行时覆盖、无用户提醒，静默生效。
 3. **生效点**：仅提交档（`mark_submitted` / Issue 预填链接）；
    暂存档（`DraftLenient`）行为不变。门禁关闭放行任意非空 license，但记

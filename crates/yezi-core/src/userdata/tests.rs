@@ -163,7 +163,7 @@ fn test_import_backup_merges_favorites_watch_and_settings_against_in_memory_db()
         .iter()
         .any(|w| w.app_id == "rustdesk/rustdesk"));
     assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("light"));
-    // 非法 TTL 挡位经 normalize_setting_value 归一为 config.toml 默认 TTL
+    // 非法 TTL 挡位经 normalize_setting_value 归一为 运行期策略的默认 TTL
     let expected_ttl = crate::db::default_detail_cache_ttl_minutes().to_string();
     assert_eq!(
         db.get_setting("detail_cache_ttl_minutes")

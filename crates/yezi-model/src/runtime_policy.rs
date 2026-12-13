@@ -1,5 +1,5 @@
 //! 跨层只读运行时策略快照（零 IO / 零网络 / 零 DB）：
-//! `yezi-net` 加载并合并 `config.toml` 后将持久层所需标量策略同步至此，
+//! `yezi-net` 将外部 `config.toml` 覆写合并到内置 `config/yezi.toml` 后将持久层所需标量策略同步至此，
 //! 使 `yezi-db` / `yezi-recommend` 无需依赖 `yezi-net`、`reqwest` 或 `tokio`。
 
 use crate::license::LicenseGateConfig;

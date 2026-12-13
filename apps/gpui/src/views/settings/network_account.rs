@@ -94,7 +94,7 @@ pub fn mirror_input_value(active_mirror: &str) -> String {
     }
 }
 
-/// 官方收录清单源（`config.toml` `[catalog].default_source_url`）。
+/// 官方收录清单源（运行期配置的 `[catalog].default_source_url`）。
 pub fn official_catalog_url() -> String {
     yezi_core::config::get_project_config()
         .catalog

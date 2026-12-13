@@ -851,7 +851,7 @@ pub fn prune(log_dir: &Path) {
     prune_log_dir(log_dir, keep_days, max_total_bytes);
 }
 
-/// 运行期生效的保留策略 `(keep_days, max_total_bytes)`，取自 `config.toml [logging]`。
+/// 运行期生效的保留策略 `(keep_days, max_total_bytes)`，取自运行期配置的 `[logging]`。
 fn effective_retention() -> (u64, u64) {
     let logging = &crate::config::get_project_config().logging;
     (

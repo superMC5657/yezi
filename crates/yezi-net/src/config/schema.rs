@@ -309,7 +309,7 @@ pub struct OauthConfig {
 }
 
 fn default_oauth_client_id() -> String {
-    // 与嵌入 config.toml [oauth] default_client_id 同值，供外部文件缺段时回退。
+    // 与嵌入 config/yezi.toml [oauth] default_client_id 同值，供外部文件缺段时回退。
     "Ov23lik0b7fDGMLTiOYH".to_string()
 }
 
@@ -538,7 +538,7 @@ pub fn embedded_catalog_json() -> &'static str {
 }
 
 impl CatalogConfig {
-    /// 解析 catalog.json 的真实有效路径：依据 `config.toml [catalog] local_path`。
+    /// 解析 catalog.json 的真实有效路径：依据运行期配置的 `[catalog].local_path`。
     /// 路径存在即返回；不存在即返回 None，由调用方回退编译期内置清单。
     pub fn resolve_local_path(&self) -> Option<std::path::PathBuf> {
         let configured = std::path::Path::new(&self.local_path);
@@ -580,7 +580,7 @@ impl CatalogConfig {
 impl Default for ProjectConfig {
     fn default() -> Self {
         let cfg: Self = toml::from_str(super::EMBEDDED_CONFIG).unwrap_or_else(|e| {
-            super::push_startup_warning(format!("embedded config.toml parse failed: {}", e));
+            super::push_startup_warning(format!("embedded config/yezi.toml parse failed: {e}"));
             Self {
                 compile_locks: CompileLocksConfig::default(),
                 app: AppConfig::default(),
