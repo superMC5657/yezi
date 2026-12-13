@@ -797,7 +797,7 @@ fn parse_bundle_kinds(raw: Option<&str>, defaults: &[&str]) -> Vec<String> {
     }
 }
 
-/// Prefix of the compile-time channel marker that `crates/yezi-gpui/src/main.rs` embeds via
+/// Prefix of the compile-time channel marker that `apps/gpui/src/main.rs` embeds via
 /// `concat!` (which only accepts literals, so the shell repeats it; `tests.rs` guards the parity).
 pub const GPUI_CHANNEL_MARKER_PREFIX: &str = "YEZI_GPUI_BUILD_CHANNEL=";
 

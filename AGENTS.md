@@ -32,8 +32,8 @@ Single-context layout: one `CONTEXT.md` + `docs/adr/` at the repo root. See `doc
 ### Dual-Shell Architecture: Tauri + GPUI (ADR-0037)
 
 - All shared backend logic lives in the layered crates under `crates/`; never add `#[cfg(feature = "tauri")]` or `#[cfg(feature = "gpui")]` forks in backend crates.
-- `src-tauri` (`yezi-tauri`, bin `yezi`, default `stable` channel) and `crates/yezi-gpui` (`yezi-gpui`, bin `yezi-gpui`, default `preview` channel) are thin UI shells only: they MUST call exclusively through `yezi-core` (never direct `rusqlite`, `reqwest`, or internal child crates). `src-tauri/src/` is restricted to its thin bridge file allowlist.
-- Expose new backend capabilities via `yezi-core::services` / `facades` first, and wire both `src-tauri/src/commands.rs` and `crates/yezi-gpui` when user-facing.
+- `src-tauri` (`yezi-tauri`, bin `yezi`, default `stable` channel) and `apps/gpui` (`yezi-gpui`, bin `yezi-gpui`, default `preview` channel) are thin UI shells only: they MUST call exclusively through `yezi-core` (never direct `rusqlite`, `reqwest`, or internal child crates). `src-tauri/src/` is restricted to its thin bridge file allowlist.
+- Expose new backend capabilities via `yezi-core::services` / `facades` first, and wire both `src-tauri/src/commands.rs` and `apps/gpui` when user-facing.
 - Layer placement: `yezi-model` (pure DTOs/helpers) → `yezi-assets` / `yezi-net` / `yezi-scanner` (desktop) → `yezi-db` → `yezi-recommend` / `yezi-catalog` / `yezi-desktop` (desktop) → `yezi-core` (unified facade). Keep mobile-universal crates free of desktop-only deps.
 
 ### IPC Naming Convention

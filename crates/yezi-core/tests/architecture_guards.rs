@@ -8,7 +8,7 @@
 //!    - `yezi-db` / `yezi-recommend`：零网络、Tokio、`yezi-net` 与桌面依赖；
 //!    - `yezi-catalog`：允许网络与 Tokio，零 `yezi-scanner` / `yezi-desktop` / 归档依赖，且自身不直接声明桌面 OS 依赖；
 //!    - `yezi-model` 源码零运行时 IO / 环境变量访问，编译期嵌入资源不得越出 crate 目录；
-//! 3. 双端薄壳（`src-tauri` 与 `crates/yezi-gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite`/`reqwest`
+//! 3. 双端薄壳（`src-tauri` 与 `apps/gpui`）严禁在 `Cargo.toml` 中直接声明 `rusqlite`/`reqwest`
 //!    或绕过 `yezi-core` 直连下层内部 Crate，且 `src-tauri/src/` 文件树受白名单锁死；
 //! 4. 跨端核心 DTO 与 `CoreEvent` 线缆契约保持向后兼容（含穷举变体校验）。
 
@@ -77,7 +77,7 @@ fn workspace_manifest_map(root: &Path) -> BTreeMap<String, PathBuf> {
         "crates/yezi-recommend/Cargo.toml",
         "crates/yezi-catalog/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
-        "crates/yezi-gpui/Cargo.toml",
+        "apps/gpui/Cargo.toml",
         "src-tauri/Cargo.toml",
         "xtask/Cargo.toml",
     ] {
@@ -485,7 +485,7 @@ fn thin_shells_never_depend_directly_on_db_http_or_internal_backend_crates() {
         "yezi-recommend",
         "yezi-catalog",
     ];
-    for shell_manifest in ["src-tauri/Cargo.toml", "crates/yezi-gpui/Cargo.toml"] {
+    for shell_manifest in ["src-tauri/Cargo.toml", "apps/gpui/Cargo.toml"] {
         let deps = dependency_names(&root.join(shell_manifest), true);
         assert_no_forbidden_deps(shell_manifest, &deps, &forbidden);
     }

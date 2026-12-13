@@ -564,7 +564,7 @@ fn parse_github_remote_handles_https_and_ssh() {
 #[test]
 fn gpui_shell_embeds_marker_prefix_verified_by_bundle() {
     let root = repo_root().expect("repo root");
-    let main_rs = std::fs::read_to_string(root.join("crates/yezi-gpui/src/main.rs"))
+    let main_rs = std::fs::read_to_string(root.join("apps/gpui/src/main.rs"))
         .expect("read yezi-gpui main.rs");
     assert!(
         main_rs.contains(&format!("\"{GPUI_CHANNEL_MARKER_PREFIX}\"")),

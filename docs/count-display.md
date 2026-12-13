@@ -9,7 +9,7 @@
 
 ## A. 数量角标
 
-实现：React 壳为 [src/components/CountBadge.tsx](../src/components/CountBadge.tsx)，样式 [components-count-badge.css](../src/styles/components-count-badge.css)；GPUI 壳为 [count_badge.rs](../crates/yezi-gpui/src/components/count_badge.rs)（`CountBadge` / `CountLabel`）。
+实现：React 壳为 [src/components/CountBadge.tsx](../src/components/CountBadge.tsx)，样式 [components-count-badge.css](../src/styles/components-count-badge.css)；GPUI 壳为 [count_badge.rs](../apps/gpui/src/components/count_badge.rs)（`CountBadge` / `CountLabel`）。
 
 外观（唯一一套，不分尺寸）：
 
