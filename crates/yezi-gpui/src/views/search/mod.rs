@@ -308,6 +308,7 @@ impl Render for SearchResultsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::wait_until;
     use crate::theme;
     use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
     use gpui_component::Root;
@@ -590,18 +591,6 @@ mod tests {
             online_ids(&store, cx),
             (2, vec!["acme/one".to_string(), "acme/two".to_string()])
         );
-    }
-
-    /// 轮询推进前台执行器，直到条件成立（后台 tokio 任务经 oneshot 回传，需要真实等待）。
-    fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&gpui::App) -> bool) {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if cx.read(|cx| done(cx)) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("condition not reached in time");
     }
 
     fn seed_l2_page(

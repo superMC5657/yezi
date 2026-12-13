@@ -671,6 +671,7 @@ mod tests {
 
     #[gpui::test]
     fn affinity_interests_reselect_cancel_save_and_clear_roundtrip(cx: &mut gpui::TestAppContext) {
+        use crate::test_support::wait_until;
         use gpui::{size, AppContext as _, VisualTestContext};
         use gpui_component::Root;
         use yezi_core::runtime::BootstrapOptions;
@@ -766,7 +767,7 @@ mod tests {
             assert_eq!(expected_save, vec!["media", "dev"]);
             s.save_interests(expected_save.clone(), cx);
         });
-        cx.run_until_parked();
+        wait_until(cx, |cx| !section.read(cx).interests.saving);
 
         assert_eq!(
             core.social()
@@ -793,7 +794,7 @@ mod tests {
         section.update(&mut vcx, |s, cx| {
             s.save_interests(Vec::new(), cx);
         });
-        cx.run_until_parked();
+        wait_until(cx, |cx| !section.read(cx).interests.saving);
 
         assert!(core
             .social()

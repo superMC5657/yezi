@@ -113,7 +113,7 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      # 仅 main 保存缓存；PR 照常读取 main 的缓存，不再各存一份占额度
+      # 仅 main 保存缓存；PR 只读 main 的缓存，避免各存一份占额度
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
