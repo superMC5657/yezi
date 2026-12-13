@@ -469,6 +469,7 @@ pub struct AppCard {
 
 impl AppCard {
     pub fn new(id: impl Into<ElementId>, app: AppSummary) -> Self {
+        crate::frame_trace::count("build.card");
         Self {
             id: id.into(),
             app,
@@ -1286,6 +1287,7 @@ impl RenderOnce for AppRowList {
             let mut rows = Vec::with_capacity(range.len());
             for ix in range {
                 let is_last = ix + 1 == count;
+                crate::frame_trace::count("build.row");
                 let card = render_row(ix, window, cx);
                 rows.push(
                     div()

@@ -170,10 +170,16 @@ impl ViewShell {
         // 图标 / 资产磁盘缓存落盘后需重绘卡片，否则会停留在首字母徽章。
         let mut subscriptions = Vec::new();
         if let Some(icons) = IconStore::try_global(cx) {
-            subscriptions.push(cx.observe(&icons, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&icons, |_, _, cx| {
+                crate::frame_trace::count("observe.content.icons");
+                cx.notify();
+            }));
         }
         if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&assets, |_, _, cx| {
+                crate::frame_trace::count("observe.content.assets");
+                cx.notify();
+            }));
         }
         let store_ref = app_store.read(cx);
         let initial_view = store_ref.current_view();
@@ -236,6 +242,7 @@ impl ViewShell {
                 let target =
                     anchor_scroll_target(current, viewport_top, f32::from(anchor_top), max_scroll);
                 handle.set_offset(point(px(0.0), px(-target)));
+                crate::frame_trace::count("wake.anchor");
                 window.refresh();
                 true
             }
@@ -243,6 +250,7 @@ impl ViewShell {
                 if req.retries_left > 0 {
                     req.retries_left -= 1;
                     *pending.borrow_mut() = Some(req);
+                    crate::frame_trace::count("wake.anchor");
                     window.refresh();
                 }
                 false
@@ -310,6 +318,7 @@ impl ViewShell {
 
 impl Render for ViewShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.content");
         self.sync_view_transition(cx);
 
         let content = (self.content_builder)(&self.app_store, window, cx);

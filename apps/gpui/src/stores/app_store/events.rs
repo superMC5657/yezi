@@ -8,6 +8,7 @@ impl AppStore {
         match event {
             CoreEvent::QuotaUpdated(ev) => {
                 self.library.upsert_host_quota(ev.clone());
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::WatchUpdated(payload) => {
@@ -27,6 +28,7 @@ impl AppStore {
                     ],
                 );
                 self.push_toast_internal(msg, NoticeTone::Info, cx);
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::OAuthExpired => {
@@ -37,10 +39,12 @@ impl AppStore {
                 self.push_toast_internal(msg, NoticeTone::Warning, cx);
                 self.refresh_oauth_user(cx);
                 cx.emit(AppEvent::OAuthChanged);
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::AffinityUpdated => {
                 cx.emit(AppEvent::AffinityUpdated);
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::CatalogSynced => {
@@ -48,6 +52,7 @@ impl AppStore {
                 self.reload_catalog_and_custom(cx);
                 cx.emit(AppEvent::CatalogSynced);
                 cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::IconReady(payload) => {
@@ -66,22 +71,26 @@ impl AppStore {
                         }
                     }
                 }
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::DownloadProgress(payload) => {
                 let key = canonical_lookup_id(&payload.task_id);
                 let meta = self.resolve_download_meta(&key, &payload.task_id);
                 self.downloads.apply_progress(payload, meta);
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::UpdateCheckProgress(payload) => {
                 self.library.is_checking_updates = true;
                 self.library.update_check_progress = Some(payload.clone());
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::UpdateItemFound(item) => {
                 self.library.upsert_update_item(item.clone());
                 cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
             CoreEvent::UpdateCheckFinished(_) => {
@@ -92,6 +101,7 @@ impl AppStore {
                         self.library.updates = cached;
                     }
                 }
+                crate::frame_trace::count("notify.store");
                 cx.notify();
             }
         }
@@ -111,6 +121,7 @@ impl AppStore {
         self.library.oauth_user = snapshot.oauth_user.clone();
         self.starred_session
             .note_login(self.library.oauth_user.as_ref().map(|u| u.login.as_str()));
+        crate::frame_trace::count("notify.store");
         cx.notify();
     }
 
@@ -154,6 +165,7 @@ impl AppStore {
             AppEvent::ViewNearBottom { .. } => {}
         }
         cx.emit(event);
+        crate::frame_trace::count("notify.store");
         cx.notify();
     }
 }

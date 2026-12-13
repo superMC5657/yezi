@@ -68,6 +68,18 @@ pub fn count(key: &'static str) {
     record(|t| *t.counts.entry(key).or_default() += 1);
 }
 
+/// 队列长度是取出本批后尚未处理的事件数。保留总量和高水位，不保留事件载荷。
+pub fn batch(len: usize, backlog: usize) {
+    record(|t| {
+        *t.counts.entry("batch.count").or_default() += 1;
+        *t.counts.entry("batch.events").or_default() += len as u64;
+        for (key, value) in [("batch.max", len), ("backlog.max", backlog)] {
+            let current = t.counts.entry(key).or_default();
+            *current = (*current).max(value as u64);
+        }
+    });
+}
+
 /// 主窗口画布进入 GPUI paint 的时间，不代表 GPU 提交或屏幕呈现。
 pub fn draw() {
     record(|t| {
@@ -123,6 +135,17 @@ pub fn value(key: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_size_and_backlog_are_distinct() {
+        enable_for_test();
+        batch(64, 192);
+        batch(8, 0);
+        assert_eq!(value("batch.count"), 2);
+        assert_eq!(value("batch.events"), 72);
+        assert_eq!(value("batch.max"), 64);
+        assert_eq!(value("backlog.max"), 192);
+    }
 
     #[test]
     fn trace_is_opt_in_and_reset_separates_phases() {

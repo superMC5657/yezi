@@ -130,6 +130,7 @@ pub fn build_updates_map(updates: &[UpdateItem]) -> HashMap<String, UpdateItem> 
 }
 
 pub fn build_catalog_lookup(apps: &[AppSummary]) -> HashMap<String, AppSummary> {
+    crate::frame_trace::count("build.catalog");
     let mut map = HashMap::with_capacity(apps.len());
     for a in apps {
         let key = canonical_lookup_id(&a.core.id);

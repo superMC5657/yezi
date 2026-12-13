@@ -158,6 +158,7 @@ where
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         let recv = rx.await;
+        crate::frame_trace::count("wake.core_result");
         abort_guard.disarm();
         let Ok(result) = recv else {
             return;
@@ -259,6 +260,18 @@ where
 }
 
 fn dispatch_core_event(event: &CoreEvent, cx: &mut App) {
+    crate::frame_trace::count(match event {
+        CoreEvent::QuotaUpdated(_) => "event.quota",
+        CoreEvent::WatchUpdated(_) => "event.watch",
+        CoreEvent::OAuthExpired => "event.oauth",
+        CoreEvent::AffinityUpdated => "event.affinity",
+        CoreEvent::CatalogSynced => "event.catalog",
+        CoreEvent::IconReady(_) => "event.icon",
+        CoreEvent::DownloadProgress(_) => "event.download",
+        CoreEvent::UpdateCheckProgress(_) => "event.update_progress",
+        CoreEvent::UpdateItemFound(_) => "event.update_item",
+        CoreEvent::UpdateCheckFinished(_) => "event.update_finished",
+    });
     let listeners: Vec<CoreEventCallback> = {
         let registry = ensure_registry(cx);
         let inner = registry.0.borrow();
@@ -269,6 +282,7 @@ fn dispatch_core_event(event: &CoreEvent, cx: &mut App) {
             .collect()
     };
     for cb in listeners {
+        crate::frame_trace::count("callback.event");
         cb(event, cx);
     }
 }
@@ -284,6 +298,7 @@ fn dispatch_resync_snapshot(snapshot: &RuntimeSnapshot, cx: &mut App) {
             .collect()
     };
     for cb in listeners {
+        crate::frame_trace::count("callback.resync");
         cb(snapshot, cx);
     }
 }
@@ -305,11 +320,15 @@ pub fn spawn_core_event_pump_with_rx(
     cx.spawn(async move |cx: &mut AsyncApp| loop {
         match rx.recv().await {
             Ok(event) => {
+                if crate::frame_trace::enabled() {
+                    crate::frame_trace::batch(1, rx.len());
+                }
                 cx.update(|cx| {
                     dispatch_core_event(&event, cx);
                 });
             }
             Err(RecvError::Lagged(skipped)) => {
+                crate::frame_trace::count("event.lagged");
                 log::warn!(
                     target: "app",
                     "core event pump lagged by {skipped} events; resyncing snapshot"
@@ -320,6 +339,7 @@ pub fn spawn_core_event_pump_with_rx(
                 });
             }
             Err(RecvError::Closed) => {
+                crate::frame_trace::count("event.closed");
                 log::debug!(target: "app", "core event hub closed; stopping event pump");
                 break;
             }
