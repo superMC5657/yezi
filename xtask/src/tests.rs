@@ -23,7 +23,7 @@ use tempfile::TempDir;
 #[test]
 fn icons_bake_matches_baseline_png_dimensions_and_ico_entry_order() {
     let root = repo_root().expect("repo root");
-    let baseline_dir = root.join("src-tauri/icons");
+    let baseline_dir = root.join("assets/brand/icons");
     let tmp = TempDir::new().expect("temp dir");
 
     bake_icons(&root, tmp.path(), false).expect("bake icons");
@@ -138,7 +138,7 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assemble_macos_app_bundle(
         &app_dir,
         &dummy_bin,
-        &root.join("src-tauri/icons/icon.icns"),
+        &root.join("assets/brand/icons/icon.icns"),
         &plist_tpl,
         "0.2.4",
         ReleaseChannel::Stable,

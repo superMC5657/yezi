@@ -748,9 +748,9 @@ fn write_ar_member<W: Write>(out: &mut W, name: &str, data: &[u8]) -> Result<()>
 }
 
 /// Single-source directory for baked desktop brand icons shared by Tauri and GPUI.
-const DESKTOP_ICONS_DIR: &str = "src-tauri/icons";
+const DESKTOP_ICONS_DIR: &str = "assets/brand/icons";
 
-/// `hicolor` theme size directories and their `src-tauri/icons` sources;
+/// `hicolor` theme size directories and their `assets/brand/icons` sources;
 /// `128x128@2x.png` is a 256 px raster, so it belongs in the plain `256x256` bucket.
 const LINUX_HICOLOR_ICONS: &[(&str, &str)] = &[
     ("32x32", "32x32.png"),

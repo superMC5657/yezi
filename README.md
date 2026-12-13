@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://yezi-web.pages.dev"><img src="src-tauri/icons/128x128@2x.png" width="112" alt="YeZi"></a>
+<a href="https://yezi-web.pages.dev"><img src="assets/brand/icons/128x128@2x.png" width="112" alt="YeZi"></a>
 
 # YeZi
 
