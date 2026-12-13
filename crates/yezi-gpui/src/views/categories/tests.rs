@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::wait_until;
 use crate::theme;
 use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
 use gpui_component::Root;
@@ -143,7 +144,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     view.update(&mut vcx, |v, cx| {
         v.select_category(Some("dev".to_string()), cx);
     });
-    cx.run_until_parked();
+    wait_until(cx, |cx| !view.read(cx).loading);
     vcx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -177,7 +178,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     view.update(&mut vcx, |v, cx| {
         v.select_category(Some("dev".to_string()), cx);
     });
-    cx.run_until_parked();
+    wait_until(cx, |cx| !view.read(cx).loading);
     store.update(&mut vcx, |s, cx| {
         s.report_view_platform_counts(ViewType::Categories, None, cx);
     });

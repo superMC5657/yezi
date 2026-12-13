@@ -9,6 +9,8 @@ pub mod modals;
 pub mod shell;
 pub mod single_instance;
 pub mod stores;
+#[cfg(test)]
+mod test_support;
 pub mod theme;
 pub mod utils;
 pub mod views;

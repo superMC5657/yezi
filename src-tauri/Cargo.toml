@@ -9,7 +9,8 @@ default-run = "yezi"
 
 [lib]
 name = "yezi_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only: mobile targets additionally need "cdylib" (Android) / "staticlib" (iOS).
+crate-type = ["rlib"]
 
 [[bin]]
 name = "yezi"

@@ -1288,16 +1288,12 @@ mod tests {
                 cx,
             );
         });
-        for _ in 0..10 {
-            cx.run_until_parked();
-            let len = titlebar.read_with(&vcx, |tb, _| tb.search_history().len());
-            if len > 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        titlebar.read_with(&vcx, |tb, _| {
-            assert!(tb.search_history().iter().any(|q| q == "localsend"));
+        crate::test_support::wait_until(cx, |cx| {
+            titlebar
+                .read(cx)
+                .search_history()
+                .iter()
+                .any(|q| q == "localsend")
         });
 
         titlebar.update(&mut vcx, |tb, cx| {

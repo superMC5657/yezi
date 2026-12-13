@@ -6,11 +6,11 @@ use crate::app_runtime::{
     YeziGlobal,
 };
 use crate::i18n::Locale;
+use crate::test_support::wait_until;
 use crate::theme::{self, NoticeTone};
 use gpui::TestAppContext;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use yezi_core::db::CustomAppEntry;
 use yezi_core::events::{CoreEvent, EventHub, UpdateCheckFinished, UpdateCheckProgress};
 use yezi_core::forge::canonical_lookup_id;
@@ -639,23 +639,16 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
         .emit(CoreEvent::UpdateItemFound(make_update("acme/found-live")));
 
     // 校验 UpdateCheckFinished 前中间态保留流式进度与增量项
-    for _ in 0..30 {
-        cx.run_until_parked();
-        let done = cx.read(|cx| {
-            let s = store.read(cx);
-            s.library.is_checking_updates
-                && s.library.host_quotas.contains_key("github.com")
-                && s.downloads.get("acme/dl-app").is_some()
-                && s.library
-                    .updates
-                    .iter()
-                    .any(|u| u.app_id == "acme/found-live")
-        });
-        if done {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| {
+        let s = store.read(cx);
+        s.library.is_checking_updates
+            && s.library.host_quotas.contains_key("github.com")
+            && s.downloads.get("acme/dl-app").is_some()
+            && s.library
+                .updates
+                .iter()
+                .any(|u| u.app_id == "acme/found-live")
+    });
 
     cx.read(|cx| {
         let s = store.read(cx);
@@ -689,14 +682,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             total_checked: 3,
             total_found: 1,
         }));
-    for _ in 0..20 {
-        cx.run_until_parked();
-        let finished = cx.read(|cx| !store.read(cx).library.is_checking_updates);
-        if finished {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| !store.read(cx).library.is_checking_updates);
 
     cx.read(|cx| {
         let s = store.read(cx);
@@ -822,17 +808,10 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
     small_hub.emit(CoreEvent::CatalogSynced);
     small_hub.emit(CoreEvent::AffinityUpdated);
 
-    for _ in 0..30 {
-        cx.run_until_parked();
-        let ready = cx.read(|cx| {
-            let s = store.read(cx);
-            s.downloads.get("acme/done").is_some() && s.downloads.get("acme/live").is_some()
-        });
-        if ready {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| {
+        let s = store.read(cx);
+        s.downloads.get("acme/done").is_some() && s.downloads.get("acme/live").is_some()
+    });
 
     cx.read(|cx| {
         let s = store.read(cx);
@@ -982,21 +961,14 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
         });
     });
 
-    for _ in 0..40 {
-        cx.run_until_parked();
-        let saved = cx.read(|cx| {
-            store
-                .read(cx)
-                .library
-                .custom_app_entries
-                .as_ref()
-                .is_some_and(|list| list.iter().any(|e| e.id == "acme/custom-demo"))
-        });
-        if saved {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .custom_app_entries
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|e| e.id == "acme/custom-demo"))
+    });
 
     cx.update(|cx| {
         store.update(cx, |s, cx| {
@@ -1004,18 +976,13 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
         });
     });
 
-    for _ in 0..40 {
-        cx.run_until_parked();
-        let collected = cx.read(|cx| {
-            store.read(cx).full_merged_catalog_apps().iter().any(|a| {
-                a.core.id == "acme/custom-demo" && a.core.source.as_deref() == Some("local")
-            })
-        });
-        if collected {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .full_merged_catalog_apps()
+            .iter()
+            .any(|a| a.core.id == "acme/custom-demo" && a.core.source.as_deref() == Some("local"))
+    });
 
     // 隐藏一个内置目录应用，验证 `full_catalog_apps` 自动剔除该项
     let had_seed = cx.read(|cx| {
@@ -1032,21 +999,14 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
                 s.set_app_hidden(seed_app, true, true, cx);
             });
         });
-        for _ in 0..40 {
-            cx.run_until_parked();
-            let hidden_removed = cx.read(|cx| {
-                !store
-                    .read(cx)
-                    .catalog
-                    .full_catalog_apps
-                    .iter()
-                    .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
-            });
-            if hidden_removed {
-                break;
-            }
-            cx.executor().timer(Duration::from_millis(5)).await;
-        }
+        wait_until(cx, |cx| {
+            !store
+                .read(cx)
+                .catalog
+                .full_catalog_apps
+                .iter()
+                .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
+        });
         cx.read(|cx| {
             assert!(!store
                 .read(cx)
@@ -1096,20 +1056,13 @@ async fn lazy_backfill_platforms_confirms_cached_empty_as_other(cx: &mut TestApp
         });
     });
 
-    for _ in 0..40 {
-        cx.run_until_parked();
-        let confirmed = cx.read(|cx| {
-            store
-                .read(cx)
-                .platform_filter
-                .resolved_other_ids
-                .contains("acme/empty-uncataloged")
-        });
-        if confirmed {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(5)).await;
-    }
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .platform_filter
+            .resolved_other_ids
+            .contains("acme/empty-uncataloged")
+    });
 
     cx.read(|cx| {
         let s = store.read(cx);

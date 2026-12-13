@@ -631,6 +631,8 @@ mod tests {
     fn latest_view_title_badge_matches_backend_total_and_clears_sidebar_on_leave(
         cx: &mut TestAppContext,
     ) {
+        use crate::test_support::wait_until;
+
         cx.executor().allow_parking();
         let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -714,7 +716,7 @@ mod tests {
         view.update(&mut vcx, |v, cx| {
             v.set_window(LatestTimeWindow::Days7, cx);
         });
-        cx.run_until_parked();
+        wait_until(cx, |cx| !view.read(cx).loading);
         vcx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -738,7 +740,7 @@ mod tests {
         store.update(&mut vcx, |s, cx| {
             s.set_selected_platforms(BTreeSet::new(), cx);
         });
-        cx.run_until_parked();
+        wait_until(cx, |cx| !view.read(cx).loading);
         cx.read(|cx| {
             let (allowed, _) = allowed_ids_for_store(store.read(cx));
             assert!(allowed.is_empty());

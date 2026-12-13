@@ -69,6 +69,15 @@ windows-sys = { version = "0.59", features = [
 ] }
 tempfile = "3"
 
+# Full debuginfo for gpui/tauri/windows deps dominates target/ size on MSVC.
+# Workspace crates keep line tables so panics and backtraces still show file:line;
+# set CARGO_PROFILE_DEV_DEBUG=2 for a debugger session that needs locals.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
