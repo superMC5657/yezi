@@ -10,7 +10,7 @@ mod tests;
 
 use std::sync::OnceLock;
 
-pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config/config.toml");
+pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config/yezi.toml");
 
 pub use license_gate::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
 pub use schema::embedded_catalog_json;

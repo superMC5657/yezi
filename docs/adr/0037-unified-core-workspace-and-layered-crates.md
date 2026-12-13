@@ -51,7 +51,7 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
 
 ### 4. Workspace 命名、双通道隔离与单一配置源
 
-- `config/config.toml`（基线 `channel = "stable"`）与 `assets/data/catalog.json` 作为前后端唯一配置/种子真源（Web 前端 `apps/tauri/src/config/projectConfig.ts` 直接读取内置配置）。
+- `config/yezi.toml`（基线 `channel = "stable"`）与 `assets/data/catalog.json` 作为前后端唯一配置/种子真源（Web 前端 `apps/tauri/src/config/projectConfig.ts` 直接读取内置配置）。
 - 双端在数据目录（`com.yezi.app` vs `com.yezi.app.preview`）、外部 `config.toml`、开机自启注册表项（`YeZi` vs `YeZi Preview`）、单实例 IPC 端点与三平台安装包身份（Windows NSIS 产品名/卸载键、macOS `.app`/`CFBundleIdentifier`、Linux `.deb` 包名/`.desktop`/图标与 `target/.../bundle-gpui/<channel>/` 产物目录）全面隔离，互不覆盖；GPUI 安装后的可执行文件名按通道区分（`yezi-gpui` vs `yezi-gpui-preview`），使 Linux `/usr/bin` 路径与 Windows 安装器按映像名结束进程都只作用于本通道。
 - 自动发布分轨运行：`.github/workflows/release-tauri.yml` 监听 `v*` 发布 Tauri 稳定版；`.github/workflows/release-gpui.yml` 只监听 `gpui-v*` 发布 GPUI 预览版并将双清单镜像至 `gpui-preview-latest`，拒绝 `v*` 标签与 `latest.json`/`latest-cn.json`，避免覆盖 Tauri 稳定版的更新清单与同名安装包。
 

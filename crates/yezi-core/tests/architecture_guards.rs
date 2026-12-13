@@ -708,7 +708,7 @@ const SHARED_RESOURCES: &[&str] = &[
     "assets/brand/app-icon.svg",
     "assets/brand/app-icon-small.svg",
     "assets/data/catalog.json",
-    "config/config.toml",
+    "config/yezi.toml",
     "crates/yezi-model/data/builtin-alternatives.json",
 ];
 
@@ -891,7 +891,7 @@ fn resource_guard_detects_renamed_copies_and_root_product_json() {
         ("assets/brand/app-icon.svg", "scripts/logo.svg"),
         ("assets/brand/app-icon.svg", "scripts/logo.bin"),
         ("assets/brand/app-icon-small.svg", "new-client/favicon.svg"),
-        ("config/config.toml", "scripts/defaults.toml"),
+        ("config/yezi.toml", "scripts/defaults.toml"),
         (
             "crates/yezi-model/data/builtin-alternatives.json",
             "apps/tauri/public/alternatives.json",

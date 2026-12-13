@@ -18,13 +18,13 @@ Single-context layout: one `CONTEXT.md` + `docs/adr/` at the repo root. See `doc
 
 ## Ecosystem Repositories
 
-- **Catalog (`superMC5657/yezi-catalog`)**: Manifest source in `config/config.toml` (`[catalog].default_source_url`), offline fallback `assets/data/catalog.json` (ADR-0009).
-- **Launchpad (`superMC5657/yezi-launchpad`)**: Local repo at `z:\web_workplace\yezi-launchpad`. Manifest source in `config/config.toml` (`[launchpad].default_source_url`), snapshot in `launchpad_feed_cache`, never written into catalog tables (ADR-0029).
+- **Catalog (`superMC5657/yezi-catalog`)**: Manifest source in `config/yezi.toml` (`[catalog].default_source_url`), offline fallback `assets/data/catalog.json` (ADR-0009).
+- **Launchpad (`superMC5657/yezi-launchpad`)**: Local repo at `z:\web_workplace\yezi-launchpad`. Manifest source in `config/yezi.toml` (`[launchpad].default_source_url`), snapshot in `launchpad_feed_cache`, never written into catalog tables (ADR-0029).
 - **Website (`superMC5657/yezi-web`)**: Local repo at `z:\web_workplace\yezi-web`. Live demo build in `apps/tauri/vite.demo.config.ts`.
 
 ## Rules
 
-- Keep shared brand SVGs in `assets/brand/`, generated icons in `assets/brand/icons/`, the bundled seed in `assets/data/catalog.json`, and product defaults in `config/config.toml`. Both shells share these files. Keep the workspace root free of images and product JSON.
+- Keep shared brand SVGs in `assets/brand/`, generated icons in `assets/brand/icons/`, the bundled seed in `assets/data/catalog.json`, and product defaults in `config/yezi.toml`. Both shells share these files. Keep the workspace root free of images and product JSON.
 - Put development guides in `docs/guides/` and link them from `docs/README.md`.
 - Don't use `find` on Windows; where you would use `find`, use `fd` instead.
 - Always pass an explicit path to `rg` (e.g., `rg -n "pattern" .`).

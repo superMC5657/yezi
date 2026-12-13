@@ -137,7 +137,7 @@ pub fn discover_workspace_packages(root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Packaging identity read from `config/config.toml` SSOT.
+/// Packaging identity read from `config/yezi.toml` SSOT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppIdentity {
     /// `[app].identifier` (base application identifier, e.g. `com.yezi.app`).
@@ -178,9 +178,9 @@ impl AppIdentity {
 }
 
 fn read_config_doc(root: &Path) -> Result<toml::Value> {
-    let raw = std::fs::read_to_string(root.join("config/config.toml"))
-        .context("read config/config.toml")?;
-    toml::from_str(&raw).context("parse config/config.toml")
+    let raw =
+        std::fs::read_to_string(root.join("config/yezi.toml")).context("read config/yezi.toml")?;
+    toml::from_str(&raw).context("parse config/yezi.toml")
 }
 
 fn config_str<'a>(doc: &'a toml::Value, section: &str, key: &str) -> Option<&'a str> {
@@ -193,10 +193,10 @@ fn config_str<'a>(doc: &'a toml::Value, section: &str, key: &str) -> Option<&'a 
 
 fn parse_channel(raw: &str) -> Result<ReleaseChannel> {
     ReleaseChannel::parse(raw)
-        .ok_or_else(|| anyhow::anyhow!("unsupported [app].channel in config.toml: {raw}"))
+        .ok_or_else(|| anyhow::anyhow!("unsupported [app].channel in yezi.toml: {raw}"))
 }
 
-/// Parse packaging identity from `config.toml` text.
+/// Parse packaging identity from `yezi.toml` text.
 ///
 /// A missing `[app].channel` resolves to [`ReleaseChannel::default`], the same baseline
 /// `AppConfig` uses; bundle and release commands then override it with `--channel`.
@@ -209,11 +209,11 @@ pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
         .unwrap_or(DEFAULT_IDENTIFIER)
         .to_string();
     let homepage = config_str(doc, "site", "web_base_url")
-        .context("missing [site].web_base_url in config.toml")?
+        .context("missing [site].web_base_url in yezi.toml")?
         .trim_end_matches('/')
         .to_string();
     let mirror = config_str(doc, "network", "default_mirror_url")
-        .context("missing [network].default_mirror_url in config.toml")?;
+        .context("missing [network].default_mirror_url in yezi.toml")?;
     let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
     Ok(AppIdentity {
         identifier,
@@ -223,7 +223,7 @@ pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
     })
 }
 
-/// Read packaging identity (`[app]`, `[site]`, `[network]`) from `config/config.toml`.
+/// Read packaging identity (`[app]`, `[site]`, `[network]`) from `config/yezi.toml`.
 pub fn app_identity(root: &Path) -> Result<AppIdentity> {
     parse_app_identity(&read_config_doc(root)?)
 }
@@ -289,7 +289,7 @@ default_mirror_url = "https://gh-proxy.com"
     #[test]
     fn repo_config_toml_provides_packaging_identity() {
         let root = repo_root().expect("repo root");
-        let id = app_identity(&root).expect("identity from config.toml");
+        let id = app_identity(&root).expect("identity from yezi.toml");
         assert_eq!(id.identifier, "com.yezi.app");
         assert!(id.homepage.starts_with("https://"));
         assert!(id.mirror_prefix.starts_with("https://") && id.mirror_prefix.ends_with('/'));
