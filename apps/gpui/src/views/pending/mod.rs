@@ -946,7 +946,6 @@ mod tests {
             AppStore::init(cx)
         });
         store.update(cx, |s, cx| {
-            s.library.custom_app_entries = None;
             s.navigation.current_view = ViewType::Pending;
             cx.notify();
         });
@@ -958,7 +957,7 @@ mod tests {
         });
 
         store.update(cx, |s, cx| {
-            s.library.custom_app_entries = Some(vec![sample_entry(
+            s.library.set_custom_app_entries(vec![sample_entry(
                 "acme/c1",
                 "collected",
                 false,
@@ -984,7 +983,7 @@ mod tests {
         ];
 
         store.update(cx, |s, cx| {
-            s.library.custom_app_entries = Some(entries.clone());
+            s.library.set_custom_app_entries(entries.clone());
             s.navigation = NavigationStore::new();
             s.navigation.current_view = ViewType::Pending;
             cx.notify();

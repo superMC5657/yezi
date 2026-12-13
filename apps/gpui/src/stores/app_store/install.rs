@@ -247,9 +247,7 @@ impl AppStore {
             .map(|a| a.core.name.clone())
             .or_else(|| {
                 self.library
-                    .installed_apps
-                    .iter()
-                    .find(|i| canonical_lookup_id(&i.app_id) == key)
+                    .installed_by_key(&key)
                     .map(|i| i.app_name.clone())
             })
             .filter(|s| !s.trim().is_empty())
@@ -597,9 +595,7 @@ impl AppStore {
                         if let Some(apps) = installed_opt {
                             this.library.set_installed_apps(apps);
                         } else {
-                            this.library
-                                .installed_apps
-                                .retain(|a| canonical_lookup_id(&a.app_id) != key);
+                            this.library.remove_installed_key(&key);
                         }
                         if let Some(cached) = cached_opt {
                             this.library.updates = cached;
@@ -653,9 +649,7 @@ impl AppStore {
         let locale = Locale::current(cx);
         match global.core.installer().unmanage_app(app_id) {
             Ok(_) => {
-                self.library
-                    .installed_apps
-                    .retain(|a| canonical_lookup_id(&a.app_id) != key);
+                self.library.remove_installed_key(&key);
                 self.library.remove_updates_for(app_id);
                 self.push_toast_internal(
                     t_args(

@@ -797,6 +797,7 @@ pub fn installed_app_can_launch(app: &InstalledApp) -> bool {
 }
 
 /// 按 canonical id 查找已装记录并判断能否启动。
+#[cfg(test)]
 pub fn can_launch_installed(installed_apps: &[InstalledApp], app_id: &str) -> bool {
     let key = canonical_lookup_id(app_id);
     if key.is_empty() {

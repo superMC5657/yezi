@@ -716,7 +716,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             s.trigger_app_event(AppEvent::AffinityUpdated, cx);
 
             assert_eq!(s.platform_filter.selected_platforms, PlatformId::all_set());
-            assert!(s.library.custom_ids().contains("acme/optimistic"));
+            assert!(s.library.has_custom_id("acme/optimistic"));
         });
     });
     cx.run_until_parked();
@@ -1638,4 +1638,5 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     .await;
 }
 
+mod library_cards;
 mod runtime_scenarios;

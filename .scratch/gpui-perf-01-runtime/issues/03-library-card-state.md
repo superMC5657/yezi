@@ -21,12 +21,16 @@ Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)
 
 ## Acceptance Criteria
 
-- [ ] S1 绑定 1,000 张卡片后再次绑定，两个集合的重建计数均不随卡片数增加。无逐卡全表扫描。
-- [ ] 替换同长度已安装列表、卸载再安装、移入收录成功与失败时，仅目标卡片状态按原规则变化。
-- [ ] 大小写差异、别名、跨托管源同名、空快照以及安装列表未加载均与旧查询结果一致。
+- [x] S1 绑定 1,000 张卡片后再次绑定，两个集合的重建计数均不随卡片数增加。无逐卡全表扫描。
+- [x] 替换同长度已安装列表、卸载再安装、移入收录成功与失败时，仅目标卡片状态按原规则变化。
+- [x] 大小写差异、别名、跨托管源同名、空快照以及安装列表未加载均与旧查询结果一致。
 
 ## Verification
 
 新增表驱动测试比较原始计算和索引读取，覆盖一次写入后多次查询。运行 `cargo test -p yezi-gpui stores::` 和 `cargo test -p yezi-gpui components::app_card`。
 
 ## Comments
+
+- [卡片绑定与状态测试](../../../apps/gpui/src/stores/tests/library_cards.rs) 中，预热后再绑定 1,000 张卡片，`derive.card` 为 1,000，`build.installed` 和 `build.collected` 从各 1,000 次降至 0 次。完整场景见[同机对照](../results.md)。
+- 在 GPUI 状态层验证卸载和重装，覆盖取消纳管与卸载后重读失败共用的删除路径，再写入安装快照。未执行系统卸载器。表驱动用例对照顺序查找，覆盖同长度替换、同键首项、Node 全局包、大小写、URL、跨托管源、下载与卸载中、未加载和空快照。临时数据库验证移入成功、校验失败及别名清理。
+- `cargo test -p yezi-gpui stores::` 通过 40 项，3 个手动场景默认忽略。`cargo test -p yezi-gpui components::app_card` 通过 6 项。
