@@ -1,4 +1,4 @@
-/** AST 静态扫描已迁移组件，防止硬编码 CJK 文案回流。 */
+/** AST 静态扫描下列已接入 i18n 的组件，防止硬编码 CJK 文案回流。 */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

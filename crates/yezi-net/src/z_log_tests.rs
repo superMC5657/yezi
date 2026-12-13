@@ -149,7 +149,7 @@ fn test_domain_tags_trace_and_wide_event() {
     assert_eq!(domain_tag("i18n"), "app");
     assert_eq!(domain_tag("yezi"), "app");
     assert_eq!(domain_tag("single_instance"), "app");
-    // 已废弃 Tauri 目标不再有专属映射。
+    // Tauri 壳的 `webview:*` 前端目标与 `commands` 薄转发目标不登记专属领域。
     assert_ne!(domain_tag("webview:home"), "ui");
     assert_ne!(domain_tag("yezi_lib::commands::catalog_detail"), "detail");
 

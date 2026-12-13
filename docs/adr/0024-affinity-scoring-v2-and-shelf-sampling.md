@@ -5,8 +5,8 @@
 - 关联：ADR-0023（精选页推荐货架；本 ADR 修订其 §2.1、§2.4、§2.5、§2.6 的部分细则）、ADR-0031（修订本 ADR §2.4 的种子相似度与 §2.5 的货架采样种子）
 - 范围：后端（`recommend/text.rs` 文本底座、`UserAffinityProfile` 打分、GitHub 画像同步时间戳、`app_details` 概要回退、`recommend/featured.rs` 货架组装、`dismiss_featured` 命令）；前端（`dismissFeatured` 附带 `appId`、演示站 mock、删除前端画像打分器）
 - 落地计划：`.scratch/023-affinity-algorithm-v2/`
-- 实现：`src-tauri/src/recommend/text.rs`、`src-tauri/src/recommend/`、`src-tauri/src/recommend/featured.rs`、`src-tauri/src/db/affinity.rs`、`src-tauri/src/commands/recommend.rs`
-- 回归门禁：`src-tauri/src/recommend/eval_tests.rs`（加载仓库根目录 `catalog.json`）
+- 实现：`crates/yezi-recommend/src/text.rs`、`crates/yezi-catalog/src/recommend/`、`crates/yezi-recommend/src/featured.rs`、`crates/yezi-db/src/affinity.rs`、`crates/yezi-core/src/services/recommend.rs`
+- 回归门禁：`crates/yezi-catalog/src/recommend/eval_tests.rs`（加载仓库根目录 `catalog.json`）
 
 ## 1. 背景
 

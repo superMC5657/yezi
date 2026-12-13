@@ -3,9 +3,9 @@
 - 状态：Accepted
 - 日期：2026-11-23
 - 关联：ADR-0023（精选页可解释推荐）、ADR-0024（修订其 §2.4 种子相似度、§2.5 货架日期采样）、ADR-0030（修订其 §2.3 详情页相似推荐的打分与排序）
-- 实现：`src-tauri/src/recommend/`、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/recommend/featured.rs`、`src-tauri/src/commands/recommend.rs`、`src/services/visitSeed.ts`、`src/views/FeaturedView.tsx`、`src/demo/handlers/catalog.ts`
+- 实现：`crates/yezi-catalog/src/recommend/`、`crates/yezi-catalog/src/github/catalog_service/`、`crates/yezi-recommend/src/featured.rs`、`crates/yezi-core/src/services/recommend.rs`、`src/services/visitSeed.ts`、`src/views/FeaturedView.tsx`、`src/demo/handlers/catalog.ts`
 - 落地计划：随本 ADR 直接实现，未拆分 `.scratch/` issue
-- 回归门禁：`src-tauri/src/recommend/eval_tests.rs`（真实 `catalog.json`）
+- 回归门禁：`crates/yezi-catalog/src/recommend/eval_tests.rs`（真实 `catalog.json`）
 
 ## 1. 背景
 

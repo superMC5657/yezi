@@ -14,8 +14,8 @@
 ## 决策
 
 1. **开源清单仓库与离线种子兜底**：
-   - 应用收录清单默认同步源指向独立生态清单仓库 `superMC5657/yezi-catalog`（由 `src-tauri/config.toml` 的 `[catalog].default_source_url` 声明，详见 ADR-0009）；
-   - 客户端打包内置根目录 `catalog.json` 作为**离线种子兜底**，路径由 `src-tauri/config.toml` 的 `[catalog].local_path` 声明，全后端模块统一通过配置层接口读取；
+   - 应用收录清单默认同步源指向独立生态清单仓库 `superMC5657/yezi-catalog`（由 `config.toml` 的 `[catalog].default_source_url` 声明，详见 ADR-0009）；
+   - 客户端打包内置根目录 `catalog.json` 作为**离线种子兜底**，路径由 `config.toml` 的 `[catalog].local_path` 声明，全后端模块统一通过配置层接口读取；
    - 客户端启动及设置页支持增量同步远程最新清单（通道直连、不经加速前缀，结合 ETag 条件校验实现零成本热更新）。
 
 2. **按需 API 动态拉取与 ETag 协商保鲜**：
@@ -24,9 +24,9 @@
    - **更新发现与详情 TTL 解耦，按资产面/非资产面分治**：资产面（已安装应用、更新中心、收藏）仅手动触发网络——`detail_service::resolve_latest_release_lightweight` 与 `check_for_updates` 默认只读本地（更新快照 → 详情缓存 → 收录库默认版本），仅显式手动刷新（`forceRefresh=true`）走 ETag 轻量探查并写 `update_results`，`get_cached_updates` 恒为 DB 快照读；非资产面（搜索/趋势/平台推导/图标/首页）默认自动拉取并经 ETag 条件请求复用（互补边界见 ADR-0019）。断网/限流失败时降级读取本地已有缓存。
 
 3. **详情缓存保鲜期（TTL）**：
-   - 详情 TTL 基线 60 分钟，由 `src-tauri/config.toml` 控制，设置页不暴露；
+   - 详情 TTL 基线 60 分钟，由 `config.toml` 控制，设置页不暴露；
      后端保留 `{0, 10, 60, 360, 1440}`（分钟，`0` = 每次必向远端校验）挡位归一化，非法或越界输入（包括直接改库 / 备份导入）均归一化回退 `60`；
-   - 项目基线参数及网络超时统一收敛于 `src-tauri/config.toml`（编译期嵌入二进制作为兜底，支持同级外部文件动态覆盖），不使用 `.env`；
+   - 项目基线参数及网络超时统一收敛于 `config.toml`（编译期嵌入二进制作为兜底，支持同级外部文件动态覆盖），不使用 `.env`；
    - 在 TTL 保鲜期内打开详情弹窗直接读取本地缓存（0ms 秒开）；超过 TTL 自动发起条件校验；
    - 详情弹窗提供显式「刷新」按钮，支持即时强制同步最新 Release。
 

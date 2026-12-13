@@ -4,7 +4,7 @@
 - 日期：2026-11-14
 - 关联：ADR-0002（直连 API 与镜像管道；本 ADR 细化其 §1 的清单例外）、ADR-0004（流式安装与 SHA-256 校验）、ADR-0008（出站代理；本 ADR 修订其 §1、§2）、ADR-0011（doforce 趋势聚合源；本 ADR 修订其直连口径）、ADR-0012（出站网络 P0 连接池）、ADR-0015（统一图标获取）
 - 落地计划：`.scratch/024-outbound-proxy-and-asset-convergence/`
-- 实现：`src-tauri/src/proxy/`（`mod.rs`、`windows.rs`、`linux.rs`、`macos.rs`）、`src-tauri/src/forge/http.rs`、`src-tauri/src/mirror.rs`、`src-tauri/src/installer/downloader_http.rs`、`src-tauri/src/trends/`（`http.rs`、`service.rs`）、`src-tauri/src/github/catalog_service.rs`、`src-tauri/src/github/asset_fetch.rs`、`src/services/assetCache.ts`、`src/components/AppIcon.tsx`、`src/components/CachedAvatar.tsx`、`src/views/LaunchpadView/DiscussionMarkdown.tsx`
+- 实现：`crates/yezi-net/src/proxy/`（`mod.rs`、`windows.rs`、`linux.rs`、`macos.rs`）、`crates/yezi-net/src/forge/http.rs`、`crates/yezi-net/src/mirror.rs`、`crates/yezi-desktop/src/installer/downloader_http.rs`、`crates/yezi-catalog/src/trends/`（`http.rs`、`service.rs`）、`crates/yezi-catalog/src/github/catalog_service/`、`crates/yezi-catalog/src/github/asset_fetch.rs`、`src/services/assetCache.ts`、`src/components/AppIcon.tsx`、`src/components/CachedAvatar.tsx`、`src/views/LaunchpadView/DiscussionMarkdown.tsx`
 
 ## 1. 背景
 
@@ -43,7 +43,7 @@
 
 ### 2.4 趋势源 `trend.doforce.dpdns.org`：直连优先、系统代理回退
 
-- 该 host 不在全局默认 `no_proxy` 中。`get_trend_board`（`src-tauri/src/trends/`）在后端统一完成榜单抓取、解析、排序与 SQLite `trend_board_cache` 缓存调度；请求 `doforce` 时先用把它列入 per-client `no_proxy` 的直连 Client（整体超时 5s，含读 body）；超时、传输错误或 5xx 且当前快照 `has_proxy()` 时，经共享 API 池（走系统代理）重试一次（6s）。2xx 与 4xx（含 429）不重试。两跳都不携带任何认证头。经代理救活的抓取只记一行（成功 `fetch ok` 或失败告警，均带 `via=proxy`）。
+- 该 host 不在全局默认 `no_proxy` 中。`get_trend_board`（`crates/yezi-catalog/src/trends/`）在后端统一完成榜单抓取、解析、排序与 SQLite `trend_board_cache` 缓存调度；请求 `doforce` 时先用把它列入 per-client `no_proxy` 的直连 Client（整体超时 5s，含读 body）；超时、传输错误或 5xx 且当前快照 `has_proxy()` 时，经共享 API 池（走系统代理）重试一次（6s）。2xx 与 4xx（含 429）不重试。两跳都不携带任何认证头。经代理救活的抓取只记一行（成功 `fetch ok` 或失败告警，均带 `via=proxy`）。
 - `github.com` / `api.github.com` 仍为单跳共享 API 池 10s。
 
 ### 2.5 官方默认清单镜像回退

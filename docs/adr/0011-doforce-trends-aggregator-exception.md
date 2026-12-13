@@ -15,10 +15,10 @@
 
 ## 决策
 
-1. **例外许可**：仅趋势数据层允许经 Rust 命令 `get_trend_board`（`src-tauri/src/trends/` 内部 `http::fetch_trends_text`）直取
+1. **例外许可**：仅趋势数据层允许经 Rust 命令 `get_trend_board`（`crates/yezi-catalog/src/trends/` 内部 `http::fetch_trends_text`）直取
    `trend.doforce.dpdns.org`，不经过 ADR-0006 的 `ForgeProvider` 抽象。
    该内部通道为 SSRF 收紧的专用链路：仅 `https`、三主源 host 白名单
-  （`github.com`、`api.github.com` 见 `src-tauri/src/trends/http.rs` 的 `TRENDS_GITHUB_HOSTS`，外加 `[trends].doforce_url` 对应的 `crate::proxy::trend_host()`）。doforce 直连优先
+  （`github.com`、`api.github.com` 见 `crates/yezi-catalog/src/trends/http.rs` 的 `TRENDS_GITHUB_HOSTS`，外加 `[trends].doforce_url` 对应的 `crate::proxy::trend_host()`）。doforce 直连优先
   （5s，per-client `no_proxy`，不耗代理流量），超时、传输错误或 5xx 且存在系统代理时
    经系统代理重试一次（6s）；`github.com` / `api.github.com` 单跳 10s（见 ADR-0025 §2.4）。
    `TrendFetchError` 携带可机读 `TrendErrorKind` 与结构化诊断上下文，由上层 `trends/service.rs` 统一以宽事件记录，完整 URL 永不回显（query 不记日志）。
