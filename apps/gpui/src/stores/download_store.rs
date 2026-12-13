@@ -291,55 +291,36 @@ impl DownloadStore {
 
     /// 消费实时 `CoreEvent::DownloadProgress`。
     pub fn apply_progress(&mut self, payload: &DownloadProgressPayload, meta: DownloadTaskMeta) {
+        self.apply_progress_with(payload, |_| meta);
+    }
+
+    pub(crate) fn apply_progress_with(
+        &mut self,
+        payload: &DownloadProgressPayload,
+        meta_for: impl FnOnce(&str) -> DownloadTaskMeta,
+    ) {
         let key = canonical_lookup_id(&payload.task_id);
         if key.is_empty() {
             return;
         }
-        let now = now_millis();
-        let mut item = self
-            .index_by_id
-            .get(&key)
-            .and_then(|&idx| self.tasks.get(idx))
-            .cloned()
-            .unwrap_or_else(|| {
-                let app_name = if meta.app_name.trim().is_empty() {
-                    payload
-                        .task_id
-                        .split('/')
-                        .next_back()
-                        .unwrap_or(&payload.task_id)
-                        .to_string()
-                } else {
-                    meta.app_name
-                };
-                DownloadTaskItem {
-                    app_id: key.clone(),
-                    raw_app_id: payload.task_id.clone(),
-                    app_name,
-                    icon: meta.icon,
-                    icon_bg: meta.icon_bg,
-                    asset_name: payload.file_name.clone().unwrap_or_default(),
-                    requested_asset: None,
-                    mode: DownloadTaskMode::Install,
-                    status: DownloadTaskStatus::Downloading,
-                    downloaded_bytes: 0,
-                    total_bytes: 0,
-                    speed_bytes_per_sec: 0,
-                    message: None,
-                    is_cancelling: false,
-                    custom_install_dir: None,
-                    file_path: None,
-                    sha256: None,
-                    verified: None,
-                    last_core_state: None,
-                    started_at_ms: now,
-                    finished_at_ms: None,
-                }
-            });
+        let idx = match self.index_by_id.get(&key) {
+            Some(&idx) => idx,
+            None => {
+                self.begin_task(
+                    &payload.task_id,
+                    DownloadTaskMode::Install,
+                    None,
+                    None,
+                    meta_for(&key),
+                );
+                self.index_by_id[&key]
+            }
+        };
+        let item = &mut self.tasks[idx];
 
         if let Some(ref name) = payload.file_name {
-            if !name.is_empty() {
-                item.asset_name = name.clone();
+            if !name.is_empty() && *name != item.asset_name {
+                item.asset_name.clone_from(name);
             }
         }
         item.last_core_state = Some(payload.state);
@@ -372,14 +353,14 @@ impl DownloadStore {
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
                 item.message = payload.message.clone();
-                item.finished_at_ms = Some(now);
+                item.finished_at_ms = Some(now_millis());
             }
             DownloadState::Error | DownloadState::Tampered => {
                 item.status = DownloadTaskStatus::Error;
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
                 item.message = payload.message.clone();
-                item.finished_at_ms = Some(now);
+                item.finished_at_ms = Some(now_millis());
             }
             // verified / completed_unverified：记录校验结论；若尚在途则保留进度直至收尾或 resync 接管。
             DownloadState::Verified | DownloadState::CompletedUnverified => {
@@ -396,8 +377,6 @@ impl DownloadStore {
                 }
             }
         }
-
-        self.upsert(key, item);
     }
 
     /// 收到 `RecvError::Lagged` 后按 `RuntimeSnapshot::downloads` 重建任务列表，保留全部在途与终态任务。
@@ -411,12 +390,17 @@ impl DownloadStore {
             if key.is_empty() {
                 continue;
             }
-            let meta = meta_for(&key);
             let existing = self
                 .index_by_id
                 .get(&key)
-                .and_then(|&idx| self.tasks.get(idx))
-                .cloned();
+                .and_then(|&idx| self.tasks.get(idx));
+            let meta = if existing.is_some_and(|item| {
+                !item.app_name.is_empty() && item.icon.is_some() && item.icon_bg.is_some()
+            }) {
+                DownloadTaskMeta::default()
+            } else {
+                meta_for(&key)
+            };
             let now = now_millis();
 
             let finished_at = (task.updated_at.max(0) as u64)
@@ -584,6 +568,32 @@ mod lifecycle_tests {
             ds.get("acme/b").unwrap().status,
             DownloadTaskStatus::Downloading
         );
+    }
+
+    #[test]
+    fn snapshot_fills_missing_metadata_once_and_keeps_the_requested_asset() {
+        let mut ds = DownloadStore::new();
+        begin(&mut ds, "acme/a", DownloadTaskMode::Update);
+        let snapshot = [DownloadTask::from_progress(
+            progress("ACME/A", DownloadState::Verified),
+            10,
+        )];
+        ds.apply_resync_snapshot(&snapshot, |id| {
+            assert_eq!(id, "acme/a");
+            DownloadTaskMeta {
+                app_name: "A".into(),
+                icon: Some("a.png".into()),
+                icon_bg: Some("white".into()),
+            }
+        });
+        ds.apply_resync_snapshot(&snapshot, |_| panic!("metadata is already complete"));
+        let task = ds.get("acme/a").unwrap();
+        assert_eq!(task.icon.as_deref(), Some("a.png"));
+        assert_eq!(task.icon_bg.as_deref(), Some("white"));
+        assert_eq!(task.mode, DownloadTaskMode::Update);
+        assert_eq!(task.requested_asset.as_deref(), Some("app.zip"));
+        assert_eq!(task.status, DownloadTaskStatus::Completed);
+        assert_eq!(task.verified, Some(true));
     }
 
     #[test]

@@ -740,6 +740,130 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    use gpui::AppContext as _;
+    use yezi_core::models::DownloadState::*;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let progress = |id: &str, state, bytes| {
+        CoreEvent::DownloadProgress(DownloadProgressPayload {
+            task_id: id.into(),
+            downloaded_bytes: bytes,
+            total_bytes: 100,
+            speed_bytes_per_sec: 5,
+            state,
+            message: (bytes == 10).then(|| "mirror".into()),
+            file_name: (bytes == 10).then(|| "stream.zip".into()),
+        })
+    };
+    let events = [
+        progress("ACME/a", Downloading, 10),
+        progress("acme/b", Downloading, 10),
+        CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+            checked: 1,
+            total: 2,
+            app_id: "acme/a".into(),
+            app_name: "A".into(),
+        }),
+        progress("acme/a", Cancelled, 20),
+        progress("acme/b", Verified, 100),
+        CoreEvent::UpdateItemFound(make_update("acme/b")),
+        progress("acme/a", Downloading, 30),
+        progress("acme/b", Installing, 100),
+        CoreEvent::OAuthExpired,
+        progress("acme/b", Error, 100),
+        CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+            total_checked: 2,
+            total_found: 1,
+        }),
+    ];
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let (single, batch, single_events, batch_events) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let single = cx.new(|cx| AppStore::new(cx));
+        let batch = AppStore::init(cx);
+        YeziGlobal::init(cx, core.clone(), tokio);
+        let mut setup = |store: &gpui::Entity<AppStore>| {
+            store.update(cx, |s, _| {
+                s.library.oauth_user = Some(OAuthUser {
+                    login: "test".into(),
+                    avatar_url: String::new(),
+                    has_list_scope: false,
+                    has_org_scope: false,
+                    is_expired: false,
+                });
+                for id in ["acme/a", "acme/b"] {
+                    s.downloads.begin_task(
+                        id,
+                        DownloadTaskMode::Update,
+                        Some("chosen.zip"),
+                        None,
+                        DownloadTaskMeta::default(),
+                    );
+                }
+            });
+            let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let effects = observed.clone();
+            cx.subscribe(store, move |_, ev: &AppEvent, _| {
+                effects.borrow_mut().push(ev.clone())
+            })
+            .detach();
+            observed
+        };
+        let a = setup(&single);
+        let b = setup(&batch);
+        (single, batch, a, b)
+    });
+    for event in events {
+        cx.update(|cx| single.update(cx, |s, cx| s.handle_core_event(&event, cx)));
+        tx.send(event).unwrap();
+    }
+    drop(tx);
+    frame_trace::enable_for_test();
+    cx.update(|cx| spawn_core_event_pump_with_rx(rx, core, cx))
+        .await;
+    assert_eq!(*single_events.borrow(), *batch_events.borrow());
+    assert!(matches!(batch_events.borrow().as_slice(), [
+        AppEvent::DetailCacheInvalidate { app_id }, AppEvent::Toast(_), AppEvent::OAuthChanged
+    ] if app_id == "acme/b"));
+    cx.read(|cx| {
+        let mut expected = None;
+        for store in [&single, &batch] {
+            let s = store.read(cx);
+            assert!(s.library.oauth_user.is_none());
+            assert!(s.library.updates.is_empty());
+            assert!(!s.library.is_checking_updates);
+            assert!(s.library.update_check_progress.is_none());
+            assert_eq!(
+                s.downloads.get("acme/a").unwrap().status,
+                DownloadTaskStatus::Cancelled
+            );
+            let b = s.downloads.get("acme/b").unwrap();
+            assert_eq!(b.status, DownloadTaskStatus::Error);
+            assert_eq!(b.verified, Some(true));
+            assert_eq!(b.asset_name, "stream.zip");
+            assert_eq!(b.requested_asset.as_deref(), Some("chosen.zip"));
+            assert_eq!(b.mode, DownloadTaskMode::Update);
+            let mut tasks = s.downloads.tasks().to_vec();
+            for t in &mut tasks {
+                t.started_at_ms = 0;
+                t.finished_at_ms = t.finished_at_ms.map(|_| 0);
+            }
+            if let Some(prev) = expected.replace(tasks.clone()) {
+                assert_eq!(prev, tasks);
+            }
+        }
+    });
+    assert_eq!(frame_trace::value("derive.download_meta"), 0);
+    assert_eq!(frame_trace::value("notify.store"), 1);
+}
+
+#[gpui::test]
 async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();

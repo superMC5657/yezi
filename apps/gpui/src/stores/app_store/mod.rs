@@ -18,7 +18,7 @@ pub use platform::PlatformBackfillOutcome;
 pub use queries::AppCardState;
 
 use crate::app_runtime::{
-    on_core_event, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
+    on_core_event_with_coverage, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
 };
 use crate::components::ToastStore;
 use crate::i18n::{t, t_args, Locale};
@@ -130,6 +130,7 @@ pub struct AppStore {
     toast_store: Option<Entity<ToastStore>>,
     icon_store: Option<Entity<IconStore>>,
     core_subs: Vec<CoreEventSubscription>,
+    core_notify_pending: bool,
     startup_loaded: bool,
     live_catalog_sync_received: bool,
     oauth_load_seq: u64,
@@ -182,6 +183,7 @@ impl AppStore {
             toast_store,
             icon_store,
             core_subs: Vec::new(),
+            core_notify_pending: false,
             startup_loaded: false,
             live_catalog_sync_received: false,
             oauth_load_seq: 0,
@@ -207,7 +209,10 @@ impl AppStore {
         Self::install_global(cx, entity.clone());
 
         let weak_ev = entity.downgrade();
-        let ev_sub = on_core_event(cx, move |event, cx| {
+        let ev_sub = on_core_event_with_coverage(cx, move |event, covered, cx| {
+            if covered {
+                return;
+            }
             let _ = weak_ev.update(cx, |store, cx| {
                 store.handle_core_event(event, cx);
             });

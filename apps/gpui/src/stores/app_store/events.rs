@@ -8,8 +8,6 @@ impl AppStore {
         match event {
             CoreEvent::QuotaUpdated(ev) => {
                 self.library.upsert_host_quota(ev.clone());
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::WatchUpdated(payload) => {
                 self.library.push_watch_notification(payload.clone());
@@ -28,8 +26,6 @@ impl AppStore {
                     ],
                 );
                 self.push_toast_internal(msg, NoticeTone::Info, cx);
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::OAuthExpired => {
                 self.library.oauth_user = None;
@@ -40,21 +36,15 @@ impl AppStore {
                 self.push_toast_internal(msg, NoticeTone::Warning, cx);
                 self.refresh_oauth_user(cx);
                 cx.emit(AppEvent::OAuthChanged);
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::AffinityUpdated => {
                 cx.emit(AppEvent::AffinityUpdated);
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::CatalogSynced => {
                 self.live_catalog_sync_received = true;
                 self.reload_catalog_and_custom(cx);
                 cx.emit(AppEvent::CatalogSynced);
                 cx.emit(AppEvent::CustomAppsChanged { app_id: None });
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::IconReady(payload) => {
                 if let Some(icon_store) = &self.icon_store {
@@ -72,27 +62,19 @@ impl AppStore {
                         }
                     }
                 }
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::DownloadProgress(payload) => {
-                let key = canonical_lookup_id(&payload.task_id);
-                let meta = self.resolve_download_meta(&key, &payload.task_id);
-                self.downloads.apply_progress(payload, meta);
-                crate::frame_trace::count("notify.store");
-                cx.notify();
+                self.downloads.apply_progress_with(payload, |key| {
+                    resolve_download_meta_from(&self.catalog, &self.library, key, &payload.task_id)
+                });
             }
             CoreEvent::UpdateCheckProgress(payload) => {
                 self.library.is_checking_updates = true;
                 self.library.update_check_progress = Some(payload.clone());
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::UpdateItemFound(item) => {
                 self.library.upsert_update_item(item.clone());
                 cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
             CoreEvent::UpdateCheckFinished(_) => {
                 self.library.is_checking_updates = false;
@@ -102,9 +84,20 @@ impl AppStore {
                         self.library.updates = cached;
                     }
                 }
-                crate::frame_trace::count("notify.store");
-                cx.notify();
             }
+        }
+
+        // 保留每条事件的副作用与顺序，在本次 GPUI 更新的末尾统一通知观察者。
+        if !self.core_notify_pending {
+            self.core_notify_pending = true;
+            let store = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = store.update(cx, |store, cx| {
+                    store.core_notify_pending = false;
+                    crate::frame_trace::count("notify.store");
+                    cx.notify();
+                });
+            });
         }
     }
 
