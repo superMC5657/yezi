@@ -1637,3 +1637,5 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     })
     .await;
 }
+
+mod runtime_scenarios;
