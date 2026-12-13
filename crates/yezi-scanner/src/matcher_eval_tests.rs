@@ -5,7 +5,8 @@ use super::{ConfidenceTier, ScannedRawApp};
 use yezi_model::CatalogItem;
 
 fn real_catalog() -> Vec<CatalogItem> {
-    serde_json::from_str(include_str!("../../../catalog.json")).expect("catalog.json parses")
+    serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
+        .expect("catalog.json parses")
 }
 
 fn app(

@@ -100,10 +100,26 @@ fn test_embedded_config_parses_successfully() {
     assert!(conf.logging.max_total_mb > 0);
     assert!(conf.logging.max_single_file_mb > 0);
     assert!(conf.logging.rotation_keep_count > 0);
-    assert!(conf.catalog.resolve_local_path().is_some());
     let items: Option<Vec<serde_json::Value>> = conf.catalog.load_catalog_items();
     assert!(items.is_some());
     assert!(!items.unwrap().is_empty());
+}
+
+#[test]
+fn local_catalog_overrides_embedded_seed_only_when_present_and_nonempty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.json");
+    let catalog = CatalogConfig {
+        local_path: path.to_string_lossy().into_owned(),
+        ..CatalogConfig::default()
+    };
+    assert_eq!(catalog.resolve_local_path(), None);
+    assert_eq!(catalog.load_catalog_json(), embedded_catalog_json());
+    std::fs::write(&path, "  ").unwrap();
+    assert_eq!(catalog.load_catalog_json(), embedded_catalog_json());
+    std::fs::write(&path, "[]").unwrap();
+    assert_eq!(catalog.resolve_local_path(), Some(path));
+    assert_eq!(catalog.load_catalog_json(), "[]");
 }
 
 #[test]

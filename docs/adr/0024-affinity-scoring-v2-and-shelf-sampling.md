@@ -6,7 +6,7 @@
 - 范围：后端（`recommend/text.rs` 文本底座、`UserAffinityProfile` 打分、GitHub 画像同步时间戳、`app_details` 概要回退、`recommend/featured.rs` 货架组装、`dismiss_featured` 命令）；前端（`dismissFeatured` 附带 `appId`、演示站 mock、删除前端画像打分器）
 - 落地计划：`.scratch/023-affinity-algorithm-v2/`
 - 实现：`crates/yezi-recommend/src/text.rs`、`crates/yezi-catalog/src/recommend/`、`crates/yezi-recommend/src/featured.rs`、`crates/yezi-db/src/affinity.rs`、`crates/yezi-core/src/services/recommend.rs`
-- 回归门禁：`crates/yezi-catalog/src/recommend/eval_tests.rs`（加载仓库根目录 `catalog.json`）
+- 回归门禁：`crates/yezi-catalog/src/recommend/eval_tests.rs`（加载 `assets/data/catalog.json`）
 
 ## 1. 背景
 

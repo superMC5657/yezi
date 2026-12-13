@@ -1,4 +1,4 @@
-//! 基于仓库根目录真实 `catalog.json` 的推荐质量门禁：轮换多样性、抗淹没、
+//! 基于内置 `assets/data/catalog.json` 的推荐质量门禁：轮换多样性、抗淹没、
 //! 推荐理由纯净度、分类推断准确率、「少推这类」全态闭环与关键词优先的相似推荐。
 
 use super::featured::{
@@ -27,8 +27,11 @@ fn visits() -> impl Iterator<Item = u64> {
 }
 
 fn real_catalog() -> Vec<CatalogItem> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog.json");
-    let raw = std::fs::read_to_string(path).expect("读取仓库根目录 catalog.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/data/catalog.json"
+    );
+    let raw = std::fs::read_to_string(path).expect("读取 assets/data/catalog.json");
     serde_json::from_str(&raw).expect("解析 catalog.json")
 }
 

@@ -152,11 +152,8 @@ fn test_extract_skips_local_path_logo() {
 #[tokio::test]
 async fn test_fetch_remote_catalog_local_file() {
     let cat = CatalogService::new();
-    let cfg = crate::config::get_project_config();
-    let target_path = cfg
-        .catalog
-        .resolve_local_path()
-        .expect("catalog.json should be resolvable via config local_path");
+    let target_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data/catalog.json");
     let target = target_path.to_str().unwrap();
     let (items, etag) = cat.fetch_remote_catalog(target, None).await.unwrap();
     assert!(items.is_some());

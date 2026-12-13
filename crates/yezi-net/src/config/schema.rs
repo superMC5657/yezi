@@ -534,7 +534,7 @@ impl Default for UpdaterConfig {
 
 /// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
 pub fn embedded_catalog_json() -> &'static str {
-    include_str!("../../../../catalog.json")
+    include_str!("../../../../assets/data/catalog.json")
 }
 
 impl CatalogConfig {
@@ -545,16 +545,6 @@ impl CatalogConfig {
         if configured.is_file() {
             return Some(configured.to_path_buf());
         }
-        #[cfg(any(test, feature = "test-isolated-config"))]
-        if configured.is_relative() {
-            let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(configured);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-
         None
     }
 
