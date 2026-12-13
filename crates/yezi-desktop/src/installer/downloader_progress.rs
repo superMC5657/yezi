@@ -233,6 +233,13 @@ where
         downloaded += bytes.len() as u64;
         on_progress(downloaded);
     }
+    // Tokio 的最后一笔写入可能仍在后台执行，调用方拿到结果就会重命名并读取文件。
+    if let Err(source) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(PersistError::Write { downloaded, source });
+    }
+    drop(file);
     let actual_hash = hex::encode(hasher.finalize());
     if let Some(expected) = expected_sha256 {
         let exp_clean = expected.trim();
@@ -260,6 +267,52 @@ mod tests {
 
     fn sha256_of(data: &[u8]) -> String {
         yezi_model::sha256_digest_hex(data)
+    }
+
+    #[test]
+    fn download_persist_waits_for_final_write_before_returning_verified_bytes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("archive.zip");
+            let mut bytes = [0u8; 22];
+            bytes[..4].copy_from_slice(b"PK\x05\x06"); // 空 ZIP 的 EOCD
+            let hash = sha256_of(&bytes);
+            // 文件创建后占住唯一的阻塞线程，让最后一笔写入排队，直到测试放行。
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let (queued, blocked) = tokio::sync::oneshot::channel();
+            let mut stream = Box::pin(stream::once(async move {
+                let (started, ready) = tokio::sync::oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    let _ = wait.recv();
+                });
+                ready.await.unwrap();
+                queued.send(()).unwrap();
+                Ok::<_, String>(bytes)
+            }));
+            let persist = persist_stream_to_file(
+                &mut stream,
+                &path,
+                Some(&hash),
+                Duration::from_secs(5),
+                |_| {},
+            );
+            tokio::pin!(persist);
+            tokio::select! {
+                biased;
+                result = &mut persist => panic!("returned before the final write: {result:?}"),
+                result = blocked => result.unwrap(),
+            }
+            drop(release);
+            assert_eq!(persist.await.unwrap().0, bytes.len() as u64);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        });
     }
 
     #[tokio::test]
