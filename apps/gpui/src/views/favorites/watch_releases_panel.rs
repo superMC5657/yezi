@@ -3,7 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, StatusTag};
 use crate::i18n::{t, Locale};
-use crate::stores::{AppStore, OpenModal};
+use crate::stores::{AppStore, LibraryStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
@@ -54,7 +54,7 @@ pub fn filter_visible_watch_notifications(
 pub fn render_watch_releases_panel(
     notifications: &[WatchUpdatedPayload],
     pool_apps: &[AppSummary],
-    installed_ids: &HashSet<String>,
+    library: &LibraryStore,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -112,7 +112,7 @@ pub fn render_watch_releases_panel(
                             .size(AppIconFrameSize::Sm);
                         icon_frame = icon_frame.icon_source(raw_icon);
 
-                        let can_update = installed_ids.contains(&key);
+                        let can_update = library.installed_by_key(&key).is_some();
                         let detail_id = n.app_id.clone();
                         let store_detail = app_store.clone();
                         let detail_btn_id = n.app_id.clone();
