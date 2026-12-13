@@ -6,8 +6,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 macro_rules! define_yezi_icons {
+    (@bytes $asset:literal) => { include_bytes!(concat!("../assets/icons/", $asset)) };
+    (@bytes $asset:literal from $source:literal) => { include_bytes!($source) };
     (
-        yezi: { $( $variant:ident => $asset_rel:literal ),* $(,)? },
+        yezi: { $( $variant:ident => $asset_rel:literal $(from $source:literal)? ),* $(,)? },
         component_fallback: { $( $comp_rel:literal ),* $(,)? }
     ) => {
         /// 全站强类型图标枚举，避免手写路径字符串拼写错误。
@@ -42,7 +44,7 @@ macro_rules! define_yezi_icons {
 
         fn lookup_embedded(path: &str) -> Option<&'static [u8]> {
             match path {
-                $(concat!("icons/", $asset_rel) => Some(include_bytes!(concat!("../assets/icons/", $asset_rel))),)*
+                $(concat!("icons/", $asset_rel) => Some(define_yezi_icons!(@bytes $asset_rel $(from $source)?)),)*
                 $(concat!("icons/", $comp_rel) => Some(include_bytes!(concat!("../assets/icons/", $comp_rel))),)*
                 _ => None,
             }
@@ -53,7 +55,7 @@ macro_rules! define_yezi_icons {
 define_yezi_icons! {
     yezi: {
         // 品牌图标（ADR-0032：单一配色白底绿色新芽）
-        BrandSprout => "brand/yezi-sprout.svg",
+        BrandSprout => "brand/yezi-sprout.svg" from "../../../assets/brand/app-icon-small.svg",
 
         // 平台与代码托管源图标
         PlatformWindows => "platforms/windows.svg",
@@ -348,6 +350,17 @@ mod tests {
                 out.push(rel);
             }
         }
+    }
+
+    #[test]
+    fn brand_sprout_serves_shared_svg_at_its_logical_path() {
+        let path = YeziIcon::BrandSprout.asset_path();
+        assert_eq!(path, "icons/brand/yezi-sprout.svg");
+        let bytes = YeziAssets.load(path).unwrap().unwrap();
+        assert_eq!(
+            bytes.as_ref(),
+            include_bytes!("../../../assets/brand/app-icon-small.svg")
+        );
     }
 
     #[test]

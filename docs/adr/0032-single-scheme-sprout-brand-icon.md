@@ -39,7 +39,7 @@ ICO 的第一个条目固定为 48 px：Tauri 把 ICO 的第一个条目嵌进�
 
 ### 2.4 应用内 Logo
 
-`BrandLogo` 直接引用 `assets/brand/app-icon-small.svg` 作为图片，与当前明暗主题无关。
+Tauri 的 `BrandLogo` 直接引用 `assets/brand/app-icon-small.svg`。GPUI 的 `YeziIcon::BrandSprout` 在编译时嵌入同一份 SVG，通过逻辑路径 `icons/brand/yezi-sprout.svg` 加载。两端均使用同一配色，与当前明暗主题无关。
 
 ## 3. 后果
 

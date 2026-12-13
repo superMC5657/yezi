@@ -712,15 +712,12 @@ const SHARED_RESOURCES: &[&str] = &[
     "crates/yezi-model/data/builtin-alternatives.json",
 ];
 
-fn scan_resource_dir(at_root: bool, name: &str) -> bool {
-    // 只检查产品源码与资源，独立仓库、测试夹具和构建产物不参与判重。
-    if at_root {
-        return matches!(
-            name,
-            "apps" | "crates" | "assets" | "config" | "packaging" | "xtask"
-        );
-    }
+fn scan_resource_dir(relative: &Path, name: &str) -> bool {
     const SKIP: &[&str] = &[
+        ".git",
+        ".scratch",
+        ".idea",
+        ".vscode",
         "tests",
         "fixtures",
         "__fixtures__",
@@ -733,37 +730,95 @@ fn scan_resource_dir(at_root: bool, name: &str) -> bool {
         "coverage",
         "test-results",
     ];
-    !name.starts_with('.') && !SKIP.contains(&name)
+    relative != Path::new("publish/yezi-catalog") && !SKIP.contains(&name)
+}
+
+fn is_product_config(path: &Path) -> bool {
+    let Ok(doc) = std::fs::read_to_string(path)
+        .unwrap()
+        .parse::<toml::Table>()
+    else {
+        return false;
+    };
+    [
+        ("catalog", "local_path"),
+        ("catalog", "default_source_url"),
+        ("compile_locks", "locked"),
+    ]
+    .iter()
+    .any(|(section, key)| {
+        doc.get(*section)
+            .and_then(|table| table.get(*key))
+            .is_some()
+    })
+}
+
+fn locale_files(root: &Path) -> Vec<Vec<u8>> {
+    ["apps/tauri/src/locales", "apps/gpui/locales"]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| std::fs::read(path).unwrap())
+        .collect()
 }
 
 fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
     const IMAGES: &[&str] = &[
         "svg", "svgz", "png", "apng", "ico", "icns", "jpg", "jpeg", "gif", "webp", "avif", "bmp",
-        "tif", "tiff", "heic", "heif", "jxl",
+        "tif", "tiff", "heic", "heif", "jxl", "jfif", "jpe", "jif", "jfi", "jp2", "jpx", "pjpeg",
+        "pjp", "jng", "cur", "dib", "tga", "ppm", "pgm", "pbm", "pnm", "qoi",
     ];
+    let workspace = workspace_root();
+    let shared: Vec<_> = SHARED_RESOURCES
+        .iter()
+        .map(|source| std::fs::read(workspace.join(source)).unwrap())
+        .collect();
+    let locales = locale_files(&workspace);
     let mut violations = BTreeSet::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if entry.file_type().unwrap().is_dir() {
-                if scan_resource_dir(dir == root, &name) {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                if scan_resource_dir(relative, &name) {
                     dirs.push(path);
                 }
                 continue;
             }
-            let relative = path.strip_prefix(root).unwrap();
+            if SHARED_RESOURCES
+                .iter()
+                .any(|source| relative == Path::new(source))
+            {
+                continue;
+            }
             let root_image = dir == root
                 && name
                     .rsplit_once('.')
                     .is_some_and(|(_, ext)| IMAGES.contains(&ext));
-            let duplicate = SHARED_RESOURCES.iter().any(|source| {
-                Path::new(source).file_name() == Some(name.as_ref())
-                    && relative != Path::new(source)
-            });
-            if root_image || duplicate {
+            let reserved = if name == "config.toml" {
+                dir == root || (kind.is_file() && is_product_config(&path))
+            } else {
+                SHARED_RESOURCES
+                    .iter()
+                    .any(|source| Path::new(source).file_name() == Some(name.as_ref()))
+            };
+            // 仅对长度相同的候选文件读取内容，改名或更换扩展名也能识别副本。
+            let copy = kind.is_file() && {
+                let len = entry.metadata().unwrap().len();
+                let root_json = dir == root && name.ends_with(".json");
+                shared
+                    .iter()
+                    .chain(locales.iter().filter(|_| root_json))
+                    .any(|bytes| {
+                        bytes.len() as u64 == len && std::fs::read(&path).unwrap() == *bytes
+                    })
+            };
+            if root_image || reserved || copy {
                 violations.insert(relative.to_owned());
             }
         }
@@ -780,6 +835,9 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
         "config.toml",
         "builtin-alternatives.json",
         "screenshot.JPG",
+        "photo.JfIf",
+        "photo.jpe",
+        "photo.jxl",
         "photo.jpeg",
         "logo.webp",
         "preview.gif",
@@ -788,6 +846,10 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
         "apps/gpui/assets/app-icon-small.svg",
         "crates/yezi-net/src/config.toml",
         "apps/tauri/src/data/catalog.json",
+        "scripts/catalog.json",
+        "scripts/app-icon.svg",
+        "new-client/public/app-icon-small.svg",
+        "scripts/config.toml",
     ];
     let allowed = [
         "package.json",
@@ -799,15 +861,64 @@ fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
         "publish/yezi-catalog/catalog.json",
         "apps/tauri/dist-demo/catalog.json",
         "apps/tauri/node_modules/pkg/config.toml",
+        "apps/tauri/tools/config.toml",
+        "crates/yezi-net/target-debug/config.toml",
+        ".cargo/config.toml",
+        ".scratch/example/catalog.json",
     ];
-    for file in misplaced.iter().chain(&allowed).chain(SHARED_RESOURCES) {
+    for file in misplaced.iter().chain(&allowed) {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "").unwrap();
+        let content = if allowed.contains(file) {
+            "[tool]\nformat = true\n[app]\nidentifier = 'example.tool'"
+        } else {
+            "[catalog]\nlocal_path = 'catalog.json'"
+        };
+        std::fs::write(path, content).unwrap();
     }
     assert_eq!(
         misplaced_resources(root),
         misplaced.into_iter().map(PathBuf::from).collect()
+    );
+}
+
+#[test]
+fn resource_guard_detects_renamed_copies_and_root_product_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let copies = [
+        ("assets/data/catalog.json", "catalog-copy.json"),
+        ("assets/brand/app-icon.svg", "scripts/logo.svg"),
+        ("assets/brand/app-icon.svg", "scripts/logo.bin"),
+        ("assets/brand/app-icon-small.svg", "new-client/favicon.svg"),
+        ("config/config.toml", "scripts/defaults.toml"),
+        (
+            "crates/yezi-model/data/builtin-alternatives.json",
+            "apps/tauri/public/alternatives.json",
+        ),
+        ("apps/tauri/src/locales/zh-CN.json", "zh-CN.json"),
+        ("apps/gpui/locales/en-US.json", "strings.json"),
+    ];
+    for (source, copy) in copies {
+        let path = root.join(copy);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(workspace_root().join(source), path).unwrap();
+    }
+    let mut distinct = std::fs::read(root.join("scripts/logo.svg")).unwrap();
+    distinct[0] ^= 1;
+    std::fs::write(root.join("scripts/different.svg"), distinct).unwrap();
+    std::fs::create_dir(root.join("fixtures")).unwrap();
+    std::fs::copy(
+        root.join("catalog-copy.json"),
+        root.join("fixtures/sample.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        misplaced_resources(root),
+        copies
+            .into_iter()
+            .map(|(_, copy)| PathBuf::from(copy))
+            .collect()
     );
 }
 
