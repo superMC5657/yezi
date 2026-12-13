@@ -437,9 +437,14 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
          "discussion_comments_count": 7, "discussion_upvotes": 4}
       ]
     }"#;
+    // v2 的 generated_at 必须晚于 `sync_discussions` 按真实时钟写入的 `repo_synced_at`，因此相对当前时间生成。
+    let v2_generated_at = format!(
+        "{}T00:00:00Z",
+        crate::date_utils::format_epoch_secs_ymd(crate::date_utils::now_secs() + 30 * 86_400)
+    );
     let manifest_v2 = r#"{
       "version": 1,
-      "generated_at": "2027-01-15T04:00:00Z",
+      "generated_at": "__V2_GENERATED_AT__",
       "pinned": [],
       "items": [
         {"id": "supermc5657/z-viewer", "name": "ZViewer", "owner": "superMC5657", "repo": "z-viewer",
@@ -449,7 +454,8 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
          "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 3,
          "discussion_comments_count": 7, "discussion_upvotes": 4}
       ]
-    }"#;
+    }"#
+    .replace("__V2_GENERATED_AT__", &v2_generated_at);
     let source_url = "https://example.com/launchpad.json";
     let db = mem_db();
     db.lock()
@@ -485,7 +491,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
 
     // 2. 随后本地一次顶帖交互（只改 discussion，不拉取 repo），不得把 repo_synced_at 虚增到未来，
     //    因此新版 launchpad.json (v2, generated_at > repo_synced_at) 的 stars=88 / v0.9.0 必须生效。
-    let v2 = crate::launchpad::parse_manifest(manifest_v2).unwrap();
+    let v2 = crate::launchpad::parse_manifest(&manifest_v2).unwrap();
     let v2_ts = crate::launchpad::parse_rfc3339_secs(v2.generated_at.as_deref().unwrap()).unwrap();
     db.lock()
         .unwrap()
