@@ -716,7 +716,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             s.trigger_app_event(AppEvent::AffinityUpdated, cx);
 
             assert_eq!(s.platform_filter.selected_platforms, PlatformId::all_set());
-            assert!(s.library.custom_ids().contains("acme/optimistic"));
+            assert!(s.library.has_custom_id("acme/optimistic"));
         });
     });
     cx.run_until_parked();
@@ -1844,4 +1844,5 @@ fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut 
     });
 }
 
+mod library_cards;
 mod runtime_scenarios;

@@ -313,9 +313,12 @@ impl AppStore {
 
     /// 按原始与 canonical 两种 id 派生安装状态（已装 / 纳管 / 安装中 / 卸载中 / 下载进度）。
     pub fn install_status(&self, app_id: &str) -> InstallStatus {
-        let canon = canonical_lookup_id(app_id);
-        let installed_set = self.library.installed_id_set();
-        let is_installed = installed_set.contains(app_id) || installed_set.contains(&canon);
+        self.install_status_for(app_id, &canonical_lookup_id(app_id))
+    }
+
+    fn install_status_for(&self, app_id: &str, canon: &str) -> InstallStatus {
+        let is_installed = self.library.installed_by_key(canon).is_some()
+            || (app_id != canon && self.library.installed_by_key(app_id).is_some());
         let is_managed = self.library.installed_loaded.then_some(is_installed);
         let dl_task = self.downloads.get(app_id);
         let is_dl_active = dl_task.is_some_and(|t| t.status.is_active());
@@ -327,10 +330,10 @@ impl AppStore {
             }
         });
         let is_installing = self.library.installing_app_ids.contains(app_id)
-            || self.library.installing_app_ids.contains(&canon)
+            || self.library.installing_app_ids.contains(canon)
             || is_dl_active;
         let is_uninstalling = self.library.uninstalling_app_ids.contains(app_id)
-            || self.library.uninstalling_app_ids.contains(&canon);
+            || self.library.uninstalling_app_ids.contains(canon);
         InstallStatus::new(is_installed, is_managed, is_installing)
             .uninstalling(is_uninstalling)
             .progress_pct(pct)
@@ -338,7 +341,12 @@ impl AppStore {
 
     /// 已安装且具备启动入口（安装路径或 Node 包管理器）。
     pub fn can_launch_app(&self, app_id: &str) -> bool {
-        crate::stores::selectors::can_launch_installed(&self.library.installed_apps, app_id)
+        let key = canonical_lookup_id(app_id);
+        !key.is_empty()
+            && self
+                .library
+                .installed_by_key(&key)
+                .is_some_and(crate::stores::selectors::installed_app_can_launch)
     }
 
     /// 应用卡片聚合状态（含可启动判定的安装态）。
@@ -346,7 +354,7 @@ impl AppStore {
         crate::frame_trace::count("derive.card");
         let id = &app.core.id;
         let canon = canonical_lookup_id(id);
-        let status = self.install_status(id);
+        let status = self.install_status_for(id, &canon);
         let can_launch = status.is_installed && self.can_launch_app(id);
         AppCardState {
             install_status: status.can_launch(can_launch),
@@ -356,8 +364,8 @@ impl AppStore {
                 app,
                 &self.platform_filter.resolved_other_ids,
             ),
-            is_custom_existing: self.library.custom_ids().contains(&canon),
-            is_moving_in: self.library.moved_in_ids.contains(&canon),
+            is_custom_existing: self.library.has_custom_id(&canon),
+            is_moving_in: self.library.is_moving_in(&canon),
         }
     }
 

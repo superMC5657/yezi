@@ -415,7 +415,6 @@ impl Render for FavoritesView {
         let resolved_other_ids = store.platform_filter.resolved_other_ids.clone();
         let watch_notifications = store.library.watch_notifications.clone();
         let watch_refreshing = store.is_refreshing_watched;
-        let installed_ids = store.library.installed_id_set();
 
         let filter_pool = |pool: &[AppSummary]| -> Vec<AppSummary> {
             pool.iter()
@@ -516,7 +515,7 @@ impl Render for FavoritesView {
                 if let Some(panel) = render_watch_releases_panel(
                     &visible_watch_notifications,
                     &watch_pool,
-                    &installed_ids,
+                    &store.library,
                     self.app_store.clone(),
                     locale,
                     theme,

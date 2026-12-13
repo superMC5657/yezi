@@ -115,7 +115,7 @@ impl AppStore {
     /// 将未收录应用一键「移入收录」存为草稿，并防重入、提示成功/失败。
     pub fn move_in_to_draft(&mut self, app: AppSummary, cx: &mut Context<Self>) {
         let key = canonical_lookup_id(&app.core.id);
-        if key.is_empty() || self.library.moved_in_ids.contains(&key) {
+        if key.is_empty() || self.library.is_moving_in(&key) {
             return;
         }
         if let Some(forge) = app
@@ -266,7 +266,6 @@ impl AppStore {
                 Ok::<_, yezi_core::AppError>((id, custom, catalog))
             },
             move |this, res, cx| {
-                this.library.moved_in_ids.remove(&key);
                 let locale = Locale::current(cx);
                 match res {
                     Ok((id, custom_entries, catalog_apps)) => {
@@ -281,6 +280,7 @@ impl AppStore {
                         cx.emit(AppEvent::CatalogSynced);
                     }
                     Err(err) => {
+                        this.library.rollback_move_in(&key);
                         let msg = t_args(
                             locale,
                             "custom.move_in_failed",

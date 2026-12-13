@@ -1,6 +1,5 @@
 //! 广场作品卡片组件（`LaunchpadCard`）：展示图标、认证标签、置顶徽章、作者头像、单行自荐语、7 日涨星与社区互动按钮。
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, ElementId, Entity, SharedString};
@@ -18,7 +17,7 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::app_store::AppStore;
 use crate::stores::navigation::OpenModal;
 use crate::stores::platform_filter::format_platform_labels;
-use crate::stores::selectors::has_id_alias_match;
+use crate::stores::selectors::row_alias_keys;
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 
 use super::sort::{days_since_launch, normalize_id};
@@ -113,55 +112,26 @@ pub fn render_launchpad_card(
     let store = app_store.read(cx);
 
     let lower_id = normalize_id(&entry.summary.core.id);
-    let custom_ids = store.library.custom_ids();
-    let is_custom_existing = custom_ids.contains(&lower_id);
-    let is_moving_in = store.library.moved_in_ids.contains(&lower_id);
+    let is_custom_existing = store.library.has_custom_id(&lower_id);
+    let is_moving_in = store.library.is_moving_in(&lower_id);
     let move_in_state = resolve_move_in_state(&entry.summary, is_custom_existing);
 
-    let installed_set = store.library.installed_id_set();
-    let is_installed = has_id_alias_match(
+    let aliases = row_alias_keys(
         &entry.summary.core.id,
         Some(&entry.summary.core.owner),
         Some(&entry.summary.core.repo),
         entry.summary.core.forge.as_deref(),
-        &installed_set,
     );
-    let local_collected_ids: HashSet<String> = store
-        .catalog
-        .local_library_summaries
+    let is_installed = aliases
         .iter()
-        .map(|a| normalize_id(&a.core.id))
-        .collect();
-    let is_local_collected = has_id_alias_match(
-        &entry.summary.core.id,
-        Some(&entry.summary.core.owner),
-        Some(&entry.summary.core.repo),
-        entry.summary.core.forge.as_deref(),
-        &local_collected_ids,
-    );
-    let managed_ids = store.library.visible_managed_id_set();
-    let is_managed = managed_ids.as_ref().map(|set| {
-        has_id_alias_match(
-            &entry.summary.core.id,
-            Some(&entry.summary.core.owner),
-            Some(&entry.summary.core.repo),
-            entry.summary.core.forge.as_deref(),
-            set,
-        )
-    });
-    let installing_set: HashSet<String> = store
-        .library
-        .installing_app_ids
+        .any(|key| store.library.installed_by_key(key).is_some());
+    let is_local_collected = aliases
         .iter()
-        .map(|s| normalize_id(s))
-        .collect();
-    let is_installing = has_id_alias_match(
-        &entry.summary.core.id,
-        Some(&entry.summary.core.owner),
-        Some(&entry.summary.core.repo),
-        entry.summary.core.forge.as_deref(),
-        &installing_set,
-    );
+        .any(|key| store.library.is_local_library_key(key));
+    let is_managed = store.library.installed_loaded.then_some(is_installed);
+    let is_installing = aliases
+        .iter()
+        .any(|key| store.library.installing_app_ids.contains(key));
 
     let maker_note = resolve_maker_note(entry, locale);
     let launched_label = format_launched_label(&entry.launched_at, now_ms, locale);

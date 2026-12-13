@@ -1,7 +1,7 @@
 //! 已装应用、更新与规则、收藏与关注、自维护草稿、OAuth 用户态、主机配额与设置快照状态域。
 
 use crate::i18n::Locale;
-use crate::stores::selectors::row_alias_keys;
+use crate::stores::selectors::{is_local_library_status, row_alias_keys};
 use crate::theme::{FontScale, ThemePreference, UiScale};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use yezi_core::db::CustomAppEntry;
@@ -204,6 +204,8 @@ impl AppSettings {
 pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
     pub(super) installed_revision: u64,
+    /// 原始 ID 与规范键共用首个匹配行，与按序查找一致。
+    installed_by_id: HashMap<String, usize>,
     pub installed_loaded: bool,
     pub install_load_error: Option<String>,
     pub installing_app_ids: HashSet<String>,
@@ -224,8 +226,12 @@ pub struct LibraryStore {
 
     /// `None` 表示尚未加载；`Some(vec)` 为后端 `custom_apps` 全量行（含已归档）。
     pub custom_app_entries: Option<Vec<CustomAppEntry>>,
+    /// 卡片防重复移入包含已归档别名，详情与广场分别只认未归档行和本地库成员。
+    custom_aliases: HashSet<String>,
+    unarchived_ids: HashSet<String>,
+    local_library_ids: HashSet<String>,
     /// 乐观移入抑制集（`AppEvent::CustomAppsChanged { app_id }` 时写入，重拉完成后清空）。
-    pub moved_in_ids: HashSet<String>,
+    moved_in_ids: HashSet<String>,
 
     pub oauth_user: Option<OAuthUser>,
     pub host_quotas: HashMap<String, HostQuotaEvent>,
@@ -239,33 +245,45 @@ impl LibraryStore {
 
     pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
         self.installed_apps = apps;
-        self.installed_revision = self.installed_revision.wrapping_add(1);
+        self.reindex_installed();
         self.installed_loaded = true;
         self.install_load_error = None;
     }
 
+    /// 取消纳管或卸载后重读失败时，剩余行的位置也会变化。
+    pub(crate) fn remove_installed_key(&mut self, key: &str) {
+        self.installed_apps
+            .retain(|app| canonical_lookup_id(&app.app_id) != key);
+        self.reindex_installed();
+    }
+
+    fn reindex_installed(&mut self) {
+        self.installed_revision = self.installed_revision.wrapping_add(1);
+        crate::frame_trace::count("build.installed");
+        self.installed_by_id.clear();
+        for (idx, app) in self.installed_apps.iter().enumerate() {
+            let key = canonical_lookup_id(&app.app_id);
+            self.installed_by_id
+                .entry(app.app_id.clone())
+                .or_insert(idx);
+            if !key.is_empty() && key != app.app_id {
+                self.installed_by_id.entry(key).or_insert(idx);
+            }
+        }
+    }
+
+    pub(crate) fn installed_by_key(&self, key: &str) -> Option<&InstalledApp> {
+        self.installed_apps.get(*self.installed_by_id.get(key)?)
+    }
+
     pub fn is_installed(&self, app_id: &str) -> bool {
         let key = canonical_lookup_id(app_id);
-        !key.is_empty()
-            && self
-                .installed_apps
-                .iter()
-                .any(|a| canonical_lookup_id(&a.app_id) == key)
+        !key.is_empty() && self.installed_by_id.contains_key(&key)
     }
 
     pub fn is_custom_or_moved_in(&self, app_id: &str) -> bool {
         let key = canonical_lookup_id(app_id);
-        if key.is_empty() {
-            return false;
-        }
-        if self.moved_in_ids.contains(&key) {
-            return true;
-        }
-        self.custom_app_entries
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .any(|e| canonical_lookup_id(&e.id) == key && !e.archived)
+        !key.is_empty() && (self.moved_in_ids.contains(&key) || self.unarchived_ids.contains(&key))
     }
 
     pub fn set_favorites_from_raw(&mut self, raw_ids: &[String]) {
@@ -345,50 +363,48 @@ impl LibraryStore {
     }
 
     pub fn set_custom_app_entries(&mut self, entries: Vec<CustomAppEntry>) {
+        crate::frame_trace::count("build.collected");
+        self.custom_aliases.clear();
+        self.unarchived_ids.clear();
+        self.local_library_ids.clear();
+        for entry in &entries {
+            self.custom_aliases.extend(row_alias_keys(
+                &entry.id,
+                Some(&entry.item.owner),
+                Some(&entry.item.repo),
+                None,
+            ));
+            if !entry.archived {
+                self.unarchived_ids.insert(canonical_lookup_id(&entry.id));
+                if is_local_library_status(Some(&entry.status)) {
+                    self.local_library_ids
+                        .insert(entry.item.id.trim().to_ascii_lowercase());
+                }
+            }
+        }
         self.custom_app_entries = Some(entries);
         self.moved_in_ids.clear();
     }
 
     pub fn note_optimistic_move_in(&mut self, raw_id: &str) {
-        for key in row_alias_keys(raw_id, None, None, None) {
-            self.moved_in_ids.insert(key);
-        }
+        self.moved_in_ids
+            .extend(row_alias_keys(raw_id, None, None, None));
     }
 
-    /// 全量草稿与乐观移入 ID 抑制集（供卡片隐藏重复「移入收录」按钮）。
-    pub fn custom_ids(&self) -> HashSet<String> {
-        crate::frame_trace::count("build.collected");
-        let mut out = self.moved_in_ids.clone();
-        if let Some(entries) = &self.custom_app_entries {
-            for e in entries {
-                for key in row_alias_keys(
-                    &e.id,
-                    Some(e.item.owner.as_str()),
-                    Some(e.item.repo.as_str()),
-                    None,
-                ) {
-                    out.insert(key);
-                }
-            }
-        }
-        out
+    pub(crate) fn rollback_move_in(&mut self, key: &str) {
+        self.moved_in_ids.remove(key);
     }
 
-    pub fn installed_id_set(&self) -> HashSet<String> {
-        crate::frame_trace::count("build.installed");
-        let mut out = HashSet::new();
-        for inst in &self.installed_apps {
-            out.insert(inst.app_id.clone());
-            let norm = canonical_lookup_id(&inst.app_id);
-            if !norm.is_empty() {
-                out.insert(norm);
-            }
-        }
-        out
+    pub fn is_moving_in(&self, key: &str) -> bool {
+        self.moved_in_ids.contains(key)
     }
 
-    pub fn visible_managed_id_set(&self) -> Option<HashSet<String>> {
-        self.installed_loaded.then(|| self.installed_id_set())
+    pub fn has_custom_id(&self, key: &str) -> bool {
+        self.custom_aliases.contains(key) || self.moved_in_ids.contains(key)
+    }
+
+    pub fn is_local_library_key(&self, key: &str) -> bool {
+        self.local_library_ids.contains(key)
     }
 
     pub fn upsert_host_quota(&mut self, ev: HostQuotaEvent) {
