@@ -300,12 +300,14 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     });
 
     report("S3.detail");
+    const BADGE: &str = "https://img.shields.io/badge/YeZi-demo-111111";
+    const CENTER: &str = "https://example.invalid/center.png";
     const IMAGE: &str = "https://example.invalid/fixture.png";
     detail.update(&mut window, |modal, cx| {
         let detail = AppDetail {
             core: make_summary(&app_id, &["windows"]).core,
             readme_markdown: format!(
-                "![Image]({IMAGE})\n\n{}",
+                "![Image]({IMAGE})\n\n![badge]({BADGE})\n\n<p align=\"center\"><img src=\"{CENTER}\" /></p>\n\n{}",
                 "## Section\n\nSample text.\n\n".repeat(256)
             ),
             readme_variants: None,
@@ -322,22 +324,53 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     let image =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons/32x32.png");
     assert!(image.is_file());
-    cx.update(|cx| {
-        AssetImageCache::try_global(cx)
-            .unwrap()
-            .update(cx, |cache, cx| {
-                cache.publish_cached(IMAGE, image, cx);
-            });
-    });
-    draw(&mut window);
-
+    for _ in 0..10 {
+        detail.update(&mut window, |_, cx| cx.notify());
+        draw(&mut window);
+    }
     if frame_trace::enabled() {
-        assert!(frame_trace::value("observe.asset") > 0);
-        assert!(frame_trace::value("scan.readme") > 0);
-        assert_eq!(frame_trace::value("build.installed_row"), 0);
-        assert_eq!(frame_trace::value("derive.sidebar"), 0);
+        assert_eq!(frame_trace::value("scan.readme"), 0);
+        assert!(frame_trace::value("render.modal") >= 10);
+    }
+    report("S3.stable");
+    for url in [
+        "https://example.invalid/unrelated.png",
+        IMAGE,
+        BADGE,
+        CENTER,
+    ] {
+        cx.update(|cx| {
+            AssetImageCache::try_global(cx)
+                .unwrap()
+                .update(cx, |cache, cx| {
+                    cache.publish_cached(url, image.clone(), cx);
+                });
+        });
+        draw(&mut window);
+        if frame_trace::enabled() {
+            assert_eq!(
+                frame_trace::value("observe.asset") > 0,
+                !url.ends_with("unrelated.png")
+            );
+            assert_eq!(frame_trace::value("scan.readme"), 0);
+            assert_eq!(frame_trace::value("build.installed_row"), 0);
+            assert_eq!(frame_trace::value("derive.sidebar"), 0);
+        }
+    }
+    if frame_trace::enabled() {
+        assert!(frame_trace::value("image.resolved") >= 3);
     }
     report("S3.image");
+    for _ in 0..10 {
+        detail.update(&mut window, |_, cx| cx.notify());
+        draw(&mut window);
+    }
+    if frame_trace::enabled() {
+        assert_eq!(frame_trace::value("scan.readme"), 0);
+        assert_eq!(frame_trace::value("image.background_read"), 0);
+        assert!(frame_trace::value("image.resolved") >= 30);
+    }
+    report("S3.warm");
     let id = toasts.update(&mut window, |s, cx| s.show_info("Test", cx));
     draw(&mut window);
     frame_trace::reset();
@@ -510,8 +543,8 @@ fn cached_shell_reacts_to_appearance_and_collapse_with_toast_visible(cx: &mut Te
     shell.read_with(&window, |s, cx| {
         assert!(s.sidebar().read(cx).is_collapsed());
         let area = s.view_shell().read(cx).scroll_handle().bounds();
-        assert_eq!(area.origin, point(px(56.), px(40.)));
-        assert_eq!(area.size, size(px(1064.), px(760.)));
+        assert_eq!(area.origin, point(px(70.), px(50.)));
+        assert_eq!(area.size, size(px(1050.), px(750.)));
     });
 }
 
@@ -898,4 +931,646 @@ fn pagination_and_toast_emit_events_without_store_changes(cx: &mut TestAppContex
     assert_eq!(frame_trace::value("notify.store"), 0);
     assert_eq!(frame_trace::value("observe.sidebar"), 0);
     assert_eq!(frame_trace::value("derive.modal_stack"), 0);
+}
+
+fn check_viewport(window: &mut VisualTestContext, shell: &Entity<MainShellView>, count: usize) {
+    let view = shell.read_with(window, |s, _| s.view_shell().clone());
+    frame_trace::enable_for_test();
+    for pos in [0., 0.5, 1., 0.5] {
+        view.update(window, |v, cx| {
+            v.set_scroll_y(f32::from(v.scroll_handle().max_offset().y) * pos);
+            cx.notify();
+        });
+        draw(window);
+        frame_trace::reset();
+        let built = crate::views::viewport::record(|| {
+            window.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        });
+        let start = built.first().expect("visible row");
+        let last = built.last().unwrap();
+        eprintln!(
+            "S4 {count} at {pos}: {} rows {}..{} cols={} clip={:?}",
+            built.len(),
+            start.start,
+            last.start,
+            start.cols,
+            start.clip
+        );
+        assert_eq!(start.count, count);
+        let callbacks = frame_trace::value("build.card")
+            + frame_trace::value("build.installed_row")
+            + frame_trace::value("build.task");
+        assert_eq!(
+            callbacks as usize,
+            built
+                .iter()
+                .map(|r| r.cols.min(r.count - r.start))
+                .sum::<usize>()
+        );
+
+        assert!(
+            built.len()
+                <= 1 + (f32::from(start.clip.size.height)
+                    / f32::from(
+                        built
+                            .iter()
+                            .map(|b| b.height)
+                            .min_by(|a, b| a.partial_cmp(b).unwrap())
+                            .unwrap()
+                    ))
+                .ceil() as usize
+        );
+        assert!(start.clip.size.height <= px(860.));
+        for row in &built {
+            assert!(
+                row.y < row.clip.bottom() && row.y + row.height > row.clip.top(),
+                "{row:?}"
+            );
+        }
+        for pair in built.windows(2) {
+            if pair[1].start == 0 {
+                assert!(pair[0].y + pair[0].height <= pair[1].y);
+                continue;
+            }
+            assert_eq!(pair[0].start + pair[0].cols, pair[1].start);
+            assert!((pair[0].y + pair[0].height - pair[1].y).abs() < px(1.));
+        }
+        if pos == 0. {
+            assert_eq!(start.start, 0);
+        }
+        if pos == 1. {
+            assert!(last.start + last.cols >= count);
+            assert!(
+                last.y + last.height <= last.clip.bottom() + px(1.),
+                "{last:?}"
+            );
+        }
+        if pos == 0.5 {
+            assert!(start.start > 0 || last.start < count - 1);
+        }
+    }
+    if count >= 500 {
+        use crate::theme::{FontScale, ThemePreference, UiScale};
+        for (scale, font) in [
+            (UiScale::Scale125, FontScale::Standard),
+            (UiScale::Scale150, FontScale::Large),
+            (UiScale::Scale100, FontScale::Standard),
+        ] {
+            window.update(|w, cx| {
+                theme::apply_theme_settings(ThemePreference::Light, scale, font, Some(w), cx)
+            });
+            draw(window);
+            let built = crate::views::viewport::record(|| {
+                window.update(|w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+            });
+            assert!(
+                !built.is_empty() && built.len() <= 17,
+                "{scale:?} {built:?}"
+            );
+            assert!(built
+                .iter()
+                .any(|b| b.start > count / 3 && b.start < count * 2 / 3
+                    || b.start < 16
+                    || b.start > count - 16));
+            if scale == UiScale::Scale150 {
+                let mid = view.read_with(window, |v, _| v.current_scroll_y());
+                view.update(window, |v, cx| {
+                    v.set_scroll_y(f32::from(v.scroll_handle().max_offset().y));
+                    cx.notify();
+                });
+                draw(window);
+                let tail = crate::views::viewport::record(|| {
+                    window.update(|w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                });
+                let last = tail.last().unwrap();
+                assert!(last.start + last.cols >= count, "{last:?}");
+                view.update(window, |v, cx| {
+                    v.set_scroll_y(mid);
+                    cx.notify();
+                });
+                draw(window);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn view_shell_production_rows(cx: &mut TestAppContext) {
+    use crate::views::{
+        categories::CategoriesView, latest::LatestView, trends::TrendsView, ViewRoute,
+    };
+    use gpui::IntoElement;
+    use yezi_core::trends::models::{TrendBoardResponse, TrendBoardStatus, TrendRepoItem};
+    let (mut window, store, shell) = main_window(cx, ViewType::Latest);
+    for count in [400, 1000] {
+        let apps: Vec<_> = (0..count)
+            .map(|i| make_summary(&format!("acme/app{i}"), &["windows"]))
+            .collect();
+        for route in [ViewRoute::Latest, ViewRoute::Categories, ViewRoute::Trends] {
+            store.update(&mut window, |s, cx| {
+                s.catalog.set_full_catalog_apps(apps.clone());
+                s.navigate(route.view_type(), cx);
+                cx.notify();
+            });
+            draw(&mut window);
+            let list: gpui::AnyView = window.update(|window, cx| match route {
+                ViewRoute::Latest => cx
+                    .new(|cx| {
+                        let mut v = LatestView::new(store.clone(), window, cx);
+                        v.seed_rows(apps.clone());
+                        v
+                    })
+                    .into(),
+                ViewRoute::Categories => cx
+                    .new(|cx| {
+                        let mut v = CategoriesView::new(store.clone(), window, cx);
+                        v.seed_rows(apps.iter().map(|a| a.core.id.clone()).collect());
+                        v
+                    })
+                    .into(),
+                _ => cx
+                    .new(|cx| {
+                        let mut v = TrendsView::new(store.clone(), cx);
+                        v.set_test_response(
+                            TrendBoardResponse {
+                                repos: apps
+                                    .iter()
+                                    .map(|a| TrendRepoItem {
+                                        id: a.core.id.clone(),
+                                        name: a.core.name.clone(),
+                                        repo: a.core.name.clone(),
+                                        owner: "acme".to_owned(),
+                                        stars: 1000,
+                                        stars_gained: Some(8),
+                                        forks: None,
+                                        description: None,
+                                        url: None,
+                                    })
+                                    .collect(),
+                                status: TrendBoardStatus::Ok,
+                                error_kind: None,
+                                stale: false,
+                            },
+                            cx,
+                        );
+                        v
+                    })
+                    .into(),
+            });
+            let page = list.clone();
+            shell.update(&mut window, |s, cx| {
+                s.register_view_route(route, move |_, _, _| list.clone().into_any_element());
+                s.view_shell().update(cx, |_, cx| cx.notify());
+            });
+            eprintln!("S4 {route:?}");
+            check_viewport(&mut window, &shell, count);
+            let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+            let saved = view.read_with(&window, |s, _| s.current_scroll_y());
+            store.update(&mut window, |s, cx| s.navigate(ViewType::Installed, cx));
+            draw(&mut window);
+            store.update(&mut window, |s, cx| s.navigate(route.view_type(), cx));
+            draw(&mut window);
+            // 分类按路由约定返回大厅。重入同一分类、最新入库重新收到分页结果后恢复偏移。
+            match route {
+                ViewRoute::Latest => {
+                    page.downcast::<LatestView>()
+                        .unwrap()
+                        .update(&mut window, |v, cx| {
+                            v.seed_rows(apps.clone());
+                            cx.notify();
+                        })
+                }
+                ViewRoute::Categories => {
+                    page.downcast::<CategoriesView>()
+                        .unwrap()
+                        .update(&mut window, |v, cx| {
+                            v.seed_rows(apps.iter().map(|a| a.core.id.clone()).collect());
+                            cx.notify();
+                        })
+                }
+                _ => {}
+            }
+            draw(&mut window);
+            let returned = crate::views::viewport::record(|| {
+                window.update(|w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+            });
+            assert!(!returned.is_empty() && returned.len() <= 17);
+            assert!((view.read_with(&window, |s, _| s.current_scroll_y()) - saved).abs() <= 1.);
+        }
+    }
+}
+
+#[gpui::test]
+fn view_shell_search_sections(cx: &mut TestAppContext) {
+    use crate::views::{search::SearchResultsView, ViewRoute};
+    use gpui::IntoElement;
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    for total in [400, 1000] {
+        for (local, online) in [(total, 0), (0, total), (total / 2, total / 2)] {
+            let rows = |n| {
+                (0..n)
+                    .map(|i| make_summary(&format!("search/app{i}"), &["windows"]))
+                    .collect()
+            };
+            store.update(&mut window, |s, cx| {
+                s.set_search_query("search", cx);
+                s.set_search_local_apps(rows(local), cx);
+                s.set_online_apps(rows(online), cx);
+                s.search.online_search_performed = online > 0;
+            });
+            let list = window.update(|window, cx| {
+                cx.new(|cx| {
+                    let mut v = SearchResultsView::new(store.clone(), window, cx);
+                    v.expand_for_test();
+                    v
+                })
+            });
+            shell.update(&mut window, |s, cx| {
+                s.register_view_route(ViewRoute::HomeSearch, move |_, _, _| {
+                    list.clone().into_any_element()
+                });
+                s.view_shell().update(cx, |_, cx| cx.notify());
+            });
+            check_viewport(&mut window, &shell, local.max(online));
+            if local == 0 {
+                store.update(&mut window, |s, cx| {
+                    s.search.online_error = Some(crate::stores::OnlineSearchErrorKind::Network);
+                    cx.notify();
+                });
+                let content = shell.read_with(&window, |s, _| s.view_shell().clone());
+                content.update(&mut window, |v, cx| {
+                    v.set_scroll_y(0.);
+                    cx.notify();
+                });
+                draw(&mut window);
+                assert!(window
+                    .debug_bounds("online-retry")
+                    .is_some_and(|b| b.bottom() <= px(860.)));
+            }
+            let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+            store.update(&mut window, |s, cx| {
+                s.submit_catalog_search("other".into(), cx)
+            });
+            draw(&mut window);
+            assert_eq!(view.read_with(&window, |s, _| s.current_scroll_y()), 0.);
+            assert!(store.read_with(&window, |s, _| s.catalog.online_apps.is_empty()));
+        }
+    }
+}
+
+#[gpui::test]
+fn view_shell_manage_rows(cx: &mut TestAppContext) {
+    use crate::views::{
+        installed::{manage_model::InstalledFilterTabId, InstalledView},
+        ViewRoute,
+    };
+    use gpui::IntoElement;
+    let (mut window, store, shell) = main_window(cx, ViewType::Installed);
+    let list = window.update(|w, cx| cx.new(|cx| InstalledView::new(store.clone(), w, cx)));
+    let route = list.clone();
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(ViewRoute::Installed, move |_, _, _| {
+            route.clone().into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
+    });
+    for count in [400, 1000] {
+        store.update(&mut window, |s, cx| {
+            s.library.update_rules.clear();
+            s.catalog.set_full_catalog_apps(
+                (0..count)
+                    .map(|i| make_summary(&format!("acme/app{i}"), &["windows"]))
+                    .collect(),
+            );
+            s.library.set_installed_apps(
+                (0..count)
+                    .map(|i| {
+                        let mut app = make_installed(&format!("acme/app{i}"), "portable");
+                        app.version_source = VersionSource::Manual;
+                        app
+                    })
+                    .collect(),
+            );
+            for i in 0..count {
+                s.handle_core_event(&progress(&format!("acme/app{i}"), 10), cx);
+            }
+            cx.notify();
+        });
+        for tab in [InstalledFilterTabId::All, InstalledFilterTabId::Downloads] {
+            list.update(&mut window, |v, cx| v.set_active_tab(tab, cx));
+            eprintln!("S4 {tab:?}");
+            check_viewport(&mut window, &shell, count);
+            if count == 1000 {
+                use gpui::Modifiers;
+                let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+                let click = |window: &mut VisualTestContext, id| {
+                    let bounds = window
+                        .debug_bounds(id)
+                        .unwrap_or_else(|| panic!("missing {id}"));
+                    window.simulate_click(bounds.center(), Modifiers::none());
+                    draw(window);
+                };
+                let scroll = |window: &mut VisualTestContext, y| {
+                    view.update(window, |v, cx| {
+                        v.set_scroll_y(y);
+                        cx.notify();
+                    });
+                    draw(window);
+                };
+                frame_trace::enable_for_test();
+                if tab == InstalledFilterTabId::All {
+                    let y = view.read_with(&window, |v, _| v.current_scroll_y());
+                    let id = "acme/app500";
+                    let mut update = make_update(id);
+                    store.update(&mut window, |s, cx| {
+                        s.handle_core_event(&CoreEvent::UpdateItemFound(update.clone()), cx)
+                    });
+                    draw(&mut window);
+                    let before = window.debug_bounds("installed-acme/app500").unwrap();
+                    click(&mut window, "row-log-acme/app500");
+                    let log = window.debug_bounds("installed-acme/app501").unwrap();
+                    assert!(log.top() > before.bottom());
+                    update.changelog = "line\n\n".repeat(10);
+                    store.update(&mut window, |s, cx| {
+                        s.handle_core_event(&CoreEvent::UpdateItemFound(update), cx)
+                    });
+                    draw(&mut window);
+                    assert_eq!(
+                        window.debug_bounds("installed-acme/app500").unwrap().top(),
+                        before.top()
+                    );
+                    click(&mut window, "row-log-acme/app500");
+                    click(&mut window, "ver-edit-acme/app500");
+                    window.simulate_keystrokes("ctrl-a 9");
+                    draw(&mut window);
+                    let editor = list.read_with(&window, |v, _| v.editor().unwrap());
+                    assert_eq!(
+                        editor.read_with(&window, |e, cx| e.draft(cx).to_string()),
+                        "9"
+                    );
+                    list.update(&mut window, |v, cx| v.confirm_for_test("acme/app501", cx));
+                    assert!(list.read_with(&window, |v, _| v.confirming() == Some("acme/app501")));
+                    scroll(&mut window, 0.);
+                    assert!(window.debug_bounds("inline-version").is_none());
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_secs(5));
+                    scroll(&mut window, y);
+                    assert!(list.read_with(&window, |v, _| v.confirming().is_none()));
+                    assert_eq!(frame_trace::value("submit.version"), 0);
+                    assert_eq!(
+                        editor.read_with(&window, |e, cx| (
+                            e.app_id().to_owned(),
+                            e.draft(cx).to_string()
+                        )),
+                        (id.to_owned(), "9".to_owned())
+                    );
+                    click(&mut window, "inline-version");
+                    window.simulate_keystrokes("enter");
+                    draw(&mut window);
+                    assert_eq!(frame_trace::value("submit.version"), 1);
+                    click(&mut window, "ver-edit-acme/app500");
+                    window.simulate_keystrokes("ctrl-a 8 escape");
+                    draw(&mut window);
+                    assert!(list.read_with(&window, |v, _| v.editor().is_none()));
+                    assert_eq!(frame_trace::value("submit.version"), 1);
+                    let first = crate::views::viewport::record(|| {
+                        window.update(|w, cx| {
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                        })
+                    })[0];
+                    list.update(&mut window, |v, cx| v.toggle_sort(cx));
+                    draw(&mut window);
+                    let sorted = crate::views::viewport::record(|| {
+                        window.update(|w, cx| {
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                        })
+                    })[0];
+                    assert!((sorted.y - first.y).abs() <= px(1.));
+                    list.read_with(&window, |v, _| {
+                        assert_eq!(
+                            v.visible_id(sorted.start),
+                            format!("acme/app{}", first.start)
+                        )
+                    });
+                } else {
+                    store.update(&mut window, |s, cx| {
+                        s.handle_core_event(&progress("acme/app500", 20), cx)
+                    });
+                    draw(&mut window);
+                    assert_eq!(frame_trace::value("derive.manage"), 0);
+                    click(&mut window, "cancel-acme/app500");
+                    store.read_with(&window, |s, _| {
+                        assert!(s.downloads.get("acme/app500").unwrap().is_cancelling);
+                        assert!(!s.downloads.get("acme/app501").unwrap().is_cancelling);
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn view_shell_favorites_grid(cx: &mut TestAppContext) {
+    use crate::views::{
+        favorites::{FavoritesTab, FavoritesView},
+        ViewRoute,
+    };
+    use gpui::IntoElement;
+    let (mut window, store, shell) = main_window(cx, ViewType::Favorites);
+    let list = window.update(|w, cx| cx.new(|cx| FavoritesView::new(store.clone(), w, cx)));
+    let route = list.clone();
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(ViewRoute::Favorites, move |_, _, _| {
+            route.clone().into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
+    });
+    let feed = list.read_with(&window, |v, _| v.feed());
+    for count in [400, 1000] {
+        let apps: Vec<_> = (0..count)
+            .map(|i| make_summary(&format!("acme/app{i:04}"), &["windows"]))
+            .collect();
+        store.update(&mut window, |s, cx| {
+            s.library.favorite_ids = apps.iter().map(|a| a.core.id.clone()).collect();
+            s.library.watched_ids = s.library.favorite_ids.clone();
+            s.catalog.set_full_catalog_apps(apps.clone());
+            cx.notify();
+        });
+        feed.update(&mut window, |v, cx| {
+            v.set_test_rows("user:tester", apps, false, cx)
+        });
+        for tab in [
+            FavoritesTab::Local,
+            FavoritesTab::Watched,
+            FavoritesTab::Starred,
+        ] {
+            list.update(&mut window, |v, cx| v.set_tab(tab, cx));
+            eprintln!("S4 {tab:?}");
+            check_viewport(&mut window, &shell, count);
+        }
+    }
+    list.update(&mut window, |v, cx| v.set_tab(FavoritesTab::Local, cx));
+    store.update(&mut window, |s, cx| {
+        s.library.favorite_ids.remove("acme/app0000");
+        cx.notify();
+    });
+    draw(&mut window);
+    for (width, cols) in [
+        (799., 2),
+        (439., 1),
+        (800., 4),
+        (439., 1),
+        (440., 2),
+        (800., 4),
+    ] {
+        window.simulate_resize(size(px(width + 268.), px(860.)));
+        draw(&mut window);
+        let rows = crate::views::viewport::record(|| {
+            window.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        });
+        assert_eq!(rows[0].cols, cols, "width={width}");
+        assert_eq!(rows[0].count, 999);
+        assert!((460..520).contains(&rows[0].start), "{rows:?}");
+    }
+    check_viewport(&mut window, &shell, 999);
+    let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+    view.update(&mut window, |v, cx| {
+        v.set_scroll_y(0.);
+        cx.notify();
+    });
+    draw(&mut window);
+    let card = window.debug_bounds("featured-acme/app0001").unwrap();
+    window.simulate_click(card.center(), gpui::Modifiers::none());
+    draw(&mut window);
+    assert!(shell.read_with(&window,|s,cx|matches!(s.modal_stack(cx).last(),Some(OpenModal::AppDetail{app_id,..}) if app_id=="acme/app0001")));
+    window.simulate_keystrokes("escape");
+    list.update(&mut window, |v, cx| v.set_tab(FavoritesTab::Watched, cx));
+    store.update(&mut window, |s, cx| {
+        s.library.push_watch_notification(WatchUpdatedPayload {
+            app_id: "acme/app0002".into(),
+            version: "v2".into(),
+        });
+        cx.notify();
+    });
+    draw(&mut window);
+    let with_notice = window.debug_bounds("featured-acme/app0001").unwrap().top();
+    store.update(&mut window, |s, cx| {
+        s.library.watch_notifications.clear();
+        cx.notify();
+    });
+    draw(&mut window);
+    assert!(window.debug_bounds("featured-acme/app0001").unwrap().top() < with_notice);
+    let key = crate::stores::self_query_key("Alice");
+    feed.update(&mut window, |v, cx| {
+        v.set_test_rows(
+            key,
+            vec![make_summary("private/repo", &["windows"])],
+            true,
+            cx,
+        )
+    });
+    list.update(&mut window, |v, cx| v.set_tab(FavoritesTab::Starred, cx));
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&CoreEvent::OAuthExpired, cx)
+    });
+    draw(&mut window);
+    assert!(feed.read_with(&window, |v, _| v.rows().is_empty()));
+    assert!(window.debug_bounds("featured-private/repo").is_none());
+}
+
+#[gpui::test]
+fn s5_scaled_controls(cx: &mut TestAppContext) {
+    use crate::components::CountBadge;
+    use crate::theme::{FontScale, ThemePreference, UiScale};
+    use gpui::{Focusable as _, IntoElement, Modifiers, ParentElement as _};
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(crate::views::ViewRoute::Featured, |_, _, _| {
+            gpui_component::h_flex()
+                .child(CountBadge::new(0))
+                .child(CountBadge::new(999))
+                .child(CountBadge::new(1000))
+                .into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
+    });
+    for (ui, font, width) in [
+        (UiScale::Scale100, FontScale::Standard, 1280.),
+        (UiScale::Scale125, FontScale::Standard, 1120.),
+        (UiScale::Scale150, FontScale::Large, 925.),
+    ] {
+        window.simulate_resize(size(px(width), px(860.)));
+        for (locale, mode) in [
+            (Locale::ZhCn, ThemePreference::Light),
+            (Locale::EnUs, ThemePreference::Dark),
+        ] {
+            let dpi = window.update(|w, cx| {
+                Locale::set(cx, locale);
+                theme::apply_theme_settings(mode, ui, font, Some(w), cx);
+                w.scale_factor()
+            });
+            draw(&mut window);
+            let badge = window.debug_bounds("badge-1000").unwrap();
+            let search = window.debug_bounds("titlebar-search-box").unwrap();
+            let lang = window.debug_bounds("titlebar-lang-toggle").unwrap();
+            let toggle = window.debug_bounds("titlebar-sidebar-toggle").unwrap();
+            assert!(search.size.width >= px(200.), "{search:?}");
+            assert!(
+                toggle.right() < search.left()
+                    && search.right() <= lang.left()
+                    && lang.right() <= px(width)
+            );
+            assert!(badge.size.width > window.debug_bounds("badge-999").unwrap().size.width);
+            assert!(window.debug_bounds("badge-0").unwrap().size.width >= badge.size.height);
+            assert!((badge.size.height - px(18. * ui.factor() * font.factor())).abs() <= px(1.));
+            window.simulate_click(search.center(), Modifiers::none());
+            draw(&mut window);
+            window.update(|w, cx| {
+                let input = shell.read(cx).titlebar().read(cx).search_input();
+                assert!(input.read(cx).focus_handle(cx).is_focused(w));
+            });
+            window.simulate_keystrokes("escape");
+            store.update(&mut window, |s, cx| {
+                s.open_modal(
+                    OpenModal::ShareBadge {
+                        app_id: "acme/app3".into(),
+                    },
+                    cx,
+                )
+            });
+            draw(&mut window);
+            let button = window.debug_bounds("share-done").unwrap();
+            eprintln!("S5 {ui:?} {font:?} {locale:?} dpi={dpi} badge={badge:?} search={search:?} done={button:?}");
+            assert!(button.bottom() <= px(860.) && button.right() <= px(width));
+            window.simulate_click(button.center(), Modifiers::none());
+            draw(&mut window);
+            let collapsed = shell.read_with(&window, |s, cx| {
+                assert!(!s.has_open_modal(cx));
+                s.sidebar().read(cx).is_collapsed()
+            });
+            window.simulate_click(toggle.center(), Modifiers::none());
+            draw(&mut window);
+            assert_ne!(
+                collapsed,
+                shell.read_with(&window, |s, cx| s.sidebar().read(cx).is_collapsed())
+            );
+        }
+    }
 }

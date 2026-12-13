@@ -170,7 +170,7 @@ impl Render for MainShellView {
                 self.titlebar.clone().cached(
                     StyleRefinement::default()
                         .w_full()
-                        .h(gpui::px(TITLEBAR_HEIGHT))
+                        .h(theme.control(TITLEBAR_HEIGHT))
                         .flex_shrink_0(),
                 ),
             )
@@ -183,7 +183,7 @@ impl Render for MainShellView {
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
-                                .w(sidebar_width)
+                                .w(sidebar_width * theme.ui_scale.factor())
                                 .h_full()
                                 .flex_shrink_0(),
                         ),

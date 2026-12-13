@@ -18,7 +18,8 @@ use yezi_core::models::AppSummary;
 
 pub struct OnlineSectionProps<'a> {
     pub app_store: &'a Entity<AppStore>,
-    pub online_filtered_apps: &'a [AppSummary],
+    pub online_filtered_apps: std::rc::Rc<Vec<AppSummary>>,
+    pub view: gpui::WeakEntity<super::SearchResultsView>,
     pub raw_online_count: usize,
     pub is_searching_local: bool,
     pub is_searching_online: bool,
@@ -81,6 +82,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         let store_r = store_retry.clone();
         banner.action(
             Button::new("search-online-error-retry")
+                .debug_selector(|| "online-retry".into())
                 .secondary()
                 .xsmall()
                 .compact()
@@ -91,26 +93,34 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         )
     });
 
-    let cards: Vec<AnyElement> = props
-        .online_filtered_apps
-        .iter()
-        .enumerate()
-        .map(|(ix, app)| {
-            let store_move = props.app_store.clone();
+    let search = &props.app_store.read(cx).search;
+    let page = search.online_page;
+    let seq = search.search_seq;
+    let view = props.view;
+    let apps = props.online_filtered_apps;
+    let store = props.app_store.clone();
+    let keys = apps.clone();
+    let cards =
+        crate::components::AppRowList::new("search-online", visible_count, move |ix, _, cx| {
+            let app = &apps[ix];
+            let store_move = store.clone();
             AppCard::new(
-                SharedString::from(format!("search-online-{ix}-{}", app.core.id)),
+                SharedString::from(format!(
+                    "search-online-{}",
+                    yezi_core::forge::canonical_lookup_id(&app.core.id)
+                )),
                 app.clone(),
             )
             .variant(AppCardVariant::CompactRow)
-            .bind_app_store(props.app_store.clone(), cx)
+            .bind_app_store(store.clone(), cx)
             .on_move_in(move |summary, _, cx| {
                 store_move.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
             })
-            .into_any_element()
         })
-        .collect();
+        .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
+        .sizing_behavior(gpui::ListSizingBehavior::Infer);
 
-    let empty_or_trigger = (cards.is_empty() && !props.is_searching_online).then(|| {
+    let empty_or_trigger = (visible_count == 0 && !props.is_searching_online).then(|| {
         if props.raw_online_count > 0 {
             return FilterEmptyState::new(
                 "search-online-filter-reset",
@@ -208,7 +218,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             }))
     });
 
-    let footer_controls = (!cards.is_empty()).then(|| {
+    let footer_controls = (visible_count > 0).then(|| {
         if props.online_has_more {
             let busy = props.is_searching_online || props.is_loading_online_more;
             let status_hint = if busy {
@@ -258,12 +268,19 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                 )
                 .child(
                     Button::new("search-online-load-more")
+                        .debug_selector(|| "online-more".into())
                         .secondary()
                         .small()
                         .disabled(busy)
                         .label(btn_label)
                         .on_click(move |_, _, cx| {
-                            load_more_online(&store_more, cx);
+                            let search = &store_more.read(cx).search;
+                            if search.online_page == page && search.search_seq == seq {
+                                let _ = view.update(cx, |this, _| {
+                                    this.last_pull_at = Some(std::time::Instant::now())
+                                });
+                                load_more_online(&store_more, cx);
+                            }
                         }),
                 )
                 .into_any_element()
@@ -311,9 +328,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                 }),
         )
         .when_some(error_banner, |this, b| this.child(b))
-        .when(!cards.is_empty(), |this| {
-            this.child(v_flex().w_full().gap(px(4.0)).children(cards))
-        })
+        .when(visible_count > 0, |this| this.child(cards))
         .when_some(empty_or_trigger, |this, el| this.child(el))
         .when_some(loading_skeleton, |this, skel| this.child(skel))
         .when_some(footer_controls, |this, footer| this.child(footer))

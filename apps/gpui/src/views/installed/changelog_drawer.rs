@@ -7,7 +7,7 @@ use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, SharedString, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -15,6 +15,7 @@ use yezi_core::models::UpdateItem;
 
 pub fn render_changelog_drawer(
     update: &UpdateItem,
+    body: super::MarkdownDocument,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -29,7 +30,6 @@ pub fn render_changelog_drawer(
             ("latest", update.latest_version.as_str()),
         ],
     );
-    let body = update.changelog.trim().to_string();
 
     v_flex()
         .id(SharedString::from(format!(
@@ -95,8 +95,6 @@ pub fn render_changelog_drawer(
                         update.app_id
                     )))
                     .w_full()
-                    .max_h(px(320.0))
-                    .overflow_y_scroll()
                     .child(
                         MarkdownView::new(
                             SharedString::from(format!("changelog-md-{}", update.app_id)),

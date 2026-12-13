@@ -14,7 +14,10 @@ impl Render for StarredFeed {
             .library
             .active_login()
             .map(str::to_owned);
-        let filtered_rows = self.filtered_rows(cx);
+        if self.visible.is_none() {
+            self.visible = Some(std::rc::Rc::new(self.filtered_rows(cx)));
+        }
+        let filtered_rows = self.visible.as_ref().unwrap().clone();
         let total_loaded = self.rows.len();
         let filtered_count = starred_footer_count(&filtered_rows);
 
@@ -22,24 +25,6 @@ impl Render for StarredFeed {
             let store = self.app_store.read(cx);
             favoritable_cataloged_ids(&filtered_rows, &store.library.favorite_ids).len()
         };
-        let cards: Vec<AnyElement> = filtered_rows
-            .iter()
-            .enumerate()
-            .map(|(ix, app)| {
-                let store_move = self.app_store.clone();
-                AppCard::new(
-                    SharedString::from(format!("starred-card-{ix}-{}", app.core.id)),
-                    app.clone(),
-                )
-                .variant(AppCardVariant::FeaturedCard)
-                .bind_app_store(self.app_store.clone(), cx)
-                .on_move_in(move |summary, _, cx| {
-                    store_move.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
-                })
-                .into_any_element()
-            })
-            .collect();
-
         let store_login_nav = self.app_store.clone();
         let store_reset_plat = self.app_store.clone();
 
@@ -207,7 +192,13 @@ impl Render for StarredFeed {
                                     })),
                             ),
                     )
-                    .child(FeaturedCardGrid::new("starred-feed-grid", cards))
+                    .child(super::super::card_grid(
+                        filtered_rows,
+                        "starred-feed-grid",
+                        self.app_store.clone(),
+                        true,
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .w_full()

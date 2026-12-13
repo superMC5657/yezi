@@ -123,14 +123,14 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
         let palette = &theme.palette;
 
         let track_h = match self.size {
-            SegmentedSize::Default => px(34.0),
-            SegmentedSize::Compact => px(30.0),
+            SegmentedSize::Default => theme.control(34.0),
+            SegmentedSize::Compact => theme.control(30.0),
         };
         let track_pad = match self.size {
             SegmentedSize::Default => px(3.0),
             SegmentedSize::Compact => px(1.0),
         };
-        let item_h = px(26.0);
+        let item_h = theme.control(26.0);
         let (track_bg, track_border, track_radius) = match self.variant {
             SegmentedVariant::Default => (palette.bg_input, palette.border_default, theme.radii.md),
             SegmentedVariant::Inset => {
@@ -144,7 +144,8 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
         h_flex()
             .id(self.id.clone())
             .items_center()
-            .h(track_h)
+            .min_h(track_h)
+            .flex_wrap()
             .p(track_pad)
             .gap(px(if self.variant == SegmentedVariant::Inset {
                 0.0

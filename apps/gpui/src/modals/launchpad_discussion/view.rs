@@ -149,7 +149,7 @@ impl LaunchpadDiscussionModal {
 
         let md = MarkdownView::new(
             SharedString::from(format!("lp-cmt-md-{}", comment.id)),
-            comment.body.clone(),
+            self.documents[&comment.id].clone(),
         )
         .repo_context(repo_ctx.clone())
         .when_some(asset_cache.cloned(), |v, cache| v.asset_cache(cache))
@@ -422,10 +422,10 @@ impl Render for LaunchpadDiscussionModal {
                 .p(px(20.0))
                 .child(StatusBanner::new(NoticeTone::Error, err))
                 .into_any_element()
-        } else if let Some(detail) = self.detail.clone() {
+        } else if let Some(detail) = self.detail.as_ref() {
             let topic_upvoted = detail.viewer_has_upvoted;
             let locked = detail.locked;
-            let topic_md = MarkdownView::new("lp-topic-body", detail.body.clone())
+            let topic_md = MarkdownView::new("lp-topic-body", self.documents[&detail.id].clone())
                 .repo_context(repo_ctx.clone())
                 .when_some(asset_cache.clone(), |v, c| v.asset_cache(c))
                 .scrollable(false);

@@ -256,12 +256,26 @@ impl TrendSessionState {
 
     /// 构造未按平台筛选的完整展示列表（1-based 榜单名次）。
     pub fn build_display_items(&self, matching_base: &[AppSummary]) -> Vec<DisplayTrendItem> {
+        // 保留顺序查找的首个匹配，避免每个榜单项都扫描全库。
+        let mut by_id = HashMap::new();
+        for app in matching_base {
+            for key in std::iter::once(normalize_id(&app.core.id)).chain(row_alias_keys(
+                &app.core.id,
+                Some(&app.core.owner),
+                Some(&app.core.repo),
+                app.core.forge.as_deref(),
+            )) {
+                if !key.is_empty() {
+                    by_id.entry(key).or_insert(app);
+                }
+            }
+        }
         self.repos
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let lower_id = normalize_id(&item.id);
-                let catalog_app = match_catalog_app(&item.id, matching_base).cloned();
+                let catalog_app = by_id.get(&lower_id).copied().cloned();
                 let enriched_app = if catalog_app.is_none() {
                     self.enriched_by_id.get(&lower_id).cloned()
                 } else {

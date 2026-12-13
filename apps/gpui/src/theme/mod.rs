@@ -100,6 +100,16 @@ impl YeziTheme {
         self.mode.is_dark()
     }
 
+    /// GPUI 已将系统 DPI 换算为逻辑像素。固定尺寸仅乘应用缩放。
+    pub fn space(&self, base: f32) -> gpui::Pixels {
+        gpui::px(base * self.ui_scale.factor())
+    }
+
+    /// 文本控件为大字号预留行高，小字号仍保留原命中区。
+    pub fn control(&self, base: f32) -> gpui::Pixels {
+        self.space(base) * self.font_scale.factor().max(1.0)
+    }
+
     /// 返回当前 `ui_scale` 对应的窗口 `rem_size`。
     #[inline(always)]
     pub fn rem_size(&self) -> gpui::Pixels {

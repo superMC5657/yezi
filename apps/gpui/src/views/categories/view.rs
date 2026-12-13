@@ -378,6 +378,7 @@ impl Render for CategoriesView {
             .when(!show_empty && row_count > 0, |this| {
                 let apps_clone = Rc::clone(&visible_rc);
                 let store_clone = self.app_store.clone();
+                let keys = visible_rc.clone();
                 this.child(
                     AppRowList::new("categories-app-row-list", row_count, move |ix, _, cx| {
                         let app = apps_clone[ix].clone();
@@ -387,6 +388,7 @@ impl Render for CategoriesView {
                         )
                         .bind_app_store(store_clone.clone(), cx)
                     })
+                    .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
                     .sizing_behavior(ListSizingBehavior::Infer),
                 )
             })

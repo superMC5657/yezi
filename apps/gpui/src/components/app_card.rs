@@ -184,8 +184,8 @@ impl RenderOnce for InstallActionButton {
         if kind == InstallActionKind::Unknown {
             return div()
                 .id(self.id)
-                .h(px(26.0))
-                .min_w(px(64.0))
+                .h(theme.control(26.0))
+                .min_w(theme.space(64.0))
                 .px(px(10.0))
                 .rounded(theme.radii.sm)
                 .border_1()
@@ -269,7 +269,8 @@ impl RenderOnce for InstallActionButton {
 
         h_flex()
             .id(self.id)
-            .h(px(26.0))
+            .h(theme.control(26.0))
+            .flex_shrink_0()
             .min_w(px(62.0))
             .px(px(9.0))
             .gap(px(4.0))
@@ -328,7 +329,7 @@ impl RenderOnce for InstallActionButton {
                     })
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-            .child(Icon::new(icon).size(px(12.0)).text_color(fg))
+            .child(Icon::new(icon).size(theme.space(12.0)).text_color(fg))
             .child(div().child(label_text))
             .into_any_element()
     }
@@ -635,7 +636,7 @@ impl AppCard {
 
         if !has_platforms && self.platform_loading {
             return h_flex()
-                .h(px(20.0))
+                .h(theme.control(20.0))
                 .min_w(px(48.0))
                 .px(px(6.0))
                 .items_center()
@@ -679,7 +680,7 @@ impl AppCard {
                 "card-plat-{}",
                 self.app.core.id
             )))
-            .h(px(20.0))
+            .h(theme.control(20.0))
             .min_w(px(44.0))
             .px(px(6.0))
             .gap(px(4.0))
@@ -695,14 +696,14 @@ impl AppCard {
             .when(has_platforms, |this| {
                 this.children(self.app.core.platforms.iter().take(5).map(|p| {
                     Icon::new(YeziIcon::for_platform(p))
-                        .size(px(11.0))
+                        .size(theme.space(11.0))
                         .text_color(palette.text_secondary)
                 }))
             })
             .when(!has_platforms, |this| {
                 this.child(
                     Icon::new(YeziIcon::PlatformOther)
-                        .size(px(11.0))
+                        .size(theme.space(11.0))
                         .text_color(palette.text_secondary),
                 )
                 .child(div().child(other_label.to_string()))
@@ -874,7 +875,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-watch-{}", app_id)))
-                .size(px(24.0))
+                .size(theme.space(24.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -890,7 +891,7 @@ impl RenderOnce for AppCard {
                     cx.stop_propagation();
                     cb(&id_for_watch, window, cx);
                 })
-                .child(Icon::new(icon).size(px(13.0)).text_color(color))
+                .child(Icon::new(icon).size(theme.space(13.0)).text_color(color))
         });
 
         let fav_btn = fav_handler.map(|cb| {
@@ -908,7 +909,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-fav-{}", app_id)))
-                .size(px(24.0))
+                .size(theme.space(24.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -926,7 +927,7 @@ impl RenderOnce for AppCard {
                 })
                 .child(
                     Icon::new(YeziIcon::Bookmark)
-                        .size(px(13.0))
+                        .size(theme.space(13.0))
                         .text_color(color),
                 )
         });
@@ -966,7 +967,7 @@ impl RenderOnce for AppCard {
             Button::new(SharedString::from(format!("card-movein-{}", app_id)))
                 .xsmall()
                 .compact()
-                .icon(Icon::new(YeziIcon::Inbox).size(px(12.0)))
+                .icon(Icon::new(YeziIcon::Inbox).size(theme.space(12.0)))
                 .label(label.to_string())
                 .disabled(self.is_moving_in)
                 .tooltip(t(locale, "custom.move_in_hint").to_string())
@@ -1006,7 +1007,7 @@ impl RenderOnce for AppCard {
                     .filter(|h| !h.trim().is_empty())
                     .unwrap_or(forge);
                 h_flex()
-                    .h(px(20.0))
+                    .h(theme.control(20.0))
                     .px(px(6.0))
                     .gap(px(4.0))
                     .items_center()
@@ -1019,7 +1020,7 @@ impl RenderOnce for AppCard {
                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                     .child(
                         Icon::new(YeziIcon::for_forge(forge))
-                            .size(px(11.0))
+                            .size(theme.space(11.0))
                             .text_color(palette.brand_primary),
                     )
                     .child(div().child(host.to_string()))
@@ -1033,7 +1034,7 @@ impl RenderOnce for AppCard {
                 .id(self.id)
                 .w_full()
                 .min_w_0()
-                .min_h(px(48.0))
+                .min_h(theme.control(48.0))
                 .px(px(12.0))
                 .py(px(6.0))
                 .gap(px(10.0))
@@ -1053,10 +1054,9 @@ impl RenderOnce for AppCard {
                 })
                 .child(
                     h_flex()
-                        .w(px(240.0))
+                        .w(theme.space(240.0))
                         .max_w(relative(0.6))
                         .min_w_0()
-                        .flex_shrink_0()
                         .items_center()
                         .gap(px(8.0))
                         .child(icon_el)
@@ -1108,21 +1108,23 @@ impl RenderOnce for AppCard {
                 )
                 .child(
                     h_flex()
-                        .flex_shrink_0()
+                        .min_w_0()
                         .items_center()
                         .gap(px(6.0))
+                        .overflow_hidden()
                         .child(StarTag::new(self.app.core.stars))
                         .when_some(custom_tag, |this, tag| this.child(tag))
                         .when_some(trend_tag, |this, tag| this.child(tag))
                         .when_some(alt_tag, |this, tag| this.child(tag))
                         .child(platform_badge)
-                        .when_some(forge_tag, |this, tag| this.child(tag))
-                        .when_some(move_in_btn, |this, btn| this.child(btn))
-                        .child(install_btn),
+                        .when_some(forge_tag, |this, tag| this.child(tag)),
                 )
+                .when_some(move_in_btn, |this, btn| this.child(btn))
+                .child(install_btn)
                 .into_any_element(),
 
             AppCardVariant::FeaturedCard => v_flex()
+                .debug_selector(|| format!("featured-{app_id}"))
                 .id(self.id)
                 .w_full()
                 .min_w_0()
@@ -1185,7 +1187,7 @@ impl RenderOnce for AppCard {
                 )
                 .child(
                     div()
-                        .min_h(px(34.0))
+                        .min_h(theme.control(34.0))
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.sm)
                         .line_height(relative(1.4))
@@ -1203,6 +1205,7 @@ impl RenderOnce for AppCard {
                                 .items_center()
                                 .gap(px(4.0))
                                 .min_w_0()
+                                .overflow_hidden()
                                 .child(StarTag::new(self.app.core.stars))
                                 .when_some(custom_tag, |this, tag| this.child(tag))
                                 .when_some(trend_tag, |this, tag| this.child(tag))
@@ -1227,7 +1230,7 @@ impl RenderOnce for AppCard {
 type RowRenderFn = Rc<dyn Fn(usize, &mut Window, &mut App) -> AppCard>;
 type ColumnsMeasuredFn = Rc<dyn Fn(usize, f32, &mut App)>;
 
-/// 虚拟化单列紧凑行列表（基于 `gpui::uniform_list`，行间距 `4px`，最大内容宽 `min(100%, 1600px)`）。
+/// 固定视口使用 uniform_list，随内容撑高的列表使用 ViewShell 的裁剪区。
 #[derive(IntoElement)]
 pub struct AppRowList {
     id: ElementId,
@@ -1235,6 +1238,7 @@ pub struct AppRowList {
     scroll_handle: Option<UniformListScrollHandle>,
     sizing_behavior: ListSizingBehavior,
     render_row: RowRenderFn,
+    row_key: Option<Box<dyn Fn(usize) -> String>>,
 }
 
 impl AppRowList {
@@ -1249,6 +1253,7 @@ impl AppRowList {
             scroll_handle: None,
             sizing_behavior: ListSizingBehavior::Auto,
             render_row: Rc::new(render_row),
+            row_key: None,
         }
     }
 
@@ -1275,6 +1280,11 @@ impl AppRowList {
         self
     }
 
+    pub fn row_key(mut self, key: impl Fn(usize) -> String + 'static) -> Self {
+        self.row_key = Some(Box::new(key));
+        self
+    }
+
     pub fn sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
         self
@@ -1285,6 +1295,30 @@ impl RenderOnce for AppRowList {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let count = self.item_count;
         let render_row = self.render_row;
+
+        if self.sizing_behavior == ListSizingBehavior::Infer && self.scroll_handle.is_none() {
+            let theme = YeziTheme::global(_cx);
+            let pitch = theme.control(58.);
+            let gap = theme.space(APP_ROW_GAP_PX);
+            let list = crate::views::viewport::Viewport::new(
+                self.id,
+                count,
+                pitch,
+                move |ix, _, window, cx| {
+                    crate::frame_trace::count("build.row");
+                    div()
+                        .w_full()
+                        .pb(gap)
+                        .child(render_row(ix, window, cx))
+                        .into_any_element()
+                },
+            );
+            return match self.row_key {
+                Some(key) => list.keyed(key),
+                None => list,
+            }
+            .into_any_element();
+        }
 
         let mut list = uniform_list(self.id, count, move |range, window, cx| {
             let mut rows = Vec::with_capacity(range.len());
@@ -1311,7 +1345,7 @@ impl RenderOnce for AppRowList {
             list = list.track_scroll(&handle);
         }
 
-        list
+        list.into_any_element()
     }
 }
 

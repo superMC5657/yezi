@@ -2,9 +2,7 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{
-    AppCard, AppCardVariant, EmptyState, FeaturedCardGrid, FilterEmptyState, StatusBanner,
-};
+use crate::components::{EmptyState, FilterEmptyState, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{
     annotate_online_cataloged, is_private_starred_key, is_remote_http_url,
@@ -15,9 +13,9 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::time::now_epoch_ms;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window,
+    div, prelude::FluentBuilder as _, px, App, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -42,6 +40,7 @@ pub struct StarredFeed {
     input_text: String,
     active_target: Option<StarredTarget>,
     query_key: Option<String>,
+    visible: Option<std::rc::Rc<Vec<AppSummary>>>,
     rows: Vec<AppSummary>,
     pages: u32,
     has_more: bool,
@@ -101,6 +100,7 @@ impl StarredFeed {
         });
 
         let sub_store = cx.observe(&app_store, |this, _, cx| {
+            this.visible = None;
             this.check_private_owner(cx);
             if this.active {
                 cx.notify();
@@ -113,6 +113,7 @@ impl StarredFeed {
             input_text: initial_input,
             active_target: None,
             query_key: None,
+            visible: None,
             rows: Vec::new(),
             pages: 0,
             has_more: false,
@@ -183,6 +184,7 @@ impl StarredFeed {
         self.begin_icon_gate(cx);
         self.active_target = None;
         self.query_key = None;
+        self.visible = None;
         self.rows.clear();
         self.pages = 0;
         self.has_more = false;
@@ -221,6 +223,7 @@ impl StarredFeed {
                 self.has_more = hit.memory.has_more;
                 self.empty_pages = hit.memory.empty_pages;
                 self.page_ids = hit.memory.page_ids;
+                self.visible = None;
                 self.rows = hit.rows;
                 return;
             }
@@ -232,6 +235,7 @@ impl StarredFeed {
         let Some(target) = StarredTarget::resolve(&self.input_text, login) else {
             return;
         };
+        self.begin_icon_gate(cx);
         self.query_gen = self.query_gen.wrapping_add(1);
         let gen = self.query_gen;
         self.active_target = Some(target.clone());
@@ -261,6 +265,7 @@ impl StarredFeed {
             key,
             input: String::new(),
         });
+        self.visible = None;
         self.rows = rows;
         self.pages = 1;
         self.has_more = has_more;
@@ -377,6 +382,8 @@ impl StarredFeed {
             return;
         };
         self.persist_opts(&target, cx);
+        self.loading_more = false;
+        self.begin_icon_gate(cx);
         self.query_gen = self.query_gen.wrapping_add(1);
         let gen = self.query_gen;
         self.error = None;
@@ -398,6 +405,7 @@ impl StarredFeed {
                 self.has_more = hit.memory.has_more;
                 self.empty_pages = hit.memory.empty_pages;
                 self.page_ids = hit.memory.page_ids;
+                self.visible = None;
                 self.rows = hit.rows;
                 if hit.is_fresh {
                     self.loading = false;
@@ -407,6 +415,7 @@ impl StarredFeed {
             } else {
                 self.active_target = Some(target.clone());
                 self.query_key = Some(target.key.clone());
+                self.visible = None;
                 self.rows.clear();
                 self.pages = 0;
                 self.has_more = false;
@@ -468,7 +477,12 @@ impl StarredFeed {
                 (Some(env), hydrated, is_fresh)
             },
             move |this, (env_opt, hydrated, is_fresh), cx| {
-                if this.query_gen != gen {
+                if this.query_gen != gen
+                    || !Self::can_read_query(
+                        &target.key,
+                        this.app_store.read(cx).library.active_login(),
+                    )
+                {
                     return;
                 }
                 let mut restored_any = false;
@@ -523,6 +537,7 @@ impl StarredFeed {
                     }
                     if !restored_rows.is_empty() {
                         restored_any = true;
+                        this.visible = None;
                         this.rows = restored_rows;
                         this.pages = max_page.max(1);
                         this.has_more = env.has_more;
@@ -594,7 +609,6 @@ impl StarredFeed {
             return;
         };
         self.loading = true;
-        self.begin_icon_gate(cx);
         cx.notify();
 
         let username = target.username.clone();
@@ -613,7 +627,12 @@ impl StarredFeed {
                 (res, IconLane::Starred.current())
             },
             move |this, (res, lane_gen), cx| {
-                if this.query_gen != gen {
+                if this.query_gen != gen
+                    || !Self::can_read_query(
+                        &target.key,
+                        this.app_store.read(cx).library.active_login(),
+                    )
+                {
                     return;
                 }
                 this.loading = false;
@@ -641,6 +660,7 @@ impl StarredFeed {
                             .map(|r| canonical_lookup_id(&r.core.id))
                             .filter(|k| !k.is_empty())
                             .collect();
+                        this.visible = None;
                         this.rows = page_res.rows;
                         this.pages = 1;
                         this.has_more = page_res.has_more;
@@ -699,7 +719,12 @@ impl StarredFeed {
                     .await
             },
             move |this, res, cx| {
-                if this.query_gen != gen {
+                if this.query_gen != gen
+                    || !Self::can_read_query(
+                        &target.key,
+                        this.app_store.read(cx).library.active_login(),
+                    )
+                {
                     return;
                 }
                 this.loading_more = false;
@@ -726,6 +751,7 @@ impl StarredFeed {
                             .filter(|k| !k.is_empty())
                             .collect();
                         let added = page_res.rows.clone();
+                        this.visible = None;
                         this.rows = append_unique_starred_rows(&this.rows, &page_res.rows);
                         this.pages = next_page;
                         this.has_more = page_res.has_more;

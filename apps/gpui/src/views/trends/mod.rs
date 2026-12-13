@@ -828,6 +828,7 @@ impl Render for TrendsView {
                 )
             };
             let rows = Rc::new(visible_rows);
+            let keys = rows.clone();
             let store_rows = self.app_store.clone();
             AppRowList::new("trends-row-list", rows.len(), move |ix, _, cx| {
                 build_trend_card(
@@ -840,6 +841,7 @@ impl Render for TrendsView {
                     cx,
                 )
             })
+            .row_key(move |ix| keys[ix].lower_id.clone())
             .sizing_behavior(ListSizingBehavior::Infer)
             .into_any_element()
         };

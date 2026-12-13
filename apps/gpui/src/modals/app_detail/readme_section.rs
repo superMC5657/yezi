@@ -54,7 +54,7 @@ pub fn pick_active_readme_markdown<'a>(
 
 /// README 区块渲染输入。
 pub struct ReadmeSectionProps<'a> {
-    pub readme_markdown: &'a str,
+    pub readme: &'a crate::components::markdown_view::MarkdownDocument,
     pub variants: &'a [ReadmeVariant],
     pub active_lang: ReadmeLang,
     pub variants_loading: bool,
@@ -69,7 +69,7 @@ pub fn render_readme_section(
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
     let ReadmeSectionProps {
-        readme_markdown,
+        readme,
         variants,
         active_lang,
         variants_loading,
@@ -120,8 +120,7 @@ pub fn render_readme_section(
         .iter()
         .any(|v| v.lang.eq_ignore_ascii_case("en-US"));
 
-    let active_md = pick_active_readme_markdown(readme_markdown, variants, active_lang);
-    let has_content = !active_md.trim().is_empty();
+    let has_content = !readme.is_empty();
 
     let repo_ctx = MarkdownRepoContext::new(
         snap.owner.clone(),
@@ -217,9 +216,8 @@ pub fn render_readme_section(
                 .child(snap.description.clone())
                 .into_any_element()
         } else {
-            let mut md_view =
-                MarkdownView::new("detail-readme-markdown-view", active_md.to_string())
-                    .repo_context(repo_ctx);
+            let mut md_view = MarkdownView::new("detail-readme-markdown-view", readme.clone())
+                .repo_context(repo_ctx);
             if let Some(cache) = asset_cache {
                 md_view = md_view.asset_cache(cache);
             }

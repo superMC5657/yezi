@@ -125,7 +125,8 @@ impl Sidebar {
 
         h_flex()
             .id(SharedString::from(format!("sidebar-nav-{}", view.as_str())))
-            .h(px(if collapsed { 32.0 } else { 30.0 }))
+            .h(theme.control(if collapsed { 32.0 } else { 30.0 }))
+            .flex_shrink_0()
             .when(collapsed, |this| {
                 this.w(px(40.0)).mx_auto().justify_center()
             })
@@ -170,12 +171,16 @@ impl Sidebar {
             }))
             .child(
                 div()
-                    .size(px(18.0))
+                    .size(theme.space(18.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icon).size(px(15.0)).text_color(icon_color)),
+                    .child(
+                        Icon::new(icon)
+                            .size(theme.space(15.0))
+                            .text_color(icon_color),
+                    ),
             )
             .when(!collapsed, |this| {
                 this.child(div().flex_1().min_w_0().truncate().child(label))
@@ -297,7 +302,8 @@ impl Sidebar {
 
         h_flex()
             .id("sidebar-account-capsule")
-            .h(px(if collapsed { 32.0 } else { 30.0 }))
+            .h(theme.control(if collapsed { 32.0 } else { 30.0 }))
+            .flex_shrink_0()
             .when(collapsed, |this| {
                 this.w(px(40.0)).mx_auto().justify_center()
             })
@@ -447,7 +453,7 @@ impl Render for Sidebar {
             .filter(|id| selected_platforms.contains(id))
             .count();
         let is_all_platforms = selected_count == PLATFORM_IDS.len();
-        let width = self.width();
+        let width = self.width() * YeziTheme::global(cx).ui_scale.factor();
 
         let row_chunks: Vec<&[PlatformId]> = if collapsed {
             PLATFORM_IDS.chunks(2).collect()
@@ -492,6 +498,7 @@ impl Render for Sidebar {
 
         v_flex()
             .id("yezi-sidebar")
+            .overflow_y_scroll()
             .w(width)
             .min_w(width)
             .max_w(width)

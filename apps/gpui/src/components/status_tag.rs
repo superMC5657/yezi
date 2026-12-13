@@ -64,7 +64,7 @@ impl RenderOnce for StatusTag {
             .items_center()
             .justify_center()
             .gap(px(4.0))
-            .h(px(18.0))
+            .h(theme.control(18.0))
             .px(px(5.0))
             .rounded(theme.radii.xs)
             .border_1()
@@ -76,7 +76,11 @@ impl RenderOnce for StatusTag {
             .line_height(relative(1.0))
             .whitespace_nowrap()
             .when_some(self.icon, |el, icon| {
-                el.child(Icon::new(icon).size(px(11.0)).text_color(icon_color))
+                el.child(
+                    Icon::new(icon)
+                        .size(theme.space(11.0))
+                        .text_color(icon_color),
+                )
             })
             .child(self.label)
     }
@@ -179,7 +183,7 @@ impl RenderOnce for VerifiedBadge {
         });
 
         let icon = Icon::new(YeziIcon::BadgeCheck)
-            .size(px(self.size.icon_px()))
+            .size(YeziTheme::global(cx).space(self.size.icon_px()))
             .text_color(color);
 
         if let Some(id) = self.id {
@@ -241,7 +245,7 @@ impl RenderOnce for StarTag {
             .whitespace_nowrap()
             .child(
                 Icon::new(YeziIcon::StarFill)
-                    .size(px(11.0))
+                    .size(theme.space(11.0))
                     .text_color(palette.verified_local_amber),
             )
             .child(format_stars(self.stars))

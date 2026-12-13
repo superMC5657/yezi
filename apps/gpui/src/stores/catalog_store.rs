@@ -122,6 +122,7 @@ pub struct CatalogStore {
     /// 合并远端全量与本地库的权威派生切片。
     pub full_merged_catalog_apps: Vec<AppSummary>,
     merged_positions: std::cell::OnceCell<HashMap<String, usize>>,
+    pub(super) search_revision: u64,
     pub(super) merged_revision: u64,
     pub(crate) platform_revision: u64,
     /// 最近浏览展示条目（经 `RecentViewsMask` 过滤并叠加本地收录标记）。
@@ -150,6 +151,7 @@ impl CatalogStore {
             show_custom: true,
             full_merged_catalog_apps: Vec::new(),
             merged_positions: Default::default(),
+            search_revision: 0,
             merged_revision: 0,
             platform_revision: 0,
             recently_viewed: Vec::new(),
@@ -198,17 +200,25 @@ impl CatalogStore {
 
     /// 更新顶栏搜索本地结果（不会触碰 `full_catalog_apps`）。
     pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>) {
+        self.search_revision = self.search_revision.wrapping_add(1);
         self.search_local_apps = apps;
     }
 
     /// 更新在线搜索结果（不会触碰 `full_catalog_apps`）。
     pub fn set_online_apps(&mut self, apps: Vec<AppSummary>) {
+        self.search_revision = self.search_revision.wrapping_add(1);
         self.online_apps = apps;
     }
 
     /// 设置顶栏搜索词；若搜索词清空则清空搜索结果段，绝不影响 `full_catalog_apps`。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
-        self.search_query = query.into();
+        let query = query.into();
+        if self.search_query.trim() != query.trim() {
+            self.search_revision = self.search_revision.wrapping_add(1);
+            self.search_local_apps.clear();
+            self.online_apps.clear();
+        }
+        self.search_query = query;
         if self.search_query.trim().is_empty() {
             self.search_local_apps.clear();
             self.online_apps.clear();
@@ -283,6 +293,7 @@ impl CatalogStore {
 
     /// 每批只遍历一次列表，空路径表示显式首字母徽章。
     pub(super) fn patch_icon_batch(&mut self, icons: &HashMap<String, String>) {
+        self.search_revision = self.search_revision.wrapping_add(1);
         let rows = self
             .full_catalog_apps
             .iter_mut()
@@ -314,6 +325,7 @@ impl CatalogStore {
                 }
             }
         };
+        self.search_revision = self.search_revision.wrapping_add(1);
         apply(&mut self.search_local_apps);
         apply(&mut self.online_apps);
         apply(&mut self.uncataloged_extra_apps);
@@ -377,6 +389,7 @@ impl CatalogStore {
         };
         patch_slice(&mut self.full_catalog_apps);
         patch_slice(&mut self.full_merged_catalog_apps);
+        self.search_revision = self.search_revision.wrapping_add(1);
         patch_slice(&mut self.search_local_apps);
         patch_slice(&mut self.online_apps);
         patch_slice(&mut self.uncataloged_extra_apps);

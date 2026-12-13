@@ -14,9 +14,7 @@ use crate::components::{
     CountBadge, EmptyState, FilterEmptyState, SegmentedControl, SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
-use crate::stores::{
-    AppStore, CatalogStore, DownloadTaskItem, OpenModal, PlatformCounts, ViewFocus, ViewType,
-};
+use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use check_progress_banner::render_check_progress_banner;
 use download_task_row::render_download_task_row;
@@ -37,15 +35,44 @@ use manage_model::{
     filter_and_sort_installed_apps, matches_installed_search, select_updatable_installed,
     InstalledFilterTabId, InstalledRuleStats, InstalledSortOrder,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
 
+use crate::components::markdown_view::MarkdownDocument;
+use crate::views::viewport::Viewport;
+
+// 结构通知使快照失效。定向进度只改变任务的实时值，不改变已装排序。
+struct ManageRows {
+    revision: u64,
+    tab: InstalledFilterTabId,
+    query: String,
+    sort: InstalledSortOrder,
+    rules: HashMap<String, UpdateRule>,
+    updates: HashMap<String, UpdateItem>,
+    stats: InstalledRuleStats,
+    visible: Vec<InstalledApp>,
+    share: Rc<Vec<String>>,
+    targets: Rc<Vec<UpdateItem>>,
+    empty: bool,
+}
+
+struct DownloadRows {
+    revision: u64,
+    query: String,
+    ids: Rc<Vec<String>>,
+    finished: bool,
+}
+
 /// 「我的应用」视图组件。
 pub struct InstalledView {
     app_store: Entity<AppStore>,
+    layout_revision: u64,
+    rows: Option<Rc<ManageRows>>,
+    downloads: Option<DownloadRows>,
+    changelog: Option<(String, MarkdownDocument)>,
     active_tab: InstalledFilterTabId,
     search_query: String,
     search_input: Entity<InputState>,
@@ -82,6 +109,8 @@ impl InstalledView {
         );
 
         let sub_store = cx.observe_in(&app_store, window, |this, _, window, cx| {
+            this.rows = None;
+            this.downloads = None;
             this.consume_updates_focus_if_pending(window, cx);
             this.report_counts_if_needed(cx);
             cx.notify();
@@ -97,6 +126,10 @@ impl InstalledView {
 
         let mut view = Self {
             app_store,
+            layout_revision: 0,
+            rows: None,
+            downloads: None,
+            changelog: None,
             active_tab: InstalledFilterTabId::All,
             search_query: String::new(),
             search_input,
@@ -113,6 +146,32 @@ impl InstalledView {
         view.consume_updates_focus_if_pending(window, cx);
         view.report_counts_if_needed(cx);
         view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_id(&self, index: usize) -> &str {
+        &self.rows.as_ref().unwrap().visible[index].app_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toggle_sort(&mut self, cx: &mut Context<Self>) {
+        self.sort_order = self.sort_order.toggle();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editor(&self) -> Option<Entity<InlineVersionEditor>> {
+        self.active_editor.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_for_test(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.trigger_confirm(ConfirmActionKind::Unmanage, id, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirming(&self) -> Option<&str> {
+        self.pending_confirm.as_ref().map(|(_, id)| id.as_str())
     }
 
     pub fn active_tab(&self) -> InstalledFilterTabId {
@@ -229,6 +288,7 @@ impl InstalledView {
                 initial_version.to_string(),
                 move |id, ver, _window, cx| {
                     store.update(cx, |s, cx| {
+                        crate::frame_trace::count("submit.version");
                         s.set_app_version(id, ver, cx);
                     });
                     let _ = weak_view.update(cx, |v, cx| {
@@ -268,6 +328,7 @@ impl InstalledView {
                 let w = cx.weak_entity();
                 Rc::new(move |id, cx| {
                     let _ = w.update(cx, |v, cx| {
+                        v.layout_revision = v.layout_revision.wrapping_add(1);
                         if v.expanded_changelog_id.as_deref() == Some(id) {
                             v.expanded_changelog_id = None;
                         } else {
@@ -296,8 +357,8 @@ impl InstalledView {
     fn render_header(
         &self,
         rules_count: usize,
-        share_ids: Vec<String>,
-        updatable_targets: Vec<UpdateItem>,
+        share_ids: Rc<Vec<String>>,
+        updatable_targets: Rc<Vec<UpdateItem>>,
         has_updates: bool,
         is_checking: bool,
         is_updating_all: bool,
@@ -386,7 +447,7 @@ impl InstalledView {
             .into_any_element()
     }
 
-    fn render_share_collection_button(&self, ids: Vec<String>, locale: Locale) -> AnyElement {
+    fn render_share_collection_button(&self, ids: Rc<Vec<String>>, locale: Locale) -> AnyElement {
         let store = self.app_store.clone();
         Button::new("installed-share-btn")
             .ghost()
@@ -398,7 +459,7 @@ impl InstalledView {
                 store.update(cx, |s, cx| {
                     s.open_modal(
                         OpenModal::CollectionShare {
-                            app_ids: ids.clone(),
+                            app_ids: ids.as_ref().clone(),
                         },
                         cx,
                     );
@@ -436,7 +497,7 @@ impl InstalledView {
 
     fn render_update_all_button(
         &self,
-        updatable_targets: Vec<UpdateItem>,
+        updatable_targets: Rc<Vec<UpdateItem>>,
         has_updates: bool,
         is_checking: bool,
         is_updating_all: bool,
@@ -455,7 +516,7 @@ impl InstalledView {
                 t(locale, "installed.update_all")
             })
             .on_click(move |_, _, cx| {
-                let targets = updatable_targets.clone();
+                let targets = updatable_targets.as_ref().clone();
                 store.update(cx, |s, cx| {
                     s.batch_update_all(targets, cx);
                 });
@@ -599,8 +660,7 @@ impl InstalledView {
     fn render_downloads_body(
         &self,
         download_tasks_empty: bool,
-        visible_downloads: &[DownloadTaskItem],
-        catalog: &CatalogStore,
+        visible_downloads: Rc<Vec<String>>,
         locale: Locale,
         theme: &YeziTheme,
         cx: &Context<Self>,
@@ -641,12 +701,35 @@ impl InstalledView {
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
             .overflow_hidden()
-            .children(visible_downloads.iter().map(|task| {
-                let icon = catalog
-                    .merged_by_key(&task.app_id)
-                    .map(|s| s.core.icon.as_str());
-                render_download_task_row(task, icon, self.app_store.clone(), locale, theme)
-            }))
+            .child({
+                let ids = visible_downloads.clone();
+                let store = self.app_store.clone();
+                Viewport::new(
+                    "downloads-rows",
+                    ids.len(),
+                    theme.control(62.),
+                    move |ix, _, window, cx| {
+                        let store_ref = store.read(cx);
+                        let id = &ids[ix];
+                        store_ref.track_task(id, window);
+                        let Some(task) = store_ref.downloads.get(id) else {
+                            return div().into_any_element();
+                        };
+                        let icon = store_ref
+                            .catalog
+                            .merged_by_key(id)
+                            .map(|s| s.core.icon.as_str());
+                        render_download_task_row(
+                            task,
+                            icon,
+                            store.clone(),
+                            locale,
+                            YeziTheme::global(cx),
+                        )
+                    },
+                )
+                .keyed(move |ix| visible_downloads[ix].clone())
+            })
             .into_any_element()
     }
 
@@ -747,20 +830,20 @@ impl InstalledView {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_installed_list(
         &self,
-        visible_apps: &[InstalledApp],
-        catalog: &CatalogStore,
-        rules_by_id: &HashMap<String, UpdateRule>,
-        updates_by_id: &HashMap<String, UpdateItem>,
-        installing_ids: &HashSet<String>,
-        uninstalling_ids: &HashSet<String>,
-        is_checking_or_updating_all: bool,
+        rows: Rc<ManageRows>,
         locale: Locale,
         theme: &YeziTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let store = self.app_store.clone();
+        let editor = self.active_editor.clone();
+        let copied = self.copied_id.clone();
+        let confirm = self.pending_confirm.clone();
+        let changelog = self.changelog.as_ref().map(|(_, doc)| doc.clone());
+        let expanded = self.expanded_changelog_id.clone();
+        let keys = rows.clone();
         let palette = &theme.palette;
         let row_callbacks = self.build_row_callbacks(cx);
         v_flex()
@@ -770,37 +853,50 @@ impl InstalledView {
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
             .overflow_hidden()
-            .children(visible_apps.iter().map(|app| {
-                let key = canonical_lookup_id(&app.app_id);
-                let rule = rules_by_id.get(&key);
-                let update = updates_by_id.get(&key);
-                let pending_confirm = self
-                    .pending_confirm
-                    .as_ref()
-                    .filter(|(_, id)| id == &app.app_id)
-                    .map(|(k, _)| *k);
-                render_installed_row(
-                    InstalledRowProps {
-                        app,
-                        catalog,
-                        rule,
-                        update,
-                        is_changelog_open: update.is_some()
-                            && self.expanded_changelog_id.as_deref() == Some(app.app_id.as_str()),
-                        is_copied: self.copied_id.as_deref() == Some(app.app_id.as_str()),
-                        is_updating_row: installing_ids.contains(&key),
-                        is_uninstalling: uninstalling_ids.contains(&key),
-                        is_checking_or_updating_all,
-                        pending_confirm,
-                        active_editor: self.active_editor.as_ref(),
+            .child(
+                Viewport::new(
+                    "installed-rows",
+                    rows.visible.len(),
+                    theme.control(62.),
+                    move |ix, _, _, cx| {
+                        let app = &rows.visible[ix];
+                        let key = canonical_lookup_id(&app.app_id);
+                        let rule = rows.rules.get(&key);
+                        let update = rows.updates.get(&key);
+                        let pending_confirm = confirm
+                            .as_ref()
+                            .filter(|(_, id)| id == &app.app_id)
+                            .map(|(k, _)| *k);
+                        let s = store.read(cx);
+                        let library = &s.library;
+                        render_installed_row(
+                            InstalledRowProps {
+                                app,
+                                catalog: &s.catalog,
+                                rule,
+                                update,
+                                changelog: changelog
+                                    .as_ref()
+                                    .filter(|_| expanded.as_deref() == Some(&app.app_id)),
+                                is_copied: copied.as_deref() == Some(&app.app_id),
+                                is_updating_row: library.installing_app_ids.contains(&key),
+                                is_uninstalling: library.uninstalling_app_ids.contains(&key),
+                                is_checking_or_updating_all: library.is_checking_updates
+                                    || library.is_updating_all,
+                                pending_confirm,
+                                active_editor: editor.as_ref(),
+                            },
+                            row_callbacks.clone(),
+                            store.clone(),
+                            locale,
+                            YeziTheme::global(cx),
+                            cx,
+                        )
                     },
-                    row_callbacks.clone(),
-                    self.app_store.clone(),
-                    locale,
-                    theme,
-                    cx,
                 )
-            }))
+                .revision(self.layout_revision)
+                .keyed(move |ix| keys.visible[ix].app_id.clone()),
+            )
             .into_any_element()
     }
 }
@@ -821,56 +917,105 @@ impl Render for InstalledView {
         }
         let library = &store.library;
         let catalog = &store.catalog;
-        let filtered_installed = store.filtered_installed_apps();
-        let rules_by_id = build_rules_map(&library.update_rules);
-        let updates_by_id = build_updates_map(&store.filtered_updates());
         let download_tasks = store.downloads.tasks();
         let is_checking = library.is_checking_updates;
         let is_updating_all = library.is_updating_all;
-        let search_matched_apps: Vec<_> = filtered_installed
-            .iter()
-            .filter(|a| matches_installed_search(a, catalog, &self.search_query))
-            .cloned()
-            .collect();
-        let stats = compute_installed_stats(&search_matched_apps, &rules_by_id, &updates_by_id);
-        let updatable_targets =
-            select_updatable_installed(&filtered_installed, &rules_by_id, &updates_by_id);
-        let has_updates = !updatable_targets.is_empty();
+        let rebuild = self.rows.as_ref().is_none_or(|r| {
+            r.tab != self.active_tab
+                || r.query != self.search_query
+                || r.sort != self.sort_order
+                || r.revision != store.updates_revision
+        });
+        if rebuild {
+            self.layout_revision = self.layout_revision.wrapping_add(1);
+            crate::frame_trace::count("derive.manage");
+            let filtered_installed = store.filtered_installed_apps();
+            let rules_by_id = build_rules_map(&library.update_rules);
+            let updates_by_id = build_updates_map(&store.filtered_updates());
+            let search_matched_apps: Vec<_> = filtered_installed
+                .iter()
+                .filter(|a| matches_installed_search(a, catalog, &self.search_query))
+                .cloned()
+                .collect();
+            let stats = compute_installed_stats(&search_matched_apps, &rules_by_id, &updates_by_id);
+            let updatable_targets =
+                select_updatable_installed(&filtered_installed, &rules_by_id, &updates_by_id);
+            let visible_apps = filter_and_sort_installed_apps(
+                &filtered_installed,
+                catalog,
+                &rules_by_id,
+                &updates_by_id,
+                self.active_tab,
+                &self.search_query,
+                self.sort_order,
+            );
 
-        let visible_downloads = filter_and_sort_download_tasks(download_tasks, &self.search_query);
-        let has_finished_downloads = download_tasks.iter().any(|t| t.status.is_terminal());
-        let visible_apps = filter_and_sort_installed_apps(
-            &filtered_installed,
-            catalog,
-            &rules_by_id,
-            &updates_by_id,
-            self.active_tab,
-            &self.search_query,
-            self.sort_order,
-        );
+            let share_ids: Vec<String> = filtered_installed
+                .iter()
+                .filter(|a| {
+                    !rules_by_id
+                        .get(&canonical_lookup_id(&a.app_id))
+                        .is_some_and(|r| r.is_hidden)
+                })
+                .map(|a| a.app_id.clone())
+                .collect();
 
-        // 0/6 全不选时恒给出重置入口（优先于「暂无已安装应用」引导）。
-        let is_platform_filtered_empty = filtered_installed.is_empty()
-            && (!library.installed_apps.is_empty() || store.platform_filter.is_empty());
-        let show_filter_bar = !filtered_installed.is_empty()
-            || is_platform_filtered_empty
-            || !download_tasks.is_empty();
-
-        let share_ids: Vec<String> = filtered_installed
-            .iter()
-            .filter(|a| {
-                !rules_by_id
-                    .get(&canonical_lookup_id(&a.app_id))
-                    .is_some_and(|r| r.is_hidden)
-            })
-            .map(|a| a.app_id.clone())
-            .collect();
-
+            self.rows = Some(Rc::new(ManageRows {
+                revision: store.updates_revision,
+                tab: self.active_tab,
+                query: self.search_query.clone(),
+                sort: self.sort_order,
+                rules: rules_by_id,
+                updates: updates_by_id,
+                stats,
+                visible: visible_apps,
+                targets: Rc::new(updatable_targets),
+                share: Rc::new(share_ids),
+                empty: filtered_installed.is_empty(),
+            }));
+        }
+        let rows = self.rows.as_ref().unwrap();
+        let visible_apps = &rows.visible;
+        if self
+            .downloads
+            .as_ref()
+            .is_none_or(|r| r.revision != store.downloads_revision || r.query != self.search_query)
+        {
+            self.downloads = Some(DownloadRows {
+                revision: store.downloads_revision,
+                query: self.search_query.clone(),
+                ids: Rc::new(filter_and_sort_download_tasks(
+                    download_tasks,
+                    &self.search_query,
+                )),
+                finished: download_tasks.iter().any(|t| t.status.is_terminal()),
+            });
+        }
+        let downloads = self.downloads.as_ref().unwrap();
+        let is_platform_filtered_empty =
+            rows.empty && (!library.installed_apps.is_empty() || store.platform_filter.is_empty());
+        let show_filter_bar =
+            !rows.empty || is_platform_filtered_empty || !download_tasks.is_empty();
+        let log = self
+            .expanded_changelog_id
+            .as_ref()
+            .and_then(|id| rows.updates.get(&canonical_lookup_id(id)));
+        match log {
+            Some(u)
+                if self.changelog.as_ref().is_none_or(|(id, doc)| {
+                    id != &u.app_id || (rebuild && !doc.matches(&u.changelog))
+                }) =>
+            {
+                self.changelog = Some((u.app_id.clone(), u.changelog.clone().into()));
+            }
+            None => self.changelog = None,
+            _ => {}
+        }
         let header = self.render_header(
             library.update_rules.len(),
-            share_ids,
-            updatable_targets,
-            has_updates,
+            rows.share.clone(),
+            rows.targets.clone(),
+            !rows.targets.is_empty(),
             is_checking,
             is_updating_all,
             locale,
@@ -881,34 +1026,30 @@ impl Render for InstalledView {
         });
         let filter_bar = show_filter_bar.then(|| {
             self.render_filter_bar(
-                &stats,
-                visible_downloads.len(),
-                has_finished_downloads,
+                &rows.stats,
+                downloads.ids.len(),
+                downloads.finished,
                 locale,
                 cx,
             )
         });
 
         let body: AnyElement = if self.active_tab == InstalledFilterTabId::Downloads {
-            for task in &visible_downloads {
-                store.track_task(&task.app_id, window);
-            }
             self.render_downloads_body(
                 download_tasks.is_empty(),
-                &visible_downloads,
-                catalog,
+                downloads.ids.clone(),
                 locale,
                 theme,
                 cx,
             )
-        } else if filtered_installed.is_empty() && library.install_load_error.is_some() {
+        } else if rows.empty && library.install_load_error.is_some() {
             self.render_load_failed_body(
                 library.install_load_error.clone().unwrap_or_default(),
                 locale,
             )
         } else if is_platform_filtered_empty {
             self.render_platform_empty_body(locale)
-        } else if filtered_installed.is_empty() {
+        } else if rows.empty {
             self.render_no_installed_body(locale)
         } else if visible_apps.is_empty()
             && self.active_tab == InstalledFilterTabId::Hidden
@@ -936,18 +1077,7 @@ impl Render for InstalledView {
         } else if visible_apps.is_empty() {
             self.render_no_match_body(locale, cx)
         } else {
-            self.render_installed_list(
-                &visible_apps,
-                catalog,
-                &rules_by_id,
-                &updates_by_id,
-                &library.installing_app_ids,
-                &library.uninstalling_app_ids,
-                is_checking || is_updating_all,
-                locale,
-                theme,
-                cx,
-            )
+            self.render_installed_list(rows.clone(), locale, theme, cx)
         };
 
         v_flex()

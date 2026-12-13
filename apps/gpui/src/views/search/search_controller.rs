@@ -1,11 +1,11 @@
 //! 搜索协同控制器：本地平替匹配、在线 GitHub 搜索、L1/L2 双层列表缓存水合与翻页锁。
 
 use crate::app_runtime::{spawn_core_with, YeziGlobal};
+use crate::stores::SearchPageWrite;
 use crate::stores::{
     build_apps_by_id, build_search_list_db_key, classify_online_error, AppStore,
     SearchListIndexEnvelope, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
 };
-use crate::stores::{IconStore, SearchPageWrite};
 use crate::utils::time::now_epoch_ms as now_ms;
 use gpui::{App, Context, Entity, WeakEntity};
 use std::collections::{HashMap, HashSet};
@@ -32,38 +32,6 @@ pub fn match_alternative_hint(app: &AppSummary, query: &str) -> Option<String> {
         .iter()
         .find(|alt| alt.to_lowercase().contains(&q))
         .cloned()
-}
-
-/// 为组装后的列表行预热 `IconStore`（跳过已落盘本地文件，批量防重入队远端 URL）。
-pub fn queue_row_icons(app_store: &Entity<AppStore>, rows: &[AppSummary], cx: &mut App) {
-    let icon_store = app_store.read(cx).icon_store();
-    queue_rows_into(icon_store.as_ref(), rows, cx);
-}
-
-/// 与 [`queue_row_icons`] 相同，但直接接收 `IconStore` 句柄，可在持有 `&mut AppStore` 的回调内调用
-/// （避免对正在更新的 `Entity<AppStore>` 重入读取）。
-fn queue_rows_into(icon_store: Option<&Entity<IconStore>>, rows: &[AppSummary], cx: &mut App) {
-    let Some(icon_store) = icon_store else {
-        return;
-    };
-    let items: Vec<(String, String)> = rows
-        .iter()
-        .filter(|a| !a.core.icon.trim().is_empty())
-        .map(|a| (a.core.id.clone(), a.core.icon.trim().to_string()))
-        .collect();
-    if items.is_empty() {
-        return;
-    }
-    icon_store.update(cx, |ic, cx| ic.queue_row_icons(&items, cx));
-}
-
-/// 将已组装的行预热到 `IconStore`（在 `AppStore` 更新回调内使用）。
-fn queue_store_rows(store: &AppStore, rows: &[AppSummary], cx: &mut Context<AppStore>) {
-    if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch {
-        return;
-    }
-    let icon_store = store.icon_store();
-    queue_rows_into(icon_store.as_ref(), rows, cx);
 }
 
 /// 将搜索通道门控切到服务端落定的 `search_id`（翻页与首屏共用）。
@@ -255,7 +223,6 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
 
     let l1_painted = l1_hit.is_some();
     if let Some((cached_rows, is_fresh)) = l1_hit {
-        queue_rows_into(icon_store.as_ref(), &cached_rows, cx);
         app_store.update(cx, |s, cx| {
             s.lazy_backfill_platforms(&cached_rows, false, cx);
             if is_fresh {
@@ -320,7 +287,6 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
                     store.search.online_page = 1;
                     store.search.online_has_more = page.has_more;
                     store.lazy_backfill_platforms(&assembled, false, cx);
-                    queue_store_rows(store, &assembled, cx);
                     if page.fresh_complete {
                         store.search.is_searching_online = false;
                         cx.notify();
@@ -403,7 +369,6 @@ fn spawn_online_first_page(req: OnlineRequest, weak_store: WeakEntity<AppStore>,
                                 },
                             );
                         }
-                        queue_store_rows(store, &assembled, cx);
                     }
                 }
                 Err(err) => {
@@ -474,14 +439,13 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
             store.search.is_loading_online_more = true;
             cx.notify();
         }
-        Some((q, next_p, seq, sid, store.icon_store()))
+        Some((q, next_p, seq, sid))
     });
-    let Some((query, next_page, seq, search_id, icon_store)) = res else {
+    let Some((query, next_page, seq, search_id)) = res else {
         return;
     };
 
     if let Some(appended) = l1_hit {
-        queue_rows_into(icon_store.as_ref(), &appended, cx);
         app_store.update(cx, |s, cx| s.lazy_backfill_platforms(&appended, false, cx));
         return;
     }
@@ -591,7 +555,6 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                             &mut store.enrich_cache,
                         );
                     }
-                    queue_store_rows(store, &appended, cx);
                 }
                 Some(_) => store.search.online_has_more = false,
                 None => {}

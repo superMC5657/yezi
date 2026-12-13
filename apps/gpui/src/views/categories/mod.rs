@@ -78,6 +78,14 @@ impl CategoriesView {
         view
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_rows(&mut self, ids: Vec<String>) {
+        self.selected_category = Some("developer".to_owned());
+        self.paged_ids = ids;
+        self.error = false;
+        self.loading = false;
+    }
+
     pub fn selected_category(&self) -> Option<&str> {
         self.selected_category.as_deref()
     }

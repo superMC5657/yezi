@@ -159,6 +159,7 @@ pub struct AppDetailModal {
     is_cycling_icon: bool,
     is_starred: bool,
     is_starring: bool,
+    readme: crate::components::markdown_view::MarkdownDocument,
     readme_variants: Vec<ReadmeVariant>,
     readme_lang: ReadmeLang,
     variants_loading: bool,
@@ -238,6 +239,7 @@ impl AppDetailModal {
             is_cycling_icon: false,
             is_starred: false,
             is_starring: false,
+            readme: Default::default(),
             readme_variants: Vec::new(),
             readme_lang: ReadmeLang::from_locale(Locale::current(cx)),
             variants_loading: false,
@@ -395,6 +397,7 @@ impl AppDetailModal {
             self.readme_variants.clear();
         }
         self.detail = Some(detail.clone());
+        self.sync_readme();
         self.app_store.update(cx, |store, cx| {
             store.apply_detail_write_through(&detail, cx);
         });
@@ -452,6 +455,7 @@ impl AppDetailModal {
             }
         }
         self.sync_readme_lang_to_variants(cx);
+        self.sync_readme();
         cx.notify();
         true
     }
@@ -491,6 +495,7 @@ impl AppDetailModal {
         self.has_user_selected_readme_lang = true;
         if self.readme_lang != lang {
             self.readme_lang = lang;
+            self.sync_readme();
             cx.notify();
         }
     }
@@ -650,6 +655,20 @@ impl AppDetailModal {
         .detach();
     }
 
+    fn sync_readme(&mut self) {
+        let base = self
+            .detail
+            .as_ref()
+            .map_or("", |d| d.readme_markdown.as_str());
+        self.readme = readme_section::pick_active_readme_markdown(
+            base,
+            &self.readme_variants,
+            self.readme_lang,
+        )
+        .to_owned()
+        .into();
+    }
+
     fn begin_load_for_current(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         self.req_seq = self.req_seq.wrapping_add(1);
         self.is_loading = self.detail.is_none();
@@ -661,6 +680,7 @@ impl AppDetailModal {
             self.variants_loading = false;
         }
 
+        self.sync_readme();
         let id_for_unmask = self.app_id.clone();
         self.app_store.update(cx, |s, cx| {
             s.unmask_recent_view(&id_for_unmask, cx);
@@ -917,15 +937,10 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        let readme_md = self
-            .detail
-            .as_ref()
-            .map(|d| d.readme_markdown.as_str())
-            .unwrap_or("");
         let readme_section = render_readme_section(
             &snap,
             ReadmeSectionProps {
-                readme_markdown: readme_md,
+                readme: &self.readme,
                 variants: &self.readme_variants,
                 active_lang: self.readme_lang,
                 variants_loading: self.variants_loading,

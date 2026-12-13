@@ -43,10 +43,11 @@ pub struct NearBottomGate {
 impl NearBottomGate {
     /// 输入当前滚动位置与最大滚动量，返回本次是否应派发 `ViewNearBottom`。
     pub fn observe(&mut self, current: f32, max_scroll: f32) -> bool {
-        if (max_scroll - self.last_max_scroll).abs() > 1.0 {
-            self.last_max_scroll = max_scroll;
+        // 行高复测、页脚加载状态等小幅尺寸变化不能让同一次触底重复请求。
+        if max_scroll - self.last_max_scroll > NEAR_BOTTOM_THRESHOLD {
             self.near_bottom = false;
         }
+        self.last_max_scroll = max_scroll;
         let near = max_scroll > 0.0 && (max_scroll - current) <= NEAR_BOTTOM_THRESHOLD;
         let fire = near && !self.near_bottom;
         self.near_bottom = near;
@@ -259,6 +260,9 @@ impl ViewShell {
 
     /// 显式设置当前滚动正偏移量（向下为正，供测试与外部锚点跳转使用）。
     pub fn set_scroll_y(&mut self, offset_y: f32) {
+        if offset_y <= 0. {
+            self.near_bottom_gate.reset();
+        }
         let clamped = if offset_y.is_finite() && offset_y > 0.0 {
             offset_y
         } else {
@@ -377,15 +381,21 @@ impl Render for ViewShell {
                                     };
                                     let current =
                                         (-f32::from(handle_for_restore.offset().y)).max(0.0);
-                                    if (current - target).abs() > 1.0 {
+                                    if (current - target).abs() <= 1. {
+                                        cx.defer(move |cx| {
+                                            shell
+                                                .update(cx, |s, _| s.memory.clear_pending_restore())
+                                        });
+                                    } else {
                                         let max_scroll =
                                             f32::from(handle_for_restore.max_offset().y).max(0.0);
                                         if max_scroll >= target - 1.0 {
                                             handle_for_restore
                                                 .set_offset(point(px(0.0), px(-target)));
                                             cx.defer(move |cx| {
-                                                shell.update(cx, |s, _| {
+                                                shell.update(cx, |s, cx| {
                                                     s.memory.clear_pending_restore();
+                                                    cx.notify();
                                                 });
                                             });
                                         }
@@ -431,6 +441,7 @@ mod tests {
         // Repeated wheel ticks while still near bottom must not re-dispatch.
         assert!(!gate.observe(1750.0, 2000.0));
         assert!(!gate.observe(2000.0, 2000.0));
+        assert!(!gate.observe(2020.0, 2020.0));
         // Leaving and re-entering the bottom zone re-dispatches.
         assert!(!gate.observe(500.0, 2000.0));
         assert!(gate.observe(1900.0, 2000.0));

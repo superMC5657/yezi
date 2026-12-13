@@ -87,7 +87,54 @@ pub(super) struct AllowedCatalog {
     ids: Rc<Vec<String>>,
 }
 
+pub(crate) struct SearchProjection {
+    revisions: (u64, u64),
+    selected: BTreeSet<PlatformId>,
+    pub(crate) raw_local: usize,
+    pub(crate) local: Rc<Vec<AppSummary>>,
+    pub(crate) online: Rc<Vec<AppSummary>>,
+    counts: PlatformCounts,
+}
+
 impl AppStore {
+    pub(crate) fn search_projection(&self) -> Rc<SearchProjection> {
+        let revisions = (self.catalog.search_revision, self.catalog.merged_revision);
+        let filter = &self.platform_filter;
+        let mut cached = self.search_projection.borrow_mut();
+        if let Some(rows) = cached.as_ref() {
+            if rows.revisions == revisions && rows.selected == filter.selected_platforms {
+                return rows.clone();
+            }
+        }
+        crate::frame_trace::count("derive.search");
+        let mut local = self.catalog.search_merged_apps();
+        let mut online = self.annotated_online_apps();
+        let raw_local = local.len();
+        let combined = merge_apps_for_platform_counts(&local, &online);
+        let counts = select_platform_counts(&combined, &filter.resolved_other_ids);
+        let matches = |app: &AppSummary| {
+            !filter.is_empty()
+                && crate::stores::match_platform_set_with_loading(
+                    Some(&app.core.id),
+                    &app.core.platforms,
+                    &filter.selected_platforms,
+                    &filter.resolved_other_ids,
+                )
+        };
+        local.retain(matches);
+        online.retain(matches);
+        let result = Rc::new(SearchProjection {
+            revisions,
+            selected: filter.selected_platforms.clone(),
+            raw_local,
+            local: Rc::new(local),
+            online: Rc::new(online),
+            counts,
+        });
+        *cached = Some(result.clone());
+        result
+    }
+
     /// 三个发现页共享筛选快照。只在请求交给核心时复制 ID，空选择也显式传空列表。
     pub(crate) fn allowed_catalog_ids(&self) -> Rc<Vec<String>> {
         let filter = &self.platform_filter;
@@ -340,23 +387,15 @@ impl AppStore {
                 return counts;
             }
         }
-        let catalog_counts = select_platform_counts(
-            &self.catalog.full_merged_catalog_apps,
-            &self.platform_filter.resolved_other_ids,
-        );
         let search_counts = (self.navigation.current_view == ViewType::Home
             && !self.catalog.search_query.trim().is_empty())
-        .then(|| {
-            let search_merged = self.catalog.search_merged_apps();
-            let online = self.annotated_online_apps();
-            let combined = if online.is_empty() {
-                search_merged
-            } else {
-                merge_apps_for_platform_counts(&search_merged, &online)
-            };
-            select_platform_counts(&combined, &self.platform_filter.resolved_other_ids)
+        .then(|| self.search_projection().counts);
+        let catalog_counts = search_counts.unwrap_or_else(|| {
+            select_platform_counts(
+                &self.catalog.full_merged_catalog_apps,
+                &self.platform_filter.resolved_other_ids,
+            )
         });
-
         self.platform_filter.effective_sidebar_counts(
             self.navigation.current_view,
             catalog_counts,

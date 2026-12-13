@@ -48,6 +48,8 @@ pub struct LaunchpadDiscussionModal {
     loading_more: bool,
     error: Option<String>,
     detail: Option<LaunchpadDiscussionDetail>,
+    documents:
+        std::collections::HashMap<String, crate::components::markdown_view::MarkdownDocument>,
     open_reaction_for: Option<String>,
     voting_comments: HashSet<String>,
     reacting_subjects: HashSet<String>,
@@ -90,7 +92,20 @@ impl LaunchpadDiscussionModal {
             },
         );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
-        let subs = vec![sub_input, sub_store];
+        let account = cx.subscribe(
+            &app_store,
+            |this, _, event: &crate::stores::AppEvent, cx| {
+                if matches!(event, crate::stores::AppEvent::OAuthChanged) {
+                    this.req_seq += 1;
+                    this.detail = None;
+                    this.documents.clear();
+                    this.loading_more = false;
+                    this.load_discussion(false, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let subs = vec![sub_input, sub_store, account];
 
         let mut modal = Self {
             app_store,
@@ -103,6 +118,7 @@ impl LaunchpadDiscussionModal {
             loading_more: false,
             error: None,
             detail: None,
+            documents: Default::default(),
             open_reaction_for: None,
             voting_comments: HashSet::new(),
             reacting_subjects: HashSet::new(),
@@ -172,6 +188,13 @@ impl LaunchpadDiscussionModal {
         .detach();
     }
 
+    fn remember_comment(&mut self, c: &LaunchpadDiscussionComment) {
+        self.documents.insert(c.id.clone(), c.body.clone().into());
+        for reply in &c.replies {
+            self.remember_comment(reply);
+        }
+    }
+
     /// 注入讨论详情并预拉取文中/评论图片（供异步响应与单测复用）。
     pub fn apply_detail(&mut self, detail: LaunchpadDiscussionDetail, cx: &mut Context<Self>) {
         if let Some(cache) = AssetImageCache::try_global(cx) {
@@ -201,6 +224,12 @@ impl LaunchpadDiscussionModal {
                     }
                 });
             }
+        }
+        self.documents.clear();
+        self.documents
+            .insert(detail.id.clone(), detail.body.clone().into());
+        for comment in &detail.comments {
+            self.remember_comment(comment);
         }
         self.detail = Some(detail);
         self.loading = false;
@@ -258,6 +287,9 @@ impl LaunchpadDiscussionModal {
                 this.loading_more = false;
                 match res {
                     Ok(next_page) => {
+                        for comment in &next_page.comments {
+                            this.remember_comment(comment);
+                        }
                         if let Some(cur) = this.detail.as_mut() {
                             cur.comments.extend(next_page.comments);
                             cur.has_next_page = next_page.has_next_page;
@@ -485,6 +517,7 @@ impl LaunchpadDiscussionModal {
                 }
                 match res {
                     Ok(created) => {
+                        this.remember_comment(&created);
                         if let Some(d) = this.detail.as_mut() {
                             insert_created_comment(d, reply_target_clone.as_deref(), created);
                         }

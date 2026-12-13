@@ -46,6 +46,7 @@ impl AppStore {
         if !self.platform_filter.set_confirmed_other(key, confirmed) {
             return false;
         }
+        self.catalog.search_revision = self.catalog.search_revision.wrapping_add(1);
         if self
             .catalog
             .merged_by_key(key)
