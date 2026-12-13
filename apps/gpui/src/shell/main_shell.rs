@@ -154,6 +154,7 @@ impl MainShellView {
 
 impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.shell");
         let toast_store = self.app_store.read(cx).toast_store();
         let modal_overlay = self.render_modal_host_slot(cx);
         let theme = YeziTheme::global(cx);
@@ -175,6 +176,11 @@ impl Render for MainShellView {
             .font(ui_font_with_fallbacks(theme.ui_font_family.clone()))
             .bg(palette.bg_canvas)
             .text_color(palette.text_primary)
+            .when(crate::frame_trace::enabled(), |this| {
+                this.child(
+                    gpui::canvas(|_, _, _| (), |_, _, _, _| crate::frame_trace::draw()).absolute(),
+                )
+            })
             .child(self.titlebar.clone())
             .child(
                 h_flex()
