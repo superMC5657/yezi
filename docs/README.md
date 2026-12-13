@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 品牌 SVG 与平台图标 | [assets/brand](../assets/brand/) | [ADR-0032](adr/0032-single-scheme-sprout-brand-icon.md) |
 | 种子清单兜底 | [assets/data/catalog.json](../assets/data/catalog.json) | [ADR-0009](adr/0009-catalog-manifest-repository-decoupling.md) |
-| 产品默认配置 | [config/config.toml](../config/config.toml) | [ADR-0034](adr/0034-unified-config-layering-and-compile-locks.md) |
+| 产品默认配置 | [config/yezi.toml](../config/yezi.toml) | [ADR-0034](adr/0034-unified-config-layering-and-compile-locks.md) |
 
 ## 工程协作
 

@@ -10,7 +10,7 @@
 
 根 Cargo 工作区统一解析依赖和产品版本，两个壳仍为默认成员。开发单端用 `cargo ... -p yezi-gpui` 或 `pnpm tauri ...`。根 pnpm 工作区只包含 Tauri 应用，根脚本负责转发和版本管理。应用的 Web 构建输出为 `apps/tauri/dist`，Rust 产物位于根 `target`。
 
-品牌 SVG 母版位于 `assets/brand/`，两端共用 `assets/brand/icons/` 下的平台图标。产品默认配置位于 `config/config.toml`，离线种子位于 `assets/data/catalog.json`，共享校验样例位于 `tests/fixtures/`。客户端无需读取另一个客户端的构建产物。
+品牌 SVG 母版位于 `assets/brand/`，两端共用 `assets/brand/icons/` 下的平台图标。产品默认配置位于 `config/yezi.toml`，离线种子位于 `assets/data/catalog.json`，共享校验样例位于 `tests/fixtures/`。客户端无需读取另一个客户端的构建产物。
 
 ## 验证
 

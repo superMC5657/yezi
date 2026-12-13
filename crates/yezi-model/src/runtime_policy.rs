@@ -62,7 +62,7 @@ fn policy_lock() -> &'static RwLock<DbRuntimePolicy> {
     DB_RUNTIME_POLICY.get_or_init(|| RwLock::new(DbRuntimePolicy::default()))
 }
 
-/// 读取当前持久层生效策略快照（未同步前返回与内置 `config/config.toml` 对齐的基线默认值）。
+/// 读取当前持久层生效策略快照（未同步前返回与内置 `config/yezi.toml` 对齐的基线默认值）。
 pub fn get_db_runtime_policy() -> DbRuntimePolicy {
     policy_lock()
         .read()
