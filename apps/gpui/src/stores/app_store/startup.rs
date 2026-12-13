@@ -144,6 +144,7 @@ impl AppStore {
                         resolve_download_meta_from(catalog_ref, library_ref, key, key)
                     });
                 this.startup_loaded = true;
+                crate::frame_trace::milestone("snapshot_ready");
 
                 this.preheat_top_30_icons(cx);
                 this.hydrate_missing_installed_platforms(cx);

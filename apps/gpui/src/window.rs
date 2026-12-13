@@ -104,6 +104,7 @@ where
         cx.new(|cx| Root::new(view, window, cx))
     })?;
 
+    crate::frame_trace::milestone("window_opened");
     Ok(handle)
 }
 
