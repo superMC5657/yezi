@@ -32,12 +32,12 @@
    - 趋势源 `trend.doforce.dpdns.org`：直连优先（5s，per-client `no_proxy`），超时、传输错误或 5xx 且存在系统代理时经系统代理重试一次（6s），不携带认证头（见 ADR-0025 §2.4）。
 
 3. **OAuth 加固（Device Flow）**：
-   - Client ID 二级优先级公式为设置覆盖优先：
-     - `github_oauth_client_id`（`SETTING_OAUTH_CLIENT_ID`）大于 `config/yezi.toml [oauth].default_client_id`（当前为 `Ov23lik0b7fDGMLTiOYH`）。
-     - 实现为 `resolve_oauth_client_id`（`oauth/mod.rs`）与 `resolve_oauth_client_id_from_db`（`commands/mod.rs`）；无编译期环境变量注入。
+   - **Client ID 优先使用用户设置**。设置项 `github_oauth_client_id`（`SETTING_OAUTH_CLIENT_ID`）缺失或去除首尾空白后为空时，读取运行期配置的 `[oauth].default_client_id`。
+     - `config/yezi.toml` 提供内置基线。`oauth` 默认未锁定，生效的外部 `config.toml` 可覆写该字段。外部文件缺少该段或字段时保留内置值，详见 [ADR-0034](0034-unified-config-layering-and-compile-locks.md)。
+     - `crates/yezi-core/src/services/mod.rs` 的 `resolve_oauth_client_id_from_db` 读取设置，`crates/yezi-catalog/src/oauth/mod.rs` 的 `resolve_oauth_client_id` 选择生效值。
    - 占位拦截文案固定：
      - 占位值为 `YOUR_CLIENT_ID_HERE`（`OAUTH_CLIENT_ID_PLACEHOLDER`，`oauth/mod.rs`）。
-     - `oauth_device_start`（`commands/oauth.rs`）命中占位直接返回 `尚未配置 GitHub OAuth Client ID，请在「设置」中填写后重试`。
+     - `oauth_device_start`（`crates/yezi-core/src/services/oauth.rs`）遇到空白值或占位值时返回 `尚未配置 GitHub OAuth Client ID，请在「设置」中填写后重试`。
    - 五态表由 `DevicePollOutcome` 承载（`oauth/mod.rs`），解析为 `classify_device_poll`（`oauth/mod.rs`）：
      - `Pending`：对应 `authorization_pending` 与 `slow_down`。
      - `Authorized`：携带 `access_token`，空令牌不算授权。
@@ -56,9 +56,7 @@
    - 成功即自动拉起浏览器兜底：
      - `handleLogin` 成功后调 `api.openUrl(verificationUri)`（`OAuthAccountCard.tsx`，经 `services/api/settings.ts::openUrl`，由 `services/api.ts` 再导出）。
      - 拉起失败不阻塞，卡片保留手动前往授权页按钮。
-   - Client ID 默认值来源：
-     - 默认值收敛于 `config/yezi.toml [oauth].default_client_id` 单一配置源；`.github/workflows/release-tauri.yml` 不注入任何 OAuth Client ID 变量，不存在编译期环境变量覆盖。
-     - 该值为公开标识，非密钥；访问令牌只存 `user_settings.github_oauth_token`（`SETTING_OAUTH_TOKEN`），永不打印日志。
+   - Client ID 是公开标识，发布工作流不通过编译期环境变量覆写它。访问令牌只存入 `user_settings.github_oauth_token`（`SETTING_OAUTH_TOKEN`），永不打印日志。
 
 4. **设置页重组为六组**：
    - 第一组为外观（`AppearanceSection`）：主题、语言、界面缩放、全局字号。

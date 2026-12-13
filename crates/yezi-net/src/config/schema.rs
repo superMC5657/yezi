@@ -309,7 +309,7 @@ pub struct OauthConfig {
 }
 
 fn default_oauth_client_id() -> String {
-    // 与嵌入 config/yezi.toml [oauth] default_client_id 同值，供外部文件缺段时回退。
+    // Serde 缺项时的兜底值。外部配置缺项时沿用已解析的内置基线。
     "Ov23lik0b7fDGMLTiOYH".to_string()
 }
 
