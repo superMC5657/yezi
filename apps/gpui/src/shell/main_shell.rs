@@ -4,14 +4,14 @@
 use crate::components::ToastLayer;
 use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
-use crate::shell::titlebar::{FocusSearch, TitleBar};
-use crate::stores::{AppStore, AssetImageCache, OpenModal};
+use crate::shell::titlebar::{FocusSearch, TitleBar, TITLEBAR_HEIGHT};
+use crate::stores::{AppStore, OpenModal};
 use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
     prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyleRefinement, Styled as _,
     Window,
 };
 use gpui_component::{h_flex, v_flex};
@@ -27,7 +27,8 @@ pub struct MainShellView {
     view_router: Rc<RefCell<ViewRouter>>,
     modal_host: Entity<ModalHost>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    toast_layer: Option<Entity<ToastLayer>>,
+    _appearance: [gpui::Subscription; 2],
 }
 
 impl MainShellView {
@@ -45,19 +46,7 @@ impl MainShellView {
         let sidebar = cx.new(|cx| Sidebar::new(app_store.clone(), cx));
         let titlebar = cx.new(|cx| TitleBar::new(app_store.clone(), window, cx));
 
-        let sidebar_for_toggle = sidebar.downgrade();
-        let titlebar_weak = titlebar.downgrade();
-        titlebar.update(cx, |tb, _| {
-            tb.set_on_toggle_sidebar(move |_, cx| {
-                let mut next_collapsed = false;
-                let _ = sidebar_for_toggle.update(cx, |sb, cx| {
-                    next_collapsed = sb.toggle_collapsed(cx);
-                });
-                let _ = titlebar_weak.update(cx, |tb, cx| {
-                    tb.set_sidebar_collapsed(next_collapsed, cx);
-                });
-            });
-        });
+        titlebar.update(cx, |tb, cx| tb.bind_sidebar(&sidebar, cx));
 
         let router_for_shell = Rc::clone(&view_router);
         let store_for_shell = app_store.clone();
@@ -70,34 +59,15 @@ impl MainShellView {
         });
         let modal_host = cx.new(|cx| ModalHost::new(app_store.clone(), window, cx));
 
-        let sub_store = cx.observe(&app_store, |this, _, cx| {
-            crate::frame_trace::count("observe.shell");
-            this.view_shell.update(cx, |_, cx| cx.notify());
-            cx.notify();
-        });
-        let sub_sidebar = cx.observe(&sidebar, |_, _, cx| {
-            crate::frame_trace::count("observe.shell.sidebar");
-            cx.notify();
-        });
-        let sub_modal = cx.observe(&modal_host, |_, _, cx| {
-            crate::frame_trace::count("observe.shell.modal_host");
-            cx.notify();
-        });
-        let mut subscriptions = vec![sub_store, sub_sidebar, sub_modal];
-
-        // `ToastLayer` 是 `RenderOnce`，Toast 自动消失 / 手动关闭只会通知 `ToastStore`，需由壳层转发重绘。
-        if let Some(toasts) = app_store.read(cx).toast_store() {
-            subscriptions.push(cx.observe(&toasts, |_, _, cx| {
-                crate::frame_trace::count("observe.shell.toasts");
-                cx.notify();
-            }));
-        }
-        if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| {
-                crate::frame_trace::count("observe.shell.assets");
-                cx.notify();
-            }));
-        }
+        let toast_layer = app_store
+            .read(cx)
+            .toast_store()
+            .map(|store| cx.new(|cx| ToastLayer::new(store, cx)));
+        // 语言、配色与字体缩放都会改变所有区域，但未必改变布局边界。
+        let appearance = [
+            cx.observe_global_in::<crate::i18n::Locale>(window, |_, window, _| window.refresh()),
+            cx.observe_global_in::<YeziTheme>(window, |_, window, _| window.refresh()),
+        ];
         ViewShell::install_global(cx, &view_shell);
 
         let focus_handle = cx.focus_handle();
@@ -111,7 +81,8 @@ impl MainShellView {
             view_router,
             modal_host,
             focus_handle,
-            _subscriptions: subscriptions,
+            toast_layer,
+            _appearance: appearance,
         }
     }
 
@@ -164,7 +135,7 @@ impl MainShellView {
 impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.shell");
-        let toast_store = self.app_store.read(cx).toast_store();
+        let sidebar_width = self.sidebar.read(cx).width();
         let modal_overlay = self.render_modal_host_slot(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -190,20 +161,37 @@ impl Render for MainShellView {
                     gpui::canvas(|_, _, _| (), |_, _, _, _| crate::frame_trace::draw()).absolute(),
                 )
             })
-            .child(self.titlebar.clone())
+            .child(
+                self.titlebar.clone().cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .h(gpui::px(TITLEBAR_HEIGHT))
+                        .flex_shrink_0(),
+                ),
+            )
+            .child(self.titlebar.read(cx).native_controls())
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.sidebar.clone())
-                    .child(self.view_shell.clone()),
+                    .child(
+                        self.sidebar.clone().cached(
+                            StyleRefinement::default()
+                                .w(sidebar_width)
+                                .h_full()
+                                .flex_shrink_0(),
+                        ),
+                    )
+                    .child(
+                        self.view_shell
+                            .clone()
+                            .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
+                    ),
             )
             // 弹窗托管层位于主内容上方、`ToastLayer` 下方（GPUI 后子元素绘制在最前）
             .when_some(modal_overlay, |this, modal| this.child(modal))
-            .when_some(toast_store, |this, store| {
-                this.child(ToastLayer::new(store))
-            })
+            .children(self.toast_layer.clone())
     }
 }
 

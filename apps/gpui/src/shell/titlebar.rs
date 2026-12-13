@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, InteractiveElementExt as _};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -83,8 +83,6 @@ pub fn init_keybindings(cx: &mut App) {
     });
 }
 
-type SidebarToggleFn = Box<dyn Fn(&mut Window, &mut App)>;
-
 /// 自定义无边框标题栏视图。
 pub struct TitleBar {
     app_store: Entity<AppStore>,
@@ -97,7 +95,8 @@ pub struct TitleBar {
     last_synced_query: String,
     last_locale: Locale,
     debounce_task: Option<Task<()>>,
-    on_toggle_sidebar: Option<SidebarToggleFn>,
+    sidebar: Option<WeakEntity<super::Sidebar>>,
+    controls: NativeControls,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,6 +153,14 @@ impl TitleBar {
             }
         });
 
+        let mut maximized = window.is_maximized();
+        let sub_bounds = cx.observe_window_bounds(window, move |_, window, cx| {
+            let next = window.is_maximized();
+            if next != maximized {
+                maximized = next;
+                cx.notify();
+            }
+        });
         let mut bar = Self {
             app_store,
             search_input,
@@ -165,8 +172,9 @@ impl TitleBar {
             last_synced_query: initial_query,
             last_locale: locale,
             debounce_task: None,
-            on_toggle_sidebar: None,
-            _subscriptions: vec![sub_input, sub_store],
+            sidebar: None,
+            controls: NativeControls::default(),
+            _subscriptions: vec![sub_input, sub_store, sub_bounds],
         };
         let win_id = window.window_handle().window_id();
         let weak_self = cx.weak_entity();
@@ -182,8 +190,47 @@ impl TitleBar {
         bar
     }
 
-    pub fn set_on_toggle_sidebar(&mut self, handler: impl Fn(&mut Window, &mut App) + 'static) {
-        self.on_toggle_sidebar = Some(Box::new(handler));
+    #[cfg(test)]
+    pub(crate) fn window_control_at(
+        &self,
+        position: Point<gpui::Pixels>,
+        window: &Window,
+    ) -> Option<WindowControlArea> {
+        self.controls
+            .0
+            .borrow()
+            .iter()
+            .find_map(|(area, hitbox)| hitbox.is_hovered_at(position, window).then_some(*area))
+    }
+
+    pub(super) fn native_controls(&self) -> impl IntoElement + use<> {
+        let controls = self.controls.clone();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let hitboxes = controls.0.borrow();
+                if !hitboxes.is_empty() {
+                    crate::frame_trace::count("paint.window_controls");
+                }
+                for (area, hitbox) in hitboxes.iter() {
+                    window.insert_window_control_hitbox(*area, hitbox.clone());
+                }
+            },
+        )
+        .absolute()
+    }
+
+    pub(super) fn bind_sidebar(
+        &mut self,
+        sidebar: &Entity<super::Sidebar>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar = Some(sidebar.downgrade());
+        self.is_sidebar_collapsed = sidebar.read(cx).is_collapsed();
+        self._subscriptions
+            .push(cx.observe(sidebar, |this, sidebar, cx| {
+                this.set_sidebar_collapsed(sidebar.read(cx).is_collapsed(), cx);
+            }));
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -535,14 +582,36 @@ impl TitleBar {
     }
 }
 
+// GPUI 复用普通 hitbox，但每帧清空原生窗口控制区。在实际控件内测量，由缓存外画布登记。
+#[derive(Default, Clone)]
+struct NativeControls(Rc<RefCell<Vec<(WindowControlArea, gpui::Hitbox)>>>);
+
+impl NativeControls {
+    fn area(&self, area: WindowControlArea) -> impl IntoElement + use<> {
+        let hitboxes = self.0.clone();
+        gpui::canvas(
+            move |bounds, window, _| {
+                let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                hitboxes.borrow_mut().push((area, hitbox));
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 /// 标记窗口拖拽区：Windows 依赖 `WindowControlArea::Drag` 命中测试；macOS / Linux 的命中测试为空实现，
 /// 需在按下后首次拖动时显式调用 `start_window_move()` 交给系统窗口管理器。
-fn window_drag_area<E: InteractiveElement>(element: E) -> E {
+fn window_drag_area<E: InteractiveElement + gpui::ParentElement>(
+    controls: &NativeControls,
+    element: E,
+) -> E {
     let armed = Rc::new(Cell::new(false));
     let on_down = Rc::clone(&armed);
     let on_up = Rc::clone(&armed);
     element
-        .window_control_area(WindowControlArea::Drag)
+        .child(controls.area(WindowControlArea::Drag))
         .on_mouse_down(MouseButton::Left, move |ev, _, _| {
             // 双击交给 `on_double_click` 处理（最大化 / 还原），不进入拖拽。
             on_down.set(ev.click_count < 2);
@@ -556,8 +625,8 @@ fn window_drag_area<E: InteractiveElement>(element: E) -> E {
         })
 }
 
-fn drag_spacer(id: &'static str) -> impl IntoElement {
-    window_drag_area(div().id(id).h_full().flex_1().min_w(px(8.0))).on_double_click(
+fn drag_spacer(controls: &NativeControls, id: &'static str) -> impl IntoElement + use<> {
+    window_drag_area(controls, div().id(id).h_full().flex_1().min_w(px(8.0))).on_double_click(
         |_, window, _| {
             #[cfg(target_os = "macos")]
             window.titlebar_double_click();
@@ -593,6 +662,7 @@ impl Render for TitleBar {
         let is_macos = cfg!(target_os = "macos");
         let is_windows = cfg!(target_os = "windows");
         let is_maximized = window.is_maximized();
+        self.controls.0.borrow_mut().clear();
 
         let toggle_tip: SharedString = if self.is_sidebar_collapsed {
             t(locale, "titlebar.nav_toggle_expand").into()
@@ -633,6 +703,7 @@ impl Render for TitleBar {
             .bg(palette.bg_panel)
             .when(is_macos, |this| {
                 this.child(window_drag_area(
+                    &self.controls,
                     div()
                         .id("macos-traffic-light-spacer")
                         .w(px(MACOS_TRAFFIC_LIGHT_SPACER_WIDTH))
@@ -666,9 +737,9 @@ impl Render for TitleBar {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(toggle_tip.clone()).build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(cb) = &this.on_toggle_sidebar {
-                                    cb(window, cx);
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(sidebar) = &this.sidebar {
+                                    let _ = sidebar.update(cx, |sb, cx| sb.toggle_collapsed(cx));
                                 }
                             }))
                             .child(
@@ -680,6 +751,7 @@ impl Render for TitleBar {
                     .when(!self.is_sidebar_collapsed, |this| {
                         this.child(
                             window_drag_area(
+                                &self.controls,
                                 h_flex()
                                     .id("titlebar-brand-badge")
                                     .flex_1()
@@ -709,7 +781,7 @@ impl Render for TitleBar {
                         )
                     }),
             )
-            .child(drag_spacer("titlebar-drag-left"))
+            .child(drag_spacer(&self.controls, "titlebar-drag-left"))
             // 中部：Linear Cmd/Ctrl+K 搜索框 + 历史浮层
             .child(
                 div()
@@ -801,7 +873,7 @@ impl Render for TitleBar {
                     )
                     .when_some(history_popover, |this, pop| this.child(pop)),
             )
-            .child(drag_spacer("titlebar-drag-right"))
+            .child(drag_spacer(&self.controls, "titlebar-drag-right"))
             // 右侧：语言切换 + 主题切换 + Windows/Linux 窗口三键
             .child(
                 h_flex()
@@ -902,7 +974,7 @@ impl Render for TitleBar {
                                             Tooltip::new(min_tip.clone()).build(window, cx)
                                         })
                                         .when(is_windows, |d| {
-                                            d.window_control_area(WindowControlArea::Min)
+                                            d.child(self.controls.area(WindowControlArea::Min))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.minimize_window())
@@ -928,7 +1000,7 @@ impl Render for TitleBar {
                                             Tooltip::new(max_tip.clone()).build(window, cx)
                                         })
                                         .when(is_windows, |d| {
-                                            d.window_control_area(WindowControlArea::Max)
+                                            d.child(self.controls.area(WindowControlArea::Max))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.zoom_window())
@@ -954,7 +1026,7 @@ impl Render for TitleBar {
                                             Tooltip::new(close_tip.clone()).build(window, cx)
                                         })
                                         .when(is_windows, |d| {
-                                            d.window_control_area(WindowControlArea::Close)
+                                            d.child(self.controls.area(WindowControlArea::Close))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, cx| {

@@ -222,19 +222,28 @@ impl ToastStore {
 }
 
 /// 右下角全局 Toast 浮层（正文恒用 `text_primary`，左侧 20px 语义图标徽章着色，右侧支持手动关闭）。
-#[derive(IntoElement)]
 pub struct ToastLayer {
     store: Entity<ToastStore>,
+    _subscription: gpui::Subscription,
+    pressed: Option<u64>,
 }
 
 impl ToastLayer {
-    pub fn new(store: Entity<ToastStore>) -> Self {
-        Self { store }
+    pub fn new(store: Entity<ToastStore>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&store, |_, _, cx| {
+            crate::frame_trace::count("observe.toast");
+            cx.notify();
+        });
+        Self {
+            store,
+            _subscription: subscription,
+            pressed: None,
+        }
     }
 }
 
-impl RenderOnce for ToastLayer {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl gpui::Render for ToastLayer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.toast");
         let Some(toast) = self.store.read(cx).current().cloned() else {
             return div().into_any_element();
@@ -257,6 +266,7 @@ impl RenderOnce for ToastLayer {
             .child(
                 h_flex()
                     .id(("yezi-toast", toast_id))
+                    .occlude()
                     .items_center()
                     .gap(px(10.0))
                     .px(px(14.0))
@@ -288,17 +298,53 @@ impl RenderOnce for ToastLayer {
                             .child(toast.text),
                     )
                     .child(
-                        Button::new(("yezi-toast-close", toast_id))
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                            .tooltip(close_label)
-                            .on_click(move |_, _, cx| {
-                                store.update(cx, |s, cx| {
-                                    s.dismiss(toast_id, cx);
-                                });
-                            }),
+                        div()
+                            .relative()
+                            .child(
+                                Button::new(("yezi-toast-close", toast_id))
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                    .tooltip(close_label)
+                                    .on_click(move |_, _, cx| {
+                                        store.update(cx, |s, cx| {
+                                            s.dismiss(toast_id, cx);
+                                        });
+                                    }),
+                            )
+                            // GPUI 的 on_click 在按下和抬起时都刷新整个窗口。鼠标只更新本层，
+                            // 保留 Button 的键盘激活、提示和悬停样式。
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            this.pressed = Some(toast_id);
+                                        }),
+                                    )
+                                    .on_mouse_up_out(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(|this, _, _, _| {
+                                            this.pressed = None;
+                                        }),
+                                    )
+                                    .on_mouse_up(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if this.pressed.take() == Some(toast_id) {
+                                                this.store.update(cx, |store, cx| {
+                                                    store.dismiss(toast_id, cx)
+                                                });
+                                            }
+                                        }),
+                                    ),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1062,7 +1108,7 @@ mod tests {
             store
         });
 
-        struct FeedbackHarness(Entity<ToastStore>);
+        struct FeedbackHarness(Entity<ToastLayer>);
         impl Render for FeedbackHarness {
             fn render(
                 &mut self,
@@ -1095,14 +1141,15 @@ mod tests {
                         "Confirm?",
                         |_, _, _| {},
                     ))
-                    .child(ToastLayer::new(self.0.clone()))
+                    .child(self.0.clone())
             }
         }
 
         let handle = cx.update(|cx| {
             let store = toast_store.clone();
             cx.open_window(Default::default(), move |window, cx| {
-                let view = cx.new(|_| FeedbackHarness(store));
+                let layer = cx.new(|cx| ToastLayer::new(store, cx));
+                let view = cx.new(|_| FeedbackHarness(layer));
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .unwrap()

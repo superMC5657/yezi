@@ -4,9 +4,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, CountBadge};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{
-    AppStore, AssetImageCache, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES,
-};
+use crate::stores::{AppStore, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, Context, Entity, InteractiveElement as _,
@@ -64,27 +62,28 @@ fn truncate_login(login: &str) -> String {
 pub struct Sidebar {
     app_store: Entity<AppStore>,
     is_collapsed: bool,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 impl Sidebar {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let mut subscriptions = vec![cx.observe(&app_store, |_, _, cx| {
+        let subscription = cx.observe(&app_store, |_, _, cx| {
             crate::frame_trace::count("observe.sidebar");
             cx.notify();
-        })];
-        // 账户头像经 `AssetImageCache` 落盘后需重绘。
-        if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| {
-                crate::frame_trace::count("observe.sidebar.assets");
-                cx.notify();
-            }));
-        }
+        });
         Self {
             app_store,
             is_collapsed: false,
-            _subscriptions: subscriptions,
+            _subscription: subscription,
         }
+    }
+
+    pub(super) fn width(&self) -> gpui::Pixels {
+        px(if self.is_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_EXPANDED_WIDTH
+        })
     }
 
     pub fn is_collapsed(&self) -> bool {
@@ -448,11 +447,7 @@ impl Render for Sidebar {
             .filter(|id| selected_platforms.contains(id))
             .count();
         let is_all_platforms = selected_count == PLATFORM_IDS.len();
-        let width = if collapsed {
-            px(SIDEBAR_COLLAPSED_WIDTH)
-        } else {
-            px(SIDEBAR_EXPANDED_WIDTH)
-        };
+        let width = self.width();
 
         let row_chunks: Vec<&[PlatformId]> = if collapsed {
             PLATFORM_IDS.chunks(2).collect()

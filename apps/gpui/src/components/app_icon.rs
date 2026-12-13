@@ -793,7 +793,7 @@ fn render_avatar_fallback(
 }
 
 impl RenderOnce for CachedAvatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let bg = palette.bg_hover;
@@ -817,6 +817,7 @@ impl RenderOnce for CachedAvatar {
         let cached_path = self.local_path.clone().or_else(|| {
             let url = self.src_url.as_ref()?;
             if let Some(cache) = &cache_ref {
+                AssetImageCache::observe_in_view(cache, window, cx);
                 cache.read(cx).peek_cached(url.as_ref())
             } else if !is_remote_http_url(url.as_ref()) {
                 let p = PathBuf::from(url.as_ref());

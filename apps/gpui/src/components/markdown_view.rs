@@ -1535,7 +1535,7 @@ fn open_safe_url_via_core(url: &str, cx: &App) {
 }
 
 impl RenderOnce for MarkdownView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (is_dark, code_bg, code_border, inline_bg, brand_primary, text_secondary) = {
             let theme = YeziTheme::global(cx);
             let palette = &theme.palette;
@@ -1556,6 +1556,7 @@ impl RenderOnce for MarkdownView {
             .or_else(|| AssetImageCache::try_global(cx));
         let has_core = YeziGlobal::try_global(cx).is_some();
 
+        let has_images = std::cell::Cell::new(false);
         let prepared = preprocess_markdown_for_render_with_theme(
             self.source.as_ref(),
             self.repo_ctx.as_ref(),
@@ -1565,6 +1566,7 @@ impl RenderOnce for MarkdownView {
                 let Some(cache) = &cache_ref else {
                     return CachedImageState::Loading;
                 };
+                has_images.set(true);
                 let guard = cache.read(cx);
                 if let Some(path) = guard.peek_cached(url) {
                     if is_local_image_path(&path) && path.is_file() {
@@ -1578,6 +1580,9 @@ impl RenderOnce for MarkdownView {
             },
         );
 
+        if let Some(cache) = cache_ref.as_ref().filter(|_| has_images.get()) {
+            AssetImageCache::observe_in_view(cache, window, cx);
+        }
         if !prepared.urls_to_fetch.is_empty() && has_core {
             if let Some(cache) = cache_ref.clone() {
                 let app_id = self.repo_ctx.as_ref().and_then(|c| c.app_id.clone());

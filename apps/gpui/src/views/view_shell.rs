@@ -1,6 +1,6 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
-use crate::stores::{AppStore, AssetImageCache, ViewType};
+use crate::stores::{AppStore, ViewType};
 use crate::theme::YeziTheme;
 use gpui::{
     div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, Global,
@@ -158,7 +158,7 @@ pub struct ViewShell {
     content_builder: ContentBuilderFn,
     near_bottom_gate: NearBottomGate,
     pending_anchor: Rc<RefCell<Option<PendingAnchor>>>,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 impl ViewShell {
@@ -167,13 +167,10 @@ impl ViewShell {
         content_builder: impl Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = Vec::new();
-        if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| {
-                crate::frame_trace::count("observe.content.assets");
-                cx.notify();
-            }));
-        }
+        let subscription = cx.observe(&app_store, |_, _, cx| {
+            crate::frame_trace::count("observe.content");
+            cx.notify();
+        });
         let store_ref = app_store.read(cx);
         let initial_view = store_ref.current_view();
         let initial_searching =
@@ -185,7 +182,7 @@ impl ViewShell {
             content_builder: Box::new(content_builder),
             near_bottom_gate: NearBottomGate::default(),
             pending_anchor: Rc::new(RefCell::new(None)),
-            _subscriptions: subscriptions,
+            _subscription: subscription,
         }
     }
 
@@ -230,7 +227,7 @@ impl ViewShell {
         match (req.resolver)(window, cx) {
             Some(anchor_top) => {
                 let current = (-f32::from(handle.offset().y)).max(0.0);
-                let max_scroll = (-f32::from(handle.max_offset().y)).max(0.0);
+                let max_scroll = f32::from(handle.max_offset().y).max(0.0);
                 let viewport_top = f32::from(handle.bounds().origin.y);
                 let target =
                     anchor_scroll_target(current, viewport_top, f32::from(anchor_top), max_scroll);
@@ -325,9 +322,8 @@ impl Render for ViewShell {
         div()
             .id("yezi-view-shell-scroll-root")
             .relative()
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .h_full()
             .bg(palette.bg_canvas)
             .child(
                 div()
@@ -340,7 +336,7 @@ impl Render for ViewShell {
                     .on_scroll(cx.listener(|this, _, _, cx| {
                         this.memory.clear_pending_restore();
                         let current = (-f32::from(this.scroll_handle.offset().y)).max(0.0);
-                        let max_scroll = (-f32::from(this.scroll_handle.max_offset().y)).max(0.0);
+                        let max_scroll = f32::from(this.scroll_handle.max_offset().y).max(0.0);
                         if this.near_bottom_gate.observe(current, max_scroll) {
                             let view = this.app_store.read(cx).current_view();
                             this.app_store.update(cx, |s, cx| {
@@ -383,8 +379,7 @@ impl Render for ViewShell {
                                         (-f32::from(handle_for_restore.offset().y)).max(0.0);
                                     if (current - target).abs() > 1.0 {
                                         let max_scroll =
-                                            (-f32::from(handle_for_restore.max_offset().y))
-                                                .max(0.0);
+                                            f32::from(handle_for_restore.max_offset().y).max(0.0);
                                         if max_scroll >= target - 1.0 {
                                             handle_for_restore
                                                 .set_offset(point(px(0.0), px(-target)));
