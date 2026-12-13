@@ -130,7 +130,9 @@ pub struct AppStore {
     toast_store: Option<Entity<ToastStore>>,
     icon_store: Option<Entity<IconStore>>,
     core_subs: Vec<CoreEventSubscription>,
-    core_notify_pending: bool,
+    icon_subscription: Option<gpui::Subscription>,
+    pending_changes: Option<events::CoreChanges>,
+    views: super::view_dependencies::ViewDependencies,
     startup_loaded: bool,
     live_catalog_sync_received: bool,
     oauth_load_seq: u64,
@@ -183,7 +185,9 @@ impl AppStore {
             toast_store,
             icon_store,
             core_subs: Vec::new(),
-            core_notify_pending: false,
+            icon_subscription: None,
+            pending_changes: None,
+            views: Default::default(),
             startup_loaded: false,
             live_catalog_sync_received: false,
             oauth_load_seq: 0,
@@ -226,6 +230,7 @@ impl AppStore {
         });
 
         entity.update(cx, |store, cx| {
+            store.bind_icon_writes(cx);
             store.core_subs.push(ev_sub);
             store.core_subs.push(resync_sub);
             if YeziGlobal::try_global(cx).is_some() {

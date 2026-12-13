@@ -298,12 +298,14 @@ impl DownloadStore {
         &mut self,
         payload: &DownloadProgressPayload,
         meta_for: impl FnOnce(&str) -> DownloadTaskMeta,
-    ) {
+    ) -> Option<(String, bool)> {
         let key = canonical_lookup_id(&payload.task_id);
         if key.is_empty() {
-            return;
+            return None;
         }
-        let idx = match self.index_by_id.get(&key) {
+        let previous = self.index_by_id.get(&key);
+        let mut list_changed = previous.is_none();
+        let idx = match previous {
             Some(&idx) => idx,
             None => {
                 self.begin_task(
@@ -318,8 +320,10 @@ impl DownloadStore {
         };
         let item = &mut self.tasks[idx];
 
+        let status = item.status;
         if let Some(ref name) = payload.file_name {
             if !name.is_empty() && *name != item.asset_name {
+                list_changed = true;
                 item.asset_name.clone_from(name);
             }
         }
@@ -377,6 +381,7 @@ impl DownloadStore {
                 }
             }
         }
+        Some((key, list_changed || status != item.status))
     }
 
     /// 收到 `RecvError::Lagged` 后按 `RuntimeSnapshot::downloads` 重建任务列表，保留全部在途与终态任务。

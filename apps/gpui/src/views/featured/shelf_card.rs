@@ -60,7 +60,7 @@ impl ShelfCard {
 }
 
 impl RenderOnce for ShelfCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -74,6 +74,9 @@ impl RenderOnce for ShelfCard {
         )
         .map(|b| b.size(VerifiedBadgeSize::Sm));
 
+        self.app_store
+            .read(cx)
+            .track_task(&self.app.core.id, window);
         let install_status = self.app_store.read(cx).install_status(&self.app.core.id);
 
         let mut icon = AppIconFrame::new(self.app.core.name.clone())

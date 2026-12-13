@@ -281,27 +281,20 @@ impl CatalogStore {
         )
     }
 
-    /// 跨列表同步写入已落盘图标本地路径。
-    pub fn patch_icons(&mut self, target_id: &str, icon_path: &str) {
-        let key = canonical_lookup_id(target_id);
-        if key.is_empty() || icon_path.trim().is_empty() {
-            return;
-        }
-        let patch_slice = |items: &mut [AppSummary]| {
-            for item in items {
-                if canonical_lookup_id(&item.core.id) == key {
-                    item.core.icon = icon_path.to_string();
-                }
-            }
-        };
-        patch_slice(&mut self.full_catalog_apps);
-        patch_slice(&mut self.full_merged_catalog_apps);
-        patch_slice(&mut self.search_local_apps);
-        patch_slice(&mut self.online_apps);
-        patch_slice(&mut self.uncataloged_extra_apps);
-        for rec in &mut self.recently_viewed {
-            if canonical_lookup_id(&rec.summary.core.id) == key {
-                rec.summary.core.icon = icon_path.to_string();
+    /// 每批只遍历一次列表，空路径表示显式首字母徽章。
+    pub(super) fn patch_icon_batch(&mut self, icons: &HashMap<String, String>) {
+        let rows = self
+            .full_catalog_apps
+            .iter_mut()
+            .chain(&mut self.full_merged_catalog_apps)
+            .chain(&mut self.local_library_summaries)
+            .chain(&mut self.search_local_apps)
+            .chain(&mut self.online_apps)
+            .chain(&mut self.uncataloged_extra_apps)
+            .chain(self.recently_viewed.iter_mut().map(|r| &mut r.summary));
+        for row in rows {
+            if let Some(icon) = icons.get(&canonical_lookup_id(&row.core.id)) {
+                row.core.icon.clone_from(icon);
             }
         }
     }

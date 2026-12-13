@@ -6,6 +6,7 @@
 //! - [`AssetImageCache`]：面向 `CachedAvatar` 与 Markdown/讨论插图的内存 LRU 缓存，
 //!   调用 `yezi-core` `detail().fetch_or_cache_asset` 落盘并返回本地 `PathBuf`。
 
+use super::{view_dependencies::ViewDependencies, Resource};
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use gpui::{App, Context, Global};
 use std::cmp::Ordering;
@@ -269,8 +270,14 @@ fn insert_bounded_fifo<V>(
     }
 }
 
+pub(super) struct IconWrites(pub HashMap<String, String>);
+
+impl gpui::EventEmitter<IconWrites> for IconStore {}
+
 /// 原生 GPUI 图标状态机与本地落盘调度器（挂在 GPUI `Entity<IconStore>` 中）。
 pub struct IconStore {
+    views: ViewDependencies,
+    changed: HashSet<Resource>,
     entries: HashMap<String, IconEntry>,
     entry_order: VecDeque<String>,
     url_to_path: HashMap<String, PathBuf>,
@@ -296,6 +303,8 @@ impl Default for IconStore {
 impl IconStore {
     pub fn new() -> Self {
         Self {
+            views: Default::default(),
+            changed: HashSet::new(),
             entries: HashMap::new(),
             entry_order: VecDeque::new(),
             url_to_path: HashMap::new(),
@@ -533,7 +542,56 @@ impl IconStore {
         }
     }
 
-    fn remember_entry(&mut self, id_lower: String, entry: IconEntry) {
+    pub(crate) fn track(&self, id: Option<&str>, url: Option<&str>, window: &mut gpui::Window) {
+        if let Some(id) = id {
+            self.views
+                .track(Resource::Icon(canonical_lookup_id(id)), window);
+        }
+        if let Some(url) = url {
+            self.views
+                .track(Resource::IconUrl(normalize_url_key(url)), window);
+        }
+    }
+
+    fn changed(&mut self, key: Resource, cx: &mut Context<Self>) {
+        if self.changed.is_empty() {
+            let store = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = store.update(cx, |store, cx| {
+                    let changes = std::mem::take(&mut store.changed);
+                    let mut writes = HashMap::new();
+                    for change in &changes {
+                        let Resource::Icon(id) = change else { continue };
+                        let Some(entry) = store.entries.get(id) else {
+                            continue;
+                        };
+                        if let Some(path) = &entry.path {
+                            writes.insert(id.clone(), path.to_string_lossy().into_owned());
+                        } else if entry.is_explicit_badge {
+                            writes.insert(id.clone(), String::new());
+                        }
+                    }
+                    if !writes.is_empty() {
+                        cx.emit(IconWrites(writes));
+                    }
+                    crate::frame_trace::count("notify.icons");
+                    store.views.notify(&changes, cx);
+                });
+            });
+        }
+        self.changed.insert(key);
+    }
+
+    fn remember_entry(&mut self, id_lower: String, entry: IconEntry, cx: &mut Context<Self>) {
+        let old = self.entries.get(&id_lower);
+        if old == Some(&entry) {
+            return;
+        }
+        if old.and_then(|e| e.path.as_ref()) != entry.path.as_ref()
+            || old.is_some_and(|e| e.is_explicit_badge) != entry.is_explicit_badge
+        {
+            self.changed(Resource::Icon(id_lower.clone()), cx);
+        }
         insert_bounded_fifo(
             &mut self.entries,
             &mut self.entry_order,
@@ -543,7 +601,11 @@ impl IconStore {
         );
     }
 
-    fn remember_url_path(&mut self, url_norm: String, path: PathBuf) {
+    fn remember_url_path(&mut self, url_norm: String, path: PathBuf, cx: &mut Context<Self>) {
+        if self.url_to_path.get(&url_norm) == Some(&path) {
+            return;
+        }
+        self.changed(Resource::IconUrl(url_norm.clone()), cx);
         insert_bounded_fifo(
             &mut self.url_to_path,
             &mut self.url_order,
@@ -595,8 +657,8 @@ impl IconStore {
                         level: 5,
                         is_explicit_badge: true,
                     },
+                    cx,
                 );
-                cx.notify();
                 return AdmitIconHitResult {
                     accepted: true,
                     target_id,
@@ -652,7 +714,7 @@ impl IconStore {
                 let norm = normalize_url_key(url);
                 self.source_url_by_id
                     .insert(target_id.clone(), url.to_string());
-                self.remember_url_path(norm, path.clone());
+                self.remember_url_path(norm, path.clone(), cx);
             }
             self.remember_entry(
                 target_id.clone(),
@@ -661,8 +723,8 @@ impl IconStore {
                     level: next_level,
                     is_explicit_badge: false,
                 },
+                cx,
             );
-            cx.notify();
             return AdmitIconHitResult {
                 accepted: true,
                 target_id,
@@ -698,8 +760,8 @@ impl IconStore {
                     level: next_level,
                     is_explicit_badge: false,
                 },
+                cx,
             );
-            cx.notify();
             return AdmitIconHitResult {
                 accepted: true,
                 target_id,
@@ -724,8 +786,8 @@ impl IconStore {
                         level: next_level,
                         is_explicit_badge: false,
                     },
+                    cx,
                 );
-                cx.notify();
                 return AdmitIconHitResult {
                     accepted: true,
                     target_id,
@@ -751,9 +813,9 @@ impl IconStore {
                 level: next_level,
                 is_explicit_badge: false,
             },
+            cx,
         );
         let queued = self.enqueue_remote_fetch(&target_id, &url, cx);
-        cx.notify();
         AdmitIconHitResult {
             accepted: true,
             target_id,
@@ -839,8 +901,8 @@ impl IconStore {
                             level,
                             is_explicit_badge: false,
                         },
+                        cx,
                     );
-                    cx.notify();
                 }
                 return false;
             }
@@ -906,9 +968,9 @@ impl IconStore {
         }
         if let Some(bad_path) = old_path {
             self.url_to_path.retain(|_, p| p != &bad_path);
+            self.changed(Resource::Icon(key.clone()), cx);
         }
         let source_url = self.source_url_by_id.get(&key).cloned();
-        cx.notify();
 
         if !self.retried_decode_failures.insert(key.clone()) {
             return false;
@@ -989,8 +1051,7 @@ impl IconStore {
             let norm_url = normalize_url_key(&url);
             if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
                 if is_local_image_path(&cached) && cached.is_file() {
-                    self.apply_fetched_path(&aliases, &norm_url, &cached, None);
-                    cx.notify();
+                    self.apply_fetched_path(&aliases, &cached, None, cx);
                     continue;
                 }
             }
@@ -1023,17 +1084,15 @@ impl IconStore {
                     match res {
                         Ok(hit) if is_local_image_path(&hit.path) => {
                             this.backoff_until.remove(&norm_for_done);
-                            this.remember_url_path(norm_for_done.clone(), hit.path.clone());
+                            this.remember_url_path(norm_for_done.clone(), hit.path.clone(), cx);
                             let level = hit.level.and_then(|l| u8::try_from(l).ok());
-                            this.apply_fetched_path(&aliases, &norm_for_done, &hit.path, level);
-                            cx.notify();
+                            this.apply_fetched_path(&aliases, &hit.path, level, cx);
                         }
                         _ => {
                             this.backoff_until.insert(
                                 norm_for_done,
                                 Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
                             );
-                            cx.notify();
                         }
                     }
                 },
@@ -1045,9 +1104,9 @@ impl IconStore {
     fn apply_fetched_path(
         &mut self,
         aliases: &HashSet<String>,
-        _norm_url: &str,
         path: &Path,
         level: Option<u8>,
+        cx: &mut Context<Self>,
     ) {
         let pure = level.filter(|&l| is_pure_level(l));
         for id in aliases {
@@ -1079,6 +1138,7 @@ impl IconStore {
                     level: next_level,
                     is_explicit_badge: false,
                 },
+                cx,
             );
         }
     }

@@ -1,6 +1,6 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
-use crate::stores::{AppStore, AssetImageCache, IconStore, ViewType};
+use crate::stores::{AppStore, AssetImageCache, ViewType};
 use crate::theme::YeziTheme;
 use gpui::{
     div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, Global,
@@ -167,14 +167,7 @@ impl ViewShell {
         content_builder: impl Fn(&Entity<AppStore>, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        // 图标 / 资产磁盘缓存落盘后需重绘卡片，否则会停留在首字母徽章。
         let mut subscriptions = Vec::new();
-        if let Some(icons) = IconStore::try_global(cx) {
-            subscriptions.push(cx.observe(&icons, |_, _, cx| {
-                crate::frame_trace::count("observe.content.icons");
-                cx.notify();
-            }));
-        }
         if let Some(assets) = AssetImageCache::try_global(cx) {
             subscriptions.push(cx.observe(&assets, |_, _, cx| {
                 crate::frame_trace::count("observe.content.assets");

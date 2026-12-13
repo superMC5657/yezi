@@ -1784,7 +1784,8 @@ fn installed_queries_reuse_catalog_and_platforms_during_progress(cx: &mut TestAp
             assert_eq!(s.sidebar_updates_count(), 1);
             assert_eq!(s.filtered_updates()[0].app_id, "acme/a");
             frame_trace::reset();
-            s.catalog.patch_icons("ACME/A", "icon.png");
+            s.catalog
+                .patch_icon_batch(&HashMap::from([("acme/a".into(), "icon.png".into())]));
             s.handle_core_event(
                 &CoreEvent::DownloadProgress(DownloadProgressPayload {
                     task_id: "acme/a".into(),

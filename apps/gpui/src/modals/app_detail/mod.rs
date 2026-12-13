@@ -225,9 +225,6 @@ impl AppDetailModal {
         if let Some(cache) = &asset_cache {
             subs.push(cx.observe(cache, |_, _, cx| cx.notify()));
         }
-        if let Some(icon_store) = app_store.read(cx).icon_store() {
-            subs.push(cx.observe(&icon_store, |_, _, cx| cx.notify()));
-        }
 
         let mut modal = Self {
             app_store,
@@ -567,14 +564,6 @@ impl AppDetailModal {
                         s.admit_icon_cycle_result(&id_for_store, &cycle, cx);
                     });
                 }
-                if let Some(path) = cycle.path.as_ref() {
-                    let path_str = path.to_string_lossy().to_string();
-                    let id_for_cat = self.app_id.clone();
-                    self.app_store.update(cx, |s, cx| {
-                        s.catalog.patch_icons(&id_for_cat, &path_str);
-                        cx.notify();
-                    });
-                }
                 self.icon_cycle = Some(cycle);
             }
             Err(err) => {
@@ -873,6 +862,7 @@ impl AppDetailModal {
 
 impl Render for AppDetailModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.app_store.read(cx).track_task(&self.app_id, window);
         let snap = DetailSnapshot::from_parts(
             self.app_store.clone(),
             &self.app_id,

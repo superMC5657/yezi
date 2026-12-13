@@ -392,7 +392,10 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.app_store
+            .read(cx)
+            .track(crate::stores::Resource::Updates, window);
         crate::frame_trace::count("render.sidebar");
         let collapsed = self.is_collapsed;
 

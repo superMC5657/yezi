@@ -67,10 +67,7 @@ impl CollectionPreviewModal {
         cx: &mut Context<Self>,
     ) -> Self {
         // 安装开始/完成、收藏变化与图标就绪都要实时反映到预览列表
-        let mut subs = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
-        if let Some(icon_store) = app_store.read(cx).icon_store() {
-            subs.push(cx.observe(&icon_store, |_, _, cx| cx.notify()));
-        }
+        let subs = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
         let mut modal = Self {
             app_store,
             title,

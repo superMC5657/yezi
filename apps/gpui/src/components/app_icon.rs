@@ -281,7 +281,7 @@ impl AppIcon {
 }
 
 impl RenderOnce for AppIcon {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let outer_radius = self.radius.unwrap_or(theme.radii.lg);
@@ -313,6 +313,11 @@ impl RenderOnce for AppIcon {
         let (store_explicit_badge, store_path) = match &store_ref {
             Some(store) => {
                 let s = store.read(cx);
+                s.track(
+                    self.app_id.as_deref(),
+                    self.remote_url_hint.as_deref(),
+                    window,
+                );
                 let by_id = self
                     .app_id
                     .as_deref()

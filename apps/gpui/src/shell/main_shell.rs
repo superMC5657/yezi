@@ -5,7 +5,7 @@ use crate::components::ToastLayer;
 use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar};
-use crate::stores::{AppStore, AssetImageCache, IconStore, OpenModal};
+use crate::stores::{AppStore, AssetImageCache, OpenModal};
 use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
@@ -89,13 +89,6 @@ impl MainShellView {
         if let Some(toasts) = app_store.read(cx).toast_store() {
             subscriptions.push(cx.observe(&toasts, |_, _, cx| {
                 crate::frame_trace::count("observe.shell.toasts");
-                cx.notify();
-            }));
-        }
-        // 图标与资产缓存落盘后重绘壳层（标题栏 / 弹窗层中的图标）。
-        if let Some(icons) = IconStore::try_global(cx) {
-            subscriptions.push(cx.observe(&icons, |_, _, cx| {
-                crate::frame_trace::count("observe.shell.icons");
                 cx.notify();
             }));
         }

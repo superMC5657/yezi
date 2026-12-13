@@ -87,11 +87,6 @@ impl RulesManagerModal {
         );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
         let sub_notice = cx.observe(&notice, |_, _, cx| cx.notify());
-        let sub_icons = app_store
-            .read(cx)
-            .icon_store()
-            .map(|icon_store| cx.observe(&icon_store, |_, _, cx| cx.notify()));
-
         let mut modal = Self {
             app_store,
             rules_tab: RulesTab::All,
@@ -105,10 +100,7 @@ impl RulesManagerModal {
             is_submitting: false,
             notice,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [sub_search, sub_store, sub_notice]
-                .into_iter()
-                .chain(sub_icons)
-                .collect(),
+            _subscriptions: vec![sub_search, sub_store, sub_notice],
         };
         modal.refresh_from_core(cx);
         modal
