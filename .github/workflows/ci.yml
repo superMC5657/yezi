@@ -15,7 +15,24 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: python3 .github/scripts/test_ci_plan.py
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/ci_plan.py plan >> "$GITHUB_OUTPUT"
+
   quality:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'quality')
     name: Frontend Quality & Build
     runs-on: ubuntu-latest
     steps:
@@ -46,6 +63,8 @@ jobs:
           compression-level: 1
 
   demo:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'demo')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -61,6 +80,8 @@ jobs:
       - run: test -s dist-demo/index.html
 
   architecture:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'architecture')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -75,23 +96,29 @@ jobs:
       - run: cargo test --locked -p yezi-core --test architecture_guards
 
   core:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'core')
     uses: ./.github/workflows/rust-checks.yml
     with:
       scope: core
 
   gpui:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'gpui')
     uses: ./.github/workflows/rust-checks.yml
     with:
       scope: gpui
 
   tauri:
-    needs: quality
+    needs: [changes, quality]
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'tauri')
     uses: ./.github/workflows/rust-checks.yml
     with:
       scope: tauri
 
   workspace:
-    needs: quality
+    needs: [changes, quality]
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'workspace')
     uses: ./.github/workflows/rust-checks.yml
     with:
       scope: workspace
@@ -99,13 +126,14 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [quality, demo, architecture, core, gpui, tauri, workspace]
+    needs: [changes, quality, demo, architecture, core, gpui, tauri, workspace]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
       - name: Require all selected jobs
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+        run: python3 .github/scripts/ci_plan.py verify
 
   # Preserve the existing required check names until branch rules use CI Result.
   rust:
