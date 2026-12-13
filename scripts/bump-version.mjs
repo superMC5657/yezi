@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 同步版本号到 package.json、根 Cargo.toml ([workspace.package])、根 Cargo.lock（全部 workspace 成员）、src-tauri/tauri.conf.json。
+ * 同步版本号到 package.json、根 Cargo.toml ([workspace.package])、根 Cargo.lock（全部 workspace 成员）、apps/tauri/src-tauri/tauri.conf.json。
  *
  * 用法:
  *   pnpm bump <x.y.z> | --patch | --minor | --major [--dry-run]
@@ -62,7 +62,7 @@ const TARGETS = [
   { file: 'package.json', label: 'package.json', get: jsonGet, set: jsonSet },
   { file: 'Cargo.toml', label: 'Cargo.toml', get: workspaceTomlGet, set: workspaceTomlSet },
   { file: 'Cargo.lock', label: 'Cargo.lock', get: cargoLockGet, set: cargoLockSet },
-  { file: 'src-tauri/tauri.conf.json', label: 'tauri.conf.json', get: jsonGet, set: jsonSet },
+  { file: 'apps/tauri/src-tauri/tauri.conf.json', label: 'tauri.conf.json', get: jsonGet, set: jsonSet },
 ]
 
 function usage() {

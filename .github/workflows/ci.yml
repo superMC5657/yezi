@@ -44,7 +44,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
-          path: dist
+          path: apps/tauri/dist
           if-no-files-found: error
           compression-level: 1
 
@@ -107,7 +107,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: frontend-dist
-          path: dist
+          path: apps/tauri/dist
 
       - uses: dtolnay/rust-toolchain@stable
         with:

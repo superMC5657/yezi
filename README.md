@@ -103,20 +103,22 @@ Signing in with GitHub is optional and uses Device Flow. It raises API rate limi
 
 ## Build from source
 
-Requires [Node.js](https://nodejs.org/) (>= 18), [pnpm](https://pnpm.io/) (>= 9), [Rust](https://rustup.rs/) (>= 1.92), and your platform's C++ / WebKitGTK build tools.
+Run these commands from the repository root. Both clients use the same Rust workspace (Rust >= 1.92). Install the platform dependencies for the client you work on.
+
+**Native preview** (`apps/gpui`) requires Rust and GPUI platform libraries.
 
 ```sh
-pnpm install
-pnpm tauri dev          # run the Tauri desktop app (stable channel)
-pnpm tauri build        # build a Tauri release installer
-cargo run -p yezi-gpui  # run the native GPUI preview app (isolated preview channel)
+cargo run --locked -p yezi-gpui
+cargo test --locked -p yezi-gpui
 ```
 
-Run tests and checks:
+**Stable desktop** (`apps/tauri`) uses Node.js 22, the pnpm version pinned in package.json and the Tauri platform prerequisites. Use `pnpm dev` for Web development.
 
 ```sh
-cargo test --workspace
+pnpm install --frozen-lockfile
 pnpm check
+pnpm tauri dev
+pnpm tauri build
 ```
 
 Architecture notes and design decisions (ADRs) live in [CONTEXT.md](CONTEXT.md), [AGENTS.md](AGENTS.md), and [docs/adr/](docs/adr/).

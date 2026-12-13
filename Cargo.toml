@@ -11,10 +11,10 @@ members = [
     "crates/yezi-catalog",
     "crates/yezi-core",
     "apps/gpui",
-    "src-tauri",
+    "apps/tauri/src-tauri",
     "xtask",
 ]
-default-members = ["apps/gpui", "src-tauri"]
+default-members = ["apps/gpui", "apps/tauri/src-tauri"]
 
 [workspace.package]
 version = "0.2.8"

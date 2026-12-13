@@ -24,8 +24,8 @@
 | 单文件与轮转 | 单文件 5MB 滚动（`KeepSome(5)`） | 同左 |
 | 时区策略 | 本地时区（`TimezoneStrategy::UseLocal`） | 同左 |
 | 第三方降噪 | reqwest / hyper / tao / wry / h2 / rustls 过滤为 `Warn` | 同左 |
-| 前端 `attachConsole` | 不调用 | 仅 DEV 调用（`src/lib/z-log.ts::initZLog`） |
-| capabilities | `log:default`（`src-tauri/capabilities/default.json`） | 同左 |
+| 前端 `attachConsole` | 不调用 | 仅 DEV 调用（`apps/tauri/src/lib/z-log.ts::initZLog`） |
+| capabilities | `log:default`（`apps/tauri/src-tauri/capabilities/default.json`） | 同左 |
 
 ## 3. 行格式与领域标签
 
@@ -60,9 +60,9 @@
 
 ## 5. 前端直透与脱敏（redact）
 
-入口 `main.tsx` 最早调用 `initZLog()`（见 `src/main.tsx`）：
+入口 `main.tsx` 最早调用 `initZLog()`（见 `apps/tauri/src/main.tsx`）：
 
-- 公开 API 为 `zlogInfo / zlogWarn / zlogError` 与 `initZLog`（见 `src/lib/z-log.ts`）；
+- 公开 API 为 `zlogInfo / zlogWarn / zlogError` 与 `initZLog`（见 `apps/tauri/src/lib/z-log.ts`）；
 - `window.onerror` / `unhandledrejection` 脱敏后直透 `error()`；1s 窗口内相同行去重；
 - 脱敏规则（前后端双侧同规则）：邮箱掩码 `***@***`；`code` / `device_code` / `user_code` / `api_key` 系掩码（不误杀 `vscode` 等路径段）；`Bearer` / `Token` 后跟凭据掩码为 `***`；
 - URL 脱敏（`log_support::sanitize_url`）保留协议、Host、Path 及搜索参数（`q=`、`per_page=`、`sort=`），仅对敏感签名/令牌 query 键替换为 `***`；`http_err_reason` 剥离 reqwest 错误回显的签名 query 后取首行 160 字符。

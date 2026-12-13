@@ -696,7 +696,7 @@ function demoTokens(text: string): Set<string> {
   return out;
 }
 
-// 以下常量与 `src-tauri/src/recommend/similarity.rs`、`catalog_service/search.rs` 中的同名常量一一对应（ADR-0031）。
+// 以下常量与 `crates/yezi-recommend/src/similarity.rs`、`catalog_service/search.rs` 中的同名常量一一对应（ADR-0031）。
 const RELEVANCE_ALIAS_SHARE = 0.35;
 const RELEVANCE_PHRASE_SHARE = 0.3;
 const RELEVANCE_TEXT_SHARE = 0.35;

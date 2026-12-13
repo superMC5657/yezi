@@ -13,3 +13,9 @@ By submitting a pull request, patch, or other contribution to this repository, y
 3. You grant the project maintainer (`superMC`) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, redistribute, and sublicense your contribution under alternative licenses, including commercial licenses.
 
 This ensures the project stays open source under `GPL-3.0-only` while allowing the maintainer to sustain development through commercial licensing.
+
+## Working on one client
+
+Run commands from the repository root. See [Build from source](README.md#build-from-source) for client setup. The Linux packages for each target are listed in the corresponding release workflow. Use separate worktrees or terminal-specific `CARGO_TARGET_DIR` values for simultaneous builds. Use the default target directory for packaging.
+
+Both apps consume `yezi-core`. Test the shared crates and tools with `cargo test --locked --workspace --exclude yezi-tauri --exclude yezi-gpui`. For cross-client changes, run `pnpm check`, `pnpm build` and `cargo test --locked --workspace`. Set `DEMO_OUT_DIR` to a dedicated absolute output directory when previewing the Demo outside the website repo. Vite empties that directory during the build.

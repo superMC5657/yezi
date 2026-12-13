@@ -6,7 +6,9 @@ settings:
 
 importers:
 
-  .:
+  .: {}
+
+  apps/tauri:
     dependencies:
       '@tauri-apps/api':
         specifier: ^2.13.0
