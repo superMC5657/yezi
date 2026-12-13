@@ -241,9 +241,7 @@ impl AppStore {
     fn installed_display_name(&self, app_id: &str) -> String {
         let key = canonical_lookup_id(app_id);
         self.catalog
-            .full_merged_catalog_apps
-            .iter()
-            .find(|a| canonical_lookup_id(&a.core.id) == key)
+            .merged_by_key(&key)
             .map(|a| a.core.name.clone())
             .or_else(|| {
                 self.library

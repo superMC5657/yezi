@@ -203,6 +203,7 @@ impl AppSettings {
 #[derive(Debug, Clone, Default)]
 pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
+    pub(super) installed_revision: u64,
     pub installed_loaded: bool,
     pub install_load_error: Option<String>,
     pub installing_app_ids: HashSet<String>,
@@ -238,6 +239,7 @@ impl LibraryStore {
 
     pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
         self.installed_apps = apps;
+        self.installed_revision = self.installed_revision.wrapping_add(1);
         self.installed_loaded = true;
         self.install_load_error = None;
     }

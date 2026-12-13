@@ -5,7 +5,7 @@ use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::selectors::is_node_pm_app;
-use crate::stores::{AppStore, OpenModal};
+use crate::stores::{AppStore, CatalogStore, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::changelog_drawer::render_changelog_drawer;
 use crate::views::installed::inline_version_editor::InlineVersionEditor;
@@ -20,11 +20,10 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, UpdateRule};
+use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmActionKind {
@@ -50,7 +49,7 @@ pub struct InstalledRowCallbacks {
 
 pub struct InstalledRowProps<'a> {
     pub app: &'a InstalledApp,
-    pub catalog_by_id: &'a HashMap<String, AppSummary>,
+    pub catalog: &'a CatalogStore,
     pub rule: Option<&'a UpdateRule>,
     pub update: Option<&'a UpdateItem>,
     pub is_changelog_open: bool,
@@ -81,7 +80,8 @@ pub fn render_installed_row(
     let palette = &theme.palette;
     let app = props.app;
     let key = canonical_lookup_id(&app.app_id);
-    let display_name = resolve_installed_app_name(app, props.catalog_by_id);
+    let summary = props.catalog.merged_by_key(&key);
+    let display_name = resolve_installed_app_name(app, summary);
     let method_label = format_install_method_label(&app.install_method);
     let is_frozen = props.rule.is_some_and(|r| r.is_frozen);
     let is_hidden = props.rule.is_some_and(|r| r.is_hidden);
@@ -96,9 +96,7 @@ pub fn render_installed_row(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            props
-                .catalog_by_id
-                .get(&key)
+            summary
                 .map(|s| s.core.icon.as_str())
                 .filter(|s| !s.trim().is_empty())
         })

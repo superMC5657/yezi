@@ -429,20 +429,27 @@ pub fn select_platform_counts(
     apps: &[AppSummary],
     resolved_other_ids: &HashSet<String>,
 ) -> PlatformCounts {
+    count_platform_rows(
+        apps.iter()
+            .map(|app| (app.core.id.as_str(), app.core.platforms.as_slice())),
+        resolved_other_ids,
+    )
+}
+
+pub(super) fn count_platform_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a [String])>,
+    resolved_other_ids: &HashSet<String>,
+) -> PlatformCounts {
     let mut counts = PlatformCounts::default();
-    for app in apps {
-        if app.core.platforms.is_empty() {
-            if !is_platform_loading(
-                Some(app.core.id.as_str()),
-                &app.core.platforms,
-                resolved_other_ids,
-            ) {
+    for (key, platforms) in rows {
+        if platforms.is_empty() {
+            if !is_platform_loading(Some(key), platforms, resolved_other_ids) {
                 counts.inc(PlatformId::Other);
             }
             continue;
         }
         let mut seen = BTreeSet::new();
-        for raw in &app.core.platforms {
+        for raw in platforms {
             if let Some(pid) = PlatformId::parse(raw) {
                 if seen.insert(pid) {
                     counts.inc(pid);
@@ -819,27 +826,30 @@ pub fn sidebar_favorites_count(
     if selected.is_empty() || favorite_ids.is_empty() {
         return 0;
     }
-    let wanted: HashSet<String> = favorite_ids
+    let mut remaining: HashSet<String> = favorite_ids
         .iter()
         .map(|id| canonical_lookup_id(id))
         .filter(|k| !k.is_empty())
         .collect();
-    let catalog_filtered =
-        select_platform_filtered_apps(full_merged_catalog_apps, selected, resolved_other_ids);
-    let view_apps = select_favorites_view_apps(
-        &catalog_filtered,
-        uncataloged_extra_apps,
-        selected,
-        resolved_other_ids,
-    );
-    let mut hit = HashSet::new();
-    for app in view_apps {
-        let key = canonical_lookup_id(&app.core.id);
-        if wanted.contains(&key) {
-            hit.insert(key);
+    let mut count = 0;
+    for app in full_merged_catalog_apps
+        .iter()
+        .chain(uncataloged_extra_apps)
+    {
+        if match_platform_set_with_loading(
+            Some(&app.core.id),
+            &app.core.platforms,
+            selected,
+            resolved_other_ids,
+        ) && remaining.remove(&canonical_lookup_id(&app.core.id))
+        {
+            count += 1;
+            if remaining.is_empty() {
+                break;
+            }
         }
     }
-    hit.len()
+    count
 }
 
 /// 收录页四个互斥顶层分组。

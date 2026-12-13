@@ -15,6 +15,50 @@ pub struct AppCardState {
     pub is_moving_in: bool,
 }
 
+/// 行顺序跟随安装快照。同一规范键的筛选以首行为准，分布逐行计数。
+pub(super) struct InstalledPlatforms {
+    revisions: (u64, u64),
+    rows: Vec<(String, Vec<String>)>,
+    positions: HashMap<String, usize>,
+}
+
+impl InstalledPlatforms {
+    fn new(store: &AppStore, revisions: (u64, u64)) -> Self {
+        crate::frame_trace::count("build.platform");
+        let mut positions = HashMap::with_capacity(store.library.installed_apps.len());
+        let rows = store
+            .library
+            .installed_apps
+            .iter()
+            .enumerate()
+            .map(|(i, app)| {
+                let key = canonical_lookup_id(&app.app_id);
+                if !key.is_empty() {
+                    positions.entry(key.clone()).or_insert(i);
+                }
+                let platforms = store.resolve_platforms(&key, app);
+                (key, platforms)
+            })
+            .collect();
+        Self {
+            revisions,
+            rows,
+            positions,
+        }
+    }
+
+    fn matches(&self, key: &str, filter: &PlatformFilterStore) -> bool {
+        self.positions.get(key).is_some_and(|&i| {
+            crate::stores::match_platform_set_with_loading(
+                Some(key),
+                &self.rows[i].1,
+                &filter.selected_platforms,
+                &filter.resolved_other_ids,
+            )
+        })
+    }
+}
+
 impl AppStore {
     // ── 派生选择器（委托 `selectors.rs`，全站同源闭合） ────────────────────────
 
@@ -79,54 +123,132 @@ impl AppStore {
         )
     }
 
-    pub fn apps_by_id(&self) -> HashMap<String, AppSummary> {
-        build_apps_by_id(&self.catalog.full_merged_catalog_apps)
+    fn resolve_platforms(&self, key: &str, inst: &InstalledApp) -> Vec<String> {
+        self.catalog
+            .merged_by_key(key)
+            .filter(|app| !app.core.platforms.is_empty())
+            .or_else(|| {
+                self.library
+                    .installed_hydrated_by_id
+                    .get(key)
+                    .filter(|app| !app.core.platforms.is_empty())
+            })
+            .map(|app| app.core.platforms.clone())
+            .unwrap_or_else(|| {
+                crate::stores::infer_installed_fallback_platforms(
+                    &inst.install_method,
+                    host_platform(),
+                )
+            })
+    }
+
+    fn installed_platforms(&self) -> std::cell::Ref<'_, InstalledPlatforms> {
+        let revisions = (
+            self.catalog.merged_revision,
+            self.library.installed_revision,
+        );
+        let mut cache = self.installed_platforms.borrow_mut();
+        if cache.as_ref().is_none_or(|p| {
+            p.revisions != revisions || p.rows.len() != self.library.installed_apps.len()
+        }) {
+            *cache = Some(InstalledPlatforms::new(self, revisions));
+        }
+        drop(cache);
+        std::cell::Ref::map(self.installed_platforms.borrow(), |p| p.as_ref().unwrap())
+    }
+
+    /// 详情和轻量平台补丁不改变安装顺序，只更新命中的行。旧快照由下次读取重建。
+    pub(super) fn refresh_installed_platform(&self, key: &str) {
+        let mut cache = self.installed_platforms.borrow_mut();
+        let Some(projection) = cache.as_mut() else {
+            return;
+        };
+        if projection.revisions
+            != (
+                self.catalog.merged_revision,
+                self.library.installed_revision,
+            )
+            || projection.rows.len() != self.library.installed_apps.len()
+            || !projection.positions.contains_key(key)
+        {
+            return;
+        }
+        for ((id, platforms), inst) in projection.rows.iter_mut().zip(&self.library.installed_apps)
+        {
+            if id == key {
+                *platforms = self.resolve_platforms(key, inst);
+            }
+        }
     }
 
     pub fn filtered_installed_apps(&self) -> Vec<InstalledApp> {
-        let apps_by_id = self.apps_by_id();
-        let rows = crate::stores::selectors::resolve_installed_platform_rows(
-            &self.library.installed_apps,
-            &apps_by_id,
-            &self.library.installed_hydrated_by_id,
-            host_platform(),
-        );
-        select_platform_filtered_installed(
-            &self.library.installed_apps,
-            &rows,
-            &self.platform_filter.selected_platforms,
-            &self.platform_filter.resolved_other_ids,
-        )
+        let platforms = self.installed_platforms();
+        self.library
+            .installed_apps
+            .iter()
+            .zip(&platforms.rows)
+            .filter(|(_, (key, _))| platforms.matches(key, &self.platform_filter))
+            .map(|(app, _)| app.clone())
+            .collect()
     }
 
     pub fn filtered_updates(&self) -> Vec<UpdateItem> {
-        let apps_by_id = self.apps_by_id();
-        let rows = crate::stores::selectors::resolve_installed_platform_rows(
-            &self.library.installed_apps,
-            &apps_by_id,
-            &self.library.installed_hydrated_by_id,
-            host_platform(),
-        );
-        select_platform_filtered_updates(
-            &self.library.updates,
-            &rows,
-            &self.platform_filter.selected_platforms,
+        let platforms = self.installed_platforms();
+        self.library
+            .updates
+            .iter()
+            .filter(|update| {
+                platforms.matches(&canonical_lookup_id(&update.app_id), &self.platform_filter)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 安装页平台分布只区分隐藏签，与全局平台选择及页内搜索无关。
+    pub fn installed_platform_counts(&self, hidden: bool) -> PlatformCounts {
+        let platforms = self.installed_platforms();
+        let rules: HashMap<_, _> = self
+            .library
+            .update_rules
+            .iter()
+            .map(|r| (canonical_lookup_id(&r.app_id), r.is_hidden))
+            .collect();
+        crate::stores::selectors::count_platform_rows(
+            platforms
+                .rows
+                .iter()
+                .filter(|(key, _)| rules.get(key).copied().unwrap_or(false) == hidden)
+                .map(|(key, platforms)| (key.as_str(), platforms.as_slice())),
             &self.platform_filter.resolved_other_ids,
         )
     }
 
     pub fn sidebar_updates_count(&self) -> usize {
-        let apps_by_id = self.apps_by_id();
-        sidebar_updates_count(&SidebarUpdatesInput {
-            installed_apps: &self.library.installed_apps,
-            updates: &self.library.updates,
-            rules: &self.library.update_rules,
-            apps_by_id: &apps_by_id,
-            cached_details_by_id: &self.library.installed_hydrated_by_id,
-            selected: &self.platform_filter.selected_platforms,
-            resolved_other_ids: &self.platform_filter.resolved_other_ids,
-            host: host_platform(),
-        })
+        if self.platform_filter.is_empty() || self.library.updates.is_empty() {
+            return 0;
+        }
+        let platforms = self.installed_platforms();
+        let updates: HashSet<_> = self
+            .library
+            .updates
+            .iter()
+            .map(|u| canonical_lookup_id(&u.app_id))
+            .collect();
+        let rules: HashMap<_, _> = self
+            .library
+            .update_rules
+            .iter()
+            .map(|r| (canonical_lookup_id(&r.app_id), r))
+            .collect();
+        platforms
+            .rows
+            .iter()
+            .filter(|(key, _)| {
+                updates.contains(key)
+                    && !rules.get(key).is_some_and(|r| r.is_hidden || r.is_frozen)
+                    && platforms.matches(key, &self.platform_filter)
+            })
+            .count()
     }
 
     pub fn sidebar_favorites_count(&self) -> usize {
@@ -158,6 +280,11 @@ impl AppStore {
 
     pub fn sidebar_platform_counts(&self) -> PlatformCounts {
         crate::frame_trace::count("derive.sidebar");
+        if let Some((view, counts)) = self.platform_filter.view_platform_counts {
+            if view == self.navigation.current_view {
+                return counts;
+            }
+        }
         let catalog_counts = select_platform_counts(
             &self.catalog.full_merged_catalog_apps,
             &self.platform_filter.resolved_other_ids,

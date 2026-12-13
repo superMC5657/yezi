@@ -40,10 +40,9 @@ use crate::stores::platform_filter::{
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
 use crate::stores::selectors::{
-    build_apps_by_id, host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
-    select_platform_counts, select_platform_filtered_apps, select_platform_filtered_installed,
-    select_platform_filtered_updates, sidebar_favorites_count, sidebar_pending_count,
-    sidebar_updates_count, PendingGroupCounts, SidebarUpdatesInput,
+    host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
+    select_platform_counts, select_platform_filtered_apps, sidebar_favorites_count,
+    sidebar_pending_count, PendingGroupCounts,
 };
 use crate::stores::starred_store::StarredSessionStore;
 use crate::theme::{apply_theme_settings, NoticeTone, YeziTheme};
@@ -95,9 +94,7 @@ fn resolve_download_meta_from(
     crate::frame_trace::count("derive.download_meta");
     let lookup_key = canonical_lookup_id(key);
     let summary = catalog
-        .full_merged_catalog_apps
-        .iter()
-        .find(|a| canonical_lookup_id(&a.core.id) == lookup_key)
+        .merged_by_key(&lookup_key)
         .or_else(|| catalog.find_by_id(raw_id));
     if let Some(s) = summary {
         return DownloadTaskMeta {
@@ -142,6 +139,7 @@ pub struct AppStore {
     catalog_load_seq: u64,
     custom_reload_seq: u64,
     installed_hydrate_seq: u64,
+    installed_platforms: std::cell::RefCell<Option<queries::InstalledPlatforms>>,
     batch_update_seq: u64,
     /// 平台回填写回目录后递增，供持有本地列表副本的视图判断是否需重读。
     pub platform_backfill_generation: u64,
@@ -191,6 +189,7 @@ impl AppStore {
             catalog_load_seq: 0,
             custom_reload_seq: 0,
             installed_hydrate_seq: 0,
+            installed_platforms: Default::default(),
             batch_update_seq: 0,
             platform_backfill_generation: 0,
             is_refreshing_watched: false,

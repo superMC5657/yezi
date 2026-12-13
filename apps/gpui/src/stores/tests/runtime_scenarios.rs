@@ -41,6 +41,8 @@ fn s1_catalog_and_cards(cx: &mut TestAppContext) {
         );
     }
 
+    assert_eq!(frame_trace::value("build.catalog"), 0);
+    assert_eq!(frame_trace::value("build.platform"), 0);
     report("S1.draw");
     store.update(&mut window, |s, cx| {
         let mut replacement = catalog();

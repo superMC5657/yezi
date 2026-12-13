@@ -138,6 +138,7 @@ impl AppStore {
                     for (key, platforms) in &patched {
                         if let Some(entry) = this.library.installed_hydrated_by_id.get_mut(key) {
                             entry.core.platforms = platforms.clone();
+                            this.refresh_installed_platform(key);
                         }
                     }
                     changed = true;

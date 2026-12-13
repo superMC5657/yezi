@@ -47,7 +47,7 @@ pub fn resolve_rule_identity(
     let summary = catalog_by_id.get(&key);
 
     let display_name = if let Some(inst) = installed {
-        resolve_installed_app_name(inst, catalog_by_id)
+        resolve_installed_app_name(inst, summary)
     } else if let Some(sum) = summary {
         if sum.core.name.trim().is_empty() {
             app_id.to_string()

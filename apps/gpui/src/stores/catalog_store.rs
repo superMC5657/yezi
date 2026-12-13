@@ -121,6 +121,8 @@ pub struct CatalogStore {
     pub show_custom: bool,
     /// 合并远端全量与本地库的权威派生切片。
     pub full_merged_catalog_apps: Vec<AppSummary>,
+    merged_positions: std::cell::OnceCell<HashMap<String, usize>>,
+    pub(super) merged_revision: u64,
     /// 最近浏览展示条目（经 `RecentViewsMask` 过滤并叠加本地收录标记）。
     pub recently_viewed: Vec<RecentlyViewedApp>,
     /// 最近浏览清空掩码。
@@ -146,13 +148,33 @@ impl CatalogStore {
             local_library_loaded: false,
             show_custom: true,
             full_merged_catalog_apps: Vec::new(),
+            merged_positions: Default::default(),
+            merged_revision: 0,
             recently_viewed: Vec::new(),
             recent_views_mask: RecentViewsMask::default(),
             uncataloged_extra_apps: Vec::new(),
         }
     }
 
+    /// 只缓存首个规范键的位置，图标与详情写透后仍读取同一行的最新内容。
+    pub fn merged_by_key(&self, key: &str) -> Option<&AppSummary> {
+        let positions = self.merged_positions.get_or_init(|| {
+            crate::frame_trace::count("build.catalog");
+            let mut positions = HashMap::with_capacity(self.full_merged_catalog_apps.len());
+            for (index, app) in self.full_merged_catalog_apps.iter().enumerate() {
+                let key = canonical_lookup_id(&app.core.id);
+                if !key.is_empty() {
+                    positions.entry(key).or_insert(index);
+                }
+            }
+            positions
+        });
+        self.full_merged_catalog_apps.get(*positions.get(key)?)
+    }
+
     pub fn recompute_merged(&mut self) {
+        self.merged_positions.take();
+        self.merged_revision = self.merged_revision.wrapping_add(1);
         self.full_merged_catalog_apps = select_merged_catalog_apps(
             &self.full_catalog_apps,
             &self.local_library_summaries,
@@ -364,9 +386,7 @@ impl CatalogStore {
         if key.is_empty() {
             return None;
         }
-        self.full_merged_catalog_apps
-            .iter()
-            .find(|a| canonical_lookup_id(&a.core.id) == key)
+        self.merged_by_key(&key)
             .or_else(|| {
                 self.search_local_apps
                     .iter()
