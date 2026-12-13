@@ -18,12 +18,12 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
+      scope: ${{ steps.plan.outputs.scope }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - run: python3 .github/scripts/test_ci_plan.py
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - run: python3 -B .github/scripts/test_ci_plan.py
       - id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -32,41 +32,8 @@ jobs:
 
   quality:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'quality')
+    if: needs.changes.outputs.scope != 'docs' && needs.changes.outputs.scope != 'gpui'
     name: Frontend Quality & Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Frontend Check (lint + typecheck + test)
-        run: pnpm check
-
-      - run: node --test scripts/release-ci.test.mjs
-
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Upload frontend dist
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-dist
-          path: apps/tauri/dist
-          if-no-files-found: error
-          compression-level: 1
-
-  demo:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'demo')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,59 +43,59 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:demo
+      - run: pnpm check
+      - run: node --test scripts/release-ci.test.mjs
+      - run: pnpm build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: apps/tauri/dist
+          if-no-files-found: error
+          compression-level: 1
+      - name: Build and check Demo
+        if: needs.changes.outputs.scope != 'tauri'
         env:
           DEMO_OUT_DIR: ${{ github.workspace }}/dist-demo
-      - run: test -s dist-demo/index.html
+        run: |
+          pnpm build:demo
+          test -s dist-demo/index.html
 
-  architecture:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'architecture')
-    runs-on: ubuntu-22.04
+  rust:
+    name: Rust Gate (${{ matrix.os }})
+    needs: [changes, quality]
+    # GPUI does not need the skipped frontend job.
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.changes.outputs.scope != 'docs' &&
+      (needs.changes.outputs.scope == 'gpui' || needs.quality.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      SCOPE: ${{ needs.changes.outputs.scope }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          key: architecture
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked -p yezi-core --test architecture_guards
-
-  core:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'core')
-    uses: ./.github/workflows/rust-checks.yml
-    with:
-      scope: core
-
-  gpui:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'gpui')
-    uses: ./.github/workflows/rust-checks.yml
-    with:
-      scope: gpui
-
-  tauri:
-    needs: [changes, quality]
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'tauri')
-    uses: ./.github/workflows/rust-checks.yml
-    with:
-      scope: tauri
-
-  workspace:
-    needs: [changes, quality]
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'workspace')
-    uses: ./.github/workflows/rust-checks.yml
-    with:
-      scope: workspace
+      - uses: actions/download-artifact@v8
+        if: env.SCOPE != 'gpui'
+        with:
+          name: frontend-dist
+          path: apps/tauri/dist
+      - run: bash .github/scripts/check-rust.sh
+        shell: bash
 
   result:
     name: CI Result
     if: always()
-    needs: [changes, quality, demo, architecture, core, gpui, tauri, workspace]
+    needs: [changes, quality, rust]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -136,16 +103,3 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/ci_plan.py verify
-
-  # Preserve the existing required check names until branch rules use CI Result.
-  rust:
-    name: Rust Gate (${{ matrix.os }})
-    needs: result
-    if: always()
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04, macos-latest]
-    runs-on: ubuntu-latest
-    steps:
-      - run: test "${{ needs.result.result }}" = success
