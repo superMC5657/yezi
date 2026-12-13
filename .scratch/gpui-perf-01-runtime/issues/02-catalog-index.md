@@ -1,6 +1,6 @@
 # Issue 02 · 复用合并目录索引与「我的应用」平台投影
 
-Status: ready-for-agent
+Status: resolved
 Priority: P0
 Blocked by: 01
 Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)

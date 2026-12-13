@@ -1,6 +1,6 @@
 # Issue 05 · 有界批量消费 CoreEvent，复用下载任务元数据
 
-Status: ready-for-agent
+Status: resolved
 Priority: P0
 Blocked by: 01
 Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)

@@ -1,6 +1,6 @@
 # Issue 04 · 跳过非活动页面筛选，共享活动页候选 ID
 
-Status: ready-for-agent
+Status: resolved
 Priority: P0
 Blocked by: 02
 Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)
