@@ -1,6 +1,6 @@
 # Issue 01 · 建立启动、帧耗时与空闲更新基线
 
-Status: ready-for-agent
+Status: resolved
 Priority: P1
 Blocked by: —
 Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)

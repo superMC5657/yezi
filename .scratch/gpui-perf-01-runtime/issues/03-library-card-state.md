@@ -1,6 +1,6 @@
 # Issue 03 · 复用已安装应用与本地库索引，降低卡片绑定开销
 
-Status: ready-for-agent
+Status: resolved
 Priority: P0
 Blocked by: 01
 Spec: [GPUI-PERF-01 · 后台更新与局部重绘](../spec.md)
