@@ -118,6 +118,7 @@ impl LatestView {
 
         let (is_active, sig) = {
             let s = app_store.read(cx);
+            crate::frame_trace::count("filter.latest");
             let (_, sig) = allowed_ids_for_store(s);
             (s.current_view() == ViewType::Latest, sig)
         };
@@ -201,11 +202,13 @@ impl LatestView {
     }
 
     fn request_page(&mut self, win: LatestTimeWindow, page: u32, gen: u64, cx: &mut Context<Self>) {
+        crate::frame_trace::count("request.latest");
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             self.loading = false;
             cx.notify();
             return;
         };
+        crate::frame_trace::count("filter.latest");
         let (allowed_ids, sig) = allowed_ids_for_store(self.app_store.read(cx));
         self.last_allowed_sig = sig;
         self.loading = true;
@@ -288,6 +291,7 @@ impl LatestView {
     }
 
     fn queue_visible_icons(&self, cx: &mut App) {
+        crate::frame_trace::count("preheat.latest");
         let Some(icon_store) = self.app_store.read(cx).icon_store() else {
             return;
         };
@@ -304,8 +308,10 @@ impl LatestView {
     }
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
+        crate::frame_trace::count("observe.latest");
         let (is_active, sig) = {
             let s = store.read(cx);
+            crate::frame_trace::count("filter.latest");
             let (_, sig) = allowed_ids_for_store(s);
             (s.current_view() == ViewType::Latest, sig)
         };
