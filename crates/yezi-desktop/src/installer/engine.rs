@@ -847,7 +847,6 @@ impl InstallEngine {
                 #[cfg(target_os = "linux")]
                 if probed.is_none() && matches!(kind, AssetKind::Deb | AssetKind::Rpm) {
                     let catalog_ids = state
-                        .catalog
                         .get_catalog_item(&app_id)
                         .map(|cat| cat.get_native_identifiers())
                         .unwrap_or_default();
@@ -951,7 +950,6 @@ fn linux_package_candidates(
     #[cfg(target_os = "linux")]
     {
         let catalog_ids = state
-            .catalog
             .get_catalog_item(app_id)
             .map(|cat| cat.get_native_identifiers())
             .unwrap_or_default();

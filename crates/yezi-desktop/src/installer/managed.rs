@@ -617,7 +617,6 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     #[cfg(target_os = "linux")]
     {
         let catalog_ids = state
-            .catalog
             .get_catalog_item(app_id)
             .map(|cat| cat.get_native_identifiers())
             .unwrap_or_default();
