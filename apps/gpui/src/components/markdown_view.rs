@@ -845,6 +845,7 @@ pub fn preprocess_markdown_for_render_with_theme(
     is_dark: bool,
     lookup: impl Fn(&str) -> CachedImageState,
 ) -> PreparedMarkdown {
+    crate::frame_trace::count("scan.readme");
     let mut images = ImageRewriter {
         repo_ctx,
         locale,

@@ -140,6 +140,7 @@ impl TitleBar {
         );
 
         let sub_store = cx.observe_in(&app_store, window, |this, store, window, cx| {
+            crate::frame_trace::count("observe.titlebar");
             let store_query = store.read(cx).catalog.search_query.clone();
             if store_query != this.last_synced_query {
                 this.last_synced_query = store_query.clone();
@@ -300,6 +301,7 @@ impl TitleBar {
                 cx.background_executor()
                     .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
                     .await;
+                crate::frame_trace::count("wake.search");
                 let _ = this.update(cx, |bar, cx| {
                     bar.commit_local_search(query_for_debounce, cx);
                 });
@@ -575,6 +577,7 @@ fn close_main_window(window: &mut Window, cx: &mut App) {
 
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.titlebar");
         let locale = Locale::current(cx);
         self.sync_placeholder_if_locale_changed(locale, window, cx);
 

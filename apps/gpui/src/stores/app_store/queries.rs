@@ -157,6 +157,7 @@ impl AppStore {
     }
 
     pub fn sidebar_platform_counts(&self) -> PlatformCounts {
+        crate::frame_trace::count("derive.sidebar");
         let catalog_counts = select_platform_counts(
             &self.catalog.full_merged_catalog_apps,
             &self.platform_filter.resolved_other_ids,
@@ -215,6 +216,7 @@ impl AppStore {
 
     /// 应用卡片聚合状态（含可启动判定的安装态）。
     pub fn app_card_state(&self, app: &AppSummary) -> AppCardState {
+        crate::frame_trace::count("derive.card");
         let id = &app.core.id;
         let canon = canonical_lookup_id(id);
         let status = self.install_status(id);

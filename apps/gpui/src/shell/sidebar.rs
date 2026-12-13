@@ -69,10 +69,16 @@ pub struct Sidebar {
 
 impl Sidebar {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let mut subscriptions = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![cx.observe(&app_store, |_, _, cx| {
+            crate::frame_trace::count("observe.sidebar");
+            cx.notify();
+        })];
         // 账户头像经 `AssetImageCache` 落盘后需重绘。
         if let Some(assets) = AssetImageCache::try_global(cx) {
-            subscriptions.push(cx.observe(&assets, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&assets, |_, _, cx| {
+                crate::frame_trace::count("observe.sidebar.assets");
+                cx.notify();
+            }));
         }
         Self {
             app_store,
@@ -387,6 +393,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frame_trace::count("render.sidebar");
         let collapsed = self.is_collapsed;
 
         let (

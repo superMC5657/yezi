@@ -355,6 +355,7 @@ impl LibraryStore {
 
     /// 全量草稿与乐观移入 ID 抑制集（供卡片隐藏重复「移入收录」按钮）。
     pub fn custom_ids(&self) -> HashSet<String> {
+        crate::frame_trace::count("build.collected");
         let mut out = self.moved_in_ids.clone();
         if let Some(entries) = &self.custom_app_entries {
             for e in entries {
@@ -372,6 +373,7 @@ impl LibraryStore {
     }
 
     pub fn installed_id_set(&self) -> HashSet<String> {
+        crate::frame_trace::count("build.installed");
         let mut out = HashSet::new();
         for inst in &self.installed_apps {
             out.insert(inst.app_id.clone());
