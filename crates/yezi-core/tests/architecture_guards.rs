@@ -704,57 +704,121 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     assert_eq!(distinct_tags.len(), 10);
 }
 
-#[test]
-fn static_assets_stay_single_source() {
-    let root = workspace_root();
+const SHARED_RESOURCES: &[&str] = &[
+    "assets/brand/app-icon.svg",
+    "assets/brand/app-icon-small.svg",
+    "assets/data/catalog.json",
+    "config/config.toml",
+    "crates/yezi-model/data/builtin-alternatives.json",
+];
 
-    assert!(
-        root.join("crates/yezi-model/data/builtin-alternatives.json")
-            .is_file(),
-        "canonical crates/yezi-model/data/builtin-alternatives.json must exist"
-    );
-    assert!(
-        !root.join("apps/tauri/src/data/builtin-alternatives.json").exists(),
-        "duplicate apps/tauri/src/data/builtin-alternatives.json must not exist; the demo imports the crate copy"
-    );
-
-    let shared = [
-        "assets/brand/app-icon.svg",
-        "assets/brand/app-icon-small.svg",
-        "assets/data/catalog.json",
-        "config/config.toml",
-    ];
-    for path in shared {
-        assert!(root.join(path).is_file(), "missing {path}");
+fn scan_resource_dir(at_root: bool, name: &str) -> bool {
+    // 只检查产品源码与资源，独立仓库、测试夹具和构建产物不参与判重。
+    if at_root {
+        return matches!(
+            name,
+            "apps" | "crates" | "assets" | "config" | "packaging" | "xtask"
+        );
     }
-    let mut dirs = vec![root.clone()];
+    const SKIP: &[&str] = &[
+        "tests",
+        "fixtures",
+        "__fixtures__",
+        "__tests__",
+        "target",
+        "node_modules",
+        "dist",
+        "dist-demo",
+        "dist-ssr",
+        "coverage",
+        "test-results",
+    ];
+    !name.starts_with('.') && !SKIP.contains(&name)
+}
+
+fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
+    const IMAGES: &[&str] = &[
+        "svg", "svgz", "png", "apng", "ico", "icns", "jpg", "jpeg", "gif", "webp", "avif", "bmp",
+        "tif", "tiff", "heic", "heif", "jxl",
+    ];
+    let mut violations = BTreeSet::new();
+    let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if entry.file_type().unwrap().is_dir() {
-                if !name.starts_with('.') && !matches!(&*name, "target" | "node_modules" | "dist") {
+                if scan_resource_dir(dir == root, &name) {
                     dirs.push(path);
                 }
                 continue;
             }
-            if dir == root {
-                let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
-                assert!(
-                    !matches!(ext.to_str(), Some("svg" | "png" | "ico" | "icns"))
-                        && (ext != "json" || name == "package.json"),
-                    "move shared resources out of the workspace root: {name}"
-                );
-            }
-            for source in shared {
-                if Path::new(source).file_name() == path.file_name() {
-                    assert_eq!(path, root.join(source), "use the shared copy of {source}");
-                }
+            let relative = path.strip_prefix(root).unwrap();
+            let root_image = dir == root
+                && name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| IMAGES.contains(&ext));
+            let duplicate = SHARED_RESOURCES.iter().any(|source| {
+                Path::new(source).file_name() == Some(name.as_ref())
+                    && relative != Path::new(source)
+            });
+            if root_image || duplicate {
+                violations.insert(relative.to_owned());
             }
         }
     }
+    violations
+}
+
+#[test]
+fn resource_guard_distinguishes_product_files_from_tools_and_fixtures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let misplaced = [
+        "catalog.json",
+        "config.toml",
+        "builtin-alternatives.json",
+        "screenshot.JPG",
+        "photo.jpeg",
+        "logo.webp",
+        "preview.gif",
+        "banner.avif",
+        "apps/tauri/public/app-icon.svg",
+        "apps/gpui/assets/app-icon-small.svg",
+        "crates/yezi-net/src/config.toml",
+        "apps/tauri/src/data/catalog.json",
+    ];
+    let allowed = [
+        "package.json",
+        "tsconfig.json",
+        "renovate.json",
+        "tests/fixtures/config.toml",
+        "crates/yezi-net/tests/fixtures/catalog.json",
+        "apps/tauri/src/__fixtures__/config.toml",
+        "publish/yezi-catalog/catalog.json",
+        "apps/tauri/dist-demo/catalog.json",
+        "apps/tauri/node_modules/pkg/config.toml",
+    ];
+    for file in misplaced.iter().chain(&allowed).chain(SHARED_RESOURCES) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    assert_eq!(
+        misplaced_resources(root),
+        misplaced.into_iter().map(PathBuf::from).collect()
+    );
+}
+
+#[test]
+fn static_assets_stay_single_source() {
+    let root = workspace_root();
+    for path in SHARED_RESOURCES {
+        assert!(root.join(path).is_file(), "missing {path}");
+    }
+    let violations = misplaced_resources(&root);
+    assert!(violations.is_empty(), "misplaced resources: {violations:?}");
     let icons = root.join("assets/brand/icons");
     let tauri = root.join("apps/tauri/src-tauri");
     let config: serde_json::Value =
