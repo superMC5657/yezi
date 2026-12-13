@@ -20,7 +20,7 @@ pub struct AppCardState {
 pub(super) struct InstalledPlatforms {
     revisions: (u64, u64),
     rows: Vec<(String, Vec<String>)>,
-    positions: HashMap<String, usize>,
+    positions: HashMap<String, Vec<usize>>,
 }
 
 impl InstalledPlatforms {
@@ -35,7 +35,10 @@ impl InstalledPlatforms {
             .map(|(i, app)| {
                 let key = canonical_lookup_id(&app.app_id);
                 if !key.is_empty() {
-                    positions.entry(key.clone()).or_insert(i);
+                    positions
+                        .entry(key.clone())
+                        .or_insert_with(Vec::new)
+                        .push(i);
                 }
                 let platforms = store.resolve_platforms(&key, app);
                 (key, platforms)
@@ -48,8 +51,26 @@ impl InstalledPlatforms {
         }
     }
 
+    fn refresh(&mut self, store: &AppStore, key: &str) {
+        if self.rows.len() != store.library.installed_apps.len()
+            || self.revisions
+                != (
+                    store.catalog.merged_revision,
+                    store.library.installed_revision,
+                )
+        {
+            return;
+        }
+        if let Some(indices) = self.positions.get(key) {
+            for &i in indices {
+                self.rows[i].1 = store.resolve_platforms(key, &store.library.installed_apps[i]);
+            }
+        }
+    }
+
     fn matches(&self, key: &str, filter: &PlatformFilterStore) -> bool {
-        self.positions.get(key).is_some_and(|&i| {
+        self.positions.get(key).is_some_and(|indices| {
+            let i = indices[0];
             crate::stores::match_platform_set_with_loading(
                 Some(key),
                 &self.rows[i].1,
@@ -61,7 +82,7 @@ impl InstalledPlatforms {
 }
 
 pub(super) struct AllowedCatalog {
-    revisions: (u64, u64, u64),
+    revisions: (u64, u64),
     selected: BTreeSet<PlatformId>,
     ids: Rc<Vec<String>>,
 }
@@ -70,11 +91,7 @@ impl AppStore {
     /// 三个发现页共享筛选快照。只在请求交给核心时复制 ID，空选择也显式传空列表。
     pub(crate) fn allowed_catalog_ids(&self) -> Rc<Vec<String>> {
         let filter = &self.platform_filter;
-        let revisions = (
-            self.catalog.merged_revision,
-            self.catalog.platform_revision,
-            filter.other_revision,
-        );
+        let revisions = (self.catalog.merged_revision, self.catalog.platform_revision);
         let mut cache = self.allowed_catalog.borrow_mut();
         if let Some(cached) = cache.as_ref() {
             if cached.revisions == revisions && cached.selected == filter.selected_platforms {
@@ -102,7 +119,11 @@ impl AppStore {
             }
             ids.sort_unstable();
         }
-        let ids = Rc::new(ids);
+        // 平台元数据变化可只影响计数。真实清单替换即使 ID 相同也要重新分页。
+        let ids = match cache.as_ref() {
+            Some(prev) if prev.revisions.0 == revisions.0 && *prev.ids == ids => prev.ids.clone(),
+            _ => Rc::new(ids),
+        };
         *cache = Some(AllowedCatalog {
             revisions,
             selected: filter.selected_platforms.clone(),
@@ -210,25 +231,8 @@ impl AppStore {
 
     /// 详情和轻量平台补丁不改变安装顺序，只更新命中的行。旧快照由下次读取重建。
     pub(super) fn refresh_installed_platform(&self, key: &str) {
-        let mut cache = self.installed_platforms.borrow_mut();
-        let Some(projection) = cache.as_mut() else {
-            return;
-        };
-        if projection.revisions
-            != (
-                self.catalog.merged_revision,
-                self.library.installed_revision,
-            )
-            || projection.rows.len() != self.library.installed_apps.len()
-            || !projection.positions.contains_key(key)
-        {
-            return;
-        }
-        for ((id, platforms), inst) in projection.rows.iter_mut().zip(&self.library.installed_apps)
-        {
-            if id == key {
-                *platforms = self.resolve_platforms(key, inst);
-            }
+        if let Some(projection) = self.installed_platforms.borrow_mut().as_mut() {
+            projection.refresh(self, key);
         }
     }
 
@@ -255,7 +259,7 @@ impl AppStore {
             .collect()
     }
 
-    /// 安装页平台分布只区分隐藏签，与全局平台选择及页内搜索无关。
+    /// 「我的应用」平台分布只区分隐藏签，与全局平台选择及页内搜索无关。
     pub fn installed_platform_counts(&self, hidden: bool) -> PlatformCounts {
         let platforms = self.installed_platforms();
         let rules: HashMap<_, _> = self
@@ -428,12 +432,5 @@ impl AppStore {
     /// 就地突变共享仓库充实缓存（不触发通知）。
     pub fn update_enrich_cache<R>(&mut self, mutate: impl FnOnce(&mut RepoEnrichCache) -> R) -> R {
         mutate(&mut self.enrich_cache)
-    }
-
-    /// 将确认无平台信息的条目归入 `Other`（不触发通知）。
-    pub fn mark_platform_other_ids(&mut self, ids: &[String]) {
-        if !ids.is_empty() {
-            self.platform_filter.confirm_other_ids(ids);
-        }
     }
 }

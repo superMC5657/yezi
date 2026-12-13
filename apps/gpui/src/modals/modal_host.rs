@@ -558,8 +558,7 @@ impl Render for ModalHost {
 
         div()
             .id("yezi-modal-host")
-            .absolute()
-            .inset_0()
+            .size_full()
             // 遮罩挡住背景视图的滚轮/悬停；弹窗内部滚动体先于此处消费滚轮事件
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())

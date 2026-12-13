@@ -127,7 +127,7 @@ fn main() -> ExitCode {
         frame_trace::milestone("platform_ready");
         if frame_trace::enabled() {
             cx.on_app_quit(|_| {
-                log::info!(target: "app", "frame_trace {}", frame_trace::report());
+                log::info!(target: "app", "frame_trace summary={}", frame_trace::report());
                 log::logger().flush();
                 std::future::ready(())
             })

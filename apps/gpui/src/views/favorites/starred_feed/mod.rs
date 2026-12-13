@@ -90,24 +90,8 @@ impl StarredFeed {
             },
         );
 
-        let sub_events = cx.subscribe(&app_store, |this, store, ev: &AppEvent, cx| match ev {
-            AppEvent::OAuthChanged => {
-                let current_login = store
-                    .read(cx)
-                    .library
-                    .oauth_user
-                    .as_ref()
-                    .filter(|u| !u.is_expired)
-                    .map(|u| u.login.to_ascii_lowercase());
-                if let Some(ref qk) = this.query_key {
-                    if is_private_starred_key(qk) {
-                        let expected = current_login.as_deref().map(crate::stores::self_query_key);
-                        if expected.as_deref() != Some(qk.as_str()) {
-                            this.clear_active_private_view(cx);
-                        }
-                    }
-                }
-            }
+        let sub_events = cx.subscribe(&app_store, |this, _, ev: &AppEvent, cx| match ev {
+            AppEvent::OAuthChanged => this.check_private_owner(cx),
             AppEvent::ViewNearBottom { view }
                 if near_bottom_triggers_starred_paging(*view, this.active) =>
             {
@@ -116,22 +100,8 @@ impl StarredFeed {
             _ => {}
         });
 
-        let sub_store = cx.observe(&app_store, |this, store, cx| {
-            let current_login = store
-                .read(cx)
-                .library
-                .oauth_user
-                .as_ref()
-                .filter(|u| !u.is_expired)
-                .map(|u| u.login.to_ascii_lowercase());
-            if let Some(ref qk) = this.query_key {
-                if is_private_starred_key(qk) {
-                    let expected = current_login.as_deref().map(crate::stores::self_query_key);
-                    if expected.as_deref() != Some(qk.as_str()) {
-                        this.clear_active_private_view(cx);
-                    }
-                }
-            }
+        let sub_store = cx.observe(&app_store, |this, _, cx| {
+            this.check_private_owner(cx);
             if this.active {
                 cx.notify();
             }
@@ -192,6 +162,22 @@ impl StarredFeed {
             .ui_prefs_set(STARRED_OPTS_PREF_KEY, &opts.to_json());
     }
 
+    fn can_read_query(key: &str, login: Option<&str>) -> bool {
+        !is_private_starred_key(key)
+            || login.is_some_and(|login| crate::stores::self_query_key(login) == key)
+    }
+
+    fn check_private_owner(&mut self, cx: &mut Context<Self>) {
+        let login = self.app_store.read(cx).library.active_login();
+        if self
+            .query_key
+            .as_deref()
+            .is_some_and(|key| !Self::can_read_query(key, login))
+        {
+            self.clear_active_private_view(cx);
+        }
+    }
+
     fn clear_active_private_view(&mut self, cx: &mut Context<Self>) {
         self.query_gen = self.query_gen.wrapping_add(1);
         self.begin_icon_gate(cx);
@@ -214,13 +200,6 @@ impl StarredFeed {
             return;
         }
         self.auto_restored = true;
-        let login = self
-            .app_store
-            .read(cx)
-            .library
-            .oauth_user
-            .as_ref()
-            .map(|u| u.login.clone());
         let saved_target = {
             let store = self.app_store.read(cx);
             store
@@ -229,13 +208,7 @@ impl StarredFeed {
                 .map(|m| m.target.clone())
         };
         if let Some(target) = saved_target {
-            if is_private_starred_key(&target.key)
-                && login
-                    .as_deref()
-                    .map(crate::stores::self_query_key)
-                    .as_deref()
-                    != Some(target.key.as_str())
-            {
+            if !Self::can_read_query(&target.key, self.app_store.read(cx).library.active_login()) {
                 return;
             }
             let restored = self.app_store.update(cx, |s, _| {
@@ -255,7 +228,8 @@ impl StarredFeed {
         if !has_saved_opts {
             return;
         }
-        let Some(target) = StarredTarget::resolve(&self.input_text, login.as_deref()) else {
+        let login = self.app_store.read(cx).library.active_login();
+        let Some(target) = StarredTarget::resolve(&self.input_text, login) else {
             return;
         };
         self.query_gen = self.query_gen.wrapping_add(1);
@@ -395,15 +369,9 @@ impl StarredFeed {
     }
 
     pub fn handle_query(&mut self, cx: &mut Context<Self>) {
-        let login = self
-            .app_store
-            .read(cx)
-            .library
-            .oauth_user
-            .as_ref()
-            .map(|u| u.login.clone());
+        let login = self.app_store.read(cx).library.active_login();
         let locale = Locale::current(cx);
-        let Some(target) = StarredTarget::resolve(&self.input_text, login.as_deref()) else {
+        let Some(target) = StarredTarget::resolve(&self.input_text, login) else {
             self.error = Some(t(locale, "favorites.username_required").to_string());
             cx.notify();
             return;

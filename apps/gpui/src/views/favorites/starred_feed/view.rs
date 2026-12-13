@@ -12,9 +12,8 @@ impl Render for StarredFeed {
             .app_store
             .read(cx)
             .library
-            .oauth_user
-            .as_ref()
-            .map(|u| u.login.clone());
+            .active_login()
+            .map(str::to_owned);
         let filtered_rows = self.filtered_rows(cx);
         let total_loaded = self.rows.len();
         let filtered_count = starred_footer_count(&filtered_rows);

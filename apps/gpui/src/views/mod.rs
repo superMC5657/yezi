@@ -73,11 +73,15 @@ impl ViewRoute {
 
 /// 离屏时丢弃引用，重入直接读取最新候选，不逐条回放离屏期间的变更。
 #[derive(Default)]
-struct RouteCandidates(Option<Rc<Vec<String>>>);
+struct RouteCandidates {
+    ids: Option<Rc<Vec<String>>>,
+    platform_revision: u64,
+}
 
 enum RouteChange {
     Entered,
     Changed,
+    CountsChanged,
     Unchanged,
     Left,
     Inactive,
@@ -89,7 +93,7 @@ impl RouteCandidates {
         store: &'a AppStore,
         key: &str,
     ) -> Option<&'a yezi_core::models::AppSummary> {
-        self.0
+        self.ids
             .as_ref()?
             .binary_search_by(|id| id.as_str().cmp(key))
             .ok()?;
@@ -98,17 +102,20 @@ impl RouteCandidates {
 
     fn sync(&mut self, route: ViewRoute, store: &AppStore) -> RouteChange {
         if ViewRoute::from_store(store) != route {
-            return if self.0.take().is_some() {
+            return if self.ids.take().is_some() {
                 RouteChange::Left
             } else {
                 RouteChange::Inactive
             };
         }
         let ids = store.allowed_catalog_ids();
-        match self.0.replace(ids.clone()) {
+        let counts_changed = self.platform_revision != store.catalog.platform_revision;
+        self.platform_revision = store.catalog.platform_revision;
+        match self.ids.replace(ids.clone()) {
             None => RouteChange::Entered,
-            Some(prev) if Rc::ptr_eq(&ids, &prev) => RouteChange::Unchanged,
-            Some(_) => RouteChange::Changed,
+            Some(prev) if !Rc::ptr_eq(&ids, &prev) => RouteChange::Changed,
+            Some(_) if counts_changed => RouteChange::CountsChanged,
+            Some(_) => RouteChange::Unchanged,
         }
     }
 }

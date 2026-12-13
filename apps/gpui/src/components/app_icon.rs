@@ -817,8 +817,9 @@ impl RenderOnce for CachedAvatar {
         let cached_path = self.local_path.clone().or_else(|| {
             let url = self.src_url.as_ref()?;
             if let Some(cache) = &cache_ref {
-                AssetImageCache::observe_in_view(cache, window, cx);
-                cache.read(cx).peek_cached(url.as_ref())
+                let cache = cache.read(cx);
+                cache.track(url.as_ref(), window);
+                cache.peek_cached(url.as_ref())
             } else if !is_remote_http_url(url.as_ref()) {
                 let p = PathBuf::from(url.as_ref());
                 is_local_image_path(&p).then_some(p)

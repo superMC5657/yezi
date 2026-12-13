@@ -127,6 +127,55 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
     });
 }
 
+#[gpui::test]
+fn expired_login_cannot_restore_or_request_private_stars(cx: &mut TestAppContext) {
+    let (store, feed) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.library.oauth_user = Some(OAuthUser {
+                login: "Alice".into(),
+                avatar_url: String::new(),
+                has_list_scope: true,
+                has_org_scope: false,
+                is_expired: false,
+            });
+        });
+        let mut feed = None;
+        cx.open_window(Default::default(), |window, cx| {
+            feed = Some(cx.new(|cx| StarredFeed::new(store.clone(), window, cx)));
+            cx.new(|_| gpui::Empty)
+        })
+        .unwrap();
+        (store, feed.unwrap())
+    });
+    feed.update(cx, |feed, cx| {
+        feed.set_test_rows(
+            crate::stores::self_query_key("Alice"),
+            vec![star_app("alice/secret", vec!["windows"])],
+            false,
+            cx,
+        )
+    });
+    store.update(cx, |s, cx| {
+        s.library.oauth_user.as_mut().unwrap().is_expired = true;
+        cx.notify();
+    });
+    feed.update(cx, |feed, cx| {
+        assert!(feed.rows().is_empty());
+        feed.auto_restored = false;
+        feed.try_restore_initial(true, cx);
+        assert!(feed.query_key().is_none());
+        feed.handle_query(cx);
+        assert!(feed.query_key().is_none());
+        feed.input_text = "Alice".into();
+        feed.handle_query(cx);
+        assert_eq!(feed.query_key(), Some("user:alice"));
+    });
+}
+
 #[test]
 fn l2_restore_marks_every_non_last_page_as_having_more() {
     assert!(l2_page_has_more(1, 3, false));

@@ -377,7 +377,7 @@ pub fn spawn_core_event_pump_with_rx(
                     target: "app",
                     "core event pump lagged by {skipped} events; resyncing snapshot"
                 );
-                // 只屏蔽取快照前已入队且已重建的进度，恢复回调期间新入队的事件仍须消费。
+                // 已入队且已重建的进度只补齐缺失元数据，恢复回调期间新入队的事件仍须消费。
                 retained = rx.len();
                 let snapshot = core.resync_snapshot();
                 restored = snapshot
@@ -597,6 +597,92 @@ mod tests {
         assert_eq!(events.borrow().len(), 256);
         assert_eq!(frame_trace::value("batch.events"), 257);
         assert_eq!(frame_trace::value("event.closed"), 1);
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_keeps_command_completion_between_batches(cx: &mut TestAppContext) {
+        use crate::stores::{AppStore, DownloadTaskStatus};
+        use yezi_core::models::DownloadState;
+
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let (tx, rx) = tokio::sync::broadcast::channel(128);
+        let (store, pump, _listener) = cx.update(|cx| {
+            let store = AppStore::init(cx);
+            let listener = on_core_event(cx, |event, cx| {
+                if matches!(event, CoreEvent::DownloadProgress(p) if p.downloaded_bytes == 1) {
+                    cx.defer(|cx| {
+                        AppStore::global(cx).clone().update(cx, |s, cx| {
+                            assert_eq!(s.downloads.get("acme/a").unwrap().downloaded_bytes, 64);
+                            s.downloads.mark_install_succeeded("acme/a");
+                            cx.notify();
+                        });
+                    });
+                }
+            });
+            (store, spawn_core_event_pump_with_rx(rx, core, cx), listener)
+        });
+        for n in 1..=65 {
+            tx.send(progress("acme/a", n)).unwrap();
+        }
+        for state in [DownloadState::Verified, DownloadState::Installing] {
+            let CoreEvent::DownloadProgress(mut p) = progress("acme/a", 512) else {
+                unreachable!()
+            };
+            p.state = state;
+            tx.send(CoreEvent::DownloadProgress(p)).unwrap();
+        }
+        drop(tx);
+        pump.await;
+        store.read_with(cx, |s, _| {
+            let item = s.downloads.get("acme/a").unwrap();
+            assert_eq!(item.status, DownloadTaskStatus::Completed);
+            assert_eq!(item.verified, Some(true));
+            assert_eq!(item.downloaded_bytes, 512);
+            assert_eq!(s.downloads.active_count(), 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn core_event_pump_keeps_verdict_before_installing_snapshot(cx: &mut TestAppContext) {
+        use crate::stores::{AppStore, DownloadTaskStatus};
+        use yezi_core::models::DownloadState;
+
+        let tokio = build_tokio_runtime().unwrap();
+        let (_dir, core) = test_runtime(&tokio);
+        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        tx.send(CoreEvent::AffinityUpdated).unwrap();
+        for state in [DownloadState::Verified, DownloadState::Installing] {
+            let CoreEvent::DownloadProgress(mut p) = progress("ACME/A", 512) else {
+                unreachable!()
+            };
+            p.state = state;
+            if state == DownloadState::Installing {
+                p.downloaded_bytes = 0;
+                p.total_bytes = 0;
+                p.message = Some("installing".into());
+            } else {
+                p.message = Some("verified".into());
+                p.file_name = Some("tool.zip".into());
+            }
+            core.state.downloads.record_progress(&p);
+            tx.send(CoreEvent::DownloadProgress(p)).unwrap();
+        }
+        drop(tx);
+        let (store, pump) = cx.update(|cx| {
+            (
+                AppStore::init(cx),
+                spawn_core_event_pump_with_rx(rx, core, cx),
+            )
+        });
+        pump.await;
+        store.read_with(cx, |s, _| {
+            let item = s.downloads.get("acme/a").unwrap();
+            assert_eq!(item.status, DownloadTaskStatus::Installing);
+            assert_eq!(item.verified, Some(true));
+            assert_eq!(item.message.as_deref(), Some("installing"));
+            assert_eq!(item.asset_name, "tool.zip");
+        });
     }
 
     #[gpui::test]

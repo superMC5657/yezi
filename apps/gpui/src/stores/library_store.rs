@@ -243,6 +243,14 @@ impl LibraryStore {
         Self::default()
     }
 
+    pub fn active_login(&self) -> Option<&str> {
+        self.oauth_user
+            .as_ref()
+            .filter(|user| !user.is_expired)
+            .map(|user| user.login.trim())
+            .filter(|login| !login.is_empty())
+    }
+
     pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
         self.installed_apps = apps;
         self.reindex_installed();

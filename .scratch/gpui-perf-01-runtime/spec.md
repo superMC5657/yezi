@@ -25,7 +25,7 @@
 
 ## 范围与约束
 
-- [安装页](../../apps/gpui/src/views/installed/mod.rs) 和[查询](../../apps/gpui/src/stores/app_store/queries.rs) 复用目录投影。平台回填、确认 Other 和空选择语义各自保留。清单替换、导入、安装和卸载要更新受影响的索引。
+- [我的应用](../../apps/gpui/src/views/installed/mod.rs) 和[查询](../../apps/gpui/src/stores/app_store/queries.rs) 复用目录投影。平台回填、确认 Other 和空选择语义各自保留。清单替换、导入、安装和卸载要更新受影响的索引。
 - [事件泵](../../apps/gpui/src/app_runtime.rs) 与[主窗口](../../apps/gpui/src/shell/main_shell.rs) 保留快照恢复、非事件写入和订阅释放。账号切换后即使离屏也要清理私有内容。主题、语言、缩放和窗口变化时区域缓存及时失效。
 - 保持现有路由常驻、原生标题栏和弹窗退出规则。图片文件探测、Markdown 预处理和列表虚拟化留给第二轮。
 - 相关契约见[应用标识](../../docs/adr/0010-canonical-app-identifier.md)、[我的应用](../../docs/adr/0022-my-apps-merges-installed-and-updates.md)、[图标世代](../../docs/adr/0015-unified-icon-fetch-and-search-alignment.md)和[私有缓存](../../docs/adr/0027-isolated-repo-card-cache-and-slim-id-list-indexes.md)。

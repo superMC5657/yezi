@@ -130,7 +130,9 @@ impl AppStore {
                     .sync_local_library_from_entries(&snap.custom_entries);
                 this.catalog.set_full_catalog_apps(snap.catalog_apps);
                 this.library.set_installed_apps(snap.installed_apps);
-                this.catalog.set_recently_viewed(snap.recent_views);
+                if this.recent_views_revision == 0 {
+                    this.catalog.set_recently_viewed(snap.recent_views);
+                }
                 if this.oauth_load_seq == 0 {
                     this.apply_oauth_user(snap.oauth_user, cx);
                 }

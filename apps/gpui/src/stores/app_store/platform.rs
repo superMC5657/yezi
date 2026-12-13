@@ -42,8 +42,31 @@ impl AppStore {
         }
     }
 
+    pub(super) fn set_platform_other(&mut self, key: &str, confirmed: bool) -> bool {
+        if !self.platform_filter.set_confirmed_other(key, confirmed) {
+            return false;
+        }
+        if self
+            .catalog
+            .merged_by_key(key)
+            .is_some_and(|row| row.core.platforms.is_empty())
+        {
+            self.catalog.platform_revision = self.catalog.platform_revision.wrapping_add(1);
+        }
+        true
+    }
+
+    /// 仅目录内的空平台行能改变发现页候选，其他结果只影响各自列表。
+    pub fn mark_platform_other_ids(&mut self, ids: &[String]) -> bool {
+        let mut changed = false;
+        for id in ids {
+            changed |= self.set_platform_other(&canonical_lookup_id(id), true);
+        }
+        changed
+    }
+
     pub fn confirm_platform_other_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if self.platform_filter.confirm_other_ids(ids) {
+        if self.mark_platform_other_ids(ids) {
             cx.notify();
         }
     }
@@ -132,10 +155,9 @@ impl AppStore {
                 }
                 let mut changed = false;
                 if !patched.is_empty() {
-                    this.platform_filter
-                        .clear_resolved_other_for_patched(patched.keys().cloned());
                     this.catalog.patch_platforms(&patched);
                     for (key, platforms) in &patched {
+                        this.set_platform_other(key, false);
                         if let Some(entry) = this.library.installed_hydrated_by_id.get_mut(key) {
                             entry.core.platforms = platforms.clone();
                             this.refresh_installed_platform(key);
@@ -143,9 +165,7 @@ impl AppStore {
                     }
                     changed = true;
                 }
-                if !confirmed_empty.is_empty()
-                    && this.platform_filter.confirm_other_ids(&confirmed_empty)
-                {
+                if !confirmed_empty.is_empty() && this.mark_platform_other_ids(&confirmed_empty) {
                     changed = true;
                 }
                 if changed {

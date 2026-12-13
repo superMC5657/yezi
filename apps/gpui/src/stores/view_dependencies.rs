@@ -11,6 +11,7 @@ pub(crate) enum Resource {
     Task(String),
     Icon(String),
     IconUrl(String),
+    Asset(String),
     DownloadList,
     UpdateCheck,
     Updates,
@@ -20,7 +21,9 @@ pub(crate) enum Resource {
 impl Resource {
     fn element_id(&self) -> gpui::ElementId {
         match self {
-            Self::Task(id) | Self::Icon(id) | Self::IconUrl(id) => id.clone().into(),
+            Self::Task(id) | Self::Icon(id) | Self::IconUrl(id) | Self::Asset(id) => {
+                id.clone().into()
+            }
             Self::DownloadList => "download-list".into(),
             Self::UpdateCheck => "update-check".into(),
             Self::Updates => "updates".into(),
@@ -62,6 +65,7 @@ impl ViewDependencies {
             Resource::Task(_) => "task",
             Resource::Icon(_) => "icon",
             Resource::IconUrl(_) => "icon-url",
+            Resource::Asset(_) => "asset",
             _ => "resource",
         };
         window.with_element_namespace((namespace, view), |window| {
@@ -89,11 +93,14 @@ impl ViewDependencies {
         });
     }
 
-    pub fn notify(&self, changed: &HashSet<Resource>, cx: &mut App) {
+    pub fn notify<'a>(&self, changed: impl IntoIterator<Item = &'a Resource>, cx: &mut App) {
         let readers = self.0.borrow();
         let mut targets = HashSet::new();
         for key in changed {
             if let Some(views) = readers.get(key) {
+                if matches!(key, Resource::Asset(_)) {
+                    crate::frame_trace::count("observe.asset");
+                }
                 targets.extend(views.keys().copied());
             }
         }

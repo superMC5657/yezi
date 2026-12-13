@@ -664,6 +664,7 @@ impl AppDetailModal {
         let id_for_unmask = self.app_id.clone();
         self.app_store.update(cx, |s, cx| {
             s.unmask_recent_view(&id_for_unmask, cx);
+            s.record_app_view(&id_for_unmask, cx);
         });
 
         self.load_detail(force_refresh, cx);
@@ -687,7 +688,6 @@ impl AppDetailModal {
         spawn_core(
             cx,
             async move {
-                let _ = core.social().record_app_view(&id_owned);
                 let detail = core
                     .detail()
                     .get_app_details(&id_owned, force_refresh)

@@ -289,6 +289,7 @@ impl LatestView {
             .sync(ViewRoute::Latest, self.app_store.read(cx))
         {
             RouteChange::Entered | RouteChange::Changed => self.reset_and_fetch(cx),
+            RouteChange::CountsChanged => self.sync_sidebar_counts(cx),
             RouteChange::Left => {
                 self.last_reported_counts = None;
                 self.gen_seq = self.gen_seq.wrapping_add(1);
@@ -740,6 +741,14 @@ mod tests {
             assert_eq!(sb_counts.windows, 2);
             assert_eq!(sb_counts.linux, 3);
         });
+
+        crate::frame_trace::enable_for_test();
+        store.update(&mut vcx, |s, cx| {
+            s.confirm_platform_other_ids(&["outside/repo".to_owned()], cx);
+        });
+        assert_eq!(crate::frame_trace::value("filter.latest"), 0);
+        assert_eq!(crate::frame_trace::value("request.latest"), 0);
+        assert_eq!(view.read_with(&vcx, |v, _| v.total_count()), Some(5));
 
         // Empty platform filter passes Some(vec![]) -> total == 0 & FilterEmptyState
         store.update(&mut vcx, |s, cx| {

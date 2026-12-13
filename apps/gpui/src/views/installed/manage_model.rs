@@ -215,17 +215,17 @@ pub fn select_platform_scope_apps(
         .collect()
 }
 
+fn installed_name_key(app: &InstalledApp, catalog: &CatalogStore) -> String {
+    let summary = catalog.merged_by_key(&canonical_lookup_id(&app.app_id));
+    resolve_installed_app_name(app, summary).to_lowercase()
+}
+
 pub fn matches_installed_search(app: &InstalledApp, catalog: &CatalogStore, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
-    resolve_installed_app_name(
-        app,
-        catalog.merged_by_key(&canonical_lookup_id(&app.app_id)),
-    )
-    .to_lowercase()
-    .contains(&q)
+    installed_name_key(app, catalog).contains(&q)
         || app.app_name.to_lowercase().contains(&q)
         || app.app_id.to_lowercase().contains(&q)
         || app.install_path.to_lowercase().contains(&q)
@@ -275,20 +275,7 @@ pub fn filter_and_sort_installed_apps(
 
     match sort_order {
         InstalledSortOrder::Name => {
-            filtered.sort_by(|a, b| {
-                resolve_installed_app_name(
-                    a,
-                    catalog.merged_by_key(&canonical_lookup_id(&a.app_id)),
-                )
-                .to_lowercase()
-                .cmp(
-                    &resolve_installed_app_name(
-                        b,
-                        catalog.merged_by_key(&canonical_lookup_id(&b.app_id)),
-                    )
-                    .to_lowercase(),
-                )
-            });
+            filtered.sort_by_cached_key(|app| installed_name_key(app, catalog));
         }
         InstalledSortOrder::Recent => {
             filtered.sort_by_key(|a| std::cmp::Reverse(a.installed_at));

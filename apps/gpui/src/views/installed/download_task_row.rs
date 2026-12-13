@@ -387,6 +387,7 @@ mod tests {
             last_core_state: Some(yezi_core::models::DownloadState::Downloading),
             started_at_ms: 0,
             finished_at_ms: None,
+            command_finished: false,
         }
     }
 

@@ -326,8 +326,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         AssetImageCache::try_global(cx)
             .unwrap()
             .update(cx, |cache, cx| {
-                assert!(cache.insert_cached(IMAGE, image));
-                cx.notify();
+                cache.publish_cached(IMAGE, image, cx);
             });
     });
     draw(&mut window);
@@ -339,6 +338,17 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         assert_eq!(frame_trace::value("derive.sidebar"), 0);
     }
     report("S3.image");
+    let id = toasts.update(&mut window, |s, cx| s.show_info("Test", cx));
+    draw(&mut window);
+    frame_trace::reset();
+    toasts.update(&mut window, |s, cx| s.dismiss(id, cx));
+    window.run_until_parked();
+    if frame_trace::enabled() {
+        assert!(frame_trace::value("render.toast") > 0);
+        assert_eq!(frame_trace::value("render.modal"), 0);
+        assert_eq!(frame_trace::value("scan.readme"), 0);
+    }
+    report("S3.dismiss_with_readme");
     store.update(&mut window, |s, cx| {
         s.open_modal(OpenModal::ShareBadge { app_id }, cx);
     });
@@ -361,6 +371,36 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
         assert!(search.is_focused(window));
     });
     report("S3.stack");
+}
+
+#[gpui::test]
+fn avatar_only_repaints_sidebar_for_its_own_url(cx: &mut TestAppContext) {
+    let (mut window, store, _) = main_window(cx, ViewType::Installed);
+    const AVATAR: &str = "https://example.invalid/avatar.png";
+    store.update(&mut window, |s, cx| {
+        s.library.oauth_user = Some(OAuthUser {
+            login: "alice".into(),
+            avatar_url: AVATAR.into(),
+            has_list_scope: true,
+            has_org_scope: true,
+            is_expired: false,
+        });
+        cx.notify();
+    });
+    draw(&mut window);
+    let cache = cx.update(|cx| AssetImageCache::try_global(cx).unwrap());
+    let image =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons/32x32.png");
+    frame_trace::enable_for_test();
+    for url in ["https://example.invalid/other.png", AVATAR] {
+        frame_trace::reset();
+        cache.update(&mut window, |c, cx| {
+            c.publish_cached(url, image.clone(), cx)
+        });
+        window.run_until_parked();
+        assert_eq!(frame_trace::value("derive.sidebar") > 0, url == AVATAR);
+        assert_eq!(frame_trace::value("build.installed_row"), 0);
+    }
 }
 
 #[gpui::test]
@@ -598,6 +638,8 @@ fn progress_targets_the_matching_detail_once_per_batch(cx: &mut TestAppContext) 
         }
     });
     assert_eq!(seen.get(), 1);
+    window.run_until_parked();
+    assert!(frame_trace::value("render.modal") > 0);
     assert_eq!(frame_trace::value("observe.sidebar"), 0);
     assert_eq!(frame_trace::value("derive.modal_stack"), 0);
     assert_eq!(frame_trace::value("notify.store"), 0);
