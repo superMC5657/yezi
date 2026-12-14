@@ -6,20 +6,21 @@
 
 ## 背景
 
-仓库内置的 `config/yezi.toml` 是项目级超参、外部源地址与日志配额的单一数据源（SSOT）。其中的 `[compile_locks]` 声明编译期锁定的段或字段，未锁定的值允许通过外部 `config.toml` 校验覆写。
+仓库内置的 `config/yezi.toml` 是项目级超参、外部源地址与日志配额的单一数据源（SSOT）。其中的 `[compile_locks]` 声明编译期锁定的段或字段，未锁定的值允许通过外部 `yezi.toml` 校验覆写。
 
 ## 决策
 
 ### 1. 声明式编译期锁定（`[compile_locks]`）
 
 1. **`config/yezi.toml [compile_locks]`**：
-   - `locked` 数组声明需要忽略外部 `config.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
-   - `[compile_locks]` 段自身恒取编译期嵌入值，外部 `config.toml` 对本段的修改会被直接忽略并记录启动告警。
+   - `locked` 数组声明需要忽略外部 `yezi.toml` 覆写的段名或点分字段路径（如 `"license_gate"`、`"limits.icon_fetch.pool"`），亦支持 `"*"` 锁定全部配置。
+   - `[compile_locks]` 段自身恒取编译期嵌入值，外部 `yezi.toml` 对本段的修改会被直接忽略并记录启动告警。
    - 默认锁定清单见 `config/yezi.toml` 的 `[compile_locks].locked`，`crates/yezi-net/src/config/tests.rs` 单测校验锁定清单中的每条路径均真实存在于 `ProjectConfig` 结构树中。
-   - `catalog.submit_issue_url` 不在默认锁定清单中，支持用户通过外部 `config.toml` 覆写（仍受 `sanitize_external_overrides` 的 `https://` 与无凭据校验）。
+   - `catalog.submit_issue_url` 不在默认锁定清单中，支持用户通过外部 `yezi.toml` 覆写（仍受 `sanitize_external_overrides` 的 `https://` 与无凭据校验）。
 
 2. **外部覆写与防呆兜底（fail-closed）**：
-   - 未列在 `[compile_locks].locked` 中的段/字段允许由外部 `config.toml`（可执行文件同目录或用户数据目录）覆写；同时受 SQLite `user_settings` 管理的 5 项默认值（`strict_errors`、`detail_ttl_minutes`、`asset_max_mb`、`asset_max_files`、`catalog.default_source_url`）在用户已显式设置时仍以数据库优先。
+   - 先查可执行文件同目录，再查用户数据目录。每个目录优先读取 `yezi.toml`，仅在缺失时兼容 `config.toml`。启动时，默认用户数据目录若只有 `config.toml`，则原样重命名为 `yezi.toml`；若两者都缺失，则在该目录根部生成全注释的 `yezi.toml` 模板。安装目录中的文件只读。
+   - 未列在 `[compile_locks].locked` 中的段/字段允许由外部 `yezi.toml`（可执行文件同目录或用户数据目录）覆写；同时受 SQLite `user_settings` 管理的 5 项默认值（`strict_errors`、`detail_ttl_minutes`、`asset_max_mb`、`asset_max_files`、`catalog.default_source_url`）在用户已显式设置时仍以数据库优先。
    - 所有外部覆写值在合并后均经 `sanitize_external_overrides` 校验：默认加速镜像与 `doforce_url` 仅接受合法 `https://` 域名（拒绝明文 HTTP、内嵌凭据与裸 IP）；各官网/投稿 URL 仅接受无空白 `https://`；仓库坐标须为 `owner/repo`；`logging` 配额须大于 0；`license_gate` 若出现开启但白名单无有效条目则安全回退编译期基线（外部文件不会触发启动 panic）。
 
 3. **独立接管项（不迁入 `config/yezi.toml`）**：

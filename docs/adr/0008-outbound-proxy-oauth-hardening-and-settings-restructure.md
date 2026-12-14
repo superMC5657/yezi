@@ -33,7 +33,7 @@
 
 3. **OAuth 加固（Device Flow）**：
    - **Client ID 优先使用用户设置**。设置项 `github_oauth_client_id`（`SETTING_OAUTH_CLIENT_ID`）缺失或去除首尾空白后为空时，读取运行期配置的 `[oauth].default_client_id`。
-     - `config/yezi.toml` 提供内置基线。`oauth` 默认未锁定，生效的外部 `config.toml` 可覆写该字段。外部文件缺少该段或字段时保留内置值，详见 [ADR-0034](0034-unified-config-layering-and-compile-locks.md)。
+     - `config/yezi.toml` 提供内置基线。`oauth` 默认未锁定，生效的外部 `yezi.toml` 可覆写该字段。外部文件缺少该段或字段时保留内置值，详见 [ADR-0034](0034-unified-config-layering-and-compile-locks.md)。
      - `crates/yezi-core/src/services/mod.rs` 的 `resolve_oauth_client_id_from_db` 读取设置，`crates/yezi-catalog/src/oauth/mod.rs` 的 `resolve_oauth_client_id` 选择生效值。
    - 占位拦截文案固定：
      - 占位值为 `YOUR_CLIENT_ID_HERE`（`OAUTH_CLIENT_ID_PLACEHOLDER`，`oauth/mod.rs`）。

@@ -133,7 +133,7 @@ fn external_relative_local_path_is_rebased_to_config_dir() {
     assert_eq!(
         std::path::Path::new(&catalog.local_path),
         dir.path().join("custom/catalog.json"),
-        "相对 local_path 应锚定到 config.toml 所在目录"
+        "相对 local_path 应锚定到 yezi.toml 所在目录"
     );
 
     // 绝对路径原样保留。
@@ -907,10 +907,10 @@ fn external_config_candidates_are_absolute_and_cwd_independent() {
     assert!(!candidates.is_empty());
     for path in candidates {
         assert!(path.is_absolute(), "{} 应当为绝对路径", path.display());
-        assert_eq!(
-            path.file_name().map(|s| s.to_string_lossy()),
-            Some("config.toml".into())
-        );
+        assert!(matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("yezi.toml" | "config.toml")
+        ));
     }
 }
 
@@ -988,10 +988,12 @@ open_key = "visible"
 fn ensure_user_config_file_creates_commented_override_template_when_missing() {
     let dir = tempfile::tempdir().unwrap();
     let nested_dir = dir.path().join("com.yezi.app");
-    let target = nested_dir.join("config.toml");
+    let target = nested_dir.join("yezi.toml");
 
     assert!(ensure_user_config_file_in(&nested_dir));
     assert!(target.is_file());
+    assert_eq!(external_config_path(&nested_dir), target);
+    assert!(!nested_dir.join("config.toml").exists());
 
     let written = std::fs::read_to_string(&target).unwrap();
     // 模板必须为全注释空表：既提供可取消注释的示例，又不冻结未来版本的默认基线。
@@ -1057,7 +1059,7 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
             .any(|l| l.starts_with("# submit_issue_url =")));
     }
 
-    // 1. 作为当前版本的外部 config.toml 加载：零告警、配置一致、不错误 rebase catalog.local_path。
+    // 1. 作为当前版本的外部 yezi.toml 加载：零告警、配置一致、不错误 rebase catalog.local_path。
     let (loaded, warnings) = load_external_config(&written, Some(&nested_dir), &compiled)
         .expect("generated config must load");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -1104,7 +1106,7 @@ fn external_config_only_rebases_local_path_when_explicitly_declared() {
         compiled.catalog.local_path
     );
 
-    // 显式声明相对 catalog.local_path 时，锚定到外部 config.toml 所在目录。
+    // 显式声明相对 catalog.local_path 时，锚定到外部 yezi.toml 所在目录。
     let (with_local_path, warnings) = load_external_config(
         "[catalog]\nlocal_path = \"custom/catalog.json\"\n",
         Some(dir.path()),
@@ -1139,12 +1141,97 @@ fn external_config_only_rebases_local_path_when_explicitly_declared() {
 }
 
 #[test]
+fn migration_never_replaces_a_target_created_after_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("config.toml");
+    let new = dir.path().join("yezi.toml");
+    std::fs::write(&old, "old").unwrap();
+    assert_eq!(external_config_path(dir.path()), old);
+    // 固定竞争顺序：另一个写入方恰在查找和迁移之间发布目标。
+    std::fs::write(&new, "winner").unwrap();
+    assert_eq!(
+        template::migrate_config_file(&old, &new)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(new).unwrap(), "winner");
+}
+
+#[test]
+fn config_inspection_errors_do_not_count_as_missing() {
+    let invalid = std::path::Path::new("config\0invalid");
+    assert_eq!(
+        invalid.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(!config_missing(invalid));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn dangling_config_link_blocks_legacy_lookup_migration_and_template() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let target = dir.path().join("yezi.toml");
+    let link = dir.path().join("not-created.toml");
+    let created = symlink(&link, &target);
+    #[cfg(windows)]
+    if created
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(1314))
+    {
+        // 未启用开发者模式的普通用户无权创建符号链接。
+        return;
+    }
+    created.unwrap();
+    let old = data.path().join("config.toml");
+    std::fs::write(&old, "other directory").unwrap();
+    crate::app_dirs::migrate_legacy_dirs_with(Some(data.path()), None, dir.path());
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "other directory");
+    assert!(!ensure_user_config_file_in(dir.path()));
+    let legacy = dir.path().join("config.toml");
+    std::fs::write(&legacy, "same directory").unwrap();
+    assert_eq!(external_config_path(dir.path()), target);
+    assert!(!ensure_user_config_file_in(dir.path()));
+    assert_eq!(std::fs::read_link(&target).unwrap(), link);
+    assert!(!link.exists());
+    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "same directory");
+}
+
+#[test]
+fn user_config_migrates_legacy_bytes_once_and_supports_read_only_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("config.toml");
+    let target = dir.path().join("yezi.toml");
+    let custom = "# 自定义配置\r\n[limits]\r\ninstaller_min_size_kb = 128\r\n";
+    std::fs::write(&legacy, custom).unwrap();
+
+    assert_eq!(external_config_path(dir.path()), legacy);
+    assert!(!target.exists());
+    assert!(ensure_user_config_file_in(dir.path()));
+    assert_eq!(external_config_path(dir.path()), target);
+    assert!(!legacy.exists());
+    assert!(!ensure_user_config_file_in(dir.path()));
+    assert_eq!(std::fs::read(&target).unwrap(), custom.as_bytes());
+}
+
+#[test]
 fn ensure_user_config_file_preserves_existing_file() {
     let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("config.toml");
+    let target = dir.path().join("yezi.toml");
     let custom = "[limits]\ninstaller_min_size_kb = 128\n";
     std::fs::write(&target, custom).unwrap();
+    let legacy = dir.path().join("config.toml");
+    std::fs::write(&legacy, "# legacy").unwrap();
 
     assert!(!ensure_user_config_file_in(dir.path()));
+    assert_eq!(external_config_path(dir.path()), target);
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "# legacy");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), custom);
 }
