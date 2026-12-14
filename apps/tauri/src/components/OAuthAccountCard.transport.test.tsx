@@ -89,6 +89,58 @@ describe('OAuth transport', () => {
     expect(poll).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { name: 'authorized one millisecond before expiry', elapsed: 49_999, result: 'authorized', success: true },
+    { name: 'already authorized by Core when IPC arrives after expiry', elapsed: 50_001, result: 'authorized', success: true },
+    { name: 'still pending exactly at expiry', elapsed: 50_000, result: 'pending', success: false },
+    { name: 'rejected after expiry', elapsed: 50_001, result: 'rejected', success: false },
+  ])('handles an in-flight poll $name', async ({ elapsed, result, success }) => {
+    let resolve!: (result: { status: 'authorized' | 'pending' }) => void;
+    let reject!: (error: Error) => void;
+    const poll = vi.fn(() => new Promise<{ status: 'authorized' | 'pending' }>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    }));
+    const getUser = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ login: 'fixture-user', has_list_scope: true, has_org_scope: true, is_expired: false });
+    vi.spyOn(client, 'tauriInvoke').mockImplementation(async (cmd) => {
+      if (cmd === 'oauth_device_poll') return poll();
+      if (cmd === 'oauth_device_start') return fixture;
+      if (cmd === 'get_oauth_user') return getUser();
+      return null;
+    });
+    const changed = vi.fn();
+    window.addEventListener('yezi:oauth-changed', changed);
+    try {
+      render(<OAuthAccountCard />);
+      await tick(0);
+      await click('oauth.login');
+      await tick(5000);
+      expect(poll).toHaveBeenCalledTimes(1);
+      await tick(elapsed);
+      await act(async () => {
+        if (result === 'authorized' || result === 'pending') resolve({ status: result });
+        else reject(new Error('fixture failure'));
+      });
+      if (success) {
+        expect(screen.getByText('fixture-user')).toBeTruthy();
+        expect(notifyToast).toHaveBeenCalledWith(i18n.t('oauth.login_success'), 'success');
+        expect(changed).toHaveBeenCalledTimes(1);
+      } else {
+        expect(changed).not.toHaveBeenCalled();
+        expect(notifyToast).not.toHaveBeenCalled();
+        expect(getUser).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(i18n.t('oauth.poll_timeout'))).toBeTruthy();
+      }
+      expect(screen.queryByText(fixture.user_code)).toBeNull();
+      await tick(60_000);
+      expect(poll).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('yezi:oauth-changed', changed);
+    }
+  });
+
   it.each(['false', 'reject', 'success'])('logout: %s', async (mode) => {
     const changed = vi.fn();
     window.addEventListener('yezi:oauth-changed', changed);

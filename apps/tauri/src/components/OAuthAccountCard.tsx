@@ -76,17 +76,22 @@ export const OAuthAccountCard: React.FC = () => {
 
   const schedulePoll = (deviceCode: string, deadline: number, intervalMs: number) => {
     const generation = pollGeneration.current;
+    const pollActive = (committed = false) => {
+      if (generation !== pollGeneration.current) return false;
+      if (committed || Date.now() < deadline) return true;
+      stopPolling();
+      setError(t('oauth.poll_timeout'));
+      setSession(null);
+      return false;
+    };
+
     stopPolling();
     pollTimerRef.current = setTimeout(async () => {
-      if (generation !== pollGeneration.current) return;
-      if (Date.now() >= deadline) {
-        setError(t('oauth.poll_timeout'));
-        setSession(null);
-        return;
-      }
+      if (!pollActive()) return;
       try {
         const res = await tauriApi.oauthDevicePoll(deviceCode);
-        if (generation !== pollGeneration.current) return;
+        // Core 先保存会话再返回 authorized，IPC 晚到不代表保存失败。
+        if (!pollActive(res.status === 'authorized')) return;
         pollFailRef.current = 0;
         if (res.status === 'authorized') {
           stopPolling();
@@ -109,7 +114,7 @@ export const OAuthAccountCard: React.FC = () => {
           schedulePoll(deviceCode, deadline, intervalMs + incrementMs);
         }
       } catch (e) {
-        if (generation !== pollGeneration.current) return;
+        if (!pollActive()) return;
         const detail = String(e);
         // 参数/调用错误与网络抖动要区分：前者停轮询并展示完整错误，后者才重试。
         if (detail.includes('invalid args')) {
