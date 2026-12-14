@@ -5,8 +5,9 @@ import type { AppSummary, InstalledApp, UpdateItem, ViewType } from '../../types
 import { UNVERIFIED_ASSET_MARKER } from '../../services/api';
 import { PLATFORM_IDS, type PlatformId } from '../../lib/platformFilter';
 
+const assetFileName = 'backend-selected-x64.zip';
 const token = 'a'.repeat(64);
-const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-approval:${token}`;
+const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-asset:${JSON.stringify(assetFileName)}\ninstall-approval:${token}`;
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
@@ -191,7 +192,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
       await result.current.handleApplyUpdate('acme/win');
     });
 
-    expect(result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/win', mode: 'update' });
+    expect(result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/win', mode: 'update', assetFileName });
     expect(result.current.updates).toHaveLength(1);
 
     await act(async () => {
@@ -225,7 +226,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
 
     await waitFor(() => {
       expect(result.current.isUpdatingAll).toBe(true);
-      expect(result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/win', mode: 'update' });
+      expect(result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/win', mode: 'update', assetFileName });
     });
 
     // 重入调用被 isUpdatingAllRef 拦截

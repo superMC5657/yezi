@@ -125,6 +125,24 @@ describe('ipc args naming (camelCase)', () => {
     ]);
   });
 
+  it('extracts safe names and private approval metadata at the install IPC boundary', async () => {
+    const token = 'a'.repeat(64);
+    for (const assetFileName of ['selected-工具-x64.zip', 'unsafe/path.zip', 'bad\u202ename.zip', undefined]) {
+      const field = assetFileName === undefined ? '' : `\ninstall-asset:${JSON.stringify(assetFileName)}`;
+      const wire = `${installer.UNVERIFIED_ASSET_MARKER} ignored${field}\ninstall-approval:${token}`;
+      vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValueOnce(wire);
+      const error = await installer.installApp('acme/a').catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain(token);
+      expect(JSON.stringify(error)).not.toContain(token);
+      expect(installer.installErrorMessage(error, 'No checksum')).toBe('No checksum');
+      expect(String(error)).not.toContain(installer.UNVERIFIED_ASSET_MARKER);
+      expect(installer.readInstallApproval(error)).toEqual(
+        assetFileName === 'selected-工具-x64.zip' ? { assetFileName, token } : undefined,
+      );
+    }
+  });
+
   it('分类/最新入库 allowedIds 原样透传（含空数组），省略时不带键；matched_ids 透出', async () => {
     vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd: string, args = {}) => {
       captured.push({ cmd, args: { ...(args as Record<string, unknown>) } });

@@ -1040,6 +1040,7 @@
     "app_label": "应用",
     "repo_label": "仓库",
     "source_label": "来源",
+    "asset_label": "安装文件",
     "sha256_label": "SHA-256",
     "cancel": "取消",
     "confirm": "确认安装"

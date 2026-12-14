@@ -652,10 +652,18 @@ pub async fn install_app(
     };
     services::install_app_with_approval(&rt.state, req, approval)
         .await
-        .map_err(|failure| match failure.approval {
-            // 保留原有字符串错误前缀；确认标识独立于本地化文案。
-            Some(token) => AppError::new(format!("{}\ninstall-approval:{token}", failure.error)),
-            None => failure.error,
+        .map_err(|failure| {
+            if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =
+                (&failure.error, failure.approval)
+            {
+                // 机器字段不从文案反推；旧版仍能识别末行批准标识。
+                let asset = serde_json::json!(asset_name);
+                return AppError::new(format!(
+                    "{}\ninstall-asset:{asset}\ninstall-approval:{token}",
+                    failure.error
+                ));
+            }
+            failure.error
         })
 }
 

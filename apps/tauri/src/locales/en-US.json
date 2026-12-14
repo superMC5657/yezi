@@ -1040,6 +1040,7 @@
     "app_label": "App",
     "repo_label": "Repo",
     "source_label": "Source",
+    "asset_label": "Install file",
     "sha256_label": "SHA-256",
     "cancel": "Cancel",
     "confirm": "Install"

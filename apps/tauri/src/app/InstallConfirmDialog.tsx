@@ -8,6 +8,7 @@ interface InstallConfirmDialogProps {
   appName: string;
   repoLine: string;
   source: string;
+  assetFileName?: string;
   sha256?: string | null;
   onCancel: () => void;
   onConfirm: () => void;
@@ -19,6 +20,7 @@ export const InstallConfirmDialog: React.FC<InstallConfirmDialogProps> = ({
   appName,
   repoLine,
   source,
+  assetFileName,
   sha256,
   onCancel,
   onConfirm,
@@ -49,6 +51,12 @@ export const InstallConfirmDialog: React.FC<InstallConfirmDialogProps> = ({
           <dd>{repoLine}</dd>
           <dt>{t('install_confirm.source_label')}</dt>
           <dd>{source}</dd>
+          {assetFileName && (
+            <>
+              <dt>{t('install_confirm.asset_label')}</dt>
+              <dd className="text-mono"><bdi>{assetFileName}</bdi></dd>
+            </>
+          )}
           {sha256 && (
             <>
               <dt>{t('install_confirm.sha256_label')}</dt>

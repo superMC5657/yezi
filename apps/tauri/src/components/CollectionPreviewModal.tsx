@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, BookmarkPlus, Download, PackageCheck } from 'lucide-react';
 import '../i18n';
@@ -59,7 +59,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
   const mountedRef = useRef(true);
   const batchRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;

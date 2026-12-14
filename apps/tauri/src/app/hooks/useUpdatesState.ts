@@ -8,6 +8,7 @@ import type {
   ViewType,
 } from '../../types';
 import { tauriApi } from '../../services/api';
+import { installErrorMessage } from '../../services/api/installer';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
@@ -215,7 +216,8 @@ export function useUpdatesState({
       setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
       showToastRef.current(tRef.current('toast.update_success', { name: updatedApp.app_name || id }), 'success');
     } catch (err) {
-      showToastRef.current(tRef.current('toast.update_failed', { error: String(err) }), 'error');
+      const error = installErrorMessage(err, tRef.current('install_confirm.unverified_source'));
+      showToastRef.current(tRef.current('toast.update_failed', { error }), 'error');
     }
   };
 

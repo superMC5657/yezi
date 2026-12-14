@@ -209,6 +209,24 @@ describe('useUpdatesState：单项与规则动作', () => {
     expect(rendered.result.current.updates).toEqual([makeUpdate('acme/atlas')]);
   });
 
+  it('fallback without an install executor never posts native approval metadata to a toast', async () => {
+    const { rendered, deps } = renderUpdates([makeUpdate('acme/atlas')]);
+    await flush();
+    const token = 'f'.repeat(64);
+    mocks.installApp.mockRejectedValueOnce(
+      `unverified-asset-required: fixture\ninstall-asset:"atlas.zip"\ninstall-approval:${token}`,
+    );
+    await act(async () => {
+      await rendered.result.current.handleApplyUpdate('acme/atlas');
+    });
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('install_confirm.unverified_source'), 'error');
+    const toast = JSON.stringify(deps.showToast.mock.calls);
+    expect(toast).not.toContain(token);
+    expect(toast).not.toContain('install-approval');
+    expect(toast).not.toContain('unverified-asset-required');
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+  });
+
   it('跳过指定版本：写后剔除该更新项并重读规则', async () => {
     const { rendered } = renderUpdates([makeUpdate('acme/atlas')], 'query-x');
     await flush();

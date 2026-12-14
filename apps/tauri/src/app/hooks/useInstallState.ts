@@ -7,7 +7,8 @@ import type {
   InstalledApp,
   ViewType,
 } from '../../types';
-import { isCancelledDownloadError, tauriApi, readInstallApproval } from '../../services/api';
+import { isCancelledDownloadError, tauriApi } from '../../services/api';
+import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -15,6 +16,7 @@ import { useDownloadTasks } from './useDownloadTasks';
 /** 无校验资产待确认状态：后端拒绝后挂起，待用户在警示弹窗确认后重试。 */
 interface UnverifiedInstallPrompt {
   id: string;
+  assetFileName: string;
   assetName?: string;
   customInstallDir?: string;
   mode?: 'update';
@@ -56,7 +58,7 @@ interface InstallRunOptions {
 type InstallRunResult =
   | { status: 'installed'; app: InstalledApp }
   | { status: 'skipped' }
-  | { status: 'unverified'; approval: string }
+  | { status: 'unverified'; approval: string; assetFileName: string }
   | { status: 'cancelled' }
   | { status: 'failed' };
 
@@ -161,13 +163,13 @@ export function useInstallState({
         opts.onSuccessToast?.(installed);
         return { status: 'installed', app: installed };
       } catch (err) {
-        const errStr = String(err);
-        const approval = readInstallApproval(err);
-        if (!opts.approval && approval) {
+        const gate = readInstallApproval(err);
+        if (!opts.approval && gate) {
           removeDownloadTask(key);
-          return { status: 'unverified', approval };
+          return { status: 'unverified', approval: gate.token, assetFileName: gate.assetFileName };
         }
-        if (isCancelledDownloadError(err)) {
+        const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
+        if (!gate && isCancelledDownloadError(errStr)) {
           markTaskCancelled(key);
           opts.onCancelled?.(errStr);
           if (opts.rethrowOnFailure) throw err;
@@ -175,7 +177,10 @@ export function useInstallState({
         }
         markTaskError(key, errStr);
         opts.onError?.(errStr);
-        if (opts.rethrowOnFailure) throw err;
+        if (opts.rethrowOnFailure) {
+          if (errStr !== String(err)) throw new Error(errStr);
+          throw err;
+        }
         return { status: 'failed' };
       } finally {
         removeInstallingId(key);
@@ -190,6 +195,7 @@ export function useInstallState({
       removeDownloadTask,
       removeInstallingId,
       setInstalledApps,
+      t,
     ],
   );
 
@@ -220,8 +226,8 @@ export function useInstallState({
       const res = await executeInstallOrUpdate(id, opts);
       if (res.status !== 'unverified') return;
       const prompt: UnverifiedInstallPrompt = opts.mode === 'update'
-        ? { id, mode: 'update' }
-        : { id, assetName: opts.assetName, customInstallDir: opts.customInstallDir };
+        ? { id, mode: 'update', assetFileName: res.assetFileName }
+        : { id, assetFileName: res.assetFileName, assetName: opts.assetName, customInstallDir: opts.customInstallDir };
       void waitForUnverifiedConfirm(prompt).then((confirmed) => {
         if (confirmed) {
           void executeInstallOrUpdate(id, { ...opts, approval: res.approval, rethrowOnFailure: false });
@@ -300,7 +306,11 @@ export function useInstallState({
       try {
         let result = await run();
         if (result.status === 'unverified') {
-          const prompt: UnverifiedInstallPrompt = mode === 'update' ? { id, mode } : { id };
+          const prompt: UnverifiedInstallPrompt = {
+            id,
+            assetFileName: result.assetFileName,
+            mode: mode === 'update' ? mode : undefined,
+          };
           const confirmed = await waitForUnverifiedConfirm(prompt, signal);
           if (!confirmed || signal?.aborted || !mounted.current) return 'cancelled';
           result = await run(result.approval);
