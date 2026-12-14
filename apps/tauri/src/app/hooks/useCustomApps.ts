@@ -106,9 +106,14 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
   );
 
   const handleSaveCustomApp = useCallback(
-    async (draft: DraftItem) => {
-      const existing = customApps?.find((e) => e.id === draft.id);
-      await mutateAndReload(() => tauriApi.saveCustomApp(itemToWire(draft, existing?.item)));
+    async (draft: DraftItem, sourceId: string | null) => {
+      const intent = sourceId === draft.id ? 'edit' : 'create';
+      const existing = intent === 'edit' ? customApps?.find((e) => e.id === draft.id) : undefined;
+      // 复制或更换仓库时，不将原仓库的扫描路径、发布方或统计值带到新条目。
+      const payload = intent === 'edit'
+        ? draft
+        : { ...draft, publishers: [], install_dirs: [], search_subdirs: [], stars: 0, forks: 0 };
+      await mutateAndReload(() => tauriApi.saveCustomApp(itemToWire(payload, existing?.item), intent));
     },
     [customApps, mutateAndReload],
   );

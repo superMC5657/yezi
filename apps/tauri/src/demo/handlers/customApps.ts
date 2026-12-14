@@ -130,12 +130,12 @@ export function handleMoveInToDraft(a: InvokeArgs): DraftEntryWire {
       p, p === 'windows' ? candidates.map(value => value + '.exe') : [...candidates],
     ])),
   };
-  return handleSaveCustomApp({ item });
+  return handleSaveCustomApp({ item, intent: 'create' });
 }
 
 /** 新建行 `status=draft`；已存在行只刷新 payload（`status` / `pr_url` 保持），`is_verified` 恒为 false。 */
 export function handleSaveCustomApp(a: InvokeArgs): DraftEntryWire {
-  warnUnknownArgs(['item'], a, 'handleSaveCustomApp');
+  warnUnknownArgs(['item', 'intent'], a, 'handleSaveCustomApp');
   const item = a['item'] as DraftItemWire | undefined;
   if (!item || typeof item.id !== 'string' || !item.id) throw new Error('demo: invalid custom app payload');
   const key = item.id.toLowerCase();
@@ -143,7 +143,10 @@ export function handleSaveCustomApp(a: InvokeArgs): DraftEntryWire {
   const existing = list.find((e) => e.id.toLowerCase() === key);
   const t = nowSecs();
   if (existing) {
-    existing.item = { ...item, id: key, is_verified: false };
+    if (a['intent'] === 'create') throw new Error(`已存在相同 ID：${key}`);
+    const { install_dirs, search_subdirs, publishers } = existing.item;
+    const scan = a['intent'] === 'edit' ? { install_dirs, search_subdirs, publishers } : {};
+    existing.item = { ...item, ...scan, id: key, is_verified: false };
     existing.updated_at = t;
     persist();
     return snapshot(existing);

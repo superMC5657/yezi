@@ -301,3 +301,76 @@ fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
         vec!["macos".to_string()]
     );
 }
+
+#[test]
+fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadata() {
+    use crate::db::custom_apps::DraftWrite::{Create, Edit};
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut original = item("o/app");
+    original.install_dirs = vec!["Local".into()];
+    original.search_subdirs = vec!["bin".into()];
+    original.publishers = vec!["Owner".into()];
+    let first = svc.write_custom_draft(&db, original, Create).unwrap();
+    assert!(!first.item.is_verified);
+    let mut changed = item("o/app");
+    changed.name = "Changed".into();
+    assert!(svc
+        .write_custom_draft(&db, changed.clone(), Create)
+        .is_err());
+    assert_eq!(
+        db.get_custom_app("o/app").unwrap().unwrap().item.name,
+        "app"
+    );
+    let edited = svc.write_custom_draft(&db, changed, Edit).unwrap();
+    assert_eq!(edited.item.name, "Changed");
+    assert_eq!(edited.item.install_dirs, ["Local"]);
+    assert_eq!(edited.item.search_subdirs, ["bin"]);
+    assert_eq!(edited.item.publishers, ["Owner"]);
+    svc.apply_remote_manifest(&db, &[item("o/app")], None)
+        .unwrap();
+    assert!(svc.write_custom_draft(&db, item("o/app"), Create).is_err());
+    let archived = db.get_custom_app("o/app").unwrap().unwrap();
+    assert!(archived.archived);
+    assert_eq!(archived.item.name, "Changed");
+    // Legacy/restore still replaces payload, preserving row state.
+    let restored = svc.save_custom_draft(&db, item("o/app")).unwrap();
+    assert!(restored.archived);
+    assert!(restored.item.publishers.is_empty());
+}
+
+#[test]
+fn racing_creators_only_persist_the_winner() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("drafts.db");
+    let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let writers = ["first", "second"].map(|name| {
+        let db = Database::open(&path).unwrap();
+        let start = start.clone();
+        std::thread::spawn(move || {
+            let mut draft = item("o/app");
+            draft.name = name.to_string();
+            let service = CatalogService::new_empty();
+            start.wait();
+            service
+                .write_custom_draft(&db, draft, crate::db::custom_apps::DraftWrite::Create)
+                .map(|entry| entry.item.name)
+                .map_err(|e| e.to_string())
+        })
+    });
+    let results = writers.map(|writer| writer.join().unwrap());
+    let winners: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect();
+    assert_eq!(winners.len(), 1);
+    assert!(results
+        .iter()
+        .any(|r| r.as_ref().is_err_and(|msg| msg.contains("已存在"))));
+    let saved = Database::open(path)
+        .unwrap()
+        .get_custom_app("o/app")
+        .unwrap()
+        .unwrap();
+    assert_eq!(&saved.item.name, winners[0]);
+}

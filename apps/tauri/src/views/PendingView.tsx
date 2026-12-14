@@ -246,7 +246,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       return;
     }
     try {
-      await customApps.handleSaveCustomApp(item);
+      await customApps.handleSaveCustomApp(item, isCreating ? null : selectedId);
     } catch (e) {
       // 落盘失败：停留编辑态（表单内容保留可重试）
       onNotify?.(t('pending.save_failed', { id: item.id, error: errorMessage(e) }), 'error');
@@ -361,8 +361,8 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     setCollectingId(id);
     try {
       // 收录前先把当前表单最新修改落盘。
-      await customApps.handleSaveCustomApp(item);
-      await customApps.handleCollectLocalApp(id);
+      await customApps.handleSaveCustomApp(item, id);
+      await customApps.handleCollectLocalApp(item.id);
       loadIntoForm(item);
       // 收录后切到待提交，右侧切富卡。
       setActiveGroup('to_submit');

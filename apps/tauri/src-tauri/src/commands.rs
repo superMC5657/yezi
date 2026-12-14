@@ -85,8 +85,15 @@ pub async fn move_in_to_draft(rt: Rt<'_>, app: AppSummary) -> AppResult<CustomAp
 }
 
 #[tauri::command]
-pub fn save_custom_app(rt: Rt<'_>, item: CatalogItem) -> AppResult<CustomAppEntry> {
-    services::save_custom_app(&rt.state, item)
+pub fn save_custom_app(
+    rt: Rt<'_>,
+    item: CatalogItem,
+    intent: Option<services::DraftWrite>,
+) -> AppResult<CustomAppEntry> {
+    match intent {
+        Some(intent) => rt.custom().write_custom_draft(item, intent),
+        None => services::save_custom_app(&rt.state, item),
+    }
 }
 
 #[tauri::command]

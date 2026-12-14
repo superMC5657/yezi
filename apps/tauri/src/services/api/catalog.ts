@@ -499,8 +499,11 @@ export async function moveInToDraft(app: AppSummary): Promise<CustomAppEntry> {
 }
 
 /** 草稿暂存（新建为 draft，已存在则更新 payload）。 */
-export async function saveCustomApp(item: CustomCatalogItem): Promise<CustomAppEntry> {
-  return tauriInvoke<CustomAppEntry>(CMD.saveCustomApp, { item });
+export async function saveCustomApp(
+  item: CustomCatalogItem,
+  intent?: 'create' | 'edit',
+): Promise<CustomAppEntry> {
+  return tauriInvoke<CustomAppEntry>(CMD.saveCustomApp, intent ? { item, intent } : { item });
 }
 
 /** 草稿删除（二次确认由调用方完成，后端直接删）：返回是否命中。 */

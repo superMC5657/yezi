@@ -56,7 +56,11 @@ pub(super) async fn move_in_to_draft(
         .await
         .ok()
         .map(|cycle| cycle.remote_url);
-    super::catalog_custom::save_custom_app(state, build_draft(app, remote))
+    super::catalog_custom::write_custom_draft(
+        state,
+        build_draft(app, remote),
+        super::DraftWrite::Create,
+    )
 }
 
 fn merge_detail(app: &mut AppCore, detail: AppCore) {
