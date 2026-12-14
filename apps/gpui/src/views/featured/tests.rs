@@ -578,3 +578,123 @@ fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mu
             .is_none());
     });
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn detail_routes_home_cards_open_and_restore_the_same_trigger(cx: &mut TestAppContext) {
+    use crate::components::app_card::press_card_key;
+    use crate::shell::MainShellView;
+    use crate::views::ViewRouter;
+    use yezi_core::services::RecentlyViewedApp;
+
+    let app = |id: &str| {
+        sample_summary(
+            id,
+            "Tool",
+            "dev",
+            if id == "a/hero" {
+                vec![]
+            } else {
+                vec!["windows"]
+            },
+        )
+    };
+    let (store, window) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.catalog
+                .set_full_catalog_apps(vec![app("a/hero"), app("a/shelf"), app("a/recent")]);
+            s.catalog.set_recently_viewed(vec![RecentlyViewedApp {
+                summary: app("a/recent"),
+                viewed_at: 100,
+            }]);
+        });
+        let window = cx
+            .open_window(Default::default(), |w, cx| {
+                let feature = cx.new(|cx| FeaturedView::new(store.clone(), w, cx));
+                feature.update(cx, |v, cx| {
+                    v.set_page_for_test(
+                        FeaturedPage {
+                            profile_state: ProfileState::Warm,
+                            hero: ["a/hero", "a/shelf"]
+                                .into_iter()
+                                .map(|id| FeaturedPick {
+                                    app: app(id),
+                                    reasons: vec![],
+                                })
+                                .collect(),
+                            shelves: vec![],
+                        },
+                        cx,
+                    )
+                });
+                let router = ViewRouter::with_discovery_routes()
+                    .with_route(ViewRoute::Featured, move |_, _, _| {
+                        feature.clone().into_any_element()
+                    });
+                let shell = cx.new(|cx| MainShellView::with_router(store.clone(), router, w, cx));
+                cx.new(|cx| Root::new(shell, w, cx))
+            })
+            .unwrap();
+        (store, window)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(1440.), px(980.)));
+    let draw = |v: &mut VisualTestContext| {
+        v.run_until_parked();
+        v.update(|w, cx| w.draw(cx).clear(cx));
+    };
+    draw(&mut vcx);
+    draw(&mut vcx);
+    let check = |v: &mut VisualTestContext, selector: &'static str, id: &str, keyboard: bool| {
+        let bounds = v
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        let target = point(bounds.left() + px(18.), bounds.top() + px(20.));
+        v.simulate_click(target, Modifiers::none());
+        draw(v);
+        let assert_open = |v: &mut VisualTestContext, input: &str| {
+            store.read_with(v, |s, _| {
+                assert_eq!(
+                    s.navigation.modal_stack,
+                    vec![OpenModal::AppDetail {
+                        app_id: id.into(),
+                        force_refresh: false
+                    }],
+                    "{selector} {input}: {bounds:?}"
+                )
+            });
+            let close = v
+                .debug_bounds("detail-action-close")
+                .expect("detail must actually be painted");
+            v.simulate_click(close.center(), Modifiers::none());
+            draw(v);
+            store.read_with(v, |s, _| assert!(!s.navigation.has_open_modal()));
+        };
+        assert_open(v, "click");
+        if keyboard {
+            press_card_key(v, "enter");
+            draw(v);
+            assert_open(v, "enter");
+        }
+    };
+    check(&mut vcx, "featured-hero-a/hero", "a/hero", true);
+    check(&mut vcx, "featured-hero-open-detail", "a/hero", true);
+    check(&mut vcx, "featured-shelf-a/shelf", "a/shelf", true);
+    check(&mut vcx, "featured-recent-item-a/recent", "a/recent", true);
+    store.update(&mut vcx, |s, cx| {
+        s.set_search_query("Tool", cx);
+        s.set_search_local_apps(vec![app("a/local")], cx);
+        s.set_online_apps(vec![app("a/online")], cx);
+        s.search.online_query = "Tool".into();
+        s.search.online_search_performed = true;
+        s.search.online_page = 1;
+    });
+    draw(&mut vcx);
+    draw(&mut vcx);
+    check(&mut vcx, "compact-row-a/local", "a/local", false);
+    check(&mut vcx, "compact-row-a/online", "a/online", false);
+}

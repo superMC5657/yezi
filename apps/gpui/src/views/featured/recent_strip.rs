@@ -1,6 +1,7 @@
 //! 精选页「继续查看」最近浏览横向卡片条（`RecentStrip`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{AppIconFrame, AppIconFrameSize};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -105,6 +106,8 @@ impl RenderOnce for RecentStrip {
                         let tip_name = name.clone();
                         v_flex()
                             .id(SharedString::from(format!("featured-recent-item-{app_id}")))
+                            .debug_selector(|| format!("featured-recent-item-{}", app_id))
+                            .card_focus(palette.brand_primary, name.clone())
                             .flex_1()
                             .min_w(px(64.0))
                             .max_w(px(104.0))

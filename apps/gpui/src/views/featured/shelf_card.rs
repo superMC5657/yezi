@@ -135,6 +135,7 @@ impl RenderOnce for ShelfCard {
 
         v_flex()
             .id(self.id)
+            .debug_selector(|| format!("featured-shelf-{}", self.app.core.id))
             .card_focus(palette.brand_primary, self.app.core.name.clone())
             .w_full()
             .h_full()
