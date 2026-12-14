@@ -1,9 +1,10 @@
+import fixture from '../../../../tests/fixtures/collection-share.json';
+import { handleBuildCollectionDeepLink as buildCollectionDeepLink } from '../demo/handlers/collection';
 import { describe, expect, it } from 'vitest';
 import type { AppSummary } from '../types';
 import {
   COLLECTION_MAX_APPS,
   COLLECTION_MAX_DEEPLINK_LEN,
-  buildCollectionDeepLink,
   buildCollectionMarkdown,
   escapeMarkdownCell,
   parseCollectionDeepLink,
@@ -34,6 +35,11 @@ function makeApp(partial: Partial<AppSummary> & Pick<AppSummary, 'id' | 'name'>)
 }
 
 describe('collectionShare helpers', () => {
+  it('matches the Rust share wire fixture', () => {
+    const { result, ...args } = fixture;
+    expect(buildCollectionDeepLink(args)).toEqual(result);
+  });
+
   it('encodes deep link cleanly, deduplicates, omits empty title/note, and caps at 30 apps', () => {
     const ids = [
       'RustDesk/RustDesk',
@@ -47,12 +53,12 @@ describe('collectionShare helpers', () => {
       appIds: ids,
     });
 
-    expect(res.appIds).toHaveLength(COLLECTION_MAX_APPS);
-    expect(res.appIds[0]).toBe('rustdesk/rustdesk');
+    expect(res.app_ids).toHaveLength(COLLECTION_MAX_APPS);
+    expect(res.app_ids[0]).toBe('rustdesk/rustdesk');
     expect(res.url.startsWith('yezi://collection?ids=rustdesk/rustdesk,owner0/repo0')).toBe(true);
     expect(res.url).toContain(`title=${encodeURIComponent('Rust 装机清单')}`);
     expect(res.url).not.toContain('note=');
-    expect(res.exceedsMaxLen).toBe(false);
+    expect(res.exceeds_max_len).toBe(false);
   });
 
   it('detects when deep link exceeds 2048 bytes', () => {
@@ -64,8 +70,7 @@ describe('collectionShare helpers', () => {
     });
 
     expect(res.length).toBeGreaterThan(COLLECTION_MAX_DEEPLINK_LEN);
-    expect(res.exceedsMaxLen).toBe(true);
-    expect(res.nearMaxLen).toBe(true);
+    expect(res.exceeds_max_len).toBe(true);
   });
 
   it('generates Markdown table and escapes pipe characters cleanly', () => {

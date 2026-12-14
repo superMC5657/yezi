@@ -1287,6 +1287,7 @@
       "length_exceeded": "深链已超过 2048 字节协议上限，请移除部分应用或缩短备注后再复制深链",
       "copy_deeplink": "复制深链链接",
       "copy_markdown": "复制 Markdown 清单",
+      "build_failed": "无法生成合集深链，请修改内容后重试",
       "copied_deeplink": "已复制合集深链",
       "copied_markdown": "已复制 Markdown 清单",
       "copy_failed": "复制失败，请手动复制",

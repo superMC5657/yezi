@@ -189,6 +189,7 @@ describe('ipc args naming (camelCase)', () => {
         limit: 4,
       }),
     );
+    await swallow(catalog.buildCollectionDeepLink({ title: 'A', note: '', appIds: ['o/r'] }));
     await swallow(catalog.resolveCollectionApps(['o/r']));
     await swallow(catalog.getCachedAppDetailsBatch(['o/r']));
     await swallow(catalog.getConfirmedIconsBatch(['o/r']));

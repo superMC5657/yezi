@@ -5,7 +5,7 @@ import { buildAppRepoUrl, getAppDescription } from './appHelper';
 export const COLLECTION_MAX_APPS = 30;
 export const COLLECTION_DEFAULT_PRESELECT = 15;
 export const COLLECTION_MAX_DEEPLINK_LEN = 2048;
-const COLLECTION_WARN_DEEPLINK_LEN = 1900;
+export const COLLECTION_WARN_DEEPLINK_LEN = 1900;
 export const COLLECTION_TITLE_MAX_CHARS = 60;
 export const COLLECTION_NOTE_MAX_CHARS = 140;
 
@@ -15,22 +15,8 @@ function utf8ByteLength(s: string): number {
   return utf8Encoder.encode(s).length;
 }
 
-interface BuildCollectionDeepLinkInput {
-  title: string;
-  note?: string;
-  appIds: readonly string[];
-}
-
-interface BuildCollectionDeepLinkResult {
-  url: string;
-  length: number;
-  exceedsMaxLen: boolean;
-  nearMaxLen: boolean;
-  appIds: string[];
-}
-
 /** 剥除控制字符、折叠空白并按 Unicode 码点截断（与后端深链清洗同口径）。 */
-function sanitizeCollectionText(raw: string, maxChars: number): string {
+export function sanitizeCollectionText(raw: string, maxChars: number): string {
   const withSpaces = raw.replace(/[\r\n\t]+/g, ' ');
   let stripped = '';
   for (const ch of withSpaces) {
@@ -43,7 +29,7 @@ function sanitizeCollectionText(raw: string, maxChars: number): string {
 }
 
 /** 归一化、去重并截取最多 30 条规范应用坐标。 */
-function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
+export function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of appIds) {
@@ -54,48 +40,6 @@ function normalizeCollectionAppIds(appIds: readonly string[]): string[] {
     if (out.length >= COLLECTION_MAX_APPS) break;
   }
   return out;
-}
-
-/** 构建 `yezi://collection?...` 分享深链并测算 2048 字节协议上限余量。 */
-export function buildCollectionDeepLink({
-  title,
-  note = '',
-  appIds,
-}: BuildCollectionDeepLinkInput): BuildCollectionDeepLinkResult {
-  const cleanIds = normalizeCollectionAppIds(appIds);
-  if (cleanIds.length === 0) {
-    return {
-      url: '',
-      length: 0,
-      exceedsMaxLen: false,
-      nearMaxLen: false,
-      appIds: [],
-    };
-  }
-
-  const encodedIds = cleanIds
-    .map((id) => encodeURIComponent(id).replace(/%2F/gi, '/').replace(/%3A/gi, ':'))
-    .join(',');
-
-  const params: string[] = [`ids=${encodedIds}`];
-  const cleanTitle = sanitizeCollectionText(title, COLLECTION_TITLE_MAX_CHARS);
-  if (cleanTitle) {
-    params.push(`title=${encodeURIComponent(cleanTitle)}`);
-  }
-  const cleanNote = sanitizeCollectionText(note, COLLECTION_NOTE_MAX_CHARS);
-  if (cleanNote) {
-    params.push(`note=${encodeURIComponent(cleanNote)}`);
-  }
-
-  const url = `yezi://collection?${params.join('&')}`;
-  const length = utf8ByteLength(url);
-  return {
-    url,
-    length,
-    exceedsMaxLen: length > COLLECTION_MAX_DEEPLINK_LEN,
-    nearMaxLen: length >= COLLECTION_WARN_DEEPLINK_LEN,
-    appIds: cleanIds,
-  };
 }
 
 function decodeDeepLinkPayload(raw: string): string | null {

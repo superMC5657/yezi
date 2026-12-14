@@ -238,6 +238,25 @@ export async function getSimilarApps(params: GetSimilarAppsParams): Promise<Simi
   };
 }
 
+export interface BuiltCollectionDeepLink {
+  url: string;
+  length: number;
+  exceeds_max_len: boolean;
+  app_ids: string[];
+}
+
+export async function buildCollectionDeepLink(input: {
+  title: string;
+  note: string;
+  appIds: readonly string[];
+}): Promise<BuiltCollectionDeepLink> {
+  return tauriInvoke<BuiltCollectionDeepLink>(CMD.buildCollectionDeepLink, {
+    title: input.title,
+    note: input.note,
+    appIds: [...input.appIds],
+  });
+}
+
 /** 批量本地水合合集应用概要（零网络，按输入顺序返回，非法或未知坐标由后端或兜底处理）。 */
 export async function resolveCollectionApps(appIds: readonly string[]): Promise<AppSummary[]> {
   if (!Array.isArray(appIds) || appIds.length === 0) return [];

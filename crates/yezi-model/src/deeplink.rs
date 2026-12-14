@@ -45,7 +45,7 @@ pub const MAX_COLLECTION_TITLE_CHARS: usize = 60;
 pub const MAX_COLLECTION_NOTE_CHARS: usize = 140;
 
 /// 构建 `yezi://collection?...` 深链的返回结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuiltCollectionDeepLink {
     pub url: String,
     pub length: usize,
@@ -725,6 +725,35 @@ mod tests {
                 app_ids: vec!["a/b".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn build_collection_deeplink_matches_share_wire_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/collection-share.json"
+        ))
+        .unwrap();
+        let ids = fixture["appIds"].as_array().unwrap();
+        let built = build_collection_deeplink(
+            fixture["title"].as_str().unwrap(),
+            fixture["note"].as_str(),
+            ids.iter().map(|id| id.as_str().unwrap()),
+        );
+        assert_eq!(serde_json::to_value(built).unwrap(), fixture["result"]);
+
+        for length in [2048, 2049] {
+            let title = "😀".repeat(60);
+            let prefix = build_collection_deeplink(&title, Some("中"), ["a/b"]);
+            let remaining = length - prefix.length;
+            let note = format!(
+                "中{}{}",
+                "😀".repeat(remaining / 12),
+                "x".repeat(remaining % 12)
+            );
+            let link = build_collection_deeplink(&title, Some(&note), ["a/b"]);
+            assert_eq!(link.length, length);
+            assert_eq!(link.exceeds_max_len, length > 2048);
+        }
     }
 
     #[test]

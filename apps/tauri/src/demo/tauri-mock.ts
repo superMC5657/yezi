@@ -14,6 +14,7 @@ import {
   LIST_FALLBACK,
   warnOnce,
 } from './demoState';
+import { handleBuildCollectionDeepLink } from './handlers/collection';
 import { asRecord } from './handlers/common';
 import {
   handleCollectLocalApp,
@@ -262,6 +263,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetAppDetails(a);
     case 'get_similar_apps':
       return handleGetSimilarApps(a);
+    case 'build_collection_deeplink':
+      return handleBuildCollectionDeepLink(a);
     case 'resolve_collection_apps':
       return handleResolveCollectionApps(a);
     case 'get_cached_app_details_batch':

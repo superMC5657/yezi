@@ -1,0 +1,21 @@
+{
+  "title": "  😀 !'()*",
+  "note": "中 +&",
+  "appIds": [
+    "GH:Acme/Tool",
+    "acme/tool",
+    "bad",
+    "codeberg:Team/Leaf",
+    "Acme/Last"
+  ],
+  "result": {
+    "url": "yezi://collection?ids=acme/tool,codeberg:team/leaf,acme/last&title=%F0%9F%98%80%20%21%27%28%29%2A&note=%E4%B8%AD%20%2B%26",
+    "length": 121,
+    "exceeds_max_len": false,
+    "app_ids": [
+      "acme/tool",
+      "codeberg:team/leaf",
+      "acme/last"
+    ]
+  }
+}
