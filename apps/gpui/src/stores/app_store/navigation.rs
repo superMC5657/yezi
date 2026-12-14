@@ -69,6 +69,10 @@ impl AppStore {
     }
 
     pub fn close_top_modal(&mut self, cx: &mut Context<Self>) -> Option<OpenModal> {
+        if let Some(OpenModal::InstallConfirm(req)) = self.navigation.top_modal().cloned() {
+            self.cancel_install_confirm(&req, cx);
+            return Some(OpenModal::InstallConfirm(req));
+        }
         let closed = self.navigation.close_top_modal();
         if closed.is_some() {
             cx.notify();
@@ -108,61 +112,46 @@ impl AppStore {
             .any(|m| matches!(m, OpenModal::InstallConfirm(_)))
     }
 
-    pub fn remove_install_confirm_modal(&mut self, cx: &mut Context<Self>) -> bool {
-        let before = self.navigation.modal_stack.len();
-        if let Some(pos) = self
-            .navigation
-            .modal_stack
-            .iter()
-            .rposition(|m| matches!(m, OpenModal::InstallConfirm(_)))
+    fn take_install_confirm(
+        &mut self,
+        request: &InstallConfirmRequest,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.navigation.top_modal(), Some(OpenModal::InstallConfirm(top)) if top == request)
         {
-            self.navigation.modal_stack.remove(pos);
+            return false;
         }
-        let changed = self.navigation.modal_stack.len() != before;
-        if changed {
-            cx.notify();
-        }
-        changed
+        self.navigation.close_top_modal();
+        cx.notify();
+        true
     }
 
-    /// 取消安全门禁确认弹窗并清理挂起状态。
     pub fn cancel_install_confirm(
         &mut self,
         request: &InstallConfirmRequest,
         cx: &mut Context<Self>,
     ) {
-        self.remove_install_confirm_modal(cx);
-        if matches!(request.kind, InstallConfirmKind::UnverifiedAsset { .. }) {
-            // 门禁挂起的任务可能仍处于活跃态，`dismiss_task` 对活跃任务无效，需直接移除。
-            self.downloads.remove_task(&request.app_id);
+        if !self.take_install_confirm(request, cx) {
+            return;
         }
-        cx.notify();
+        if let InstallConfirmKind::UnverifiedAsset { gate_id, .. } = request.kind {
+            self.downloads.remove_task(&request.app_id);
+            self.resolve_install_gate(gate_id, false, cx);
+        }
     }
 
-    /// 确认安全门禁弹窗，按请求类型继续安装或以 `allow_unverified = true` 重试。
     pub fn confirm_install_from_gate(
         &mut self,
         request: &InstallConfirmRequest,
         cx: &mut Context<Self>,
     ) {
-        self.remove_install_confirm_modal(cx);
-        match &request.kind {
-            InstallConfirmKind::DeepLink => {
-                self.quick_install(&request.app_id, cx);
-            }
-            InstallConfirmKind::UnverifiedAsset {
-                asset_name,
-                custom_install_dir,
-                is_update,
-            } => {
-                self.install_app_with_options(
-                    &request.app_id,
-                    asset_name.clone(),
-                    custom_install_dir.clone(),
-                    *is_update,
-                    true,
-                    cx,
-                );
+        if !self.take_install_confirm(request, cx) {
+            return;
+        }
+        match request.kind {
+            InstallConfirmKind::DeepLink => self.quick_install(&request.app_id, cx),
+            InstallConfirmKind::UnverifiedAsset { gate_id, .. } => {
+                self.resolve_install_gate(gate_id, true, cx);
             }
         }
     }

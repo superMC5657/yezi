@@ -545,14 +545,7 @@ impl AppDetailModal {
                     let _ = this.update(cx, |modal, cx| {
                         modal.portable_dir = Some(dir.clone());
                         store.update(cx, |s, cx| {
-                            s.install_app_with_options(
-                                &app_id,
-                                asset_name,
-                                Some(dir),
-                                false,
-                                false,
-                                cx,
-                            );
+                            s.install_app_with_options(&app_id, asset_name, Some(dir), false, cx);
                         });
                         cx.notify();
                     });

@@ -286,6 +286,22 @@ impl Render for InstallConfirmDialog {
                         false,
                         cx,
                     ))
+                    .when_some(
+                        match &self.request.kind {
+                            InstallConfirmKind::UnverifiedAsset { asset_name, .. } => {
+                                asset_name.clone()
+                            }
+                            InstallConfirmKind::DeepLink => None,
+                        },
+                        |col, asset| {
+                            col.child(info_row(
+                                t(locale, "modal_copy.asset_label"),
+                                asset,
+                                true,
+                                cx,
+                            ))
+                        },
+                    )
                     .when_some(fields.sha256, |col, sha| {
                         col.child(info_row(
                             t(locale, "install_confirm.sha256_label"),

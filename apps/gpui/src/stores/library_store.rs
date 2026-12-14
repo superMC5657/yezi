@@ -258,6 +258,17 @@ impl LibraryStore {
         self.install_load_error = None;
     }
 
+    /// 先合入已提交的单项回执，批量完成后再统一执行全库刷新。
+    pub(crate) fn upsert_installed(&mut self, app: InstalledApp) {
+        let key = canonical_lookup_id(&app.app_id);
+        if let Some(&index) = self.installed_by_id.get(&key) {
+            self.installed_apps[index] = app;
+        } else {
+            self.installed_apps.push(app);
+        }
+        self.reindex_installed();
+    }
+
     /// 取消纳管或卸载后重读失败时，剩余行的位置也会变化。
     pub(crate) fn remove_installed_key(&mut self, key: &str) {
         self.installed_apps

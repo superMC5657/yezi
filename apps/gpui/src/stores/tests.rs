@@ -23,7 +23,7 @@ use yezi_core::models::{
 use yezi_core::oauth::OAuthUser;
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
-fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
+pub(super) fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
     let mut parts = id.splitn(2, '/');
     let owner = parts.next().unwrap_or("acme").to_string();
     let repo = parts.next().unwrap_or(id).to_string();
@@ -57,7 +57,7 @@ fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
     }
 }
 
-fn make_installed(id: &str, method: &str) -> InstalledApp {
+pub(super) fn make_installed(id: &str, method: &str) -> InstalledApp {
     InstalledApp {
         app_id: id.to_string(),
         app_name: id.to_string(),
@@ -75,7 +75,7 @@ fn make_installed(id: &str, method: &str) -> InstalledApp {
     }
 }
 
-fn make_update(id: &str) -> UpdateItem {
+pub(super) fn make_update(id: &str) -> UpdateItem {
     UpdateItem {
         app_id: id.to_string(),
         app_name: id.to_string(),
@@ -127,7 +127,9 @@ fn make_custom_entry(id: &str, status: &str, archived: bool, platforms: &[&str])
     }
 }
 
-fn make_test_core(dir: &std::path::Path) -> (Arc<tokio::runtime::Runtime>, Arc<CoreRuntime>) {
+pub(super) fn make_test_core(
+    dir: &std::path::Path,
+) -> (Arc<tokio::runtime::Runtime>, Arc<CoreRuntime>) {
     let tokio = build_tokio_runtime().unwrap();
     let mut opts = BootstrapOptions::new(tokio.handle().clone());
     opts.data_dir = Some(dir.to_path_buf());
@@ -1651,7 +1653,6 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 ),
                 None,
                 true,
-                false,
                 cx,
             );
         });
@@ -1687,8 +1688,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         });
     });
 
-    // 4. 门禁确认重试沿用 is_update=true：以 InstallMode::Update 重新提交，命中 Scoop 保护
-    //   （若误用 InstallMode::Install 则会改走新装选包路径，不会出现 Scoop 升级提示）。
+    // 4. 取消后的回调不可构造一次任意的免校验重试。
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             s.downloads.dismiss_task("acme/jbgit");
@@ -1696,6 +1696,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 &InstallConfirmRequest {
                     app_id: "acme/jbgit".to_string(),
                     kind: InstallConfirmKind::UnverifiedAsset {
+                        gate_id: 1,
                         asset_name: None,
                         custom_install_dir: None,
                         is_update: true,
@@ -1703,28 +1704,8 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 },
                 cx,
             );
-            assert_eq!(
-                s.downloads.get("acme/jbgit").map(|t| t.mode),
-                Some(DownloadTaskMode::Update)
-            );
+            assert!(s.downloads.get("acme/jbgit").is_none());
         });
-    });
-    cx.condition(&store, |s, _| {
-        !s.library.installing_app_ids.contains("acme/jbgit")
-    })
-    .await;
-    cx.update(|cx| {
-        let s = store.read(cx);
-        let task = s.downloads.get("acme/jbgit").expect("gate retry task");
-        assert_eq!(task.mode, DownloadTaskMode::Update);
-        assert_eq!(task.status, DownloadTaskStatus::Error);
-        assert!(
-            task.message
-                .as_deref()
-                .is_some_and(|m| m.contains("scoop update jbgit")),
-            "expected Scoop protection error after gate retry, got {:?}",
-            task.message
-        );
     });
 
     // 5. retry_download_task 对 Update / Install 保留各自模式、custom_install_dir 与显式选包
