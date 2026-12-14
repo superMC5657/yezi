@@ -367,6 +367,52 @@ mod tests {
         draw(vcx);
     }
 
+    #[gpui::test]
+    fn readme_banner_stays_visible_when_other_images_fill_cache(cx: &mut TestAppContext) {
+        let banner = "https://example.invalid/banner.png";
+        let badge = "https://example.invalid/badge.png";
+        let md = format!(
+            r#"<p align="center"><img src="{banner}" alt="Banner" height="180" width="320"></p>
+
+<p align="center"><img src="{badge}" alt="Badge" height="20" width="20"></p>"#
+        );
+        let (modal, mut vcx) = readme_window(cx, md);
+        let cache = vcx.update(|_, cx| cx.new(|_| AssetImageCache::with_capacity(1)));
+        modal.update(&mut vcx, |m, cx| {
+            m.asset_cache = Some(cache.clone());
+            cx.notify();
+        });
+        let height = |vcx: &mut VisualTestContext| {
+            draw(vcx);
+            draw(vcx);
+            vcx.debug_bounds("detail-readme-body").unwrap().size.height
+        };
+        let initial = height(&mut vcx);
+        let publish = |url, file: &str, vcx: &mut VisualTestContext| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/brand/icons")
+                .join(file);
+            cache.update(vcx, |c, cx| c.publish_cached(url, path, cx));
+            height(vcx)
+        };
+        let loaded = publish(banner, "128x128.png", &mut vcx);
+        assert!(loaded > initial + px(100.), "{initial:?} -> {loaded:?}");
+        let after = publish(badge, "32x32.png", &mut vcx);
+        assert!(
+            after > initial + px(100.),
+            "banner collapsed from {loaded:?} to {after:?}"
+        );
+        cache.read_with(&vcx, |c, _| {
+            assert!(!c.should_request_cached(banner));
+            assert!(!c.should_request_cached(badge));
+        });
+        set_fixture(&modal, &mut vcx, "No images".into());
+        cache.read_with(&vcx, |c, _| {
+            assert!(c.peek_cached(banner).is_none());
+            assert!(c.peek_cached(badge).is_some());
+        });
+    }
+
     fn wide_table() -> String {
         let head = "| LongOracleField ".repeat(20);
         let line = "| --- ".repeat(20);
