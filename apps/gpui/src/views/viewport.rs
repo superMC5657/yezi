@@ -104,6 +104,23 @@ impl Viewport {
         self
     }
 
+    fn measure_row(
+        &self,
+        start: usize,
+        cols: usize,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, Pixels) {
+        let mut child = (self.build)(start, cols, window, cx);
+        let measured = child.layout_as_root(
+            size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
+            window,
+            cx,
+        );
+        (child, self.pitch.max(measured.height))
+    }
+
     fn locate(&self, anchor: &Anchor) -> usize {
         let index = anchor.item.min(self.count.saturating_sub(1));
         if let (Some(key), Some(expected)) = (&self.key, &anchor.key) {
@@ -197,6 +214,8 @@ impl Element for Viewport {
         }
         layout.extra.retain(|ix, _| *ix < rows);
         // 标题或列数改变时按应用定位。用户主动滚动优先于上一帧的锚点。
+        let mut measured_anchor = None;
+        let mut changed = false;
         if let Some(anchor) = layout.anchor.take().filter(|a| {
             // 一列直接变四列时，GPUI 可能已先将旧偏移夹到新的底部。
             let clamped = reflow
@@ -205,7 +224,19 @@ impl Element for Viewport {
             (a.scroll == scroll || clamped) && scroll > px(0.) && rows > 0
         }) {
             let index = self.locate(&anchor);
-            let target = layout.top(index / cols) + anchor.inset;
+            let row = index / cols;
+            let mut inset = anchor.inset;
+            // 长日志的行内偏移可能超过多行。先恢复锚点行高度，避免按估算行距跳过它。
+            if inset >= self.pitch && !layout.extra.contains_key(&row) {
+                let (child, height) = self.measure_row(row * cols, cols, width, window, cx);
+                if height > self.pitch {
+                    layout.extra.insert(row, height - self.pitch);
+                    changed = true;
+                }
+                measured_anchor = Some((row, child, height));
+                inset = inset.min(height - px(1.));
+            }
+            let target = layout.top(row) + inset;
             let delta = target - top;
             if let Some(handle) = handle.clone().filter(|_| delta.abs() > px(1.)) {
                 let desired = (scroll + delta).clamp(px(0.), handle.max_offset().y);
@@ -223,7 +254,6 @@ impl Element for Viewport {
         let first = layout.row_at(top, rows);
         let mut y = bounds.top() + layout.top(first);
         let mut items = Vec::new();
-        let mut changed = false;
         if top >= px(0.) && first < rows {
             layout.anchor = Some(Anchor {
                 item: first * cols,
@@ -237,13 +267,13 @@ impl Element for Viewport {
                 break;
             }
             let start = row * cols;
-            let mut child = (self.build)(start, cols, window, cx);
-            let measured = child.layout_as_root(
-                size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
-            let height = self.pitch.max(measured.height);
+            let (mut child, height) = if let Some((_, child, height)) =
+                measured_anchor.take_if(|(ix, _, _)| *ix == row)
+            {
+                (child, height)
+            } else {
+                self.measure_row(start, cols, width, window, cx)
+            };
             let delta = height - self.pitch;
             if layout.extra.get(&row).copied().unwrap_or_default() != delta {
                 if delta == px(0.) {

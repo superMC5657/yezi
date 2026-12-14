@@ -292,6 +292,7 @@ pub struct IconStore {
     search_gate: KeyedGateSlot,
     trend_gate: KeyedGateSlot,
     starred_gate: GenGateSlot,
+    awaiting_starred_session: bool,
     launchpad_gate: GenGateSlot,
 }
 
@@ -320,6 +321,7 @@ impl IconStore {
             search_gate: KeyedGateSlot::default(),
             trend_gate: KeyedGateSlot::default(),
             starred_gate: GenGateSlot::default(),
+            awaiting_starred_session: false,
             launchpad_gate: GenGateSlot::default(),
         }
     }
@@ -440,6 +442,9 @@ impl IconStore {
 
     /// 设置 Starred 通道活跃世代。
     pub fn set_starred_gate(&mut self, gen: Option<u64>) {
+        if gen.is_some_and(|g| g > self.starred_gate.min_gen_watermark) {
+            self.awaiting_starred_session = false;
+        }
         self.starred_gate.set_active(gen);
     }
 
@@ -529,7 +534,7 @@ impl IconStore {
             }
             IconFetchCtx::Starred { gen } => {
                 let expected_gen = gate_override.and_then(|g| g.expected_gen);
-                if !self.starred_gate.check(*gen, expected_gen) {
+                if self.awaiting_starred_session || !self.starred_gate.check(*gen, expected_gen) {
                     return Err(AdmitRejectReason::StaleStarredGen);
                 }
                 Ok(())
@@ -619,6 +624,15 @@ impl IconStore {
 
     pub(super) fn clear_session(&mut self, cx: &mut Context<Self>) {
         self.session = self.session.wrapping_add(1);
+        // 核心 IconReady 不携带会话号，首张图到达前也要封住旧世代。
+        self.awaiting_starred_session = true;
+        self.starred_gate.min_gen_watermark = self
+            .starred_gate
+            .min_gen_watermark
+            .max(self.starred_gate.active_gen.unwrap_or_default())
+            .max(IconLane::Starred.current());
+        self.advance_starred_gate();
+        self.set_starred_gate(None);
         self.pending_urls.clear();
         self.preload_queue.clear();
         self.source_url_by_id.clear();

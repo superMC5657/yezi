@@ -1173,6 +1173,167 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn mixed_search_expansion_emits_one_bottom_event(cx: &mut TestAppContext) {
+    use gpui::{point, ScrollDelta, ScrollEvent};
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    store.update(&mut window, |s, cx| {
+        s.set_search_query("app", cx);
+        let rows = |section: &str| {
+            (0..60)
+                .map(|i| make_summary(&format!("{section}/app{i}"), &["windows"]))
+                .collect()
+        };
+        s.set_search_local_apps(rows("local"), cx);
+        s.set_online_apps(rows("online"), cx);
+        s.search.online_search_performed = true;
+        s.search.online_query = "app".into();
+        s.search.online_has_more = true;
+        s.search.online_page = 1;
+        for page in [2, 3] {
+            s.search.list_cache.write(
+                &SearchPageWrite {
+                    query: "app",
+                    page,
+                    per_page: DEFAULT_ONLINE_PER_PAGE,
+                    rows: &[make_summary(&format!("online/page{page}"), &["windows"])],
+                    has_more: true,
+                    has_private: false,
+                    now_ms: crate::utils::time::now_epoch_ms(),
+                },
+                &mut s.enrich_cache,
+            );
+        }
+    });
+    draw(&mut window);
+    let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+    let area = view.read_with(&window, |v, _| v.scroll_handle().bounds());
+    let max_scroll =
+        |w: &VisualTestContext| view.read_with(w, |v, _| v.scroll_handle().max_offset().y);
+    let initial = max_scroll(&window);
+    let scroll = |window: &mut VisualTestContext| {
+        window.simulate_event(ScrollEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+            ..Default::default()
+        });
+        draw(window);
+    };
+    scroll(&mut window);
+    let expanded = max_scroll(&window);
+    assert!(expanded > initial + px(900.));
+    assert_eq!(store.read_with(&window, |s, _| s.search.online_page), 2);
+    scroll(&mut window);
+    assert_eq!(max_scroll(&window), expanded);
+    assert_eq!(store.read_with(&window, |s, _| s.search.online_page), 2);
+}
+
+#[gpui::test]
+fn regression_search_reentry_preserves_previous_route(cx: &mut TestAppContext) {
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    let view = shell.read_with(&window, |s, _| s.view_shell().clone());
+    store.update(&mut window, |s, cx| {
+        s.submit_catalog_search("first".into(), cx)
+    });
+    draw(&mut window);
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Installed, cx));
+    draw(&mut window);
+    view.update(&mut window, |v, cx| {
+        v.set_scroll_y(120.);
+        cx.notify();
+    });
+    draw(&mut window);
+    assert_eq!(view.read_with(&window, |v, _| v.current_scroll_y()), 120.);
+    store.update(&mut window, |s, cx| {
+        s.submit_catalog_search("second".into(), cx)
+    });
+    draw(&mut window);
+    assert_eq!(view.read_with(&window, |v, _| v.current_scroll_y()), 0.);
+    store.update(&mut window, |s, cx| s.navigate(ViewType::Installed, cx));
+    draw(&mut window);
+    assert_eq!(view.read_with(&window, |v, _| v.current_scroll_y()), 120.);
+}
+
+#[gpui::test]
+fn regression_starred_first_icon_after_expiry(cx: &mut TestAppContext) {
+    let (mut window, store, _) = main_window(cx, ViewType::Settings);
+    let icons = store.read_with(&window, |s, _| s.icon_store().unwrap());
+    icons.update(&mut window, |s, _| s.set_starred_gate(Some(7)));
+    store.update(&mut window, |s, cx| {
+        s.handle_core_event(&CoreEvent::OAuthExpired, cx)
+    });
+    icons.update(&mut window, |s, _| {
+        s.advance_starred_gate();
+        s.set_starred_gate(None);
+    });
+    let deliver = |window: &mut VisualTestContext, generation| {
+        store.update(window, |s, cx| {
+            s.handle_core_event(
+                &CoreEvent::IconReady(IconReadyPayload {
+                    id: "private/repo".into(),
+                    path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../assets/brand/icons/32x32.png"),
+                    url: String::new(),
+                    level: 2,
+                    via: "live".into(),
+                    context: IconFetchCtx::Starred { gen: generation },
+                }),
+                cx,
+            );
+        })
+    };
+    deliver(&mut window, 7);
+    deliver(&mut window, 8);
+    assert!(icons.read_with(&window, |s, _| s.resolved_path("private/repo").is_none()));
+    icons.update(&mut window, |s, _| s.set_starred_gate(Some(8)));
+    deliver(&mut window, 8);
+    assert!(icons.read_with(&window, |s, _| s.resolved_path("private/repo").is_some()));
+}
+
+#[gpui::test]
+fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
+    use crate::theme::{FontScale, ThemePreference, UiScale};
+    let (mut window, store, shell) = main_window(cx, ViewType::Favorites);
+    store.update(&mut window, |s, cx| {
+        let apps: Vec<_> = (0..4)
+            .map(|i| {
+                let mut app = make_summary(&format!("acme/app{i}"), &["windows"]);
+                app.core.name = format!("Long application name {i}");
+                app
+            })
+            .collect();
+        s.library.favorite_ids = apps.iter().map(|a| a.core.id.clone()).collect();
+        s.catalog.set_full_catalog_apps(apps);
+        cx.notify();
+    });
+    window.update(|w, cx| {
+        theme::apply_theme_settings(
+            ThemePreference::Light,
+            UiScale::Scale150,
+            FontScale::Large,
+            Some(w),
+            cx,
+        )
+    });
+    window.simulate_resize(size(px(1178.), px(860.)));
+    draw(&mut window);
+    let first = window.debug_bounds("featured-acme/app0").unwrap();
+    let last = window.debug_bounds("featured-acme/app3").unwrap();
+    assert_eq!(first.top(), last.top());
+    let name = window.debug_bounds("featured-name-acme/app0").unwrap();
+    assert!(name.size.width >= px(64.), "{name:?} {first:?}");
+    let watch = window.debug_bounds("watch-acme/app0").unwrap();
+    assert!(watch.top() >= name.bottom() && watch.right() <= first.right());
+    window.simulate_click(watch.center(), gpui::Modifiers::none());
+    draw(&mut window);
+    assert!(!shell.read_with(&window, |s, cx| s.has_open_modal(cx)));
+    window.simulate_click(name.center(), gpui::Modifiers::none());
+    draw(&mut window);
+    assert!(shell.read_with(&window, |s, cx| {
+        matches!(s.modal_stack(cx).last(), Some(OpenModal::AppDetail { app_id, .. }) if app_id == "acme/app0")
+    }));
+}
+
+#[gpui::test]
 fn view_shell_search_sections(cx: &mut TestAppContext) {
     use crate::views::{search::SearchResultsView, ViewRoute};
     use gpui::IntoElement;
@@ -1302,7 +1463,7 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     click(&mut window, "row-log-acme/app500");
                     let log = window.debug_bounds("installed-acme/app501").unwrap();
                     assert!(log.top() > before.bottom());
-                    update.changelog = "line\n\n".repeat(10);
+                    update.changelog = "line\n\n".repeat(40);
                     store.update(&mut window, |s, cx| {
                         s.handle_core_event(&CoreEvent::UpdateItemFound(update), cx)
                     });
@@ -1311,6 +1472,43 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                         window.debug_bounds("installed-acme/app500").unwrap().top(),
                         before.top()
                     );
+                    scroll(&mut window, y + 900.);
+                    let inside = window.debug_bounds("installed-acme/app500").unwrap();
+                    let inset = view.read_with(&window, |v, _| v.scroll_handle().bounds().top())
+                        - inside.top();
+                    assert!(inset > inside.size.height);
+                    window.simulate_resize(size(px(1180.), px(860.)));
+                    draw(&mut window);
+                    assert_eq!(
+                        window
+                            .debug_bounds("installed-acme/app500")
+                            .map(|b| b.top()),
+                        Some(inside.top())
+                    );
+                    use crate::theme::{FontScale, ThemePreference, UiScale};
+                    for (scale, font) in [
+                        (UiScale::Scale150, FontScale::Large),
+                        (UiScale::Scale100, FontScale::Standard),
+                    ] {
+                        window.update(|w, cx| {
+                            theme::apply_theme_settings(
+                                ThemePreference::Light,
+                                scale,
+                                font,
+                                Some(w),
+                                cx,
+                            )
+                        });
+                        draw(&mut window);
+                        let row = window.debug_bounds("installed-acme/app500").unwrap();
+                        let clip = view.read_with(&window, |v, _| v.scroll_handle().bounds());
+                        assert!(
+                            (clip.top() - row.top() - inset).abs() <= px(1.),
+                            "{scale:?} {row:?}"
+                        );
+                    }
+                    window.simulate_resize(size(px(1280.), px(860.)));
+                    scroll(&mut window, y);
                     click(&mut window, "row-log-acme/app500");
                     click(&mut window, "ver-edit-acme/app500");
                     window.simulate_keystrokes("ctrl-a 9");
