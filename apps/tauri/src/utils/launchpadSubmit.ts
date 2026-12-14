@@ -4,7 +4,7 @@ import type {
   LaunchpadTier,
   OAuthUser,
 } from '../types';
-import { getLaunchpadDiscussionsRepo, getLaunchpadSubmitIssueUrl } from '../config/projectConfig';
+import { getLaunchpadDiscussionsRepo } from '../config/projectConfig';
 
 export const MAKER_NOTE_MAX_LENGTH = 140;
 
@@ -23,34 +23,12 @@ export const LAUNCHPAD_CATEGORIES = [
 
 export type LaunchpadCategoryKey = (typeof LAUNCHPAD_CATEGORIES)[number];
 
-/** 与 `yezi-launchpad/.github/ISSUE_TEMPLATE/submit-launchpad.yml` 完全一致的分类下拉原文。 */
-const LAUNCHPAD_ISSUE_CATEGORY_OPTIONS: Readonly<Record<LaunchpadCategoryKey, string>> = {
-  dev: 'dev — 开发编程 / Developer tools',
-  system: 'system — 系统实用 / System utilities',
-  network: 'network — 网络工具 / Networking',
-  media: 'media — 影音播放 / Media',
-  security: 'security — 安全加密 / Security',
-  graphics: 'graphics — 图形创作 / Graphics',
-  office: 'office — 办公协同 / Productivity',
-  reading: 'reading — 阅读学习 / Reading',
-  ops: 'ops — 运维部署 / DevOps',
-  games: 'games — 休闲游戏 / Games',
-};
-
 export const LAUNCHPAD_TIERS: readonly LaunchpadTier[] = [
   'free',
   'spotlight-7d',
   'spotlight-14d',
   'spotlight-30d',
 ] as const;
-
-/** 与 `submit-launchpad.yml` `launch_tier` 下拉项完全一致。 */
-const LAUNCHPAD_ISSUE_TIER_OPTIONS: Readonly<Record<LaunchpadTier, string>> = {
-  free: 'free — 免费加入「最新上架」新品池 / Free listing in Recent Launches',
-  'spotlight-7d': 'spotlight-7d — 申请顶部「置顶推荐」7 天赞助位 / Spotlight for 7 days',
-  'spotlight-14d': 'spotlight-14d — 申请顶部「置顶推荐」14 天赞助位 / Spotlight for 14 days',
-  'spotlight-30d': 'spotlight-30d — 申请顶部「置顶推荐」30 天赞助位 / Spotlight for 30 days',
-};
 
 const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> = {
   dev: '开发编程',
@@ -65,6 +43,7 @@ const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> = {
   games: '休闲游戏',
 };
 
+/** 仅供即时反馈和卡片预览；提交时原始值交由核心校验。 */
 interface MakerNoteValidation {
   ok: boolean;
   sanitized: string;
@@ -134,7 +113,7 @@ export function validateCustomIconUrl(raw: string | undefined): {
   return { ok: true, clean, error: null };
 }
 
-interface LaunchpadSubmitFormInput {
+export interface LaunchpadSubmitFormInput {
   repoUrl: string;
   appName: string;
   category: LaunchpadCategoryKey;
@@ -142,63 +121,6 @@ interface LaunchpadSubmitFormInput {
   makerNoteEn?: string;
   launchTier: LaunchpadTier;
   customIconUrl?: string;
-}
-
-/** 将用户输入的坐标或预检结果归一化为标准 `https://<host>/<owner>/<repo>` 地址供 Issue Form 填表。 */
-export function resolveIssueRepoUrl(
-  rawInput: string,
-  preflight?: LaunchpadPreflightResult | null,
-): string {
-  if (preflight && preflight.owner && preflight.repo) {
-    const host = preflight.forge_host || 'github.com';
-    return `https://${host}/${preflight.owner}/${preflight.repo}`;
-  }
-  const trimmed = rawInput.trim().replace(/^@(?![^/]*:)/, '');
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^http:\/\//i, 'https://').replace(/\.git$/i, '').replace(/\/+$/, '');
-  }
-  const shortMatch = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(trimmed);
-  if (shortMatch) {
-    return `https://github.com/${shortMatch[1]}/${shortMatch[2]}`;
-  }
-  return trimmed;
-}
-
-/** 按 `submit-launchpad.yml` 字段 ID 构造编码后的 GitHub Issue Form URL。 */
-export function buildLaunchpadIssueUrl(
-  baseIssueUrl: string | undefined,
-  form: LaunchpadSubmitFormInput,
-): string {
-  const base = (baseIssueUrl ?? '').trim() || getLaunchpadSubmitIssueUrl();
-  const url = new URL(base);
-  if (!url.searchParams.has('template')) {
-    url.searchParams.set('template', 'submit-launchpad.yml');
-  }
-  const cleanName = form.appName.trim();
-  const cleanRepo = form.repoUrl.trim();
-  const cleanNote = sanitizeMakerNote(form.makerNote);
-  const cleanNoteEn = sanitizeMakerNote(form.makerNoteEn ?? '');
-  const cleanIcon = (form.customIconUrl ?? '').trim();
-
-  url.searchParams.set('title', `[Launchpad] ${cleanName}`);
-  url.searchParams.set('repo_url', cleanRepo);
-  url.searchParams.set('app_name', cleanName);
-  url.searchParams.set(
-    'category',
-    LAUNCHPAD_ISSUE_CATEGORY_OPTIONS[form.category] ?? form.category,
-  );
-  url.searchParams.set('maker_note', cleanNote);
-  if (cleanNoteEn) {
-    url.searchParams.set('maker_note_en', cleanNoteEn);
-  }
-  url.searchParams.set(
-    'launch_tier',
-    LAUNCHPAD_ISSUE_TIER_OPTIONS[form.launchTier] ?? form.launchTier,
-  );
-  if (cleanIcon) {
-    url.searchParams.set('custom_icon_url', cleanIcon);
-  }
-  return url.toString();
 }
 
 /** 将预检结果与当前表单状态实时组装为用于 `<LaunchpadCard>` 所见即所得预览的 `LaunchpadEntry`。 */

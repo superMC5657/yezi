@@ -211,3 +211,21 @@ pub async fn preflight_launchpad_submission(
         .await
         .map_err(Into::into)
 }
+
+/// 仅构造预填链接；打开外部浏览器由各端单独发起。
+pub fn build_launchpad_issue_url(
+    base_issue_url: Option<&str>,
+    form: &crate::launchpad::submission::LaunchpadSubmitForm,
+    target: &crate::launchpad::submission::LaunchpadIssueTarget,
+) -> crate::AppResult<String> {
+    let base = base_issue_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            &crate::config::get_project_config()
+                .launchpad
+                .submit_issue_url
+        });
+    crate::launchpad::submission::build_issue_url(base, form, target)
+        .map_err(crate::AppError::invalid_input)
+}

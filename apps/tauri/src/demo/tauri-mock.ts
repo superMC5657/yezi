@@ -33,6 +33,7 @@ import {
   handleAddLaunchpadComment,
   handleGetLaunchpadDiscussion,
   handleGetLaunchpadFeed,
+  handleBuildLaunchpadIssueUrl,
   handlePreflightLaunchpadSubmission,
   handleSyncLaunchpadDiscussions,
   handleToggleLaunchpadUpvote,
@@ -481,6 +482,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleToggleLaunchpadCommentUpvote(a);
     case 'toggle_launchpad_reaction':
       return handleToggleLaunchpadReaction(a);
+    case 'build_launchpad_issue_url':
+      return handleBuildLaunchpadIssueUrl(a);
     case 'preflight_launchpad_submission':
       return handlePreflightLaunchpadSubmission(a);
 

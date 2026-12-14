@@ -1,0 +1,30 @@
+{
+  "baseIssueUrl": "https://github.com/acme/forms/issues/new?template=custom.yml&title=old&title=dupe&source=a%2Bb&source=two&maker_note_en=obsolete&custom_icon_url=old#submit",
+  "form": {
+    "repoUrl": "cb:acme/demo",
+    "appName": "  A + B & 中文  ",
+    "category": "ops",
+    "makerNote": "  工具   +  A & B  ",
+    "makerNoteEn": "  ",
+    "launchTier": "spotlight-14d",
+    "customIconUrl": "https://broken.test/icon.png"
+  },
+  "target": {
+    "ok": true,
+    "forgeHost": "codeberg.org",
+    "owner": "acme",
+    "repo": "demo",
+    "resolvedIconUrl": "https://fallback.test/icon.png?a=1&b=2"
+  },
+  "query": {
+    "template": ["custom.yml"],
+    "source": ["a+b", "two"],
+    "title": ["[Launchpad] A + B & 中文"],
+    "app_name": ["A + B & 中文"],
+    "repo_url": ["https://codeberg.org/acme/demo"],
+    "category": ["ops — 运维部署 / DevOps"],
+    "maker_note": ["工具 + A & B"],
+    "launch_tier": ["spotlight-14d — 申请顶部「置顶推荐」14 天赞助位 / Spotlight for 14 days"],
+    "custom_icon_url": ["https://fallback.test/icon.png?a=1&b=2"]
+  }
+}

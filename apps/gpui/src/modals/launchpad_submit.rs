@@ -8,9 +8,9 @@ use crate::modals::{ModalShell, ModalSize};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::launchpad_submit::{
-    build_launchpad_issue_url, build_preview_launchpad_entry, resolve_issue_repo_url,
-    validate_custom_icon_url, validate_maker_note, validate_maker_note_en, LaunchpadCategoryKey,
-    LaunchpadSubmitForm, LaunchpadTier, MAKER_NOTE_MAX_LENGTH,
+    build_preview_launchpad_entry, tier_label_key, validate_custom_icon_url, validate_maker_note,
+    validate_maker_note_en, LaunchpadCategoryKey, LaunchpadSubmitForm, LaunchpadTier,
+    MAKER_NOTE_MAX_LENGTH,
 };
 use crate::views::launchpad::launchpad_card::{
     render_launchpad_card, LaunchpadCardHandlers, LaunchpadCardProps,
@@ -25,6 +25,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::rc::Rc;
 use std::sync::Arc;
+use yezi_core::launchpad::submission::LaunchpadIssueTarget;
 use yezi_core::launchpad::{LaunchpadPreflightResult, PreflightCheckStatus};
 
 pub struct LaunchpadSubmitModal {
@@ -248,18 +249,22 @@ impl LaunchpadSubmitModal {
         .detach();
     }
 
-    pub fn can_submit(&self) -> bool {
-        let Some(pf) = self.matching_preflight() else {
-            return false;
-        };
-        if !pf.ok || self.checking {
-            return false;
+    fn form(&self) -> LaunchpadSubmitForm {
+        LaunchpadSubmitForm {
+            repo_url: self.repo_text.clone(),
+            app_name: self.app_name_text.clone(),
+            category: self.category,
+            maker_note: self.note_text.clone(),
+            maker_note_en: self.note_en_text.clone(),
+            launch_tier: self.launch_tier,
+            custom_icon_url: self.custom_icon_text.clone(),
         }
-        !self.repo_text.trim().is_empty()
-            && !self.app_name_text.trim().is_empty()
-            && validate_maker_note(&self.note_text).ok
-            && validate_maker_note_en(&self.note_en_text).ok
-            && validate_custom_icon_url(&self.custom_icon_text).is_ok()
+    }
+
+    pub fn can_submit(&self) -> bool {
+        !self.checking
+            && self.matching_preflight().is_some_and(|pf| pf.ok)
+            && self.form().is_valid()
     }
 
     pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
@@ -273,21 +278,12 @@ impl LaunchpadSubmitModal {
         let Some(pf) = self.matching_preflight().filter(|_| self.can_submit()) else {
             return;
         };
-        let repo_url = resolve_issue_repo_url(&self.repo_text, Some(pf));
-        let url = build_launchpad_issue_url(
+        let issue = yezi_core::services::build_launchpad_issue_url(
             None,
-            &LaunchpadSubmitForm {
-                repo_url: &repo_url,
-                app_name: &self.app_name_text,
-                category: self.category,
-                maker_note: &self.note_text,
-                maker_note_en: &self.note_en_text,
-                launch_tier: self.launch_tier,
-                // 自定义图标校验失败时，仅将已解析的回退图标交给 Issue 表单。
-                custom_icon_url: &pf.resolved_icon_url,
-            },
+            &self.form(),
+            &LaunchpadIssueTarget::from(pf),
         );
-        self.open_failed = !open(&url, cx);
+        self.open_failed = !issue.is_ok_and(|url| open(&url, cx));
         if self.open_failed {
             cx.notify();
         } else {
@@ -355,13 +351,13 @@ impl Render for LaunchpadSubmitModal {
                     .child(Icon::new(YeziIcon::ChevronDown).size(px(13.0))),
             );
 
-        let active_tier_label = t(locale, self.launch_tier.i18n_key()).to_string();
+        let active_tier_label = t(locale, tier_label_key(self.launch_tier)).to_string();
         let tier_items: Vec<FlyoutMenuItem> = LaunchpadTier::ALL
             .iter()
             .map(|tier| {
                 let tier_val = *tier;
                 let weak = weak_entity.clone();
-                FlyoutMenuItem::action(t(locale, tier.i18n_key()), move |_, _, cx| {
+                FlyoutMenuItem::action(t(locale, tier_label_key(*tier)), move |_, _, cx| {
                     let _ = weak.update(cx, |m, cx| {
                         m.launch_tier = tier_val;
                         cx.notify();
@@ -618,20 +614,7 @@ impl Render for LaunchpadSubmitModal {
             })
             .unwrap_or_default();
 
-        let resolved_repo = resolve_issue_repo_url(&self.repo_text, current);
-        let preview_entry = build_preview_launchpad_entry(
-            &LaunchpadSubmitForm {
-                repo_url: &resolved_repo,
-                app_name: &self.app_name_text,
-                category: self.category,
-                maker_note: &self.note_text,
-                maker_note_en: &self.note_en_text,
-                launch_tier: self.launch_tier,
-                custom_icon_url: &self.custom_icon_text,
-            },
-            current,
-            oauth.as_ref(),
-        );
+        let preview_entry = build_preview_launchpad_entry(&self.form(), current, oauth.as_ref());
         let noop_handler = LaunchpadCardHandlers {
             on_toggle_upvote: Rc::new(|_, _| {}),
             on_toggle_star: Rc::new(|_, _| {}),
@@ -925,7 +908,7 @@ mod tests {
             pf.forge_host = coord.host;
             pf.owner = coord.owner;
             pf.repo = coord.repo;
-            assert_eq!(resolve_issue_repo_url(raw, Some(&pf)), expected);
+            assert_eq!(LaunchpadIssueTarget::from(&pf).repo_url(), expected);
         }
         for bad in [
             "",
@@ -935,6 +918,31 @@ mod tests {
         ] {
             assert!(parse_preflight_coord(bad).is_none());
         }
+    }
+
+    #[test]
+    fn launchpad_submit_preflight_maps_to_native_issue_fixture() {
+        use yezi_core::launchpad::parse_preflight_coord;
+        use yezi_core::services::build_launchpad_issue_url;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/launchpad-submission.json"
+        ))
+        .unwrap();
+        let form: LaunchpadSubmitForm = serde_json::from_value(fixture["form"].clone()).unwrap();
+        let ipc: LaunchpadIssueTarget = serde_json::from_value(fixture["target"].clone()).unwrap();
+        let (coord, _) = parse_preflight_coord(&form.repo_url).unwrap();
+        let mut pf = passing_result();
+        pf.forge_host = coord.host;
+        pf.owner = coord.owner;
+        pf.repo = coord.repo;
+        pf.resolved_icon_url = ipc.resolved_icon_url.clone();
+        let base = fixture["baseIssueUrl"].as_str();
+        let gpui = LaunchpadIssueTarget::from(&pf);
+        assert_eq!(
+            build_launchpad_issue_url(base, &form, &gpui).unwrap(),
+            build_launchpad_issue_url(base, &form, &ipc).unwrap()
+        );
     }
 
     #[gpui::test]
@@ -1008,8 +1016,8 @@ mod tests {
             m.submit_with(cx, |url, _| {
                 assert!(url.contains("custom_icon_url=https%3A%2F%2Ffallback.test%2Flogo.png"));
                 assert!(!url.contains("bad.test"));
-                assert!(url.contains("maker_note=Great%20tool"));
-                assert!(url.contains("app_name=Demo%20%2B%20"));
+                assert!(url.contains("maker_note=Great+tool"));
+                assert!(url.contains("app_name=Demo+%2B+"));
                 false
             });
             assert!(m.open_failed);
