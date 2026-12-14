@@ -1,3 +1,4 @@
+use super::approval::{stale_approval, Approvals, Attempt, InstallFailure, Selection};
 use super::download;
 use super::inplace;
 use super::managed;
@@ -23,6 +24,7 @@ use yezi_net::events::EventHub;
 /// 基于规范小写 `app_id` 的并发互斥锁注册表，防止同一应用安装/更新/卸载并发踩踏。
 #[derive(Default)]
 pub struct InstallLockRegistry {
+    approvals: Approvals,
     active: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -59,7 +61,7 @@ impl InstallLockRegistry {
 /// 统一安装/更新请求（`InstallerFacade::install_app` 的唯一入参）。
 ///
 /// `asset_name` 为空时由规划器自动选包；`custom_install_dir` 仅作用于新装便携目录；
-/// `allow_unverified` 仅在用户于安全门禁中显式确认后为 `true`。
+/// `allow_unverified` 为 `true` 时必须通过 `install_app_with_approval` 提交本次确认。
 #[derive(Debug, Clone, Default)]
 pub struct InstallRequest {
     pub app_id: String,
@@ -137,6 +139,7 @@ impl InstallEngine {
 
     pub async fn uninstall(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
         let _lock = state.install_locks().try_acquire(app_id)?;
+        state.install_locks().approvals.invalidate(app_id);
         let started = std::time::Instant::now();
         let trace = yezi_net::z_log::new_trace_id();
         let mut start_ev = yezi_net::z_log::WideEvent::new("installer", "uninstall start");
@@ -175,15 +178,46 @@ impl InstallEngine {
         req: InstallRequest,
         env: impl Into<EngineEnv>,
     ) -> AppResult<InstalledApp> {
-        let env = env.into();
-        let _lock = state.install_locks().try_acquire(&req.app_id)?;
+        Self::run(hub, state, req, env.into(), None)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    pub async fn install_with_approval(
+        hub: &EventHub,
+        state: &dyn InstallerHost,
+        req: InstallRequest,
+        approval: Option<String>,
+    ) -> Result<InstalledApp, InstallFailure> {
+        Self::run(
+            Some(hub),
+            state,
+            req,
+            TargetHost::current().into(),
+            approval,
+        )
+        .await
+    }
+
+    async fn run(
+        hub: Option<&EventHub>,
+        state: &dyn InstallerHost,
+        req: InstallRequest,
+        env: EngineEnv,
+        approval: Option<String>,
+    ) -> Result<InstalledApp, InstallFailure> {
+        let locks = state.install_locks();
+        let _lock = locks
+            .try_acquire(&req.app_id)
+            .map_err(crate::AppError::from)?;
+        let mut attempt = locks.approvals.begin(&req, approval.as_deref())?;
         let started = std::time::Instant::now();
         let trace = yezi_net::z_log::new_trace_id();
         let mut start_ev = yezi_net::z_log::WideEvent::new("installer", "install start");
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
-        let res = Self::install_or_update_inner(hub, state, &req, env).await;
+        let res = Self::install_or_update_inner(hub, state, &req, env, &mut attempt).await;
         match &res {
             Ok(installed) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install done")
@@ -221,7 +255,10 @@ impl InstallEngine {
                 ev.error();
             }
         }
-        res
+        res.map_err(|error| InstallFailure {
+            error,
+            approval: attempt.offered,
+        })
     }
 
     async fn install_or_update_inner(
@@ -229,6 +266,7 @@ impl InstallEngine {
         state: &dyn InstallerHost,
         req: &InstallRequest,
         env: EngineEnv,
+        attempt: &mut Attempt,
     ) -> AppResult<InstalledApp> {
         let host = env.host;
         let (existing, custom_portable_dir, custom_scan_dirs) = {
@@ -299,6 +337,10 @@ impl InstallEngine {
         )
         .map_err(|e| e.to_user_message())?
         {
+            // 资产确认不能转为执行外部包管理器。
+            if req.allow_unverified {
+                return Err(stale_approval());
+            }
             if matches!(early_plan.strategy, InstallStrategy::NodePmUpgrade) {
                 let Some(ref ex) = existing else {
                     return Err(crate::AppError::new("缺少既有 Node 全局包记录"));
@@ -322,9 +364,20 @@ impl InstallEngine {
         )
         .await?;
 
-        download::check_unverified_asset_gate(&req.app_id, &asset, req.allow_unverified)?;
-
         let custom_download_dir = download::resolve_download_dir(state);
+        attempt.check(
+            &state.install_locks().approvals,
+            req,
+            Selection {
+                detail_id: &detail.core.id,
+                version: &detail.core.latest_version,
+                asset: &asset,
+                mode: effective_mode,
+                layout: &existing_layout,
+                portable_dir: custom_portable_dir.as_deref(),
+                download_dir: custom_download_dir.as_deref(),
+            },
+        )?;
         let (dest_path, actual_sha256) = download::download_asset_with_fallback(
             hub,
             state,
