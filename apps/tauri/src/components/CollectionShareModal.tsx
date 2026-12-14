@@ -121,6 +121,8 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
   // Invalidate during render, before effect cleanup, including A → B → A edits.
   const deepLink = preview?.request === request ? preview.link : undefined;
   const copyUrl = deepLink && !deepLink.exceeds_max_len ? deepLink.url : '';
+  // An empty or oversized result can still produce Markdown; a pending or failed build cannot.
+  const canCopyMarkdown = selectedApps.length > 0 && Boolean(deepLink);
 
   const markdown = useMemo(
     () =>
@@ -366,8 +368,8 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             type="button"
             className="btn-fluent btn-secondary"
             data-testid="collection-copy-markdown"
-            disabled={selectedApps.length === 0}
-            onClick={() => void handleCopy('markdown', markdown)}
+            disabled={!canCopyMarkdown}
+            onClick={() => { if (canCopyMarkdown) void handleCopy('markdown', markdown); }}
           >
             {copiedKind === 'markdown' ? (
               <Check size={13} strokeWidth={1.5} aria-hidden="true" />

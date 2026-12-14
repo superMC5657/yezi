@@ -97,12 +97,56 @@ describe('CollectionShareModal', () => {
     expect(copy.disabled).toBe(true);
   });
 
-  it('fails closed on a rejected build but keeps current Markdown available', async () => {
+  it('copies Markdown only after the current link settles, ignoring an older reply', async () => {
+    const app = makeCandidate(1);
+    render(<CollectionShareModal apps={[app]} defaultTitle="Original" onClose={() => {}} />);
+    await screen.findByText(/title=Original/);
+
+    const complete: Array<() => void> = [];
+    vi.mocked(tauriApi.buildCollectionDeepLink).mockImplementation(
+      (args) => new Promise((resolve) => { complete.push(() => resolve(build(args))); }),
+    );
+    const field = screen.getByLabelText('合集名称');
+    const copy = screen.getByTestId('collection-copy-markdown') as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: 'Older' } });
+    fireEvent.change(field, { target: { value: 'Current' } });
+    fireEvent.click(copy);
+    expect(writeTextMock).not.toHaveBeenCalled();
+    expect(copy.disabled).toBe(true);
+
+    await act(async () => complete[0]());
+    fireEvent.click(copy);
+    expect(writeTextMock).not.toHaveBeenCalled();
+    expect(copy.disabled).toBe(true);
+
+    await act(async () => complete[1]());
+    expect(copy.disabled).toBe(false);
+    fireEvent.click(copy);
+    await screen.findByRole('status');
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    expect(writeTextMock.mock.calls[0][0]).toContain('# Current');
+    expect(writeTextMock.mock.calls[0][0]).toContain('title=Current');
+    expect(writeTextMock.mock.calls[0][0]).not.toMatch(/title=(Original|Older)/);
+  });
+
+  it('fails closed on a rejected build without showing copy success', async () => {
     vi.mocked(tauriApi.buildCollectionDeepLink).mockRejectedValueOnce(new Error('IPC'));
     render(<CollectionShareModal apps={[makeCandidate(1)]} onClose={() => {}} />);
     await screen.findByText(/无法生成合集深链/);
     expect((screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('collection-copy-markdown'));
+    const copy = screen.getByTestId('collection-copy-markdown') as HTMLButtonElement;
+    expect(copy.disabled).toBe(true);
+    fireEvent.click(copy);
+    expect(writeTextMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('permits Markdown after a successful empty link result for an invalid selection', async () => {
+    render(<CollectionShareModal apps={[{ ...makeCandidate(1), id: 'invalid' }]} onClose={() => {}} />);
+    const copy = screen.getByTestId('collection-copy-markdown') as HTMLButtonElement;
+    await waitFor(() => expect(copy.disabled).toBe(false));
+    expect((screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(copy);
     await screen.findByRole('status');
     expect(writeTextMock.mock.calls[0][0]).not.toContain('yezi://collection');
   });
