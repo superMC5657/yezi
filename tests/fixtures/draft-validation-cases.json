@@ -48,6 +48,16 @@
       "expect": { "ok": false, "field": "identity" }
     },
     {
+      "name": "draft rejects forge-prefixed owner even when ID matches",
+      "mode": "draft",
+      "item": {
+        "id": "gitlab:team/tool",
+        "owner": "gitlab:team",
+        "repo": "tool"
+      },
+      "expect": { "ok": false, "field": "identity" }
+    },
+    {
       "name": "draft rejects empty owner",
       "mode": "draft",
       "item": {

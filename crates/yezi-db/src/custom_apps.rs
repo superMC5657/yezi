@@ -48,6 +48,9 @@ pub const OFFICIAL_CATEGORIES: &[&str] = &[
 pub enum DraftWrite {
     Create,
     Edit,
+    /// 内部移入携带目标仓库新生成的扫描元数据，不接受 IPC 传入。
+    #[serde(skip)]
+    MoveIn,
 }
 
 /// 草稿与收录校验档位。
@@ -280,19 +283,41 @@ impl Database {
         intent: DraftWrite,
     ) -> crate::AppResult<CustomAppEntry> {
         self.with_immediate_transaction(|| {
-            if let Some(existing) = self.get_custom_app(&item.id)? {
-                match intent {
-                    DraftWrite::Create => return Ok(None),
-                    DraftWrite::Edit => {
-                        item.install_dirs = existing.item.install_dirs;
-                        item.search_subdirs = existing.item.search_subdirs;
-                        item.publishers = existing.item.publishers;
+            match intent {
+                DraftWrite::Edit => {
+                    let Some(existing) = self.get_custom_app(&item.id)? else {
+                        return Ok(Err(crate::AppError::invalid_input(format!(
+                            "草稿不存在: {}",
+                            item.id
+                        ))));
+                    };
+                    item.install_dirs = existing.item.install_dirs;
+                    item.search_subdirs = existing.item.search_subdirs;
+                    item.publishers = existing.item.publishers;
+                    item.stars = existing.item.stars;
+                    item.forks = existing.item.forks;
+                }
+                DraftWrite::Create | DraftWrite::MoveIn => {
+                    let exists = self
+                        .query_scalar_opt::<i64, _>(
+                            "SELECT 1 FROM custom_apps WHERE id = ?1",
+                            params![item.id],
+                        )?
+                        .is_some();
+                    if exists {
+                        return Ok(Err(crate::AppError::DraftIdConflict(item.id)));
+                    }
+                    if matches!(intent, DraftWrite::Create) {
+                        item.install_dirs.clear();
+                        item.search_subdirs.clear();
+                        item.publishers.clear();
+                        item.stars = 0;
+                        item.forks = 0;
                     }
                 }
             }
-            self.upsert_custom_app_payload(&item).map(Some)
+            self.upsert_custom_app_payload(&item).map(Ok)
         })?
-        .ok_or_else(|| crate::AppError::new(format!("已存在相同 ID：{}", item.id)))
     }
 
     /// 草稿暂存（upsert）：新建行 `status=draft`；已存在行仅刷新 payload + updated_at，

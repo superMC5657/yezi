@@ -1,5 +1,5 @@
 /** 收录草稿表单编辑器：字段与文本态缓冲（别名 CSV / 平台 CSV / 多平台标识符）、归一与双档校验。 */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { DraftItem } from '../../services/custom';
 import type { LicenseAllowlistResult } from '../../services/api/catalog';
@@ -88,6 +88,8 @@ function focusFirstError(errors: PendingDraftErrors): void {
  * @param licenseGate 已预取的许可名单快照；未就绪时逐框校验按门禁关闭处理（不标 osi/gate，仍保留 required）。
  */
 export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlistResult | null) {
+  const revision = useRef(0);
+  const invalidate = useCallback(() => { revision.current += 1; }, []);
   const [form, setForm] = useState<DraftItem>(PENDING_EMPTY_DRAFT);
   const [text, setText] = useState<TextBuffers>({ aliases: '', platforms: 'windows', identifiers: '' });
   const [formErrors, setFormErrors] = useState<PendingDraftErrors>({});
@@ -104,6 +106,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
   );
 
   const loadIntoForm = useCallback((item: DraftItem) => {
+    invalidate();
     setForm({ ...item });
     setText({
       aliases: item.aliases.join(', '),
@@ -111,9 +114,10 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
       identifiers: stringifyIdentifiers(item.identifiers),
     });
     setFormErrors({});
-  }, []);
+  }, [invalidate]);
 
   const setField = <K extends keyof DraftItem>(key: K, value: DraftItem[K]) => {
+    invalidate();
     const next = { ...form, [key]: value };
     if (key === 'owner' || key === 'repo') {
       const owner = key === 'owner' ? String(value) : form.owner;
@@ -130,6 +134,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
   };
 
   const setTextField = (key: PendingTextField, value: string) => {
+    invalidate();
     const next = { ...text, [key]: value };
     setText(next);
     setFormErrors(validatePendingDraft(normalizeFormItem(form, next), 'submit', effectiveGate));
@@ -163,6 +168,8 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
   const expectedId = form.owner.trim() && form.repo.trim() ? canonicalDraftId(form.owner, form.repo) : '';
 
   return {
+    revision,
+    invalidate,
     form,
     aliasesText: text.aliases,
     platformsText: text.platforms,

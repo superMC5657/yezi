@@ -11,6 +11,7 @@ import {
   entryToCollectedSummary,
   itemToWire,
   type DraftEntry,
+  type DraftEntryWire,
   type DraftItem,
 } from '../../services/custom';
 import { isLocalLibraryStatus, rowAliasKeys } from '../selectors';
@@ -46,13 +47,13 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     const seq = ++reloadSeqRef.current;
     try {
       const wires = await tauriApi.listCustomApps(true);
-      if (seq !== reloadSeqRef.current) return;
+      if (seq !== reloadSeqRef.current) return null;
       setCustomApps(wires.map(entryFromWire));
       setMovedInIds((prev) => (prev.size === 0 ? prev : new Set<string>()));
-    } catch {
-      if (seq !== reloadSeqRef.current) return;
-      // 非 Tauri 预览/后端未就绪：保持 null，收录页按空列表渲染
-      setCustomApps(null);
+      return null;
+    } catch (error) {
+      // 读取失败不擦掉已确认或刚提交的记录。
+      return { error };
     }
   }, []);
 
@@ -105,17 +106,18 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     [reloadCustomApps],
   );
 
+  const writeDraftAndReload = useCallback(async (write: () => Promise<DraftEntryWire>) => {
+    const entry = entryFromWire(await write());
+    setCustomApps((entries) => [entry, ...(entries ?? []).filter((e) => e.id !== entry.id)]);
+    const refreshFailure = await reloadCustomApps();
+    window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
+    return { entry, refreshFailure };
+  }, [reloadCustomApps]);
+
   const handleSaveCustomApp = useCallback(
-    async (draft: DraftItem, sourceId: string | null) => {
-      const intent = sourceId === draft.id ? 'edit' : 'create';
-      const existing = intent === 'edit' ? customApps?.find((e) => e.id === draft.id) : undefined;
-      // 复制或更换仓库时，不将原仓库的扫描路径、发布方或统计值带到新条目。
-      const payload = intent === 'edit'
-        ? draft
-        : { ...draft, publishers: [], install_dirs: [], search_subdirs: [], stars: 0, forks: 0 };
-      await mutateAndReload(() => tauriApi.saveCustomApp(itemToWire(payload, existing?.item), intent));
-    },
-    [customApps, mutateAndReload],
+    (draft: DraftItem, sourceId: string | null) =>
+      writeDraftAndReload(() => tauriApi.saveCustomApp(itemToWire(draft), sourceId === draft.id ? 'edit' : 'create')),
+    [writeDraftAndReload],
   );
   const handleDeleteCustomApp = useCallback(
     (id: string) => mutateAndReload(() => tauriApi.deleteCustomApp(id)),
@@ -126,8 +128,8 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     [mutateAndReload],
   );
   const handleCollectLocalApp = useCallback(
-    (id: string) => mutateAndReload(() => tauriApi.collectLocalApp(id)),
-    [mutateAndReload],
+    (id: string) => writeDraftAndReload(() => tauriApi.collectLocalApp(id)),
+    [writeDraftAndReload],
   );
   const handleWithdrawSubmitted = useCallback(
     (id: string) => mutateAndReload(() => tauriApi.withdrawSubmitted(id)),

@@ -7,6 +7,7 @@ import { act, render, waitFor } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 import { tauriApi } from '../../services/api';
 import { itemToWire, type DraftEntryWire, type DraftItemWire } from '../../services/custom';
+import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
 import type { LicenseAllowlistResult } from '../../services/api/catalog';
 import { useCustomApps, type CustomAppsStore } from '../../app/hooks/useCustomApps';
 import { PendingView } from '../PendingView';
@@ -73,15 +74,22 @@ function installPendingBackend(
     listCustomApps: vi
       .spyOn(tauriApi, 'listCustomApps')
       .mockImplementation(async () => rows.map((r) => ({ ...r, item: { ...r.item } }))),
-    saveCustomApp: vi.spyOn(tauriApi, 'saveCustomApp').mockImplementation(async (item: DraftItemWire) => {
+    saveCustomApp: vi.spyOn(tauriApi, 'saveCustomApp').mockImplementation(async (item: DraftItemWire, intent) => {
       const existing = rows.find((r) => r.id === item.id);
       if (existing) {
-        existing.item = { ...item };
+        if (intent === 'create') throw new Error(DRAFT_ID_CONFLICT);
+        const { install_dirs, search_subdirs, publishers, stars, forks } = existing.item;
+        existing.item = intent === 'edit'
+          ? { ...item, install_dirs, search_subdirs, publishers, stars, forks }
+          : { ...item };
         return { ...existing };
       }
+      if (intent === 'edit') throw new Error('draft not found');
       const created: DraftEntryWire = {
         id: item.id,
-        item: { ...item },
+        item: intent === 'create'
+          ? { ...item, install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0 }
+          : { ...item },
         status: 'draft',
         pr_url: null,
         created_at: 0,

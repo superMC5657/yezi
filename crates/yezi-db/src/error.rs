@@ -6,6 +6,7 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum AppErrorKind {
     UnverifiedChecksum,
+    DraftIdConflict,
     Cancelled,
     InvalidInput,
     Database,
@@ -23,6 +24,9 @@ pub enum AppError {
 
     #[error("unverified-asset-required: 该资产未提供官方 SHA-256 校验清单，无法验证文件完整性，已默认拒绝安装。可在确认弹窗了解风险后显式继续，或改用带 checksums 清单的版本 ({asset_name})")]
     UnverifiedChecksum { app_id: String, asset_name: String },
+
+    #[error("draft-id-conflict: 已存在相同 ID：{0}")]
+    DraftIdConflict(String),
 
     /// 用户主动取消（下载被取消、安装/卸载向导被关闭或中止）；文案保持人类可读原样。
     #[error("{0}")]
@@ -71,6 +75,7 @@ impl AppError {
     pub fn kind(&self) -> AppErrorKind {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
+            Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
             Self::Cancelled(_) => AppErrorKind::Cancelled,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
             Self::Database(_) => AppErrorKind::Database,

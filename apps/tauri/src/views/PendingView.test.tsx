@@ -512,23 +512,38 @@ describe('PendingView 回归（自动派生 canonical id + duplicate 警告 + �
     fireEvent.click(screen.getByTestId('pending-duplicate'));
     fireEvent.change(screen.getByDisplayValue('b'), { target: { value: 'copy' } });
     fireEvent.click(screen.getByText('保存草稿'));
-    await waitFor(() => expect(backend.saveCustomApp).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'o/copy', install_dirs: [], publishers: [], search_subdirs: [] }), 'create',
-    ));
+    await waitFor(() => expect(backend.rows.find((r) => r.id === 'o/copy')?.item).toMatchObject({
+      install_dirs: [], publishers: [], search_subdirs: [],
+    }));
+    expect(backend.saveCustomApp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'o/copy' }), 'create',
+    );
   });
 
   it('新建时列表尚未看到的同名行由后端拒绝，保留表单', async () => {
     const onNotify = vi.fn();
     const { backend } = await renderPending({ onNotify });
-    backend.saveCustomApp.mockRejectedValueOnce(new Error('conflict'));
+    backend.saveCustomApp.mockRejectedValueOnce('draft-id-conflict: unique key');
     fireEvent.click(screen.getByText('新建草稿'));
     const [owner, repo] = screen.getAllByPlaceholderText('rustdesk');
     fireEvent.change(owner, { target: { value: 'Acme' } });
     fireEvent.change(repo, { target: { value: 'Tool' } });
     fireEvent.click(screen.getByText('保存草稿'));
-    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('conflict'), 'error'));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith('已存在相同 ID：acme/tool', 'warning'));
     expect(backend.saveCustomApp).toHaveBeenCalledWith(expect.objectContaining({ id: 'acme/tool' }), 'create');
     expect(screen.getByDisplayValue('Tool')).toBeTruthy();
+  });
+
+  it('新建时拒绝非 GitHub owner，不调用写入', async () => {
+    const onNotify = vi.fn();
+    const { backend } = await renderPending({ onNotify });
+    fireEvent.click(screen.getByText('新建草稿'));
+    const [owner, repo] = screen.getAllByPlaceholderText('rustdesk');
+    fireEvent.change(owner, { target: { value: 'gitlab:team' } });
+    fireEvent.change(repo, { target: { value: 'tool' } });
+    fireEvent.click(screen.getByText('保存草稿'));
+    expect(screen.getByTestId('pending-error-owner').textContent).toContain('仅支持 GitHub');
+    expect(backend.saveCustomApp).not.toHaveBeenCalled();
   });
 
   it('旧 storage key 兼容迁移读（sectionPrefs）', async () => {
@@ -1209,6 +1224,77 @@ describe('PendingView 富卡 stars/forks 取真值（pendingDraftToAppSummary）
   });
 });
 
+describe('PendingView 写入回执和延迟响应', () => {
+  const gate = { enabled: true, allowed: ['MIT'] };
+
+  it('已保存的草稿在收录失败时仍保留，提示明确区分两阶段', async () => {
+    const onNotify = vi.fn();
+    const { backend } = await renderPending({ entries: [draftEntry({ id: 'o/a' })], gate, onNotify });
+    backend.collectLocalApp.mockRejectedValueOnce('collect offline');
+    fireEvent.click(screen.getByText('o/a'));
+    fireEvent.change(screen.getByDisplayValue('Demo'), { target: { value: 'Saved before collect' } });
+    fireEvent.click(screen.getByTestId('pending-collect-local'));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('草稿已保存，但收录进本地失败'), 'error'));
+    expect(onNotify).not.toHaveBeenCalledWith(expect.anything(), 'success');
+    expect(screen.getByDisplayValue('Saved before collect')).toBeTruthy();
+    expect(backend.rows[0]).toMatchObject({ status: 'draft', item: { name: 'Saved before collect' } });
+  });
+
+  it('收录已提交而重拉失败时，保留收录行和列表，提示刷新失败', async () => {
+    const onNotify = vi.fn();
+    const { backend, store } = await renderPending({
+      entries: [draftEntry({ id: 'o/a' }), draftEntry({ id: 'o/b' })], gate, onNotify,
+    });
+    backend.listCustomApps.mockImplementationOnce(backend.listCustomApps.getMockImplementation()!)
+      .mockRejectedValueOnce('list offline');
+    fireEvent.click(screen.getByText('o/a'));
+    fireEvent.click(screen.getByTestId('pending-collect-local'));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('列表刷新失败'), 'warning'));
+    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'warning');
+    expect(onNotify).not.toHaveBeenCalledWith(expect.anything(), 'success');
+    expect(store().customAppEntries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'o/a', status: 'collected' }),
+      expect.objectContaining({ id: 'o/b', status: 'draft' }),
+    ]));
+    expect(screen.getByTestId('pending-card-preview')).toBeTruthy();
+  });
+
+  it.each(['save', 'collect'] as const)('A 的 %s 延迟完成时，不改变 B 的未保存表单', async (action) => {
+    const onNotify = vi.fn();
+    const a = draftEntry({ id: 'o/a' });
+    const b = draftEntry({ id: 'o/b' });
+    b.item.name = 'Second item';
+    const { backend } = await renderPending({ entries: [a, b], gate, onNotify });
+    let finish!: () => void;
+    const delayed = new Promise<void>((resolve) => { finish = resolve; });
+    if (action === 'save') {
+      const save = backend.saveCustomApp.getMockImplementation()!;
+      backend.saveCustomApp.mockImplementationOnce(async (...args) => {
+        await delayed;
+        return save(...args);
+      });
+    } else {
+      const collect = backend.collectLocalApp.getMockImplementation()!;
+      backend.collectLocalApp.mockImplementationOnce(async (...args) => {
+        await delayed;
+        return collect(...args);
+      });
+    }
+    fireEvent.click(screen.getByText('o/a'));
+    fireEvent.change(screen.getByDisplayValue('Demo'), { target: { value: 'First saved' } });
+    if (action === 'save') fireEvent.click(screen.getByText('保存草稿'));
+    else fireEvent.click(screen.getByTestId('pending-collect-local'));
+    await waitFor(() => expect(action === 'save' ? backend.saveCustomApp : backend.collectLocalApp).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('o/b'));
+    fireEvent.change(screen.getByDisplayValue('Second item'), { target: { value: 'Keep unsaved B' } });
+    await act(async () => finish());
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'success'));
+    expect(screen.getByDisplayValue('Keep unsaved B')).toBeTruthy();
+    expect(backend.rows.find((row) => row.id === 'o/b')?.item.name).toBe('Second item');
+    expect(backend.rows.find((row) => row.id === 'o/a')?.item.name).toBe('First saved');
+  });
+});
+
 describe('PendingView 保存类回调失败路径', () => {
   it('onSave reject 时 toast 报错且停留编辑态可重试', async () => {
     await i18n.changeLanguage('zh-CN');
@@ -1346,19 +1432,20 @@ describe("PendingView 草稿编辑直点收录进本地（自动落盘最新表�
   it("修改表单参数后直接点击收录进本地：先调用 onSave 持久化最新配置再调用 onCollectLocal", async () => {
     await i18n.changeLanguage("zh-CN");
     const callOrder: string[] = [];
-    const onSave = vi.fn(async () => {
-      callOrder.push("save");
-    });
-    const onCollectLocal = vi.fn(async () => {
-      callOrder.push("collect");
-    });
     const entry = draftEntry({ id: "o/a" });
     entry.item.license = "OpenSource"; // 初始为未通过严格校验的占位协议
 
-    await renderPending({
-      entries: [entry],
-      gate: gateProvider,
-      api: { saveCustomApp: onSave, collectLocalApp: onCollectLocal },
+    const { backend } = await renderPending({ entries: [entry], gate: gateProvider });
+    const { saveCustomApp: onSave, collectLocalApp: onCollectLocal } = backend;
+    const save = onSave.getMockImplementation()!;
+    const collect = onCollectLocal.getMockImplementation()!;
+    onSave.mockImplementationOnce(async (...args) => {
+      callOrder.push("save");
+      return save(...args);
+    });
+    onCollectLocal.mockImplementationOnce(async (...args) => {
+      callOrder.push("collect");
+      return collect(...args);
     });
     fireEvent.click(screen.getByText("o/a"));
 

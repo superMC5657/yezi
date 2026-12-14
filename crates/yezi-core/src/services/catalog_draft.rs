@@ -59,7 +59,7 @@ pub(super) async fn move_in_to_draft(
     super::catalog_custom::write_custom_draft(
         state,
         build_draft(app, remote),
-        super::DraftWrite::Create,
+        super::DraftWrite::MoveIn,
     )
 }
 

@@ -1,6 +1,7 @@
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
 import type { AppSummary } from '../../types';
+import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
 import { parseCanonicalCoord } from '../../services/normalizeId';
 import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 import { PROJECT_CONFIG, parseLicenseGate } from '../../config/projectConfig';
@@ -130,30 +131,46 @@ export function handleMoveInToDraft(a: InvokeArgs): DraftEntryWire {
       p, p === 'windows' ? candidates.map(value => value + '.exe') : [...candidates],
     ])),
   };
-  return handleSaveCustomApp({ item, intent: 'create' });
+  return persistCustomApp(item, 'move-in');
 }
 
-/** 新建行 `status=draft`；已存在行只刷新 payload（`status` / `pr_url` 保持），`is_verified` 恒为 false。 */
 export function handleSaveCustomApp(a: InvokeArgs): DraftEntryWire {
   warnUnknownArgs(['item', 'intent'], a, 'handleSaveCustomApp');
   const item = a['item'] as DraftItemWire | undefined;
   if (!item || typeof item.id !== 'string' || !item.id) throw new Error('demo: invalid custom app payload');
+  const intent = a['intent'];
+  if (intent !== undefined && intent !== null && intent !== 'create' && intent !== 'edit') {
+    throw new Error('demo: invalid draft write intent');
+  }
+  return persistCustomApp(item, intent ?? undefined);
+}
+
+/** 模拟持久层的编辑/创建规则；旧调用不传入意图，仍保留 upsert。 */
+function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'move-in'): DraftEntryWire {
   const key = item.id.toLowerCase();
   const list = load();
   const existing = list.find((e) => e.id.toLowerCase() === key);
   const t = nowSecs();
+  let payload = { ...item, id: key, is_verified: false };
+  if (intent === 'edit') {
+    if (!existing) throw new Error(`草稿不存在: ${key}`);
+    const { install_dirs, search_subdirs, publishers, stars, forks } = existing.item;
+    payload = { ...payload, install_dirs, search_subdirs, publishers, stars, forks };
+  } else if (intent) {
+    if (existing) throw new Error(`${DRAFT_ID_CONFLICT} 已存在相同 ID：${key}`);
+    if (intent === 'create') {
+      payload = { ...payload, install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0 };
+    }
+  }
   if (existing) {
-    if (a['intent'] === 'create') throw new Error(`已存在相同 ID：${key}`);
-    const { install_dirs, search_subdirs, publishers } = existing.item;
-    const scan = a['intent'] === 'edit' ? { install_dirs, search_subdirs, publishers } : {};
-    existing.item = { ...item, ...scan, id: key, is_verified: false };
+    existing.item = payload;
     existing.updated_at = t;
     persist();
     return snapshot(existing);
   }
   const created: DraftEntryWire = {
     id: key,
-    item: { ...item, id: key, is_verified: false },
+    item: payload,
     status: 'draft',
     pr_url: null,
     created_at: t,
