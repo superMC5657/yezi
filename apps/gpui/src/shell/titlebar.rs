@@ -436,7 +436,11 @@ impl TitleBar {
         }
     }
 
-    fn render_history_popover(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
+    fn render_history_popover(
+        &self,
+        panel_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Deferred> {
         if !self.is_dropdown_open
             || self.search_history.is_empty()
             || !self.draft_query.trim().is_empty()
@@ -457,6 +461,8 @@ impl TitleBar {
                 let remove_title: SharedString = t(locale, "titlebar.delete_history_item").into();
                 h_flex()
                     .id(("search-history-chip", ix))
+                    .min_w_0()
+                    .max_w_full()
                     .items_center()
                     .gap(px(6.0))
                     .pl(px(8.0))
@@ -470,19 +476,17 @@ impl TitleBar {
                     .text_size(theme.typography.sm)
                     .cursor_pointer()
                     .hover(|s| s.border_color(palette.border_highlight))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.select_history_item(&item_select, window, cx);
                     }))
-                    .child(div().child(item.clone()))
+                    .child(div().min_w_0().truncate().child(item.clone()))
                     .child(
                         div()
                             .id(("search-history-remove", ix))
+                            .debug_selector(|| format!("search-history-remove-{ix}"))
                             .size(px(16.0))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -492,10 +496,6 @@ impl TitleBar {
                             .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(remove_title.clone()).build(window, cx)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -509,6 +509,7 @@ impl TitleBar {
         let clear_tip: SharedString = t(locale, "titlebar.clear_history_tooltip").into();
         let panel = v_flex()
             .id("search-history-popover")
+            .debug_selector(|| "search-history-popover".into())
             .w(theme.space(640.0))
             .max_w(theme.space(640.0))
             .p(px(8.0))
@@ -518,9 +519,10 @@ impl TitleBar {
             .border_color(palette.shadow_modal_ring)
             .bg(palette.bg_card)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                // Keep focus on the input without interrupting GPUI's click sequence.
                 window.prevent_default();
-                cx.stop_propagation();
             })
             .child(
                 h_flex()
@@ -556,10 +558,6 @@ impl TitleBar {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(clear_tip.clone()).build(window, cx)
                             })
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.clear_history(cx);
@@ -567,7 +565,15 @@ impl TitleBar {
                             .child(t(locale, "titlebar.clear_all").to_string()),
                     ),
             )
-            .child(h_flex().flex_wrap().gap(px(6.0)).children(chips));
+            .child(h_flex().flex_wrap().gap(px(6.0)).children(chips))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| panel_bounds.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         Some(
             deferred(
@@ -653,7 +659,8 @@ impl Render for TitleBar {
         let locale = Locale::current(cx);
         self.sync_placeholder_if_locale_changed(locale, window, cx);
 
-        let history_popover = self.render_history_popover(cx);
+        let history_bounds = Rc::new(Cell::new(None));
+        let history_popover = self.render_history_popover(Rc::clone(&history_bounds), cx);
         let search_focused = self
             .search_input
             .read(cx)
@@ -810,12 +817,20 @@ impl Render for TitleBar {
                     .on_action(cx.listener(|this, _: &EscapeSearch, window, cx| {
                         this.escape_search(window, cx);
                     }))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.is_dropdown_open {
-                            this.is_dropdown_open = false;
-                            cx.notify();
-                        }
-                    }))
+                    .on_mouse_down_out(cx.listener(
+                        move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            // The deferred menu lies outside the input wrapper, but clicks
+                            // inside it should not dismiss the menu before the click lands.
+                            if this.is_dropdown_open
+                                && !history_bounds
+                                    .get()
+                                    .is_some_and(|bounds| bounds.contains(&event.position))
+                            {
+                                this.is_dropdown_open = false;
+                                cx.notify();
+                            }
+                        },
+                    ))
                     .child(
                         h_flex()
                             .id("titlebar-search-box")
@@ -1302,6 +1317,77 @@ mod tests {
                 "Ctrl/Cmd+K must defer to modal focus trap when a modal is open"
             );
         });
+    }
+
+    #[gpui::test]
+    fn long_search_history_keeps_its_remove_button_inside_the_popover(cx: &mut TestAppContext) {
+        let (titlebar, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let titlebar = cx.new(|cx| TitleBar::new(store, window, cx));
+                    slot = Some(titlebar.clone());
+                    cx.new(|cx| Root::new(titlebar, window, cx))
+                })
+                .unwrap();
+            (slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let long_query = format!(
+            "https://example.invalid/{}",
+            "long-project-name-".repeat(25)
+        );
+        for (width, scale, locale) in [
+            (1120., theme::UiScale::Scale150, Locale::EnUs),
+            (2560., theme::UiScale::Scale100, Locale::ZhCn),
+        ] {
+            vcx.simulate_resize(size(px(width), px(720.)));
+            vcx.update(|window, cx| {
+                Locale::set(cx, locale);
+                theme::set_ui_scale(scale, Some(window), cx);
+                theme::set_font_scale(theme::FontScale::Large, Some(window), cx);
+                titlebar.update(cx, |bar, cx| {
+                    bar.set_search_history_for_test(vec![long_query.clone(), "short".into()], cx);
+                    bar.focus_search(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let panel = vcx.debug_bounds("search-history-popover").unwrap();
+            let remove = vcx.debug_bounds("search-history-remove-0").unwrap();
+            assert!(
+                panel.contains(&remove.center())
+                    && remove.left() >= panel.left()
+                    && remove.right() <= panel.right()
+                    && remove.right() <= px(width),
+                "at width {width}, remove control {remove:?} is outside panel {panel:?}",
+            );
+            vcx.simulate_mouse_down(remove.center(), MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_up(
+                gpui::point(panel.left(), panel.top()),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            assert_eq!(
+                titlebar.read_with(&vcx, |bar, _| bar.search_history().len()),
+                2
+            );
+            vcx.simulate_click(remove.center(), Modifiers::none());
+            titlebar.read_with(&vcx, |bar, _| {
+                assert_eq!(bar.search_history(), &["short".to_owned()]);
+                assert!(
+                    bar.is_dropdown_open(),
+                    "delete must not select the long query"
+                );
+            });
+            vcx.simulate_click(gpui::point(px(width / 2.), px(650.)), Modifiers::none());
+            assert!(!titlebar.read_with(&vcx, |bar, _| bar.is_dropdown_open()));
+        }
     }
 
     #[gpui::test]
