@@ -1,8 +1,6 @@
 //! `AppDetailModal` 可折叠构建资产抽屉：默认收起，经操作栏「资产 N」展开；
 //! 按宿主 OS/Arch 相关度排序，独立滚动并支持切换选用、单资产直下与外链直达。
 
-use crate::assets::YeziIcon;
-use crate::components::{CountBadge, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{render_vertical_scrollbar, AppDetailModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -15,7 +13,8 @@ use gpui::{
     Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use yezi_core::models::ReleaseAsset;
 
 /// 按宿主环境排序后的构建资产快照。
@@ -118,9 +117,9 @@ pub(crate) fn prepare_sorted_assets_for_host(
 }
 
 pub fn render_asset_list(
-    app_id: &str,
     sorted: &SortedAssetsResult,
     show_all_assets: bool,
+    is_busy: bool,
     scroll_handle: &ScrollHandle,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
@@ -138,6 +137,7 @@ pub fn render_asset_list(
         .as_ref()
         .map(|a| a.name.as_str())
         .unwrap_or("");
+    let success_colors = NoticeTone::Success.colors(palette);
 
     let total = sorted.all_sorted.len();
     let rows: Vec<AnyElement> = sorted
@@ -147,17 +147,15 @@ pub fn render_asset_list(
         .map(|(ix, asset)| {
             let is_selected = asset.name == primary_name;
             let name_for_select = asset.name.clone();
-            let name_for_dl = asset.name.clone();
             let direct_url = asset.download_url.clone();
-            let app_id_owned = app_id.to_string();
-            let sha_prefix: Option<String> = asset
+            let sha_prefix: Option<(String, String)> = asset
                 .sha256
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| {
                     let short: String = s.chars().take(10).collect();
-                    format!("SHA-256: {short}...")
+                    (format!("SHA-256: {short}..."), s.to_string())
                 });
 
             let meta_line = t_args(
@@ -174,9 +172,8 @@ pub fn render_asset_list(
             h_flex()
                 .id(("detail-asset-row", ix))
                 .w_full()
-                .pl(px(16.0))
-                .pr(px(22.0))
-                .py(px(10.0))
+                .px(px(20.0))
+                .py(px(12.0))
                 .gap(px(12.0))
                 .items_center()
                 .justify_between()
@@ -192,20 +189,28 @@ pub fn render_asset_list(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .flex_wrap()
                                 .child(
                                     div()
                                         .truncate()
                                         .text_color(palette.text_primary)
-                                        .text_size(theme.typography.sm)
+                                        .text_size(theme.typography.base)
                                         .font_weight(FONT_WEIGHT_MEDIUM)
                                         .child(asset.name.clone()),
                                 )
                                 .when(is_selected, |row| {
                                     row.child(
-                                        StatusTag::new(t(locale, "detail.asset_current"))
-                                            .tone(NoticeTone::Success),
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(theme.radii.xs)
+                                            .bg(success_colors.background)
+                                            .text_color(success_colors.text)
+                                            .text_size(theme.typography.xs)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .child(t(locale, "detail.asset_current")),
                                     )
                                 }),
                         )
@@ -221,69 +226,88 @@ pub fn render_asset_list(
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(6.0))
-                        .when_some(sha_prefix, |row, sha_txt| {
+                        .when_some(sha_prefix, |row, (sha_txt, full_sha)| {
+                            let tip: SharedString = t_args(
+                                locale,
+                                "detail.asset_sha_title",
+                                &[("sha", full_sha.as_str())],
+                            )
+                            .into();
                             row.child(
                                 div()
-                                    .max_w(px(130.0))
+                                    .id(("detail-asset-sha", ix))
+                                    .max_w(px(120.0))
                                     .truncate()
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(theme.radii.xs)
                                     .bg(palette.bg_fill_control)
-                                    .text_color(palette.text_tertiary)
+                                    .text_color(palette.text_primary)
                                     .text_size(theme.typography.xs)
                                     .font_family(theme.mono_font_family.clone())
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
                                     .child(sha_txt),
                             )
                         })
-                        .child({
-                            let mut select_btn = Button::new(("detail-asset-select", ix))
-                                .xsmall()
-                                .min_w(px(52.0))
-                                .label(SharedString::from(if is_selected {
-                                    t(locale, "detail.asset_selected")
-                                } else {
-                                    t(locale, "detail.asset_select")
+                        .child(if is_selected {
+                            let tip: SharedString = t(locale, "detail.asset_selected_title").into();
+                            h_flex()
+                                .id(("detail-asset-select", ix))
+                                .h(px(28.0))
+                                .min_w(px(56.0))
+                                .px(px(10.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme.radii.sm)
+                                .bg(palette.bg_fill_control)
+                                .text_color(palette.text_primary)
+                                .text_size(theme.typography.sm)
+                                .font_weight(FONT_WEIGHT_MEDIUM)
+                                .when(is_busy, |d| d.opacity(0.5).cursor_default())
+                                .when(!is_busy, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(palette.bg_fill_control_hover))
+                                })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !is_busy {
+                                        this.select_asset(name_for_select.clone(), cx);
+                                    }
                                 }))
+                                .child(t(locale, "detail.asset_selected"))
+                                .into_any_element()
+                        } else {
+                            Button::new(("detail-asset-select", ix))
+                                .secondary()
+                                .small()
+                                .h(px(28.0))
+                                .min_w(px(56.0))
+                                .disabled(is_busy)
+                                .label(SharedString::from(t(locale, "detail.asset_select")))
+                                .tooltip(SharedString::from(t(locale, "detail.asset_select_title")))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_asset(name_for_select.clone(), cx);
-                                }));
-                            select_btn = if is_selected {
-                                select_btn.primary()
-                            } else {
-                                select_btn.secondary()
-                            };
-                            select_btn
+                                }))
+                                .into_any_element()
                         })
-                        .child(
-                            Button::new(("detail-asset-download", ix))
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .icon(Icon::new(YeziIcon::Download).size(px(13.0)))
-                                .tooltip(SharedString::from(t(
-                                    locale,
-                                    "detail.install.download_only_title",
-                                )))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.app_store().update(cx, |s, cx| {
-                                        s.download_asset_only(
-                                            &app_id_owned,
-                                            Some(name_for_dl.clone()),
-                                            cx,
-                                        );
-                                    });
-                                })),
-                        )
                         .when(!direct_url.trim().is_empty(), |row| {
                             row.child(
                                 Button::new(("detail-asset-direct", ix))
                                     .secondary()
-                                    .xsmall()
+                                    .small()
+                                    .h(px(28.0))
+                                    .min_w(px(56.0))
                                     .label(SharedString::from(t(
                                         locale,
                                         "detail.asset_direct_link",
+                                    )))
+                                    .tooltip(SharedString::from(t(
+                                        locale,
+                                        "detail.asset_download_title",
                                     )))
                                     .on_click(move |_, _, cx| {
                                         crate::utils::external::open_external_url_in_background(
@@ -303,36 +327,29 @@ pub fn render_asset_list(
         .rounded(theme.radii.lg)
         .border_1()
         .border_color(palette.border_subtle)
-        .bg(palette.card_bg_subtle)
+        .bg(palette.bg_card)
         .overflow_hidden()
         .child(
             h_flex()
                 .w_full()
-                .pl(px(16.0))
-                .pr(px(22.0))
-                .py(px(10.0))
+                .px(px(16.0))
+                .py(px(12.0))
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_color(palette.text_primary)
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                .child(t(locale, "detail.assets_title")),
-                        )
-                        .child(CountBadge::new(sorted.all_sorted.len())),
+                    div()
+                        .text_color(palette.text_primary)
+                        .text_size(theme.typography.md)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .child(t(locale, "detail.assets_title")),
                 )
                 .child(
                     div()
                         .text_color(palette.text_tertiary)
-                        .text_size(theme.typography.xs)
+                        .text_size(theme.typography.sm)
                         .child(t_args(
                             locale,
                             "detail.asset_host_match",
@@ -344,7 +361,7 @@ pub fn render_asset_list(
             v_flex()
                 .relative()
                 .w_full()
-                .max_h(px(210.0))
+                .max_h(px(200.0))
                 .overflow_hidden()
                 .child(
                     div()

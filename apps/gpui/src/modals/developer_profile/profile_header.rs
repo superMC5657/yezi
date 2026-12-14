@@ -1,25 +1,30 @@
-//! `DeveloperProfileModal` 头部档案：头像、账户角色、OAuth 关注/取关、离线降级横幅与语言分布条。
+//! `DeveloperProfileModal` 头部档案：72px 头像、账户角色、OAuth 关注/取关、离线降级横幅与语言分布条
+//! （1:1 对齐 Tauri `ProfileHeader.tsx`）。
 
 use crate::assets::YeziIcon;
-use crate::components::{CachedAvatar, InlineNotice, StatusBanner, StatusTag};
+use crate::components::{format_stars, CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, Locale};
 use crate::modals::developer_profile::model::{
     account_role_i18n_key, compute_language_breakdown, compute_total_stars,
     is_followable_account_type,
 };
 use crate::modals::developer_profile::DeveloperProfileModal;
+use crate::modals::modal_icon_button;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::resolve_external_homepage_url;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use yezi_core::models::{DeveloperProfile, GitHubAccountType};
 
 pub struct FollowUiState<'a> {
     pub is_logged_in: bool,
+    pub is_self: bool,
     pub missing_org_scope: bool,
     pub is_following: bool,
     pub checking: bool,
@@ -47,10 +52,53 @@ fn normalize_blog_url(raw: &str) -> Option<String> {
     resolve_external_homepage_url(Some(&candidate), "")
 }
 
+fn render_role_tag(
+    account_type: GitHubAccountType,
+    label: &str,
+    theme: &YeziTheme,
+) -> AnyElement {
+    let palette = &theme.palette;
+    let base = h_flex()
+        .flex_shrink_0()
+        .h(px(18.0))
+        .px(px(6.0))
+        .items_center()
+        .rounded(theme.radii.xs)
+        .text_size(theme.typography.xs)
+        .font_weight(FONT_WEIGHT_MEDIUM);
+    match account_type {
+        GitHubAccountType::Bot => base
+            .bg(palette.bg_fill_control)
+            .text_color(palette.text_tertiary)
+            .font_family(theme.mono_font_family.clone())
+            .child(label.to_string())
+            .into_any_element(),
+        GitHubAccountType::Mannequin => base
+            .bg(transparent_black())
+            .border_1()
+            .border_dashed()
+            .border_color(palette.border_default)
+            .text_color(palette.text_tertiary)
+            .child(label.to_string())
+            .into_any_element(),
+        GitHubAccountType::Enterprise => base
+            .bg(palette.bg_fill_control)
+            .border_1()
+            .border_color(palette.border_highlight)
+            .text_color(palette.text_primary)
+            .child(label.to_string())
+            .into_any_element(),
+        _ => base
+            .bg(palette.bg_fill_control)
+            .text_color(palette.text_tertiary)
+            .child(label.to_string())
+            .into_any_element(),
+    }
+}
+
 pub fn render_profile_header(
     profile: &DeveloperProfile,
     follow: FollowUiState<'_>,
-    selected_lang: Option<&str>,
     cx: &mut Context<DeveloperProfileModal>,
 ) -> AnyElement {
     let locale = Locale::current(cx);
@@ -59,14 +107,23 @@ pub fn render_profile_header(
 
     let total_stars = compute_total_stars(&profile.repos);
     let lang_segments = compute_language_breakdown(&profile.repos, 5);
-    let blog_url = profile.blog.as_deref().and_then(normalize_blog_url);
+    let raw_blog = profile
+        .blog
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let blog_url = raw_blog.as_deref().and_then(normalize_blog_url);
     let is_offline = profile.is_offline_fallback;
     let role_key = account_role_i18n_key(profile.account_type);
-    let show_follow = is_followable_account_type(profile.account_type);
+    let is_followable = is_followable_account_type(profile.account_type);
+    let show_follow = is_followable && !follow.is_self;
     let is_org = profile.account_type == GitHubAccountType::Organization;
     let follow_interactive = follow.is_logged_in && !is_offline && !follow.missing_org_scope;
-    let follow_disabled =
-        follow.checking || follow.pending || (follow.is_logged_in && !follow_interactive);
+    let follow_disabled = !follow.is_logged_in
+        || follow.checking
+        || follow.pending
+        || !follow_interactive;
 
     let follow_tip: SharedString = if !follow.is_logged_in {
         t(locale, "developer_profile.follow_login_hint").into()
@@ -91,30 +148,41 @@ pub fn render_profile_header(
         .unwrap_or(&profile.login)
         .to_string();
 
-    v_flex()
+    let show_followers_stat = !is_offline && is_followable;
+    let show_stars_stat = total_stars > 0;
+
+    let divider = || {
+        div()
+            .w(px(1.0))
+            .h(px(12.0))
+            .bg(palette.border_subtle)
+            .flex_shrink_0()
+    };
+
+    div()
+        .relative()
         .w_full()
         .px(px(20.0))
         .py(px(16.0))
-        .gap(px(12.0))
-        .when(is_offline, |col| {
-            col.child(
-                StatusBanner::new(
-                    NoticeTone::Warning,
-                    t(locale, "developer_profile.offline_notice"),
-                )
-                .icon(YeziIcon::WifiOff),
-            )
-        })
         .child(
             h_flex()
                 .w_full()
+                .pr(px(40.0))
                 .items_start()
                 .gap(px(16.0))
                 .child(
-                    CachedAvatar::new(profile.login.clone(), px(68.0)).maybe_src_url(
-                        (!profile.avatar_url.trim().is_empty())
-                            .then_some(profile.avatar_url.as_str()),
-                    ),
+                    div()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .overflow_hidden()
+                        .flex_shrink_0()
+                        .child(
+                            CachedAvatar::new(profile.login.clone(), px(72.0)).maybe_src_url(
+                                (!profile.avatar_url.trim().is_empty())
+                                    .then_some(profile.avatar_url.as_str()),
+                            ),
+                        ),
                 )
                 .child(
                     v_flex()
@@ -130,7 +198,7 @@ pub fn render_profile_header(
                                 .flex_wrap()
                                 .child(
                                     h_flex()
-                                        .items_center()
+                                        .items_baseline()
                                         .gap(px(8.0))
                                         .flex_wrap()
                                         .child(
@@ -143,11 +211,15 @@ pub fn render_profile_header(
                                         .child(
                                             div()
                                                 .text_color(palette.text_tertiary)
-                                                .text_size(theme.typography.sm)
+                                                .text_size(theme.typography.base)
                                                 .child(format!("@{}", profile.login)),
                                         )
                                         .when_some(role_key, |row, key| {
-                                            row.child(StatusTag::new(t(locale, key)))
+                                            row.child(render_role_tag(
+                                                profile.account_type,
+                                                t(locale, key),
+                                                theme,
+                                            ))
                                         }),
                                 )
                                 .child(
@@ -163,6 +235,7 @@ pub fn render_profile_header(
                                                 };
                                             let btn = Button::new("dev-profile-follow-btn")
                                                 .small()
+                                                .h(px(28.0))
                                                 .disabled(follow_disabled)
                                                 .icon(
                                                     Icon::new(
@@ -173,7 +246,7 @@ pub fn render_profile_header(
                                                             YeziIcon::UserPlus
                                                         },
                                                     )
-                                                    .size(px(13.0)),
+                                                    .size(px(12.0)),
                                                 )
                                                 .label(label)
                                                 .tooltip(follow_tip)
@@ -194,30 +267,22 @@ pub fn render_profile_header(
                                                 Button::new("dev-profile-open-github")
                                                     .secondary()
                                                     .small()
-                                                    .icon(
-                                                        Icon::new(YeziIcon::ExternalLink)
-                                                            .size(px(12.0)),
+                                                    .h(px(28.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap(px(5.0))
+                                                            .child("GitHub")
+                                                            .child(
+                                                                Icon::new(YeziIcon::ExternalLink)
+                                                                    .size(px(12.0)),
+                                                            ),
                                                     )
-                                                    .label("GitHub")
                                                     .on_click(move |_, _, cx| {
                                                         crate::utils::external::open_external_url_in_background(&url, cx);
                                                     }),
                                             )
-                                        })
-                                        .child(
-                                            Button::new("dev-profile-close-btn")
-                                                .ghost()
-                                                .xsmall()
-                                                .compact()
-                                                .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                                                .tooltip(SharedString::from(t(
-                                                    locale,
-                                                    "developer_profile.close",
-                                                )))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.close(cx);
-                                                })),
-                                        ),
+                                        }),
                                 ),
                         )
                         .when_some(
@@ -230,19 +295,21 @@ pub fn render_profile_header(
                                 col.child(
                                     div()
                                         .text_color(palette.text_secondary)
-                                        .text_size(theme.typography.sm)
-                                        .line_height(relative(1.45))
+                                        .text_size(theme.typography.base)
+                                        .line_height(relative(1.5))
+                                        .line_clamp(2)
+                                        .overflow_hidden()
                                         .child(bio.to_string()),
                                 )
                             },
                         )
                         .child(
-                            // 公司 / 地点 / 博客 + 统计指标
+                            // 公司 / 地点 / 博客
                             h_flex()
                                 .items_center()
                                 .gap(px(12.0))
                                 .flex_wrap()
-                                .text_size(theme.typography.xs)
+                                .text_size(theme.typography.sm)
                                 .text_color(palette.text_tertiary)
                                 .when_some(
                                     profile.company.as_deref().filter(|s| !s.trim().is_empty()),
@@ -270,175 +337,186 @@ pub fn render_profile_header(
                                         )
                                     },
                                 )
-                                .when_some(blog_url, |row, blog| {
-                                    let disp = blog.clone();
+                                .when_some(blog_url.zip(raw_blog), |row, (url, disp)| {
                                     row.child(
-                                        div()
+                                        h_flex()
                                             .id("dev-profile-blog-link")
-                                            .flex()
                                             .items_center()
                                             .gap(px(4.0))
+                                            .text_color(palette.text_secondary)
                                             .cursor_pointer()
-                                            .hover(|s| s.text_color(palette.text_primary))
+                                            .hover(|s| {
+                                                s.text_color(palette.text_primary).underline()
+                                            })
                                             .on_click(move |_, _, cx| {
-                                                crate::utils::external::open_external_url_in_background(&blog, cx);
+                                                crate::utils::external::open_external_url_in_background(&url, cx);
                                             })
                                             .child(Icon::new(YeziIcon::Link).size(px(12.0)))
-                                            .child(disp),
+                                            .child(div().max_w(px(240.0)).truncate().child(disp)),
                                     )
                                 }),
                         )
                         .child(
+                            // 3 项统计栏：Repos · Followers（按条件）· Total Stars（按条件）
                             h_flex()
                                 .items_center()
-                                .gap(px(14.0))
+                                .gap(px(16.0))
                                 .flex_wrap()
-                                .text_size(theme.typography.xs)
-                                .text_color(palette.text_secondary)
                                 .child(stat_chip(
-                                    profile.public_repos,
+                                    profile.public_repos.to_string(),
                                     t(locale, "developer_profile.stat_repos"),
-                                    palette.text_primary,
+                                    theme,
                                 ))
-                                .child(stat_chip(
-                                    display_followers,
-                                    t(locale, "developer_profile.stat_followers"),
-                                    palette.text_primary,
-                                ))
-                                .child(stat_chip(
-                                    profile.following,
-                                    t(locale, "modal_copy.stat_following"),
-                                    palette.text_primary,
-                                ))
-                                .child(stat_chip(
-                                    total_stars,
-                                    t(locale, "developer_profile.stat_stars"),
-                                    palette.text_primary,
-                                )),
+                                .when(show_followers_stat, |row| {
+                                    row.child(divider()).child(stat_chip(
+                                        display_followers.to_string(),
+                                        t(locale, "developer_profile.stat_followers"),
+                                        theme,
+                                    ))
+                                })
+                                .when(show_stars_stat, |row| {
+                                    row.child(divider()).child(stat_chip(
+                                        format_stars(total_stars),
+                                        t(locale, "developer_profile.stat_stars"),
+                                        theme,
+                                    ))
+                                }),
                         )
+                        .when(is_offline, |col| {
+                            col.child(
+                                StatusBanner::new(
+                                    NoticeTone::Warning,
+                                    t(locale, "developer_profile.offline_notice"),
+                                )
+                                .icon(YeziIcon::WifiOff),
+                            )
+                        })
                         .when_some(follow.error, |col, err| {
                             col.child(InlineNotice::new(NoticeTone::Error, err.to_string()))
+                        })
+                        .when(!lang_segments.is_empty(), |col| {
+                            let total_count: usize = lang_segments.iter().map(|s| s.count).sum();
+                            let bar_segments: Vec<AnyElement> = lang_segments
+                                .iter()
+                                .enumerate()
+                                .map(|(ix, seg)| {
+                                    let frac = if total_count > 0 {
+                                        (seg.count as f32 / total_count as f32).max(0.03)
+                                    } else {
+                                        0.0
+                                    };
+                                    let color = seg.color.unwrap_or(palette.border_highlight);
+                                    div()
+                                        .id(("dev-lang-bar-seg", ix))
+                                        .h_full()
+                                        .flex_grow(1.0)
+                                        .w(relative(frac))
+                                        .bg(color)
+                                        .into_any_element()
+                                })
+                                .collect();
+
+                            let legend_items: Vec<AnyElement> = lang_segments
+                                .iter()
+                                .enumerate()
+                                .map(|(ix, seg)| {
+                                    let label = seg.language.clone().unwrap_or_else(|| {
+                                        t(locale, "developer_profile.lang_other").to_string()
+                                    });
+                                    let color = seg.color.unwrap_or(palette.text_tertiary);
+                                    h_flex()
+                                        .id(("dev-lang-legend", ix))
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(theme.typography.xs)
+                                        .child(div().size(px(7.0)).rounded_full().bg(color))
+                                        .child(
+                                            div()
+                                                .text_color(palette.text_secondary)
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(palette.text_tertiary)
+                                                .font_features(
+                                                    crate::components::count_badge::tabular_nums(),
+                                                )
+                                                .child(format!("{}%", seg.percent)),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect();
+
+                            col.child(
+                                v_flex()
+                                    .w_full()
+                                    .mt(px(4.0))
+                                    .gap(px(6.0))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .h(px(4.0))
+                                            .rounded(theme.radii.pill)
+                                            .overflow_hidden()
+                                            .bg(palette.bg_input)
+                                            .gap(px(1.0))
+                                            .children(bar_segments),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .flex_wrap()
+                                            .gap(px(12.0))
+                                            .children(legend_items),
+                                    ),
+                            )
                         }),
                 ),
         )
-        .when(!lang_segments.is_empty(), |col| {
-            let total_count: usize = lang_segments.iter().map(|s| s.count).sum();
-            let bar_segments: Vec<AnyElement> = lang_segments
-                .iter()
-                .enumerate()
-                .map(|(ix, seg)| {
-                    let frac = if total_count > 0 {
-                        (seg.count as f32 / total_count as f32).max(0.03)
-                    } else {
-                        0.0
-                    };
-                    let color = seg.color.unwrap_or(palette.border_highlight);
-                    div()
-                        .id(("dev-lang-bar-seg", ix))
-                        .h_full()
-                        .flex_grow(1.0)
-                        .w(gpui::relative(frac))
-                        .bg(color)
-                        .into_any_element()
-                })
-                .collect();
-
-            let legend_items: Vec<AnyElement> = lang_segments
-                .iter()
-                .enumerate()
-                .map(|(ix, seg)| {
-                    let label = seg
-                        .language
-                        .clone()
-                        .unwrap_or_else(|| t(locale, "developer_profile.lang_other").to_string());
-                    let color = seg.color.unwrap_or(palette.text_tertiary);
-                    let is_selected = seg
-                        .language
-                        .as_deref()
-                        .zip(selected_lang)
-                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-                    let lang_click = seg.language.clone();
-
-                    h_flex()
-                        .id(("dev-lang-legend", ix))
-                        .items_center()
-                        .gap(px(5.0))
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(theme.radii.xs)
-                        .border_1()
-                        .border_color(if is_selected {
-                            palette.brand_primary
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .bg(if is_selected {
-                            palette.brand_subtle
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .when(lang_click.is_some(), |d| {
-                            let target = lang_click.clone();
-                            d.cursor_pointer()
-                                .hover(|s| s.bg(palette.bg_hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(l) = &target {
-                                        this.toggle_language_filter(l, cx);
-                                    }
-                                }))
-                        })
-                        .child(div().size(px(8.0)).rounded_full().bg(color))
-                        .child(
-                            div()
-                                .text_size(theme.typography.xs)
-                                .text_color(if is_selected {
-                                    palette.text_primary
-                                } else {
-                                    palette.text_secondary
-                                })
-                                .font_weight(FONT_WEIGHT_MEDIUM)
-                                .child(format!("{label} {}%", seg.percent)),
-                        )
-                        .into_any_element()
-                })
-                .collect();
-
-            col.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.0))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded(theme.radii.pill)
-                            .overflow_hidden()
-                            .bg(palette.bg_hover)
-                            .gap(px(1.0))
-                            .children(bar_segments),
+        .child(
+            // 右上角锚定 28×28 关闭按钮（top: 16px, right: 20px）
+            div()
+                .absolute()
+                .top(px(16.0))
+                .right(px(20.0))
+                .child(
+                    modal_icon_button(
+                        "dev-profile-close-btn",
+                        YeziIcon::X,
+                        palette.text_secondary,
+                        false,
+                        theme,
                     )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .children(legend_items),
-                    ),
-            )
-        })
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(SharedString::from(t(locale, "developer_profile.close")))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close(cx);
+                    })),
+                ),
+        )
         .into_any_element()
 }
 
-fn stat_chip(value: u64, label: &str, value_color: gpui::Hsla) -> AnyElement {
+fn stat_chip(value: String, label: &str, theme: &YeziTheme) -> AnyElement {
+    let palette = &theme.palette;
     h_flex()
-        .items_center()
+        .items_baseline()
         .gap(px(4.0))
         .child(
             div()
-                .text_color(value_color)
+                .text_size(theme.typography.md)
+                .text_color(palette.text_primary)
                 .font_weight(FONT_WEIGHT_SEMIBOLD)
-                .child(value.to_string()),
+                .font_features(crate::components::count_badge::tabular_nums())
+                .child(value),
         )
-        .child(div().child(label.to_string()))
+        .child(
+            div()
+                .text_size(theme.typography.xs)
+                .text_color(palette.text_tertiary)
+                .child(label.to_string()),
+        )
         .into_any_element()
 }

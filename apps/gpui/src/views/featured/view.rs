@@ -1,6 +1,7 @@
 //! `FeaturedView` 的渲染层。
 
 use super::*;
+use gpui::{relative, StatefulInteractiveElement as _};
 
 impl Render for FeaturedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -34,7 +35,7 @@ impl Render for FeaturedView {
             return v_flex()
                 .id("featured-filter-empty")
                 .w_full()
-                .pt(px(24.0))
+                .pt(px(40.0))
                 .child(
                     FilterEmptyState::new(
                         "featured-platform-reset",
@@ -161,28 +162,34 @@ impl Render for FeaturedView {
             v_flex()
                 .id("featured-skeleton")
                 .w_full()
-                .p(px(20.0))
-                .gap(px(10.0))
-                .rounded(theme.radii.xl)
+                .min_h(px(132.0))
+                .justify_center()
+                .px(px(24.0))
+                .py(px(20.0))
+                .rounded(theme.radii.lg)
                 .border_1()
-                .border_color(palette.border_default)
-                .bg(palette.bg_card)
-                .child(skeleton_box(px(140.0).into(), px(14.0).into(), cx))
-                .child(skeleton_box(px(280.0).into(), px(22.0).into(), cx))
-                .child(skeleton_box(px(420.0).into(), px(16.0).into(), cx))
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_hero_banner)
+                .child(
+                    div()
+                        .mb(px(8.0))
+                        .child(skeleton_box(relative(0.38).into(), px(12.0).into(), cx)),
+                )
+                .child(skeleton_box(relative(0.78).into(), px(10.0).into(), cx))
         });
 
         let error_card = (self.page.is_none() && !self.loading && self.failed).then(|| {
             let view_retry = cx.entity().downgrade();
             EmptyState::new()
                 .icon(YeziIcon::AlertTriangle)
-                .warning_icon(true)
                 .title(t(locale, "latest.list_error").to_string())
                 .action(
                     Button::new("featured-retry")
                         .secondary()
-                        .small()
-                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
+                        .h(theme.space(30.0))
+                        .px(px(12.0))
+                        .text_size(theme.typography.base)
+                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(14.0)))
                         .label(t(locale, "latest.retry").to_string())
                         .on_click(move |_, _, cx| {
                             let _ = view_retry.update(cx, |this, cx| {
@@ -192,42 +199,24 @@ impl Render for FeaturedView {
                 )
         });
 
-        let view_for_rotate = cx.entity().downgrade();
-        let top_toolbar = self.page.is_some().then(|| {
+        let side_only_hero_header = (main_hero.is_none() && !side_hero.is_empty()).then(|| {
             h_flex()
                 .w_full()
+                .mt(px(16.0))
+                .mb(px(8.0))
                 .items_center()
-                .justify_between()
-                .gap(px(12.0))
+                .gap(px(6.0))
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            Icon::new(YeziIcon::Sparkles)
-                                .size(px(16.0))
-                                .text_color(palette.brand_primary),
-                        )
-                        .child(
-                            div()
-                                .text_color(palette.text_primary)
-                                .text_size(theme.typography.lg)
-                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                .child(hero_title.clone()),
-                        ),
+                    Icon::new(YeziIcon::Award)
+                        .size(px(16.0))
+                        .text_color(palette.text_primary),
                 )
                 .child(
-                    Button::new("featured-rotate-batch")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                        .label(t(locale, "featured.refresh_batch").to_string())
-                        .on_click(move |_, _, cx| {
-                            let _ = view_for_rotate.update(cx, |this, cx| {
-                                this.rotate_batch(cx);
-                            });
-                        }),
+                    div()
+                        .text_color(palette.text_primary)
+                        .text_size(theme.typography.base)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .child(hero_title.clone()),
                 )
         });
 
@@ -311,12 +300,18 @@ impl Render for FeaturedView {
                     Self::shelf_header(shelf, personalized, locale, &apps_by_id);
                 let store_action = self.app_store.clone();
                 let action_btn = action_opt.map(|(label, cat_opt)| {
-                    Button::new(SharedString::from(format!("shelf-action-{s_idx}")))
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .label(label)
-                        .icon(Icon::new(YeziIcon::ArrowRight).size(px(12.0)))
+                    h_flex()
+                        .id(SharedString::from(format!("shelf-action-{s_idx}")))
+                        .h(theme.space(26.0))
+                        .px(px(8.0))
+                        .gap(px(4.0))
+                        .items_center()
+                        .rounded(theme.radii.sm)
+                        .text_color(palette.text_secondary)
+                        .text_size(theme.typography.sm)
+                        .font_weight(crate::theme::FONT_WEIGHT_MEDIUM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                         .on_click(move |_, _, cx| {
                             store_action.update(cx, |s, cx| {
                                 if let Some(cat) = &cat_opt {
@@ -326,51 +321,52 @@ impl Render for FeaturedView {
                                 }
                             });
                         })
+                        .child(label)
+                        .child(Icon::new(YeziIcon::ArrowRight).size(px(12.0)))
                 });
 
                 Some(
                     v_flex()
                         .id(SharedString::from(format!("featured-shelf-{s_idx}")))
                         .w_full()
-                        .gap(px(10.0))
+                        .mt(px(16.0))
+                        .mb(px(24.0))
                         .child(
-                            v_flex()
+                            h_flex()
                                 .w_full()
-                                .gap(px(2.0))
+                                .mb(px(8.0))
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
                                 .child(
                                     h_flex()
-                                        .w_full()
                                         .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
+                                        .gap(px(6.0))
                                         .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    Icon::new(icon)
-                                                        .size(px(15.0))
-                                                        .text_color(palette.text_primary),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_color(palette.text_primary)
-                                                        .text_size(theme.typography.md)
-                                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                        .child(title),
-                                                ),
+                                            Icon::new(icon)
+                                                .size(px(16.0))
+                                                .text_color(palette.text_primary),
                                         )
-                                        .when_some(action_btn, |this, btn| this.child(btn)),
+                                        .child(
+                                            div()
+                                                .text_color(palette.text_primary)
+                                                .text_size(theme.typography.base)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .child(title),
+                                        ),
                                 )
-                                .when_some(subtitle, |this, sub| {
-                                    this.child(
-                                        div()
-                                            .text_color(palette.text_tertiary)
-                                            .text_size(theme.typography.xs)
-                                            .child(sub),
-                                    )
-                                }),
+                                .when_some(action_btn, |this, btn| this.child(btn)),
                         )
+                        .when_some(subtitle, |this, sub| {
+                            this.child(
+                                div()
+                                    .mt(px(-4.0))
+                                    .mb(px(8.0))
+                                    .text_color(palette.text_tertiary)
+                                    .text_size(theme.typography.xs)
+                                    .child(sub),
+                            )
+                        })
                         .child(FeaturedCardGrid::new(
                             SharedString::from(format!("featured-shelf-grid-{s_idx}")),
                             cards,
@@ -383,19 +379,27 @@ impl Render for FeaturedView {
         v_flex()
             .id("featured-view")
             .w_full()
-            .gap(px(20.0))
-            .when_some(off_banner, |this, banner| this.child(banner))
-            .when_some(top_toolbar, |this, bar| this.child(bar))
-            .when_some(picker_card, |this, picker| this.child(picker))
-            .when_some(skeleton_banner, |this, skel| this.child(skel))
+            .when_some(off_banner, |this, banner| {
+                this.child(div().mb(px(16.0)).child(banner))
+            })
+            .when_some(picker_card, |this, picker| {
+                this.child(div().mb(px(20.0)).child(picker))
+            })
+            .when_some(skeleton_banner, |this, skel| {
+                this.child(div().mb(px(16.0)).child(skel))
+            })
             .when_some(error_card, |this, err| this.child(err))
             .when(has_any_hero, |this| {
                 this.child(
                     v_flex()
                         .w_full()
-                        .gap(px(12.0))
-                        .when_some(main_hero_el, |this, hero| this.child(hero))
-                        .when_some(side_hero_grid, |this, grid| this.child(grid)),
+                        .when_some(side_only_hero_header, |d, hdr| d.child(hdr))
+                        .when_some(main_hero_el, |d, hero| {
+                            d.child(div().mb(px(16.0)).child(hero))
+                        })
+                        .when_some(side_hero_grid, |d, grid| {
+                            d.child(div().mb(px(24.0)).child(grid))
+                        }),
                 )
             })
             .children(shelf_elements)

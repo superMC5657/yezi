@@ -4,12 +4,11 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppRowList, CountBadge, EmptyState, FilterEmptyState, SegmentedControl,
-    SegmentedOption, StatusBanner,
+    AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, Context, Entity, InteractiveElement as _,
@@ -17,7 +16,7 @@ use gpui::{
     Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -366,34 +365,39 @@ impl Render for LatestView {
         v_flex()
             .id("latest-view")
             .w_full()
-            .gap(px(14.0))
             .child(
                 h_flex()
                     .w_full()
+                    .mt(px(16.0))
+                    .mb(px(16.0))
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
-                    .flex_wrap()
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .child(
-                                Icon::new(YeziIcon::Sparkles)
-                                    .size(px(17.0))
+                                Icon::new(YeziIcon::Clock)
+                                    .size(px(18.0))
                                     .text_color(palette.text_primary),
                             )
                             .child(
                                 div()
                                     .text_color(palette.text_primary)
-                                    .text_size(theme.typography.lg)
+                                    .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                                     .child(t(locale, "latest.title").to_string()),
                             )
                             .when(show_count_badge, |this| {
                                 this.child(CountBadge::new(badge_val))
                             }),
-                    )
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .mb(px(16.0))
+                    .items_center()
                     .child(SegmentedControl::new(
                         "latest-window-segmented",
                         self.active_window,
@@ -416,7 +420,6 @@ impl Render for LatestView {
                             store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
-                    .icon(YeziIcon::Sparkles)
                     .description(t(locale, "categories.no_apps_device_filter_desc").to_string()),
                 )
             })
@@ -427,12 +430,42 @@ impl Render for LatestView {
                     t(locale, "latest.empty_desc").to_string()
                 };
                 this.child(
-                    EmptyState::new()
-                        .icon(YeziIcon::Calendar)
-                        .title(t(locale, "latest.empty_title").to_string())
-                        .description(desc)
-                        .action(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .px(px(24.0))
+                        .py(px(36.0))
+                        .gap(px(12.0))
+                        .bg(palette.bg_card)
+                        .border_1()
+                        .border_color(palette.border_default)
+                        .rounded(theme.radii.md)
+                        .child(
+                            div().mb(px(4.0)).child(
+                                Icon::new(YeziIcon::Calendar)
+                                    .size(px(32.0))
+                                    .text_color(palette.text_tertiary),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.0 * theme.ui_scale.factor() * theme.font_scale.factor()))
+                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(t(locale, "latest.empty_title").to_string()),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(420.0))
+                                .text_size(theme.typography.base)
+                                .text_color(palette.text_secondary)
+                                .child(desc),
+                        )
+                        .child(
                             h_flex()
+                                .mt(px(8.0))
                                 .items_center()
                                 .gap(px(8.0))
                                 .when(self.active_window == LatestTimeWindow::Days7, |b| {
@@ -440,7 +473,9 @@ impl Render for LatestView {
                                     b.child(
                                         Button::new("latest-switch-30d")
                                             .secondary()
-                                            .small()
+                                            .h(theme.space(28.0))
+                                            .px(px(8.0))
+                                            .text_size(theme.typography.sm)
                                             .label(t(locale, "latest.switch_to_30d").to_string())
                                             .on_click(move |_, _, cx| {
                                                 let _ = v30.update(cx, |this, cx| {
@@ -454,7 +489,9 @@ impl Render for LatestView {
                                     b.child(
                                         Button::new("latest-switch-90d")
                                             .primary()
-                                            .small()
+                                            .h(theme.space(28.0))
+                                            .px(px(8.0))
+                                            .text_size(theme.typography.sm)
                                             .label(t(locale, "latest.switch_to_90d").to_string())
                                             .on_click(move |_, _, cx| {
                                                 let _ = v90.update(cx, |this, cx| {
@@ -467,7 +504,9 @@ impl Render for LatestView {
                                     b.child(
                                         Button::new("latest-explore-categories")
                                             .secondary()
-                                            .small()
+                                            .h(theme.space(28.0))
+                                            .px(px(8.0))
+                                            .text_size(theme.typography.sm)
                                             .label(
                                                 t(locale, "latest.explore_categories").to_string(),
                                             )
@@ -502,46 +541,62 @@ impl Render for LatestView {
                 this.child(
                     div()
                         .w_full()
-                        .py(px(14.0))
+                        .py(px(16.0))
                         .flex()
                         .justify_center()
                         .text_color(palette.text_secondary)
-                        .text_size(theme.typography.sm)
+                        .text_size(theme.typography.base)
                         .child(t(locale, "latest.list_loading").to_string()),
                 )
             })
             .when(self.error && !self.loading, |this| {
                 this.child(
-                    StatusBanner::new(
-                        NoticeTone::Error,
-                        t(locale, "latest.list_error").to_string(),
-                    )
-                    .icon(YeziIcon::AlertTriangle)
-                    .action(
-                        Button::new("latest-retry-btn")
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .label(t(locale, "latest.retry").to_string())
-                            .on_click(move |_, _, cx| {
-                                let _ = view_retry.update(cx, |this, cx| this.retry(cx));
-                            }),
-                    ),
+                    h_flex()
+                        .w_full()
+                        .py(px(16.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_color(palette.text_primary)
+                                .text_size(theme.typography.base)
+                                .child(t(locale, "latest.list_error").to_string()),
+                        )
+                        .child(
+                            Button::new("latest-retry-btn")
+                                .secondary()
+                                .h(theme.space(28.0))
+                                .px(px(8.0))
+                                .text_size(theme.typography.sm)
+                                .label(t(locale, "latest.retry").to_string())
+                                .on_click(move |_, _, cx| {
+                                    let _ = view_retry.update(cx, |this, cx| this.retry(cx));
+                                }),
+                        ),
                 )
             })
             .when(
                 !filter_empty && !window_empty && self.has_more && settled,
                 |this| {
                     this.child(
-                        div().w_full().py(px(8.0)).flex().justify_center().child(
-                            Button::new("latest-load-more")
-                                .secondary()
-                                .small()
-                                .label(t(locale, "latest.load_more").to_string())
-                                .on_click(move |_, _, cx| {
-                                    let _ = view_more.update(cx, |this, cx| this.load_more(cx));
-                                }),
-                        ),
+                        div()
+                            .w_full()
+                            .pt(px(8.0))
+                            .pb(px(24.0))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                Button::new("latest-load-more")
+                                    .secondary()
+                                    .h(theme.space(30.0))
+                                    .px(px(12.0))
+                                    .text_size(theme.typography.base)
+                                    .label(t(locale, "latest.load_more").to_string())
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_more.update(cx, |this, cx| this.load_more(cx));
+                                    }),
+                            ),
                     )
                 },
             )

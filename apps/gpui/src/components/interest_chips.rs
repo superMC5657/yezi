@@ -3,7 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::localized_category_label;
 use crate::i18n::Locale;
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::theme::{YeziTheme, FONT_WEIGHT_REGULAR};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -101,20 +101,20 @@ impl RenderOnce for InterestChips {
                     (
                         palette.brand_subtle,
                         palette.border_nav_active,
-                        palette.brand_primary,
+                        palette.color_nav_active,
                     )
                 } else {
                     (
-                        palette.bg_fill_control,
-                        palette.border_subtle,
+                        gpui::transparent_black(),
+                        palette.border_default,
                         palette.text_secondary,
                     )
                 };
                 h_flex()
                     .id(SharedString::from(format!("{id_prefix}-{cat_str}")))
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .gap(px(5.0))
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .gap(px(4.0))
                     .items_center()
                     .rounded(theme.radii.pill)
                     .border_1()
@@ -122,12 +122,15 @@ impl RenderOnce for InterestChips {
                     .bg(bg)
                     .text_color(fg)
                     .text_size(theme.typography.sm)
-                    .font_weight(FONT_WEIGHT_MEDIUM)
-                    .when(disabled, |this| this.opacity(0.6).cursor_default())
+                    .font_weight(FONT_WEIGHT_REGULAR)
+                    .when(disabled, |this| this.opacity(0.45).cursor_default())
                     .when(!disabled, |this| {
-                        this.cursor_pointer().hover(|s| {
-                            s.bg(palette.bg_fill_control_hover)
-                                .text_color(palette.text_primary)
+                        this.cursor_pointer().hover(move |s| {
+                            s.bg(if is_selected {
+                                palette.brand_subtle
+                            } else {
+                                palette.bg_hover
+                            })
                         })
                     })
                     .on_click(move |_, window, cx| {
@@ -139,7 +142,7 @@ impl RenderOnce for InterestChips {
                         this.child(
                             Icon::new(YeziIcon::Check)
                                 .size(px(12.0))
-                                .text_color(palette.brand_primary),
+                                .text_color(palette.color_nav_active),
                         )
                     })
                     .child(div().child(localized_category_label(cat_str, cat_str, locale)))

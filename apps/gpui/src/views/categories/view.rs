@@ -64,26 +64,23 @@ impl Render for CategoriesView {
 
         let header = h_flex()
             .w_full()
+            .my(px(16.0))
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(16.0))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(
                         Icon::new(current_meta.map(|m| m.icon).unwrap_or(YeziIcon::Tag))
-                            .size(px(17.0))
-                            .text_color(if current_meta.is_some() {
-                                palette.brand_primary
-                            } else {
-                                palette.text_primary
-                            }),
+                            .size(px(18.0))
+                            .text_color(palette.text_primary),
                     )
                     .child(
                         div()
                             .text_color(palette.text_primary)
-                            .text_size(theme.typography.lg)
+                            .text_size(theme.typography.base)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(
                                 current_meta
@@ -101,8 +98,9 @@ impl Render for CategoriesView {
                 this.child(
                     Button::new("categories-back-to-hall")
                         .secondary()
-                        .small()
-                        .compact()
+                        .h(theme.space(28.0))
+                        .px(px(8.0))
+                        .text_size(theme.typography.sm)
                         .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
                         .label(t(locale, "categories.back_to_hall").to_string())
                         .on_click(move |_, _, cx| {
@@ -114,12 +112,15 @@ impl Render for CategoriesView {
             });
 
         if selected_cat.is_none() {
-            // 分类大厅态：12 栅格 Bento（4 列时 2+4+4，余数行置顶加宽，无空槽）
+            // 分类大厅态：12 栅格 Bento（4 列时 2+4+4，前两张 Featured 加大规格）
             let stats_len = stats.len();
             let card_elements: Vec<AnyElement> = stats
                 .into_iter()
-                .map(|stat| {
+                .enumerate()
+                .map(|(idx, stat)| {
                     let cat_id = stat.meta.id;
+                    let is_featured = idx < 2;
+                    let is_featured_wide = is_featured && cols == 4;
                     let view_pick = cx.entity().downgrade();
                     let count_text: SharedString = if stat.count > 0 {
                         t_args(
@@ -136,28 +137,47 @@ impl Render for CategoriesView {
                     } else {
                         0.0
                     };
+                    let name_limit = if is_featured { 3 } else { 2 };
                     let preview_names: SharedString = stat
                         .preview_apps
                         .iter()
+                        .take(name_limit)
                         .map(|a| a.core.name.clone())
                         .collect::<Vec<_>>()
                         .join(" · ")
                         .into();
+                    let card_group: SharedString = format!("cat-card-{cat_id}").into();
+                    let card_pad = if is_featured_wide { 20.0 } else { 16.0 };
+                    let card_min_h = if is_featured { 156.0 } else { 148.0 };
+                    let top_gap = if is_featured_wide { 12.0 } else { 8.0 };
+                    let tile_size = if is_featured { 48.0 } else { 40.0 };
+                    let tile_icon_size = if is_featured { 20.0 } else { 18.0 };
+                    let title_size = if is_featured {
+                        theme.typography.lg
+                    } else {
+                        theme.typography.md
+                    };
+                    let meta_right_gap = if is_featured_wide { 6.0 } else { 4.0 };
+                    let track_w = if is_featured { 64.0 } else { 44.0 };
 
                     v_flex()
                         .id(SharedString::from(format!("category-card-{cat_id}")))
+                        .group(card_group.clone())
                         .w_full()
+                        .h_full()
+                        .min_h(px(card_min_h))
                         .min_w_0()
-                        .p(px(14.0))
-                        .gap(px(10.0))
+                        .p(px(card_pad))
+                        .gap(px(12.0))
                         .rounded(theme.radii.lg)
                         .border_1()
-                        .border_color(palette.border_default)
+                        .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .when(stat.count == 0, |this| this.opacity(0.6))
+                        .when(!theme.is_dark(), |d| d.shadow_2xs())
+                        .when(stat.count == 0, |this| this.opacity(0.58))
                         .cursor_pointer()
                         .hover(|s| {
-                            s.bg(palette.bg_hover)
+                            s.bg(palette.bg_card_hover)
                                 .border_color(palette.border_highlight)
                         })
                         .on_click(move |_, _, cx| {
@@ -167,40 +187,42 @@ impl Render for CategoriesView {
                         })
                         .child(
                             h_flex()
-                                .items_center()
+                                .items_start()
                                 .justify_between()
-                                .gap(px(8.0))
+                                .gap(px(top_gap))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(10.0))
+                                        .gap(px(top_gap))
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .size(px(34.0))
-                                                .rounded(theme.radii.md)
-                                                .border_1()
-                                                .border_color(palette.border_subtle)
+                                                .size(px(tile_size))
+                                                .rounded(theme.radii.lg)
                                                 .bg(palette.bg_fill_control)
+                                                .text_color(palette.text_secondary)
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
                                                 .flex_shrink_0()
+                                                .group_hover(card_group.clone(), |s| {
+                                                    s.bg(palette.bg_fill_control_hover)
+                                                        .text_color(palette.text_primary)
+                                                })
                                                 .child(
                                                     Icon::new(stat.meta.icon)
-                                                        .size(px(17.0))
-                                                        .text_color(palette.text_primary),
+                                                        .size(px(tile_icon_size)),
                                                 ),
                                         )
                                         .child(
                                             v_flex()
                                                 .min_w_0()
-                                                .gap(px(1.0))
+                                                .gap(px(2.0))
                                                 .child(
                                                     div()
                                                         .truncate()
                                                         .text_color(palette.text_primary)
-                                                        .text_size(theme.typography.base)
+                                                        .text_size(title_size)
                                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                                                         .child(
                                                             t(locale, stat.meta.name_key)
@@ -209,8 +231,12 @@ impl Render for CategoriesView {
                                                 )
                                                 .child(
                                                     div()
+                                                        .font_family(theme.mono_font_family.clone())
                                                         .text_color(palette.text_tertiary)
-                                                        .text_size(theme.typography.xs)
+                                                        .text_size(px(
+                                                            10.0 * theme.ui_scale.factor()
+                                                                * theme.font_scale.factor(),
+                                                        ))
                                                         .child(format!("/{cat_id}")),
                                                 ),
                                         ),
@@ -218,19 +244,33 @@ impl Render for CategoriesView {
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(px(meta_right_gap))
                                         .flex_shrink_0()
                                         .child(
                                             div()
-                                                .text_color(palette.text_secondary)
+                                                .text_color(palette.text_tertiary)
                                                 .text_size(theme.typography.xs)
-                                                .font_weight(FONT_WEIGHT_MEDIUM)
+                                                .font_features(
+                                                    crate::components::count_badge::tabular_nums(),
+                                                )
+                                                .group_hover(card_group.clone(), |s| {
+                                                    s.text_color(palette.text_secondary)
+                                                })
                                                 .child(count_text),
                                         )
                                         .child(
-                                            Icon::new(YeziIcon::ArrowUpRight)
-                                                .size(px(13.0))
-                                                .text_color(palette.text_tertiary),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .text_color(palette.text_tertiary)
+                                                .opacity(0.55)
+                                                .group_hover(card_group.clone(), |s| {
+                                                    s.opacity(1.0).text_color(palette.text_primary)
+                                                })
+                                                .child(
+                                                    Icon::new(YeziIcon::ArrowUpRight)
+                                                        .size(px(14.0)),
+                                                ),
                                         ),
                                 ),
                         )
@@ -238,16 +278,19 @@ impl Render for CategoriesView {
                             div()
                                 .text_color(palette.text_secondary)
                                 .text_size(theme.typography.sm)
-                                .line_height(relative(1.4))
-                                .truncate()
+                                .line_height(relative(1.5))
+                                .line_clamp(2)
                                 .child(t(locale, stat.meta.desc_key).to_string()),
                         )
                         .child(
                             h_flex()
+                                .mt_auto()
+                                .pt(px(12.0))
+                                .border_t_1()
+                                .border_color(palette.border_subtle)
                                 .items_center()
                                 .justify_between()
-                                .gap(px(8.0))
-                                .pt(px(2.0))
+                                .gap(px(12.0))
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -256,16 +299,30 @@ impl Render for CategoriesView {
                                         .min_w_0()
                                         .when(!stat.preview_apps.is_empty(), |this| {
                                             this.child(
-                                                h_flex().items_center().gap(px(4.0)).children(
-                                                    stat.preview_apps.into_iter().map(|app| {
-                                                        let mut frame = AppIconFrame::new(
-                                                            app.core.name.clone(),
-                                                        )
-                                                        .app_id(app.core.id.clone())
-                                                        .size(AppIconFrameSize::Sm);
-                                                        frame = frame.icon_source(&app.core.icon);
-                                                        frame
-                                                    }),
+                                                h_flex().items_center().children(
+                                                    stat.preview_apps.into_iter().enumerate().map(
+                                                        |(i, app)| {
+                                                            let src = app.core.icon.trim();
+                                                            let mut icon = crate::components::AppIcon::new(
+                                                                app.core.name.clone(),
+                                                            )
+                                                            .app_id(app.core.id.clone())
+                                                            .size(px(22.0))
+                                                            .radius(theme.radii.sm);
+                                                            if crate::stores::is_remote_http_url(src) {
+                                                                icon = icon.remote_url_hint(src.to_string());
+                                                            } else if !src.is_empty() {
+                                                                icon = icon.local_path(std::path::PathBuf::from(src));
+                                                            }
+                                                            div()
+                                                                .when(i > 0, |d| d.ml(px(-6.0)))
+                                                                .rounded(theme.radii.sm)
+                                                                .border_1()
+                                                                .border_color(palette.bg_card)
+                                                                .overflow_hidden()
+                                                                .child(icon)
+                                                        },
+                                                    ),
                                                 ),
                                             )
                                             .child(
@@ -277,14 +334,22 @@ impl Render for CategoriesView {
                                                     .text_size(theme.typography.xs)
                                                     .child(preview_names),
                                             )
+                                        })
+                                        .when(stat.count == 0, |this| {
+                                            this.child(
+                                                div()
+                                                    .size(px(6.0))
+                                                    .rounded_full()
+                                                    .bg(palette.border_default),
+                                            )
                                         }),
                                 )
                                 .child(
                                     div()
-                                        .w(px(56.0))
+                                        .w(px(track_w))
                                         .h(px(4.0))
                                         .rounded(theme.radii.pill)
-                                        .bg(palette.bg_fill_control)
+                                        .bg(palette.border_subtle)
                                         .overflow_hidden()
                                         .when(share_pct > 0.0, |this| {
                                             this.child(
@@ -292,7 +357,11 @@ impl Render for CategoriesView {
                                                     .h_full()
                                                     .w(relative(share_pct))
                                                     .rounded(theme.radii.pill)
-                                                    .bg(palette.brand_primary),
+                                                    .bg(palette.brand_primary)
+                                                    .opacity(0.7)
+                                                    .group_hover(card_group.clone(), |s| {
+                                                        s.opacity(1.0)
+                                                    }),
                                             )
                                         }),
                                 ),
@@ -310,31 +379,32 @@ impl Render for CategoriesView {
             return v_flex()
                 .id("categories-hall-view")
                 .w_full()
-                .gap(px(14.0))
                 .child(width_probe)
                 .child(header)
                 .when(platform_empty || filtered_apps.is_empty(), |this| {
                     this.child(
-                        FilterEmptyState::new(
-                            "categories-hall-filter-reset",
-                            t(locale, "categories.no_apps_device_filter").to_string(),
-                            t(locale, "categories.reset_device_filter").to_string(),
-                            move |_, _, cx| {
-                                store_reset_hall.update(cx, |s, cx| s.reset_platform_filter(cx));
-                            },
-                        )
-                        .icon(YeziIcon::Tag)
-                        .description(
-                            t(locale, "categories.no_apps_device_filter_desc").to_string(),
+                        div().mb(px(16.0)).child(
+                            FilterEmptyState::new(
+                                "categories-hall-filter-reset",
+                                t(locale, "categories.no_apps_device_filter").to_string(),
+                                t(locale, "categories.reset_device_filter").to_string(),
+                                move |_, _, cx| {
+                                    store_reset_hall.update(cx, |s, cx| s.reset_platform_filter(cx));
+                                },
+                            )
+                            .description(
+                                t(locale, "categories.no_apps_device_filter_desc").to_string(),
+                            ),
                         ),
                     )
                 })
                 .child(
                     v_flex()
                         .w_full()
-                        .gap(px(10.0))
+                        .mb(px(24.0))
+                        .gap(px(16.0))
                         .children(rows.into_iter().map(|row| {
-                            h_flex().w_full().gap(px(10.0)).children(
+                            h_flex().w_full().items_stretch().gap(px(16.0)).children(
                                 row.into_iter().map(|el| div().flex_1().min_w_0().child(el)),
                             )
                         })),
@@ -357,7 +427,6 @@ impl Render for CategoriesView {
         v_flex()
             .id("categories-detail-view")
             .w_full()
-            .gap(px(14.0))
             .child(header)
             .when(show_empty, |this| {
                 this.child(
@@ -372,7 +441,7 @@ impl Render for CategoriesView {
                             });
                         },
                     )
-                    .icon(YeziIcon::Tag),
+                    .variant(crate::components::FilterEmptyVariant::Secondary),
                 )
             })
             .when(!show_empty && row_count > 0, |this| {
@@ -396,44 +465,60 @@ impl Render for CategoriesView {
                 this.child(
                     div()
                         .w_full()
-                        .py(px(14.0))
+                        .py(px(16.0))
                         .flex()
                         .justify_center()
                         .text_color(palette.text_secondary)
-                        .text_size(theme.typography.sm)
+                        .text_size(theme.typography.base)
                         .child(t(locale, "categories.list_loading").to_string()),
                 )
             })
             .when(self.error && !self.loading, |this| {
                 this.child(
-                    StatusBanner::new(
-                        NoticeTone::Error,
-                        t(locale, "categories.list_error").to_string(),
-                    )
-                    .icon(YeziIcon::AlertTriangle)
-                    .action(
-                        Button::new("categories-retry-btn")
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .label(t(locale, "categories.retry").to_string())
-                            .on_click(move |_, _, cx| {
-                                let _ = view_retry.update(cx, |this, cx| this.retry(cx));
-                            }),
-                    ),
+                    h_flex()
+                        .w_full()
+                        .py(px(16.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_color(palette.text_primary)
+                                .text_size(theme.typography.base)
+                                .child(t(locale, "categories.list_error").to_string()),
+                        )
+                        .child(
+                            Button::new("categories-retry-btn")
+                                .secondary()
+                                .h(theme.space(28.0))
+                                .px(px(8.0))
+                                .text_size(theme.typography.sm)
+                                .label(t(locale, "categories.retry").to_string())
+                                .on_click(move |_, _, cx| {
+                                    let _ = view_retry.update(cx, |this, cx| this.retry(cx));
+                                }),
+                        ),
                 )
             })
             .when(!show_empty && self.has_more && settled, |this| {
                 this.child(
-                    div().w_full().py(px(8.0)).flex().justify_center().child(
-                        Button::new("categories-load-more")
-                            .secondary()
-                            .small()
-                            .label(t(locale, "categories.load_more").to_string())
-                            .on_click(move |_, _, cx| {
-                                let _ = view_more.update(cx, |this, cx| this.load_more(cx));
-                            }),
-                    ),
+                    div()
+                        .w_full()
+                        .pt(px(8.0))
+                        .pb(px(24.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            Button::new("categories-load-more")
+                                .secondary()
+                                .h(theme.space(30.0))
+                                .px(px(12.0))
+                                .text_size(theme.typography.base)
+                                .label(t(locale, "categories.load_more").to_string())
+                                .on_click(move |_, _, cx| {
+                                    let _ = view_more.update(cx, |this, cx| this.load_more(cx));
+                                }),
+                        ),
                 )
             })
             .into_any_element()

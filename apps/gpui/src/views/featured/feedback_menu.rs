@@ -64,6 +64,9 @@ impl RenderOnce for FeedbackMenu {
             .ghost()
             .xsmall()
             .compact()
+            .w(px(24.0))
+            .h(px(24.0))
+            .rounded(crate::theme::YeziTheme::global(cx).radii.xs)
             .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
             .tooltip(menu_tip);
 
@@ -78,19 +81,19 @@ impl RenderOnce for FeedbackMenu {
             .child(
                 FlyoutMenu::new(trigger)
                     .anchor(Anchor::TopRight)
-                    .min_width(px(176.0))
-                    .item(
-                        FlyoutMenuItem::action(not_interested_label, move |_, window, cx| {
+                    .min_width(px(160.0))
+                    .item(FlyoutMenuItem::action(
+                        not_interested_label,
+                        move |_, window, cx| {
                             (cb_for_item)(&app_for_item, FeedbackScope::App, window, cx);
-                        })
-                        .icon(YeziIcon::ThumbsDown),
-                    )
-                    .item(
-                        FlyoutMenuItem::action(less_cat_label, move |_, window, cx| {
+                        },
+                    ))
+                    .item(FlyoutMenuItem::action(
+                        less_cat_label,
+                        move |_, window, cx| {
                             (cb_for_cat)(&app_for_cat, FeedbackScope::Category, window, cx);
-                        })
-                        .icon(YeziIcon::MinusCircle),
-                    ),
+                        },
+                    )),
             )
     }
 }

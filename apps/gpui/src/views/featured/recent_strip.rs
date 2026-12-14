@@ -1,14 +1,13 @@
 //! 精选页「继续查看」最近浏览横向卡片条（`RecentStrip`）。
 
 use crate::assets::YeziIcon;
-use crate::components::{AppIconFrame, AppIconFrameSize, VerifiedBadge, VerifiedBadgeSize};
+use crate::components::{AppIconFrame, AppIconFrameSize};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, px, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
@@ -46,10 +45,11 @@ impl RenderOnce for RecentStrip {
         v_flex()
             .id("featured-recent")
             .w_full()
-            .gap(px(10.0))
+            .mt(px(24.0))
             .child(
                 h_flex()
                     .w_full()
+                    .mb(px(8.0))
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
@@ -59,13 +59,13 @@ impl RenderOnce for RecentStrip {
                             .gap(px(6.0))
                             .child(
                                 Icon::new(YeziIcon::Eye)
-                                    .size(px(15.0))
+                                    .size(px(16.0))
                                     .text_color(palette.text_primary),
                             )
                             .child(
                                 div()
                                     .text_color(palette.text_primary)
-                                    .text_size(theme.typography.md)
+                                    .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                                     .child(t(locale, "featured.recent").to_string()),
                             ),
@@ -90,17 +90,11 @@ impl RenderOnce for RecentStrip {
                     .id("featured-recent-strip")
                     .w_full()
                     .overflow_x_scroll()
-                    .gap(px(10.0))
-                    .pb(px(4.0))
+                    .gap(px(4.0))
+                    .p(px(2.0))
                     .children(self.apps.into_iter().take(RECENT_SECTION_MAX).map(|app| {
                         let app_id = app.core.id.clone();
                         let name: SharedString = app.core.name.clone().into();
-                        let badge = VerifiedBadge::from_app(
-                            app.core.is_verified,
-                            app.core.source.as_deref(),
-                            app.core.status.as_deref(),
-                        )
-                        .map(|b| b.size(VerifiedBadgeSize::Sm));
 
                         let mut icon = AppIconFrame::new(app.core.name.clone())
                             .app_id(app_id.clone())
@@ -109,23 +103,19 @@ impl RenderOnce for RecentStrip {
 
                         let store_click = store_item.clone();
                         let tip_name = name.clone();
-                        h_flex()
+                        v_flex()
                             .id(SharedString::from(format!("featured-recent-item-{app_id}")))
-                            .flex_shrink_0()
-                            .max_w(px(180.0))
-                            .px(px(10.0))
+                            .flex_1()
+                            .min_w(px(64.0))
+                            .max_w(px(104.0))
+                            .px(px(4.0))
                             .py(px(8.0))
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .items_center()
-                            .rounded(theme.radii.md)
-                            .border_1()
-                            .border_color(palette.border_default)
-                            .bg(palette.bg_card)
+                            .rounded(theme.radii.lg)
+                            .bg(gpui::transparent_black())
                             .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(palette.bg_hover)
-                                    .border_color(palette.border_highlight)
-                            })
+                            .hover(|s| s.bg(palette.bg_hover))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(tip_name.clone()).build(window, cx)
                             })
@@ -143,15 +133,15 @@ impl RenderOnce for RecentStrip {
                             .child(icon)
                             .child(
                                 div()
-                                    .flex_1()
+                                    .w_full()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(palette.text_primary)
+                                    .text_center()
+                                    .text_color(palette.text_secondary)
                                     .text_size(theme.typography.sm)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .font_weight(FONT_WEIGHT_REGULAR)
                                     .child(name),
                             )
-                            .when_some(badge, |this, b| this.child(b))
                     })),
             )
             .into_any_element()

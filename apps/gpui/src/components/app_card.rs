@@ -15,9 +15,9 @@ use gpui::{
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, UniformListScrollHandle, Window,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon};
 use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::models::AppSummary;
@@ -95,11 +95,11 @@ pub fn resolve_install_action(platforms: &[String], status: InstallStatus) -> In
     if status.is_uninstalling {
         return InstallActionKind::Uninstalling;
     }
-    if status.is_installing {
-        return InstallActionKind::Installing;
-    }
     if !status.is_installed && platforms.is_empty() {
         return InstallActionKind::Detail;
+    }
+    if status.is_installing {
+        return InstallActionKind::Installing;
     }
     if status.is_managed == Some(true) {
         return InstallActionKind::Managed;
@@ -180,13 +180,16 @@ impl RenderOnce for InstallActionButton {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let kind = resolve_install_action(&self.platforms, self.status);
+        let is_en = locale == Locale::EnUs;
+        let btn_min_w = px((40.0 + 24.0 * theme.font_scale.factor()) * theme.ui_scale.factor());
+        let btn_px = px(if is_en { 5.0 } else { 8.0 });
 
         if kind == InstallActionKind::Unknown {
             return div()
                 .id(self.id)
-                .h(theme.control(26.0))
-                .min_w(theme.space(64.0))
-                .px(px(10.0))
+                .h(theme.space(28.0))
+                .min_w(btn_min_w)
+                .px(btn_px)
                 .rounded(theme.radii.sm)
                 .border_1()
                 .border_color(palette.btn_secondary_border)
@@ -197,14 +200,14 @@ impl RenderOnce for InstallActionButton {
                 .tooltip(move |window, cx| {
                     Tooltip::new(t(locale, "app.loading").to_string()).build(window, cx)
                 })
-                .child(skeleton_box(px(44.0).into(), px(10.0).into(), cx))
+                .child(skeleton_box(px(32.0).into(), px(10.0).into(), cx))
                 .into_any_element();
         }
 
-        let (icon, label_text, tooltip_text, is_muted_managed) = match kind {
+        let (icon, label_text, tooltip_text, is_muted_managed, hide_icon) = match kind {
             InstallActionKind::Detail => {
                 let lbl = t(locale, "app.view_details").to_string();
-                (YeziIcon::Eye, lbl.clone(), lbl, false)
+                (YeziIcon::Eye, lbl.clone(), lbl, false, false)
             }
             InstallActionKind::Installing => {
                 let lbl = match self.status.download_progress_pct {
@@ -216,30 +219,25 @@ impl RenderOnce for InstallActionButton {
                     "app.installing_app",
                     &[("name", self.app_name.as_str())],
                 );
-                (YeziIcon::LoaderCircle, lbl, tip, false)
+                (YeziIcon::LoaderCircle, lbl, tip, false, false)
             }
             InstallActionKind::Uninstalling => {
                 let lbl = t(locale, "installed.uninstalling").to_string();
-                (YeziIcon::LoaderCircle, lbl.clone(), lbl, true)
+                (YeziIcon::LoaderCircle, lbl.clone(), lbl, true, false)
             }
             InstallActionKind::Managed => {
-                if self.status.can_launch && self.on_launch.is_some() {
-                    let lbl = t(locale, "app.launch").to_string();
-                    (YeziIcon::Play, lbl.clone(), lbl, true)
-                } else {
-                    let lbl = t(locale, "app.installed").to_string();
-                    let tip = t_args(
-                        locale,
-                        "app.installed_details",
-                        &[("name", self.app_name.as_str())],
-                    );
-                    (YeziIcon::Check, lbl, tip, true)
-                }
+                let lbl = t(locale, "app.installed").to_string();
+                let tip = t_args(
+                    locale,
+                    "app.installed_details",
+                    &[("name", self.app_name.as_str())],
+                );
+                (YeziIcon::Check, lbl, tip, true, is_en)
             }
             InstallActionKind::Get => {
                 let lbl = t(locale, "app.get").to_string();
                 let tip = t_args(locale, "app.get_app", &[("name", self.app_name.as_str())]);
-                (YeziIcon::Download, lbl, tip, false)
+                (YeziIcon::Download, lbl, tip, false, false)
             }
             InstallActionKind::Unknown => unreachable!(),
         };
@@ -248,15 +246,17 @@ impl RenderOnce for InstallActionButton {
         let app_id = self.app_id;
         let on_open_detail = self.on_open_detail;
         let on_quick_install = self.on_quick_install;
-        let on_launch = self.on_launch;
-        let can_launch = self.status.can_launch;
+        let _on_launch = self.on_launch;
+        let _can_launch = self.status.can_launch;
 
-        let (bg, border, fg, hover_bg) = if is_muted_managed {
+        let (bg, border, fg, hover_bg, hover_border, hover_fg) = if is_muted_managed {
             (
-                palette.bg_hover,
+                gpui::transparent_black(),
                 palette.border_subtle,
                 palette.text_tertiary,
-                palette.bg_hover,
+                palette.btn_secondary_hover,
+                palette.btn_secondary_border,
+                palette.text_secondary,
             )
         } else {
             (
@@ -264,15 +264,17 @@ impl RenderOnce for InstallActionButton {
                 palette.btn_secondary_border,
                 palette.btn_secondary_text,
                 palette.btn_secondary_hover,
+                palette.btn_secondary_hover_border,
+                palette.btn_secondary_hover_text,
             )
         };
 
         h_flex()
             .id(self.id)
-            .h(theme.control(26.0))
+            .h(theme.space(28.0))
             .flex_shrink_0()
-            .min_w(px(62.0))
-            .px(px(9.0))
+            .min_w(btn_min_w)
+            .px(btn_px)
             .gap(px(4.0))
             .items_center()
             .justify_center()
@@ -281,17 +283,22 @@ impl RenderOnce for InstallActionButton {
             .border_color(border)
             .bg(bg)
             .text_color(fg)
-            .text_size(theme.typography.xs)
+            .text_size(theme.typography.sm)
             .font_weight(FONT_WEIGHT_MEDIUM)
             .line_height(relative(1.0))
             .whitespace_nowrap()
-            .when(disabled, |this| this.opacity(0.7).cursor_default())
+            .when(disabled && kind != InstallActionKind::Installing, |this| {
+                this.opacity(0.65).cursor_default()
+            })
+            .when(kind == InstallActionKind::Installing, |this| {
+                this.cursor_default()
+            })
             .when(!disabled, |this| {
                 this.cursor_pointer()
                     .hover(move |s| {
                         s.bg(hover_bg)
-                            .border_color(palette.btn_secondary_hover_border)
-                            .text_color(palette.btn_secondary_hover_text)
+                            .border_color(hover_border)
+                            .text_color(hover_fg)
                     })
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -299,18 +306,7 @@ impl RenderOnce for InstallActionButton {
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         match kind {
-                            InstallActionKind::Detail => {
-                                if let Some(cb) = &on_open_detail {
-                                    cb(&app_id, window, cx);
-                                }
-                            }
-                            InstallActionKind::Managed => {
-                                if can_launch {
-                                    if let Some(cb) = &on_launch {
-                                        cb(&app_id, window, cx);
-                                        return;
-                                    }
-                                }
+                            InstallActionKind::Detail | InstallActionKind::Managed => {
                                 if let Some(cb) = &on_open_detail {
                                     cb(&app_id, window, cx);
                                 }
@@ -329,7 +325,9 @@ impl RenderOnce for InstallActionButton {
                     })
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-            .child(Icon::new(icon).size(theme.space(12.0)).text_color(fg))
+            .when(!hide_icon, |this| {
+                this.child(Icon::new(icon).size(theme.space(13.0)))
+            })
             .child(div().child(label_text))
             .into_any_element()
     }
@@ -427,20 +425,6 @@ pub enum AppCardVariant {
     #[default]
     CompactRow,
     FeaturedCard,
-}
-
-fn is_meaningful_version(v: &str) -> bool {
-    let trimmed = v.trim();
-    !trimmed.is_empty() && trimmed != "latest" && trimmed != "..."
-}
-
-fn is_meaningful_license(v: &str) -> bool {
-    let trimmed = v.trim();
-    !trimmed.is_empty()
-        && trimmed != "..."
-        && trimmed != "OpenSource"
-        && !trimmed.eq_ignore_ascii_case("unknown")
-        && !trimmed.eq_ignore_ascii_case("noassertion")
 }
 
 /// 统一应用卡片（支持 `CompactRow` 紧凑列表行与 `FeaturedCard` 精选网格卡）。
@@ -636,17 +620,23 @@ impl AppCard {
 
         if !has_platforms && self.platform_loading {
             return h_flex()
-                .h(theme.control(20.0))
-                .min_w(px(48.0))
+                .min_w(theme.space(52.0))
                 .px(px(6.0))
+                .py(px(2.0))
                 .items_center()
                 .justify_center()
                 .rounded(theme.radii.xs)
                 .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_hover)
-                .opacity(0.6)
-                .child(skeleton_box(px(30.0).into(), px(9.0).into(), cx))
+                .border_color(gpui::transparent_black())
+                .bg(palette.bg_fill_control)
+                .child(
+                    div()
+                        .w(px(34.0))
+                        .h(px(10.0))
+                        .rounded(px(3.0))
+                        .bg(palette.border_subtle)
+                        .opacity(0.55),
+                )
                 .into_any_element();
         }
 
@@ -680,21 +670,22 @@ impl AppCard {
                 "card-plat-{}",
                 self.app.core.id
             )))
-            .h(theme.control(20.0))
-            .min_w(px(44.0))
+            .min_w(theme.space(52.0))
             .px(px(6.0))
+            .py(px(2.0))
             .gap(px(4.0))
             .items_center()
             .justify_center()
             .rounded(theme.radii.xs)
             .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_hover)
+            .border_color(gpui::transparent_black())
+            .bg(palette.bg_fill_control)
             .text_color(palette.text_secondary)
             .text_size(theme.typography.xs)
+            .line_height(relative(1.2))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .when(has_platforms, |this| {
-                this.children(self.app.core.platforms.iter().take(5).map(|p| {
+                this.children(self.app.core.platforms.iter().map(|p| {
                     Icon::new(YeziIcon::for_platform(p))
                         .size(theme.space(11.0))
                         .text_color(palette.text_secondary)
@@ -734,7 +725,13 @@ impl RenderOnce for AppCard {
             self.app.core.source.as_deref(),
             self.app.core.status.as_deref(),
         )
-        .map(|b| b.size(VerifiedBadgeSize::Sm));
+        .map(|b| {
+            b.id(SharedString::from(format!(
+                "card-vbadge-{}",
+                self.app.core.id
+            )))
+            .size(VerifiedBadgeSize::Sm)
+        });
 
         let is_custom_row = self.app.core.source.as_deref() == Some("custom");
         let show_move_in = self.on_move_in.is_some()
@@ -814,26 +811,13 @@ impl RenderOnce for AppCard {
 
         let icon_el = self.build_icon();
         let platform_badge = self.build_platform_badge(locale, cx);
+        let row_group: SharedString = format!("app-row-{}", app_id).into();
 
-        let mut meta_parts: Vec<String> = Vec::new();
-        if !display_category.trim().is_empty() {
-            meta_parts.push(display_category);
-        }
-        if is_meaningful_version(&self.app.core.latest_version) {
-            let v = self.app.core.latest_version.trim();
-            if v.starts_with('v') || v.starts_with('V') {
-                meta_parts.push(v.to_string());
-            } else {
-                meta_parts.push(format!("v{v}"));
-            }
-        }
-        if is_meaningful_license(&self.app.core.license) {
-            meta_parts.push(self.app.core.license.trim().to_string());
-        }
-        let trailing_meta = if meta_parts.is_empty() {
+        // 对齐 Tauri `AppCard.tsx:176-178`：副标题仅显示 `{owner} · {displayCategory}`（不含版本号/协议）
+        let trailing_meta = if display_category.trim().is_empty() {
             String::new()
         } else {
-            format!(" · {}", meta_parts.join(" · "))
+            format!(" · {}", display_category.trim())
         };
 
         let owner_btn = (!owner.trim().is_empty()).then(|| {
@@ -841,7 +825,7 @@ impl RenderOnce for AppCard {
             let dev_cb = Rc::clone(&dev_handler);
             div()
                 .id(SharedString::from(format!("card-owner-{}", app_id)))
-                .text_color(palette.text_secondary)
+                .text_color(palette.text_tertiary)
                 .text_size(theme.typography.xs)
                 .cursor_pointer()
                 .hover(|s| s.text_color(palette.text_primary).underline())
@@ -855,7 +839,7 @@ impl RenderOnce for AppCard {
                 .child(owner.clone())
         });
 
-        let watch_btn = watch_handler.map(|cb| {
+        let watch_slot: AnyElement = if let Some(cb) = watch_handler {
             let id_for_watch = app_id.clone();
             let is_watched = self.is_watched;
             let tip: SharedString = if is_watched {
@@ -877,13 +861,27 @@ impl RenderOnce for AppCard {
                 .id(SharedString::from(format!("card-watch-{}", app_id)))
                 .debug_selector(|| format!("watch-{app_id}"))
                 .size(theme.space(24.0))
+                .ml(px(2.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(theme.radii.xs)
+                .text_color(color)
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.bg_hover))
+                .when(!is_watched, |d| {
+                    d.opacity(0.0)
+                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                })
+                .hover(|s| {
+                    s.bg(palette.bg_hover)
+                        .text_color(if is_watched {
+                            palette.brand_primary
+                        } else {
+                            palette.accent_star
+                        })
+                        .opacity(1.0)
+                })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -892,10 +890,17 @@ impl RenderOnce for AppCard {
                     cx.stop_propagation();
                     cb(&id_for_watch, window, cx);
                 })
-                .child(Icon::new(icon).size(theme.space(13.0)).text_color(color))
-        });
+                .child(Icon::new(icon).size(theme.space(14.0)))
+                .into_any_element()
+        } else {
+            div()
+                .size(theme.space(24.0))
+                .ml(px(2.0))
+                .flex_shrink_0()
+                .into_any_element()
+        };
 
-        let fav_btn = fav_handler.map(|cb| {
+        let fav_slot: AnyElement = if let Some(cb) = fav_handler {
             let id_for_fav = app_id.clone();
             let is_fav = self.is_favorite;
             let tip: SharedString = if is_fav {
@@ -903,21 +908,36 @@ impl RenderOnce for AppCard {
             } else {
                 t(locale, "app.fav_inactive").into()
             };
+            let icon = if is_fav {
+                YeziIcon::BookmarkFill
+            } else {
+                YeziIcon::Bookmark
+            };
             let color = if is_fav {
-                palette.verified_local_amber
+                palette.accent_star
             } else {
                 palette.text_tertiary
             };
             div()
                 .id(SharedString::from(format!("card-fav-{}", app_id)))
                 .size(theme.space(24.0))
+                .ml(px(2.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(theme.radii.xs)
+                .text_color(color)
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.bg_hover))
+                .when(!is_fav, |d| {
+                    d.opacity(0.0)
+                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                })
+                .hover(|s| {
+                    s.bg(palette.bg_hover)
+                        .text_color(palette.accent_star)
+                        .opacity(1.0)
+                })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -926,12 +946,15 @@ impl RenderOnce for AppCard {
                     cx.stop_propagation();
                     cb(&id_for_fav, window, cx);
                 })
-                .child(
-                    Icon::new(YeziIcon::Bookmark)
-                        .size(theme.space(13.0))
-                        .text_color(color),
-                )
-        });
+                .child(Icon::new(icon).size(theme.space(14.0)))
+                .into_any_element()
+        } else {
+            div()
+                .size(theme.space(24.0))
+                .ml(px(2.0))
+                .flex_shrink_0()
+                .into_any_element()
+        };
 
         let detail_for_install = Rc::clone(&detail_handler);
         let mut install_btn = InstallActionButton::new(
@@ -966,9 +989,11 @@ impl RenderOnce for AppCard {
                 t(locale, "custom.move_in")
             };
             Button::new(SharedString::from(format!("card-movein-{}", app_id)))
-                .xsmall()
-                .compact()
-                .icon(Icon::new(YeziIcon::Inbox).size(theme.space(12.0)))
+                .secondary()
+                .h(theme.space(28.0))
+                .px(px(8.0))
+                .text_size(theme.typography.sm)
+                .icon(Icon::new(YeziIcon::Inbox).size(theme.space(13.0)))
                 .label(label.to_string())
                 .disabled(self.is_moving_in)
                 .tooltip(t(locale, "custom.move_in_hint").to_string())
@@ -979,12 +1004,41 @@ impl RenderOnce for AppCard {
         });
 
         let custom_tag = is_custom_row.then(|| {
-            StatusTag::new(t(locale, "app.custom_badge").to_string())
-                .tone(crate::theme::NoticeTone::Info)
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(theme.radii.xs)
+                .border_1()
+                .border_dashed()
+                .border_color(palette.border_nav_active)
+                .bg(palette.bg_fill_control)
+                .text_color(palette.brand_primary)
+                .text_size(theme.typography.xs)
+                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .line_height(relative(1.2))
+                .whitespace_nowrap()
+                .child(t(locale, "app.custom_badge").to_string())
         });
-        let trend_tag = self
-            .trend_gain_text
-            .map(|text| StatusTag::new(text).tone(crate::theme::NoticeTone::Success));
+        let trend_tag = self.trend_gain_text.map(|text| {
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(theme.radii.xs)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .bg(palette.bg_fill_control)
+                .text_color(palette.text_primary)
+                .text_size(theme.typography.xs)
+                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .font_features(crate::components::count_badge::tabular_nums())
+                .line_height(relative(1.2))
+                .whitespace_nowrap()
+                .child(text)
+        });
         let alt_tag = self.alternative_hint.map(|target| {
             let text = t_args(
                 locale,
@@ -1007,9 +1061,12 @@ impl RenderOnce for AppCard {
                     .as_deref()
                     .filter(|h| !h.trim().is_empty())
                     .unwrap_or(forge);
+                let forge_tip: SharedString =
+                    format!("{}: {host}", t(locale, "app.code_source")).into();
                 h_flex()
-                    .h(theme.control(20.0))
+                    .id(SharedString::from(format!("card-forge-{app_id}")))
                     .px(px(6.0))
+                    .py(px(2.0))
                     .gap(px(4.0))
                     .items_center()
                     .rounded(theme.radii.xs)
@@ -1019,9 +1076,11 @@ impl RenderOnce for AppCard {
                     .text_color(palette.brand_primary)
                     .text_size(theme.typography.xs)
                     .font_weight(FONT_WEIGHT_SEMIBOLD)
+                    .line_height(relative(1.2))
+                    .tooltip(move |window, cx| Tooltip::new(forge_tip.clone()).build(window, cx))
                     .child(
                         Icon::new(YeziIcon::for_forge(forge))
-                            .size(theme.space(11.0))
+                            .size(theme.space(12.0))
                             .text_color(palette.brand_primary),
                     )
                     .child(div().child(host.to_string()))
@@ -1029,25 +1088,35 @@ impl RenderOnce for AppCard {
 
         let click_app_id = app_id.clone();
         let card_detail_cb = Rc::clone(&detail_handler);
+        let viewport_w = f32::from(window.viewport_size().width) / theme.ui_scale.factor();
+        let hide_desc_narrow = viewport_w <= 720.0;
+        let header_w = if viewport_w <= 1024.0 {
+            theme.space(172.0)
+        } else {
+            theme.space(232.0)
+        };
 
         match self.variant {
             AppCardVariant::CompactRow => h_flex()
                 .id(self.id)
+                .debug_selector(|| format!("compact-row-{app_id}"))
+                .group(row_group)
                 .w_full()
                 .min_w_0()
-                .min_h(theme.control(48.0))
+                .min_h(theme.space(36.0))
                 .px(px(12.0))
-                .py(px(6.0))
+                .py(px(4.0))
                 .gap(px(10.0))
                 .items_center()
                 .justify_between()
                 .rounded(theme.radii.lg)
                 .border_1()
-                .border_color(palette.border_default)
+                .border_color(palette.border_subtle)
                 .bg(palette.bg_card)
+                .when(!theme.is_dark(), |d| d.shadow_2xs())
                 .cursor_pointer()
                 .hover(|s| {
-                    s.bg(palette.bg_hover)
+                    s.bg(palette.bg_card_hover)
                         .border_color(palette.border_highlight)
                 })
                 .on_click(move |_, window, cx| {
@@ -1055,8 +1124,10 @@ impl RenderOnce for AppCard {
                 })
                 .child(
                     h_flex()
-                        .w(theme.space(240.0))
-                        .max_w(relative(0.6))
+                        .when(hide_desc_narrow, |d| d.flex_1())
+                        .when(!hide_desc_narrow, |d| {
+                            d.w(header_w).flex_shrink_0().max_w(relative(0.6))
+                        })
                         .min_w_0()
                         .items_center()
                         .gap(px(8.0))
@@ -1095,49 +1166,60 @@ impl RenderOnce for AppCard {
                                         }),
                                 ),
                         )
-                        .when_some(watch_btn, |this, wb| this.child(wb))
-                        .when_some(fav_btn, |this, fb| this.child(fb)),
+                        .child(watch_slot)
+                        .child(fav_slot),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(palette.text_secondary)
-                        .text_size(theme.typography.sm)
-                        .child(display_desc),
-                )
+                .when(!hide_desc_narrow, |this| {
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.text_secondary)
+                            .text_size(theme.typography.sm)
+                            .child(display_desc),
+                    )
+                })
                 .child(
                     h_flex()
-                        .min_w_0()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(6.0))
-                        .overflow_hidden()
-                        .child(StarTag::new(self.app.core.stars))
-                        .when_some(custom_tag, |this, tag| this.child(tag))
-                        .when_some(trend_tag, |this, tag| this.child(tag))
-                        .when_some(alt_tag, |this, tag| this.child(tag))
-                        .child(platform_badge)
-                        .when_some(forge_tag, |this, tag| this.child(tag)),
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(4.0))
+                                .overflow_hidden()
+                                .child(StarTag::new(self.app.core.stars))
+                                .when_some(custom_tag, |this, tag| this.child(tag))
+                                .when_some(trend_tag, |this, tag| this.child(tag))
+                                .when_some(alt_tag, |this, tag| this.child(tag))
+                                .child(platform_badge)
+                                .when_some(forge_tag, |this, tag| this.child(tag)),
+                        )
+                        .when_some(move_in_btn, |this, btn| this.child(btn))
+                        .child(install_btn),
                 )
-                .when_some(move_in_btn, |this, btn| this.child(btn))
-                .child(install_btn)
                 .into_any_element(),
 
             AppCardVariant::FeaturedCard => v_flex()
                 .debug_selector(|| format!("featured-{app_id}"))
                 .id(self.id)
+                .group(row_group)
                 .w_full()
+                .h_full()
                 .min_w_0()
-                .p(px(14.0))
+                .p(px(16.0))
                 .gap(px(8.0))
                 .rounded(theme.radii.lg)
                 .border_1()
-                .border_color(palette.border_default)
+                .border_color(palette.border_subtle)
                 .bg(palette.bg_card)
+                .when(!theme.is_dark(), |d| d.shadow_2xs())
                 .cursor_pointer()
                 .hover(|s| {
-                    s.bg(palette.bg_hover)
+                    s.bg(palette.bg_card_hover)
                         .border_color(palette.border_highlight)
                 })
                 .on_click(move |_, window, cx| {
@@ -1187,20 +1269,16 @@ impl RenderOnce for AppCard {
                                         }),
                                 ),
                         )
-                        .when(watch_btn.is_some() || fav_btn.is_some(), |this| {
-                            this.child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .gap(px(10.))
-                                    .ml_auto()
-                                    .when_some(watch_btn, |this, wb| this.child(wb))
-                                    .when_some(fav_btn, |this, fb| this.child(fb)),
-                            )
-                        }),
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .ml_auto()
+                                .child(watch_slot)
+                                .child(fav_slot),
+                        ),
                 )
                 .child(
                     div()
-                        .min_h(theme.control(34.0))
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.sm)
                         .line_height(relative(1.4))
@@ -1209,10 +1287,11 @@ impl RenderOnce for AppCard {
                 )
                 .child(
                     h_flex()
+                        .mt_auto()
                         .items_center()
                         .justify_between()
                         .gap(px(6.0))
-                        .pt(px(2.0))
+                        .pt(px(4.0))
                         .child(
                             h_flex()
                                 .items_center()
@@ -1311,7 +1390,7 @@ impl RenderOnce for AppRowList {
 
         if self.sizing_behavior == ListSizingBehavior::Infer && self.scroll_handle.is_none() {
             let theme = YeziTheme::global(_cx);
-            let pitch = theme.control(58.);
+            let pitch = theme.space(50.);
             let gap = theme.space(APP_ROW_GAP_PX);
             let list = crate::views::viewport::Viewport::new(
                 self.id,
@@ -1404,7 +1483,7 @@ impl FeaturedCardGrid {
             id: id.into(),
             items,
             variant: FeaturedGridVariant::Standard,
-            gap: px(10.0),
+            gap: px(16.0),
             width_override: None,
             on_columns_measured: None,
         }
@@ -1482,19 +1561,16 @@ impl RenderOnce for FeaturedCardGrid {
         .w_full()
         .h(px(0.0));
 
-        let mut rows: Vec<Vec<Option<AnyElement>>> = Vec::new();
-        let mut current_row: Vec<Option<AnyElement>> = Vec::with_capacity(cols);
+        let mut rows: Vec<Vec<AnyElement>> = Vec::new();
+        let mut current_row: Vec<AnyElement> = Vec::with_capacity(cols);
         for item in self.items {
-            current_row.push(Some(item));
+            current_row.push(item);
             if current_row.len() == cols {
                 rows.push(current_row);
                 current_row = Vec::with_capacity(cols);
             }
         }
         if !current_row.is_empty() {
-            while current_row.len() < cols {
-                current_row.push(None);
-            }
             rows.push(current_row);
         }
 
@@ -1509,11 +1585,12 @@ impl RenderOnce for FeaturedCardGrid {
             .children(rows.into_iter().map(|row| {
                 h_flex()
                     .w_full()
+                    .items_stretch()
                     .gap(gap)
-                    .children(row.into_iter().map(|slot| match slot {
-                        Some(el) => div().flex_1().min_w_0().child(el).into_any_element(),
-                        None => div().flex_1().min_w_0().into_any_element(),
-                    }))
+                    .children(
+                        row.into_iter()
+                            .map(|el| div().flex_1().min_w_0().child(el).into_any_element()),
+                    )
             }))
     }
 }

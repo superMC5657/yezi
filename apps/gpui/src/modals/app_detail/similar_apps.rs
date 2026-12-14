@@ -1,7 +1,8 @@
 //! `AppDetailModal` 底部零网络「相似开源项目」栏（ADR-0030）：可解释理由徽章 + 原地切换对比。
 
+use crate::assets::YeziIcon;
 use crate::components::{
-    localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge, StarTag, StatusTag,
+    format_stars, localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::AppDetailModal;
@@ -108,13 +109,13 @@ pub fn render_similar_apps(
             v_flex()
                 .id(("detail-similar-card", ix))
                 .flex_1()
-                .min_w(px(155.0))
-                .p(px(10.0))
+                .min_w_0()
+                .p(px(12.0))
                 .gap(px(8.0))
-                .rounded(theme.radii.md)
+                .rounded(theme.radii.lg)
                 .border_1()
                 .border_color(palette.border_subtle)
-                .bg(palette.card_bg_subtle)
+                .bg(palette.bg_card)
                 .cursor_pointer()
                 .hover(|s| {
                     s.bg(palette.bg_hover)
@@ -146,12 +147,27 @@ pub fn render_similar_apps(
                                     h_flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .child(StarTag::new(app.stars))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(3.0))
+                                                .text_size(theme.typography.xs)
+                                                .text_color(palette.text_tertiary)
+                                                .font_features(
+                                                    crate::components::count_badge::tabular_nums(),
+                                                )
+                                                .child(
+                                                    Icon::new(YeziIcon::StarFill)
+                                                        .size(px(10.0))
+                                                        .text_color(palette.accent_star),
+                                                )
+                                                .child(format_stars(app.stars)),
+                                        )
                                         .when(!plat_icons.is_empty(), |row| {
                                             row.child(
                                                 h_flex()
                                                     .items_center()
-                                                    .gap(px(3.0))
+                                                    .gap(px(4.0))
                                                     .children(plat_icons),
                                             )
                                         }),
@@ -165,10 +181,26 @@ pub fn render_similar_apps(
         })
         .collect();
 
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut iter = cards.into_iter();
+    loop {
+        let chunk: Vec<AnyElement> = iter.by_ref().take(4).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let missing = 4usize.saturating_sub(chunk.len());
+        let mut row = h_flex().w_full().gap(px(8.0)).children(chunk);
+        for _ in 0..missing {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        rows.push(row.into_any_element());
+    }
+
     v_flex()
         .w_full()
-        .pt(px(14.0))
-        .gap(px(10.0))
+        .mt(px(4.0))
+        .pt(px(16.0))
+        .gap(px(8.0))
         .border_t_1()
         .border_color(palette.border_subtle)
         .child(
@@ -184,6 +216,6 @@ pub fn render_similar_apps(
                 )
                 .child(CountBadge::new(items.len())),
         )
-        .child(h_flex().w_full().flex_wrap().gap(px(8.0)).children(cards))
+        .child(v_flex().w_full().gap(px(8.0)).children(rows))
         .into_any_element()
 }

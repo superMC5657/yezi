@@ -15,12 +15,13 @@ use crate::modals::developer_profile::profile_header::{render_profile_header, Fo
 use crate::modals::developer_profile::repos_list::{
     render_cataloged_apps_grid, render_public_repos_list, PublicReposListProps,
 };
-use crate::modals::ModalShell;
+use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, Context, Entity,
+    FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
@@ -323,7 +324,7 @@ impl DeveloperProfileModal {
 impl Render for DeveloperProfileModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
-        let theme = YeziTheme::global(cx);
+        let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
 
         let oauth = self.app_store.read(cx).library.oauth_user.clone();
@@ -335,31 +336,79 @@ impl Render for DeveloperProfileModal {
         let missing_org_scope =
             is_logged_in && is_org && !oauth.as_ref().is_some_and(|u| u.has_org_scope);
 
+        let is_self = self.profile.as_ref().is_some_and(|p| {
+            oauth
+                .as_ref()
+                .is_some_and(|u| u.login.eq_ignore_ascii_case(&p.login))
+        });
+
         let header = if self.is_loading {
-            h_flex()
+            div()
+                .relative()
                 .w_full()
                 .px(px(20.0))
                 .py(px(16.0))
-                .gap(px(16.0))
-                .items_center()
-                .child(skeleton_box(px(68.0).into(), px(68.0).into(), cx))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(px(8.0))
-                        .child(skeleton_box(px(180.0).into(), px(22.0).into(), cx))
-                        .child(skeleton_box(px(280.0).into(), px(14.0).into(), cx))
-                        .child(skeleton_box(px(220.0).into(), px(14.0).into(), cx)),
+                    h_flex()
+                        .w_full()
+                        .pr(px(40.0))
+                        .gap(px(16.0))
+                        .items_start()
+                        .child(
+                            div()
+                                .size(px(72.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .overflow_hidden()
+                                .child(skeleton_box(px(72.0).into(), px(72.0).into(), cx)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(skeleton_box(px(180.0).into(), px(22.0).into(), cx))
+                                        .child(skeleton_box(px(120.0).into(), px(26.0).into(), cx)),
+                                )
+                                .child(skeleton_box(px(300.0).into(), px(14.0).into(), cx))
+                                .child(
+                                    h_flex()
+                                        .gap(px(12.0))
+                                        .child(skeleton_box(px(82.0).into(), px(16.0).into(), cx))
+                                        .child(skeleton_box(px(82.0).into(), px(16.0).into(), cx))
+                                        .child(skeleton_box(px(82.0).into(), px(16.0).into(), cx)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(6.0))
+                                        .child(skeleton_box(relative(1.0).into(), px(4.0).into(), cx))
+                                        .child(skeleton_box(px(240.0).into(), px(10.0).into(), cx)),
+                                ),
+                        ),
                 )
                 .child(
-                    Button::new("dev-profile-loading-close")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close(cx);
-                        })),
+                    div()
+                        .absolute()
+                        .top(px(16.0))
+                        .right(px(20.0))
+                        .child(
+                            modal_icon_button(
+                                "dev-profile-loading-close",
+                                YeziIcon::X,
+                                palette.text_secondary,
+                                false,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close(cx);
+                            })),
+                        ),
                 )
                 .into_any_element()
         } else if let Some(err) = self.load_error.clone() {
@@ -377,14 +426,14 @@ impl Render for DeveloperProfileModal {
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_color(palette.text_primary)
-                                .text_size(theme.typography.md)
+                                .text_color(palette.status_danger)
+                                .text_size(theme.typography.lg)
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .child(t(locale, "developer_profile.load_failed")),
                         )
                         .child(
                             div()
-                                .text_color(palette.text_secondary)
+                                .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.sm)
                                 .child(err),
                         ),
@@ -392,32 +441,36 @@ impl Render for DeveloperProfileModal {
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             Button::new("dev-profile-retry")
                                 .secondary()
                                 .small()
-                                .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
+                                .h(px(28.0))
+                                .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
                                 .label(SharedString::from(t(locale, "developer_profile.retry")))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.load_profile(cx);
                                 })),
                         )
                         .child(
-                            Button::new("dev-profile-err-close")
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close(cx);
-                                })),
+                            modal_icon_button(
+                                "dev-profile-err-close",
+                                YeziIcon::X,
+                                palette.text_secondary,
+                                false,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close(cx);
+                            })),
                         ),
                 )
                 .into_any_element()
         } else if let Some(profile) = self.profile.clone() {
             let follow_state = FollowUiState {
                 is_logged_in,
+                is_self,
                 missing_org_scope,
                 is_following: self.is_following,
                 checking: self.follow_checking,
@@ -425,12 +478,7 @@ impl Render for DeveloperProfileModal {
                 error: self.follow_error.as_deref(),
                 follower_delta: self.follower_delta,
             };
-            render_profile_header(
-                &profile,
-                follow_state,
-                self.filter_opts.language_filter.as_deref(),
-                cx,
-            )
+            render_profile_header(&profile, follow_state, cx)
         } else {
             div().into_any_element()
         };
@@ -438,10 +486,65 @@ impl Render for DeveloperProfileModal {
         let body = if self.is_loading {
             v_flex()
                 .w_full()
-                .gap(px(12.0))
-                .child(skeleton_box(px(140.0).into(), px(18.0).into(), cx))
-                .child(skeleton_box(px(460.0).into(), px(60.0).into(), cx))
-                .child(skeleton_box(px(460.0).into(), px(60.0).into(), cx))
+                .gap(px(20.0))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.0))
+                        .child(skeleton_box(px(140.0).into(), px(18.0).into(), cx))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(skeleton_box(relative(1.0).into(), px(108.0).into(), cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(skeleton_box(relative(1.0).into(), px(108.0).into(), cx)),
+                                ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(10.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .child(skeleton_box(px(160.0).into(), px(18.0).into(), cx))
+                                .child(skeleton_box(px(220.0).into(), px(28.0).into(), cx)),
+                        )
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .rounded(theme.radii.lg)
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.bg_card)
+                                .overflow_hidden()
+                                .children((0..5).map(|i| {
+                                    div()
+                                        .w_full()
+                                        .h(px(62.0))
+                                        .px(px(16.0))
+                                        .py(px(12.0))
+                                        .when(i < 4, |d| {
+                                            d.border_b_1().border_color(palette.border_subtle)
+                                        })
+                                        .child(
+                                            v_flex()
+                                                .gap(px(8.0))
+                                                .child(skeleton_box(px(180.0).into(), px(14.0).into(), cx))
+                                                .child(skeleton_box(px(320.0).into(), px(12.0).into(), cx)),
+                                        )
+                                })),
+                        ),
+                )
                 .into_any_element()
         } else if self.load_error.is_some() {
             div().into_any_element()
@@ -454,7 +557,7 @@ impl Render for DeveloperProfileModal {
                 let part = partition_developer_repos(&profile.repos);
                 v_flex()
                     .w_full()
-                    .gap(px(18.0))
+                    .gap(px(20.0))
                     .child(render_cataloged_apps_grid(
                         &part.cataloged,
                         &self.app_store,
@@ -467,7 +570,6 @@ impl Render for DeveloperProfileModal {
                             repos_truncated: profile.repos_truncated,
                             public_repos: profile.public_repos,
                             total_fetched_count: profile.repos.len(),
-                            html_url: &profile.html_url,
                             search_input: &self.search_input,
                             filter_opts: &self.filter_opts,
                         },
@@ -481,8 +583,8 @@ impl Render for DeveloperProfileModal {
 
         ModalShell::new("yezi-developer-profile-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(800.0))
-            .max_height(Some(px(720.0)))
+            .size(ModalSize::Lg)
+            .fixed_height_ratio(0.88)
             .padding(px(20.0))
             .custom_header(header)
             .body(body)

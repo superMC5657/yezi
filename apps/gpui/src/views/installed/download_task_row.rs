@@ -4,7 +4,7 @@ use crate::assets::YeziIcon;
 use crate::components::{AppIconFrame, AppIconFrameSize, StatusTag};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, OpenModal};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::installed::manage_model::format_bytes;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Entity, InteractiveElement as _,
@@ -34,6 +34,7 @@ pub fn is_verifying_phase(task: &DownloadTaskItem) -> bool {
 pub fn render_download_task_row(
     task: &DownloadTaskItem,
     catalog_icon: Option<&str>,
+    is_last: bool,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -129,11 +130,12 @@ pub fn render_download_task_row(
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .border_b_1()
-        .border_color(palette.border_subtle)
-        .hover(|s| s.bg(palette.bg_hover))
+        .px(px(12.0))
+        .py(px(8.0))
+        .when(!is_last, |this| {
+            this.border_b_1().border_color(palette.border_subtle)
+        })
+        .hover(|s| s.bg(palette.bg_card_hover))
         .on_click(move |_, _, cx| {
             store_detail.update(cx, |s, cx| {
                 s.open_modal(
@@ -161,18 +163,17 @@ pub fn render_download_task_row(
                             h_flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .flex_wrap()
+                                .overflow_hidden()
                                 .child(
                                     div()
-                                        .text_size(theme.typography.base)
+                                        .min_w(px(56.0))
+                                        .truncate()
+                                        .text_size(theme.typography.md)
                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                                         .text_color(palette.text_primary)
                                         .child(task.app_name.clone()),
                                 )
-                                .child(
-                                    StatusTag::new(t(locale, mode_label_key(task.mode)))
-                                        .tone(NoticeTone::Info),
-                                )
+                                .child(StatusTag::new(t(locale, mode_label_key(task.mode))))
                                 .when(!task.asset_name.trim().is_empty(), |this| {
                                     this.child(
                                         div()
@@ -207,18 +208,28 @@ pub fn render_download_task_row(
                                 }),
                         )
                         .child(
-                            div()
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_MEDIUM)
-                                .text_color(if is_error {
-                                    palette.status_danger
-                                } else if is_completed {
-                                    palette.status_success
-                                } else {
-                                    palette.text_secondary
-                                })
-                                .truncate()
-                                .child(summary_text),
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .when(
+                                    is_downloading || is_installing || is_completed || is_error,
+                                    |this| {
+                                        this.child(render_download_status_icon(task.status, theme))
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(theme.typography.xs)
+                                        .text_color(if is_error {
+                                            palette.status_danger
+                                        } else {
+                                            palette.text_secondary
+                                        })
+                                        .child(summary_text),
+                                ),
                         )
                         .when(is_downloading || is_installing, |this| {
                             this.child(
@@ -226,14 +237,13 @@ pub fn render_download_task_row(
                                     .w_full()
                                     .max_w(px(360.0))
                                     .h(px(4.0))
-                                    .rounded(theme.radii.pill)
-                                    .bg(palette.bg_fill_control)
+                                    .rounded(px(2.0))
+                                    .bg(palette.border_subtle)
                                     .overflow_hidden()
                                     .child(
                                         div()
                                             .h_full()
                                             .w(relative(progress_pct / 100.0))
-                                            .rounded(theme.radii.pill)
                                             .bg(palette.brand_primary),
                                     ),
                             )
@@ -350,12 +360,18 @@ pub fn render_download_task_row(
 pub fn render_download_status_icon(status: DownloadTaskStatus, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
     match status {
+        DownloadTaskStatus::Downloading | DownloadTaskStatus::Installing => {
+            Icon::new(YeziIcon::RotateCcw)
+                .size(px(11.0))
+                .text_color(palette.text_secondary)
+                .into_any_element()
+        }
         DownloadTaskStatus::Completed => Icon::new(YeziIcon::CheckCircle2)
-            .size(px(13.0))
+            .size(px(11.0))
             .text_color(palette.status_success)
             .into_any_element(),
         DownloadTaskStatus::Error => Icon::new(YeziIcon::AlertTriangle)
-            .size(px(13.0))
+            .size(px(11.0))
             .text_color(palette.status_danger)
             .into_any_element(),
         _ => div().into_any_element(),

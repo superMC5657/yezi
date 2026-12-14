@@ -6,10 +6,10 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    skeleton_box, AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusBanner, StatusTag,
+    AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, OpenModal, PlatformId};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{host_os, platform_icon};
@@ -37,6 +37,7 @@ pub struct CollectionPreviewModal {
     selected_ids: BTreeSet<String>,
     is_favoriting_all: bool,
     is_batch_installing: bool,
+    install_progress: Option<(usize, usize, String)>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -80,6 +81,7 @@ impl CollectionPreviewModal {
             selected_ids: BTreeSet::new(),
             is_favoriting_all: false,
             is_batch_installing: false,
+            install_progress: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         };
@@ -218,12 +220,16 @@ impl CollectionPreviewModal {
         cx.notify();
     }
 
+    pub fn is_batch_installing(&self) -> bool {
+        self.is_batch_installing
+    }
+
     /// 显式勾选确认后逐个入队标准安装流程（由核心与安全门禁负责校验与 Confirm）。
     pub fn install_selected(&mut self, cx: &mut Context<Self>) {
         if self.is_batch_installing || self.selected_ids.is_empty() {
             return;
         }
-        let targets: Vec<String> = {
+        let targets: Vec<(String, String)> = {
             let store = self.app_store.read(cx);
             self.items
                 .iter()
@@ -231,20 +237,23 @@ impl CollectionPreviewModal {
                     let key = canonical_lookup_id(&a.core.id);
                     self.selected_ids.contains(&key) && !store.library.is_installed(&a.core.id)
                 })
-                .map(|a| a.core.id.clone())
+                .map(|a| (a.core.id.clone(), a.core.name.clone()))
                 .collect()
         };
         if targets.is_empty() {
             return;
         }
 
+        let total = targets.len();
         self.is_batch_installing = true;
         self.app_store.update(cx, |s, cx| {
-            for id in &targets {
+            for (ix, (id, name)) in targets.iter().enumerate() {
+                self.install_progress = Some((ix + 1, total, name.clone()));
                 s.install_app_with_options(id, None, None, false, false, cx);
             }
         });
         self.is_batch_installing = false;
+        self.install_progress = None;
         cx.notify();
     }
 
@@ -284,70 +293,78 @@ impl Render for CollectionPreviewModal {
 
         let header = v_flex()
             .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .gap(px(6.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
+            .px(px(20.0))
+            .py(px(16.0))
+            .bg(palette.bg_card)
             .child(
                 h_flex()
                     .w_full()
-                    .items_center()
+                    .items_start()
                     .justify_between()
                     .gap(px(12.0))
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                Icon::new(YeziIcon::PackageCheck)
-                                    .size(px(18.0))
-                                    .text_color(palette.brand_primary),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.lg)
+                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                            .line_height(px(28.0))
+                                            .text_color(palette.text_primary)
+                                            .child(display_title),
+                                    )
+                                    .when(!self.is_loading && self.load_error.is_none(), |row| {
+                                        row.child(CountBadge::new(self.items.len()))
+                                    }),
                             )
                             .child(
                                 div()
-                                    .text_size(theme.typography.lg)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(display_title),
+                                    .text_size(theme.typography.sm)
+                                    .text_color(palette.text_secondary)
+                                    .child(t(locale, "collection.preview.subtitle")),
                             )
-                            .when(!self.is_loading && self.load_error.is_none(), |row| {
-                                row.child(CountBadge::new(self.items.len()))
-                            }),
+                            .when_some(
+                                self.note
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string),
+                                |col, note_s| {
+                                    col.child(
+                                        div()
+                                            .mt(px(8.0))
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .border_l_2()
+                                            .border_color(palette.border_highlight)
+                                            .bg(palette.bg_card)
+                                            .rounded_r(theme.radii.xs)
+                                            .text_size(theme.typography.sm)
+                                            .text_color(palette.text_secondary)
+                                            .child(note_s),
+                                    )
+                                },
+                            ),
                     )
                     .child(
-                        Button::new("collection-preview-close")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        modal_icon_button(
+                            "collection-preview-close",
+                            YeziIcon::X,
+                            palette.text_secondary,
+                            self.is_batch_installing,
+                            theme,
+                        )
+                        .when(!self.is_batch_installing, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| {
                                 this.close(cx);
-                            })),
+                            }))
+                        }),
                     ),
-            )
-            .when_some(
-                self.note
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                |col, note_s| {
-                    col.child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_secondary)
-                            .child(note_s),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .text_size(theme.typography.xs)
-                    .text_color(palette.text_tertiary)
-                    .child(t(locale, "collection.preview.subtitle")),
             )
             .into_any_element();
 
@@ -356,34 +373,48 @@ impl Render for CollectionPreviewModal {
         let mut selected_uninstalled_count = 0usize;
 
         let body = if self.is_loading {
-            v_flex()
+            h_flex()
                 .w_full()
-                .p(px(20.0))
-                .gap(px(10.0))
+                .py(px(48.0))
+                .px(px(16.0))
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .text_size(theme.typography.sm)
+                .text_color(palette.text_secondary)
                 .child(
-                    div()
-                        .text_size(theme.typography.sm)
-                        .text_color(palette.text_secondary)
-                        .child(t(locale, "collection.preview.loading")),
+                    Icon::new(YeziIcon::LoaderCircle)
+                        .size(px(16.0))
+                        .text_color(palette.text_tertiary),
                 )
-                .child(skeleton_box(px(480.0).into(), px(56.0).into(), cx))
-                .child(skeleton_box(px(480.0).into(), px(56.0).into(), cx))
+                .child(t(locale, "collection.preview.loading"))
                 .into_any_element()
         } else if let Some(err) = self.load_error.clone() {
-            div()
+            h_flex()
                 .w_full()
-                .p(px(20.0))
-                .child(StatusBanner::new(NoticeTone::Error, err))
+                .py(px(24.0))
+                .px(px(16.0))
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .text_size(theme.typography.sm)
+                .text_color(palette.status_danger)
+                .child(
+                    Icon::new(YeziIcon::AlertTriangle)
+                        .size(px(15.0))
+                        .text_color(palette.status_danger),
+                )
+                .child(t_args(
+                    locale,
+                    "collection.preview.load_failed",
+                    &[("error", err.as_str())],
+                ))
                 .into_any_element()
         } else if self.items.is_empty() {
-            div()
-                .w_full()
-                .p(px(20.0))
-                .child(
-                    EmptyState::new()
-                        .icon(YeziIcon::Package)
-                        .title(t(locale, "collection.preview.empty")),
-                )
+            EmptyState::new()
+                .icon(YeziIcon::PackageCheck)
+                .icon_size(px(36.0))
+                .title(t(locale, "collection.preview.empty"))
                 .into_any_element()
         } else {
             let rows: Vec<AnyElement> = self
@@ -402,12 +433,14 @@ impl Render for CollectionPreviewModal {
                         }
                     }
                     let supports_host = host_platform_supported(app);
+                    let is_uncataloged = app.core.is_cataloged == Some(false);
                     let desc = crate::i18n::get_app_description(app, locale)
                         .trim()
                         .to_string();
 
                     let toggle_id = app.core.id.clone();
                     let detail_id = app.core.id.clone();
+                    let detail_id_load = app.core.id.clone();
                     let platforms: Vec<AnyElement> = app
                         .core
                         .platforms
@@ -424,50 +457,33 @@ impl Render for CollectionPreviewModal {
                     h_flex()
                         .id(("collection-preview-row", ix))
                         .w_full()
-                        .p(px(12.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
                         .gap(px(12.0))
                         .items_center()
-                        .rounded(theme.radii.md)
+                        .rounded(theme.radii.lg)
                         .border_1()
-                        .border_color(if is_sel {
-                            palette.brand_primary
-                        } else {
-                            palette.border_subtle
-                        })
+                        .border_color(palette.border_subtle)
                         .bg(if is_sel {
-                            palette.brand_subtle
+                            palette.bg_hover
                         } else {
                             palette.bg_card
                         })
+                        .when(installed, |r| r.opacity(0.72))
                         .when(!installed, |r| {
                             r.cursor_pointer()
+                                .hover(|h| h.bg(palette.bg_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_select(&toggle_id, cx);
                                 }))
                         })
-                        .child(
-                            Icon::new(if installed {
-                                YeziIcon::CheckCircle2
-                            } else if is_sel {
-                                YeziIcon::Check
-                            } else {
-                                YeziIcon::Plus
-                            })
-                            .size(px(14.0))
-                            .text_color(if installed {
-                                palette.status_success
-                            } else if is_sel {
-                                palette.brand_primary
-                            } else {
-                                palette.text_tertiary
-                            }),
-                        )
+                        .child(render_preview_checkbox(installed || is_sel, installed, theme))
                         .child({
                             let frame = AppIconFrame::new(app.core.name.clone())
                                 .app_id(app.core.id.clone())
                                 .icon_bg(app.core.icon_bg.clone())
                                 .remote_url_hint(app.core.icon.clone())
-                                .size(AppIconFrameSize::Md);
+                                .size(AppIconFrameSize::Sm);
                             match icon_store.clone() {
                                 Some(store) => frame.icon_store(store),
                                 None => frame,
@@ -483,30 +499,27 @@ impl Render for CollectionPreviewModal {
                                         .w_full()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
-                                            Button::new(("col-prev-name", ix))
-                                                .ghost()
-                                                .xsmall()
-                                                .compact()
-                                                .label(SharedString::from(app.core.name.clone()))
+                                            div()
+                                                .id(("col-prev-name", ix))
+                                                .text_size(theme.typography.base)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .cursor_pointer()
+                                                .hover(|h| h.underline())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     this.open_detail(detail_id.clone(), cx);
-                                                })),
+                                                }))
+                                                .child(app.core.name.clone()),
                                         )
                                         .child(
                                             div()
-                                                .font_family(theme.mono_font_family.clone())
                                                 .text_size(theme.typography.xs)
                                                 .text_color(palette.text_tertiary)
                                                 .child(app.core.id.clone()),
                                         )
-                                        .when(!app.core.latest_version.trim().is_empty(), |r| {
-                                            r.child(StatusTag::new(
-                                                app.core.latest_version.trim().to_string(),
-                                            ))
-                                        })
                                         .when(!app.core.license.is_empty(), |r| {
                                             r.child(StatusTag::new(app.core.license.clone()))
                                         })
@@ -519,13 +532,10 @@ impl Render for CollectionPreviewModal {
                                             )
                                         })
                                         .when(!supports_host && !installed, |r| {
-                                            r.child(
-                                                StatusTag::new(t(
-                                                    locale,
-                                                    "collection.preview.incompatible_hint",
-                                                ))
-                                                .tone(NoticeTone::Warning),
-                                            )
+                                            r.child(StatusTag::new(t(
+                                                locale,
+                                                "collection.preview.incompatible_hint",
+                                            )))
                                         }),
                                 )
                                 .when(!desc.is_empty(), |col| {
@@ -541,23 +551,35 @@ impl Render for CollectionPreviewModal {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .when(is_installing || installed, |slot| {
+                                .when(is_installing, |slot| {
                                     slot.child(
                                         StatusTag::new(t(
                                             locale,
-                                            if is_installing {
-                                                "collection.preview.installing_tag"
-                                            } else {
-                                                "collection.preview.installed_tag"
-                                            },
+                                            "collection.preview.installing_tag",
                                         ))
-                                        .tone(
-                                            if is_installing {
-                                                NoticeTone::Info
-                                            } else {
-                                                NoticeTone::Success
-                                            },
-                                        ),
+                                        .icon(YeziIcon::LoaderCircle),
+                                    )
+                                })
+                                .when(!is_installing && installed, |slot| {
+                                    slot.child(StatusTag::new(t(
+                                        locale,
+                                        "collection.preview.installed_tag",
+                                    )))
+                                })
+                                .when(!is_installing && !installed && is_uncataloged, |slot| {
+                                    slot.child(
+                                        Button::new(("col-prev-load-detail", ix))
+                                            .secondary()
+                                            .xsmall()
+                                            .h(px(26.0))
+                                            .label(SharedString::from(t(
+                                                locale,
+                                                "collection.preview.load_detail",
+                                            )))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_detail(detail_id_load.clone(), cx);
+                                            })),
                                     )
                                 }),
                         )
@@ -567,8 +589,7 @@ impl Render for CollectionPreviewModal {
 
             v_flex()
                 .w_full()
-                .p(px(20.0))
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .children(rows)
                 .into_any_element()
         };
@@ -577,13 +598,30 @@ impl Render for CollectionPreviewModal {
             uninstalled_count > 0 && selected_uninstalled_count == uninstalled_count;
         let sel_count_s = selected_uninstalled_count.to_string();
 
+        let summary_text = if let Some((cur, total, ref name)) = self.install_progress {
+            let cur_s = cur.to_string();
+            let tot_s = total.to_string();
+            Some(t_args(
+                locale,
+                "collection.preview.installing_progress",
+                &[
+                    ("current", cur_s.as_str()),
+                    ("total", tot_s.as_str()),
+                    ("name", name.as_str()),
+                ],
+            ))
+        } else if !self.is_loading && uninstalled_count > 0 {
+            Some(t_args(
+                locale,
+                "collection.preview.selected_summary",
+                &[("count", sel_count_s.as_str())],
+            ))
+        } else {
+            None
+        };
+
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
             .items_center()
             .justify_between()
             .gap(px(12.0))
@@ -594,7 +632,7 @@ impl Render for CollectionPreviewModal {
                     .child(
                         Button::new("col-prev-toggle-all")
                             .secondary()
-                            .small()
+                            .h(px(30.0))
                             .label(SharedString::from(t(
                                 locale,
                                 if all_uninstalled_selected {
@@ -612,16 +650,12 @@ impl Render for CollectionPreviewModal {
                                 this.toggle_select_uninstalled(cx);
                             })),
                     )
-                    .when(!self.is_loading && uninstalled_count > 0, |row| {
+                    .when_some(summary_text, |row, txt| {
                         row.child(
                             div()
                                 .text_size(theme.typography.sm)
-                                .text_color(palette.text_secondary)
-                                .child(t_args(
-                                    locale,
-                                    "collection.preview.selected_summary",
-                                    &[("count", sel_count_s.as_str())],
-                                )),
+                                .text_color(palette.text_tertiary)
+                                .child(txt),
                         )
                     }),
             )
@@ -632,7 +666,7 @@ impl Render for CollectionPreviewModal {
                     .child(
                         Button::new("col-prev-fav-all")
                             .secondary()
-                            .small()
+                            .h(px(30.0))
                             .icon(Icon::new(YeziIcon::BookmarkPlus).size(px(13.0)))
                             .label(SharedString::from(t(
                                 locale,
@@ -648,7 +682,7 @@ impl Render for CollectionPreviewModal {
                     .child(
                         Button::new("col-prev-install-selected")
                             .primary()
-                            .small()
+                            .h(px(30.0))
                             .icon(Icon::new(YeziIcon::Download).size(px(13.0)))
                             .label(SharedString::from(t(
                                 locale,
@@ -668,13 +702,49 @@ impl Render for CollectionPreviewModal {
 
         ModalShell::new("yezi-collection-preview-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(720.0))
-            .max_height(Some(px(680.0)))
-            .padding(px(0.0))
+            .size(ModalSize::Md)
+            .max_height_ratio(0.86)
+            .padding(px(20.0))
             .custom_header(header)
             .body(body)
             .footer(footer)
     }
+}
+
+fn render_preview_checkbox(checked: bool, disabled: bool, theme: &YeziTheme) -> AnyElement {
+    let palette = &theme.palette;
+    h_flex()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radii.xs)
+        .border_1()
+        .border_color(if checked && !disabled {
+            palette.brand_primary
+        } else {
+            palette.border_default
+        })
+        .bg(if checked && !disabled {
+            palette.brand_primary
+        } else if checked {
+            palette.bg_fill_control
+        } else {
+            palette.bg_input
+        })
+        .when(checked, |b| {
+            b.child(
+                Icon::new(YeziIcon::Check)
+                    .size(px(10.0))
+                    .text_color(if disabled {
+                        palette.text_tertiary
+                    } else {
+                        palette.btn_primary_text
+                    }),
+            )
+        })
+        .into_any_element()
 }
 
 #[cfg(test)]

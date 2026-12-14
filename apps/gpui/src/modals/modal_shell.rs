@@ -1,16 +1,17 @@
-//! 标准模态弹窗卡片框（`ModalShell`）：遵循 Linear D4 表面层级、hairline 边框、克制阴影与统一 header / scrollable body / footer 结构。
+//! 标准模态弹窗卡片框（`ModalShell`）：遵循 Linear D4 表面层级、12px 对话框圆角、hairline 边框与统一 header / scrollable body / footer 结构。
 
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
-    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, App, ClickEvent,
+    Div, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, v_flex, Icon};
 use std::rc::Rc;
 
 /// 弹窗叠放层级（`sub < base < confirm < top`）。
@@ -23,6 +24,59 @@ pub enum ModalLayer {
     Top = 3,
 }
 
+/// 标准模态框 4 档宽度（对齐 `ModalShell.tsx`：`sm=480, md=640, lg=800, xl=960`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModalSize {
+    Sm,
+    Md,
+    #[default]
+    Lg,
+    Xl,
+}
+
+impl ModalSize {
+    pub const fn max_width_px(self) -> f32 {
+        match self {
+            Self::Sm => 480.0,
+            Self::Md => 640.0,
+            Self::Lg => 800.0,
+            Self::Xl => 960.0,
+        }
+    }
+}
+
+/// 模态框头部 28×28px 图标按钮（含悬停边框与文字色继承；返回 `Stateful<Div>` 便于链式挂载 tooltip/click）。
+pub fn modal_icon_button(
+    id: impl Into<ElementId>,
+    icon: YeziIcon,
+    icon_color: Hsla,
+    disabled: bool,
+    theme: &YeziTheme,
+) -> Stateful<Div> {
+    let palette = &theme.palette;
+    div()
+        .id(id.into())
+        .w(theme.space(28.0))
+        .h(theme.space(28.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radii.sm)
+        .border_1()
+        .border_color(transparent_black())
+        .text_color(icon_color)
+        .when(disabled, |s| s.opacity(0.45).cursor_default())
+        .when(!disabled, |s| {
+            s.cursor_pointer().hover(|h| {
+                h.bg(palette.bg_hover)
+                    .border_color(palette.border_subtle)
+                    .text_color(palette.text_primary)
+            })
+        })
+        .child(Icon::new(icon).size(px(14.0)))
+}
+
 type CloseCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// 统一模态弹窗卡片外壳：提供标题栏（含可选副标题、头部附加区与关闭按钮）、可滚动内容区以及可选固定页脚。
@@ -31,6 +85,9 @@ pub struct ModalShell {
     id: ElementId,
     max_width: Pixels,
     max_height: Option<Pixels>,
+    max_height_ratio: f32,
+    fixed_height_ratio: Option<f32>,
+    fixed_height: Option<Pixels>,
     padding: Option<Pixels>,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
@@ -41,6 +98,7 @@ pub struct ModalShell {
     footer: Option<AnyElement>,
     footer_notice: Option<AnyElement>,
     show_close_button: bool,
+    close_disabled: bool,
     close_tooltip: Option<SharedString>,
     on_close: Option<CloseCallback>,
     focus_handle: Option<FocusHandle>,
@@ -50,8 +108,11 @@ impl ModalShell {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            max_width: px(760.0),
-            max_height: Some(px(680.0)),
+            max_width: px(ModalSize::Lg.max_width_px()),
+            max_height: None,
+            max_height_ratio: 0.88,
+            fixed_height_ratio: None,
+            fixed_height: None,
             padding: None,
             title: None,
             subtitle: None,
@@ -62,10 +123,16 @@ impl ModalShell {
             footer: None,
             footer_notice: None,
             show_close_button: true,
+            close_disabled: false,
             close_tooltip: None,
             on_close: None,
             focus_handle: None,
         }
+    }
+
+    pub fn size(mut self, size: ModalSize) -> Self {
+        self.max_width = px(size.max_width_px());
+        self
     }
 
     pub fn max_width(mut self, width: Pixels) -> Self {
@@ -75,6 +142,21 @@ impl ModalShell {
 
     pub fn max_height(mut self, height: Option<Pixels>) -> Self {
         self.max_height = height;
+        self
+    }
+
+    pub fn max_height_ratio(mut self, ratio: f32) -> Self {
+        self.max_height_ratio = ratio;
+        self
+    }
+
+    pub fn fixed_height_ratio(mut self, ratio: f32) -> Self {
+        self.fixed_height_ratio = Some(ratio);
+        self
+    }
+
+    pub fn fixed_height(mut self, height: Pixels) -> Self {
+        self.fixed_height = Some(height);
         self
     }
 
@@ -128,6 +210,11 @@ impl ModalShell {
         self
     }
 
+    pub fn close_disabled(mut self, disabled: bool) -> Self {
+        self.close_disabled = disabled;
+        self
+    }
+
     pub fn close_tooltip(mut self, tip: impl Into<SharedString>) -> Self {
         self.close_tooltip = Some(tip.into());
         self
@@ -159,12 +246,20 @@ impl RenderOnce for ModalShell {
 
         let viewport = window.viewport_size();
         let avail_w = (f32::from(viewport.width) - 40.0).max(320.0);
-        let avail_h = (f32::from(viewport.height) - 48.0).max(260.0);
+        let avail_h = (f32::from(viewport.height) - 40.0).max(260.0);
         let card_w = f32::from(self.max_width).min(avail_w);
+        let ratio_max_h = (avail_h * self.max_height_ratio).max(260.0);
         let card_max_h = self
             .max_height
             .map(|h| f32::from(h).min(avail_h))
-            .unwrap_or(avail_h);
+            .unwrap_or(ratio_max_h);
+        let card_fixed_h = self
+            .fixed_height
+            .map(|h| f32::from(h).min(card_max_h))
+            .or_else(|| {
+                self.fixed_height_ratio
+                    .map(|r| (avail_h * r).max(260.0).min(card_max_h))
+            });
 
         let has_custom_header = self.custom_header.is_some();
         let has_default_header =
@@ -174,19 +269,22 @@ impl RenderOnce for ModalShell {
         let close_btn = self.show_close_button.then(|| {
             let on_close = self.on_close.clone();
             let tip = close_tip.clone();
-            Button::new((self.id.clone(), "close"))
-                .ghost()
-                .xsmall()
-                .compact()
-                .min_w(theme.space(24.))
-                .min_h(theme.space(24.))
-                .icon(Icon::new(YeziIcon::X).size(theme.space(14.0)))
-                .tooltip(tip)
-                .on_click(move |ev, window, cx| {
+            let disabled = self.close_disabled;
+            modal_icon_button(
+                (self.id.clone(), "close"),
+                YeziIcon::X,
+                palette.text_secondary,
+                disabled,
+                theme,
+            )
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .when(!disabled, |b| {
+                b.on_click(move |ev, window, cx| {
                     if let Some(cb) = &on_close {
                         cb(ev, window, cx);
                     }
                 })
+            })
         });
 
         let top_highlight = is_dark.then(|| {
@@ -194,18 +292,20 @@ impl RenderOnce for ModalShell {
                 .h(px(1.0))
                 .w_full()
                 .flex_shrink_0()
-                .bg(palette.border_highlight.alpha(0.35))
+                .bg(palette.shadow_modal_ring)
         });
 
         let body_id = body_scroll_id(&self.id);
+        let pad = self.padding.unwrap_or(px(20.0));
         v_flex()
             .id(self.id)
             .when_some(self.focus_handle, |this, handle| this.track_focus(&handle))
             .w(px(card_w))
             .max_h(px(card_max_h))
-            .rounded(theme.radii.lg)
+            .when_some(card_fixed_h, |this, h| this.h(px(h)))
+            .rounded(theme.radii.dialog)
             .border_1()
-            .border_color(palette.border_default)
+            .border_color(palette.shadow_modal_ring)
             .bg(palette.bg_card)
             .shadow_lg()
             .overflow_hidden()
@@ -222,29 +322,29 @@ impl RenderOnce for ModalShell {
                     div()
                         .w_full()
                         .flex_shrink_0()
+                        .bg(palette.bg_card)
                         .border_b_1()
                         .border_color(palette.border_subtle)
                         .child(header),
                 )
             })
             .when(!has_custom_header && has_default_header, |this| {
-                let pad = self.padding.unwrap_or(px(18.0));
                 this.child(
                     h_flex()
                         .w_full()
                         .flex_shrink_0()
-                        .px(pad)
-                        .py(px(14.0))
+                        .px(px(20.0))
+                        .py(px(16.0))
                         .gap(px(12.0))
-                        .items_center()
+                        .items_start()
                         .justify_between()
+                        .bg(palette.bg_card)
                         .border_b_1()
                         .border_color(palette.border_subtle)
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(2.0))
                                 .when_some(self.title, |col, title| {
                                     col.child(
                                         div()
@@ -252,7 +352,7 @@ impl RenderOnce for ModalShell {
                                             .text_color(palette.text_primary)
                                             .text_size(theme.typography.lg)
                                             .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                            .line_height(relative(1.3))
+                                            .line_height(px(28.0))
                                             .child(title),
                                     )
                                 })
@@ -261,7 +361,7 @@ impl RenderOnce for ModalShell {
                                         div()
                                             .text_color(palette.text_secondary)
                                             .text_size(theme.typography.sm)
-                                            .line_height(relative(1.4))
+                                            .line_height(relative(1.5))
                                             .child(sub),
                                     )
                                 }),
@@ -272,7 +372,6 @@ impl RenderOnce for ModalShell {
             })
             .when_some(self.body, |this, body| {
                 if self.scrollable_body {
-                    let pad = self.padding.unwrap_or(px(18.0));
                     this.child(
                         v_flex()
                             .flex_1()
@@ -284,7 +383,6 @@ impl RenderOnce for ModalShell {
                             .child(body),
                     )
                 } else {
-                    let pad = self.padding.unwrap_or(px(18.0));
                     this.child(
                         v_flex()
                             .flex_1()
@@ -298,21 +396,19 @@ impl RenderOnce for ModalShell {
             })
             .when(has_footer, |this| {
                 let has_notice = self.footer_notice.is_some();
-                let pad = self.padding.unwrap_or(px(18.0));
                 this.child(
                     h_flex()
                         .w_full()
                         .flex_shrink_0()
-                        .px(pad)
+                        .px(px(20.0))
+                        .py(px(12.0))
                         .flex_wrap()
-                        .min_h(theme.control(50.0))
-                        .py(theme.space(12.0))
-                        .gap(theme.space(10.0))
+                        .gap(px(8.0))
                         .items_center()
                         .justify_between()
                         .border_t_1()
                         .border_color(palette.border_subtle)
-                        .bg(palette.card_bg_subtle)
+                        .bg(palette.bg_card)
                         .when_some(self.footer_notice, |row, notice| {
                             row.child(div().flex_1().min_w_0().child(notice))
                         })

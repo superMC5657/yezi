@@ -24,7 +24,7 @@ pub use launchpad_submit::LaunchpadSubmitModal;
 pub use modal_host::{
     init_keybindings, ModalEntry, ModalHost, ModalKind, ModalStack, ModalViewInstance,
 };
-pub use modal_shell::{ModalLayer, ModalShell};
+pub use modal_shell::{modal_icon_button, ModalLayer, ModalShell, ModalSize};
 pub use rules_manager::RulesManagerModal;
 pub use share_badge::ShareBadgeModal;
 
@@ -69,7 +69,7 @@ mod tests {
             view.downcast::<ModalHost>().unwrap()
         });
 
-        // Push base AppDetail, then Top ShareBadge, then Confirm InstallConfirm
+        // Push base AppDetail, then Top RulesManager, then Confirm InstallConfirm
         store.update(&mut vcx, |s, cx| {
             s.open_modal(
                 OpenModal::AppDetail {
@@ -78,12 +78,7 @@ mod tests {
                 },
                 cx,
             );
-            s.open_modal(
-                OpenModal::ShareBadge {
-                    app_id: "acme/demo".to_string(),
-                },
-                cx,
-            );
+            s.open_modal(OpenModal::RulesManager, cx);
         });
         vcx.update(|window, cx| {
             host.update(cx, |h, cx| h.sync_stack(window, cx));
@@ -93,7 +88,7 @@ mod tests {
             assert_eq!(h.stack().len(), 2);
             assert!(h.stack().can_close_top_on_escape());
             assert!(h.stack().can_close_top_on_backdrop());
-            assert_eq!(h.stack().top().unwrap().kind, ModalKind::ShareBadge);
+            assert_eq!(h.stack().top().unwrap().kind, ModalKind::RulesManager);
             assert_eq!(h.stack().top().unwrap().layer, ModalLayer::Top);
         });
 
@@ -115,9 +110,9 @@ mod tests {
             let top = h.stack().top().unwrap();
             assert_eq!(top.kind, ModalKind::InstallConfirm);
             assert_eq!(top.layer, ModalLayer::Confirm);
-            assert!(top.is_blocking);
-            assert!(!h.stack().can_close_top_on_escape());
-            assert!(!h.stack().can_close_top_on_backdrop());
+            assert!(!top.is_blocking);
+            assert!(h.stack().can_close_top_on_escape());
+            assert!(h.stack().can_close_top_on_backdrop());
         });
     }
 

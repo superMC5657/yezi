@@ -99,6 +99,7 @@ impl Viewport {
         self
     }
 
+    #[allow(dead_code)]
     pub(crate) fn grid(mut self) -> Self {
         self.grid = true;
         self

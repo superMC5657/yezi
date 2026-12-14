@@ -2,20 +2,20 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    card_description, AppIconFrame, AppIconFrameSize, InstallActionButton, StarTag, VerifiedBadge,
-    VerifiedBadgeSize,
+    card_description, resolve_install_action, skeleton_box, AppIcon, InstallActionKind, StarTag,
+    VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::featured::reasons::category_name;
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, App, ElementId, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
 use yezi_core::models::AppSummary;
@@ -148,30 +148,161 @@ impl RenderOnce for HeroBanner {
 
         let id_card = app_id.clone();
         let install_action_id = format!("hero-action-{}", app_id);
-        let install_btn = InstallActionButton::new(
-            SharedString::from(install_action_id.clone()),
-            app_id.clone(),
-            self.app.core.name.clone(),
-            self.app.core.platforms.clone(),
-            install_status,
-        )
-        .on_open_detail(move |id, _, cx| {
-            store_detail.update(cx, |s, cx| {
-                s.open_modal(
-                    OpenModal::AppDetail {
-                        app_id: id.to_string(),
-                        force_refresh: false,
-                    },
-                    cx,
-                );
-            });
-        })
-        .on_quick_install(move |id, _, cx| {
-            store_install.update(cx, |s, cx| s.quick_install(id, cx));
-        })
-        .on_launch(move |id, _, cx| {
-            store_launch.update(cx, |s, cx| s.launch_app(id, cx));
-        });
+        let action_kind = resolve_install_action(&self.app.core.platforms, install_status);
+        let action_app_id = app_id.clone();
+        let hero_action_btn: gpui::AnyElement = match action_kind {
+            InstallActionKind::Unknown => div()
+                .id(SharedString::from(install_action_id.clone()))
+                .h(theme.space(30.0))
+                .px(px(12.0))
+                .rounded(theme.radii.sm)
+                .border_1()
+                .border_color(palette.btn_secondary_border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.65)
+                .child(skeleton_box(px(44.0).into(), px(10.0).into(), cx))
+                .into_any_element(),
+            InstallActionKind::Get => {
+                let id_for_install = action_app_id.clone();
+                h_flex()
+                    .id(SharedString::from(install_action_id.clone()))
+                    .h(theme.space(30.0))
+                    .px(px(12.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .border_1()
+                    .border_color(palette.btn_primary_border)
+                    .bg(palette.btn_primary_bg)
+                    .text_color(palette.btn_primary_text)
+                    .text_size(theme.typography.base)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.btn_primary_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        store_install.update(cx, |s, cx| s.quick_install(&id_for_install, cx));
+                    })
+                    .child(Icon::new(YeziIcon::Zap).size(px(14.0)))
+                    .child(t(locale, "app.install").to_string())
+                    .into_any_element()
+            }
+            InstallActionKind::Managed => {
+                let id_for_open = action_app_id.clone();
+                let can_launch = install_status.can_launch;
+                h_flex()
+                    .id(SharedString::from(install_action_id.clone()))
+                    .h(theme.space(30.0))
+                    .px(px(12.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .border_1()
+                    .border_color(palette.btn_secondary_border)
+                    .bg(palette.btn_secondary_bg)
+                    .text_color(palette.btn_secondary_text)
+                    .text_size(theme.typography.base)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(palette.btn_secondary_hover)
+                            .border_color(palette.btn_secondary_hover_border)
+                            .text_color(palette.btn_secondary_hover_text)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        if can_launch {
+                            store_launch.update(cx, |s, cx| s.launch_app(&id_for_open, cx));
+                        } else {
+                            store_detail.update(cx, |s, cx| {
+                                s.open_modal(
+                                    OpenModal::AppDetail {
+                                        app_id: id_for_open.clone(),
+                                        force_refresh: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .child(Icon::new(YeziIcon::Play).size(px(14.0)))
+                    .child(t(locale, "featured.ready_open").to_string())
+                    .into_any_element()
+            }
+            InstallActionKind::Detail => {
+                let id_for_detail = action_app_id.clone();
+                h_flex()
+                    .id(SharedString::from(install_action_id.clone()))
+                    .h(theme.space(30.0))
+                    .px(px(12.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .border_1()
+                    .border_color(palette.btn_secondary_border)
+                    .bg(palette.btn_secondary_bg)
+                    .text_color(palette.btn_secondary_text)
+                    .text_size(theme.typography.base)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(palette.btn_secondary_hover)
+                            .border_color(palette.btn_secondary_hover_border)
+                            .text_color(palette.btn_secondary_hover_text)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        store_detail.update(cx, |s, cx| {
+                            s.open_modal(
+                                OpenModal::AppDetail {
+                                    app_id: id_for_detail.clone(),
+                                    force_refresh: false,
+                                },
+                                cx,
+                            );
+                        });
+                    })
+                    .child(Icon::new(YeziIcon::Eye).size(px(14.0)))
+                    .child(t(locale, "app.view_details").to_string())
+                    .into_any_element()
+            }
+            InstallActionKind::Installing | InstallActionKind::Uninstalling => {
+                let lbl = if action_kind == InstallActionKind::Uninstalling {
+                    t(locale, "installed.uninstalling").to_string()
+                } else {
+                    match install_status.download_progress_pct {
+                        Some(pct) => format!("{pct}%"),
+                        None => t(locale, "app.installing").to_string(),
+                    }
+                };
+                h_flex()
+                    .id(SharedString::from(install_action_id.clone()))
+                    .h(theme.space(30.0))
+                    .px(px(12.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .border_1()
+                    .border_color(palette.btn_secondary_border)
+                    .bg(palette.btn_secondary_bg)
+                    .text_color(palette.btn_secondary_text)
+                    .text_size(theme.typography.base)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .cursor_default()
+                    .child(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)))
+                    .child(lbl)
+                    .into_any_element()
+            }
+        };
 
         let dismiss_btn = self.on_dismiss.map(|cb| {
             let app_clone = self.app.clone();
@@ -181,9 +312,10 @@ impl RenderOnce for HeroBanner {
                 .child(
                     Button::new(SharedString::from(format!("hero-dismiss-{}", app_id)))
                         .ghost()
-                        .small()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::ThumbsDown).size(px(13.0)))
+                        .h(theme.space(30.0))
+                        .px(px(12.0))
+                        .text_size(theme.typography.base)
+                        .icon(Icon::new(YeziIcon::ThumbsDown).size(px(14.0)))
                         .label(label)
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -192,10 +324,18 @@ impl RenderOnce for HeroBanner {
                 )
         });
 
-        let mut hero_icon = AppIconFrame::new(self.app.core.name.clone())
+        let icon_src = self.app.core.icon.trim();
+        let mut hero_icon = AppIcon::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())
-            .size(AppIconFrameSize::Lg);
-        hero_icon = hero_icon.icon_source(&self.app.core.icon);
+            .size(theme.space(96.0))
+            .fit(ObjectFit::Contain)
+            .radius(px(16.0))
+            .badge_font_size(px(36.0 * theme.ui_scale.factor() * theme.font_scale.factor()));
+        if crate::stores::is_remote_http_url(icon_src) {
+            hero_icon = hero_icon.remote_url_hint(icon_src.to_string());
+        } else if !icon_src.is_empty() {
+            hero_icon = hero_icon.local_path(std::path::PathBuf::from(icon_src));
+        }
 
         #[cfg(test)]
         let title_snapshot = self.app.core.name.clone();
@@ -208,12 +348,16 @@ impl RenderOnce for HeroBanner {
         let root = v_flex()
             .id(self.id)
             .w_full()
-            .rounded(theme.radii.xl)
+            .rounded(theme.radii.lg)
             .border_1()
-            .border_color(palette.border_default)
+            .border_color(palette.border_subtle)
             .bg(palette.bg_hero_banner)
+            .when(!theme.is_dark(), |d| d.shadow_2xs())
             .cursor_pointer()
-            .hover(|s| s.border_color(palette.border_highlight))
+            .hover(|s| {
+                s.bg(palette.bg_card_hover)
+                    .border_color(palette.border_highlight)
+            })
             .on_click(move |_, _, cx| {
                 store_card.update(cx, |s, cx| {
                     s.open_modal(
@@ -229,8 +373,9 @@ impl RenderOnce for HeroBanner {
             .child(
                 h_flex()
                     .w_full()
-                    .p(px(20.0))
-                    .gap(px(20.0))
+                    .px(px(24.0))
+                    .py(px(20.0))
+                    .gap(px(24.0))
                     .items_center()
                     .justify_between()
                     .child(
@@ -241,22 +386,24 @@ impl RenderOnce for HeroBanner {
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(5.0))
-                                    .text_color(palette.text_tertiary)
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .gap(px(6.0))
+                                    .text_color(palette.text_secondary)
+                                    .text_size(theme.typography.sm)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
                                     .child(
-                                        Icon::new(YeziIcon::Sparkles)
+                                        Icon::new(YeziIcon::Award)
                                             .size(px(12.0))
-                                            .text_color(palette.brand_primary),
+                                            .text_color(palette.text_secondary),
                                     )
                                     .child(div().child(self.eyebrow)),
                             )
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(6.0))
                                     .min_w_0()
+                                    .line_height(relative(1.3))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -268,8 +415,9 @@ impl RenderOnce for HeroBanner {
                                     )
                                     .child(
                                         div()
-                                            .text_color(palette.text_tertiary)
-                                            .text_size(theme.typography.sm)
+                                            .text_color(palette.text_secondary)
+                                            .text_size(theme.typography.xl)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
                                             .whitespace_nowrap()
                                             .child(format!("· {category}")),
                                     )
@@ -277,9 +425,10 @@ impl RenderOnce for HeroBanner {
                             )
                             .child(
                                 div()
+                                    .max_w(px(540.0))
                                     .text_color(palette.text_secondary)
                                     .text_size(theme.typography.base)
-                                    .line_height(relative(1.45))
+                                    .line_height(relative(1.5))
                                     .line_clamp(2)
                                     .child(desc),
                             )
@@ -287,23 +436,23 @@ impl RenderOnce for HeroBanner {
                                 this.child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(5.0))
-                                        .text_color(palette.text_tertiary)
-                                        .text_size(theme.typography.xs)
+                                        .gap(px(6.0))
+                                        .text_color(palette.text_secondary)
+                                        .text_size(theme.typography.sm)
                                         .child(
-                                            Icon::new(YeziIcon::Sparkles)
+                                            Icon::new(YeziIcon::History)
                                                 .size(px(12.0))
-                                                .text_color(palette.text_tertiary),
+                                                .text_color(palette.text_secondary),
                                         )
                                         .child(div().min_w_0().truncate().child(reason)),
                                 )
                             })
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .pt(px(4.0))
-                                    .child(install_btn)
+                                    .child(hero_action_btn)
                                     .when_some(dismiss_btn, |this, btn| this.child(btn))
                                     .child(StarTag::new(self.app.core.stars)),
                             ),
@@ -311,15 +460,20 @@ impl RenderOnce for HeroBanner {
                     .when(show_visual, |this| {
                         visual_rendered = true;
                         this.child(
-                            div()
-                                .id("featured-hero-visual")
-                                .flex_shrink_0()
-                                .p(px(14.0))
-                                .rounded(theme.radii.xl)
-                                .border_1()
-                                .border_color(palette.border_subtle)
-                                .bg(palette.card_bg_subtle)
-                                .child(hero_icon),
+                            div().px(px(8.0)).flex_shrink_0().child(
+                                div()
+                                    .id("featured-hero-visual")
+                                    .size(theme.space(112.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p(theme.space(8.0))
+                                    .rounded(px(24.0))
+                                    .border_1()
+                                    .border_color(palette.border_subtle)
+                                    .bg(palette.bg_input)
+                                    .child(hero_icon),
+                            ),
                         )
                     }),
             );

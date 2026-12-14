@@ -17,7 +17,7 @@ use crate::modals::app_detail::readme_section::{
     render_readme_section, ReadmeLang, ReadmeSectionProps,
 };
 use crate::modals::app_detail::similar_apps::render_similar_apps;
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppEvent, AppStore, AssetImageCache};
 use crate::theme::NoticeTone;
 use gpui::{
@@ -151,6 +151,8 @@ pub struct AppDetailModal {
     detail: Option<AppDetail>,
     is_loading: bool,
     is_refreshing: bool,
+    refresh_success_notice: bool,
+    refresh_notice_seq: u64,
     load_error: Option<String>,
     selected_asset_name: Option<String>,
     show_all_assets: bool,
@@ -231,6 +233,8 @@ impl AppDetailModal {
             detail: None,
             is_loading: true,
             is_refreshing: force_refresh,
+            refresh_success_notice: false,
+            refresh_notice_seq: 0,
             load_error: None,
             selected_asset_name: None,
             show_all_assets: false,
@@ -349,6 +353,8 @@ impl AppDetailModal {
     ) {
         self.app_id = next_app_id;
         self.detail = None;
+        self.refresh_success_notice = false;
+        self.refresh_notice_seq = self.refresh_notice_seq.wrapping_add(1);
         self.load_error = None;
         self.selected_asset_name = None;
         self.show_all_assets = false;
@@ -387,6 +393,23 @@ impl AppDetailModal {
         self.is_loading = false;
         self.is_refreshing = false;
         self.load_error = None;
+        if was_refreshing && detail.is_stale != Some(true) {
+            self.refresh_success_notice = true;
+            self.refresh_notice_seq = self.refresh_notice_seq.wrapping_add(1);
+            let notice_seq = self.refresh_notice_seq;
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2800))
+                    .await;
+                let _ = this.update(cx, |modal, cx| {
+                    if modal.refresh_notice_seq == notice_seq {
+                        modal.refresh_success_notice = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let normalized_variants =
             normalize_readme_variants(detail.readme_variants.clone().unwrap_or_default());
         if !normalized_variants.is_empty() {
@@ -503,7 +526,13 @@ impl AppDetailModal {
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
         self.begin_load_for_current(true, cx);
     }
-    pub fn pick_portable_dir(&mut self, cx: &mut Context<Self>) {
+    pub fn install_portable_with_picker(
+        &mut self,
+        app_id: String,
+        asset_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.app_store.clone();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -514,7 +543,17 @@ impl AppDetailModal {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
                     let _ = this.update(cx, |modal, cx| {
-                        modal.portable_dir = Some(dir);
+                        modal.portable_dir = Some(dir.clone());
+                        store.update(cx, |s, cx| {
+                            s.install_app_with_options(
+                                &app_id,
+                                asset_name,
+                                Some(dir),
+                                false,
+                                false,
+                                cx,
+                            );
+                        });
                         cx.notify();
                     });
                 }
@@ -908,6 +947,7 @@ impl Render for AppDetailModal {
                 is_starring: self.is_starring,
                 is_loading: self.is_loading,
                 is_refreshing: self.is_refreshing,
+                refresh_success_notice: self.refresh_success_notice,
                 load_error: self.load_error.as_deref(),
                 target_alternatives: &self.target_alternatives,
             },
@@ -922,17 +962,26 @@ impl Render for AppDetailModal {
                 selected_asset_name: self.selected_asset_name.as_deref(),
                 total_assets_count,
                 show_all_assets: self.show_all_assets,
-                portable_dir: self.portable_dir.as_ref(),
                 is_loading: self.is_loading,
+                load_error: self.load_error.as_deref(),
             },
             cx,
         );
 
         let show_asset_drawer = self.show_all_assets && total_assets_count > 0;
+        let is_busy_for_assets = {
+            let key = canonical_lookup_id(&snap.id);
+            let st = self.app_store.read(cx);
+            st.library.installing_app_ids.contains(&key)
+                || st
+                    .downloads
+                    .get(&snap.id)
+                    .is_some_and(|t| t.status.is_active())
+        };
         let asset_section = render_asset_list(
-            &snap.id,
             &sorted_assets,
             self.show_all_assets,
+            is_busy_for_assets,
             &self.asset_scroll_handle,
             cx,
         );
@@ -989,6 +1038,7 @@ impl Render for AppDetailModal {
 
         ModalShell::new("yezi-app-detail-modal")
             .focus_handle(self.focus_handle.clone())
+            .size(ModalSize::Lg)
             .max_width(px(target_w))
             .max_height(Some(px(target_h)))
             .padding(px(0.0))
@@ -1021,22 +1071,20 @@ pub(super) fn render_vertical_scrollbar(
         .into_any_element()
 }
 
-/// 应用详情弹窗占视口的目标宽/高比例与边界夹紧参数。
-const DETAIL_MODAL_WIDTH_RATIO: f32 = 0.67;
-const DETAIL_MODAL_HEIGHT_RATIO: f32 = 0.84;
-const DETAIL_MODAL_MIN_WIDTH: f32 = 760.0;
-const DETAIL_MODAL_MAX_WIDTH: f32 = 1440.0;
-const DETAIL_MODAL_MIN_HEIGHT: f32 = 480.0;
-const DETAIL_MODAL_MAX_HEIGHT: f32 = 1200.0;
+/// 应用详情弹窗尺寸规格（对齐 Tauri `ModalShell size="lg"`：`max-width: 800px; max-height: 88%`）。
+const DETAIL_MODAL_MAX_WIDTH: f32 = 800.0;
+const DETAIL_MODAL_HEIGHT_RATIO: f32 = 0.88;
+const DETAIL_MODAL_VIEWPORT_PAD: f32 = 40.0;
+const DETAIL_MODAL_MIN_HEIGHT: f32 = 260.0;
 
 /// 按当前视口尺寸计算应用详情弹窗的目标最大宽/高（`ModalShell` 内部仍会按安全边距夹紧）。
 pub(crate) fn detail_modal_target_size(viewport: gpui::Size<gpui::Pixels>) -> (f32, f32) {
     let vw = f32::from(viewport.width);
     let vh = f32::from(viewport.height);
-    let target_w =
-        (vw * DETAIL_MODAL_WIDTH_RATIO).clamp(DETAIL_MODAL_MIN_WIDTH, DETAIL_MODAL_MAX_WIDTH);
-    let target_h =
-        (vh * DETAIL_MODAL_HEIGHT_RATIO).clamp(DETAIL_MODAL_MIN_HEIGHT, DETAIL_MODAL_MAX_HEIGHT);
+    let avail_w = (vw - DETAIL_MODAL_VIEWPORT_PAD).max(320.0);
+    let avail_h = (vh - DETAIL_MODAL_VIEWPORT_PAD).max(DETAIL_MODAL_MIN_HEIGHT);
+    let target_w = DETAIL_MODAL_MAX_WIDTH.min(avail_w);
+    let target_h = (avail_h * DETAIL_MODAL_HEIGHT_RATIO).max(DETAIL_MODAL_MIN_HEIGHT);
     (target_w, target_h)
 }
 
@@ -1575,26 +1623,21 @@ mod tests {
         };
 
         let (w, h) = detail_modal_target_size(size(px(1280.0), px(860.0)));
-        approx(w, 857.6);
-        approx(h, 722.4);
+        approx(w, 800.0);
+        approx(h, (860.0 - 40.0) * 0.88);
 
         let (w, h) = detail_modal_target_size(size(px(1920.0), px(1080.0)));
-        approx(w, 1286.4);
-        approx(h, 907.2);
+        approx(w, 800.0);
+        approx(h, (1080.0 - 40.0) * 0.88);
 
-        let (w, h) = detail_modal_target_size(size(px(2000.0), px(1265.0)));
-        approx(w, 1340.0);
-        approx(h, 1062.6);
+        // 窄窗口宽度夹紧到 vw - 40
+        let (w, h) = detail_modal_target_size(size(px(720.0), px(500.0)));
+        approx(w, 680.0);
+        approx(h, (500.0 - 40.0) * 0.88);
 
-        // 下限夹紧
-        let (w, h) = detail_modal_target_size(size(px(900.0), px(500.0)));
-        approx(w, DETAIL_MODAL_MIN_WIDTH);
+        // 极低高度下限夹紧
+        let (_, h) = detail_modal_target_size(size(px(900.0), px(280.0)));
         approx(h, DETAIL_MODAL_MIN_HEIGHT);
-
-        // 上限夹紧
-        let (w, h) = detail_modal_target_size(size(px(2560.0), px(1600.0)));
-        approx(w, DETAIL_MODAL_MAX_WIDTH);
-        approx(h, DETAIL_MODAL_MAX_HEIGHT);
     }
 
     #[gpui::test]

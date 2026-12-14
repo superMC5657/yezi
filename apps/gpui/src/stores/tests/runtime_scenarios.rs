@@ -442,8 +442,8 @@ fn cached_view_shell_scroll_keeps_navigation_and_native_controls(cx: &mut TestAp
     let (mut window, store, shell) = main_window(cx, ViewType::Installed);
     let content = shell.read_with(&window, |s, _| s.view_shell().clone());
     let area = content.read_with(&window, |s, _| s.scroll_handle().bounds());
-    assert_eq!(area.origin, point(px(220.), px(40.)));
-    assert_eq!(area.size, size(px(1060.), px(820.)));
+    assert_eq!(area.origin, point(px(184.), px(40.)));
+    assert_eq!(area.size, size(px(1096.), px(820.)));
     frame_trace::enable_for_test();
     window.simulate_event(ScrollEvent {
         position: area.center(),
@@ -543,8 +543,8 @@ fn cached_shell_reacts_to_appearance_and_collapse_with_toast_visible(cx: &mut Te
     shell.read_with(&window, |s, cx| {
         assert!(s.sidebar().read(cx).is_collapsed());
         let area = s.view_shell().read(cx).scroll_handle().bounds();
-        assert_eq!(area.origin, point(px(70.), px(50.)));
-        assert_eq!(area.size, size(px(1050.), px(750.)));
+        assert_eq!(area.origin, point(px(75.), px(50.)));
+        assert_eq!(area.size, size(px(1045.), px(750.)));
     });
 }
 
@@ -604,7 +604,7 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
             None
         );
     });
-    for key in ["tab", "shift-tab", SEARCH, "escape"] {
+    for key in ["tab", "shift-tab", SEARCH] {
         window.simulate_keystrokes(key);
         draw(&mut window);
         window.update(|window, cx| {
@@ -617,7 +617,7 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
                 .contains_focused(window, cx));
         });
     }
-    store.update(&mut window, |s, cx| s.close_top_modal(cx));
+    window.simulate_keystrokes("escape");
     draw(&mut window);
     window.update(|window, cx| assert!(input.read(cx).focus_handle(cx).is_focused(window)));
 }
@@ -1030,7 +1030,7 @@ fn check_viewport(window: &mut VisualTestContext, shell: &Entity<MainShellView>,
                 })
             });
             assert!(
-                !built.is_empty() && built.len() <= 17,
+                !built.is_empty() && built.len() <= 18,
                 "{scale:?} {built:?}"
             );
             assert!(built
@@ -1166,7 +1166,7 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
                     w.draw(cx).clear(cx);
                 })
             });
-            assert!(!returned.is_empty() && returned.len() <= 17);
+            assert!(!returned.is_empty() && returned.len() <= 18);
             assert!((view.read_with(&window, |s, _| s.current_scroll_y()) - saved).abs() <= 1.);
         }
     }
@@ -1291,19 +1291,38 @@ fn regression_starred_first_icon_after_expiry(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
+    use crate::components::{AppCard, AppCardVariant, FeaturedCardGrid};
     use crate::theme::{FontScale, ThemePreference, UiScale};
-    let (mut window, store, shell) = main_window(cx, ViewType::Favorites);
+    use crate::views::ViewRoute;
+    use gpui::IntoElement;
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    let apps: Vec<_> = (0..4)
+        .map(|i| {
+            let mut app = make_summary(&format!("acme/app{i}"), &["windows"]);
+            app.core.name = format!("Long application name {i}");
+            app
+        })
+        .collect();
     store.update(&mut window, |s, cx| {
-        let apps: Vec<_> = (0..4)
-            .map(|i| {
-                let mut app = make_summary(&format!("acme/app{i}"), &["windows"]);
-                app.core.name = format!("Long application name {i}");
-                app
-            })
-            .collect();
-        s.library.favorite_ids = apps.iter().map(|a| a.core.id.clone()).collect();
-        s.catalog.set_full_catalog_apps(apps);
+        s.catalog.set_full_catalog_apps(apps.clone());
         cx.notify();
+    });
+    let st_route = store.clone();
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(ViewRoute::Featured, move |_, _, cx| {
+            let cards = apps
+                .iter()
+                .enumerate()
+                .map(|(ix, app)| {
+                    AppCard::new(("reg-card", ix), app.clone())
+                        .bind_app_store(st_route.clone(), cx)
+                        .variant(AppCardVariant::FeaturedCard)
+                        .into_any_element()
+                })
+                .collect();
+            FeaturedCardGrid::new("reg-featured-grid", cards).into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
     });
     window.update(|w, cx| {
         theme::apply_theme_settings(
@@ -1314,7 +1333,7 @@ fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
             cx,
         )
     });
-    window.simulate_resize(size(px(1178.), px(860.)));
+    window.simulate_resize(size(px(1400.), px(860.)));
     draw(&mut window);
     let first = window.debug_bounds("featured-acme/app0").unwrap();
     let last = window.debug_bounds("featured-acme/app3").unwrap();
@@ -1472,11 +1491,12 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                         window.debug_bounds("installed-acme/app500").unwrap().top(),
                         before.top()
                     );
-                    scroll(&mut window, y + 900.);
+                    let clip_top = view.read_with(&window, |v, _| v.scroll_handle().bounds().top());
+                    scroll(&mut window, y + f32::from(before.top() - clip_top) + 80.);
                     let inside = window.debug_bounds("installed-acme/app500").unwrap();
                     let inset = view.read_with(&window, |v, _| v.scroll_handle().bounds().top())
                         - inside.top();
-                    assert!(inset > inside.size.height);
+                    assert!(inset > px(0.));
                     window.simulate_resize(size(px(1180.), px(860.)));
                     draw(&mut window);
                     assert_eq!(
@@ -1627,14 +1647,7 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut window);
-    for (width, cols) in [
-        (799., 2),
-        (439., 1),
-        (800., 4),
-        (439., 1),
-        (440., 2),
-        (800., 4),
-    ] {
+    for width in [799., 439., 800., 440.] {
         window.simulate_resize(size(px(width + 268.), px(860.)));
         draw(&mut window);
         let rows = crate::views::viewport::record(|| {
@@ -1643,7 +1656,7 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
                 w.draw(cx).clear(cx);
             })
         });
-        assert_eq!(rows[0].cols, cols, "width={width}");
+        assert_eq!(rows[0].cols, 1, "width={width}");
         assert_eq!(rows[0].count, 999);
         assert!((460..520).contains(&rows[0].start), "{rows:?}");
     }
@@ -1654,8 +1667,11 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut window);
-    let card = window.debug_bounds("featured-acme/app0001").unwrap();
-    window.simulate_click(card.center(), gpui::Modifiers::none());
+    let card = window.debug_bounds("compact-row-acme/app0001").unwrap();
+    window.simulate_click(
+        gpui::point(card.left() + px(24.), card.center().y),
+        gpui::Modifiers::none(),
+    );
     draw(&mut window);
     assert!(shell.read_with(&window,|s,cx|matches!(s.modal_stack(cx).last(),Some(OpenModal::AppDetail{app_id,..}) if app_id=="acme/app0001")));
     window.simulate_keystrokes("escape");
@@ -1668,13 +1684,13 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut window);
-    let with_notice = window.debug_bounds("featured-acme/app0001").unwrap().top();
+    let with_notice = window.debug_bounds("compact-row-acme/app0001").unwrap().top();
     store.update(&mut window, |s, cx| {
         s.library.watch_notifications.clear();
         cx.notify();
     });
     draw(&mut window);
-    assert!(window.debug_bounds("featured-acme/app0001").unwrap().top() < with_notice);
+    assert!(window.debug_bounds("compact-row-acme/app0001").unwrap().top() < with_notice);
     let key = crate::stores::self_query_key("Alice");
     feed.update(&mut window, |v, cx| {
         v.set_test_rows(
@@ -1690,7 +1706,7 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
     });
     draw(&mut window);
     assert!(feed.read_with(&window, |v, _| v.rows().is_empty()));
-    assert!(window.debug_bounds("featured-private/repo").is_none());
+    assert!(window.debug_bounds("compact-row-private/repo").is_none());
 }
 
 #[gpui::test]

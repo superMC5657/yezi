@@ -4,17 +4,16 @@
 //! 2. 缺失官方 SHA-256 `Checksum Manifest` 的未校验资产显式放行（保留原安装上下文重试）。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
-use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppStore, InstallConfirmKind, InstallConfirmRequest};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::YeziTheme;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, Context, Entity, FocusHandle, Focusable,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex};
 use std::rc::Rc;
 use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
@@ -153,25 +152,21 @@ impl InstallConfirmDialog {
                         .filter(|s| !s.trim().is_empty())
                 });
                 InstallConfirmDisplay {
-                    tone: NoticeTone::Info,
                     intro,
                     app_name,
                     repo_line,
                     source,
-                    asset_name: None,
                     sha256,
                 }
             }
-            InstallConfirmKind::UnverifiedAsset { asset_name, .. } => {
+            InstallConfirmKind::UnverifiedAsset { .. } => {
                 let intro = t(locale, "install_confirm.unverified_intro").to_string();
                 let source = t(locale, "install_confirm.unverified_source").to_string();
                 InstallConfirmDisplay {
-                    tone: NoticeTone::Warning,
                     intro,
                     app_name,
                     repo_line,
                     source,
-                    asset_name: asset_name.clone().filter(|s| !s.trim().is_empty()),
                     sha256: None,
                 }
             }
@@ -202,12 +197,10 @@ impl InstallConfirmDialog {
 }
 
 struct InstallConfirmDisplay {
-    tone: NoticeTone,
     intro: String,
     app_name: String,
     repo_line: String,
     source: String,
-    asset_name: Option<String>,
     sha256: Option<String>,
 }
 
@@ -222,14 +215,14 @@ fn info_row(
     h_flex()
         .w_full()
         .items_start()
-        .gap(px(8.0))
-        .text_size(theme.typography.sm)
+        .gap(px(16.0))
         .line_height(relative(1.5))
         .child(
             div()
+                .w(px(84.0))
                 .flex_shrink_0()
+                .text_size(theme.typography.base)
                 .text_color(palette.text_tertiary)
-                .font_weight(FONT_WEIGHT_MEDIUM)
                 .child(label.into()),
         )
         .child(
@@ -237,7 +230,11 @@ fn info_row(
                 .flex_1()
                 .min_w_0()
                 .text_color(palette.text_primary)
-                .when(mono, |d| d.font_family(theme.mono_font_family.clone()))
+                .when(mono, |d| {
+                    d.font_family(theme.mono_font_family.clone())
+                        .text_size(theme.typography.sm)
+                })
+                .when(!mono, |d| d.text_size(theme.typography.base))
                 .child(value.into()),
         )
 }
@@ -248,54 +245,14 @@ impl Render for InstallConfirmDialog {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let fields = self.resolve_display_fields(cx);
-        let tone_colors = fields.tone.colors(palette);
 
         let title: SharedString = t(locale, "install_confirm.title").into();
         let cancel_label: SharedString = t(locale, "install_confirm.cancel").into();
         let confirm_label: SharedString = t(locale, "install_confirm.confirm").into();
-        let is_unverified = matches!(
-            self.request.kind,
-            InstallConfirmKind::UnverifiedAsset { .. }
-        );
-
-        let header = h_flex()
-            .w_full()
-            .px(px(22.0))
-            .py(px(16.0))
-            .gap(px(10.0))
-            .items_center()
-            .child(
-                div()
-                    .size(px(28.0))
-                    .rounded(theme.radii.sm)
-                    .bg(tone_colors.background)
-                    .border_1()
-                    .border_color(tone_colors.border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(
-                        Icon::new(if is_unverified {
-                            YeziIcon::ShieldAlert
-                        } else {
-                            YeziIcon::ShieldCheck
-                        })
-                        .size(px(15.0))
-                        .text_color(tone_colors.icon),
-                    ),
-            )
-            .child(
-                div()
-                    .text_color(palette.text_primary)
-                    .text_size(theme.typography.xl)
-                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                    .child(title),
-            );
 
         let body = v_flex()
             .w_full()
-            .gap(px(12.0))
+            .gap(px(16.0))
             .child(
                 div()
                     .text_color(palette.text_secondary)
@@ -306,12 +263,11 @@ impl Render for InstallConfirmDialog {
             .child(
                 v_flex()
                     .w_full()
-                    .p(px(12.0))
-                    .gap(px(6.0))
-                    .rounded(theme.radii.md)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.card_bg_subtle)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .gap(px(8.0))
+                    .rounded(theme.radii.lg)
+                    .bg(palette.bg_fill_control)
                     .child(info_row(
                         t(locale, "install_confirm.app_label"),
                         fields.app_name,
@@ -321,7 +277,7 @@ impl Render for InstallConfirmDialog {
                     .child(info_row(
                         t(locale, "install_confirm.repo_label"),
                         fields.repo_line,
-                        true,
+                        false,
                         cx,
                     ))
                     .child(info_row(
@@ -330,14 +286,6 @@ impl Render for InstallConfirmDialog {
                         false,
                         cx,
                     ))
-                    .when_some(fields.asset_name, |col, asset| {
-                        col.child(info_row(
-                            t(locale, "modal_copy.asset_label"),
-                            asset,
-                            true,
-                            cx,
-                        ))
-                    })
                     .when_some(fields.sha256, |col, sha| {
                         col.child(info_row(
                             t(locale, "install_confirm.sha256_label"),
@@ -356,32 +304,31 @@ impl Render for InstallConfirmDialog {
             .child(
                 Button::new("yezi-install-confirm-cancel")
                     .secondary()
-                    .small()
+                    .h(px(30.0))
                     .label(cancel_label)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.trigger_cancel(window, cx);
                     })),
             )
-            .child({
-                let btn = Button::new("yezi-install-confirm-accept")
-                    .small()
+            .child(
+                Button::new("yezi-install-confirm-accept")
+                    .primary()
+                    .h(px(30.0))
                     .label(confirm_label)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.trigger_confirm(window, cx);
-                    }));
-                if is_unverified {
-                    btn.warning()
-                } else {
-                    btn.primary()
-                }
-            });
+                    })),
+            );
 
         ModalShell::new("yezi-install-confirm-dialog")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(480.0))
-            .padding(px(22.0))
+            .size(ModalSize::Sm)
+            .padding(px(20.0))
             .scrollable_body(false)
-            .custom_header(header)
+            .title(title)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.trigger_cancel(window, cx);
+            }))
             .body(body)
             .footer(footer)
     }

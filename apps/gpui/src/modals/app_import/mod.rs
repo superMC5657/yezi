@@ -3,11 +3,11 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    skeleton_box, AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, InlineNotice,
-    InlineNoticeSize, StatusBanner, StatusTag,
+    AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, FlyoutMenu, FlyoutMenuItem,
+    InlineNotice, InlineNoticeSize, StatusBanner, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::strip_version_prefix;
@@ -17,6 +17,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;

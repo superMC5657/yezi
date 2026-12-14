@@ -1,10 +1,11 @@
 //! 关注应用的新版本提醒面板（`WatchReleasesPanel`）。
 
 use crate::assets::YeziIcon;
-use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, StatusTag};
+use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge};
 use crate::i18n::{t, Locale};
-use crate::stores::{AppStore, LibraryStore, OpenModal};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::stores::{AppStore, OpenModal};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::views::installed::installed_row::render_version_chip;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -54,7 +55,6 @@ pub fn filter_visible_watch_notifications(
 pub fn render_watch_releases_panel(
     notifications: &[WatchUpdatedPayload],
     pool_apps: &[AppSummary],
-    library: &LibraryStore,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -67,6 +67,7 @@ pub fn render_watch_releases_panel(
         .iter()
         .map(|a| (canonical_lookup_id(&a.core.id), a))
         .collect();
+    let total = notifications.len();
 
     Some(
         v_flex()
@@ -75,18 +76,19 @@ pub fn render_watch_releases_panel(
             .gap(px(8.0))
             .child(
                 h_flex()
+                    .px(px(2.0))
                     .items_center()
                     .gap(px(6.0))
                     .child(
                         Icon::new(YeziIcon::BellRing)
                             .size(px(13.0))
-                            .text_color(palette.text_secondary),
+                            .text_color(palette.text_tertiary),
                     )
                     .child(
                         div()
-                            .text_size(theme.typography.sm)
+                            .text_size(theme.typography.xs)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_secondary)
+                            .text_color(palette.text_tertiary)
                             .child(t(locale, "favorites.watch_updates_title").to_string()),
                     )
                     .child(CountBadge::new(notifications.len())),
@@ -99,7 +101,7 @@ pub fn render_watch_releases_panel(
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
                     .overflow_hidden()
-                    .children(notifications.iter().map(|n| {
+                    .children(notifications.iter().enumerate().map(|(ix, n)| {
                         let key = canonical_lookup_id(&n.app_id);
                         let entry = pool_by_id.get(&key).copied();
                         let display_name = entry
@@ -112,13 +114,10 @@ pub fn render_watch_releases_panel(
                             .size(AppIconFrameSize::Sm);
                         icon_frame = icon_frame.icon_source(raw_icon);
 
-                        let can_update = library.installed_by_key(&key).is_some();
                         let detail_id = n.app_id.clone();
                         let store_detail = app_store.clone();
                         let detail_btn_id = n.app_id.clone();
                         let store_detail_btn = app_store.clone();
-                        let update_id = n.app_id.clone();
-                        let store_update = app_store.clone();
                         let dismiss_id = n.app_id.clone();
                         let store_dismiss = app_store.clone();
 
@@ -128,11 +127,13 @@ pub fn render_watch_releases_panel(
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
-                            .px(px(14.0))
-                            .py(px(9.0))
-                            .border_b_1()
-                            .border_color(palette.border_subtle)
-                            .hover(|s| s.bg(palette.bg_hover))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .when(ix + 1 < total, |this| {
+                                this.border_b_1().border_color(palette.border_subtle)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_card_hover))
                             .on_click(move |_, _, cx| {
                                 store_detail.update(cx, |s, cx| {
                                     s.open_modal(
@@ -149,18 +150,28 @@ pub fn render_watch_releases_panel(
                                     .flex_1()
                                     .min_w_0()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(12.0))
                                     .child(icon_frame)
                                     .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(theme.typography.base)
-                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(display_name),
-                                    )
-                                    .child(
-                                        StatusTag::new(n.version.clone()).tone(NoticeTone::Success),
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(theme.typography.md)
+                                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                    .text_color(palette.text_primary)
+                                                    .child(display_name),
+                                            )
+                                            .child(render_version_chip(
+                                                n.version.clone(),
+                                                true,
+                                                theme,
+                                            )),
                                     ),
                             )
                             .child(
@@ -170,24 +181,6 @@ pub fn render_watch_releases_panel(
                                     .gap(px(6.0))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
-                                    })
-                                    .when(can_update, |this| {
-                                        this.child(
-                                            Button::new(SharedString::from(format!(
-                                                "watch-upd-{}",
-                                                n.app_id
-                                            )))
-                                            .primary()
-                                            .xsmall()
-                                            .compact()
-                                            .label(t(locale, "favorites.watch_update_btn"))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                store_update.update(cx, |s, cx| {
-                                                    s.apply_update(&update_id, cx);
-                                                });
-                                            }),
-                                        )
                                     })
                                     .child(
                                         Button::new(SharedString::from(format!(

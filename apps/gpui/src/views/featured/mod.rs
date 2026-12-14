@@ -425,7 +425,7 @@ impl FeaturedView {
                     seed_display_name(shelf.seed_id.as_deref().unwrap_or(""), apps_by_id);
                 let rel = shelf.seed_relation.unwrap_or(SeedRelation::Favorite);
                 (
-                    YeziIcon::Sparkles,
+                    YeziIcon::History,
                     seed_phrase(locale, rel, &seed_name),
                     None,
                     None,

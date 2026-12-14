@@ -27,7 +27,7 @@ pub fn format_stars_gained(
             "trends.stars_gained_week"
         }
     };
-    let count_str = n.to_string();
+    let count_str = crate::components::format_stars(n);
     Some(t_args(locale, key, &[("count", &count_str)]))
 }
 
@@ -97,16 +97,28 @@ pub fn build_trend_card(
 ) -> AppCard {
     let summary = resolve_trend_summary(entry, catalog_ids, local_lookup);
     let store_move = app_store.clone();
-    let card = AppCard::new(
+    let is_uncataloged_enriched =
+        entry.catalog_app.is_none() && entry.enriched_app.is_some();
+    let fallback_url = entry.item.url.clone();
+    let mut card = AppCard::new(
         ElementId::Name(format!("trend-row-{}-{}", entry.rank, entry.lower_id).into()),
         summary,
     )
     .variant(AppCardVariant::CompactRow)
-    .trend_gain_text(trend_rank_label(entry, board, locale))
     .on_move_in(move |app, _, cx| {
         store_move.update(cx, |s, cx| s.move_in_to_draft(app.clone(), cx));
     })
     .bind_app_store(app_store.clone(), cx);
+    if let Some(gain) = format_stars_gained(locale, board, entry.item.stars_gained) {
+        card = card.trend_gain_text(gain);
+    }
+    if is_uncataloged_enriched {
+        if let Some(url) = fallback_url {
+            card = card.on_quick_install(move |_, _, cx| {
+                crate::utils::external::open_external_url(&url, cx);
+            });
+        }
+    }
     if entry.enrichment_loading {
         card.platform_loading(true)
     } else {

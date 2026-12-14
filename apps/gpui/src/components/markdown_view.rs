@@ -1336,7 +1336,8 @@ fn render_centered_media_block(
                                 let mut image_el = img(source.clone())
                                     .id(("md-centered-img", row_ix * 1024 + item_ix))
                                     .object_fit(ObjectFit::Contain)
-                                    .max_w_full();
+                                    .max_w_full()
+                                    .rounded(YeziTheme::global(cx).radii.xs);
                                 if let Some(w) = *width {
                                     image_el = image_el.w(px(w));
                                 }
@@ -1531,6 +1532,7 @@ pub struct MarkdownView {
     repo_ctx: Option<MarkdownRepoContext>,
     asset_cache: Option<Entity<AssetImageCache>>,
     scrollable: bool,
+    compact: bool,
     on_open_url: Option<OpenExternalUrlFn>,
 }
 
@@ -1542,6 +1544,7 @@ impl MarkdownView {
             repo_ctx: None,
             asset_cache: None,
             scrollable: false,
+            compact: false,
             on_open_url: None,
         }
     }
@@ -1558,6 +1561,12 @@ impl MarkdownView {
 
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
+        self
+    }
+
+    /// 紧凑讨论模式（12px 正文 + 1.6 行高，匹配 `DiscussionMarkdown`）。
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -1588,16 +1597,41 @@ fn open_safe_url_via_core(url: &str, cx: &App) {
 
 impl RenderOnce for MarkdownView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (is_dark, code_bg, code_border, inline_bg, brand_primary, text_secondary) = {
+        let (
+            is_dark,
+            code_bg,
+            code_border,
+            inline_bg,
+            brand_primary,
+            text_secondary,
+            body_font_size,
+            sm_font_size,
+            h1_size,
+            h2_size,
+            h3_size,
+            base_size,
+            code_radius,
+        ) = {
             let theme = YeziTheme::global(cx);
             let palette = &theme.palette;
             (
                 theme.is_dark(),
-                palette.card_bg_subtle,
+                palette.bg_hover,
                 palette.border_subtle,
                 palette.bg_hover,
                 palette.brand_primary,
                 palette.text_secondary,
+                if self.compact {
+                    theme.typography.sm
+                } else {
+                    theme.typography.base
+                },
+                theme.typography.sm,
+                theme.typography.xl,
+                theme.typography.lg,
+                theme.typography.md,
+                theme.typography.base,
+                theme.radii.sm,
             )
         };
         let locale = Locale::current(cx);
@@ -1654,7 +1688,14 @@ impl RenderOnce for MarkdownView {
         );
 
         let style = TextViewStyle {
-            paragraph_gap: rems(0.65),
+            paragraph_gap: rems(0.5),
+            heading_base_font_size: base_size,
+            heading_font_size: Some(Arc::new(move |level, _| match level {
+                1 => h1_size,
+                2 => h2_size,
+                3 => h3_size,
+                _ => base_size,
+            })),
             is_dark,
             highlight_theme: if is_dark {
                 HighlightTheme::default_dark()
@@ -1664,7 +1705,11 @@ impl RenderOnce for MarkdownView {
             code_block: StyleRefinement::default()
                 .bg(code_bg)
                 .border_1()
-                .border_color(code_border),
+                .border_color(code_border)
+                .rounded(code_radius)
+                .px(px(12.0))
+                .py(px(8.0))
+                .text_size(sm_font_size),
             inline_code: gpui::HighlightStyle {
                 background_color: Some(inline_bg),
                 ..Default::default()
@@ -1678,30 +1723,42 @@ impl RenderOnce for MarkdownView {
             .pl(px(12.0))
             .text_color(text_secondary);
 
-        TextView::markdown(self.id, prepared.text)
-            .style(style)
-            .blockquote_style(blockquote_style)
-            .markdown_extensions(extensions)
-            .selectable(true)
-            .scrollable(self.scrollable)
-            .image_source(move |uri| {
-                // ADR-0025 绝对兜底：只允许返还已验证本地文件 PathBuf，绝不透传任何远端 URL。
-                if let Some(source) = local_images.get(uri.as_ref()) {
-                    return ImageSource::Render(source.clone());
-                }
-                ImageSource::Custom(Arc::new(|_, _| None))
-            })
-            .on_link_click(move |href: &SharedString, _: &ClickEvent, window, cx| {
-                if let Some(safe) =
-                    validate_safe_external_url(href.as_ref(), ctx_for_links.as_ref())
-                {
-                    if let Some(opener) = &custom_opener {
-                        opener(&safe, window, cx);
-                    } else {
-                        open_safe_url_via_core(&safe, cx);
-                    }
-                }
-            })
+        let line_h = if self.compact {
+            gpui::relative(1.6)
+        } else {
+            gpui::relative(1.65)
+        };
+
+        div()
+            .w_full()
+            .text_size(body_font_size)
+            .line_height(line_h)
+            .child(
+                TextView::markdown(self.id, prepared.text)
+                    .style(style)
+                    .blockquote_style(blockquote_style)
+                    .markdown_extensions(extensions)
+                    .selectable(true)
+                    .scrollable(self.scrollable)
+                    .image_source(move |uri| {
+                        // ADR-0025 绝对兜底：只允许返还已验证本地文件 PathBuf，绝不透传任何远端 URL。
+                        if let Some(source) = local_images.get(uri.as_ref()) {
+                            return ImageSource::Render(source.clone());
+                        }
+                        ImageSource::Custom(Arc::new(|_, _| None))
+                    })
+                    .on_link_click(move |href: &SharedString, _: &ClickEvent, window, cx| {
+                        if let Some(safe) =
+                            validate_safe_external_url(href.as_ref(), ctx_for_links.as_ref())
+                        {
+                            if let Some(opener) = &custom_opener {
+                                opener(&safe, window, cx);
+                            } else {
+                                open_safe_url_via_core(&safe, cx);
+                            }
+                        }
+                    }),
+            )
     }
 }
 

@@ -2,14 +2,15 @@
 
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
-use crate::theme::YeziTheme;
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, Subscription, Window,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{h_flex, Icon, Sizable as _};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, Icon};
 use std::rc::Rc;
 
 /// 行内编辑器以 `Esc` 退出编辑（不保存）。
@@ -103,13 +104,23 @@ impl InlineVersionEditor {
         let on_cancel_btn = Rc::clone(&self.on_cancel);
         let on_cancel_esc = Rc::clone(&self.on_cancel);
 
+        let save_tip: SharedString = t(locale, "installed.save_version_tooltip").into();
+        let cancel_tip: SharedString = t(locale, "common.cancel").into();
+
         h_flex()
             .id(SharedString::from(format!(
                 "inline-ver-editor-{}",
                 self.app_id
             )))
+            .h(px(22.0))
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .rounded(theme.radii.xs)
+            .bg(palette.bg_input)
+            .border_1()
+            .border_color(palette.border_highlight)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(move |ev, window, cx| {
                 if is_escape_key(&ev.keystroke.key) {
@@ -120,20 +131,29 @@ impl InlineVersionEditor {
             .child(
                 div()
                     .debug_selector(|| "inline-version".into())
-                    .w(theme.space(128.0))
-                    .child(Input::new(&self.input).xsmall().cleanable(false)),
+                    .w(px(112.0))
+                    .h(px(18.0))
+                    .flex()
+                    .items_center()
+                    .font_family(theme.mono_font_family.clone())
+                    .font_features(crate::components::count_badge::tabular_nums())
+                    .text_size(theme.typography.xs)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .child(Input::new(&self.input).appearance(false).cleanable(false)),
             )
             .child(
-                Button::new(SharedString::from(format!("ver-save-{}", self.app_id)))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(
-                        Icon::new(YeziIcon::Check)
-                            .size(px(12.0))
-                            .text_color(palette.status_success),
-                    )
-                    .tooltip(t(locale, "installed.save_version_tooltip"))
+                div()
+                    .id(SharedString::from(format!("ver-save-{}", self.app_id)))
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.xs)
+                    .text_color(palette.text_secondary)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                    .tooltip(move |window, cx| Tooltip::new(save_tip.clone()).build(window, cx))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         let val = input_entity.read(cx).value().to_string();
@@ -143,23 +163,27 @@ impl InlineVersionEditor {
                         } else {
                             on_save(&app_id, trimmed, window, cx);
                         }
-                    }),
+                    })
+                    .child(Icon::new(YeziIcon::Check).size(px(11.0))),
             )
             .child(
-                Button::new(SharedString::from(format!("ver-cancel-{}", self.app_id)))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(
-                        Icon::new(YeziIcon::X)
-                            .size(px(12.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .tooltip(t(locale, "common.cancel"))
+                div()
+                    .id(SharedString::from(format!("ver-cancel-{}", self.app_id)))
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.xs)
+                    .text_color(palette.text_secondary)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                    .tooltip(move |window, cx| Tooltip::new(cancel_tip.clone()).build(window, cx))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         on_cancel_btn(window, cx);
-                    }),
+                    })
+                    .child(Icon::new(YeziIcon::X).size(px(11.0))),
             )
             .into_any_element()
     }

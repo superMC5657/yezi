@@ -1,20 +1,22 @@
 //! 设置第 2 节：更新与规则（`UpdatesRulesSection`）：
-//! 开机自启（`launch_on_startup`）、自动检查更新频率、内嵌 `ClientUpdateRow` 客户端更新、
-//! 关注提醒频率、版本与隐藏规则弹窗入口。
+//! 自动检查更新频率、内嵌 `ClientUpdateRow` 客户端更新、关注提醒频率、版本与隐藏规则弹窗入口。
 
 use crate::assets::YeziIcon;
-use crate::components::{CountBadge, InlineNotice};
+use crate::components::{
+    CountBadge, InlineNotice, SegmentedControl, SegmentedOption, SegmentedVariant,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, UpdateFrequency, WatchNotifyFrequency};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme};
 use crate::views::settings::client_update_row::ClientUpdateRow;
-use gpui::{
-    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+use crate::views::settings::{
+    settings_fill_button_ext, settings_row, settings_row_label, settings_section,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui::{
+    div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, IntoElement,
+    ParentElement as _, Render, Styled as _, Window,
+};
+use gpui_component::v_flex;
 
 pub fn matches_updates_rules_search(query: &str, locale: Locale) -> bool {
     let q = query.trim().to_lowercase();
@@ -24,22 +26,21 @@ pub fn matches_updates_rules_search(query: &str, locale: Locale) -> bool {
     let hay = format!(
         "{} {} {} {} {} {} {} {}",
         t(locale, "settings.updates_rules"),
-        t(locale, "settings.launch_on_startup"),
         t(locale, "settings.update_frequency"),
         t(locale, "client_update.title"),
         t(locale, "settings.watch_notify_frequency"),
         t(locale, "settings.rules_title"),
         t(locale, "settings.rules_btn"),
-        "autostart update frequency watch rules client",
+        "update frequency watch rules client",
+        "更新 频率 关注 提醒 规则 客户端 检查",
     )
     .to_lowercase();
     hay.contains(&q)
 }
 
 /// 自动检查更新频率选项（顺序即渲染顺序）。
-pub const UPDATE_FREQUENCY_OPTIONS: [(UpdateFrequency, &str); 3] = [
+pub const UPDATE_FREQUENCY_OPTIONS: [(UpdateFrequency, &str); 2] = [
     (UpdateFrequency::Startup, "settings.freq_startup"),
-    (UpdateFrequency::Daily, "settings.freq_daily"),
     (UpdateFrequency::Manual, "settings.freq_manual"),
 ];
 
@@ -76,209 +77,111 @@ impl Render for UpdatesRulesSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
         let (settings, rules_count) = {
             let s = self.app_store.read(cx);
             (s.library.settings.clone(), s.library.update_rules.len())
         };
         let store_rules = self.app_store.clone();
+        let active_update_freq = match settings.update_frequency {
+            UpdateFrequency::Manual => "manual",
+            _ => "startup",
+        };
+        let active_watch_freq = match settings.watch_notify_frequency {
+            WatchNotifyFrequency::Daily => "daily",
+            WatchNotifyFrequency::Startup => "startup",
+        };
 
-        v_flex()
-            .id("settings-section-updates-rules")
+        let card_body = v_flex()
             .w_full()
-            .p(px(16.0))
-            .rounded(theme.radii.lg)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
-            .gap(px(6.0))
-            .child(
-                div()
-                    .pb(px(6.0))
-                    .text_size(theme.typography.base)
-                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(t(locale, "settings.updates_rules").to_string()),
-            )
             .when_some(self.save_error.clone(), |this, err| {
-                this.child(InlineNotice::new(
-                    NoticeTone::Error,
-                    t_args(
-                        locale,
-                        "settings.persist_failed",
-                        &[("error", err.as_str())],
-                    ),
-                ))
+                this.child(
+                    div().px(px(16.0)).pt(px(8.0)).child(InlineNotice::new(
+                        NoticeTone::Error,
+                        t_args(
+                            locale,
+                            "settings.persist_failed",
+                            &[("error", err.as_str())],
+                        ),
+                    )),
+                )
             })
-            // Launch on startup
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .py(px(6.0))
-                    .child(
-                        v_flex()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "settings.launch_on_startup").to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .child(
-                                        t(locale, "settings.launch_on_startup_desc").to_string(),
-                                    ),
-                            ),
-                    )
-                    .child({
-                        let enabled = settings.launch_on_startup;
-                        let btn = Button::new("settings-launch-on-startup")
-                            .xsmall()
-                            .compact()
-                            .label(if enabled {
-                                t(locale, "affinity_privacy.source_on")
-                            } else {
-                                t(locale, "affinity_privacy.source_off")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save(
-                                    "launch_on_startup",
-                                    if enabled { "false" } else { "true" },
-                                    cx,
-                                );
-                            }));
-                        if enabled {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
-                    }),
-            )
             // Auto update check frequency
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .py(px(6.0))
+                settings_row(false, theme)
+                    .child(settings_row_label(
+                        t(locale, "settings.update_frequency"),
+                        theme,
+                    ))
                     .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "settings.update_frequency").to_string()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .children(UPDATE_FREQUENCY_OPTIONS.into_iter().map(
-                                |(freq, label_key)| {
-                                    let raw = freq.as_str();
-                                    let active = settings.update_frequency == freq;
-                                    let btn =
-                                        Button::new(SharedString::from(format!("upd-freq-{raw}")))
-                                            .xsmall()
-                                            .compact()
-                                            .label(t(locale, label_key))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.save("update_frequency", raw, cx);
-                                            }));
-                                    if active {
-                                        btn.primary()
-                                    } else {
-                                        btn.secondary()
-                                    }
-                                },
-                            )),
+                        SegmentedControl::new(
+                            "settings-update-freq-seg",
+                            active_update_freq,
+                            UPDATE_FREQUENCY_OPTIONS
+                                .into_iter()
+                                .map(|(freq, label_key)| {
+                                    SegmentedOption::new(freq.as_str(), t(locale, label_key))
+                                })
+                                .collect(),
+                            cx.listener(|this, v: &&str, _, cx| {
+                                this.save("update_frequency", v, cx);
+                            }),
+                        )
+                        .variant(SegmentedVariant::Inset),
                     ),
             )
             // Embedded client self-update row
-            .child(
-                div()
-                    .w_full()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
-                    .child(self.client_update.clone()),
-            )
+            .child(self.client_update.clone())
             // Watch notify frequency
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .py(px(6.0))
+                settings_row(false, theme)
+                    .child(settings_row_label(
+                        t(locale, "settings.watch_notify_frequency"),
+                        theme,
+                    ))
                     .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "settings.watch_notify_frequency").to_string()),
-                    )
-                    .child(
-                        h_flex().gap(px(6.0)).children(
-                            [
-                                (
-                                    WatchNotifyFrequency::Startup,
-                                    "settings.watch_startup",
-                                    "startup",
-                                ),
-                                (WatchNotifyFrequency::Daily, "settings.watch_daily", "daily"),
-                            ]
-                            .into_iter()
-                            .map(|(freq, label_key, raw)| {
-                                let active = settings.watch_notify_frequency == freq;
-                                let btn =
-                                    Button::new(SharedString::from(format!("watch-freq-{raw}")))
-                                        .xsmall()
-                                        .compact()
-                                        .label(t(locale, label_key))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.save("watch_notify_frequency", raw, cx);
-                                        }));
-                                if active {
-                                    btn.primary()
-                                } else {
-                                    btn.secondary()
-                                }
+                        SegmentedControl::new(
+                            "settings-watch-freq-seg",
+                            active_watch_freq,
+                            vec![
+                                SegmentedOption::new("startup", t(locale, "settings.watch_startup")),
+                                SegmentedOption::new("daily", t(locale, "settings.watch_daily")),
+                            ],
+                            cx.listener(|this, v: &&str, _, cx| {
+                                this.save("watch_notify_frequency", v, cx);
                             }),
-                        ),
+                        )
+                        .variant(SegmentedVariant::Inset),
                     ),
             )
             // Version & hidden rules modal entry
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .py(px(6.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "settings.rules_title").to_string()),
-                    )
-                    .child(
-                        Button::new("settings-open-rules-modal")
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::Shield).size(px(12.0)))
-                            .label(t(locale, "settings.rules_btn"))
-                            .child(CountBadge::new(rules_count).hide_zero(true))
-                            .on_click(move |_, _, cx| {
-                                store_rules.update(cx, |s, cx| {
-                                    s.open_modal(OpenModal::RulesManager, cx);
-                                });
-                            }),
-                    ),
-            )
+                settings_row(true, theme)
+                    .child(settings_row_label(t(locale, "settings.rules_title"), theme))
+                    .child(settings_fill_button_ext(
+                        "settings-open-rules-modal",
+                        Some(YeziIcon::Shield),
+                        t(locale, "settings.rules_btn"),
+                        (rules_count > 0).then(|| {
+                            CountBadge::new(rules_count)
+                                .hide_zero(true)
+                                .into_any_element()
+                        }),
+                        false,
+                        theme,
+                        move |_, _, cx| {
+                            store_rules.update(cx, |s, cx| {
+                                s.open_modal(OpenModal::RulesManager, cx);
+                            });
+                        },
+                    )),
+            );
+
+        settings_section(
+            "settings-section-updates-rules",
+            t(locale, "settings.updates_rules"),
+            false,
+            theme,
+            card_body,
+        )
     }
 }

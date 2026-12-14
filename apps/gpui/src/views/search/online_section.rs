@@ -9,8 +9,8 @@ use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::search::search_controller::{load_more_online, trigger_online_search};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -120,8 +120,8 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
         .sizing_behavior(gpui::ListSizingBehavior::Infer);
 
-    let empty_or_trigger = (visible_count == 0 && !props.is_searching_online).then(|| {
-        if props.raw_online_count > 0 {
+    let empty_or_trigger = (visible_count == 0).then(|| {
+        if props.raw_online_count > 0 && !props.is_searching_online {
             return FilterEmptyState::new(
                 "search-online-filter-reset",
                 t(locale, "featured.empty_title").to_string(),
@@ -135,7 +135,9 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             .into_any_element();
         }
 
-        let prompt_text = if props.is_searching_local {
+        let prompt_text = if props.is_searching_online {
+            t(locale, "search.online_searching").to_string()
+        } else if props.is_searching_local {
             t(locale, "search.local_searching").to_string()
         } else if props.online_search_performed {
             t(locale, "search.online_empty").to_string()
@@ -149,29 +151,29 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             t(locale, "search.search_online_btn").to_string()
         };
         let force_ref = props.online_search_performed;
-        let show_trigger = !props.is_searching_local;
+        let show_trigger = !props.is_searching_local && !props.is_searching_online;
 
         v_flex()
             .id("search-online-empty")
             .w_full()
             .items_center()
             .justify_center()
-            .p(px(20.0))
-            .gap(px(10.0))
-            .rounded(theme.radii.lg)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
+            .pt(px(8.0))
+            .pb(px(28.0))
+            .gap(px(8.0))
             .child(
                 div()
-                    .text_color(palette.text_secondary)
-                    .text_size(theme.typography.base)
+                    .text_center()
+                    .text_color(palette.text_tertiary)
+                    .text_size(theme.typography.xs)
                     .child(prompt_text),
             )
             .when(show_trigger, |this| {
                 let btn = Button::new("search-online-trigger")
-                    .small()
-                    .icon(Icon::new(YeziIcon::Globe).size(px(13.0)))
+                    .h(theme.space(30.0))
+                    .px(px(12.0))
+                    .text_size(theme.typography.base)
+                    .icon(Icon::new(YeziIcon::Globe).size(px(14.0)))
                     .label(btn_label)
                     .on_click(move |_, _, cx| {
                         trigger_online_search(&store_trigger, force_ref, cx);
@@ -190,30 +192,28 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         v_flex()
             .id("search-online-skeleton")
             .w_full()
-            .gap(px(6.0))
-            .children((0..3).map(|i| {
+            .gap(px(4.0))
+            .children((0..4).map(|_| {
                 h_flex()
                     .key_context("skeleton")
                     .w_full()
-                    .h(px(48.0))
-                    .px(px(12.0))
-                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .gap(px(12.0))
                     .items_center()
                     .rounded(theme.radii.lg)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
-                    .child(skeleton_box(px(28.0).into(), px(28.0).into(), cx))
+                    .child(skeleton_box(px(40.0).into(), px(40.0).into(), cx))
                     .child(
                         v_flex()
                             .flex_1()
-                            .gap(px(4.0))
-                            .child(skeleton_box(
-                                px(160.0 + (i as f32) * 24.0).into(),
-                                px(11.0).into(),
-                                cx,
-                            ))
-                            .child(skeleton_box(px(240.0).into(), px(9.0).into(), cx)),
+                            .child(
+                                div()
+                                    .mb(px(8.0))
+                                    .child(skeleton_box(relative(0.38).into(), px(12.0).into(), cx)),
+                            )
+                            .child(skeleton_box(relative(0.78).into(), px(10.0).into(), cx)),
                     )
             }))
     });
@@ -239,56 +239,71 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             v_flex()
                 .id("online-armed-boundary")
                 .w_full()
+                .mt(px(4.0))
+                .mb(px(8.0))
+                .px(px(16.0))
+                .pt(px(12.0))
+                .pb(px(12.0))
                 .items_center()
-                .gap(px(6.0))
-                .py(px(10.0))
+                .rounded(theme.radii.md)
+                .border_1()
+                .border_dashed()
+                .border_color(palette.border_default)
+                .bg(palette.bg_hover)
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .text_color(palette.text_secondary)
-                        .text_size(theme.typography.sm)
+                        .gap(px(8.0))
+                        .text_color(palette.text_primary)
+                        .text_size(theme.typography.base)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child(
                             Icon::new(YeziIcon::ChevronsDown)
-                                .size(px(14.0))
-                                .text_color(palette.text_tertiary),
+                                .size(px(15.0))
+                                .text_color(palette.brand_primary),
                         )
                         .child(div().child(status_hint))
                         .child(
                             Icon::new(YeziIcon::ChevronsDown)
-                                .size(px(14.0))
-                                .text_color(palette.text_tertiary),
+                                .size(px(15.0))
+                                .text_color(palette.brand_primary),
                         ),
                 )
                 .child(
                     div()
+                        .mt(px(6.0))
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.xs)
                         .child(count_hint),
                 )
                 .child(
-                    Button::new("search-online-load-more")
-                        .debug_selector(|| "online-more".into())
-                        .secondary()
-                        .small()
-                        .disabled(busy)
-                        .label(btn_label)
-                        .on_click(move |_, _, cx| {
-                            let search = &store_more.read(cx).search;
-                            if search.online_page == page && search.search_seq == seq {
-                                let _ = view.update(cx, |this, _| {
-                                    this.last_pull_at = Some(std::time::Instant::now())
-                                });
-                                load_more_online(&store_more, cx);
-                            }
-                        }),
+                    div().mt(px(8.0)).child(
+                        Button::new("search-online-load-more")
+                            .debug_selector(|| "online-more".into())
+                            .secondary()
+                            .h(theme.space(30.0))
+                            .px(px(12.0))
+                            .text_size(theme.typography.base)
+                            .disabled(busy)
+                            .label(btn_label)
+                            .on_click(move |_, _, cx| {
+                                let search = &store_more.read(cx).search;
+                                if search.online_page == page && search.search_seq == seq {
+                                    let _ = view.update(cx, |this, _| {
+                                        this.last_pull_at = Some(std::time::Instant::now())
+                                    });
+                                    load_more_online(&store_more, cx);
+                                }
+                            }),
+                    ),
                 )
                 .into_any_element()
         } else {
             div()
                 .id("search-online-end")
                 .w_full()
-                .py(px(10.0))
+                .pt(px(8.0))
+                .pb(px(28.0))
                 .flex()
                 .justify_center()
                 .text_color(palette.text_tertiary)
@@ -302,32 +317,33 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         }
     });
 
+    let _ = count_ready;
     v_flex()
         .id("search-online-section")
         .w_full()
-        .gap(px(10.0))
-        .pt(px(10.0))
+        .mt(px(28.0))
         .child(
             h_flex()
+                .mb(px(8.0))
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .child(
                     Icon::new(YeziIcon::Globe)
-                        .size(px(15.0))
+                        .size(px(16.0))
                         .text_color(palette.text_primary),
                 )
                 .child(
                     div()
                         .text_color(palette.text_primary)
-                        .text_size(theme.typography.lg)
+                        .text_size(theme.typography.base)
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child(t(locale, "search.online_results").to_string()),
                 )
-                .when(count_ready, |this| {
-                    this.child(CountBadge::new(visible_count))
-                }),
+                .child(CountBadge::new(visible_count)),
         )
-        .when_some(error_banner, |this, b| this.child(b))
+        .when_some(error_banner, |this, b| {
+            this.child(div().mb(px(8.0)).child(b))
+        })
         .when(visible_count > 0, |this| this.child(cards))
         .when_some(empty_or_trigger, |this, el| this.child(el))
         .when_some(loading_skeleton, |this, skel| this.child(skel))

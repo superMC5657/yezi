@@ -10,21 +10,20 @@ pub mod installed_row;
 pub mod manage_model;
 
 use crate::assets::YeziIcon;
-use crate::components::{
-    CountBadge, EmptyState, FilterEmptyState, SegmentedControl, SegmentedOption, SegmentedSize,
-};
+use crate::components::{CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use check_progress_banner::render_check_progress_banner;
 use download_task_row::render_download_task_row;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, AppContext as _, AsyncApp, Context,
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use inline_version_editor::InlineVersionEditor;
 use installed_row::{
@@ -366,39 +365,55 @@ impl InstalledView {
         theme: &YeziTheme,
     ) -> AnyElement {
         let palette = &theme.palette;
-        let mut actions = h_flex()
-            .items_center()
-            .gap(px(8.0))
-            .flex_wrap()
-            .child(self.render_scan_local_button(locale))
-            .child(self.render_rules_button(rules_count, locale));
-        if !share_ids.is_empty() {
-            actions = actions.child(self.render_share_collection_button(share_ids, locale));
-        }
-        actions = actions
-            .child(self.render_check_updates_button(is_checking, is_updating_all, locale))
-            .child(self.render_update_all_button(
-                updatable_targets,
-                has_updates,
+        let mut actions = h_flex().flex_shrink_0().items_center().gap(px(6.0));
+        if has_updates {
+            actions = actions
+                .child(self.render_check_updates_icon_button(is_checking, is_updating_all, locale))
+                .child(self.render_update_all_button(
+                    updatable_targets,
+                    is_checking,
+                    is_updating_all,
+                    locale,
+                ));
+        } else {
+            actions = actions.child(self.render_check_updates_primary_button(
                 is_checking,
                 is_updating_all,
                 locale,
             ));
+        }
+        actions = actions.child(self.render_header_overflow_menu(rules_count, share_ids, locale));
 
         h_flex()
             .w_full()
-            .items_center()
+            .items_start()
             .justify_between()
-            .gap(px(12.0))
-            .flex_wrap()
+            .gap(px(16.0))
+            .pt(px(2.0))
+            .pb(px(12.0))
+            .border_b_1()
+            .border_color(palette.border_subtle)
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        Icon::new(YeziIcon::Package)
-                            .size(px(17.0))
-                            .text_color(palette.text_primary),
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .bg(palette.bg_input)
+                            .border_1()
+                            .border_color(palette.border_subtle)
+                            .child(
+                                Icon::new(YeziIcon::Package)
+                                    .size(px(16.0))
+                                    .text_color(palette.text_secondary),
+                            ),
                     )
                     .child(
                         div()
@@ -412,63 +427,64 @@ impl InstalledView {
             .into_any_element()
     }
 
-    fn render_scan_local_button(&self, locale: Locale) -> AnyElement {
-        let store = self.app_store.clone();
-        Button::new("installed-scan-local-btn")
-            .secondary()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::ScanLine).size(px(13.0)))
-            .label(t(locale, "installed.scan_local_apps"))
-            .tooltip(t(locale, "installed.scan_local_tooltip"))
-            .on_click(move |_, _, cx| {
-                store.update(cx, |s, cx| {
+    fn render_header_overflow_menu(
+        &self,
+        rules_count: usize,
+        share_ids: Rc<Vec<String>>,
+        locale: Locale,
+    ) -> AnyElement {
+        let store_scan = self.app_store.clone();
+        let store_rules = self.app_store.clone();
+        let mut items = vec![
+            FlyoutMenuItem::action(t(locale, "installed.scan_local_apps"), move |_, _, cx| {
+                store_scan.update(cx, |s, cx| {
                     s.open_modal(OpenModal::AppImport, cx);
                 });
             })
-            .into_any_element()
-    }
-
-    fn render_rules_button(&self, rules_count: usize, locale: Locale) -> AnyElement {
-        let store = self.app_store.clone();
-        Button::new("installed-rules-btn")
-            .secondary()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::Shield).size(px(13.0)))
-            .label(t(locale, "installed.rules"))
-            .child(CountBadge::new(rules_count).hide_zero(true))
-            .tooltip(t(locale, "installed.rules_tooltip"))
-            .on_click(move |_, _, cx| {
-                store.update(cx, |s, cx| {
+            .icon(YeziIcon::ScanLine),
+            FlyoutMenuItem::action(t(locale, "installed.rules"), move |_, _, cx| {
+                store_rules.update(cx, |s, cx| {
                     s.open_modal(OpenModal::RulesManager, cx);
                 });
             })
-            .into_any_element()
+            .icon(YeziIcon::Shield)
+            .count(rules_count),
+        ];
+        if !share_ids.is_empty() {
+            let store_share = self.app_store.clone();
+            items.push(
+                FlyoutMenuItem::action(
+                    t(locale, "installed.share_collection"),
+                    move |_, _, cx| {
+                        store_share.update(cx, |s, cx| {
+                            s.open_modal(
+                                OpenModal::CollectionShare {
+                                    app_ids: share_ids.as_ref().clone(),
+                                },
+                                cx,
+                            );
+                        });
+                    },
+                )
+                .icon(YeziIcon::Share2),
+            );
+        }
+
+        FlyoutMenu::new(
+            Button::new("installed-header-more-btn")
+                .ghost()
+                .xsmall()
+                .compact()
+                .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
+                .tooltip(t(locale, "installed.header_more_options")),
+        )
+        .anchor(Anchor::TopRight)
+        .min_width(px(196.0))
+        .items(items)
+        .into_any_element()
     }
 
-    fn render_share_collection_button(&self, ids: Rc<Vec<String>>, locale: Locale) -> AnyElement {
-        let store = self.app_store.clone();
-        Button::new("installed-share-btn")
-            .ghost()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::Share2).size(px(13.0)))
-            .tooltip(t(locale, "installed.share_collection_tooltip"))
-            .on_click(move |_, _, cx| {
-                store.update(cx, |s, cx| {
-                    s.open_modal(
-                        OpenModal::CollectionShare {
-                            app_ids: ids.as_ref().clone(),
-                        },
-                        cx,
-                    );
-                });
-            })
-            .into_any_element()
-    }
-
-    fn render_check_updates_button(
+    fn render_check_updates_primary_button(
         &self,
         is_checking: bool,
         is_updating_all: bool,
@@ -476,7 +492,7 @@ impl InstalledView {
     ) -> AnyElement {
         let store = self.app_store.clone();
         Button::new("installed-check-updates-btn")
-            .secondary()
+            .primary()
             .xsmall()
             .compact()
             .disabled(is_checking || is_updating_all)
@@ -495,10 +511,31 @@ impl InstalledView {
             .into_any_element()
     }
 
+    fn render_check_updates_icon_button(
+        &self,
+        is_checking: bool,
+        is_updating_all: bool,
+        locale: Locale,
+    ) -> AnyElement {
+        let store = self.app_store.clone();
+        Button::new("installed-check-updates-btn")
+            .ghost()
+            .xsmall()
+            .compact()
+            .disabled(is_checking || is_updating_all)
+            .icon(Icon::new(YeziIcon::RotateCcw).size(px(14.0)))
+            .tooltip(t(locale, "installed.check_tooltip"))
+            .on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| {
+                    s.check_for_updates_and_refresh(cx);
+                });
+            })
+            .into_any_element()
+    }
+
     fn render_update_all_button(
         &self,
         updatable_targets: Rc<Vec<UpdateItem>>,
-        has_updates: bool,
         is_checking: bool,
         is_updating_all: bool,
         locale: Locale,
@@ -508,7 +545,7 @@ impl InstalledView {
             .primary()
             .xsmall()
             .compact()
-            .disabled(!has_updates || is_updating_all || is_checking)
+            .disabled(is_updating_all || is_checking)
             .icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
             .label(if is_updating_all {
                 t(locale, "installed.updating_all")
@@ -530,63 +567,83 @@ impl InstalledView {
         visible_downloads_len: usize,
         has_finished_downloads: bool,
         locale: Locale,
+        theme: &YeziTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let view_weak_tab = cx.weak_entity();
-        let mut tabs = vec![
-            SegmentedOption::new(
-                InstalledFilterTabId::All.key(),
+        let palette = &theme.palette;
+        let tab_specs = [
+            (
+                InstalledFilterTabId::All,
                 t(locale, "installed.filter_all"),
-            )
-            .count(stats.all_count),
-            SegmentedOption::new(
-                InstalledFilterTabId::Updatable.key(),
+                stats.all_count,
+            ),
+            (
+                InstalledFilterTabId::Updatable,
                 t(locale, "installed.filter_updatable"),
-            )
-            .count(stats.updatable_count),
-            SegmentedOption::new(
-                InstalledFilterTabId::Frozen.key(),
+                stats.updatable_count,
+            ),
+            (
+                InstalledFilterTabId::Frozen,
                 t(locale, "installed.filter_frozen"),
-            )
-            .count(stats.frozen_count),
+                stats.frozen_count,
+            ),
+            (
+                InstalledFilterTabId::Downloads,
+                t(locale, "installed.filter_downloads"),
+                visible_downloads_len,
+            ),
         ];
-        if stats.hidden_count > 0 || self.active_tab == InstalledFilterTabId::Hidden {
-            tabs.push(
-                SegmentedOption::new(
-                    InstalledFilterTabId::Hidden.key(),
-                    t(locale, "installed.hidden"),
-                )
-                .count(stats.hidden_count),
+
+        let mut tabs_row = h_flex().items_center().gap(px(2.0));
+        for (tab_id, label, count) in tab_specs {
+            let active = self.active_tab == tab_id;
+            let view_weak = cx.weak_entity();
+            tabs_row = tabs_row.child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "installed-filter-tab-{}",
+                        tab_id.key()
+                    )))
+                    .relative()
+                    .h(theme.space(28.0))
+                    .px(px(8.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .rounded(theme.radii.xs)
+                    .text_size(px(12.5))
+                    .cursor_pointer()
+                    .when(active, |s| {
+                        s.font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                    })
+                    .when(!active, |s| {
+                        s.font_weight(FONT_WEIGHT_MEDIUM)
+                            .text_color(palette.text_tertiary)
+                            .hover(|h| h.bg(palette.bg_hover).text_color(palette.text_primary))
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = view_weak.update(cx, |v, cx| {
+                            v.set_active_tab(tab_id, cx);
+                        });
+                    })
+                    .child(label.to_string())
+                    .child(CountBadge::new(count).active(active))
+                    .when(active, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .left(px(10.0))
+                                .right(px(10.0))
+                                .bottom_0()
+                                .h(px(2.0))
+                                .rounded(px(1.0))
+                                .bg(palette.text_primary),
+                        )
+                    }),
             );
         }
-        tabs.push(
-            SegmentedOption::new(
-                InstalledFilterTabId::Downloads.key(),
-                t(locale, "installed.filter_downloads"),
-            )
-            .count(visible_downloads_len),
-        );
 
-        let segmented = SegmentedControl::new(
-            "installed-filter-tabs",
-            self.active_tab.key(),
-            tabs,
-            move |tab_key, _, cx| {
-                let _ = view_weak_tab.update(cx, |v, cx| {
-                    v.set_active_tab(InstalledFilterTabId::from_key(tab_key), cx);
-                });
-            },
-        )
-        .size(SegmentedSize::Compact);
-
-        let mut right_controls = h_flex().items_center().gap(px(8.0)).child(
-            div()
-                .w(px(220.0))
-                .child(Input::new(&self.search_input).xsmall().cleanable(false)),
-        );
-        if !self.search_query.is_empty() {
-            right_controls = right_controls.child(self.render_search_clear_button(locale, cx));
-        }
+        let mut right_controls = h_flex().flex_shrink_0().items_center().gap(px(6.0));
         if self.active_tab == InstalledFilterTabId::Downloads && has_finished_downloads {
             right_controls = right_controls.child(self.render_clear_downloads_button(locale));
         }
@@ -594,30 +651,65 @@ impl InstalledView {
             right_controls = right_controls.child(self.render_sort_button(locale, cx));
         }
 
+        let clear_tip: SharedString = t(locale, "installed.clear_search").into();
+        let view_weak_clear = cx.weak_entity();
+        let search_box = h_flex()
+            .w(px(220.0))
+            .h(theme.space(28.0))
+            .px(px(8.0))
+            .gap(px(6.0))
+            .items_center()
+            .rounded(theme.radii.sm)
+            .bg(palette.bg_input)
+            .border_1()
+            .border_color(palette.border_default)
+            .child(
+                Icon::new(YeziIcon::Search)
+                    .size(px(13.0))
+                    .text_color(palette.text_tertiary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(theme.typography.sm)
+                    .child(Input::new(&self.search_input).appearance(false).cleanable(false)),
+            )
+            .when(!self.search_query.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("installed-search-clear")
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radii.xs)
+                        .text_color(palette.text_tertiary)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(clear_tip.clone()).build(window, cx)
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = view_weak_clear.update(cx, |v, cx| {
+                                v.set_search_query("", window, cx);
+                            });
+                        })
+                        .child(Icon::new(YeziIcon::X).size(px(12.0))),
+                )
+            });
+
+        right_controls = right_controls.child(search_box);
+
         h_flex()
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
-            .flex_wrap()
-            .child(segmented)
+            .gap(px(12.0))
+            .child(tabs_row)
             .child(right_controls)
-            .into_any_element()
-    }
-
-    fn render_search_clear_button(&self, locale: Locale, cx: &Context<Self>) -> AnyElement {
-        let view_weak = cx.weak_entity();
-        Button::new("installed-search-clear")
-            .ghost()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-            .tooltip(t(locale, "installed.clear_search"))
-            .on_click(move |_, window, cx| {
-                let _ = view_weak.update(cx, |v, cx| {
-                    v.set_search_query("", window, cx);
-                });
-            })
             .into_any_element()
     }
 
@@ -642,7 +734,7 @@ impl InstalledView {
             .secondary()
             .xsmall()
             .compact()
-            .icon(Icon::new(YeziIcon::ArrowUpDown).size(px(12.0)))
+            .icon(Icon::new(YeziIcon::ArrowUpDown).size(px(13.0)))
             .label(match self.sort_order {
                 InstalledSortOrder::Recent => t(locale, "installed.sort_recent"),
                 InstalledSortOrder::Name => t(locale, "installed.sort_name"),
@@ -722,6 +814,7 @@ impl InstalledView {
                         render_download_task_row(
                             task,
                             icon,
+                            ix + 1 == ids.len(),
                             store.clone(),
                             locale,
                             YeziTheme::global(cx),
@@ -773,7 +866,6 @@ impl InstalledView {
 
     fn render_no_installed_body(&self, locale: Locale) -> AnyElement {
         let store_scan = self.app_store.clone();
-        let store_discover = self.app_store.clone();
         let scan_btn = Button::new("installed-empty-scan")
             .secondary()
             .small()
@@ -784,27 +876,11 @@ impl InstalledView {
                     s.open_modal(OpenModal::AppImport, cx);
                 });
             });
-        let discover_btn = Button::new("installed-empty-discover")
-            .ghost()
-            .small()
-            .icon(Icon::new(YeziIcon::Compass).size(px(14.0)))
-            .label(t(locale, "nav.items.home"))
-            .on_click(move |_, _, cx| {
-                store_discover.update(cx, |s, cx| {
-                    s.navigate(ViewType::Home, cx);
-                });
-            });
         EmptyState::new()
             .title(t(locale, "installed.empty_title"))
             .icon(YeziIcon::FolderOpen)
             .description(t(locale, "installed.empty_desc"))
-            .action(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(scan_btn)
-                    .child(discover_btn),
-            )
+            .action(scan_btn)
             .into_any_element()
     }
 
@@ -885,6 +961,7 @@ impl InstalledView {
                                     || library.is_updating_all,
                                 pending_confirm,
                                 active_editor: editor.as_ref(),
+                                is_last: ix + 1 == rows.visible.len(),
                             },
                             row_callbacks.clone(),
                             store.clone(),
@@ -1030,6 +1107,7 @@ impl Render for InstalledView {
                 downloads.ids.len(),
                 downloads.finished,
                 locale,
+                theme,
                 cx,
             )
         });
@@ -1072,6 +1150,7 @@ impl Render for InstalledView {
                 EmptyState::new()
                     .title(t(locale, "installed.all_latest_title"))
                     .icon(YeziIcon::CheckCircle2)
+                    .success_icon(true)
                     .into_any_element()
             }
         } else if visible_apps.is_empty() {
@@ -1083,7 +1162,8 @@ impl Render for InstalledView {
         v_flex()
             .id("installed-view-root")
             .w_full()
-            .gap(px(14.0))
+            .gap(px(12.0))
+            .pb(px(24.0))
             .child(header)
             .when_some(progress_banner, |this, banner| this.child(banner))
             .when_some(filter_bar, |this, bar| this.child(bar))

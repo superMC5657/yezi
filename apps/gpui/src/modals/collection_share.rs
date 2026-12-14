@@ -2,11 +2,10 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, FeedbackState, InlineNotice,
-    InlineNoticeSize,
+    AppIconFrame, AppIconFrameSize, CountBadge, FeedbackState, InlineNotice, InlineNoticeSize,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::collection_share::{
@@ -19,6 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::BTreeSet;
 use yezi_core::deeplink::{
@@ -373,59 +373,23 @@ impl Render for CollectionShareModal {
         let len_s = deep_link.length.to_string();
         let max_len_s = MAX_DEEPLINK_LEN.to_string();
 
-        let header = h_flex()
-            .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "collection.share.title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "collection.share.subtitle")),
-                    ),
-            )
-            .child(
-                Button::new("collection-share-close")
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            )
-            .into_any_element();
-
         let filtered = self.filtered_candidates();
         let candidate_rows: Vec<AnyElement> =
             if filtered.is_empty() && self.search_query.trim().is_empty() {
-                vec![EmptyState::new()
-                    .icon(YeziIcon::Inbox)
-                    .title(t(locale, "collection.share.empty_candidates"))
+                vec![div()
+                    .w_full()
+                    .py(px(12.0))
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.text_tertiary)
+                    .child(t(locale, "collection.share.empty_candidates"))
                     .into_any_element()]
             } else if filtered.is_empty() {
-                vec![EmptyState::new()
-                    .icon(YeziIcon::Search)
-                    .title(t(locale, "collection.share.empty_search"))
+                vec![div()
+                    .w_full()
+                    .py(px(12.0))
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.text_tertiary)
+                    .child(t(locale, "collection.share.empty_search"))
                     .into_any_element()]
             } else {
                 filtered
@@ -438,42 +402,22 @@ impl Render for CollectionShareModal {
                         h_flex()
                             .id(("collection-cand", ix))
                             .w_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .gap(px(10.0))
+                            .p(px(8.0))
+                            .gap(px(8.0))
                             .items_center()
                             .rounded(theme.radii.sm)
                             .border_1()
-                            .border_color(if is_sel {
-                                palette.brand_primary
-                            } else {
-                                palette.border_subtle
-                            })
-                            .bg(if is_sel {
-                                palette.brand_subtle
-                            } else {
-                                palette.bg_card
-                            })
-                            .when(disabled, |r| r.opacity(0.5))
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_card)
+                            .when(disabled, |r| r.opacity(0.55))
                             .when(!disabled, |r| {
                                 r.cursor_pointer()
+                                    .hover(|h| h.bg(palette.bg_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.toggle_app(&key_toggle, cx);
                                     }))
                             })
-                            .child(
-                                Icon::new(if is_sel {
-                                    YeziIcon::CheckCircle2
-                                } else {
-                                    YeziIcon::Plus
-                                })
-                                .size(px(14.0))
-                                .text_color(if is_sel {
-                                    palette.brand_primary
-                                } else {
-                                    palette.text_tertiary
-                                }),
-                            )
+                            .child(render_compact_checkbox(is_sel, theme))
                             .child({
                                 let frame = AppIconFrame::new(item.app.core.name.clone())
                                     .app_id(item.key.clone())
@@ -486,20 +430,21 @@ impl Render for CollectionShareModal {
                                 }
                             })
                             .child(
-                                v_flex()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .items_baseline()
+                                    .gap(px(8.0))
                                     .child(
                                         div()
-                                            .text_size(theme.typography.sm)
-                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .text_size(theme.typography.base)
+                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .truncate()
                                             .child(item.app.core.name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .font_family(theme.mono_font_family.clone())
                                             .text_size(theme.typography.xs)
                                             .text_color(palette.text_tertiary)
                                             .truncate()
@@ -511,65 +456,89 @@ impl Render for CollectionShareModal {
                     .collect()
             };
 
+        let picker_hint = if limit_reached {
+            t_args(
+                locale,
+                "collection.share.limit_reached",
+                &[("max", max_s.as_str())],
+            )
+        } else {
+            t_args(
+                locale,
+                "collection.share.max_hint",
+                &[("max", max_s.as_str())],
+            )
+        };
+
         let body = v_flex()
             .w_full()
-            .p(px(20.0))
-            .gap(px(14.0))
+            .gap(px(12.0))
             .child(
                 v_flex()
                     .w_full()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .justify_between()
+                            .gap(px(4.0))
                             .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "collection.share.title_label")),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.sm)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .child(t(locale, "collection.share.title_label")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.xs)
+                                            .text_color(
+                                                if title_chars > MAX_COLLECTION_TITLE_CHARS {
+                                                    palette.status_warning
+                                                } else {
+                                                    palette.text_tertiary
+                                                },
+                                            )
+                                            .child(format!(
+                                                "{title_chars} / {MAX_COLLECTION_TITLE_CHARS}"
+                                            )),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(if title_chars > MAX_COLLECTION_TITLE_CHARS {
-                                        palette.status_warning
-                                    } else {
-                                        palette.text_tertiary
-                                    })
-                                    .child(format!("{title_chars}/{MAX_COLLECTION_TITLE_CHARS}")),
-                            ),
+                            .child(Input::new(&self.title_input).small()),
                     )
-                    .child(Input::new(&self.title_input).small()),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(6.0))
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .justify_between()
+                            .gap(px(4.0))
                             .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "collection.share.note_label")),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.sm)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .child(t(locale, "collection.share.note_label")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.xs)
+                                            .text_color(if note_chars > MAX_COLLECTION_NOTE_CHARS {
+                                                palette.status_warning
+                                            } else {
+                                                palette.text_tertiary
+                                            })
+                                            .child(format!(
+                                                "{note_chars} / {MAX_COLLECTION_NOTE_CHARS}"
+                                            )),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(if note_chars > MAX_COLLECTION_NOTE_CHARS {
-                                        palette.status_warning
-                                    } else {
-                                        palette.text_tertiary
-                                    })
-                                    .child(format!("{note_chars}/{MAX_COLLECTION_NOTE_CHARS}")),
-                            ),
-                    )
-                    .child(Input::new(&self.note_input).small()),
+                            .child(Input::new(&self.note_input).small()),
+                    ),
             )
             .child(
                 v_flex()
@@ -578,6 +547,7 @@ impl Render for CollectionShareModal {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
@@ -588,20 +558,42 @@ impl Render for CollectionShareModal {
                                     .child(
                                         div()
                                             .text_size(theme.typography.sm)
-                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
                                             .text_color(palette.text_primary)
                                             .child(t(locale, "collection.share.apps_label")),
                                     )
-                                    .child(CountBadge::new(self.selected_ids.len())),
+                                    .child(CountBadge::new(self.selected_ids.len()))
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.xs)
+                                            .text_color(if limit_reached {
+                                                palette.status_warning
+                                            } else {
+                                                palette.text_tertiary
+                                            })
+                                            .child(picker_hint),
+                                    ),
                             )
                             .child(
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(
+                                        div().w(px(180.0)).child(
+                                            Input::new(&self.search_input)
+                                                .small()
+                                                .prefix(
+                                                    Icon::new(YeziIcon::Search)
+                                                        .size(px(13.0))
+                                                        .text_color(palette.text_tertiary),
+                                                ),
+                                        ),
+                                    )
+                                    .child(
                                         Button::new("col-select-top")
                                             .secondary()
                                             .xsmall()
+                                            .h(px(26.0))
                                             .label(SharedString::from(t_args(
                                                 locale,
                                                 "collection.share.select_top",
@@ -613,8 +605,9 @@ impl Render for CollectionShareModal {
                                     )
                                     .child(
                                         Button::new("col-clear-sel")
-                                            .ghost()
+                                            .secondary()
                                             .xsmall()
+                                            .h(px(26.0))
                                             .label(SharedString::from(t(
                                                 locale,
                                                 "collection.share.clear",
@@ -626,34 +619,24 @@ impl Render for CollectionShareModal {
                                     ),
                             ),
                     )
-                    .child(Input::new(&self.search_input).small())
-                    .when(limit_reached, |col| {
-                        col.child(
-                            InlineNotice::new(
-                                NoticeTone::Warning,
-                                t_args(
-                                    locale,
-                                    "collection.share.limit_reached",
-                                    &[("max", max_s.as_str())],
-                                ),
-                            )
-                            .size(InlineNoticeSize::Xs),
-                        )
-                    })
-                    .child(v_flex().w_full().gap(px(6.0)).children(candidate_rows)),
+                    .child(
+                        div()
+                            .id("collection-share-picker-scroll")
+                            .w_full()
+                            .max_h(px(220.0))
+                            .overflow_y_scrollbar()
+                            .child(v_flex().w_full().gap(px(4.0)).children(candidate_rows)),
+                    ),
             )
             .child(
                 v_flex()
                     .w_full()
-                    .p(px(12.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
                     .gap(px(6.0))
-                    .rounded(theme.radii.md)
+                    .rounded(theme.radii.lg)
                     .border_1()
-                    .border_color(if deep_link.exceeds_max_len {
-                        palette.status_danger
-                    } else {
-                        palette.border_subtle
-                    })
+                    .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
                     .child(
                         h_flex()
@@ -661,9 +644,9 @@ impl Render for CollectionShareModal {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_secondary)
+                                    .text_size(theme.typography.sm)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .text_color(palette.text_primary)
                                     .child(t(locale, "collection.share.deeplink_label")),
                             )
                             .child(
@@ -688,12 +671,12 @@ impl Render for CollectionShareModal {
                             .w_full()
                             .p(px(8.0))
                             .rounded(theme.radii.sm)
-                            .bg(palette.bg_input)
+                            .bg(palette.bg_fill_control)
                             .font_family(theme.mono_font_family.clone())
                             .text_size(theme.typography.xs)
-                            .text_color(palette.text_primary)
+                            .text_color(palette.text_secondary)
                             .child(if deep_link.url.is_empty() {
-                                "yezi://collection?...".to_string()
+                                "yezi://collection?ids=...".to_string()
                             } else {
                                 deep_link.url.clone()
                             }),
@@ -725,11 +708,6 @@ impl Render for CollectionShareModal {
 
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
             .items_center()
             .justify_between()
             .gap(px(12.0))
@@ -743,7 +721,7 @@ impl Render for CollectionShareModal {
                     .child(
                         Button::new("col-copy-markdown-btn")
                             .secondary()
-                            .small()
+                            .h(px(30.0))
                             .icon(
                                 Icon::new(
                                     if self.copied_kind == Some(CopiedCollectionKind::Markdown) {
@@ -766,7 +744,7 @@ impl Render for CollectionShareModal {
                     .child(
                         Button::new("col-copy-deeplink-btn")
                             .primary()
-                            .small()
+                            .h(px(30.0))
                             .icon(
                                 Icon::new(
                                     if self.copied_kind == Some(CopiedCollectionKind::DeepLink) {
@@ -791,11 +769,45 @@ impl Render for CollectionShareModal {
 
         ModalShell::new("yezi-collection-share-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(680.0))
-            .max_height(Some(px(720.0)))
-            .padding(px(0.0))
-            .custom_header(header)
+            .size(ModalSize::Md)
+            .max_height_ratio(0.86)
+            .padding(px(20.0))
+            .title(t(locale, "collection.share.title"))
+            .subtitle(t(locale, "collection.share.subtitle"))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.close(cx);
+            }))
             .body(body)
             .footer(footer)
     }
+}
+
+fn render_compact_checkbox(checked: bool, theme: &YeziTheme) -> AnyElement {
+    let palette = &theme.palette;
+    h_flex()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radii.xs)
+        .border_1()
+        .border_color(if checked {
+            palette.brand_primary
+        } else {
+            palette.border_default
+        })
+        .bg(if checked {
+            palette.brand_primary
+        } else {
+            palette.bg_input
+        })
+        .when(checked, |b| {
+            b.child(
+                Icon::new(YeziIcon::Check)
+                    .size(px(10.0))
+                    .text_color(palette.btn_primary_text),
+            )
+        })
+        .into_any_element()
 }

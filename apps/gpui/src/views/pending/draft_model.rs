@@ -39,12 +39,22 @@ pub const SUPPORTED_PLATFORM_CHOICES: &[(&str, &str)] = &[
     ("linux", "Linux"),
 ];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingSectionPrefs {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub b: bool,
     #[serde(default)]
     pub c: bool,
+}
+
+impl Default for PendingSectionPrefs {
+    fn default() -> Self {
+        Self { b: true, c: false }
+    }
 }
 
 /// 草稿表单可折叠段：`Supplement`（补充信息，持久键 `b`）与 `Runtime`（运行配置，持久键 `c`）。
@@ -79,7 +89,7 @@ pub fn parse_pending_section_prefs(raw: Option<&str>) -> PendingSectionPrefs {
 }
 
 pub fn serialize_pending_section_prefs(prefs: &PendingSectionPrefs) -> String {
-    serde_json::to_string(prefs).unwrap_or_else(|_| r#"{"b":false,"c":false}"#.to_string())
+    serde_json::to_string(prefs).unwrap_or_else(|_| r#"{"b":true,"c":false}"#.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -341,6 +351,38 @@ pub fn pick_default_pending_bucket(buckets: &PendingBuckets) -> PendingBucket {
 
 /// 统计当前分组签内条目的侧边栏平台分布（6 平台全覆盖，不受平台筛选影响）；
 /// 收录池为空时返回 `None` 交还侧栏全局计数。
+/// 将自定义草稿条目转换为用于预览卡片展示的 `AppSummary`。
+pub fn catalog_item_to_summary(item: &CatalogItem) -> AppSummary {
+    AppSummary {
+        core: AppCore {
+            id: item.id.clone(),
+            name: item.name.clone(),
+            description_en: item.description_en.clone(),
+            owner: item.owner.clone(),
+            repo: item.repo.clone(),
+            icon: item.icon.clone(),
+            icon_bg: item.icon_bg.clone(),
+            description: item.description.clone(),
+            stars: item.stars,
+            forks: item.forks,
+            license: item.license.clone(),
+            latest_version: item.default_version.clone(),
+            is_verified: item.is_verified,
+            forge: None,
+            forge_host: None,
+            homepage: item.homepage.clone(),
+            platforms: item.platforms.clone(),
+            category: item.category.clone(),
+            category_name: item.category_name.clone(),
+            is_cataloged: Some(false),
+            source: None,
+            status: None,
+            added_at: item.added_at.clone(),
+            alternatives: item.alternatives.clone(),
+        },
+    }
+}
+
 pub fn compute_pending_platform_counts(
     entries: &[CustomAppEntry],
     active_bucket: PendingBucket,

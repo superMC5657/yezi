@@ -11,17 +11,17 @@ pub use search_controller::{
 };
 
 use crate::assets::YeziIcon;
-use crate::components::{AppCard, AppCardVariant, CountBadge, FilterEmptyState, StatusTag};
+use crate::components::{AppCard, AppCardVariant, CountBadge, FilterEmptyState};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppEvent, AppStore, ViewType};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewRoute;
 use gpui::{
     div, prelude::FluentBuilder as _, px, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::time::{Duration, Instant};
 
 /// 搜索结果视图实体。
@@ -248,29 +248,25 @@ impl Render for SearchResultsView {
         v_flex()
             .id("search-results-view")
             .w_full()
-            .gap(px(12.0))
             .child(
                 h_flex()
+                    .mt(px(16.0))
+                    .mb(px(8.0))
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(
                         Icon::new(YeziIcon::Package)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_primary),
                     )
                     .child(
                         div()
                             .text_color(palette.text_primary)
-                            .text_size(theme.typography.lg)
+                            .text_size(theme.typography.base)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(t(locale, "search.local_results").to_string()),
                     )
-                    .when(!is_searching_local, |this| {
-                        this.child(CountBadge::new(local_total))
-                    })
-                    .when(!query.trim().is_empty(), |this| {
-                        this.child(StatusTag::new(query.trim().to_string()).tone(NoticeTone::Info))
-                    }),
+                    .child(CountBadge::new(local_total)),
             )
             .when(local_filtered_out, |this| {
                 this.child(
@@ -290,34 +286,41 @@ impl Render for SearchResultsView {
                 this.child(
                     div()
                         .id("search-local-empty")
-                        .p(px(18.0))
-                        .rounded(theme.radii.lg)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_card)
-                        .text_color(palette.text_secondary)
-                        .text_size(theme.typography.base)
+                        .w_full()
+                        .pt(px(8.0))
+                        .pb(px(28.0))
+                        .text_center()
+                        .text_color(palette.text_tertiary)
+                        .text_size(theme.typography.xs)
                         .child(t(locale, "search.local_empty").to_string()),
                 )
             })
             .when(local_count > 0, |this| this.child(local_cards))
             .when(local_has_more, |this| {
                 this.child(
-                    div().w_full().flex().justify_center().py(px(6.0)).child(
-                        Button::new("search-local-load-more")
-                            .secondary()
-                            .small()
-                            .label(t(locale, "search.local_load_more").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.local_visible_count != local_count
-                                    || this.app_store.read(cx).search.search_seq != seq
-                                {
-                                    return;
-                                }
-                                this.local_visible_count += SEARCH_LOCAL_PAGE;
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .pt(px(8.0))
+                        .pb(px(24.0))
+                        .child(
+                            Button::new("search-local-load-more")
+                                .secondary()
+                                .h(theme.space(30.0))
+                                .px(px(12.0))
+                                .text_size(theme.typography.base)
+                                .label(t(locale, "search.local_load_more").to_string())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.local_visible_count != local_count
+                                        || this.app_store.read(cx).search.search_seq != seq
+                                    {
+                                        return;
+                                    }
+                                    this.local_visible_count += SEARCH_LOCAL_PAGE;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .child(online_el)

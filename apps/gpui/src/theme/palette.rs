@@ -12,6 +12,7 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 6.0;
 pub const RADIUS_LG: f32 = 8.0;
 pub const RADIUS_XL: f32 = 8.0;
+pub const RADIUS_DIALOG: f32 = 12.0;
 pub const RADIUS_PILL: f32 = 9999.0;
 
 /// 强类型圆角令牌集合。
@@ -22,6 +23,7 @@ pub struct YeziRadii {
     pub md: Pixels,
     pub lg: Pixels,
     pub xl: Pixels,
+    pub dialog: Pixels,
     pub pill: Pixels,
 }
 
@@ -33,6 +35,7 @@ impl Default for YeziRadii {
             md: px(RADIUS_MD),
             lg: px(RADIUS_LG),
             xl: px(RADIUS_XL),
+            dialog: px(RADIUS_DIALOG),
             pill: px(RADIUS_PILL),
         }
     }
@@ -70,7 +73,7 @@ impl NoticeTone {
                 icon: palette.status_success,
                 text: palette.status_success,
                 background: palette.status_success_bg,
-                border: palette.status_success.alpha(0.28),
+                border: palette.status_success.alpha(0.25),
             },
             Self::Warning => NoticeColors {
                 icon: palette.status_warning,
@@ -86,6 +89,18 @@ impl NoticeTone {
             },
         }
     }
+
+    /// `StatusBanner` 边框语义配色（匹配 `components-feedback.css`：info 24% / success 28% / warning 30% / error 30%）。
+    pub fn banner_colors(self, palette: &YeziPalette) -> NoticeColors {
+        let mut c = self.colors(palette);
+        c.border = match self {
+            Self::Info => palette.brand_primary.alpha(0.24),
+            Self::Success => palette.status_success.alpha(0.28),
+            Self::Warning => palette.status_warning.alpha(0.30),
+            Self::Error => palette.status_danger.alpha(0.30),
+        };
+        c
+    }
 }
 
 /// Linear D4 全量语义色盘（Light / Dark 两套，界面色值唯一真源）。
@@ -95,6 +110,7 @@ pub struct YeziPalette {
     pub bg_canvas: Hsla,
     pub bg_panel: Hsla,
     pub bg_card: Hsla,
+    pub bg_card_hover: Hsla,
     pub bg_hover: Hsla,
     pub bg_input: Hsla,
     pub bg_fill_control: Hsla,
@@ -145,6 +161,8 @@ pub struct YeziPalette {
     pub status_warning_bg: Hsla,
     pub status_danger: Hsla,
     pub status_danger_bg: Hsla,
+    pub danger_foreground: Hsla,
+    pub accent_star: Hsla,
     pub verified_local_amber: Hsla,
 
     // 阴影与缺省图标渐变层
@@ -154,6 +172,15 @@ pub struct YeziPalette {
     pub shadow_modal_ring: Hsla,
     pub default_icon_bg_start: Hsla,
     pub default_icon_bg_end: Hsla,
+
+    // 分享徽章固定对比度表面（不随应用主题反转）
+    pub badge_preview_dark_surface: Hsla,
+    pub badge_preview_light_surface: Hsla,
+    pub badge_pill_left_bg: Hsla,
+    pub badge_pill_left_fg: Hsla,
+    pub badge_pill_dark_right_fg: Hsla,
+    pub badge_pill_dark_divider: Hsla,
+    pub badge_pill_light_right_bg: Hsla,
 }
 
 fn hex(rgb_u32: u32) -> Hsla {
@@ -182,6 +209,7 @@ impl YeziPalette {
             bg_canvas: hex(0xF7F8F8),
             bg_panel: hex(0xFFFFFF),
             bg_card,
+            bg_card_hover: rgba_bytes(0, 0, 0, 0.035),
             bg_hover: rgba_bytes(0, 0, 0, 0.035),
             bg_input: rgba_bytes(0, 0, 0, 0.02),
             bg_fill_control: rgba_bytes(0, 0, 0, 0.045),
@@ -222,13 +250,15 @@ impl YeziPalette {
             brand_subtle: rgba_bytes(94, 106, 210, 0.08),
             brand_glow: rgba_bytes(94, 106, 210, 0.20),
             selection_bg: rgba_bytes(94, 106, 210, 0.35),
-            status_success: hex(0x16A34A),
-            status_success_bg: rgba_bytes(22, 163, 74, 0.08),
-            status_warning: hex(0xD97706),
-            status_warning_bg: rgba_bytes(217, 119, 6, 0.08),
-            status_danger: hex(0xDC2626),
-            status_danger_bg: rgba_bytes(220, 38, 38, 0.08),
-            verified_local_amber: hex(0xF59E0B),
+            status_success: hex(0x1F7A4D),
+            status_success_bg: rgba_bytes(31, 122, 77, 0.08),
+            status_warning: hex(0xB7791F),
+            status_warning_bg: rgba_bytes(183, 121, 31, 0.08),
+            status_danger: hex(0xC93C37),
+            status_danger_bg: rgba_bytes(201, 60, 55, 0.08),
+            danger_foreground: hex(0xFFFFFF),
+            accent_star: hex(0xC28A1E),
+            verified_local_amber: hex(0xB7791F),
 
             shadow_rest: rgba_bytes(0, 0, 0, 0.04),
             shadow_hover: rgba_bytes(0, 0, 0, 0.06),
@@ -236,6 +266,14 @@ impl YeziPalette {
             shadow_modal_ring: rgba_bytes(0, 0, 0, 0.08),
             default_icon_bg_start: hex(0x475569),
             default_icon_bg_end: hex(0x334155),
+
+            badge_preview_dark_surface: hex(0xFFFFFF),
+            badge_preview_light_surface: hex(0x141518),
+            badge_pill_left_bg: hex(0x111111),
+            badge_pill_left_fg: hex(0xFFFFFF),
+            badge_pill_dark_right_fg: hex(0xE4E4E7),
+            badge_pill_dark_divider: rgba_bytes(255, 255, 255, 0.14),
+            badge_pill_light_right_bg: hex(0xF4F4F5),
         }
     }
 
@@ -251,6 +289,7 @@ impl YeziPalette {
             bg_canvas,
             bg_panel: bg_canvas,
             bg_card,
+            bg_card_hover: hex(0x2C2C30),
             bg_hover: rgba_bytes(255, 255, 255, 0.04),
             bg_input: rgba_bytes(255, 255, 255, 0.03),
             bg_fill_control: rgba_bytes(255, 255, 255, 0.045),
@@ -293,11 +332,13 @@ impl YeziPalette {
             selection_bg: rgba_bytes(94, 106, 210, 0.35),
             status_success: hex(0x4CB782),
             status_success_bg: rgba_bytes(76, 183, 130, 0.12),
-            status_warning: hex(0xF5A524),
-            status_warning_bg: rgba_bytes(245, 165, 36, 0.12),
-            status_danger: hex(0xEF4444),
-            status_danger_bg: rgba_bytes(239, 68, 68, 0.12),
-            verified_local_amber: hex(0xD97706),
+            status_warning: hex(0xD9A441),
+            status_warning_bg: rgba_bytes(217, 164, 65, 0.12),
+            status_danger: hex(0xE5534B),
+            status_danger_bg: rgba_bytes(229, 83, 75, 0.12),
+            danger_foreground: hex(0xFFFFFF),
+            accent_star: hex(0xD9A441),
+            verified_local_amber: hex(0xD9A441),
 
             shadow_rest: transparent_black(),
             shadow_hover: rgba_bytes(0, 0, 0, 0.35),
@@ -305,6 +346,14 @@ impl YeziPalette {
             shadow_modal_ring: rgba_bytes(255, 255, 255, 0.08),
             default_icon_bg_start: hex(0x475569),
             default_icon_bg_end: hex(0x334155),
+
+            badge_preview_dark_surface: hex(0xFFFFFF),
+            badge_preview_light_surface: hex(0x141518),
+            badge_pill_left_bg: hex(0x111111),
+            badge_pill_left_fg: hex(0xFFFFFF),
+            badge_pill_dark_right_fg: hex(0xE4E4E7),
+            badge_pill_dark_divider: rgba_bytes(255, 255, 255, 0.14),
+            badge_pill_light_right_bg: hex(0xF4F4F5),
         }
     }
 
@@ -376,7 +425,7 @@ impl YeziPalette {
 
         c.danger = self.status_danger;
         c.danger_active = self.status_danger;
-        c.danger_foreground = self.btn_primary_text;
+        c.danger_foreground = hex(0xFFFFFF);
         c.danger_hover = self.status_danger;
 
         c.description_list_label = self.card_bg_subtle;
@@ -392,9 +441,9 @@ impl YeziPalette {
 
         c.input = self.border_default;
 
-        c.link = self.text_primary;
-        c.link_active = self.text_primary;
-        c.link_hover = self.text_secondary;
+        c.link = self.brand_primary;
+        c.link_active = self.brand_primary;
+        c.link_hover = self.brand_primary;
 
         c.list = self.bg_panel;
         c.list_active = self.bg_nav_active;
@@ -418,7 +467,7 @@ impl YeziPalette {
         c.ring = self.brand_primary;
         c.scrollbar = transparent_black();
         c.scrollbar_thumb = self.border_default;
-        c.scrollbar_thumb_hover = self.border_highlight;
+        c.scrollbar_thumb_hover = self.text_tertiary;
 
         c.secondary = self.bg_fill_control;
         c.secondary_active = self.btn_secondary_active;
@@ -456,8 +505,8 @@ impl YeziPalette {
         c.table = self.bg_panel;
         c.table_active = self.bg_nav_active;
         c.table_active_border = self.border_nav_active;
-        c.table_even = self.card_bg_subtle;
-        c.table_head = self.bg_canvas;
+        c.table_even = self.bg_panel;
+        c.table_head = self.bg_panel;
         c.table_head_foreground = self.text_tertiary;
         c.table_foot = self.bg_canvas;
         c.table_foot_foreground = self.text_tertiary;

@@ -6,12 +6,10 @@ pub mod trend_session;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, Anchor, App, Context, ElementId, Entity, FontWeight, IntoElement,
-    ListSizingBehavior, Render, Subscription, Window,
+    div, prelude::*, px, App, Context, Entity, IntoElement, ListSizingBehavior, Render,
+    SharedString, Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Icon, Sizable as _};
-use yezi_core::db::custom_apps::OFFICIAL_CATEGORIES;
+use gpui_component::Icon;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconLane;
 use yezi_core::models::AppSummary;
@@ -20,33 +18,20 @@ use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    skeleton_box, AppRowList, CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem,
-    SegmentedControl, SegmentedOption, StatusBanner,
+    AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
 use crate::stores::build_catalog_id_set;
 use crate::stores::navigation::ViewType;
 use crate::stores::platform_filter::PlatformCounts;
-use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::featured::category_name;
+use crate::theme::YeziTheme;
 
 use trend_card::build_trend_card;
 use trend_session::{
     classify_trend_error, parse_trend_opts, partition_trend_display, serialize_trend_opts,
     DisplayTrendItem, TrendSessionState, ALL_TREND_BOARDS, TRENDS_PREFS_KEY,
 };
-
-const TREND_LANGUAGES: &[&str] = &[
-    "rust",
-    "typescript",
-    "python",
-    "go",
-    "swift",
-    "c++",
-    "kotlin",
-    "zig",
-];
 
 fn board_title_key(board: TrendBoardId) -> &'static str {
     match board {
@@ -181,24 +166,6 @@ impl TrendsView {
             return;
         }
         self.session.opts.board = board;
-        self.persist_opts(cx);
-        self.fetch_board(false, cx);
-    }
-
-    fn set_language(&mut self, language: Option<String>, cx: &mut Context<Self>) {
-        if self.session.opts.language == language {
-            return;
-        }
-        self.session.opts.language = language;
-        self.persist_opts(cx);
-        self.fetch_board(false, cx);
-    }
-
-    fn set_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
-        if self.session.opts.category == category {
-            return;
-        }
-        self.session.opts.category = category;
         self.persist_opts(cx);
         self.fetch_board(false, cx);
     }
@@ -527,7 +494,10 @@ impl TrendsView {
     fn render_board_tabs(&self, locale: Locale, cx: &mut Context<Self>) -> impl IntoElement {
         let options: Vec<SegmentedOption<TrendBoardId>> = ALL_TREND_BOARDS
             .iter()
-            .map(|board| SegmentedOption::new(*board, t(locale, board_title_key(*board))))
+            .map(|board| {
+                SegmentedOption::new(*board, t(locale, board_title_key(*board)))
+                    .title(t(locale, board_desc_key(*board)))
+            })
             .collect();
         SegmentedControl::new(
             "trends-board-tabs",
@@ -537,129 +507,6 @@ impl TrendsView {
                 this.set_board(*board, cx);
             }),
         )
-    }
-
-    fn render_language_selector(&self, locale: Locale, cx: &mut Context<Self>) -> impl IntoElement {
-        let current_label = self
-            .session
-            .opts
-            .language
-            .as_deref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| t(locale, "trends.all_languages").to_string());
-
-        let view_all = cx.entity().downgrade();
-        let mut menu_items = Vec::with_capacity(TREND_LANGUAGES.len() + 1);
-        menu_items.push(
-            FlyoutMenuItem::action(t(locale, "trends.all_languages"), move |_, _, cx| {
-                let _ = view_all.update(cx, |this, cx| {
-                    this.set_language(None, cx);
-                });
-            })
-            .checked(self.session.opts.language.is_none()),
-        );
-        for &lang in TREND_LANGUAGES {
-            let selected = self
-                .session
-                .opts
-                .language
-                .as_deref()
-                .is_some_and(|cur| cur.eq_ignore_ascii_case(lang));
-            let view_lang = cx.entity().downgrade();
-            menu_items.push(
-                FlyoutMenuItem::action(lang, move |_, _, cx| {
-                    let _ = view_lang.update(cx, |this, cx| {
-                        this.set_language(Some(lang.to_string()), cx);
-                    });
-                })
-                .checked(selected),
-            );
-        }
-
-        let trigger = Button::new("trends-language-trigger")
-            .outline()
-            .small()
-            .icon(Icon::new(YeziIcon::Code2).size(px(13.0)))
-            .label(current_label);
-
-        FlyoutMenu::new(trigger)
-            .anchor(Anchor::TopRight)
-            .min_width(px(148.0))
-            .items(menu_items)
-    }
-
-    fn render_category_selector(&self, locale: Locale, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.session.opts.category.clone();
-        let current_label = current
-            .as_deref()
-            .map(|c| category_name(locale, c))
-            .unwrap_or_else(|| t(locale, "trends.all_categories").to_string());
-
-        let view_all = cx.entity().downgrade();
-        let mut menu_items = Vec::with_capacity(OFFICIAL_CATEGORIES.len() + 1);
-        menu_items.push(
-            FlyoutMenuItem::action(t(locale, "trends.all_categories"), move |_, _, cx| {
-                let _ = view_all.update(cx, |this, cx| this.set_category(None, cx));
-            })
-            .checked(current.is_none()),
-        );
-        for &cat in OFFICIAL_CATEGORIES {
-            let view_cat = cx.entity().downgrade();
-            menu_items.push(
-                FlyoutMenuItem::action(category_name(locale, cat), move |_, _, cx| {
-                    let _ = view_cat.update(cx, |this, cx| {
-                        this.set_category(Some(cat.to_string()), cx);
-                    });
-                })
-                .checked(current.as_deref() == Some(cat)),
-            );
-        }
-
-        let trigger = Button::new("trends-category-trigger")
-            .outline()
-            .small()
-            .icon(Icon::new(YeziIcon::Tag).size(px(13.0)))
-            .label(current_label);
-
-        FlyoutMenu::new(trigger)
-            .anchor(Anchor::TopRight)
-            .min_width(px(148.0))
-            .items(menu_items)
-    }
-
-    fn render_skeleton_rows(&self, cx: &App) -> impl IntoElement {
-        let theme = YeziTheme::global(cx);
-        let card_bg = theme.palette.bg_card;
-        let border_subtle = theme.palette.border_subtle;
-        let radius_lg = theme.radii.lg;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .children((0..6).map(|idx| {
-                div()
-                    .id(ElementId::Name(format!("trend-skeleton-{idx}").into()))
-                    .w_full()
-                    .p(px(14.0))
-                    .rounded(radius_lg)
-                    .border_1()
-                    .border_color(border_subtle)
-                    .bg(card_bg)
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(skeleton_box(px(34.0).into(), px(28.0).into(), cx))
-                    .child(skeleton_box(px(44.0).into(), px(44.0).into(), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(skeleton_box(px(180.0).into(), px(14.0).into(), cx))
-                            .child(skeleton_box(px(320.0).into(), px(12.0).into(), cx)),
-                    )
-            }))
     }
 }
 
@@ -675,122 +522,110 @@ impl Render for TrendsView {
         let visible_count = visible_rows.len();
 
         let board_tabs = self.render_board_tabs(locale, cx);
-        let lang_selector = self.render_language_selector(locale, cx);
-        let category_selector = self.render_category_selector(locale, cx);
+        let refresh_busy = self.session.loading || self.session.refreshing;
 
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let header = div()
+        // Band 1: .section-header.trends-header
+        let title_band = div()
             .w_full()
+            .mt(px(16.0))
+            .mb(px(8.0))
             .flex()
-            .flex_col()
-            .gap(px(12.0))
+            .items_center()
+            .justify_between()
             .child(
                 div()
-                    .w_full()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .flex_wrap()
+                    .gap(px(6.0))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        Icon::new(YeziIcon::TrendingUp)
-                                            .size(px(20.0))
-                                            .text_color(palette.brand_primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(theme.typography.xl)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(t(locale, "trends.title")),
-                                    )
-                                    .when(count_ready, |this| {
-                                        this.child(CountBadge::new(visible_count))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t(locale, board_desc_key(board))),
-                            ),
+                        Icon::new(YeziIcon::TrendingUp)
+                            .size(px(18.0))
+                            .text_color(palette.text_primary),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(category_selector)
-                            .child(lang_selector)
-                            .child(
-                                Button::new("trends-refresh-btn")
-                                    .outline()
-                                    .small()
-                                    .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.5)))
-                                    .label(t(locale, "trends.refresh"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fetch_board(true, cx);
-                                    })),
-                            ),
-                    ),
-            )
+                            .text_size(theme.typography.base)
+                            .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(t(locale, "trends.title")),
+                    )
+                    .when(count_ready, |this| {
+                        this.child(CountBadge::new(visible_count))
+                    }),
+            );
+
+        // Band 2: .trends-toolbar (6-board segmented control)
+        let toolbar_band = div()
+            .w_full()
+            .my(px(8.0))
+            .flex()
+            .items_center()
             .child(board_tabs);
 
-        let stale_banner = self.session.stale.then(|| {
-            StatusBanner::new(NoticeTone::Warning, t(locale, "trends.stale_notice"))
-                .icon(YeziIcon::WifiOff)
-                .action(
-                    Button::new("trends-stale-refresh")
-                        .secondary()
-                        .xsmall()
-                        .compact()
-                        .label(t(locale, "trends.refresh"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fetch_board(true, cx);
-                        })),
-                )
-        });
-
-        let error_banner = self.session.error_kind.map(|kind| {
-            let tone = if kind == TrendErrorKind::RateLimited {
-                NoticeTone::Warning
-            } else {
-                NoticeTone::Error
-            };
-            let msg = format!(
-                "{} — {}",
-                t(locale, "trends.error_title"),
-                t(locale, error_desc_key(kind))
-            );
-            StatusBanner::new(tone, msg).action(
-                Button::new("trends-error-retry")
-                    .secondary()
-                    .xsmall()
-                    .compact()
-                    .label(t(locale, "trends.retry"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fetch_board(true, cx);
-                    })),
+        // Band 3: .trends-meta (board description + 28×28 icon-only borderless refresh)
+        let refresh_tip: SharedString = t(locale, "trends.refresh").into();
+        let meta_band = div()
+            .w_full()
+            .mb(px(8.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.text_tertiary)
+                    .child(t(locale, board_desc_key(board))),
             )
-        });
+            .child(
+                div()
+                    .id("trends-refresh-btn")
+                    .size(theme.space(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .text_color(palette.text_tertiary)
+                    .when(refresh_busy, |d| d.opacity(0.45).cursor_default())
+                    .when(!refresh_busy, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| {
+                                s.bg(palette.bg_fill_control_hover)
+                                    .text_color(palette.text_primary)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fetch_board(true, cx);
+                            }))
+                    })
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(refresh_tip.clone()).build(window, cx)
+                    })
+                    .child(Icon::new(YeziIcon::RefreshCw).size(px(14.0))),
+            );
 
-        let filter_empty =
-            platform_empty || (!unfiltered_rows.is_empty() && visible_rows.is_empty());
         let content = if self.session.loading && unfiltered_rows.is_empty() && !platform_empty {
-            self.render_skeleton_rows(cx).into_any_element()
-        } else if filter_empty {
+            div().into_any_element()
+        } else if let Some(kind) = self.session.error_kind {
+            FilterEmptyState::new(
+                "trends-error-retry",
+                t(locale, "trends.error_title"),
+                t(locale, "trends.retry"),
+                cx.listener(|this, _, _, cx| {
+                    this.fetch_board(true, cx);
+                }),
+            )
+            .icon(YeziIcon::WifiOff)
+            .danger_icon(true)
+            .description(t(locale, error_desc_key(kind)))
+            .into_any_element()
+        } else if platform_empty || visible_rows.is_empty() {
             FilterEmptyState::new(
                 "trends-filter-reset",
                 t(locale, "trends.empty_title"),
@@ -804,21 +639,6 @@ impl Render for TrendsView {
             .icon(YeziIcon::TrendingUp)
             .description(t(locale, "trends.empty_desc"))
             .into_any_element()
-        } else if unfiltered_rows.is_empty() {
-            EmptyState::new()
-                .icon(YeziIcon::TrendingUp)
-                .title(t(locale, "trends.empty_title"))
-                .description(t(locale, "trends.empty_desc"))
-                .action(
-                    Button::new("trends-empty-refresh")
-                        .secondary()
-                        .small()
-                        .label(t(locale, "trends.refresh"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fetch_board(true, cx);
-                        })),
-                )
-                .into_any_element()
         } else {
             let (catalog_ids, local_lookup) = {
                 let store = self.app_store.read(cx);
@@ -851,10 +671,9 @@ impl Render for TrendsView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .child(header)
-            .when_some(stale_banner, |this, b| this.child(b))
-            .when_some(error_banner, |this, b| this.child(b))
+            .child(title_band)
+            .child(toolbar_band)
+            .child(meta_band)
             .child(content)
     }
 }
