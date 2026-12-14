@@ -20,17 +20,39 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
   const watchedRef = useLatestRef(watchedIds);
   const showToastRef = useLatestRef(showToast);
   const tRef = useLatestRef(t);
+  const pendingRef = useRef<WatchUpdatedPayload[]>([]);
+  const removedWatches = useRef(new Set<string>());
+  const dismissedVersions = useRef(new Map<string, Set<string>>());
+  const session = useRef(0);
+  const commitPending = useCallback((rows: WatchUpdatedPayload[]) => {
+    pendingRef.current = rows;
+    setWatchNotifications(rows);
+  }, []);
+
+  // 与核心持久化的已读标记一样，按原始标签判等，不在前端比较版本大小。
+  const rememberDismissed = useCallback((id: string, version: string) => {
+    const key = normalizeId(id);
+    const tags = dismissedVersions.current.get(key) ?? new Set<string>();
+    tags.add(version);
+    dismissedVersions.current.set(key, tags);
+  }, []);
+  const isSuppressed = useCallback((row: WatchUpdatedPayload) => {
+    const key = normalizeId(row.app_id);
+    return removedWatches.current.has(key) || dismissedVersions.current.get(key)?.has(row.version);
+  }, []);
+
   const checkingWatchedRef = useRef(false);
   const watchAutoCheckedRef = useRef(false);
 
   // 每次读取独立记录期间发生的变更，避免初始加载、页签检查和恢复回读互相清空记录。
-  const pendingReads = useRef(new Set<Set<string>>());
+  const pendingReads = useRef(new Map<Set<string>, number>());
+  const nextRead = useRef(0);
   const snapshotRevision = useRef(0);
   const dismissedRead = useRef(0);
 
   const noteChange = useCallback((id: string) => {
     const key = normalizeId(id);
-    for (const changed of pendingReads.current) changed.add(key);
+    for (const changed of pendingReads.current.keys()) changed.add(key);
   }, []);
 
   const readPending = useCallback(async (
@@ -38,7 +60,8 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
     source: 'initial' | 'check' | { restore: string },
   ) => {
     const changed = new Set<string>();
-    pendingReads.current.add(changed);
+    const issued = ++nextRead.current;
+    pendingReads.current.set(changed, issued);
     const revision = snapshotRevision.current;
     try {
       const pending = await read();
@@ -52,24 +75,38 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         const key = normalizeId(row.app_id);
         return changed.has(key) || (only !== null && key !== only);
       };
-      setWatchNotifications((prev) => [
-        ...prev.filter(keepLocal),
-        ...pending.filter((row) => !keepLocal(row)),
-      ]);
+      const applied = pending.filter((row) => !keepLocal(row) && !isSuppressed(row));
+      // 较新请求已确认的条目不能被更早请求覆盖；没读到的项目仍可由检查补齐。
+      for (const [other, order] of pendingReads.current) {
+        if (order < issued) {
+          for (const row of applied) other.add(normalizeId(row.app_id));
+        }
+      }
+      commitPending([...pendingRef.current.filter(keepLocal), ...applied]);
     } finally {
       pendingReads.current.delete(changed);
     }
-  }, []);
+  }, [commitPending, isSuppressed]);
 
   const refreshDismissedWatches = useCallback(async () => {
     const request = ++dismissedRead.current;
     try {
       const rows = await tauriApi.getDismissedWatchNotifications();
       if (request !== dismissedRead.current) return;
-      setDismissedWatches(Array.isArray(rows) ? rows : []);
+      const dismissed = Array.isArray(rows) ? rows : [];
+      for (const row of dismissed) rememberDismissed(row.app_id, row.version);
+      setDismissedWatches(dismissed);
     } catch {
       // 读失败保留现有列表
     }
+  }, [rememberDismissed]);
+
+  const invalidateReads = useCallback(() => {
+    session.current++;
+    pendingReads.current.clear();
+    dismissedRead.current++;
+    checkingWatchedRef.current = false;
+    watchAutoCheckedRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -86,7 +123,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
     trackSubscription(
       ctx,
       tauriApi.onWatchUpdated((payload) => {
-        if (!ctx.mounted) return;
+        if (!ctx.mounted || isSuppressed(payload)) return;
         const label = payload.app_name || payload.app_id;
         showToastRef.current(
           tRef.current('toast.watch_update_released', { name: label, version: payload.version }),
@@ -94,7 +131,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         );
         const key = normalizeId(payload.app_id);
         noteChange(key);
-        setWatchNotifications((prev) => [payload, ...prev.filter((n) => normalizeId(n.app_id) !== key)]);
+        commitPending([payload, ...pendingRef.current.filter((n) => normalizeId(n.app_id) !== key)]);
       }),
     );
 
@@ -109,14 +146,14 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
       }
     };
     listenWindowEvent(ctx, 'yezi:data-imported', handleDataImported);
+    listenWindowEvent(ctx, 'yezi:oauth-changed', invalidateReads);
     void refreshDismissedWatches();
 
     return () => {
-      pendingReads.current.clear();
-      dismissedRead.current++;
+      invalidateReads();
       releaseMountCtx(ctx);
     };
-  }, [noteChange, readPending, refreshDismissedWatches]);
+  }, [commitPending, invalidateReads, isSuppressed, noteChange, readPending, refreshDismissedWatches]);
 
   useEffect(() => {
     if (isRulesModalOpen) void refreshDismissedWatches();
@@ -145,48 +182,58 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         return next;
       });
       if (isWatched) {
-        setWatchNotifications((prev) => prev.filter((n) => normalizeId(n.app_id) !== key));
+        removedWatches.current.add(key);
+        commitPending(pendingRef.current.filter((n) => normalizeId(n.app_id) !== key));
         void refreshDismissedWatches();
       } else {
+        removedWatches.current.delete(key);
+        dismissedVersions.current.delete(key);
         watchAutoCheckedRef.current = false;
       }
     },
-    [noteChange, refreshDismissedWatches],
+    [commitPending, noteChange, refreshDismissedWatches],
   );
 
   const handleEnterWatchedTab = useCallback(async () => {
     if (checkingWatchedRef.current || watchAutoCheckedRef.current || watchedRef.current.size === 0) return;
     watchAutoCheckedRef.current = true;
     checkingWatchedRef.current = true;
+    const generation = session.current;
     try {
       await readPending(() => tauriApi.checkWatchedUpdates(true), 'check');
-      void refreshDismissedWatches();
+      if (generation === session.current) void refreshDismissedWatches();
     } catch {
-      watchAutoCheckedRef.current = false;
+      if (generation === session.current) watchAutoCheckedRef.current = false;
     } finally {
-      checkingWatchedRef.current = false;
+      if (generation === session.current) checkingWatchedRef.current = false;
     }
   }, [readPending, refreshDismissedWatches]);
 
   const handleDismissWatchNotification = useCallback(
     async (appId: string) => {
+      const key = normalizeId(appId);
+      const dismissed = pendingRef.current.find((n) => normalizeId(n.app_id) === key);
       try {
         await tauriApi.dismissWatchNotification(appId);
       } catch (e) {
         showToastRef.current(tRef.current('toast.watch_failed', { error: String(e) }), 'error');
         return;
       }
-      const key = normalizeId(appId);
+      if (dismissed) rememberDismissed(key, dismissed.version);
       noteChange(key);
-      setWatchNotifications((prev) => prev.filter((n) => normalizeId(n.app_id) !== key));
+      commitPending(pendingRef.current.filter((n) => normalizeId(n.app_id) !== key));
       void refreshDismissedWatches();
     },
-    [noteChange, refreshDismissedWatches],
+    [commitPending, noteChange, refreshDismissedWatches, rememberDismissed],
   );
 
   const handleRestoreWatchNotification = useCallback(
     async (appId: string) => {
+      const generation = session.current;
       await tauriApi.restoreWatchNotification(appId);
+      if (generation !== session.current) return;
+      dismissedRead.current++;
+      dismissedVersions.current.delete(normalizeId(appId));
       noteChange(appId);
       await Promise.all([
         readPending(() => tauriApi.getWatchNotifications(), { restore: appId }).catch(() => {}),

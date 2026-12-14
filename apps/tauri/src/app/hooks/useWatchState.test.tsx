@@ -80,6 +80,7 @@ function renderWatch(isRulesModalOpen = false) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.checkWatchedUpdates.mockReset().mockResolvedValue([]);
   subs.clear();
   mocks.getWatchedApps.mockResolvedValue([]);
   mocks.getWatchNotifications.mockResolvedValue([]);
@@ -215,6 +216,56 @@ describe('useWatchState：关注检查快照', () => {
       await restoring;
     });
     expect(result.current.watchNotifications).toEqual([c, a]);
+  });
+
+  it('先结束的较新恢复回读保护不同仓库的新标签，旧检查仍可补齐其他仓库', async () => {
+    const check = delayed<WatchUpdatedPayload[]>();
+    mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
+    mocks.getWatchNotifications.mockResolvedValueOnce([b]).mockResolvedValueOnce([a, newer]);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    const request = result.current.handleEnterWatchedTab();
+    await act(async () => {
+      await result.current.handleRestoreWatchNotification(a.app_id);
+      check.resolve([b, c]);
+      await request;
+    });
+    expect(result.current.watchNotifications).toEqual([a, newer, c]);
+  });
+
+  it('OAuth 变更后保留已显示的公开关注，丢弃旧检查并允许重新进入', async () => {
+    const oldCheck = delayed<WatchUpdatedPayload[]>();
+    mocks.checkWatchedUpdates.mockReturnValueOnce(oldCheck.promise).mockResolvedValueOnce([c]);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    const request = result.current.handleEnterWatchedTab();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      oldCheck.resolve([{ app_id: 'org/private', version: '1' }]);
+      await request;
+    });
+    expect(result.current.watchedIds).toEqual(new Set([a.app_id, b.app_id, c.app_id]));
+    expect(result.current.watchNotifications).toEqual([a, b]);
+    await act(async () => { await result.current.handleEnterWatchedTab(); });
+    expect(result.current.watchNotifications).toEqual([c]);
+  });
+
+  it('已读版本及取消关注的迟到推送不复活提醒，仍接收另一个由核心认可的版本', async () => {
+    const { rendered: { result }, showToast } = renderWatch();
+    await flush();
+    await act(async () => {
+      await result.current.handleDismissWatchNotification(a.app_id);
+      await result.current.handleToggleWatch(b.app_id);
+      subs.emit({ ...a, app_id: 'gh:ORG/A' });
+      subs.emit(b);
+    });
+    expect(result.current.watchNotifications).toEqual([]);
+    expect(showToast).not.toHaveBeenCalled();
+    const newTag = { ...a, version: 'rolling-2027' };
+    act(() => subs.emit(newTag));
+    act(() => subs.emit(a));
+    expect(result.current.watchNotifications).toEqual([newTag]);
+    expect(showToast).toHaveBeenCalledTimes(1);
   });
 
   it('关注集未加载时也接收推送；失败检查可重试，失败操作不阻止快照替换', async () => {
