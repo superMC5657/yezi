@@ -1098,7 +1098,10 @@ const DETAIL_MODAL_VIEWPORT_PAD: f32 = 40.0;
 const DETAIL_MODAL_MIN_HEIGHT: f32 = 260.0;
 
 /// 按当前视口尺寸计算应用详情弹窗的目标最大宽/高（`ModalShell` 内部仍会按安全边距夹紧）。
-pub(crate) fn detail_modal_target_size(viewport: gpui::Size<gpui::Pixels>, zoom: f32) -> (f32, f32) {
+pub(crate) fn detail_modal_target_size(
+    viewport: gpui::Size<gpui::Pixels>,
+    zoom: f32,
+) -> (f32, f32) {
     let vw = f32::from(viewport.width);
     let vh = f32::from(viewport.height);
     let avail_w = (vw - DETAIL_MODAL_VIEWPORT_PAD * zoom).max(320.0);
