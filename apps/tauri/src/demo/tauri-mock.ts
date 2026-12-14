@@ -24,6 +24,7 @@ import {
   handleListCustomApps,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
+  handleMoveInToDraft,
   handleSaveCustomApp,
   handleWithdrawSubmitted,
 } from './handlers/customApps';
@@ -361,6 +362,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     // 收录草稿域
     case 'list_custom_apps':
       return handleListCustomApps(a);
+    case 'move_in_to_draft':
+      return handleMoveInToDraft(a);
     case 'save_custom_app':
       return handleSaveCustomApp(a);
     case 'delete_custom_app':

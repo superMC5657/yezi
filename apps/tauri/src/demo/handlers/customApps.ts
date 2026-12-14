@@ -1,5 +1,8 @@
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
+import type { AppSummary } from '../../types';
+import { parseCanonicalCoord } from '../../services/normalizeId';
+import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 import { PROJECT_CONFIG, parseLicenseGate } from '../../config/projectConfig';
 import { demoStore, persistDemo } from '../demoState';
 import { argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
@@ -52,6 +55,82 @@ export function handleListCustomApps(a: InvokeArgs): DraftEntryWire[] {
     .filter((e) => includeArchived || !e.archived)
     .sort((x, y) => y.updated_at - x.updated_at)
     .map(snapshot);
+}
+
+// 演示站没有桌面服务，使用摘要中的平台和关键词预填可编辑字段。
+function demoDraftPlatforms(source: string[], text: string): string[] {
+  const platforms = [...new Set(source.map(p => p.trim().toLowerCase()).filter(p => p && p !== 'other'))];
+  if (platforms.length) return platforms;
+  const android = /android/i.test(text);
+  const ios = /ios|iphone|ipad/i.test(text);
+  if (android !== ios) return [android ? 'android' : 'ios'];
+  const desktop = [
+    ['windows', /windows|win32|win64|winui|wpf/i],
+    ['macos', /macos|mac os|darwin|appkit|cocoa/i],
+    ['linux', /linux|appimage|flatpak|(?:^|[\W_])deb(?:$|[\W_])/i],
+  ] as const;
+  const matches = desktop.filter(([, pattern]) => pattern.test(text));
+  return (matches.length === 1 ? matches : desktop).map(([platform]) => platform);
+}
+
+const demoCategories: [OfficialCategory, string, RegExp][] = [
+  ['system', '系统实用', /remote|desktop|cleaner|launcher|file manager/i],
+  ['network', '网络工具', /network|transfer|download|torrent|proxy|vpn/i],
+  ['media', '影音视听', /player|video|audio|music|stream|record/i],
+  ['security', '安全隐私', /password|security|crypto|2fa|otp|authenticator/i],
+  ['dev', '开发工具', /editor|terminal|git|code|developer|api/i],
+  ['graphics', '图形设计', /image|paint|photo|screenshot|3d|svg/i],
+  ['office', '效率办公', /note|markdown|pdf|office|todo|calendar/i],
+  ['reading', '学习阅读', /book|reader|rss|epub|feed/i],
+  ['ops', '极客运维', /docker|kubernetes|monitor|database|server/i],
+  ['games', '休闲游戏', /game|emulator|arcade/i],
+];
+
+export function handleMoveInToDraft(a: InvokeArgs): DraftEntryWire {
+  warnUnknownArgs(['app'], a, 'handleMoveInToDraft');
+  const app = a['app'] as AppSummary | undefined;
+  const coord = parseCanonicalCoord(app?.id);
+  const forge = app?.forge?.trim().toLowerCase();
+  if (!app || !coord || app.id.includes(':') || (forge && forge !== 'github')) {
+    throw new Error('demo: expected GitHub owner/repo');
+  }
+  const owner = app.owner.trim() || coord.owner;
+  const repo = app.repo.trim() || coord.repo;
+  if (owner.toLowerCase() !== coord.owner || repo.toLowerCase() !== coord.repo) {
+    throw new Error('demo: repository coordinates do not match the application ID');
+  }
+  const name = app.name.trim() || repo;
+  const description = app.description.trim() || name;
+  const text = [name, repo, description].join(' ');
+  const platforms = demoDraftPlatforms(app.platforms, text);
+  const lower = repo.toLowerCase();
+  const dirs = [...new Set([repo, lower])];
+  const candidates = [...new Set([...dirs, lower.replace(/[.-]/g, '')].filter(Boolean))];
+  const source = app.category.trim().toLowerCase();
+  const valid = OFFICIAL_CATEGORIES.find(key => key === source);
+  const [category, categoryName] = valid
+    ? [valid, app.category_name.trim() || valid]
+    : demoCategories.find(([, , pattern]) => pattern.test(text + ' ' + (app.description_en ?? '')))
+      ?? ['dev', '开发工具'];
+  const version = app.latest_version?.trim();
+  const homepage = app.homepage?.trim();
+  const item: DraftItemWire = {
+    ...app,
+    id: coord.id, owner, repo, name, description, platforms, category,
+    category_name: categoryName,
+    icon: /^https?:\/\//i.test(app.icon.trim()) ? app.icon.trim() : '',
+    homepage: homepage && /^https?:\/\//i.test(homepage) ? homepage : 'https://github.com/' + owner + '/' + repo,
+    default_version: !version || /^(latest|\.\.\.)$/i.test(version) ? 'v0.1.0' : version,
+    license: app.license.trim() || 'OpenSource',
+    aliases: [...new Set([name.toLowerCase(), lower, coord.id])],
+    install_dirs: dirs,
+    search_subdirs: ['bin'],
+    publishers: [owner],
+    identifiers: Object.fromEntries(platforms.map(p => [
+      p, p === 'windows' ? candidates.map(value => value + '.exe') : [...candidates],
+    ])),
+  };
+  return handleSaveCustomApp({ item });
 }
 
 /** 新建行 `status=draft`；已存在行只刷新 payload（`status` / `pr_url` 保持），`is_verified` 恒为 false。 */

@@ -127,6 +127,7 @@ pub fn run() {
             commands::sync_catalog,
             commands::consume_startup_catalog_synced,
             commands::list_custom_apps,
+            commands::move_in_to_draft,
             commands::save_custom_app,
             commands::delete_custom_app,
             commands::collect_local_app,

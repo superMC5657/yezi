@@ -584,10 +584,24 @@ impl PendingDraftForm {
         let trigger = Button::new("pending-category-select")
             .outline()
             .w_full()
-            .h(theme.space(30.0))
-            .justify_between()
-            .label(current_label)
-            .icon(Icon::new(YeziIcon::ChevronDown).size(px(13.0)));
+            .h(theme.space(32.0))
+            .px(theme.space(8.0))
+            .rounded(theme.radii.sm)
+            .bg(theme.palette.bg_input)
+            .border_color(theme.palette.border_subtle)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .text_color(theme.palette.text_primary)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .child(current_label)
+                    .child(
+                        Icon::new(YeziIcon::ChevronDown)
+                            .size(px(13.0))
+                            .text_color(theme.palette.text_tertiary),
+                    ),
+            );
 
         FlyoutMenu::new(trigger)
             .anchor(Anchor::TopLeft)

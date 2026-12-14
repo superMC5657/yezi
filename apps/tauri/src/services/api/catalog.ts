@@ -493,6 +493,11 @@ export async function listCustomApps(includeArchived = false): Promise<CustomApp
   });
 }
 
+/** 由核心服务补全摘要并保存草稿。 */
+export async function moveInToDraft(app: AppSummary): Promise<CustomAppEntry> {
+  return tauriInvoke<CustomAppEntry>(CMD.moveInToDraft, { app });
+}
+
 /** 草稿暂存（新建为 draft，已存在则更新 payload）。 */
 export async function saveCustomApp(item: CustomCatalogItem): Promise<CustomAppEntry> {
   return tauriInvoke<CustomAppEntry>(CMD.saveCustomApp, { item });

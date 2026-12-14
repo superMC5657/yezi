@@ -80,6 +80,11 @@ pub fn list_custom_apps(
 }
 
 #[tauri::command]
+pub async fn move_in_to_draft(rt: Rt<'_>, app: AppSummary) -> AppResult<CustomAppEntry> {
+    rt.custom().move_in_to_draft(app).await
+}
+
+#[tauri::command]
 pub fn save_custom_app(rt: Rt<'_>, item: CatalogItem) -> AppResult<CustomAppEntry> {
     services::save_custom_app(&rt.state, item)
 }

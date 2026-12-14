@@ -268,6 +268,11 @@ pub struct CustomAppsFacade {
 }
 
 impl CustomAppsFacade {
+    /// 将 GitHub 摘要补全并保存为收录草稿，返回持久化后的条目。
+    pub async fn move_in_to_draft(&self, app: AppSummary) -> AppResult<CustomAppEntry> {
+        super::catalog_draft::move_in_to_draft(&self.state, app).await
+    }
+
     pub fn list_custom_apps(&self, include_archived: bool) -> AppResult<Vec<CustomAppEntry>> {
         super::catalog_custom::list_custom_apps(&self.state, include_archived)
     }

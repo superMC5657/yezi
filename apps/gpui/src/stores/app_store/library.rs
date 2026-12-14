@@ -131,17 +131,11 @@ impl AppStore {
         if key.is_empty() || self.library.is_moving_in(&key) {
             return;
         }
-        if let Some(forge) = app
-            .core
-            .forge
-            .as_deref()
-            .map(|f| f.trim().to_ascii_lowercase())
-            .filter(|f| !f.is_empty() && f != "github")
-        {
+        if let Some(forge) = yezi_core::services::catalog_draft::unsupported_forge(&app) {
             let msg = t_args(
                 Locale::current(cx),
                 "custom.move_in_forge_unsupported",
-                &[("forge", forge.as_str())],
+                &[("forge", forge)],
             );
             self.push_toast_internal(msg, NoticeTone::Error, cx);
             return;
@@ -155,125 +149,7 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let mut effective = app;
-                let lic = effective.core.license.trim();
-                let lic_placeholder = lic.is_empty()
-                    || lic.eq_ignore_ascii_case("opensource")
-                    || lic.eq_ignore_ascii_case("unknown");
-                if lic_placeholder {
-                    if let Ok(detail) = core
-                        .detail()
-                        .get_app_details(&effective.core.id, false)
-                        .await
-                    {
-                        if !detail.core.description.trim().is_empty()
-                            && effective.core.description.trim().is_empty()
-                        {
-                            effective.core.description = detail.core.description;
-                        }
-                        if detail.core.description_en.is_some() {
-                            effective.core.description_en = detail.core.description_en;
-                        }
-                        if !detail.core.license.trim().is_empty() {
-                            effective.core.license = detail.core.license;
-                        }
-                        if detail.core.homepage.is_some() {
-                            effective.core.homepage = detail.core.homepage;
-                        }
-                        if !detail.core.platforms.is_empty() {
-                            effective.core.platforms = detail.core.platforms;
-                        }
-                        if !detail.core.latest_version.trim().is_empty() {
-                            effective.core.latest_version = detail.core.latest_version;
-                        }
-                    }
-                }
-                let owner = if effective.core.owner.trim().is_empty() {
-                    effective
-                        .core
-                        .id
-                        .split('/')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string()
-                } else {
-                    effective.core.owner.trim().to_string()
-                };
-                let repo = if effective.core.repo.trim().is_empty() {
-                    effective
-                        .core
-                        .id
-                        .split('/')
-                        .nth(1)
-                        .unwrap_or(effective.core.name.as_str())
-                        .trim()
-                        .to_string()
-                } else {
-                    effective.core.repo.trim().to_string()
-                };
-                let id = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
-                let cat = if yezi_core::db::custom_apps::OFFICIAL_CATEGORIES
-                    .contains(&effective.core.category.trim().to_ascii_lowercase().as_str())
-                {
-                    effective.core.category.trim().to_ascii_lowercase()
-                } else {
-                    "dev".to_string()
-                };
-                let item = CatalogItem {
-                    id: id.clone(),
-                    name: if effective.core.name.trim().is_empty() {
-                        repo.clone()
-                    } else {
-                        effective.core.name.clone()
-                    },
-                    owner: owner.clone(),
-                    repo: repo.clone(),
-                    icon: String::new(),
-                    icon_bg: if effective.core.icon_bg.trim().is_empty() {
-                        crate::theme::DEFAULT_ICON_BG.to_string()
-                    } else {
-                        effective.core.icon_bg.clone()
-                    },
-                    description: if effective.core.description.trim().is_empty() {
-                        id.clone()
-                    } else {
-                        effective.core.description.clone()
-                    },
-                    description_en: effective.core.description_en.clone(),
-                    category: cat,
-                    category_name: effective.core.category_name.clone(),
-                    aliases: vec![repo.to_lowercase()],
-                    alternatives: effective.core.alternatives.clone(),
-                    default_version: if effective.core.latest_version.trim().is_empty() {
-                        "v0.1.0".to_string()
-                    } else {
-                        effective.core.latest_version.clone()
-                    },
-                    added_at: effective.core.added_at.clone(),
-                    license: if effective.core.license.trim().is_empty() {
-                        "OpenSource".to_string()
-                    } else {
-                        effective.core.license.clone()
-                    },
-                    stars: effective.core.stars,
-                    forks: effective.core.forks,
-                    is_verified: false,
-                    homepage: Some(
-                        effective
-                            .core
-                            .homepage
-                            .clone()
-                            .filter(|h| !h.trim().is_empty())
-                            .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}")),
-                    ),
-                    install_dirs: Vec::new(),
-                    search_subdirs: Vec::new(),
-                    publishers: vec![owner],
-                    platforms: effective.core.platforms.clone(),
-                    identifiers: HashMap::new(),
-                };
-                core.custom().save_custom_app(item)?;
+                let id = core.custom().move_in_to_draft(app).await?.id;
                 let custom = core.custom().list_custom_apps(true)?;
                 let catalog = core.catalog().search_apps("", None, None).await?;
                 Ok::<_, yezi_core::AppError>((id, custom, catalog))
