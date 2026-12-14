@@ -679,6 +679,7 @@ export const App: React.FC = () => {
           appName={myApps.unverifiedInstallPrompt.id}
           repoLine={myApps.unverifiedInstallPrompt.id}
           source={t('install_confirm.unverified_source')}
+          assetFileName={myApps.unverifiedInstallPrompt.assetFileName}
           onCancel={myApps.dismissUnverifiedInstall}
           onConfirm={myApps.confirmUnverifiedInstall}
         />
@@ -688,6 +689,7 @@ export const App: React.FC = () => {
       {activeCollection && (
         <React.Suspense fallback={null}>
           <CollectionPreviewModal
+            key={JSON.stringify([activeCollection.title, activeCollection.note ?? null, activeCollection.app_ids])}
             collection={activeCollection}
             installedIds={installedIds}
             favoriteIds={favoriteIds}

@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
 
+const assetFileName = 'backend-selected-x64.zip';
 const token = 'a'.repeat(64);
-const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-approval:${token}`;
+const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-asset:${JSON.stringify(assetFileName)}\ninstall-approval:${token}`;
 
 const mocks = vi.hoisted(() => ({
   installApp: vi.fn(),
@@ -146,6 +147,7 @@ describe('useInstallState：安装流', () => {
     expect(rendered.result.current.unverifiedInstallPrompt).toEqual({
       id: 'acme/atlas',
       assetName: 'setup.exe',
+      assetFileName,
       customInstallDir: 'C:\\dir',
     });
     expect(rendered.result.current.installingAppIds.size).toBe(0);
@@ -387,7 +389,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
     });
 
     await waitFor(() => {
-      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/unverified' });
+      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/unverified', assetFileName });
     });
     expect(settled).toBe(false);
 
@@ -420,7 +422,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
 
     // 第一款弹窗打开期间，第二款尚未触发（不覆盖单槽位状态）
     await waitFor(() => {
-      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/first' });
+      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/first', assetFileName });
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
 
@@ -430,7 +432,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
 
     // 取消第一款后推进到第二款，弹出第二款的确认窗
     await waitFor(() => {
-      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/second' });
+      expect(rendered.result.current.unverifiedInstallPrompt).toEqual({ id: 'acme/second', assetFileName });
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
 
@@ -601,6 +603,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.unverifiedInstallPrompt).toEqual({
       id: 'acme/unverified',
       assetName: undefined,
+      assetFileName,
       customInstallDir: undefined,
     });
   });
@@ -663,7 +666,7 @@ describe('单次确认仅绑定当前请求', () => {
     const legacy = UNVERIFIED_ASSET_MARKER + 'fixture';
     mocks.installApp.mockRejectedValueOnce(legacy);
     await act(async () => {
-      await expect(rendered.result.current.handleBatchInstallApp('acme/a')).rejects.toBe(legacy);
+      await expect(rendered.result.current.handleBatchInstallApp('acme/a')).rejects.toThrow('install_confirm.unverified_source');
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();

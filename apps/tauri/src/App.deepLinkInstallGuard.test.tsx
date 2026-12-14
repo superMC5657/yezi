@@ -1,6 +1,6 @@
 /** 测试深度链接路由分发与安装确认门禁（防止未经用户确认静默安装）。 */
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { act } from 'react';
 import i18n from './i18n';
 import type { AppDetail, DeepLinkAction, InstalledApp } from './types';
@@ -75,6 +75,10 @@ vi.mock('./services/api', () => {
         if (prop === 'handleDeepLink') return (url: string) => hooks.handleDeepLinkImpl(url);
         if (prop === 'searchApps') return (q: string) => hooks.searchApps(q);
         if (prop === 'getAppDetails') return (id: string, forceRefresh?: boolean) => hooks.getAppDetailsImpl(id, forceRefresh);
+        if (prop === 'resolveCollectionApps') return async (ids: string[]) =>
+          Promise.all(ids.map(async (id) => ({
+            ...(await hooks.getAppDetailsImpl(id)), name: id, platforms: [],
+          })));
         if (prop === 'getSettings') return async () => ({ language: 'zh-CN' });
         if (prop === 'getOAuthUser' || prop === 'getCliDeepLink') return async () => null;
         if (listMethods.has(prop)) return async () => [];
@@ -243,5 +247,79 @@ describe('deeplink install guard (real App path)', () => {
     );
 
     expect(hooks.installApp).not.toHaveBeenCalled();
+  });
+});
+
+describe('collection install guard (real App and modal)', () => {
+  const token = 'a'.repeat(64);
+  const filename = 'backend-selected-工具-x64.zip';
+  const first = ['acme/old-a', 'acme/old-b'];
+  const next = ['acme/new-a', 'acme/new-b'];
+
+  function denyAsset() {
+    hooks.installApp.mockRejectedValueOnce(
+      'unverified-asset-required: fixture\ninstall-asset:' + JSON.stringify(filename) +
+        '\ninstall-approval:' + token,
+    );
+  }
+
+  async function open(title: string, app_ids: string[]) {
+    hooks.handleDeepLinkImpl.mockResolvedValueOnce({ action: 'collection', payload: { title, app_ids } });
+    await act(async () => { dispatchDeepLink('yezi://collection/' + title); });
+    const dialog = await screen.findByRole('dialog', { name: (label) => label.startsWith(title) }, { timeout: 3000 });
+    await within(dialog).findByText(app_ids[0]);
+    return within(dialog).findByRole('button', { name: '安装选中项' });
+  }
+
+  it('displays the resolved file, never the token, and retries that item with the original auto selector', async () => {
+    render(<App />);
+    const start = await open('First collection', first);
+    denyAsset();
+    fireEvent.click(start);
+    const dialog = await screen.findByRole('dialog', { name: '确认安装' });
+    expect(within(dialog).getByText(filename)).toBeTruthy();
+    expect(dialog.textContent).not.toContain(token);
+    expect(dialog.textContent).not.toContain('install-approval');
+    expect(hooks.installApp.mock.calls).toEqual([[first[0], undefined, undefined, false, 'install']]);
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认安装' }));
+    await waitFor(() => expect(hooks.installApp).toHaveBeenCalledTimes(3));
+    expect(hooks.installApp.mock.calls).toEqual([
+      [first[0], undefined, undefined, false, 'install'],
+      [first[0], undefined, undefined, true, 'install', token],
+      [first[1], undefined, undefined, false, 'install'],
+    ]);
+  });
+
+  it('replacing the collection while waiting dismisses its confirmation and cannot dispatch the remaining old item', async () => {
+    render(<App />);
+    const start = await open('First collection', first);
+    denyAsset();
+    fireEvent.click(start);
+    const dialog = await screen.findByRole('dialog', { name: '确认安装' });
+    const oldConfirm = within(dialog).getByRole('button', { name: '确认安装' });
+
+    const replacement = await open('Next collection', next);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '确认安装' })).toBeNull());
+    fireEvent.click(oldConfirm);
+    expect(hooks.installApp).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(replacement);
+    await waitFor(() => expect(hooks.installApp).toHaveBeenCalledTimes(3));
+    expect(hooks.installApp.mock.calls.map(([id]) => id)).toEqual([first[0], ...next]);
+  });
+
+  it('replacing during a previously started install does not abort that install or launch the old next item', async () => {
+    render(<App />);
+    const start = await open('First collection', first);
+    let finish!: (app: InstalledApp) => void;
+    hooks.installApp.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(start);
+    await waitFor(() => expect(hooks.installApp).toHaveBeenCalledTimes(1));
+    await open('Next collection', next);
+    await act(async () => {
+      finish(await hooks.installApp.getMockImplementation()!(first[0]));
+    });
+    expect(hooks.installApp.mock.calls.map(([id]) => id)).toEqual([first[0]]);
+    expect(screen.queryByRole('dialog', { name: '确认安装' })).toBeNull();
   });
 });

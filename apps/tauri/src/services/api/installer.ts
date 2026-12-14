@@ -24,24 +24,74 @@ export async function installApp(
   mode?: InstallMode,
   approval?: string,
 ): Promise<InstalledApp> {
-  return tauriInvoke<InstalledApp>(CMD.installApp, {
-    appId,
-    assetName: assetName || null,
-    customInstallDir: customInstallDir || null,
-    allowUnverified: allowUnverified ?? null,
-    mode: mode ?? null,
-    approval: approval ?? null,
-  });
+  try {
+    return await tauriInvoke<InstalledApp>(CMD.installApp, {
+      appId,
+      assetName: assetName || null,
+      customInstallDir: customInstallDir || null,
+      allowUnverified: allowUnverified ?? null,
+      mode: mode ?? null,
+      approval: approval ?? null,
+    });
+  } catch (error) {
+    throw normalizeInstallError(error);
+  }
 }
 
 /** 后端拒绝无校验清单资产安装的机器可读错误前缀。 */
 export const UNVERIFIED_ASSET_MARKER = 'unverified-asset-required:';
 
-/** 只有同次拒绝携带的凭据才能用于确认；旧版无凭据错误保持拒绝。 */
-export function readInstallApproval(error: unknown): string | undefined {
+interface InstallApproval {
+  readonly token: string;
+  readonly assetFileName: string;
+}
+
+class UnverifiedInstallError extends Error {
+  readonly #approval?: InstallApproval;
+
+  constructor(approval?: InstallApproval) {
+    super('This release asset has no official SHA-256 checksum.');
+    this.#approval = approval;
+  }
+
+  getApproval(): InstallApproval | undefined {
+    return this.#approval;
+  }
+}
+
+/** IPC 文案与机器字段分离；缺失或含不安全文件名的旧回包仍拒绝放行。 */
+function normalizeInstallError(error: unknown): unknown {
+  if (error instanceof UnverifiedInstallError) return error;
   const message = error instanceof Error ? error.message : String(error);
-  if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return undefined;
-  return /\ninstall-approval:([a-f0-9]{64})$/.exec(message)?.[1];
+  if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return error;
+
+  const fields = /\ninstall-asset:([^\n]+)\ninstall-approval:([a-f0-9]{64})$/.exec(message);
+  if (fields) {
+    try {
+      const assetFileName: unknown = JSON.parse(fields[1]);
+      if (
+        typeof assetFileName === 'string' && assetFileName.trim() &&
+        assetFileName !== '.' && assetFileName !== '..' &&
+        !/[\\/\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(assetFileName)
+      ) {
+        return new UnverifiedInstallError({ assetFileName, token: fields[2] });
+      }
+    } catch {
+      // 不完整的字段不能授权；仍返回不含 IPC 数据的错误。
+    }
+  }
+  return new UnverifiedInstallError();
+}
+
+export function readInstallApproval(error: unknown): InstallApproval | undefined {
+  const normalized = normalizeInstallError(error);
+  return normalized instanceof UnverifiedInstallError ? normalized.getApproval() : undefined;
+}
+
+/** 用户可见错误禁止包含确认令牌、机器前缀或未经检查的文件名。 */
+export function installErrorMessage(error: unknown, unverifiedMessage: string): string {
+  const normalized = normalizeInstallError(error);
+  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : String(normalized);
 }
 
 /** 后端主动取消下载的机器可读错误前缀。 */
