@@ -1324,7 +1324,6 @@
       "favorite_all_done": "Added {{count}} apps to favorites",
       "favorite_all_partial": "Added {{added}} apps to favorites, {{failed}} failed",
       "favorite_all_failed": "Failed to add {{failed}} apps to favorites",
-      "favorite_read_failed": "Could not read favorites. Nothing was changed.",
       "favorite_all_noop": "All apps in this collection are already favorited",
       "selected_summary": "{{count}} selected",
       "install_selected": "Install Selected",

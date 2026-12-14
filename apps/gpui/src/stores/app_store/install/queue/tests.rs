@@ -294,6 +294,7 @@ fn favorite_all_counts_committed_writes_and_preserves_existing_favorites(cx: &mu
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
     core.social().toggle_favorite("acme/existing").unwrap();
+    let mut events = core.events.subscribe();
     let store = setup(cx);
     cx.update(|cx| {
         YeziGlobal::init(cx, core.clone(), tokio);
@@ -315,4 +316,53 @@ fn favorite_all_counts_committed_writes_and_preserves_existing_favorites(cx: &mu
         );
     });
     assert_eq!(core.social().get_favorites().unwrap().len(), 2);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(yezi_core::events::CoreEvent::AffinityUpdated)
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[gpui::test]
+fn favorite_all_skips_concurrent_add_after_stale_snapshot(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let store = setup(cx);
+    let snapshot = core.social().get_favorites().unwrap();
+    let modal = cx.update(|cx| {
+        YeziGlobal::init(cx, core.clone(), tokio);
+        store.update(cx, |s, _| s.library.set_favorites_from_raw(&snapshot));
+        preview(&store, &["ACME/CONCURRENT"], cx)
+    });
+
+    // 在 GPUI 读到旧快照之后，另一个操作插入同一条收藏。
+    assert!(core.social().toggle_favorite("acme/concurrent").unwrap());
+    let before = core.social().get_favorite_entries().unwrap();
+    let mut events = core.events.subscribe();
+
+    cx.update(|cx| {
+        assert!(!store
+            .read(cx)
+            .library
+            .favorite_ids
+            .contains("acme/concurrent"));
+        modal.update(cx, |m, cx| m.favorite_all(cx));
+        let s = store.read(cx);
+        assert!(s.library.favorite_ids.contains("acme/concurrent"));
+        summary(
+            s,
+            cx,
+            NoticeTone::Info,
+            "All apps in this collection are already favorited",
+        );
+    });
+
+    assert_eq!(core.social().get_favorite_entries().unwrap(), before);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
