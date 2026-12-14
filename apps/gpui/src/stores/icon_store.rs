@@ -1484,14 +1484,13 @@ impl IconStore {
             return;
         }
         super::local_image::invalidate(&hit.path, cx);
-        // get_or_fetch_icon_in 的非空换源只来自按主 App 查找的 probe_anon_simple
-        // （yezi-catalog/icons/service.rs），它是 L2；hit.level 可能仍是目录 L1。
-        // 不能把该 App 的品牌图共享给请求旧 URL 的其他应用。
+        // 返回值的 level 不保证标识文件来源。换源只对发起请求的应用生效，
+        // 也不能沿用旧 URL 的级别或把返回的图片写到共享 URL 缓存。
         let source = hit.source_url.trim();
         if source != norm {
             if !source.is_empty() {
                 if let Some(id) = primary_id.filter(|id| aliases.contains(*id)) {
-                    self.apply_fetched_icon(id, &norm, &hit.path, Some(2), cx);
+                    self.apply_fetched_icon(id, &norm, &hit.path, Some(source), cx);
                 }
             }
             self.finish_failed_download(&norm, aliases, cx);
@@ -1550,7 +1549,7 @@ impl IconStore {
         id: &str,
         url: &str,
         path: &Path,
-        redirected_rank: Option<u8>,
+        returned_source: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         let rank = self
@@ -1566,11 +1565,36 @@ impl IconStore {
             return;
         }
         let mut args = AdmitIconHitArgs::local(id, path.to_path_buf());
-        args.level = redirected_rank.or(rank);
-        if redirected_rank.is_none() {
+        if let Some(source) = returned_source {
+            args.level = self.rank_for_pending_source(id, source);
+        } else {
+            args.level = rank;
             args.remote_url = Some(url.to_owned());
         }
         self.admit_icon_hit(args, cx);
+    }
+
+    fn rank_for_pending_source(&mut self, id: &str, source: &str) -> Option<u8> {
+        // 只复用同一应用、精确 URL 的核心事件，并重新检查 lane 的活跃世代。
+        let choices = self.choices.get(id)?;
+        let candidates: Vec<_> = CANDIDATE_RANKS
+            .into_iter()
+            .filter(|level| *level != 0)
+            .flat_map(|level| {
+                choices.pending[level]
+                    .iter()
+                    .flatten()
+                    .filter(|req| req.url == source)
+                    .filter_map(move |req| {
+                        Some((level as u8, req.context.clone()?, req.gate.clone()))
+                    })
+            })
+            .collect();
+        candidates.into_iter().find_map(|(level, ctx, gate)| {
+            self.check_and_record_gate(Some(&ctx), gate.as_ref())
+                .ok()
+                .map(|_| level)
+        })
     }
 }
 
@@ -2107,21 +2131,55 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_store_changed_source_is_l2_only_for_primary_regardless_of_l3_arrival(
-        cx: &mut TestAppContext,
-    ) {
+    fn icon_store_changed_source_requires_current_same_app_rank_evidence(cx: &mut TestAppContext) {
         let store = cx.new(|_| IconStore::new());
         store.update(cx, |s, cx| {
-            for l3_arrives_first in [false, true] {
-                let id = format!("alice/tool-{l3_arrives_first}");
-                let peer = format!("bob/peer-{l3_arrives_first}");
-                let shared = format!("https://example.invalid/default-{l3_arrives_first}.png");
-                let fallback = "https://cdn.simpleicons.org/tool";
+            for evidence in [
+                "unknown",
+                "l3-first",
+                "l3-later",
+                "same-app",
+                "stale",
+                "peer",
+                "other-url",
+            ] {
+                let id = format!("alice/tool-{evidence}");
+                let peer = format!("bob/peer-{evidence}");
+                let shared = format!("https://example.invalid/default-{evidence}.png");
+                let fallback = format!("https://cdn.simpleicons.org/{evidence}");
                 for (key, level) in [(&id, 1), (&peer, 3)] {
                     s.admit_icon_hit(AdmitIconHitArgs::remote(key, &shared).level(level), cx);
                 }
+                if matches!(evidence, "same-app" | "stale" | "peer" | "other-url") {
+                    s.set_search_gate(Some("search".into()), Some(20));
+                    s.admit_core_icon_ready(
+                        &IconReadyPayload {
+                            id: if evidence == "peer" {
+                                peer.clone()
+                            } else {
+                                id.clone()
+                            },
+                            path: PathBuf::new(),
+                            url: if evidence == "other-url" {
+                                format!("{fallback}-different")
+                            } else {
+                                fallback.clone()
+                            },
+                            level: 2,
+                            via: "live".into(),
+                            context: IconFetchCtx::Search {
+                                search_id: "search".into(),
+                                gen: 20,
+                            },
+                        },
+                        cx,
+                    );
+                    if evidence == "stale" {
+                        s.set_search_gate(Some("search".into()), Some(21));
+                    }
+                }
                 let l3 = AdmitIconHitArgs::local(&id, "repo.png".into()).level(3);
-                if l3_arrives_first {
+                if evidence != "unknown" && evidence != "l3-later" {
                     s.admit_icon_hit(l3.clone(), cx);
                 }
                 let aliases = s.preload_queue[&shared].clone();
@@ -2131,19 +2189,24 @@ mod tests {
                     &aliases,
                     IconHit {
                         path: "brand.png".into(),
-                        source_url: fallback.to_owned(),
+                        source_url: fallback.clone(),
                         level: Some(1),
                     },
                     cx,
                 );
-                if !l3_arrives_first {
-                    assert!(!s.admit_icon_hit(l3, cx).accepted);
+                if evidence == "l3-later" {
+                    assert!(s.admit_icon_hit(l3, cx).accepted);
                 }
-                assert_eq!(s.entry(&id).unwrap().level, 2);
-                assert_eq!(s.resolved_path(&id).unwrap(), Path::new("brand.png"));
-                assert!(s.resolved_path(&peer).is_none());
+                let (rank, path) = match evidence {
+                    "unknown" => (0, "brand.png"),
+                    "same-app" => (2, "brand.png"),
+                    _ => (3, "repo.png"),
+                };
+                assert_eq!(s.entry(&id).unwrap().level, rank, "{evidence}");
+                assert_eq!(s.resolved_path(&id).unwrap(), Path::new(path), "{evidence}");
+                assert!(s.resolved_path(&peer).is_none(), "{evidence}");
                 assert!(s.cached_path_for_url(&shared).is_none());
-                assert!(s.cached_path_for_url(fallback).is_none());
+                assert!(s.cached_path_for_url(&fallback).is_none());
             }
         });
     }
