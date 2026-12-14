@@ -194,6 +194,21 @@
       "expect": { "ok": false, "field": "homepage" }
     },
     {
+      "name": "submit rejects uppercase HTTPS scheme",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "HTTPS://example.com",
+        "license": "MIT"
+      },
+      "expect": { "ok": false, "field": "homepage" }
+    },
+    {
       "name": "submit rejects non-http homepage",
       "mode": "submit",
       "item": {

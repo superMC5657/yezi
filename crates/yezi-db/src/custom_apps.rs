@@ -61,98 +61,136 @@ pub enum ValidateMode {
     CollectStrict,
 }
 
+/// 共享校验错误。界面按变体定位输入框；存储层保留原有中文错误说明。
+#[derive(Debug, thiserror::Error)]
+pub enum DraftFieldError {
+    #[error("仅支持 GitHub owner/repo，forge 形态 id 暂不收录：'{0}'")]
+    ForgeUnsupported(String),
+    #[error("仓库坐标 owner/repo 不可为空")]
+    OwnerRequired,
+    #[error("仓库坐标 owner/repo 不可为空")]
+    RepoRequired,
+    #[error("仓库坐标 owner/repo 不可包含 '/'")]
+    CoordSlash,
+    #[error("仓库坐标 owner/repo 不可包含空白字符")]
+    CoordWhitespace,
+    #[error("无法识别的应用标识: {0}")]
+    InvalidId(String),
+    #[error("草稿 id 必须为 canonical 小写形态，应为 '{0}'，当前为 '{1}'")]
+    NonCanonical(String, String),
+    #[error("草稿 id 必须与仓库坐标一致：id='{0}'，owner/repo='{1}'")]
+    IdMismatch(String, String),
+    #[error("应用名称 name 不可为空")]
+    NameRequired,
+    #[error("应用描述 description 不可为空")]
+    DescriptionRequired,
+    #[error("功能分类 category 不可为空")]
+    CategoryRequired,
+    #[error("功能分类 category '{0}' 不在官方支持列表中，仅支持: {1}")]
+    InvalidCategory(String, String),
+    #[error("官方主页 homepage 不可为空")]
+    HomepageRequired,
+    #[error("官方主页 homepage 必须为 http(s) 链接")]
+    HomepageScheme,
+    #[error("开源协议 license 不可为空")]
+    LicenseRequired,
+    #[error("仅收录 OSI 认证开源协议（D1），当前 license='{0}' 不符合")]
+    LicenseOsi(String),
+}
+
+fn validate_identity(item: &CatalogItem) -> Result<(), DraftFieldError> {
+    use DraftFieldError::*;
+    if item.id.contains(':')
+        || yezi_model::RepositoryUrlParser::parse(&item.id)
+            .is_some_and(|coord| coord.forge != yezi_model::ForgeType::GitHub)
+    {
+        return Err(ForgeUnsupported(item.id.clone()));
+    }
+    if item.owner.trim().is_empty() {
+        return Err(OwnerRequired);
+    }
+    if item.repo.trim().is_empty() {
+        return Err(RepoRequired);
+    }
+    if item.owner.contains('/') || item.repo.contains('/') {
+        return Err(CoordSlash);
+    }
+    if item.owner.contains(char::is_whitespace) || item.repo.contains(char::is_whitespace) {
+        return Err(CoordWhitespace);
+    }
+    let canonical =
+        yezi_model::canonical_app_id(&item.id).ok_or_else(|| InvalidId(item.id.clone()))?;
+    if canonical != item.id {
+        return Err(NonCanonical(canonical, item.id.clone()));
+    }
+    let expected = yezi_model::canonical_app_id_from_parts(&item.owner, &item.repo);
+    if canonical != expected {
+        return Err(IdMismatch(canonical, expected));
+    }
+    Ok(())
+}
+
+/// 按持久层首错顺序返回所有字段的阻断原因，便于表单一次显示多处提示。
+pub fn draft_field_errors(
+    item: &CatalogItem,
+    mode: ValidateMode,
+    gate: &LicenseGateConfig,
+) -> Vec<DraftFieldError> {
+    use DraftFieldError::*;
+    let mut errors = Vec::new();
+    if let Err(error) = validate_identity(item) {
+        errors.push(error);
+    }
+    if mode == ValidateMode::DraftLenient {
+        return errors;
+    }
+    if item.name.trim().is_empty() {
+        errors.push(NameRequired);
+    }
+    if item.description.trim().is_empty() {
+        errors.push(DescriptionRequired);
+    }
+    let category = item.category.trim();
+    if category.is_empty() {
+        errors.push(CategoryRequired);
+    } else if !OFFICIAL_CATEGORIES.contains(&category) {
+        errors.push(InvalidCategory(
+            category.to_owned(),
+            OFFICIAL_CATEGORIES.join(", "),
+        ));
+    }
+    let homepage = item.homepage.as_deref().unwrap_or("").trim();
+    if homepage.is_empty() {
+        errors.push(HomepageRequired);
+    } else if !(homepage.starts_with("http://") || homepage.starts_with("https://")) {
+        errors.push(HomepageScheme);
+    }
+    if item.license.trim().is_empty() {
+        errors.push(LicenseRequired);
+    } else if gate.enabled && !is_allowed_license(&item.license, &gate.allowed) {
+        errors.push(LicenseOsi(item.license.clone()));
+    }
+    errors
+}
+
 /// 校验草稿/收录条目，通过返回 canonical id，失败返回中文原因。
 pub fn validate_custom_item(
     item: &CatalogItem,
     mode: ValidateMode,
     gate: &LicenseGateConfig,
 ) -> Result<String, String> {
-    // 草稿箱仅支持 GitHub owner/repo，forge 形态（含冒号或非 GitHub 托管源）直接拒绝。
-    if item.id.contains(':') {
-        return Err(format!(
-            "仅支持 GitHub owner/repo，forge 形态 id 暂不收录：'{}'",
-            item.id
-        ));
+    if let Some(error) = draft_field_errors(item, mode, gate).first() {
+        return Err(error.to_string());
     }
-    if let Some(coord) = yezi_model::RepositoryUrlParser::parse(&item.id) {
-        if coord.forge != yezi_model::ForgeType::GitHub {
-            return Err(format!(
-                "仅支持 GitHub owner/repo，forge 形态 id 暂不收录：'{}'",
-                item.id
-            ));
-        }
-    }
-    if item.owner.trim().is_empty() || item.repo.trim().is_empty() {
-        return Err("仓库坐标 owner/repo 不可为空".to_string());
-    }
-    if item.owner.contains('/') || item.repo.contains('/') {
-        return Err("仓库坐标 owner/repo 不可包含 '/'".to_string());
-    }
-    if item.owner.contains(char::is_whitespace) || item.repo.contains(char::is_whitespace) {
-        return Err("仓库坐标 owner/repo 不可包含空白字符".to_string());
-    }
-    let canonical = yezi_model::canonical_app_id(&item.id)
-        .ok_or_else(|| format!("无法识别的应用标识: {}", item.id))?;
-    if canonical != item.id {
-        return Err(format!(
-            "草稿 id 必须为 canonical 小写形态，应为 '{}'，当前为 '{}'",
-            canonical, item.id
-        ));
-    }
-    let coord_suffix = yezi_model::canonical_app_id_from_parts(&item.owner, &item.repo);
-    if canonical != coord_suffix {
-        return Err(format!(
-            "草稿 id 必须与仓库坐标一致：id='{}'，owner/repo='{}'",
-            item.id, coord_suffix
-        ));
-    }
-    if mode == ValidateMode::DraftLenient {
-        return Ok(canonical);
-    }
-    if item.name.trim().is_empty() {
-        return Err("应用名称 name 不可为空".to_string());
-    }
-    if item.description.trim().is_empty() {
-        return Err("应用描述 description 不可为空".to_string());
-    }
-    let category = item.category.trim();
-    if category.is_empty() {
-        return Err("功能分类 category 不可为空".to_string());
-    }
-    if !OFFICIAL_CATEGORIES.contains(&category) {
-        return Err(format!(
-            "功能分类 category '{}' 不在官方支持列表中，仅支持: {}",
-            category,
-            OFFICIAL_CATEGORIES.join(", ")
-        ));
-    }
-    let homepage = item.homepage.as_deref().unwrap_or("").trim();
-    if homepage.is_empty() {
-        return Err("官方主页 homepage 不可为空".to_string());
-    }
-    if !(homepage.starts_with("http://") || homepage.starts_with("https://")) {
-        return Err("官方主页 homepage 必须为 http(s) 链接".to_string());
-    }
-    if item.license.trim().is_empty() {
-        return Err("开源协议 license 不可为空".to_string());
-    }
-    if !gate.enabled {
-        // 门禁关闭：仅本地放行（官方生态仓仍以 OSI 为准），记 WARN 供审计。
+    if mode != ValidateMode::DraftLenient && !gate.enabled {
         log::warn!(
             target: "catalog",
             "license gate disabled id={} license={}",
             item.id,
             item.license
         );
-        return Ok(canonical);
     }
-    if !is_allowed_license(&item.license, &gate.allowed) {
-        return Err(format!(
-            "仅收录 OSI 认证开源协议（D1），当前 license='{}' 不符合",
-            item.license
-        ));
-    }
-    Ok(canonical)
+    Ok(item.id.clone())
 }
 
 /// 提交链接校验（纯函数）：非空且为 https 链接。
