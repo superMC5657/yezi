@@ -727,11 +727,23 @@ pub struct DevicePollResult {
 }
 
 /// 用户数据导入结果（合并式，仅计数）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImportUserDataResult {
     pub favorites_added: usize,
     pub watched_added: usize,
     pub settings_applied: usize,
+    /// 按备份条目计数（含成功更新的同 ID 草稿），不代表新增行数。
+    #[serde(default)]
+    pub custom_apps_restored: usize,
+    /// 格式不符的条目，未尝试写入。
+    #[serde(default)]
+    pub custom_apps_skipped: usize,
+    /// 未通过草稿校验或保存失败的条目。
+    #[serde(default)]
+    pub custom_apps_failed: usize,
+    /// custom_apps 存在但不是数组，此时无法统计条目数。
+    #[serde(default)]
+    pub custom_apps_invalid: bool,
 }
 
 pub use crate::deeplink::DeepLinkAction;

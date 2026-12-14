@@ -689,6 +689,10 @@ export interface ImportUserDataCounts {
   favorites_added: number;
   watched_added: number;
   settings_applied: number;
+  custom_apps_restored?: number;
+  custom_apps_skipped?: number;
+  custom_apps_failed?: number;
+  custom_apps_invalid?: boolean;
 }
 
 // 趋势榜单数据层契约（SSOT）：services/trends/ 负责抓取与排序实现，本文件只承载可序列化的类型定义，

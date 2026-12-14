@@ -180,14 +180,13 @@ pub fn export_backup_to(
 
 // 手动跨设备同步：导入侧（导出见 `export_backup_to`）
 
-/// 合并式导入用户数据：只增不删；
-/// 设置项仅接受白名单（主题/语言/缓存保鲜期/关注频率）。
+/// 合并式导入收藏、关注与白名单设置；主事务成功后按备份顺序逐条暂存草稿。
 pub(crate) fn import_user_data_inner(
     state: &AppState,
     json: &str,
     apply_os_startup: bool,
 ) -> crate::AppResult<ImportUserDataResult> {
-    let (result, effects) = {
+    let (mut result, effects) = {
         let db = state.db()?;
         crate::userdata::import_backup_with_effects(&db, |id| state.catalog.is_cataloged(id), json)?
     };
@@ -202,10 +201,25 @@ pub(crate) fn import_user_data_inner(
     if result.favorites_added > 0 || result.watched_added > 0 {
         state.notify_affinity_updated();
     }
-    let mut ev = crate::z_log::WideEvent::new("app", "userdata import ok");
+    // save_custom_app 会自行加锁，并同步本地收录状态。
+    for entry in effects.custom_apps {
+        let Some(item) = crate::userdata::parse_backup_draft(entry) else {
+            result.custom_apps_skipped += 1;
+            continue;
+        };
+        match super::save_custom_app(state, item) {
+            Ok(_) => result.custom_apps_restored += 1,
+            Err(_) => result.custom_apps_failed += 1,
+        }
+    }
+    let mut ev = crate::z_log::WideEvent::new("app", "userdata import");
     ev.field("favorites", result.favorites_added)
         .field("watched", result.watched_added)
-        .field("settings", result.settings_applied);
+        .field("settings", result.settings_applied)
+        .field("custom_apps_restored", result.custom_apps_restored)
+        .field("custom_apps_skipped", result.custom_apps_skipped)
+        .field("custom_apps_failed", result.custom_apps_failed)
+        .field("custom_apps_invalid", result.custom_apps_invalid);
     ev.info();
     Ok(result)
 }

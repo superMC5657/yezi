@@ -182,6 +182,9 @@
     "import_success": "导入完成: 收藏 +{{fav}} · 关注 +{{watch}} · 设置{{settings}}",
     "settings_applied": "已应用",
     "settings_unchanged": "未变更",
+    "import_partial": "部分导入: 收藏 +{{fav}} · 关注 +{{watch}} · 设置{{settings}}",
+    "custom_partial": "（草稿：已恢复 {{restored}} · 格式错误跳过 {{skipped}} · 保存失败 {{failed}}）",
+    "custom_invalid": "（草稿列表格式错误，未恢复草稿）",
     "custom_suffix": "（草稿 {{restored}}/{{total}}）",
     "import_failed": "导入失败: {{error}}"
   },

@@ -1,0 +1,40 @@
+{
+  "backup": {
+    "version": 1,
+    "favorites": ["owner/app"],
+    "watched": ["owner/app"],
+    "settings": { "theme": "dark", "detail_cache_ttl_minutes": 60, "showCustom": "false" },
+    "custom_apps": [
+      {
+        "id": "owner/app",
+        "item": {
+          "id": "owner/app", "owner": "owner", "repo": "app", "name": "Backup",
+          "icon": "", "icon_bg": "", "description": "", "category": "", "category_name": "",
+          "aliases": [], "default_version": "", "license": "", "stars": 0, "forks": 0,
+          "is_verified": false, "platforms": []
+        }
+      }
+    ]
+  },
+  "invalid_entries": [
+    { "id": "owner/missing" },
+    {
+      "id": "owner/bad",
+      "item": {
+        "id": "owner/bad", "owner": "other", "repo": "bad", "name": "Wrong owner",
+        "icon": "", "icon_bg": "", "description": "", "category": "", "category_name": "",
+        "aliases": [], "default_version": "", "license": "", "stars": 0, "forks": 0,
+        "is_verified": false, "platforms": []
+      }
+    }
+  ],
+  "partial_result": {
+    "favorites_added": 1,
+    "watched_added": 1,
+    "settings_applied": 3,
+    "custom_apps_restored": 1,
+    "custom_apps_skipped": 1,
+    "custom_apps_failed": 1,
+    "custom_apps_invalid": false
+  }
+}
