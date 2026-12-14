@@ -16,6 +16,7 @@ use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use check_progress_banner::render_check_progress_banner;
 use download_task_row::render_download_task_row;
+use gpui::Focusable as _;
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, AppContext as _, AsyncApp, Context,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -720,6 +721,13 @@ impl InstalledView {
                 this.child(
                     div()
                         .id("installed-search-clear")
+                        .debug_selector(|| "installed-search-clear".into())
+                        .role(gpui::Role::Button)
+                        .aria_label(t(locale, "installed.clear_search"))
+                        .tab_index(0)
+                        .focus_visible(|style| {
+                            style.bg(palette.bg_hover).text_color(palette.text_primary)
+                        })
                         .w(px(18.0))
                         .h(px(18.0))
                         .flex_shrink_0()
@@ -736,6 +744,7 @@ impl InstalledView {
                         .on_click(move |_, window, cx| {
                             let _ = view_weak_clear.update(cx, |v, cx| {
                                 v.set_search_query("", window, cx);
+                                window.focus(&v.search_input.read(cx).focus_handle(cx), cx);
                             });
                         })
                         .child(Icon::new(YeziIcon::X).size(px(12.0))),
@@ -1266,6 +1275,54 @@ mod tests {
             icon: None,
             icon_bg: None,
         }
+    }
+
+    #[gpui::test]
+    fn round_two_installed_clear_search_restores_focus_in_compact_header(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        let (view, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.navigate(ViewType::Installed, cx);
+                s.library
+                    .set_installed_apps(vec![sample_installed("acme/tool", "Tool")]);
+                cx.notify();
+            });
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|cx| InstalledView::new(store, window, cx));
+                    slot = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .unwrap();
+            (slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(540.), px(720.)));
+        vcx.update(|window, cx| {
+            let input = view.update(cx, |v, cx| {
+                v.set_search_query("missing-project", window, cx);
+                v.search_input.clone()
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&input.read(cx).focus_handle(cx), cx);
+        });
+        assert!(vcx.debug_bounds("installed-search-clear").is_some());
+        let tab = view.read_with(&vcx, |v, _| v.active_tab());
+        press_card_key(&mut vcx, "tab");
+        press_card_key(&mut vcx, "space");
+        vcx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.search_query.is_empty());
+            assert!(v.search_input.read(cx).value().is_empty());
+            assert!(v.search_input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(v.active_tab(), tab);
+        });
+        assert!(vcx.debug_bounds("installed-search-clear").is_none());
     }
 
     #[gpui::test]

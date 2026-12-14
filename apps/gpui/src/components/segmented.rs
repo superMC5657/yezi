@@ -161,12 +161,11 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             .gap(px(if is_inset { 0.0 } else { 2.0 }))
             .rounded(track_radius)
             .bg(track_bg)
-            .when(!is_inset, |this| {
-                this.border_1().border_color(track_border)
-            })
+            .when(!is_inset, |this| this.border_1().border_color(track_border))
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_active = opt.value == current_value;
                 let disabled = opt.disabled;
+                let accessible_label = opt.label.clone();
                 let value_for_click = opt.value.clone();
                 let on_change = Rc::clone(&on_change);
 
@@ -226,6 +225,9 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
 
                 h_flex()
                     .id((SharedString::from(format!("{}-item", self.id)), idx))
+                    .role(gpui::Role::Tab)
+                    .aria_selected(is_active)
+                    .aria_label(accessible_label)
                     .items_center()
                     .justify_center()
                     .h(item_h)
@@ -243,7 +245,9 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     })
                     .when(disabled, |this| this.opacity(0.45))
                     .when(!disabled, |this| {
-                        this.cursor_pointer()
+                        this.tab_index(0)
+                            .focus_visible(|style| style.border_color(palette.brand_primary))
+                            .cursor_pointer()
                             .hover(|style| style.bg(hover_bg).text_color(palette.text_primary))
                             .on_click(move |_, window, cx| {
                                 (on_change)(&value_for_click, window, cx);
@@ -256,5 +260,54 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     })
                     .child(content)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::app_card::press_card_key;
+    use gpui::{AppContext as _, Context, Render, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+    use std::cell::RefCell;
+
+    #[gpui::test]
+    fn round_two_segmented_controls_skip_disabled_options_and_activate_once(
+        cx: &mut TestAppContext,
+    ) {
+        struct TestOptions(Rc<RefCell<Vec<&'static str>>>);
+        impl Render for TestOptions {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let events = self.0.clone();
+                SegmentedControl::new(
+                    "settings-style-test",
+                    "system",
+                    vec![
+                        SegmentedOption::new("system", "System"),
+                        SegmentedOption::new("disabled", "Disabled").disabled(true),
+                        SegmentedOption::new("dark", "Dark"),
+                    ],
+                    move |value, _, _| events.borrow_mut().push(*value),
+                )
+                .variant(SegmentedVariant::Inset)
+            }
+        }
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let handle = cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let v = cx.new(|_| TestOptions(events.clone()));
+                cx.new(|cx| Root::new(v, window, cx))
+            })
+            .unwrap()
+        });
+        let mut window = VisualTestContext::from_window(handle.into(), cx);
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        for (navigation, key) in [("tab", "enter"), ("tab", "space"), ("shift-tab", "space")] {
+            press_card_key(&mut window, navigation);
+            press_card_key(&mut window, key);
+        }
+        assert_eq!(*events.borrow(), ["system", "dark", "system"]);
     }
 }

@@ -23,6 +23,7 @@ use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
 use data_backup::{matches_data_backup_search, DataBackupSection};
+use gpui::Focusable as _;
 use gpui::{
     div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, App, AppContext as _,
     ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
@@ -481,6 +482,15 @@ impl Render for SettingsView {
                                 this.child(
                                     div()
                                         .id("settings-search-clear")
+                                        .debug_selector(|| "settings-search-clear".into())
+                                        .role(gpui::Role::Button)
+                                        .aria_label(t(locale, "settings.search_clear"))
+                                        .tab_index(0)
+                                        .focus_visible(|style| {
+                                            style
+                                                .bg(palette.bg_hover)
+                                                .text_color(palette.text_primary)
+                                        })
                                         .p(px(2.0))
                                         .flex()
                                         .items_center()
@@ -489,11 +499,14 @@ impl Render for SettingsView {
                                         .text_color(palette.text_tertiary)
                                         .cursor_pointer()
                                         .hover(|s| {
-                                            s.bg(palette.bg_hover)
-                                                .text_color(palette.text_primary)
+                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.clear_search(window, cx);
+                                            window.focus(
+                                                &this.search_input.read(cx).focus_handle(cx),
+                                                cx,
+                                            );
                                         }))
                                         .child(Icon::new(YeziIcon::X).size(px(12.0))),
                                 )
@@ -523,6 +536,48 @@ mod tests {
     use crate::theme;
     use gpui::{size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
+
+    #[gpui::test]
+    fn round_two_settings_clear_search_returns_focus_to_the_query(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        let (view, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|cx| SettingsView::new(store, window, cx));
+                    slot = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .unwrap();
+            (slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(600.), px(720.)));
+        vcx.update(|window, cx| {
+            let input = view.update(cx, |v, cx| {
+                v.search_query = "does-not-match".into();
+                let input = v.search_input.clone();
+                input.update(cx, |i, cx| i.set_value("does-not-match", window, cx));
+                input
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&input.read(cx).focus_handle(cx), cx);
+        });
+        assert!(vcx.debug_bounds("settings-search-clear").is_some());
+        press_card_key(&mut vcx, "tab");
+        press_card_key(&mut vcx, "enter");
+        vcx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.search_query.is_empty());
+            assert!(v.search_input.read(cx).value().is_empty());
+            assert!(v.search_input.read(cx).focus_handle(cx).is_focused(window));
+        });
+        assert!(vcx.debug_bounds("settings-search-clear").is_none());
+    }
 
     #[gpui::test]
     fn settings_view_consumes_anchor_focus_and_highlights_target(cx: &mut TestAppContext) {
