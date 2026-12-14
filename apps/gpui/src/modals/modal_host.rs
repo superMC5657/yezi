@@ -17,7 +17,8 @@ use crate::theme::YeziTheme;
 use gpui::{
     actions, div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable as _, Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakFocusHandle, Window,
 };
 use gpui_component::input::Escape as InputEscape;
 
@@ -148,6 +149,8 @@ pub struct ModalEntry {
     pub close_on_backdrop: bool,
     pub close_on_escape: bool,
     pub view: ModalViewInstance,
+    // 被子弹窗遮住前的焦点。仅在该层重新成为栈顶时消费，不延长控件寿命。
+    resume_focus: Option<WeakFocusHandle>,
 }
 
 impl ModalEntry {
@@ -215,19 +218,27 @@ impl ModalStack {
             return false;
         }
 
-        let prev_top = self.entries.last().map(|e| e.spec.clone());
+        // 相同 spec 可以重复入栈，是否换层按复用的条目判断，而非只比较参数。
+        let mut top_changed = true;
+        let focused = window.focused(cx);
         let mut old_slots: Vec<Option<ModalEntry>> = std::mem::take(&mut self.entries)
             .into_iter()
             .map(Some)
             .collect();
         let mut next_entries = Vec::with_capacity(desired.len());
 
-        for spec in desired {
+        for (ix, spec) in desired.iter().enumerate() {
             if let Some(pos) = old_slots
                 .iter()
                 .position(|slot| slot.as_ref().is_some_and(|e| &e.spec == spec))
             {
-                if let Some(existing) = old_slots[pos].take() {
+                if let Some(mut existing) = old_slots[pos].take() {
+                    if pos + 1 == old_slots.len() {
+                        top_changed = ix + 1 != desired.len();
+                        if top_changed {
+                            existing.resume_focus = focused.as_ref().map(FocusHandle::downgrade);
+                        }
+                    }
                     next_entries.push(existing);
                 }
             } else if let Some(reused) =
@@ -240,8 +251,7 @@ impl ModalStack {
         }
 
         self.entries = next_entries;
-        let next_top = self.entries.last().map(|e| &e.spec);
-        prev_top.as_ref() != next_top
+        top_changed
     }
 }
 
@@ -274,6 +284,7 @@ fn take_reusable_app_detail(
         }
     }
     entry.spec = spec.clone();
+    entry.resume_focus = None;
     Some(entry)
 }
 
@@ -374,6 +385,7 @@ fn build_modal_entry(
         close_on_backdrop: !is_blocking,
         close_on_escape: !is_blocking,
         view,
+        resume_focus: None,
     }
 }
 
@@ -381,7 +393,7 @@ fn build_modal_entry(
 pub struct ModalHost {
     app_store: Entity<AppStore>,
     stack: ModalStack,
-    previous_focus: Option<FocusHandle>,
+    previous_focus: Option<WeakFocusHandle>,
     mouse_down_on_backdrop: bool,
     _subscription: Subscription,
 }
@@ -426,21 +438,26 @@ impl ModalHost {
     pub fn sync_stack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::frame_trace::count("derive.modal_stack");
         let desired = self.app_store.read(cx).navigation.modal_stack.clone();
-        let was_empty = self.stack.is_empty();
-        let top_changed = self.stack.sync_with(&desired, &self.app_store, window, cx);
-        let is_empty = self.stack.is_empty();
-
-        if was_empty && !is_empty {
-            self.previous_focus = window.focused(cx);
+        if self.stack.is_empty() && !desired.is_empty() {
+            self.previous_focus = window.focused(cx).map(|focus| focus.downgrade());
+        }
+        if !self.stack.sync_with(&desired, &self.app_store, window, cx) {
+            return;
         }
 
-        if !is_empty && top_changed {
-            if let Some(top) = self.stack.top() {
-                let target_focus = top.focus_handle(cx);
-                window.focus(&target_focus, cx);
-            }
-        } else if !was_empty && is_empty {
-            if let Some(prev) = self.previous_focus.take() {
+        self.mouse_down_on_backdrop = false;
+        if let Some(top) = self.stack.entries.last_mut() {
+            let root = top.focus_handle(cx);
+            // 仅恢复仍在父层渲染树内的控件；已卸载或换层时回到弹窗根。
+            let target = top
+                .resume_focus
+                .take()
+                .and_then(|focus| focus.upgrade())
+                .filter(|focus| root.contains(focus, window))
+                .unwrap_or(root);
+            window.focus(&target, cx);
+        } else if let Some(prev) = self.previous_focus.take().and_then(|focus| focus.upgrade()) {
+            if prev.is_rendered(window) {
                 window.focus(&prev, cx);
             }
         }
@@ -457,13 +474,18 @@ impl ModalHost {
         }
     }
 
-    fn handle_escape(&mut self, cx: &mut Context<Self>) {
-        if !self.stack.can_close_top_on_escape() || self.is_top_dynamically_blocked(cx) {
+    fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_top_dynamically_blocked(cx) {
             return;
         }
-        self.app_store.update(cx, |store, cx| {
-            store.close_top_modal(cx);
-        });
+        if let Some(ModalViewInstance::InstallConfirm(dialog)) = self.stack.top().map(|e| &e.view) {
+            // Esc 和遮罩与「取消」一致，避免遗留等待校验的下载任务。
+            dialog.update(cx, |dialog, cx| dialog.trigger_cancel(window, cx));
+        } else {
+            self.app_store.update(cx, |store, cx| {
+                store.close_top_modal(cx);
+            });
+        }
     }
 
     /// `Tab` / `Shift+Tab` 焦点陷阱：沿窗口 tab 序列前进/后退，跳过栈顶弹窗以外的焦点；
@@ -485,18 +507,18 @@ impl ModalHost {
         window.focus(&root, cx);
     }
 
-    fn handle_backdrop_click(&mut self, cx: &mut Context<Self>) {
-        let pressed = self.mouse_down_on_backdrop;
-        self.mouse_down_on_backdrop = false;
-        if !pressed
-            || !self.stack.can_close_top_on_backdrop()
-            || self.is_top_dynamically_blocked(cx)
-        {
-            return;
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stack.can_close_top_on_escape() {
+            self.dismiss_top(window, cx);
         }
-        self.app_store.update(cx, |store, cx| {
-            store.close_top_modal(cx);
-        });
+    }
+
+    fn handle_backdrop_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.mouse_down_on_backdrop)
+            && self.stack.can_close_top_on_backdrop()
+        {
+            self.dismiss_top(window, cx);
+        }
     }
 }
 
@@ -525,11 +547,11 @@ impl Render for ModalHost {
                 div()
                     .id(("yezi-modal-layer", ix))
                     .key_context("YeziModal")
-                    .on_action(cx.listener(|this, _: &ModalEscape, _, cx| {
-                        this.handle_escape(cx);
+                    .on_action(cx.listener(|this, _: &ModalEscape, window, cx| {
+                        this.handle_escape(window, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &InputEscape, _, cx| {
-                        this.handle_escape(cx);
+                    .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                        this.handle_escape(window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ModalFocusNext, window, cx| {
                         this.cycle_focus(true, window, cx);
@@ -551,9 +573,9 @@ impl Render for ModalHost {
                             cx.stop_propagation();
                         }),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.handle_backdrop_click(cx);
+                        this.handle_backdrop_click(window, cx);
                     }))
                     .child(content)
                     .into_any_element()
@@ -589,7 +611,10 @@ mod tests {
     use super::*;
     use crate::i18n::Locale;
     use crate::theme;
-    use gpui::{Entity, EntityId, TestAppContext, VisualTestContext};
+    use gpui::{
+        point, size, Entity, EntityId, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
+        VisualTestContext,
+    };
     use gpui_component::Root;
 
     fn app_detail_entity(host: &ModalHost) -> Entity<AppDetailModal> {
@@ -599,8 +624,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn modal_host_switches_app_detail_in_place_without_rebuilding(cx: &mut TestAppContext) {
+    fn modal_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<AppStore>, Entity<ModalHost>, VisualTestContext) {
         let store = cx.update(|cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
@@ -618,7 +644,200 @@ mod tests {
             .unwrap()
         });
         let host = host_entity.unwrap();
-        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1280.), px(860.)));
+        (store, host, vcx)
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn modal_host_restores_header_triggers_through_nested_escape(cx: &mut TestAppContext) {
+        let (store, host, mut vcx) = modal_window(cx);
+        store.update(&mut vcx, |s, cx| {
+            s.replace_or_open_app_detail("acme/alpha".into(), false, cx)
+        });
+        draw(&mut vcx);
+
+        for (selector, kind, key) in [
+            ("detail-action-share-badge", ModalKind::ShareBadge, "enter"),
+            ("detail-owner-link", ModalKind::DeveloperProfile, "space"),
+        ] {
+            let point = vcx.debug_bounds(selector).unwrap().center();
+            vcx.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
+            let trigger = vcx.update(|window, cx| {
+                let root = host.read(cx).stack().top().unwrap().focus_handle(cx);
+                let trigger = window.focused(cx).unwrap();
+                assert!(root.contains(&trigger, window) && !root.is_focused(window));
+                trigger
+            });
+            vcx.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
+            draw(&mut vcx);
+            let child = host.read_with(&vcx, |h, cx| {
+                assert_eq!(h.stack().len(), 2);
+                let entry = h.stack().top().unwrap();
+                assert_eq!(entry.kind, kind);
+                entry.focus_handle(cx)
+            });
+            // 同一份弹窗参数也应当创建独立焦点，且一次 Esc 只退一层。
+            store.update(&mut vcx, |s, cx| {
+                s.open_modal(s.navigation.top_modal().unwrap().clone(), cx)
+            });
+            draw(&mut vcx);
+            vcx.update(|window, cx| {
+                let stack = host.read(cx).stack();
+                assert_eq!(stack.len(), 3);
+                assert!(!child.is_focused(window));
+                assert!(stack.top().unwrap().focus_handle(cx).is_focused(window));
+            });
+            vcx.simulate_keystrokes("escape");
+            draw(&mut vcx);
+            vcx.update(|window, _| assert!(child.is_focused(window)));
+            vcx.simulate_keystrokes("escape");
+            draw(&mut vcx);
+            vcx.update(|window, _| assert!(trigger.is_focused(window)));
+
+            // GPUI 在抬键时派发键盘 click，与鼠标共用同一处理器。
+            vcx.simulate_keystrokes(key);
+            vcx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke {
+                    key: key.into(),
+                    key_char: None,
+                    modifiers: Modifiers::none(),
+                },
+            });
+            draw(&mut vcx);
+            host.read_with(&vcx, |h, _| {
+                assert_eq!(h.stack().len(), 2);
+                assert_eq!(h.stack().top().unwrap().kind, kind);
+            });
+            vcx.simulate_keystrokes("escape");
+            draw(&mut vcx);
+        }
+    }
+
+    #[gpui::test]
+    fn modal_host_uses_parent_root_when_trigger_disappears(cx: &mut TestAppContext) {
+        let (store, host, mut vcx) = modal_window(cx);
+        store.update(&mut vcx, |s, cx| {
+            s.replace_or_open_app_detail("acme/alpha".into(), false, cx)
+        });
+        draw(&mut vcx);
+        let parent = host.read_with(&vcx, |h, cx| h.stack().top().unwrap().focus_handle(cx));
+        // 句柄仍存活但已不在渲染树上，不能成为返回目标。
+        let removed = vcx.update(|window, cx| {
+            let removed = cx.focus_handle();
+            window.focus(&removed, cx);
+            store.update(cx, |s, cx| {
+                s.open_modal(
+                    OpenModal::ShareBadge {
+                        app_id: "acme/alpha".into(),
+                    },
+                    cx,
+                )
+            });
+            removed
+        });
+        draw(&mut vcx);
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        vcx.update(|window, _| {
+            assert!(!removed.is_focused(window));
+            assert!(parent.is_focused(window));
+        });
+        store.update(&mut vcx, |s, cx| {
+            s.navigation.close_all_modals();
+            cx.notify();
+        });
+        draw(&mut vcx);
+        host.read_with(&vcx, |h, _| assert!(!h.is_open()));
+    }
+
+    #[gpui::test]
+    fn modal_host_cancels_pending_asset_before_draining_links(cx: &mut TestAppContext) {
+        use crate::deeplink_router::DeepLinkRouter;
+        use crate::stores::{DownloadTaskMode, InstallConfirmKind, InstallConfirmRequest};
+
+        let (store, host, mut vcx) = modal_window(cx);
+        let router = vcx.update(|_, cx| DeepLinkRouter::init(cx, store.clone()));
+        for via_escape in [true, false] {
+            store.update(&mut vcx, |s, cx| {
+                s.downloads.begin_task(
+                    "acme/tool",
+                    DownloadTaskMode::Install,
+                    Some("tool.zip"),
+                    None,
+                    Default::default(),
+                );
+                s.open_modal(
+                    OpenModal::InstallConfirm(InstallConfirmRequest {
+                        app_id: "acme/tool".into(),
+                        kind: InstallConfirmKind::UnverifiedAsset {
+                            asset_name: Some("tool.zip".into()),
+                            custom_install_dir: None,
+                            is_update: false,
+                        },
+                    }),
+                    cx,
+                );
+            });
+            draw(&mut vcx);
+            router.update(&mut vcx, |r, cx| {
+                r.dispatch_raw_url("yezi://app/acme/queued", cx)
+            });
+            router.read_with(&vcx, |r, _| assert_eq!(r.queued_len(), 1));
+            let dismiss = |vcx: &mut VisualTestContext| {
+                if via_escape {
+                    vcx.simulate_keystrokes("escape");
+                } else {
+                    vcx.simulate_click(point(px(8.), px(8.)), Modifiers::none());
+                }
+                draw(vcx);
+            };
+            // 禁止关闭时，焦点、待确认任务、深链队列都保留。
+            host.update(&mut vcx, |h, _| {
+                h.stack.entries.last_mut().unwrap().is_blocking = true
+            });
+            dismiss(&mut vcx);
+            vcx.update(|window, cx| {
+                assert!(host
+                    .read(cx)
+                    .stack()
+                    .top()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window));
+                assert!(store.read(cx).downloads.get("acme/tool").is_some());
+                assert_eq!(router.read(cx).queued_len(), 1);
+            });
+            host.update(&mut vcx, |h, _| {
+                h.stack.entries.last_mut().unwrap().is_blocking = false
+            });
+            dismiss(&mut vcx);
+            store.read_with(&vcx, |s, cx| {
+                assert!(s.downloads.get("acme/tool").is_none());
+                assert_eq!(router.read(cx).queued_len(), 0);
+                assert_eq!(
+                    s.navigation.modal_stack,
+                    [OpenModal::AppDetail {
+                        app_id: "acme/queued".into(),
+                        force_refresh: false
+                    }]
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn modal_host_switches_app_detail_in_place_without_rebuilding(cx: &mut TestAppContext) {
+        let (store, host, mut vcx) = modal_window(cx);
         let sync = |vcx: &mut VisualTestContext| {
             vcx.update(|window, cx| host.update(cx, |h, cx| h.sync_stack(window, cx)));
         };
