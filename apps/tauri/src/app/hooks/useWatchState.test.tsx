@@ -141,3 +141,99 @@ describe('useWatchState：关注集与提醒流', () => {
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 });
+
+function delayed<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe('useWatchState：关注检查快照', () => {
+  const a = { app_id: 'org/a', version: '1' };
+  const b = { app_id: 'org/b', version: '1' };
+  const newer = { app_id: 'gh:Org/B', version: '2' };
+  const c = { app_id: 'org/c', version: '1' };
+
+  beforeEach(() => {
+    mocks.getWatchedApps.mockResolvedValue([a, b, c]);
+    mocks.getWatchNotifications.mockResolvedValue([a, b]);
+  });
+
+  it('检查只触发一次；保留已读和新版本，未修改项仍从快照补齐', async () => {
+    const check = delayed<WatchUpdatedPayload[]>();
+    mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    const request = result.current.handleEnterWatchedTab();
+    await result.current.handleEnterWatchedTab();
+    const read = { ...a, dismissed_at: 100 };
+    mocks.getDismissedWatchNotifications.mockResolvedValue([read]);
+    await act(async () => {
+      await result.current.handleDismissWatchNotification(a.app_id);
+      subs.emit(newer);
+      check.resolve([a, b, c]);
+      await request;
+    });
+    expect(result.current.watchNotifications).toEqual([newer, c]);
+    expect(result.current.activeDismissedWatches).toEqual([read]);
+    await result.current.handleEnterWatchedTab();
+    expect(mocks.checkWatchedUpdates).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('检查期间取消关注和恢复提醒均生效；延迟的初始加载不能复活旧项', async () => {
+    const initial = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<WatchUpdatedPayload[]>();
+    mocks.getWatchNotifications.mockReturnValueOnce(initial.promise).mockResolvedValueOnce([b]);
+    mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    const request = result.current.handleEnterWatchedTab();
+    await act(async () => {
+      await result.current.handleToggleWatch(a.app_id);
+      await result.current.handleRestoreWatchNotification(b.app_id);
+      check.resolve([a, c]);
+      await request;
+      initial.resolve([a]);
+    });
+    expect(result.current.watchNotifications).toEqual([b, c]);
+  });
+
+  it('恢复回读晚于检查返回时，不回滚检查补齐的其他仓库', async () => {
+    const restore = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<WatchUpdatedPayload[]>();
+    mocks.getWatchNotifications.mockResolvedValueOnce([]).mockReturnValueOnce(restore.promise);
+    mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    const request = result.current.handleEnterWatchedTab();
+    await act(async () => {
+      const restoring = result.current.handleRestoreWatchNotification(a.app_id);
+      await Promise.resolve();
+      check.resolve([c]);
+      await request;
+      restore.resolve([a, b]);
+      await restoring;
+    });
+    expect(result.current.watchNotifications).toEqual([c, a]);
+  });
+
+  it('关注集未加载时也接收推送；失败检查可重试，失败操作不阻止快照替换', async () => {
+    const apps = delayed<{ app_id: string }[]>();
+    mocks.getWatchedApps.mockReturnValueOnce(apps.promise);
+    mocks.checkWatchedUpdates.mockRejectedValueOnce(new Error('check')).mockResolvedValueOnce([c]);
+    mocks.dismissWatchNotification.mockRejectedValueOnce(new Error('dismiss'));
+    const { rendered: { result }, showToast } = renderWatch();
+    act(() => subs.emit(newer));
+    await flush();
+    expect(result.current.watchNotifications).toEqual([newer, a]);
+    await act(async () => { apps.resolve([a, b, c]); });
+    await act(async () => {
+      await result.current.handleEnterWatchedTab();
+      await result.current.handleDismissWatchNotification(a.app_id);
+      await result.current.handleEnterWatchedTab();
+    });
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('toast.watch_failed'), 'error');
+    expect(result.current.watchNotifications).toEqual([c]);
+    expect(mocks.checkWatchedUpdates).toHaveBeenCalledTimes(2);
+  });
+});
