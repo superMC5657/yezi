@@ -525,6 +525,11 @@ pub fn render_detail_header(
                                         false,
                                         theme,
                                     )
+                                    .debug_selector(|| "detail-action-share-badge".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(t(locale, "share_badge.entry_button"))
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.border_color(palette.brand_primary))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(SharedString::from(t(
                                             locale,
@@ -603,6 +608,11 @@ pub fn render_detail_header(
                                             .border_color(palette.border_default)
                                             .text_color(palette.text_primary)
                                     })
+                                    .debug_selector(|| "detail-owner-link".into())
+                                    .role(gpui::Role::Button)
+                                    .aria_label(owner_tip.clone())
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.border_color(palette.brand_primary))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(owner_tip.clone()).build(window, cx)
                                     })
