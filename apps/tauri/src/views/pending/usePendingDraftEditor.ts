@@ -23,15 +23,20 @@ interface TextBuffers {
   identifiers: string;
 }
 
+function normalizedFormId(item: DraftItem): string {
+  return item.owner.trim() && item.repo.trim()
+    ? canonicalDraftId(item.owner, item.repo)
+    : item.id.trim();
+}
+
 /** 归一草稿表单与文本态字段（id 由非空 owner/repo 自动按小写派生，否则保留已有 id）。 */
 function normalizeFormItem(f: DraftItem, text: TextBuffers): DraftItem {
   const owner = f.owner.trim();
   const repo = f.repo.trim();
-  const id = owner && repo ? canonicalDraftId(owner, repo) : f.id.trim();
   const category = f.category.trim();
   return {
     ...f,
-    id,
+    id: normalizedFormId(f),
     name: f.name.trim(),
     owner,
     repo,
@@ -89,7 +94,12 @@ function focusFirstError(errors: PendingDraftErrors): void {
  */
 export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlistResult | null) {
   const revision = useRef(0);
-  const invalidate = useCallback(() => { revision.current += 1; }, []);
+  // 区分换表单/仓库与同一草稿内的继续编辑。
+  const identity = useRef({ generation: 0, id: '' });
+  const invalidate = useCallback(() => {
+    revision.current += 1;
+    identity.current = { generation: identity.current.generation + 1, id: '' };
+  }, []);
   const [form, setForm] = useState<DraftItem>(PENDING_EMPTY_DRAFT);
   const [text, setText] = useState<TextBuffers>({ aliases: '', platforms: 'windows', identifiers: '' });
   const [formErrors, setFormErrors] = useState<PendingDraftErrors>({});
@@ -107,6 +117,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
 
   const loadIntoForm = useCallback((item: DraftItem) => {
     invalidate();
+    identity.current.id = normalizedFormId(item);
     setForm({ ...item });
     setText({
       aliases: item.aliases.join(', '),
@@ -117,7 +128,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
   }, [invalidate]);
 
   const setField = <K extends keyof DraftItem>(key: K, value: DraftItem[K]) => {
-    invalidate();
+    revision.current += 1;
     const next = { ...form, [key]: value };
     if (key === 'owner' || key === 'repo') {
       const owner = key === 'owner' ? String(value) : form.owner;
@@ -128,13 +139,15 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
       const cat = String(value);
       if (cat) next.category_name = t(`categories.cat_${cat}_name`, { defaultValue: cat });
     }
+    const nextNormalized = normalizeFormItem(next, text);
+    identity.current.id = nextNormalized.id;
     setForm(next);
     // 逐框即时校验：对归一后表单跑 submit 档（license 用快照，不每键 IPC）。
-    setFormErrors(validatePendingDraft(normalizeFormItem(next, text), 'submit', effectiveGate));
+    setFormErrors(validatePendingDraft(nextNormalized, 'submit', effectiveGate));
   };
 
   const setTextField = (key: PendingTextField, value: string) => {
-    invalidate();
+    revision.current += 1;
     const next = { ...text, [key]: value };
     setText(next);
     setFormErrors(validatePendingDraft(normalizeFormItem(form, next), 'submit', effectiveGate));
@@ -169,6 +182,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
 
   return {
     revision,
+    identity,
     invalidate,
     form,
     aliasesText: text.aliases,

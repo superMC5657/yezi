@@ -116,7 +116,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   // 后端许可名单快照（逐框校验用；提交/收录前另经 ensureLicenseGate 取真实门禁）。
   const [licenseGateSnapshot, setLicenseGateSnapshot] = useState<LicenseAllowlistResult | null>(null);
   const editor = usePendingDraftEditor(t, licenseGateSnapshot);
-  const { revision, invalidate, loadIntoForm, clearErrors } = editor;
+  const { revision, identity, invalidate, loadIntoForm, clearErrors } = editor;
   const writing = useRef(false);
 
   const notifyDraftSaveFailure = (id: string, error: unknown) => {
@@ -269,11 +269,13 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       return;
     }
     const revisionAtStart = revision.current;
+    const { generation } = identity.current;
     writing.current = true;
     try {
       const { entry, refreshFailure } = await customApps.handleSaveCustomApp(item, isCreating ? null : selectedId);
-      if (revision.current === revisionAtStart) {
-        loadIntoForm(entry.item);
+      if (identity.current.generation === generation && identity.current.id === entry.id) {
+        // 新建已落盘，即使用户继续修改了同一条草稿，下次也应走编辑而非再次创建。
+        if (revision.current === revisionAtStart) loadIntoForm(entry.item);
         setIsCreating(false);
         setSelectedId(item.id);
         setActiveGroup('draft');
