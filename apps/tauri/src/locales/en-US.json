@@ -1287,6 +1287,7 @@
       "length_exceeded": "Deep link exceeds the 2048-byte protocol limit; remove items or shorten note before copying",
       "copy_deeplink": "Copy Deep Link",
       "copy_markdown": "Copy Markdown List",
+      "build_failed": "Could not build the collection link. Edit the collection to retry.",
       "copied_deeplink": "Copied collection deep link",
       "copied_markdown": "Copied Markdown list",
       "copy_failed": "Copy failed — please copy manually",

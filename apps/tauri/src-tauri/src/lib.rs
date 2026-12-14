@@ -73,6 +73,7 @@ pub fn run() {
             commands::get_latest_catalog_apps,
             commands::get_app_details,
             commands::get_similar_apps,
+            commands::build_collection_deeplink,
             commands::resolve_collection_apps,
             commands::get_platforms_lite,
             commands::get_cached_app_details_batch,

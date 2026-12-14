@@ -209,6 +209,19 @@ pub async fn get_repo_cards_batch(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn build_collection_deeplink(
+    title: String,
+    note: String,
+    app_ids: Vec<String>,
+) -> yezi_core::deeplink::BuiltCollectionDeepLink {
+    yezi_core::deeplink::build_collection_deeplink(
+        &title,
+        Some(&note),
+        app_ids.iter().map(String::as_str),
+    )
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn resolve_collection_apps(
     rt: Rt<'_>,
     app_ids: Vec<String>,

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppSummary } from '../types';
+import { tauriApi } from '../services/api';
+import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collection';
 import i18n from '../i18n';
 import { CollectionShareModal } from './CollectionShareModal';
 import {
@@ -37,6 +39,7 @@ function makeCandidate(i: number, prefix = 'owner'): AppSummary {
 let writeTextMock = vi.fn<(text: string) => Promise<void>>();
 
 beforeEach(async () => {
+  vi.spyOn(tauriApi, 'buildCollectionDeepLink').mockImplementation(async (input) => build(input));
   await i18n.changeLanguage('zh-CN');
   writeTextMock = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', {
@@ -51,7 +54,60 @@ afterEach(() => {
 });
 
 describe('CollectionShareModal', () => {
-  it('preselects first 15 apps and enforces the 30-app limit', () => {
+  it('limits both inputs by Unicode code points, not UTF-16 units', async () => {
+    render(<CollectionShareModal apps={[makeCandidate(1)]} onClose={() => {}} />);
+    for (const [name, max] of [['合集名称', 60], ['一句话备注（可选）', 140]] as const) {
+      const input = screen.getByLabelText(name) as HTMLInputElement;
+      expect(input.hasAttribute('maxlength')).toBe(false);
+      for (const n of [31, max, max + 1]) {
+        fireEvent.change(input, { target: { value: '😀'.repeat(n) } });
+        expect(input.value).toBe('😀'.repeat(Math.min(n, max)));
+      }
+    }
+    await screen.findByTestId('collection-length-warning');
+  });
+
+  it('keeps the current link through late replies and the exact byte boundary', async () => {
+    const title = '😀'.repeat(60);
+    const app = makeCandidate(1);
+    const input = { title, appIds: [app.id], note: '中' };
+    const remaining = 2048 - build(input).length;
+    const note = '中' + '😀'.repeat(Math.floor(remaining / 12)) + 'x'.repeat(remaining % 12);
+    const current = build({ ...input, note });
+    expect(current.length).toBe(2048);
+    expect(build({ ...input, note: note + 'x' }).length).toBe(2049);
+
+    let finish!: () => void;
+    vi.mocked(tauriApi.buildCollectionDeepLink).mockImplementationOnce(
+      (args) => new Promise((resolve) => { finish = () => resolve(build(args)); }),
+    );
+    render(<CollectionShareModal apps={[app]} defaultTitle={title} onClose={() => {}} />);
+    const copy = screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement;
+    const field = screen.getByLabelText('一句话备注（可选）');
+    expect(copy.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: note } });
+    await waitFor(() => expect(copy.disabled).toBe(false));
+    await act(async () => finish());
+    expect(screen.getByTestId('collection-deeplink-preview').textContent).toBe(current.url);
+    fireEvent.click(copy);
+    await waitFor(() => expect(writeTextMock).toHaveBeenCalledWith(current.url));
+    fireEvent.change(field, { target: { value: note + 'x' } });
+    expect(copy.disabled).toBe(true);
+    await waitFor(() => expect(screen.getByTestId('collection-length-warning').classList.contains('is-exceeded')).toBe(true));
+    expect(copy.disabled).toBe(true);
+  });
+
+  it('fails closed on a rejected build but keeps current Markdown available', async () => {
+    vi.mocked(tauriApi.buildCollectionDeepLink).mockRejectedValueOnce(new Error('IPC'));
+    render(<CollectionShareModal apps={[makeCandidate(1)]} onClose={() => {}} />);
+    await screen.findByText(/无法生成合集深链/);
+    expect((screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('collection-copy-markdown'));
+    await screen.findByRole('status');
+    expect(writeTextMock.mock.calls[0][0]).not.toContain('yezi://collection');
+  });
+
+  it('preselects first 15 apps and enforces the 30-app limit', async () => {
     const apps = Array.from({ length: 34 }, (_, i) => makeCandidate(i));
     render(<CollectionShareModal apps={apps} defaultTitle="我的装机" onClose={() => {}} />);
 
@@ -70,6 +126,9 @@ describe('CollectionShareModal', () => {
     const lastBox = screen.getByRole('checkbox', { name: 'App 33' }) as HTMLInputElement;
     expect(lastBox.checked).toBe(false);
     expect(lastBox.disabled).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('collection-deeplink-preview').textContent).toContain('owner29/repo29'),
+    );
   });
 
   it('filters candidates, updates preview, and copies deep link and Markdown', async () => {
@@ -90,6 +149,7 @@ describe('CollectionShareModal', () => {
       target: { value: '' },
     });
 
+    await waitFor(() => expect(screen.getByTestId('collection-deeplink-preview').textContent).toContain('owner3/repo3'));
     const preview = screen.getByTestId('collection-deeplink-preview').textContent ?? '';
     expect(preview).toContain('yezi://collection?ids=owner1/repo1,owner3/repo3');
     expect(preview).toContain(`title=${encodeURIComponent('Rust 装机')}`);
@@ -127,7 +187,7 @@ describe('CollectionShareModal', () => {
       target: { value: '超长备注说明'.repeat(20) },
     });
 
-    expect(screen.getByTestId('collection-length-warning').textContent).toContain('2048');
+    expect((await screen.findByTestId('collection-length-warning')).textContent).toContain('2048');
     const copyDeepLinkBtn = screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement;
     expect(copyDeepLinkBtn.disabled).toBe(true);
     // Markdown 清单仍可复制，但不再嵌入超过 2048 字节上限的无效深链
