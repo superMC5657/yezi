@@ -981,7 +981,10 @@ mod tests {
             );
         }
         assert!(
-            db.get_etag_entries_batch(&[url304.clone()]).unwrap()[&url304].last_checked_at > before
+            db.get_etag_entries_batch(std::slice::from_ref(&url304))
+                .unwrap()[&url304]
+                .last_checked_at
+                > before
         );
         assert_eq!(icons.into_inner(), ["acme/new", "acme/unchanged"]);
     }
