@@ -29,6 +29,13 @@ function seedApp(id: string, name: string): AppSummary {
 
 const SEED_APPS: AppSummary[] = [seedApp('test/hero-app', 'Hero App'), seedApp('test/demo-app', 'Demo App')];
 
+const favoriteMocks = vi.hoisted(() => ({
+  saved: new Set<string>(),
+  add: vi.fn<(id: string) => Promise<boolean>>(),
+  toggle: vi.fn(async () => { throw new Error('db offline'); }),
+}));
+const COLLECTION_APPS = [...SEED_APPS, seedApp('test/write-failure', 'Write Failure')];
+
 vi.mock('./services/api', () => {
   const listMethods = new Set([
     'getInstalledApps',
@@ -61,10 +68,13 @@ vi.mock('./services/api', () => {
               },
             ],
           });
-        if (prop === 'toggleFavorite')
-          return async () => {
-            throw new Error('db offline');
-          };
+        if (prop === 'toggleFavorite') return favoriteMocks.toggle;
+        if (prop === 'addFavorite') return favoriteMocks.add;
+        if (prop === 'handleDeepLink') return async () => ({
+          action: 'collection',
+          payload: { title: 'Test Collection', app_ids: COLLECTION_APPS.map((app) => app.id) },
+        });
+        if (prop === 'resolveCollectionApps') return async () => COLLECTION_APPS;
         if (listMethods.has(prop)) return async () => [];
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
@@ -101,6 +111,8 @@ import { App } from './App';
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  favoriteMocks.saved.clear();
+  favoriteMocks.add.mockReset();
   vi.clearAllMocks();
 });
 
@@ -132,4 +144,32 @@ describe('toggleFavorite failure (real App path)', () => {
     expect(screen.getAllByRole('button', { name: '加入收藏' })).toHaveLength(favCount);
     expect(screen.queryByRole('button', { name: '已收藏' })).toBeNull();
   });
+});
+
+it('collection uses add-only IPC and skips an app favorited after its snapshot', async () => {
+  const alreadyAdded = COLLECTION_APPS[0].id;
+  const toAdd = COLLECTION_APPS[1].id;
+  const fails = COLLECTION_APPS[2].id;
+  favoriteMocks.add.mockImplementation(async (id) => {
+    if (id === fails) throw new Error('db offline');
+    if (favoriteMocks.saved.has(id)) return false;
+    favoriteMocks.saved.add(id);
+    return true;
+  });
+
+  render(<App />);
+  await act(async () => {
+    window.dispatchYeZiDeepLink?.('yezi://collection/test-fixture');
+  });
+  await screen.findByRole('button', { name: 'Write Failure' });
+  const favoriteAll = screen.getByRole('button', { name: '全部加入收藏' });
+  // 模拟合集预览收到收藏快照后，别的操作先一步收藏了同一项。
+  favoriteMocks.saved.add(alreadyAdded);
+  fireEvent.click(favoriteAll);
+
+  const summary = await screen.findByText('已将 1 款应用加入收藏，1 款失败');
+  expect(summary.closest('[data-tone]')?.getAttribute('data-tone')).toBe('warning');
+  expect(favoriteMocks.add.mock.calls).toEqual([[alreadyAdded], [toAdd], [fails]]);
+  expect(favoriteMocks.toggle).not.toHaveBeenCalled();
+  expect([...favoriteMocks.saved]).toEqual([alreadyAdded, toAdd]);
 });

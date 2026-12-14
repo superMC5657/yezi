@@ -10,6 +10,7 @@ import type {
   WatchedAppEntry,
   WatchUpdatedPayload,
 } from '../../types';
+import { canonicalAppId } from '../../services/normalizeId';
 import { summaries } from '../fixtures';
 import { demoStore, isCatalogedId, persistDemo } from '../demoState';
 import { argNum, argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
@@ -27,6 +28,16 @@ export function handleGetFavoriteEntries(): FavoriteEntry[] {
     is_cataloged: isCatalogedId(id),
     favorited_at: now,
   }));
+}
+
+export function handleAddFavorite(a: InvokeArgs): boolean {
+  const id = canonicalAppId(argStr(a, 'appId'));
+  if (!id) throw new Error('Invalid app ID');
+  const favorites = demoStore().favorites;
+  if (favorites.has(id)) return false;
+  favorites.add(id);
+  persistDemo('favorites');
+  return true;
 }
 
 export function handleToggleFavorite(a: InvokeArgs): boolean {

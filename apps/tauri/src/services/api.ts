@@ -88,6 +88,7 @@ export const CMD = {
   saveSetting: 'save_setting',
   getFavorites: 'get_favorites',
   getFavoriteEntries: 'get_favorite_entries',
+  addFavorite: 'add_favorite',
   toggleFavorite: 'toggle_favorite',
   getCategoryApps: 'get_category_apps',
   getLatestCatalogApps: 'get_latest_catalog_apps',
@@ -280,6 +281,7 @@ export const tauriApi = {
   // Social / Auth / Watched
   getFavorites: socialApi.getFavorites,
   getFavoriteEntries: socialApi.getFavoriteEntries,
+  addFavorite: socialApi.addFavorite,
   toggleFavorite: socialApi.toggleFavorite,
   getDeveloperProfile: socialApi.getDeveloperProfile,
   listGithubStarred: socialApi.listGithubStarred,

@@ -63,6 +63,7 @@ function stubFor(cmd: string): unknown {
     case 'dismiss_watch_notification':
     case 'restore_watch_notification':
     case 'unstar_app':
+    case 'add_favorite':
     case 'toggle_favorite':
     case 'uninstall_app':
     case 'unmanage_app':
@@ -276,6 +277,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.setAppFrozen('o/r', true));
     await swallow(installer.setAppHidden('o/r', true));
     await swallow(installer.selectFolder('/tmp', 't'));
+    await swallow(social.addFavorite('o/r'));
     await swallow(social.toggleFavorite('o/r'));
     await swallow(social.getDeveloperProfile('dev'));
     await swallow(social.listGithubStarred('user', 2, 20, true));
@@ -308,6 +310,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.openUrl('https://example.com/'));
 
     expectAllCamel();
+    expect(captured).toContainEqual({ cmd: 'add_favorite', args: { appId: 'o/r' } });
   });
 
   it('广场 5 个包装器请求键全部 camelCase，可选游标缺省时不带键', async () => {

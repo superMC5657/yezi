@@ -17,7 +17,7 @@ import {
 import { handleClearFeedFeedback, handleDismissFeatured, handleGetFeaturedPage } from './featured';
 import { handleGetInstalledApps, handleInstallApp, handleSetAppHidden } from './installer';
 import { handleToggleLaunchpadUpvote, handleGetLaunchpadFeed } from './launchpad';
-import { handleGetFavoriteEntries, handleGetFavorites, handleToggleFavorite } from './social';
+import { handleAddFavorite, handleGetFavoriteEntries, handleGetFavorites, handleToggleFavorite } from './social';
 
 const LOCAL_ID = 'tw93/pake';
 const LAUNCHPAD_ID = 'acme/hyper-term';
@@ -167,4 +167,13 @@ describe('resetDemoStore isolates every slice', () => {
     expect(handleGetLaunchpadFeed({}).spotlight[0].viewer_has_upvoted).toBe(false);
     expect(demoStore().iconLevel.size).toBe(0);
   });
+});
+
+it('adds a demo favorite only once and leaves an existing favorite in place', () => {
+  expect(handleAddFavorite({ appId: 'test/collection-new' })).toBe(true);
+  const saved = handleGetFavorites();
+  expect(handleAddFavorite({ appId: 'TEST/COLLECTION-NEW' })).toBe(false);
+  expect(handleGetFavorites()).toEqual(saved);
+  expect(saved.filter((id) => id === 'test/collection-new')).toHaveLength(1);
+  expect(() => handleAddFavorite({ appId: 'not an app' })).toThrow('Invalid app ID');
 });

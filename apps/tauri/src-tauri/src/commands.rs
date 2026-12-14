@@ -440,6 +440,11 @@ pub fn get_favorite_entries(rt: Rt<'_>) -> AppResult<Vec<FavoriteEntry>> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn add_favorite(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
+    rt.inner().social().add_favorite(&app_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn toggle_favorite(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
     services::toggle_favorite(&rt.state, app_id)
 }

@@ -116,6 +116,7 @@ import {
 } from './handlers/settings';
 import {
   handleGetDeveloperProfile,
+  handleAddFavorite,
   handleGetFavoriteEntries,
   handleGetFavorites,
   handleGetOAuthUser,
@@ -424,6 +425,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetFavorites();
     case 'get_favorite_entries':
       return handleGetFavoriteEntries();
+    case 'add_favorite':
+      return handleAddFavorite(a);
     case 'toggle_favorite':
       return handleToggleFavorite(a);
     case 'get_developer_profile':

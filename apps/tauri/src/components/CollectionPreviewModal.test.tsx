@@ -85,7 +85,7 @@ describe('CollectionPreviewModal', () => {
         favoriteIds={new Set()}
         onClose={() => {}}
         onInstallApp={async () => {}}
-        onToggleFavorite={async () => {}}
+        onAddFavorite={async () => true}
       />,
     );
 
@@ -134,7 +134,7 @@ describe('CollectionPreviewModal', () => {
         favoriteIds={new Set()}
         onClose={() => {}}
         onInstallApp={onInstallApp}
-        onToggleFavorite={async () => {}}
+        onAddFavorite={async () => true}
         showToast={showToast}
       />,
     );
@@ -153,7 +153,7 @@ describe('CollectionPreviewModal', () => {
   });
 
   it('favorites only unfavorited items and supports select-all toggle and detail open', async () => {
-    const onToggleFavorite = vi.fn(async () => {});
+    const onAddFavorite = vi.fn(async () => true);
     const onOpenDetail = vi.fn();
     const showToast = vi.fn();
 
@@ -165,7 +165,7 @@ describe('CollectionPreviewModal', () => {
         onClose={() => {}}
         onOpenDetail={onOpenDetail}
         onInstallApp={async () => {}}
-        onToggleFavorite={onToggleFavorite}
+        onAddFavorite={onAddFavorite}
         showToast={showToast}
       />,
     );
@@ -185,10 +185,10 @@ describe('CollectionPreviewModal', () => {
     // 全部加入收藏：跳过已收藏的 rustdesk 与 localsend
     fireEvent.click(screen.getByRole('button', { name: '全部加入收藏' }));
     await waitFor(() => {
-      expect(onToggleFavorite).toHaveBeenCalledTimes(2);
+      expect(onAddFavorite).toHaveBeenCalledTimes(2);
     });
-    expect(onToggleFavorite).toHaveBeenCalledWith('acme/linux-only');
-    expect(onToggleFavorite).toHaveBeenCalledWith('acme/cold-tool');
+    expect(onAddFavorite).toHaveBeenCalledWith('acme/linux-only');
+    expect(onAddFavorite).toHaveBeenCalledWith('acme/cold-tool');
     expect(showToast).toHaveBeenCalledWith('已将 2 款应用加入收藏', 'success');
   });
 
@@ -208,7 +208,7 @@ describe('CollectionPreviewModal', () => {
         favoriteIds={new Set()}
         onClose={() => {}}
         onInstallApp={onInstallApp}
-        onToggleFavorite={async () => {}}
+        onAddFavorite={async () => true}
         showToast={showToast}
       />,
     );
@@ -264,7 +264,7 @@ describe('CollectionPreviewModal', () => {
         onClose={() => {}}
         onLoadUncatalogedDetail={onLoadUncatalogedDetail}
         onInstallApp={async () => 'installed'}
-        onToggleFavorite={async () => {}}
+        onAddFavorite={async () => true}
       />,
     );
 
@@ -281,9 +281,9 @@ describe('CollectionPreviewModal', () => {
     });
   });
 
-  it('reports partial or failed favorite-all summary when items return false or throw', async () => {
+  it('reports only saved and rejected favorite-all items; already present is skipped', async () => {
     const showToast = vi.fn();
-    const onToggleFavorite = vi
+    const onAddFavorite = vi
       .fn<(id: string) => Promise<boolean>>()
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
@@ -296,7 +296,7 @@ describe('CollectionPreviewModal', () => {
         favoriteIds={new Set(['rustdesk/rustdesk'])}
         onClose={() => {}}
         onInstallApp={async () => 'installed'}
-        onToggleFavorite={onToggleFavorite}
+        onAddFavorite={onAddFavorite}
         showToast={showToast}
       />,
     );
@@ -305,9 +305,34 @@ describe('CollectionPreviewModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '全部加入收藏' }));
 
     await waitFor(() => {
-      expect(showToast).toHaveBeenCalledWith('已将 1 款应用加入收藏，2 款失败', 'warning');
+      expect(showToast).toHaveBeenCalledWith('已将 1 款应用加入收藏，1 款失败', 'warning');
     });
   });
+  it('reports a no-op when all outstanding items already exist at write time', async () => {
+    const showToast = vi.fn();
+    const onAddFavorite = vi.fn(async () => false);
+
+    render(
+      <CollectionPreviewModal
+        collection={COLLECTION}
+        installedIds={new Set()}
+        favoriteIds={new Set(COLLECTION.app_ids.slice(0, -1))}
+        onClose={() => {}}
+        onInstallApp={async () => 'installed'}
+        onAddFavorite={onAddFavorite}
+        showToast={showToast}
+      />,
+    );
+    await screen.findByText('LocalSend');
+    fireEvent.click(screen.getByRole('button', { name: '全部加入收藏' }));
+
+    await waitFor(() => {
+      expect(showToast).toHaveBeenCalledWith('合集中的应用均已收藏', 'info');
+    });
+    expect(onAddFavorite.mock.calls).toEqual([['acme/cold-tool']]);
+    expect(showToast).toHaveBeenCalledTimes(1);
+  });
+
 });
 
 it('stops the collection queue on unmount without starting another item', async () => {
@@ -322,7 +347,7 @@ it('stops the collection queue on unmount without starting another item', async 
       favoriteIds={new Set()}
       onClose={() => {}}
       onInstallApp={onInstallApp}
-      onToggleFavorite={async () => {}}
+      onAddFavorite={async () => true}
       showToast={showToast}
     />,
   );
@@ -342,7 +367,7 @@ it('only counts confirmed installation results and skips a newly installed item'
   const showToast = vi.fn();
   const props = {
     collection: COLLECTION, favoriteIds: new Set<string>(), onClose: vi.fn(),
-    onInstallApp, onToggleFavorite: vi.fn(), showToast,
+    onInstallApp, onAddFavorite: vi.fn(async () => true), showToast,
   };
   const view = render(<CollectionPreviewModal {...props} installedIds={new Set(['rustdesk/rustdesk'])} />);
   await screen.findByText('LocalSend');

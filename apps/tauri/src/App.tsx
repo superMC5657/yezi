@@ -349,6 +349,13 @@ export const App: React.FC = () => {
     return true;
   }, [showToast, t]);
 
+  const handleAddCollectionFavorite = useCallback(async (id: string): Promise<boolean> => {
+    const key = normalizeId(id);
+    const added = await tauriApi.addFavorite(key);
+    setFavoriteIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
+    return added;
+  }, []);
+
   // 扫描系统已安装的开源应用
   const handleScanSystemApps = () => {
     setIsImportModalOpen(true);
@@ -688,7 +695,7 @@ export const App: React.FC = () => {
             onOpenDetail={(id) => handleOpenDetail(id)}
             onLoadUncatalogedDetail={loadUncatalogedDetail}
             onInstallApp={handleBatchInstallApp}
-            onToggleFavorite={(id) => handleToggleFavorite(id, { silent: true })}
+            onAddFavorite={handleAddCollectionFavorite}
             showToast={showToast}
           />
         </React.Suspense>

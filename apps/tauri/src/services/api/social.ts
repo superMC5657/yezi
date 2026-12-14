@@ -27,6 +27,11 @@ export async function getFavoriteEntries(): Promise<FavoriteEntry[]> {
   return rows.filter((r) => r && typeof r.app_id === 'string' && r.app_id.trim() !== '');
 }
 
+/** true 表示新增，false 表示已存在；写入失败由 IPC 拒绝。 */
+export async function addFavorite(appId: string): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.addFavorite, { appId });
+}
+
 export async function toggleFavorite(appId: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.toggleFavorite, { appId });
 }
