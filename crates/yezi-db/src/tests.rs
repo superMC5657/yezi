@@ -565,6 +565,35 @@ fn test_watched_apps_crud() {
 }
 
 #[test]
+fn test_watch_dismissal_does_not_acknowledge_a_newer_version() {
+    let db = fixtures::test_db();
+    let id = "org/app";
+    db.watch_app(id, false).unwrap();
+    db.set_watch_notified(id, "release-A", 1).unwrap();
+    let displayed = db.get_pending_watch_notifications().unwrap().remove(0);
+    db.set_watch_notified(id, "release-B", 2).unwrap();
+
+    assert!(!db
+        .dismiss_watch_notification_if_version(id, Some(&displayed.version))
+        .unwrap());
+    assert_eq!(
+        db.get_pending_watch_notifications().unwrap()[0].version,
+        "release-B"
+    );
+    assert!(db.get_dismissed_watch_notifications().unwrap().is_empty());
+
+    assert!(db
+        .dismiss_watch_notification_if_version(id, Some("release-B"))
+        .unwrap());
+    db.set_watch_notified(id, "release-C", 3).unwrap();
+    assert_eq!(
+        db.get_pending_watch_notifications().unwrap()[0].version,
+        "release-C"
+    );
+    assert!(db.get_dismissed_watch_notifications().unwrap().is_empty());
+}
+
+#[test]
 fn test_watch_notifications_persist_until_dismissed() {
     let db = fixtures::test_db();
     db.watch_app("rustdesk/rustdesk", false).unwrap();

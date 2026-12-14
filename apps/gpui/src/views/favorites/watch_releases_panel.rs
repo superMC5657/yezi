@@ -119,6 +119,7 @@ pub fn render_watch_releases_panel(
                         let detail_btn_id = n.app_id.clone();
                         let store_detail_btn = app_store.clone();
                         let dismiss_id = n.app_id.clone();
+                        let dismiss_version = n.version.clone();
                         let store_dismiss = app_store.clone();
 
                         h_flex()
@@ -219,7 +220,11 @@ pub fn render_watch_releases_panel(
                                             move |_, _, cx| {
                                                 cx.stop_propagation();
                                                 store_dismiss.update(cx, |s, cx| {
-                                                    s.dismiss_watch_notification(&dismiss_id, cx);
+                                                    s.dismiss_watch_notification(
+                                                        &dismiss_id,
+                                                        &dismiss_version,
+                                                        cx,
+                                                    );
                                                 });
                                             },
                                         ),

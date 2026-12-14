@@ -132,8 +132,10 @@ export async function checkWatchedUpdates(forceRefresh = true): Promise<WatchUpd
   );
 }
 
-export async function dismissWatchNotification(appId: string): Promise<boolean> {
-  return tauriInvoke<boolean>(CMD.dismissWatchNotification, { appId });
+export async function dismissWatchNotification(appId: string, expectedVersion?: string): Promise<boolean> {
+  return tauriInvoke<boolean>(
+    CMD.dismissWatchNotification, expectedVersion === undefined ? { appId } : { appId, expectedVersion },
+  );
 }
 
 // 已确认的关注提醒（规则管理「关注已读」）；后端缺席时以空数组计。

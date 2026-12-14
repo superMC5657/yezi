@@ -170,7 +170,7 @@ describe('useWatchState：关注检查快照', () => {
     const read = { ...a, dismissed_at: 100 };
     mocks.getDismissedWatchNotifications.mockResolvedValue([read]);
     await act(async () => {
-      await result.current.handleDismissWatchNotification(a.app_id);
+      await result.current.handleDismissWatchNotification(a.app_id, a.version);
       subs.emit(newer);
       check.resolve([a, b, c]);
       await request;
@@ -254,7 +254,7 @@ describe('useWatchState：关注检查快照', () => {
     const { rendered: { result }, showToast } = renderWatch();
     await flush();
     await act(async () => {
-      await result.current.handleDismissWatchNotification(a.app_id);
+      await result.current.handleDismissWatchNotification(a.app_id, a.version);
       await result.current.handleToggleWatch(b.app_id);
       subs.emit({ ...a, app_id: 'gh:ORG/A' });
       subs.emit(b);
@@ -274,8 +274,8 @@ describe('useWatchState：关注检查快照', () => {
     const { rendered: { result }, showToast } = renderWatch();
     await flush();
     const newTag = { app_id: 'gh:ORG/A', version: 'rolling-2028' };
-    const request = result.current.handleDismissWatchNotification(a.app_id);
-    expect(mocks.dismissWatchNotification).toHaveBeenCalledExactlyOnceWith(a.app_id);
+    const request = result.current.handleDismissWatchNotification(a.app_id, a.version);
+    expect(mocks.dismissWatchNotification).toHaveBeenCalledExactlyOnceWith(a.app_id, a.version);
     act(() => subs.emit(newTag));
     expect(result.current.watchNotifications).toEqual([newTag, b]);
     await act(async () => {
@@ -299,7 +299,7 @@ describe('useWatchState：关注检查快照', () => {
     await act(async () => { apps.resolve([a, b, c]); });
     await act(async () => {
       await result.current.handleEnterWatchedTab();
-      await result.current.handleDismissWatchNotification(a.app_id);
+      await result.current.handleDismissWatchNotification(a.app_id, a.version);
       await result.current.handleEnterWatchedTab();
     });
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('toast.watch_failed'), 'error');

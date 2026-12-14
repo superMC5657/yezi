@@ -504,8 +504,12 @@ pub fn get_watch_notifications(rt: Rt<'_>) -> AppResult<Vec<WatchUpdatedPayload>
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn dismiss_watch_notification(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
-    services::dismiss_watch_notification(&rt.state, app_id)
+pub fn dismiss_watch_notification(
+    rt: Rt<'_>,
+    app_id: String,
+    expected_version: Option<String>,
+) -> AppResult<bool> {
+    services::dismiss_watch_notification_if_version(&rt.state, app_id, expected_version.as_deref())
 }
 
 #[tauri::command]

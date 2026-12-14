@@ -99,11 +99,21 @@ impl Database {
 
     /// 确认当前提醒：记下已确认版本与时间，更新的 Release 到来时会再次提醒。
     pub fn dismiss_watch_notification(&self, app_id: &str) -> Result<bool> {
+        self.dismiss_watch_notification_if_version(app_id, None)
+    }
+
+    /// 若提供界面上的标签，只确认仍匹配该标签的提醒。
+    pub fn dismiss_watch_notification_if_version(
+        &self,
+        app_id: &str,
+        expected_version: Option<&str>,
+    ) -> Result<bool> {
         let rows = self.exec_write(
             "UPDATE watched_apps SET dismissed_version = last_notified_version, dismissed_at = ?2 \
              WHERE app_id = ?1 AND last_notified_at IS NOT NULL \
-               AND last_notified_version IS NOT dismissed_version",
-            params![clean(app_id), now_secs()],
+               AND last_notified_version IS NOT dismissed_version \
+               AND (?3 IS NULL OR last_notified_version = ?3)",
+            params![clean(app_id), now_secs(), expected_version],
         )?;
         Ok(rows > 0)
     }

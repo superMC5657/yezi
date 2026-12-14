@@ -190,7 +190,8 @@ describe('watch notifications mock', () => {
   it('dismiss and restore move one notification between the lists', () => {
     const [first] = handleGetWatchNotifications();
     expect(first).toBeDefined();
-    expect(handleDismissWatchNotification({ appId: first.app_id })).toBe(true);
+    expect(handleDismissWatchNotification({ appId: first.app_id, expectedVersion: first.version + '-other' })).toBe(false);
+    expect(handleDismissWatchNotification({ appId: first.app_id, expectedVersion: first.version })).toBe(true);
     expect(handleGetWatchNotifications().some((n) => n.app_id === first.app_id)).toBe(false);
     expect(handleGetDismissedWatchNotifications()[0].app_id).toBe(first.app_id);
 

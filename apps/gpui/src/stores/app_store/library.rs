@@ -567,15 +567,32 @@ impl AppStore {
 
     // ── 收藏 / 关注：未收录批量水合、提醒确认与刷新 ──────────────────────────
 
-    pub fn dismiss_watch_notification(&mut self, app_id: &str, cx: &mut Context<Self>) {
+    pub fn dismiss_watch_notification(
+        &mut self,
+        app_id: &str,
+        expected_version: &str,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if key.is_empty() {
             return;
         }
+        let mut current = None;
         if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Err(err) = global.core.social().dismiss_watch_notification(app_id) {
-                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                return;
+            let social = global.core.social();
+            match social.dismiss_watch_notification_if_version(app_id, expected_version) {
+                Ok(true) => {}
+                Ok(false) => {
+                    current = social.get_watch_notifications().ok().and_then(|pending| {
+                        pending
+                            .into_iter()
+                            .find(|n| canonical_lookup_id(&n.app_id) == key)
+                    });
+                }
+                Err(err) => {
+                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
+                    return;
+                }
             }
             if let Ok(dismissed) = global.core.social().get_dismissed_watch_notifications() {
                 self.library.dismissed_watches = dismissed;
@@ -584,7 +601,10 @@ impl AppStore {
         self.watch_check.note_change(&key);
         self.library
             .watch_notifications
-            .retain(|n| canonical_lookup_id(&n.app_id) != key);
+            .retain(|n| canonical_lookup_id(&n.app_id) != key || n.version != expected_version);
+        if let Some(current) = current {
+            self.library.push_watch_notification(current);
+        }
         cx.notify();
     }
 

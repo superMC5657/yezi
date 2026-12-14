@@ -534,6 +534,18 @@ impl SocialFacade {
         super::history::dismiss_watch_notification(&self.state, app_id.to_string())
     }
 
+    pub fn dismiss_watch_notification_if_version(
+        &self,
+        app_id: &str,
+        expected_version: &str,
+    ) -> AppResult<bool> {
+        super::history::dismiss_watch_notification_if_version(
+            &self.state,
+            app_id.to_string(),
+            Some(expected_version),
+        )
+    }
+
     pub fn get_dismissed_watch_notifications(&self) -> AppResult<Vec<WatchDismissedEntry>> {
         super::history::get_dismissed_watch_notifications(&self.state)
     }

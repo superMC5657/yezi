@@ -117,9 +117,17 @@ pub fn get_watch_notifications(state: &AppState) -> crate::AppResult<Vec<WatchUp
 }
 
 pub fn dismiss_watch_notification(state: &AppState, app_id: String) -> crate::AppResult<bool> {
+    dismiss_watch_notification_if_version(state, app_id, None)
+}
+
+pub fn dismiss_watch_notification_if_version(
+    state: &AppState,
+    app_id: String,
+    expected_version: Option<&str>,
+) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let db = state.db()?;
-    Ok(db.dismiss_watch_notification(&id)?)
+    Ok(db.dismiss_watch_notification_if_version(&id, expected_version)?)
 }
 
 /// 已确认的关注提醒，供规则管理列出与恢复。

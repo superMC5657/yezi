@@ -16,7 +16,7 @@ interface WatchReleasesPanelProps {
   apps: readonly AppSummary[];
   onOpenDetail?: (id: string) => void;
   /** 确认提醒：后端记下已确认版本，可在规则管理「已读」签恢复。 */
-  onDismiss?: (appId: string) => void;
+  onDismiss?: (appId: string, version: string) => void;
 }
 
 /** 关注应用的新版本提醒面板（无待处理提醒时不渲染）。 */
@@ -97,7 +97,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
                     <button
                       type="button"
                       className="btn-fluent btn-ghost btn-compact"
-                      onClick={() => onDismiss(n.app_id)}
+                      onClick={() => onDismiss(n.app_id, n.version)}
                     >
                       {t('favorites.dismiss_watch')}
                     </button>

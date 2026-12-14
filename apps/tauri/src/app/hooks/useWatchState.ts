@@ -57,7 +57,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
 
   const readPending = useCallback(async (
     read: () => Promise<WatchUpdatedPayload[]>,
-    source: 'initial' | 'check' | { restore: string },
+    source: 'initial' | 'check' | { restore: string } | { refresh: string },
   ) => {
     const changed = new Set<string>();
     const issued = ++nextRead.current;
@@ -69,8 +69,10 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
       // 完整快照已更新时，跳过迟到的初始列表；恢复回读也只应用目标项。
       const superseded = revision !== snapshotRevision.current;
       if (superseded && source === 'initial') return;
-      const only = superseded && typeof source === 'object' ? normalizeId(source.restore) : null;
-      snapshotRevision.current++;
+      const only = typeof source !== 'object' ? null
+        : 'refresh' in source ? source.refresh
+        : superseded ? normalizeId(source.restore) : null;
+      if (only === null) snapshotRevision.current++;
       const keepLocal = (row: WatchUpdatedPayload) => {
         const key = normalizeId(row.app_id);
         return changed.has(key) || (only !== null && key !== only);
@@ -210,26 +212,31 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
   }, [readPending, refreshDismissedWatches]);
 
   const handleDismissWatchNotification = useCallback(
-    async (appId: string) => {
+    async (appId: string, version: string) => {
       const key = normalizeId(appId);
-      const dismissed = pendingRef.current.find((n) => normalizeId(n.app_id) === key);
+      const generation = session.current;
+      let confirmed: boolean;
       try {
-        await tauriApi.dismissWatchNotification(appId);
+        confirmed = await tauriApi.dismissWatchNotification(appId, version);
       } catch (e) {
         showToastRef.current(tRef.current('toast.watch_failed', { error: String(e) }), 'error');
         return;
       }
+      if (generation !== session.current) return;
       noteChange(key);
-      if (dismissed) {
-        rememberDismissed(key, dismissed.version);
+      if (confirmed) {
+        rememberDismissed(key, version);
         // 已读回包可能晚于新版本推送，只移除发起操作时的提醒。
         commitPending(pendingRef.current.filter(
-          (n) => normalizeId(n.app_id) !== key || n.version !== dismissed.version,
+          (n) => normalizeId(n.app_id) !== key || n.version !== version,
         ));
+      } else {
+        // 核心可能已写入新版本，但推送仍未到达；只回读目标项，不确认新版本。
+        void readPending(() => tauriApi.getWatchNotifications(), { refresh: key }).catch(() => {});
       }
       void refreshDismissedWatches();
     },
-    [commitPending, noteChange, refreshDismissedWatches, rememberDismissed],
+    [commitPending, noteChange, readPending, refreshDismissedWatches, rememberDismissed],
   );
 
   const handleRestoreWatchNotification = useCallback(

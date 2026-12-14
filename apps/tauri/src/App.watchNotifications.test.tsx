@@ -10,8 +10,9 @@ const hooks = vi.hoisted(() => {
   const getDismissedWatchNotifications = vi.fn(async (): Promise<WatchDismissedEntry[]> =>
     dismissed.map((d) => ({ ...d })),
   );
-  const dismissWatchNotification = vi.fn(async (appId: string): Promise<boolean> => {
-    const idx = pending.findIndex((p) => p.app_id === appId);
+  const dismissWatchNotification = vi.fn(async (appId: string, expectedVersion?: string): Promise<boolean> => {
+    const idx = pending.findIndex((p) => p.app_id === appId &&
+      (expectedVersion === undefined || p.version === expectedVersion));
     if (idx < 0) return false;
     const [item] = pending.splice(idx, 1);
     dismissed.unshift({ app_id: item.app_id, version: item.version, dismissed_at: 1_794_528_000 });
@@ -73,7 +74,7 @@ vi.mock('./services/api', () => {
         if (prop === 'getWatchNotifications') return () => hooks.getWatchNotifications();
         if (prop === 'getWatchedApps') return () => hooks.getWatchedApps();
         if (prop === 'checkWatchedUpdates') return (f?: boolean) => hooks.checkWatchedUpdates(f);
-        if (prop === 'dismissWatchNotification') return (id: string) => hooks.dismissWatchNotification(id);
+        if (prop === 'dismissWatchNotification') return (id: string, version?: string) => hooks.dismissWatchNotification(id, version);
         if (prop === 'getDismissedWatchNotifications') return () => hooks.getDismissedWatchNotifications();
         if (prop === 'restoreWatchNotification') return (id: string) => hooks.restoreWatchNotification(id);
         if (prop === 'onWatchUpdated') {
@@ -162,7 +163,7 @@ describe('watch notifications persistence (real App path)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '知道了' }));
     await waitFor(() => {
-      expect(hooks.dismissWatchNotification).toHaveBeenCalledWith('owner/watched-app');
+      expect(hooks.dismissWatchNotification).toHaveBeenCalledWith('owner/watched-app', 'v2.0.0');
     });
     await waitFor(() => {
       expect(document.querySelector('.watch-releases-panel')).toBeNull();
@@ -170,6 +171,21 @@ describe('watch notifications persistence (real App path)', () => {
     // 清空后仍停留在关注签，提醒分节不再渲染
     expect(screen.getByRole('tab', { name: /^关注/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByText('有新版本')).toBeNull();
+  });
+
+  it('keeps the unseen release unread when the stored version changes before the click', async () => {
+    const app_id = 'owner/watched-app';
+    hooks.pending.push({ app_id, version: 'v1.0.0' });
+    render(<App />);
+    await openWatchedTab();
+    await findWatchReleasesPanel(app_id, 'v1.0.0');
+    // Core has already committed v2, but the UI has not received its push.
+    hooks.pending[0] = { app_id, version: 'v2.0.0' };
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    await findWatchReleasesPanel(app_id, 'v2.0.0');
+    expect(hooks.dismissWatchNotification).toHaveBeenCalledWith(app_id, 'v1.0.0');
+    expect(hooks.pending).toEqual([{ app_id, version: 'v2.0.0' }]);
+    expect(hooks.dismissed).toEqual([]);
   });
 
   it('lists confirmed alerts in the rules manager and restores them to the watch feed', async () => {

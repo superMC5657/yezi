@@ -34,7 +34,7 @@ interface FavoritesViewProps extends ViewAppActions {
   catalogApps?: readonly AppSummary[];
   /** 关注应用的待处理新版本提醒（经 yezi://watch-updated 聚合）；有提醒时默认落在「关注」签。 */
   watchNotifications?: WatchUpdatedPayload[];
-  onDismissWatch?: (appId: string) => void;
+  onDismissWatch?: (appId: string, version: string) => void;
   /** 每次进入「关注」签时调用；是否真正检查关注应用新版本由上层节流（每会话一次）。 */
   onEnterWatchedTab?: () => void;
 }
