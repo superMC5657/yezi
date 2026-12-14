@@ -835,7 +835,7 @@ mod tests {
             press_card_key(&mut vcx, "tab");
             press_card_key(&mut vcx, "space");
             assert_eq!(
-                store.read_with(&vcx, |s, _| s.navigation.view_focus.clone()),
+                store.read_with(&vcx, |s, _| s.navigation.view_focus),
                 Some(ViewFocus::SettingsAccount),
             );
         }
