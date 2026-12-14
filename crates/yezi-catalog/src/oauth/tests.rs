@@ -17,12 +17,14 @@ fn test_classify_device_poll_state_machine() {
     assert_eq!(
         classify_device_poll(r#"{"error":"authorization_pending","error_description":"pending"}"#),
         DevicePollOutcome::Pending {
+            retry_after_increment_secs: None,
             message: "等待用户在浏览器中完成授权".to_string()
         }
     );
     assert_eq!(
         classify_device_poll(r#"{"error":"slow_down","error_description":"slow"}"#),
         DevicePollOutcome::Pending {
+            retry_after_increment_secs: Some(5),
             message: "轮询过于频繁，已自动放慢等待用户授权".to_string()
         }
     );

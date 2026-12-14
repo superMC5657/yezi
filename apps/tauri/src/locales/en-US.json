@@ -146,6 +146,7 @@
     "login_success": "Signed in successfully",
     "copy_failed": "Copy failed, please copy manually",
     "login_failed": "Sign in failed: {{error}}",
+    "logout_unconfirmed": "Sign out failed. Please try again.",
     "logout_failed": "Sign out failed: {{error}}"
   },
   "backup": {

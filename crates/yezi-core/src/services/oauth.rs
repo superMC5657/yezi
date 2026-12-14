@@ -83,19 +83,26 @@ async fn oauth_device_poll_inner(
                 clean_token,
             );
             Ok(DevicePollResult {
+                retry_after_increment_secs: None,
                 status: "authorized".to_string(),
                 message: None,
             })
         }
-        crate::oauth::DevicePollOutcome::Pending { message } => Ok(DevicePollResult {
+        crate::oauth::DevicePollOutcome::Pending {
+            message,
+            retry_after_increment_secs,
+        } => Ok(DevicePollResult {
+            retry_after_increment_secs,
             status: "pending".to_string(),
             message: Some(message),
         }),
         crate::oauth::DevicePollOutcome::Expired { message } => Ok(DevicePollResult {
+            retry_after_increment_secs: None,
             status: "expired".to_string(),
             message: Some(message),
         }),
         crate::oauth::DevicePollOutcome::Denied { message } => Ok(DevicePollResult {
+            retry_after_increment_secs: None,
             status: "denied".to_string(),
             message: Some(message),
         }),
@@ -104,6 +111,7 @@ async fn oauth_device_poll_inner(
             ev.field("reason", crate::log_support::short_reason(&message));
             ev.warn();
             Ok(DevicePollResult {
+                retry_after_increment_secs: None,
                 status: "error".to_string(),
                 message: Some(message),
             })

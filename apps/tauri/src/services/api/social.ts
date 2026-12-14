@@ -173,7 +173,7 @@ export async function oauthDevicePoll(deviceCode: string): Promise<OAuthPollResu
   if (!deviceCode || !deviceCode.trim()) {
     throw new Error('设备验证码缺失，请取消后重新点击登录');
   }
-  const raw = await tauriInvoke<{ status: string; message?: string }>(CMD.oauthDevicePoll, {
+  const raw = await tauriInvoke<OAuthPollResult>(CMD.oauthDevicePoll, {
     deviceCode,
   });
   const status =
@@ -183,7 +183,11 @@ export async function oauthDevicePoll(deviceCode: string): Promise<OAuthPollResu
     raw.status === 'error'
       ? raw.status
       : 'pending';
-  return { status, message: raw.message } as OAuthPollResult;
+  const increment = raw.retry_after_increment_secs;
+  if (raw.status === 'pending' && typeof increment === 'number' && Number.isSafeInteger(increment) && increment > 0) {
+    return { status, message: raw.message, retry_after_increment_secs: increment };
+  }
+  return { status, message: raw.message };
 }
 
 export async function getOAuthUser(): Promise<OAuthUser | null> {

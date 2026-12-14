@@ -83,7 +83,10 @@ impl From<DeviceCodeResponse> for DeviceStartResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DevicePollOutcome {
     /// 仍在等待用户授权（`authorization_pending` / `slow_down`）。
-    Pending { message: String },
+    Pending {
+        message: String,
+        retry_after_increment_secs: Option<u64>,
+    },
     /// 用户已授权，携带访问令牌。
     Authorized { access_token: String },
     /// 设备码过期（GitHub 侧约 15 分钟有效；需重新发起登录）。
@@ -124,9 +127,11 @@ pub fn classify_device_poll(body: &str) -> DevicePollOutcome {
     }
     match parsed.error.as_deref().unwrap_or("") {
         "authorization_pending" => DevicePollOutcome::Pending {
+            retry_after_increment_secs: None,
             message: "等待用户在浏览器中完成授权".to_string(),
         },
         "slow_down" => DevicePollOutcome::Pending {
+            retry_after_increment_secs: Some(5),
             message: "轮询过于频繁，已自动放慢等待用户授权".to_string(),
         },
         "expired_token" => DevicePollOutcome::Expired {
