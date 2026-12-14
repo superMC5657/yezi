@@ -679,6 +679,7 @@
       "err_note_en_newline": "English maker note must be a single line",
       "err_note_en_too_long": "English maker note exceeds 140 characters",
       "err_custom_icon_https": "Custom icon must be a valid https:// URL without spaces",
+      "err_open_issue": "Could not open the Issue form. Try again.",
       "err_preflight_failed": "Preflight checks must pass before submitting",
       "submit_github": "Continue on GitHub",
       "cancel": "Cancel"

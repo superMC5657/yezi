@@ -2,9 +2,7 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{
-    localized_category_label, FlyoutMenu, FlyoutMenuItem,
-};
+use crate::components::{localized_category_label, FlyoutMenu, FlyoutMenuItem};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{ModalShell, ModalSize};
 use crate::stores::AppStore;
@@ -46,7 +44,8 @@ pub struct LaunchpadSubmitModal {
     checking: bool,
     preflight_seq: u64,
     preflight: Option<LaunchpadPreflightResult>,
-    checked_key: String,
+    checked_key: (String, String),
+    open_failed: bool,
     preflight_error: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -85,6 +84,8 @@ impl LaunchpadSubmitModal {
         let sub_repo = cx.subscribe_in(&repo_input, window, |this, st, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.repo_text = st.read(cx).value().to_string();
+                this.preflight_error = None;
+                this.open_failed = false;
                 cx.notify();
             }
         });
@@ -120,6 +121,8 @@ impl LaunchpadSubmitModal {
             |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.custom_icon_text = st.read(cx).value().to_string();
+                    this.preflight_error = None;
+                    this.open_failed = false;
                     cx.notify();
                 }
             },
@@ -142,27 +145,38 @@ impl LaunchpadSubmitModal {
             checking: false,
             preflight_seq: 0,
             preflight: None,
-            checked_key: String::new(),
+            checked_key: Default::default(),
+            open_failed: false,
             preflight_error: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![sub_repo, sub_name, sub_note, sub_note_en, sub_icon],
         }
     }
 
-    fn current_preflight_key(&self) -> String {
-        format!(
-            "{}|{}",
-            self.repo_text.trim().to_lowercase(),
-            self.custom_icon_text.trim()
+    fn current_preflight_key(&self) -> (String, String) {
+        (
+            self.repo_text.trim().to_owned(),
+            self.custom_icon_text.trim().to_owned(),
         )
+    }
+
+    fn matching_preflight(&self) -> Option<&LaunchpadPreflightResult> {
+        self.preflight
+            .as_ref()
+            .filter(|_| self.checked_key == self.current_preflight_key())
     }
 
     pub fn run_preflight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = Locale::current(cx);
+        if self.checking {
+            return;
+        }
+        self.open_failed = false;
         let raw_repo = self.repo_text.trim().to_string();
         if raw_repo.is_empty() {
             self.preflight_error =
                 Some(t(locale, "launchpad.wizard.err_repo_required").to_string());
+            self.repo_input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
@@ -172,6 +186,10 @@ impl LaunchpadSubmitModal {
             Err(_) => {
                 self.preflight_error =
                     Some(t(locale, "launchpad.wizard.err_custom_icon_https").to_string());
+                self.custom_icon_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
                 cx.notify();
                 return;
             }
@@ -185,6 +203,7 @@ impl LaunchpadSubmitModal {
         let seq = self.preflight_seq;
         let check_key = self.current_preflight_key();
         self.checking = true;
+        self.preflight = None;
         self.preflight_error = None;
         cx.notify();
 
@@ -202,6 +221,10 @@ impl LaunchpadSubmitModal {
                     return;
                 }
                 this.checking = false;
+                if this.current_preflight_key() != check_key {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(pf) => {
                         let suggested_name = pf.repo_name.clone();
@@ -226,10 +249,10 @@ impl LaunchpadSubmitModal {
     }
 
     pub fn can_submit(&self) -> bool {
-        let Some(pf) = self.preflight.as_ref() else {
+        let Some(pf) = self.matching_preflight() else {
             return false;
         };
-        if !pf.ok || self.checked_key != self.current_preflight_key() || self.checking {
+        if !pf.ok || self.checking {
             return false;
         }
         !self.repo_text.trim().is_empty()
@@ -240,11 +263,17 @@ impl LaunchpadSubmitModal {
     }
 
     pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
-        if !self.can_submit() {
+        self.submit_with(cx, |url, cx| {
+            YeziGlobal::try_global(cx)
+                .is_some_and(|global| matches!(global.core.system().open_url(url), Ok(true)))
+        });
+    }
+
+    fn submit_with(&mut self, cx: &mut Context<Self>, open: impl FnOnce(&str, &App) -> bool) {
+        let Some(pf) = self.matching_preflight().filter(|_| self.can_submit()) else {
             return;
-        }
-        let repo_url = resolve_issue_repo_url(&self.repo_text, self.preflight.as_ref());
-        let icon_url = validate_custom_icon_url(&self.custom_icon_text).unwrap_or_default();
+        };
+        let repo_url = resolve_issue_repo_url(&self.repo_text, Some(pf));
         let url = build_launchpad_issue_url(
             None,
             &LaunchpadSubmitForm {
@@ -254,11 +283,16 @@ impl LaunchpadSubmitModal {
                 maker_note: &self.note_text,
                 maker_note_en: &self.note_en_text,
                 launch_tier: self.launch_tier,
-                custom_icon_url: &icon_url,
+                // 自定义图标校验失败时，仅将已解析的回退图标交给 Issue 表单。
+                custom_icon_url: &pf.resolved_icon_url,
             },
         );
-        crate::utils::external::open_external_url(&url, cx);
-        self.close(cx);
+        self.open_failed = !open(&url, cx);
+        if self.open_failed {
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -278,9 +312,8 @@ impl Render for LaunchpadSubmitModal {
         let note_val = validate_maker_note(&self.note_text);
         let note_en_val = validate_maker_note_en(&self.note_en_text);
         let icon_val = validate_custom_icon_url(&self.custom_icon_text);
-        let preflight_matches =
-            self.preflight.is_some() && self.checked_key == self.current_preflight_key();
-        let is_stale = self.preflight.is_some() && !preflight_matches;
+        let current = self.matching_preflight();
+        let is_stale = self.preflight.is_some() && current.is_none();
         let can_submit = self.can_submit();
 
         let weak_entity = cx.weak_entity();
@@ -433,8 +466,11 @@ impl Render for LaunchpadSubmitModal {
                                         .label(SharedString::from(lbl))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.repo_text = prefix.clone();
+                                            this.preflight_error = None;
+                                            this.open_failed = false;
                                             repo_input_fill.update(cx, |s, cx| {
                                                 s.set_value(prefix.clone(), window, cx);
+                                                s.focus(window, cx);
                                             });
                                             cx.notify();
                                         })),
@@ -525,37 +561,35 @@ impl Render for LaunchpadSubmitModal {
 
         let err_colors = NoticeTone::Error.colors(palette);
         let warn_colors = NoticeTone::Warning.colors(palette);
-        let checks_list: Vec<AnyElement> = self
-            .preflight
-            .as_ref()
+        let checks_list: Vec<AnyElement> = current
             .map(|pf| {
                 pf.checks
                     .iter()
                     .map(|item| {
-                        let (icon, icon_color, card_bg, card_border, text_color) =
-                            match item.status {
-                                PreflightCheckStatus::Pass => (
-                                    YeziIcon::CheckCircle2,
-                                    palette.text_primary,
-                                    palette.bg_hover,
-                                    palette.border_subtle,
-                                    palette.text_secondary,
-                                ),
-                                PreflightCheckStatus::Warn => (
-                                    YeziIcon::AlertTriangle,
-                                    palette.status_warning,
-                                    warn_colors.background,
-                                    warn_colors.border,
-                                    palette.text_primary,
-                                ),
-                                PreflightCheckStatus::Fail => (
-                                    YeziIcon::XCircle,
-                                    palette.status_danger,
-                                    err_colors.background,
-                                    palette.status_danger.alpha(0.25),
-                                    palette.text_primary,
-                                ),
-                            };
+                        let (icon, icon_color, card_bg, card_border, text_color) = match item.status
+                        {
+                            PreflightCheckStatus::Pass => (
+                                YeziIcon::CheckCircle2,
+                                palette.text_primary,
+                                palette.bg_hover,
+                                palette.border_subtle,
+                                palette.text_secondary,
+                            ),
+                            PreflightCheckStatus::Warn => (
+                                YeziIcon::AlertTriangle,
+                                palette.status_warning,
+                                warn_colors.background,
+                                warn_colors.border,
+                                palette.text_primary,
+                            ),
+                            PreflightCheckStatus::Fail => (
+                                YeziIcon::XCircle,
+                                palette.status_danger,
+                                err_colors.background,
+                                palette.status_danger.alpha(0.25),
+                                palette.text_primary,
+                            ),
+                        };
                         h_flex()
                             .w_full()
                             .p(px(8.0))
@@ -584,7 +618,7 @@ impl Render for LaunchpadSubmitModal {
             })
             .unwrap_or_default();
 
-        let resolved_repo = resolve_issue_repo_url(&self.repo_text, self.preflight.as_ref());
+        let resolved_repo = resolve_issue_repo_url(&self.repo_text, current);
         let preview_entry = build_preview_launchpad_entry(
             &LaunchpadSubmitForm {
                 repo_url: &resolved_repo,
@@ -595,7 +629,7 @@ impl Render for LaunchpadSubmitModal {
                 launch_tier: self.launch_tier,
                 custom_icon_url: &self.custom_icon_text,
             },
-            self.preflight.as_ref(),
+            current,
             oauth.as_ref(),
         );
         let noop_handler = LaunchpadCardHandlers {
@@ -763,7 +797,9 @@ impl Render for LaunchpadSubmitModal {
             .child(right_col)
             .into_any_element();
 
-        let failed_msg = if preflight_matches && self.preflight.as_ref().is_some_and(|p| !p.ok) {
+        let failed_msg = if self.open_failed {
+            Some(t(locale, "launchpad.wizard.err_open_issue"))
+        } else if current.is_some_and(|p| !p.ok) {
             Some(t(locale, "launchpad.wizard.err_preflight_failed"))
         } else {
             None
@@ -831,10 +867,159 @@ impl Render for LaunchpadSubmitModal {
 mod tests {
     use super::*;
     use crate::modals::init_keybindings;
+    use crate::stores::OpenModal;
     use crate::theme;
     use gpui::{TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::launchpad::{PreflightCheckItem, PreflightCheckKey};
+
+    fn passing_result() -> LaunchpadPreflightResult {
+        LaunchpadPreflightResult {
+            ok: true,
+            canonical_id: "acme/demo".into(),
+            forge: "github".into(),
+            forge_host: "github.com".into(),
+            owner: "acme".into(),
+            repo: "demo".into(),
+            repo_name: "Demo".into(),
+            description: "Fast CLI".into(),
+            homepage: None,
+            license: "MIT".into(),
+            latest_version: "v1.0.0".into(),
+            platforms: vec!["windows".into()],
+            installable_asset_count: 1,
+            has_checksum_manifest: true,
+            resolved_icon_url: String::new(),
+            stars: 20,
+            forks: 2,
+            maker_avatar_url: String::new(),
+            already_in_catalog: false,
+            already_in_launchpad: false,
+            checks: vec![PreflightCheckItem {
+                key: PreflightCheckKey::License,
+                status: PreflightCheckStatus::Pass,
+                detail: "MIT allowed".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn launchpad_submit_coordinates_use_shared_parser() {
+        use yezi_core::launchpad::parse_preflight_coord;
+        for (raw, expected) in [
+            ("@acme/demo", "https://github.com/acme/demo"),
+            ("acme/demo.git", "https://github.com/acme/demo"),
+            ("cb:acme/demo", "https://codeberg.org/acme/demo"),
+            ("gl:acme/demo", "https://gitlab.com/acme/demo"),
+            (
+                "https://codeberg.org/acme/demo.git?ref=main",
+                "https://codeberg.org/acme/demo",
+            ),
+            (
+                "gitea:git.example.org/acme/demo",
+                "https://git.example.org/acme/demo",
+            ),
+        ] {
+            let (coord, _) = parse_preflight_coord(raw).unwrap();
+            let mut pf = passing_result();
+            pf.forge_host = coord.host;
+            pf.owner = coord.owner;
+            pf.repo = coord.repo;
+            assert_eq!(resolve_issue_repo_url(raw, Some(&pf)), expected);
+        }
+        for bad in [
+            "",
+            "invalid query",
+            "https://user@github.com/acme/demo",
+            "acme/..",
+        ] {
+            assert!(parse_preflight_coord(bad).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn launchpad_submit_edits_invalidate_preview_and_failed_open_keeps_form(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, modal, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            init_keybindings(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| s.open_modal(OpenModal::LaunchpadSubmit, cx));
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let modal = cx.new(|cx| LaunchpadSubmitModal::new(store.clone(), window, cx));
+                    slot = Some(modal.clone());
+                    cx.new(|cx| Root::new(modal, window, cx))
+                })
+                .unwrap();
+            (store, slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                m.run_preflight(window, cx);
+                assert!(m.repo_input.read(cx).focus_handle(cx).is_focused(window));
+                m.repo_input
+                    .update(cx, |s, cx| s.replace_all("@acme/demo", window, cx));
+                m.custom_icon_input.update(cx, |s, cx| {
+                    s.replace_all("http://bad.test/icon.png", window, cx)
+                });
+            })
+        });
+        vcx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                m.run_preflight(window, cx);
+                assert!(m
+                    .custom_icon_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window));
+                m.custom_icon_input.update(cx, |s, cx| {
+                    s.replace_all("https://bad.test/icon.png", window, cx)
+                });
+            })
+        });
+        vcx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                m.app_name_text = "Demo + 测试".into();
+                m.note_text = "Great  tool".into();
+                m.checked_key = m.current_preflight_key();
+                let mut pf = passing_result();
+                pf.resolved_icon_url = "https://fallback.test/logo.png".into();
+                m.preflight = Some(pf);
+                assert!(m.can_submit());
+                m.repo_input
+                    .update(cx, |s, cx| s.replace_all("@acme/DEMO", window, cx));
+            })
+        });
+        vcx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                assert!(m.matching_preflight().is_none());
+                m.submit_with(cx, |_, _| panic!("stale preflight must not open an issue"));
+                m.repo_input
+                    .update(cx, |s, cx| s.replace_all(" @acme/demo ", window, cx));
+            })
+        });
+        modal.update(&mut vcx, |m, cx| {
+            m.submit_with(cx, |url, _| {
+                assert!(url.contains("custom_icon_url=https%3A%2F%2Ffallback.test%2Flogo.png"));
+                assert!(!url.contains("bad.test"));
+                assert!(url.contains("maker_note=Great%20tool"));
+                assert!(url.contains("app_name=Demo%20%2B%20"));
+                false
+            });
+            assert!(m.open_failed);
+            assert!(m.can_submit());
+            assert_eq!(m.note_text, "Great  tool");
+        });
+        assert!(store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+        modal.update(&mut vcx, |m, cx| m.submit_with(cx, |_, _| true));
+        assert!(!store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+    }
 
     #[gpui::test]
     fn launchpad_submit_preflight_controls_submit_eligibility(cx: &mut TestAppContext) {
@@ -866,34 +1051,20 @@ mod tests {
                 m.app_name_text = "Demo".into();
                 m.note_text = "Great tool".into();
                 m.checked_key = m.current_preflight_key();
-                m.preflight = Some(LaunchpadPreflightResult {
-                    ok: true,
-                    canonical_id: "acme/demo".into(),
-                    forge: "github".into(),
-                    forge_host: "github.com".into(),
-                    owner: "acme".into(),
-                    repo: "demo".into(),
-                    repo_name: "Demo".into(),
-                    description: "Fast CLI".into(),
-                    homepage: None,
-                    license: "MIT".into(),
-                    latest_version: "v1.0.0".into(),
-                    platforms: vec!["windows".into()],
-                    installable_asset_count: 1,
-                    has_checksum_manifest: true,
-                    resolved_icon_url: String::new(),
-                    stars: 20,
-                    forks: 2,
-                    maker_avatar_url: String::new(),
-                    already_in_catalog: false,
-                    already_in_launchpad: false,
-                    checks: vec![PreflightCheckItem {
-                        key: PreflightCheckKey::License,
-                        status: PreflightCheckStatus::Pass,
-                        detail: "MIT allowed".into(),
-                    }],
-                });
+                m.preflight = Some(passing_result());
                 assert!(m.can_submit());
+                m.note_text = "line 1\nline 2".into();
+                assert!(!m.can_submit());
+                m.note_text = "Great tool".into();
+                m.custom_icon_text = "https://different.test/icon.png".into();
+                assert!(!m.can_submit());
+                m.custom_icon_text.clear();
+                m.checking = true;
+                assert!(!m.can_submit());
+                m.checking = false;
+                m.preflight.as_mut().unwrap().ok = false;
+                assert!(!m.can_submit());
+                m.preflight.as_mut().unwrap().ok = true;
 
                 // 修改仓库后预检过期，禁止提交直到重新预检
                 m.repo_text = "acme/other".into();
