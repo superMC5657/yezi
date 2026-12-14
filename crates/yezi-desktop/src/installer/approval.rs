@@ -143,3 +143,176 @@ impl Attempt {
         gate
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset() -> ReleaseAsset {
+        ReleaseAsset {
+            name: "a.zip".into(),
+            download_url: "https://fixture.invalid/a.zip".into(),
+            size_bytes: 42,
+            sha256: None,
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            kind: "zip".into(),
+            recommended: true,
+        }
+    }
+
+    fn selected(asset: &ReleaseAsset) -> Selection<'_> {
+        Selection {
+            detail_id: "owner/a",
+            version: "1.0",
+            asset,
+            mode: InstallMode::Update,
+            layout: &InstalledLayout::None,
+            portable_dir: Some("/portable"),
+            download_dir: None,
+        }
+    }
+
+    fn request() -> InstallRequest {
+        InstallRequest {
+            app_id: "Owner/A".into(),
+            mode: InstallMode::Update,
+            custom_install_dir: Some("/target".into()),
+            ..Default::default()
+        }
+    }
+
+    fn offer(registry: &Approvals, req: &InstallRequest) -> String {
+        let mut first = registry.begin(req, None).unwrap();
+        let err = first.check(registry, req, selected(&asset())).unwrap_err();
+        assert!(
+            matches!(err, AppError::UnverifiedChecksum { asset_name, .. } if asset_name == "a.zip")
+        );
+        first.offered.unwrap()
+    }
+
+    #[test]
+    fn exact_approval_preserves_auto_and_explicit_selectors_and_is_single_use() {
+        let registry = Approvals::default();
+        for selector in [None, Some("a.zip".to_owned())] {
+            let mut req = request();
+            req.asset_name = selector.clone();
+            let token = offer(&registry, &req);
+            req.allow_unverified = true;
+            let mut confirmed = registry.begin(&req, Some(&token)).unwrap();
+            confirmed
+                .check(&registry, &req, selected(&asset()))
+                .unwrap();
+            assert_eq!(req.asset_name, selector);
+            assert!(confirmed.offered.is_none());
+            assert!(registry.begin(&req, Some(&token)).is_err());
+        }
+        let verified = ReleaseAsset {
+            sha256: Some("a".repeat(64)),
+            ..asset()
+        };
+        let req = request();
+        let mut first = registry.begin(&req, None).unwrap();
+        first.check(&registry, &req, selected(&verified)).unwrap();
+        assert!(first.offered.is_none());
+    }
+
+    #[test]
+    fn changed_asset_or_config_stops_before_download_even_if_new_asset_has_checksum() {
+        let registry = Approvals::default();
+        let mut downloads = 0;
+        let original = asset();
+        let replacements = [
+            ReleaseAsset {
+                name: "b.zip".into(),
+                ..asset()
+            },
+            ReleaseAsset {
+                download_url: "https://fixture.invalid/replaced".into(),
+                ..asset()
+            },
+            ReleaseAsset {
+                size_bytes: 43,
+                ..asset()
+            },
+            ReleaseAsset {
+                sha256: Some("b".repeat(64)),
+                ..asset()
+            },
+        ];
+        let changed = [
+            Selection {
+                detail_id: "owner/b",
+                ..selected(&original)
+            },
+            Selection {
+                version: "2.0",
+                ..selected(&original)
+            },
+            Selection {
+                portable_dir: Some("/other"),
+                ..selected(&original)
+            },
+            Selection {
+                mode: InstallMode::Install,
+                ..selected(&original)
+            },
+        ];
+        for selection in replacements.iter().map(selected).chain(changed) {
+            let mut req = request();
+            let token = offer(&registry, &req);
+            req.allow_unverified = true;
+            let mut attempt = registry.begin(&req, Some(&token)).unwrap();
+            let err = attempt
+                .check(&registry, &req, selection)
+                .map(|_| downloads += 1)
+                .unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)));
+            assert!(attempt.offered.is_none());
+        }
+        assert_eq!(downloads, 0);
+    }
+
+    #[test]
+    fn stale_cross_item_or_unbound_approval_never_reaches_selection() {
+        let registry = Approvals::default();
+        let mut retry = request();
+        retry.allow_unverified = true;
+        for changed in [
+            InstallRequest {
+                app_id: "owner/b".into(),
+                ..retry.clone()
+            },
+            InstallRequest {
+                asset_name: Some("a.zip".into()),
+                ..retry.clone()
+            },
+            InstallRequest {
+                custom_install_dir: None,
+                ..retry.clone()
+            },
+            InstallRequest {
+                mode: InstallMode::Install,
+                ..retry.clone()
+            },
+            request(),
+        ] {
+            let token = offer(&registry, &request());
+            assert!(registry.begin(&changed, Some(&token)).is_err());
+        }
+        let stale = offer(&registry, &request());
+        let current = offer(&registry, &request());
+        assert_ne!(stale, current);
+        assert!(registry.begin(&retry, Some(&stale)).is_err());
+        assert!(registry.begin(&retry, None).is_err());
+        let expired = offer(&registry, &request());
+        registry
+            .0
+            .lock()
+            .unwrap()
+            .get_mut("owner/a")
+            .unwrap()
+            .issued_at -= Duration::from_secs(601);
+        assert!(registry.begin(&retry, Some(&expired)).is_err());
+    }
+}

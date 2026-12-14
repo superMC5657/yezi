@@ -49,7 +49,7 @@ mod unverified_gate_tests {
         opts.init_logger = false;
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
 
-        let detail = crate::models::AppDetail {
+        let mut detail = crate::models::AppDetail {
             core: crate::models::AppCore {
                 id: "acme/unverified".to_string(),
                 name: "Unverified".to_string(),
@@ -101,15 +101,16 @@ mod unverified_gate_tests {
             .save_app_detail("acme/unverified", &detail)
             .unwrap();
 
+        let mut request = crate::installer::InstallRequest {
+            app_id: "acme/unverified".to_string(),
+            asset_name: Some("app-setup.exe".to_string()),
+            custom_install_dir: None,
+            allow_unverified: false,
+            mode: crate::models::InstallMode::Install,
+        };
         let err = rt
             .installer()
-            .install_app(crate::installer::InstallRequest {
-                app_id: "acme/unverified".to_string(),
-                asset_name: Some("app-setup.exe".to_string()),
-                custom_install_dir: None,
-                allow_unverified: false,
-                mode: crate::models::InstallMode::Install,
-            })
+            .install_app(request.clone())
             .await
             .expect_err(
                 "install_app must reject asset missing checksum when allow_unverified=false",
@@ -125,5 +126,40 @@ mod unverified_gate_tests {
             crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
                 if app_id == "acme/unverified" && asset_name == "app-setup.exe"
         ));
+
+        let denied = rt
+            .installer()
+            .install_app_with_approval(request.clone(), None)
+            .await
+            .unwrap_err();
+        assert!(denied.error.is_unverified_checksum());
+        let token = denied.approval.unwrap();
+        assert_eq!(token.len(), 64);
+        detail.releases[0].size_bytes += 1;
+        detail.releases[0].download_url = "fixture:replaced".into();
+        rt.state
+            .db()
+            .unwrap()
+            .save_app_detail("acme/unverified", &detail)
+            .unwrap();
+        request.allow_unverified = true;
+        let stale = rt
+            .installer()
+            .install_app_with_approval(request.clone(), Some(token))
+            .await
+            .unwrap_err();
+        assert!(matches!(stale.error, crate::AppError::InvalidInput(_)));
+        assert!(stale.approval.is_none());
+        assert!(matches!(
+            rt.installer().install_app(request).await,
+            Err(crate::AppError::InvalidInput(_))
+        ));
+        assert!(rt.state.downloads.snapshot().is_empty());
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
