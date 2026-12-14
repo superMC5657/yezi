@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
 
+const token = 'a'.repeat(64);
+const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-approval:${token}`;
+
 const mocks = vi.hoisted(() => ({
   installApp: vi.fn(),
   downloadAsset: vi.fn(),
@@ -131,7 +134,7 @@ describe('useInstallState：安装流', () => {
 
   it(`D3 门禁：${UNVERIFIED_ASSET_MARKER} 前缀 → 挂起待确认，非失败态`, async () => {
     const { rendered, deps } = renderInstall();
-    mocks.installApp.mockRejectedValue(`${UNVERIFIED_ASSET_MARKER}acme/atlas`);
+    mocks.installApp.mockRejectedValue(gateError);
 
     await act(async () => {
       await expect(
@@ -371,7 +374,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
   it('命中无校验清单时暂停等待确认，确认后携带 allowUnverified=true 重试并完成', async () => {
     const { rendered } = renderInstall();
     mocks.installApp
-      .mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/unverified`)
+      .mockRejectedValueOnce(gateError)
       .mockResolvedValueOnce(makeInstalled('acme/unverified', { app_name: 'Unverified' }));
 
     let settled = false;
@@ -395,15 +398,15 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
 
     await expect(outcomePromise).resolves.toBe('installed');
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', undefined, undefined, true, 'install');
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', undefined, undefined, true, 'install', token);
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
   });
 
   it('取消无校验弹窗返回 cancelled 且不覆盖队列中下一款应用的确认弹窗', async () => {
     const { rendered } = renderInstall();
     mocks.installApp
-      .mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/first`)
-      .mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/second`)
+      .mockRejectedValueOnce(gateError)
+      .mockRejectedValueOnce(gateError)
       .mockResolvedValueOnce(makeInstalled('acme/second', { app_name: 'Second' }));
 
     const results: string[] = [];
@@ -588,7 +591,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
 
   it('命中 unverified-asset-required 时清理占位下载任务', async () => {
     const { rendered } = renderInstall();
-    mocks.installApp.mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/unverified`);
+    mocks.installApp.mockRejectedValueOnce(gateError);
 
     await act(async () => {
       await rendered.result.current.handleInstallApp('acme/unverified');
@@ -632,5 +635,55 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     } finally {
       window.removeEventListener('yezi:detail-cache-invalidate', listener);
     }
+  });
+});
+
+describe('单次确认仅绑定当前请求', () => {
+  it('显式资产与目录原样重试，不重复确认，重试失败不再询问', async () => {
+    const { rendered, deps } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(gateError).mockRejectedValueOnce('asset changed');
+    await act(async () => {
+      await rendered.result.current.handleInstallApp('acme/atlas', 'a.zip', '/target');
+    });
+    const confirm = rendered.result.current.confirmUnverifiedInstall;
+    await act(async () => {
+      confirm();
+      confirm();
+    });
+    expect(mocks.installApp.mock.calls).toEqual([
+      ['acme/atlas', 'a.zip', '/target', undefined, 'install'],
+      ['acme/atlas', 'a.zip', '/target', true, 'install', token],
+    ]);
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('asset changed'), 'error');
+    expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
+  });
+
+  it('拒绝缺失凭据的旧错误，不把布尔值视为授权', async () => {
+    const { rendered } = renderInstall();
+    const legacy = UNVERIFIED_ASSET_MARKER + 'fixture';
+    mocks.installApp.mockRejectedValueOnce(legacy);
+    await act(async () => {
+      await expect(rendered.result.current.handleBatchInstallApp('acme/a')).rejects.toBe(legacy);
+    });
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
+  });
+
+  it('合集卸载时解除全局等待，不覆盖待确认项，也不执行任何重试', async () => {
+    const { rendered } = renderInstall();
+    const batch = new AbortController();
+    mocks.installApp.mockRejectedValueOnce(gateError);
+    let result!: Promise<string>;
+    act(() => { result = rendered.result.current.handleBatchInstallApp('acme/a', batch.signal); });
+    await waitFor(() => expect(rendered.result.current.unverifiedInstallPrompt?.id).toBe('acme/a'));
+    const confirm = rendered.result.current.confirmUnverifiedInstall;
+    await act(async () => {
+      await expect(rendered.result.current.handleBatchUpdateApp('acme/b')).resolves.toBe('skipped');
+      batch.abort();
+      confirm();
+      await expect(result).resolves.toBe('cancelled');
+    });
+    expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
   });
 });

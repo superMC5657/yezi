@@ -8,7 +8,7 @@ import * as socialApi from './api/social';
 import { isTauri, tauriInvoke } from './api/client';
 
 export { isTauri, tauriInvoke };
-export { UNVERIFIED_ASSET_MARKER, DOWNLOAD_CANCELLED_MARKER, isCancelledDownloadError } from './api/installer';
+export { readInstallApproval, UNVERIFIED_ASSET_MARKER, DOWNLOAD_CANCELLED_MARKER, isCancelledDownloadError } from './api/installer';
 export type { ReadmeVariant };
 
 /** 分类页 / 最新入库页的后端分页结果。 */

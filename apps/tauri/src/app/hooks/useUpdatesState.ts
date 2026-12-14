@@ -52,6 +52,7 @@ export function useUpdatesState({
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const isUpdatingAllRef = useRef(false);
+  const mounted = useRef(true);
   const [updateCheckProgress, setUpdateCheckProgress] = useState<UpdateCheckProgressPayload | null>(null);
 
   const updatesRef = useLatestRef(updates);
@@ -62,6 +63,7 @@ export function useUpdatesState({
 
   // 初始加载快照 + 流式更新事件 + OAuth 切换重读 DB 快照
   useEffect(() => {
+    mounted.current = true;
     const ctx = newMountCtx();
     tauriApi
       .getUpdateRules()
@@ -121,6 +123,7 @@ export function useUpdatesState({
     listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
 
     return () => {
+      mounted.current = false;
       releaseMountCtx(ctx);
     };
   }, []);
@@ -276,13 +279,14 @@ export function useUpdatesState({
       const executor = installExecutorRef.current;
 
       for (const u of targets) {
+        if (!mounted.current) return;
         try {
           if (executor) {
             const outcome = await executor.batchApplyUpdate(u.app_id);
             if (outcome === 'installed') {
               updatedIds.add(normalizeId(u.app_id));
               successCount++;
-            } else if (outcome === 'cancelled') {
+            } else {
               failCount++;
             }
           } else {
@@ -303,6 +307,7 @@ export function useUpdatesState({
         }
       }
 
+      if (!mounted.current) return;
       setUpdates((prev) => prev.filter((u) => !updatedIds.has(normalizeId(u.app_id))));
       if (failCount === 0) {
         showToastRef.current(tRef.current('toast.batch_update_success', { count: successCount }), 'success');
@@ -314,7 +319,7 @@ export function useUpdatesState({
       }
     } finally {
       isUpdatingAllRef.current = false;
-      setIsUpdatingAll(false);
+      if (mounted.current) setIsUpdatingAll(false);
     }
   };
 

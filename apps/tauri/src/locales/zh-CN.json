@@ -1018,7 +1018,7 @@
     "rule_hidden": "已隐藏 {{id}}",
     "rule_unhidden": "已取消隐藏 {{id}}",
     "batch_update_success": "全部 {{count}} 款应用升级成功",
-    "batch_update_partial": "批量升级: {{success}} 成功 · {{fail}} 失败",
+    "batch_update_partial": "批量升级: {{success}} 成功 · {{fail}} 失败或跳过",
     "all_latest": "所有应用已是最新版本",
     "updates_found": "发现 {{count}} 个新版本",
     "check_failed": "检查更新失败: {{error}}",

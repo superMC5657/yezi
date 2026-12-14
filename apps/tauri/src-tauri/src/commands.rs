@@ -623,6 +623,7 @@ pub async fn install_app(
     custom_install_dir: Option<String>,
     allow_unverified: Option<bool>,
     mode: Option<String>,
+    approval: Option<String>,
 ) -> AppResult<InstalledApp> {
     let req = InstallRequest {
         app_id,
@@ -631,7 +632,13 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
-    services::install_app(&rt.state, req).await
+    services::install_app_with_approval(&rt.state, req, approval)
+        .await
+        .map_err(|failure| match failure.approval {
+            // 保留原有字符串错误前缀；确认标识独立于本地化文案。
+            Some(token) => AppError::new(format!("{}\ninstall-approval:{token}", failure.error)),
+            None => failure.error,
+        })
 }
 
 #[tauri::command]

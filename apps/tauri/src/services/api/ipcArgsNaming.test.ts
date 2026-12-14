@@ -112,6 +112,17 @@ describe('ipc args naming (camelCase)', () => {
     vi.restoreAllMocks();
   });
 
+  it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
+    const approval = 'a'.repeat(64);
+    await installer.installApp('acme/a', undefined, '/target', false, 'update');
+    await installer.installApp('acme/a', undefined, '/target', true, 'update', approval);
+    const args = { appId: 'acme/a', assetName: null, customInstallDir: '/target', mode: 'update' };
+    expect(captured).toEqual([
+      { cmd: 'install_app', args: { ...args, allowUnverified: false, approval: null } },
+      { cmd: 'install_app', args: { ...args, allowUnverified: true, approval } },
+    ]);
+  });
+
   it('分类/最新入库 allowedIds 原样透传（含空数组），省略时不带键；matched_ids 透出', async () => {
     vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd: string, args = {}) => {
       captured.push({ cmd, args: { ...(args as Record<string, unknown>) } });

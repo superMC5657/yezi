@@ -1018,7 +1018,7 @@
     "rule_hidden": "Hidden {{id}}",
     "rule_unhidden": "Unhidden {{id}}",
     "batch_update_success": "All {{count}} apps updated",
-    "batch_update_partial": "Batch update: {{success}} ok · {{fail}} failed",
+    "batch_update_partial": "Batch update: {{success}} ok · {{fail}} failed or skipped",
     "all_latest": "All apps are up to date",
     "updates_found": "Found {{count}} updates",
     "check_failed": "Failed to check for updates: {{error}}",
