@@ -494,6 +494,43 @@ describe('PendingView 回归（自动派生 canonical id + duplicate 警告 + �
     expect(onNotify).not.toHaveBeenCalledWith(expect.stringContaining('草稿已保存'), 'success');
   });
 
+  it('编辑保留扫描信息，归档复制为新 ID 不带入扫描信息', async () => {
+    const scan = { install_dirs: ['App'], publishers: ['Acme'], search_subdirs: ['bin'] };
+    const draft = draftEntry({ id: 'o/a' });
+    const archived = draftEntry({ id: 'o/b', archived: true });
+    Object.assign(draft.item, scan);
+    Object.assign(archived.item, scan);
+    const { backend } = await renderPending({ entries: [draft, archived] });
+    fireEvent.click(screen.getByText('o/a'));
+    fireEvent.change(screen.getByDisplayValue('Demo'), { target: { value: 'Edited' } });
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(backend.saveCustomApp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'o/a', name: 'Edited', ...scan }), 'edit',
+    ));
+    fireEvent.click(screen.getByText('归档'));
+    fireEvent.click(screen.getByText('o/b'));
+    fireEvent.click(screen.getByTestId('pending-duplicate'));
+    fireEvent.change(screen.getByDisplayValue('b'), { target: { value: 'copy' } });
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(backend.saveCustomApp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'o/copy', install_dirs: [], publishers: [], search_subdirs: [] }), 'create',
+    ));
+  });
+
+  it('新建时列表尚未看到的同名行由后端拒绝，保留表单', async () => {
+    const onNotify = vi.fn();
+    const { backend } = await renderPending({ onNotify });
+    backend.saveCustomApp.mockRejectedValueOnce(new Error('conflict'));
+    fireEvent.click(screen.getByText('新建草稿'));
+    const [owner, repo] = screen.getAllByPlaceholderText('rustdesk');
+    fireEvent.change(owner, { target: { value: 'Acme' } });
+    fireEvent.change(repo, { target: { value: 'Tool' } });
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('conflict'), 'error'));
+    expect(backend.saveCustomApp).toHaveBeenCalledWith(expect.objectContaining({ id: 'acme/tool' }), 'create');
+    expect(screen.getByDisplayValue('Tool')).toBeTruthy();
+  });
+
   it('旧 storage key 兼容迁移读（sectionPrefs）', async () => {
     await i18n.changeLanguage('zh-CN');
     window.localStorage.removeItem(PENDING_SECTION_PREFS_STORAGE_KEY);
@@ -1347,6 +1384,7 @@ describe("PendingView 草稿编辑直点收录进本地（自动落盘最新表�
         description: "全新修改后的中文简介",
         license: "Apache-2.0",
       }),
+      "edit",
     );
     expect(callOrder).toEqual(["save", "collect"]);
   });

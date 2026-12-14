@@ -329,6 +329,24 @@ impl CatalogService {
         db: &crate::db::Database,
         item: CatalogItem,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
+        self.persist_custom_draft(db, item, None)
+    }
+
+    pub fn write_custom_draft(
+        &self,
+        db: &crate::db::Database,
+        item: CatalogItem,
+        intent: crate::db::custom_apps::DraftWrite,
+    ) -> crate::AppResult<crate::db::CustomAppEntry> {
+        self.persist_custom_draft(db, item, Some(intent))
+    }
+
+    fn persist_custom_draft(
+        &self,
+        db: &crate::db::Database,
+        item: CatalogItem,
+        intent: Option<crate::db::custom_apps::DraftWrite>,
+    ) -> crate::AppResult<crate::db::CustomAppEntry> {
         use crate::db::custom_apps::{resolve_license_gate, validate_custom_item, ValidateMode};
         let canonical =
             validate_custom_item(&item, ValidateMode::DraftLenient, &resolve_license_gate())
@@ -336,7 +354,10 @@ impl CatalogService {
         let mut normalized = item;
         normalized.id = canonical;
         normalized.is_verified = false;
-        let entry = db.upsert_custom_app_payload(&normalized)?;
+        let entry = match intent {
+            Some(intent) => db.write_editor_payload(normalized, intent)?,
+            None => db.upsert_custom_app_payload(&normalized)?,
+        };
         if crate::db::custom_apps::is_local_library_status(&entry.status) {
             mark_icon_cycle_cataloged(db, &entry.item);
             let _ = db.purge_cataloged_repo_cards();

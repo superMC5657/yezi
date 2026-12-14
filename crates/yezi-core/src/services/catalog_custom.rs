@@ -2,6 +2,7 @@
 //! 草稿 `is_verified` 恒为 `false`；仅已收录条目允许进入 Issue 预填流程。
 
 use crate::config::LicenseGateConfig;
+pub use crate::db::custom_apps::DraftWrite;
 use crate::db::custom_apps::ValidateMode;
 use crate::db::CustomAppEntry;
 use crate::github::models::CatalogItem;
@@ -302,6 +303,16 @@ pub fn list_custom_apps(
 pub fn save_custom_app(state: &AppState, item: CatalogItem) -> crate::AppResult<CustomAppEntry> {
     let db = state.db().map_err(crate::AppError::from)?;
     state.catalog.save_custom_draft(&db, item)
+}
+
+/// 表单、移入收录使用显式意图；恢复仍走完整 payload 暂存。
+pub fn write_custom_draft(
+    state: &AppState,
+    item: CatalogItem,
+    intent: DraftWrite,
+) -> crate::AppResult<CustomAppEntry> {
+    let db = state.db().map_err(crate::AppError::from)?;
+    state.catalog.write_custom_draft(&db, item, intent)
 }
 
 /// 删除指定草稿或收录条目（返回是否命中）。

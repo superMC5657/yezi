@@ -42,6 +42,14 @@ pub const OFFICIAL_CATEGORIES: &[&str] = &[
     "games",
 ];
 
+/// 交互式写入意图；旧接口和备份恢复仍使用完整 payload 的 upsert。
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWrite {
+    Create,
+    Edit,
+}
+
 /// 草稿与收录校验档位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateMode {
@@ -224,6 +232,29 @@ impl Database {
         } else {
             Ok(None)
         }
+    }
+
+    /// 在同一个写事务内核对身份并落盘。创建不覆盖任何状态的条目；
+    /// 表单编辑保留数据库最新的扫描字段，避免旧快照覆盖。
+    pub fn write_editor_payload(
+        &self,
+        mut item: CatalogItem,
+        intent: DraftWrite,
+    ) -> crate::AppResult<CustomAppEntry> {
+        self.with_immediate_transaction(|| {
+            if let Some(existing) = self.get_custom_app(&item.id)? {
+                match intent {
+                    DraftWrite::Create => return Ok(None),
+                    DraftWrite::Edit => {
+                        item.install_dirs = existing.item.install_dirs;
+                        item.search_subdirs = existing.item.search_subdirs;
+                        item.publishers = existing.item.publishers;
+                    }
+                }
+            }
+            self.upsert_custom_app_payload(&item).map(Some)
+        })?
+        .ok_or_else(|| crate::AppError::new(format!("已存在相同 ID：{}", item.id)))
     }
 
     /// 草稿暂存（upsert）：新建行 `status=draft`；已存在行仅刷新 payload + updated_at，

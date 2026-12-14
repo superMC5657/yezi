@@ -461,6 +461,9 @@ pub fn duplicate_archived_as_draft(source: &CatalogItem) -> CatalogItem {
     copy.id = String::new();
     copy.owner = String::new();
     copy.repo = String::new();
+    copy.install_dirs.clear();
+    copy.search_subdirs.clear();
+    copy.publishers.clear();
     copy.added_at = None;
     copy.stars = 0;
     copy.forks = 0;

@@ -281,6 +281,14 @@ impl CustomAppsFacade {
         super::catalog_custom::save_custom_app(&self.state, item)
     }
 
+    pub fn write_custom_draft(
+        &self,
+        item: CatalogItem,
+        intent: super::DraftWrite,
+    ) -> AppResult<CustomAppEntry> {
+        super::catalog_custom::write_custom_draft(&self.state, item, intent)
+    }
+
     pub fn delete_custom_app(&self, id: &str) -> AppResult<bool> {
         super::catalog_custom::delete_custom_app(&self.state, id.to_string())
     }

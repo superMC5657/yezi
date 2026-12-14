@@ -46,10 +46,6 @@ function normalizeFormItem(f: DraftItem, text: TextBuffers): DraftItem {
     default_version: f.default_version.trim() || 'v0.1.0',
     aliases: splitCsv(text.aliases),
     platforms: splitCsv(text.platforms.toLowerCase()),
-    // 草稿即 catalog.json 单个应用 JSON：模板无 publishers/install_dirs/search_subdirs 时不出现，恒 []。
-    publishers: [],
-    install_dirs: [],
-    search_subdirs: [],
     identifiers: parseIdentifiersText(text.identifiers),
   };
 }
