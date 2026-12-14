@@ -1082,7 +1082,13 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
 
     cx.update(|cx| {
         store.update(cx, |s, cx| {
-            s.save_custom_app(item, cx);
+            s.write_draft(
+                item.clone(),
+                yezi_core::services::DraftWrite::Create,
+                false,
+                |_, _, _, _| true,
+                cx,
+            );
         });
     });
 
@@ -1097,7 +1103,13 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
 
     cx.update(|cx| {
         store.update(cx, |s, cx| {
-            s.collect_local_app("acme/custom-demo", cx);
+            s.write_draft(
+                item,
+                yezi_core::services::DraftWrite::Edit,
+                true,
+                |_, _, _, _| true,
+                cx,
+            );
         });
     });
 
