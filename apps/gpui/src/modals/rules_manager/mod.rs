@@ -356,8 +356,11 @@ impl RulesManagerModal {
         };
         let core = Arc::clone(&global.core);
         match core.social().restore_watch_notification(app_id) {
-            Ok(_) => {
+            Ok(restored) => {
                 self.app_store.update(cx, |s, cx| {
+                    if restored {
+                        s.watch_alert_restored(app_id);
+                    }
                     if let Ok(dismissed) = core.social().get_dismissed_watch_notifications() {
                         s.library.dismissed_watches = dismissed;
                     }

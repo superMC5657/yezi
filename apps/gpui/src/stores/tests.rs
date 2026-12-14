@@ -549,6 +549,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
+    core.social().watch_app("acme/watched").unwrap();
 
     // 写入一条已装记录与 cached_updates 供 `UpdateCheckFinished` 整表替换验证
     {
