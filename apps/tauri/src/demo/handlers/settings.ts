@@ -180,6 +180,10 @@ export function handleImportUserData(): ImportUserDataCounts {
     favorites_added: 0,
     watched_added: 0,
     settings_applied: 0,
+    custom_apps_restored: 0,
+    custom_apps_skipped: 0,
+    custom_apps_failed: 0,
+    custom_apps_invalid: false,
   };
 }
 

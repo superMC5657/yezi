@@ -242,3 +242,254 @@ fn test_import_backup_skips_malformed_ids_and_validates_settings_atomically() {
     assert!(fresh_db.get_favorites().unwrap().is_empty());
     assert!(fresh_db.get_watched_apps().unwrap().is_empty());
 }
+
+mod draft_restore {
+    use crate::github::models::CatalogItem;
+    use crate::models::ImportUserDataResult;
+    use crate::services::{export_backup_to, import_user_data, save_custom_app};
+    use crate::{db::Database, github::CatalogService, AppState};
+    use serde_json::{json, Value};
+
+    fn state(dir: &tempfile::TempDir, filename: &str) -> AppState {
+        AppState::test_with_dir(
+            Database::open(dir.path().join(filename)).unwrap(),
+            CatalogService::with_items(vec![]),
+            dir.path().to_path_buf(),
+        )
+    }
+
+    fn item(repo: &str, name: &str) -> CatalogItem {
+        serde_json::from_value(json!({
+            "id": format!("owner/{repo}"), "owner": "owner", "repo": repo,
+            "name": name, "icon": "", "icon_bg": "", "description": "description",
+            "category": "dev", "category_name": "开发工具", "aliases": [],
+            "default_version": "v1", "license": "MIT", "stars": 1, "forks": 0,
+            "is_verified": true, "homepage": "https://example.org", "platforms": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn v1_file_round_trip_replays_drafts_without_reviving_or_resetting_existing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = state(&dir, "source.db");
+        let target = state(&dir, "target.db");
+        for repo in ["new", "active", "retired", "excluded"] {
+            save_custom_app(&source, item(repo, "backup")).unwrap();
+        }
+        {
+            let db = source.db().unwrap();
+            db.retire_custom_apps_in_tx(&["owner/excluded".into()])
+                .unwrap();
+            db.add_favorite("owner/new", false).unwrap();
+            db.watch_app("owner/new", false).unwrap();
+            db.set_setting("theme", "dark").unwrap();
+            db.set_setting("github_token", "secret-pat").unwrap();
+            db.set_setting("github_oauth_token", "secret-oauth")
+                .unwrap();
+            db.set_ui_pref("test", "secret-pref").unwrap();
+        }
+        let path = export_backup_to(&source, &dir.path().join("backup.json")).unwrap();
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(!raw.contains("secret-"));
+        assert!(!raw.contains("owner/excluded"));
+        let backup: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(backup["version"], 1);
+        assert_eq!(backup["custom_apps"].as_array().unwrap().len(), 3);
+
+        for repo in ["active", "retired"] {
+            save_custom_app(&target, item(repo, "local")).unwrap();
+        }
+        let url = "https://example.org/issue";
+        {
+            let db = target.db().unwrap();
+            db.mark_custom_app_collected("owner/active").unwrap();
+            db.mark_custom_app_submitted("owner/active", url).unwrap();
+            db.retire_custom_apps_in_tx(&["owner/retired".into()])
+                .unwrap();
+            db.exec_write("UPDATE custom_apps SET created_at=1, updated_at=2", [])
+                .unwrap();
+        }
+        for added in [1, 0] {
+            let result = import_user_data(&target, raw.clone()).unwrap();
+            assert_eq!(
+                result,
+                ImportUserDataResult {
+                    favorites_added: added,
+                    watched_added: added,
+                    settings_applied: 2, // theme 与初始 watch_notify_frequency
+                    custom_apps_restored: 3,
+                    ..Default::default()
+                }
+            );
+            let db = target.db().unwrap();
+            assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+            assert_eq!(db.list_custom_apps(false).unwrap().len(), 2);
+            assert_eq!(db.list_custom_apps(true).unwrap().len(), 3);
+            let new = db.get_custom_app("owner/new").unwrap().unwrap();
+            assert_eq!(new.status, "draft");
+            for id in ["owner/active", "owner/retired"] {
+                let row = db.get_custom_app(id).unwrap().unwrap();
+                assert_eq!(row.item.name, "backup");
+                assert_eq!(row.created_at, 1);
+                assert!(row.updated_at > 2);
+                assert_eq!(row.archived, id == "owner/retired");
+                if id == "owner/active" {
+                    assert_eq!(row.status, "submitted");
+                    assert_eq!(row.pr_url.as_deref(), Some(url));
+                    assert_eq!(target.catalog.get_catalog_item(id).unwrap().name, "backup");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tauri_backup_matches_shared_partial_result_and_writes_each_draft_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = state(&dir, "tauri.db");
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/backup-v1.json"))
+                .unwrap();
+        let mut backup = fixture["backup"].clone();
+        backup["custom_apps"].as_array_mut().unwrap().extend(
+            fixture["invalid_entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned(),
+        );
+        target
+            .db()
+            .unwrap()
+            .exec_write(
+                "CREATE TRIGGER reject_duplicate BEFORE UPDATE ON custom_apps
+            BEGIN SELECT RAISE(ABORT, 'duplicate save'); END",
+                [],
+            )
+            .unwrap();
+        let result = import_user_data(&target, backup.to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            fixture["partial_result"]
+        );
+        let db = target.db().unwrap();
+        assert_eq!(db.list_custom_apps(true).unwrap().len(), 1);
+        assert_eq!(
+            db.get_setting("showCustom").unwrap().as_deref(),
+            Some("false")
+        );
+    }
+
+    #[test]
+    fn mixed_rows_report_skips_rejections_and_sql_failures_and_continue_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = state(&dir, "mixed.db");
+        {
+            let db = target.db().unwrap();
+            db.set_setting("github_oauth_token", "local").unwrap();
+            db.exec_write(
+                "CREATE TRIGGER reject_one BEFORE INSERT ON custom_apps
+                WHEN NEW.id = 'owner/blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+                [],
+            )
+            .unwrap();
+        }
+        let mut bad = item("bad", "bad");
+        bad.owner = "mismatch".into();
+        let mut last = item("app", "last");
+        last.license.clear(); // 暂存档不要求协议。
+        let payload = json!({
+            "version": 1, "favorites": ["owner/app"],
+            "settings": {"theme": "light", "github_token": "ignore", "github_oauth_token": "ignore"},
+            "custom_apps": [
+                {"id": "owner/app", "item": item("app", "first")},
+                null, {"item": last}, {"id":" ", "item":last}, {"id":"x"}, {"id":"x", "item":{}},
+                {"id": "owner/bad", "item": bad},
+                {"id": "owner/blocked", "item": item("blocked", "blocked")},
+                {"id": "owner/app", "item": last, "status":"submitted", "archived": true}
+            ]
+        });
+        let result = import_user_data(&target, payload.to_string()).unwrap();
+        assert_eq!(
+            result,
+            ImportUserDataResult {
+                favorites_added: 1,
+                settings_applied: 1,
+                custom_apps_restored: 2,
+                custom_apps_skipped: 5,
+                custom_apps_failed: 2,
+                ..Default::default()
+            }
+        );
+        let db = target.db().unwrap();
+        assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("light"));
+        assert_eq!(
+            db.get_setting("github_oauth_token").unwrap().as_deref(),
+            Some("local")
+        );
+        assert_eq!(db.get_setting("github_token").unwrap(), None);
+        assert_eq!(db.list_custom_apps(true).unwrap().len(), 1);
+        let row = db.get_custom_app("owner/app").unwrap().unwrap();
+        assert_eq!(row.item.name, "last");
+        assert!(!row.item.is_verified);
+        assert_eq!(row.status, "draft");
+        assert!(!row.archived);
+    }
+
+    #[test]
+    fn absent_drafts_are_compatible_but_malformed_sections_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = state(&dir, "legacy.db");
+        let old_result: ImportUserDataResult = serde_json::from_value(json!({
+            "favorites_added": 0, "watched_added": 0, "settings_applied": 0
+        }))
+        .unwrap();
+        for backup in [json!({"version":1}), json!({"version":1,"custom_apps":[]})] {
+            assert_eq!(
+                import_user_data(&target, backup.to_string()).unwrap(),
+                old_result
+            );
+        }
+        for invalid in [json!({}), Value::Null, json!(false)] {
+            let raw = json!({"version":1, "custom_apps":invalid, "settings":{"theme":"light"}});
+            let result = import_user_data(&target, raw.to_string()).unwrap();
+            assert_eq!(
+                result,
+                ImportUserDataResult {
+                    settings_applied: 1,
+                    custom_apps_invalid: true,
+                    ..Default::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_or_rolled_back_main_import_cannot_write_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = state(&dir, "reject.db");
+        target
+            .db()
+            .unwrap()
+            .exec_write(
+                "CREATE TRIGGER reject_setting BEFORE INSERT ON user_settings
+            WHEN NEW.key = 'theme' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+                [],
+            )
+            .unwrap();
+        for settings in [
+            json!({"active_mirror":"http://evil.local"}),
+            json!({"theme":"dark"}),
+        ] {
+            let payload = json!({
+                "version":1, "favorites":["owner/app"], "watched":["owner/app"], "settings":settings,
+                "custom_apps":[{"id":"owner/app","item":item("app", "test")}]
+            });
+            assert!(import_user_data(&target, payload.to_string()).is_err());
+            let db = target.db().unwrap();
+            assert!(db.get_favorites().unwrap().is_empty());
+            assert!(db.get_watched_apps().unwrap().is_empty());
+            assert!(db.list_custom_apps(true).unwrap().is_empty());
+        }
+    }
+}

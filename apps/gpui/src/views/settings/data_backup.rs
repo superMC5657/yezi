@@ -18,6 +18,7 @@ use gpui::{
 use gpui_component::h_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
+use yezi_core::models::ImportUserDataResult;
 use yezi_core::z_log::{export_log_bundle, log_dir};
 
 pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
@@ -46,6 +47,52 @@ enum BusyAction {
     ExportBackup,
     ImportBackup,
     ExportLogs,
+}
+
+fn import_notice(locale: Locale, summary: &ImportUserDataResult) -> (String, NoticeTone) {
+    let partial = summary.custom_apps_invalid
+        || summary.custom_apps_skipped > 0
+        || summary.custom_apps_failed > 0;
+    let (key, tone) = if partial {
+        ("backup.import_partial", NoticeTone::Warning)
+    } else {
+        ("backup.import_success", NoticeTone::Success)
+    };
+    let settings = if summary.settings_applied > 0 {
+        t(locale, "backup.settings_applied")
+    } else {
+        t(locale, "backup.settings_unchanged")
+    };
+    let mut message = t_args(
+        locale,
+        key,
+        &[
+            ("fav", &summary.favorites_added.to_string()),
+            ("watch", &summary.watched_added.to_string()),
+            ("settings", settings),
+        ],
+    );
+    if summary.custom_apps_invalid {
+        message.push_str(t(locale, "backup.custom_invalid"));
+    } else if partial {
+        message.push_str(&t_args(
+            locale,
+            "backup.custom_partial",
+            &[
+                ("restored", &summary.custom_apps_restored.to_string()),
+                ("skipped", &summary.custom_apps_skipped.to_string()),
+                ("failed", &summary.custom_apps_failed.to_string()),
+            ],
+        ));
+    } else if summary.custom_apps_restored > 0 {
+        let restored = summary.custom_apps_restored.to_string();
+        message.push_str(&t_args(
+            locale,
+            "backup.custom_suffix",
+            &[("restored", &restored), ("total", &restored)],
+        ));
+    }
+    (message, tone)
 }
 
 pub struct DataBackupSection {
@@ -265,28 +312,8 @@ impl DataBackupSection {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(summary) => {
-                        let fav_s = summary.favorites_added.to_string();
-                        let watch_s = summary.watched_added.to_string();
-                        let settings_label = if summary.settings_applied > 0 {
-                            t(locale, "backup.settings_applied")
-                        } else {
-                            t(locale, "backup.settings_unchanged")
-                        };
-                        this.notice.update(cx, |n, cx| {
-                            n.show(
-                                t_args(
-                                    locale,
-                                    "backup.import_success",
-                                    &[
-                                        ("fav", fav_s.as_str()),
-                                        ("watch", watch_s.as_str()),
-                                        ("settings", settings_label),
-                                    ],
-                                ),
-                                NoticeTone::Success,
-                                cx,
-                            )
-                        });
+                        let (message, tone) = import_notice(locale, &summary);
+                        this.notice.update(cx, |n, cx| n.show(message, tone, cx));
                         this.app_store.update(cx, |s, cx| {
                             s.reload_catalog_and_custom(cx);
                             s.trigger_app_event(AppEvent::DataImported, cx);
@@ -516,7 +543,57 @@ impl Render for DataBackupSection {
 
 #[cfg(test)]
 mod tests {
+    use super::{import_notice, ImportUserDataResult, Locale, NoticeTone};
     use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+
+    #[tokio::test]
+    async fn tauri_fixture_restores_once_and_reports_partial_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        let core = CoreRuntime::bootstrap(opts).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../tests/fixtures/backup-v1.json"))
+                .unwrap();
+        let mut backup = fixture["backup"].clone();
+        backup["custom_apps"].as_array_mut().unwrap().extend(
+            fixture["invalid_entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned(),
+        );
+        let result = core.social().import_user_data(&backup.to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            fixture["partial_result"]
+        );
+        let (message, tone) = import_notice(Locale::ZhCn, &result);
+        assert_eq!(tone, NoticeTone::Warning);
+        assert!(message.contains("部分导入"));
+        assert!(message.contains("已恢复 1 · 格式错误跳过 1 · 保存失败 1"));
+        let (message, tone) = import_notice(Locale::EnUs, &result);
+        assert_eq!(tone, NoticeTone::Warning);
+        assert!(message.contains("1 restored · 1 invalid and skipped · 1 failed to save"));
+    }
+
+    #[test]
+    fn import_feedback_distinguishes_legacy_complete_and_invalid_sections() {
+        let mut summary = ImportUserDataResult::default();
+        let (text, tone) = import_notice(Locale::EnUs, &summary);
+        assert_eq!(tone, NoticeTone::Success);
+        assert!(!text.contains("drafts"));
+        summary.custom_apps_invalid = true;
+        let (text, tone) = import_notice(Locale::EnUs, &summary);
+        assert_eq!(tone, NoticeTone::Warning);
+        assert!(text.contains("invalid draft list"));
+        summary.custom_apps_invalid = false;
+        summary.custom_apps_restored = 2;
+        let (text, tone) = import_notice(Locale::EnUs, &summary);
+        assert_eq!(tone, NoticeTone::Success);
+        assert!(text.contains("drafts 2/2"));
+    }
 
     #[tokio::test]
     async fn exported_backup_excludes_github_oauth_token_and_ui_prefs() {

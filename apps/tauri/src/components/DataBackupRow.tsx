@@ -12,7 +12,7 @@ import type { TFunction } from 'i18next';
 import { tauriApi } from '../services/api';
 import { InstalledApp, UserDataBackup, UserDataBackupSettings } from '../types';
 import { InlineNotice } from './InlineNotice';
-import { useFeedbackState } from './useFeedbackState';
+import { type FeedbackEntry, useFeedbackState } from './useFeedbackState';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -77,7 +77,7 @@ const buildBackupSettings = (
   return base;
 };
 
-/** 备份中的草稿 payload（CustomAppEntry 最小子集；恢复经 saveCustomApp 逐条 upsert）。 */
+/** 备份中的草稿 payload（CustomAppEntry 最小子集；由核心服务逐条恢复）。 */
 interface BackupCustomAppItem {
   id: string;
   item: Record<string, unknown>;
@@ -106,26 +106,6 @@ export const buildUserDataBackup = (
   return backup;
 };
 
-/** 从备份 JSON 中提取合法草稿条目（id 非空且 item 为对象）。 */
-function parseBackupCustomApps(json: string): BackupCustomAppItem[] {
-  try {
-    const raw = JSON.parse(json) as { custom_apps?: unknown };
-    if (!Array.isArray(raw.custom_apps)) return [];
-    const out: BackupCustomAppItem[] = [];
-    for (const v of raw.custom_apps) {
-      if (!v || typeof v !== 'object') continue;
-      const rec = v as Record<string, unknown>;
-      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-      const item = rec.item;
-      if (!id || !item || typeof item !== 'object') continue;
-      out.push({ id, item: item as Record<string, unknown> });
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
 export async function exportInstalledAppsBackup(t: TFunction): Promise<string | null> {
   const apps: InstalledApp[] = await tauriApi.getInstalledApps().catch(() => [] as InstalledApp[]);
   if (apps.length === 0) {
@@ -151,7 +131,7 @@ export async function exportUserDataBackup(t: TFunction): Promise<string | null>
     tauriApi.getSettings().catch(() => ({} as Record<string, string>)),
     tauriApi.listCustomApps(false).catch(() => [] as { id: string; item: unknown }[]),
   ]);
-  // 备份含草稿：未归档 custom_apps 随备份走（id + item 最小子集，恢复经 saveCustomApp）。
+  // 备份含草稿：未归档 custom_apps 随备份走（id + item 最小子集）。
   const customApps: BackupCustomAppItem[] = Array.isArray(customEntries)
     ? customEntries
         .filter((e) => e && typeof e.id === 'string' && e.id.trim() && e.item)
@@ -173,35 +153,33 @@ export async function exportUserDataBackup(t: TFunction): Promise<string | null>
   return t('backup.export_success', { fav: favorites.length, watch: watched.length, path });
 }
 
-async function importUserDataBackup(file: File, t: TFunction): Promise<string> {
-  const text = await file.text();
-  const counts = await tauriApi.importUserData(text);
-  // 备份含草稿恢复：custom_apps 经 saveCustomApp 逐条 upsert（best-effort，不阻塞主导入）。
-  const customs = parseBackupCustomApps(text);
-  let customRestored = 0;
-  for (const c of customs) {
-    try {
-      await tauriApi.saveCustomApp(c.item as never);
-      customRestored += 1;
-    } catch {
-      // 单条脏写跳过（后端校验拒绝），继续恢复其余
-    }
-  }
-  if (customs.length > 0) {
+async function importUserDataBackup(file: File, t: TFunction): Promise<FeedbackEntry> {
+  const counts = await tauriApi.importUserData(await file.text());
+  const {
+    custom_apps_restored: restored = 0,
+    custom_apps_skipped: skipped = 0,
+    custom_apps_failed: failed = 0,
+    custom_apps_invalid: invalid = false,
+  } = counts;
+  if (restored > 0) {
     window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
   }
-  const settingsStatus = counts.settings_applied ? t('backup.settings_applied') : t('backup.settings_unchanged');
-  const baseMsg = t('backup.import_success', {
+  window.dispatchEvent(new CustomEvent('yezi:data-imported'));
+
+  const partial = invalid || skipped > 0 || failed > 0;
+  let text = t(partial ? 'backup.import_partial' : 'backup.import_success', {
     fav: counts.favorites_added,
     watch: counts.watched_added,
-    settings: settingsStatus,
+    settings: counts.settings_applied ? t('backup.settings_applied') : t('backup.settings_unchanged'),
   });
-  const msg =
-    customs.length > 0
-      ? `${baseMsg}${t('backup.custom_suffix', { restored: customRestored, total: customs.length })}`
-      : baseMsg;
-  window.dispatchEvent(new CustomEvent('yezi:data-imported'));
-  return msg;
+  if (invalid) {
+    text += t('backup.custom_invalid');
+  } else if (partial) {
+    text += t('backup.custom_partial', { restored, skipped, failed });
+  } else if (restored > 0) {
+    text += t('backup.custom_suffix', { restored, total: restored });
+  }
+  return { text, tone: partial ? 'warning' : 'success' };
 }
 
 export async function exportDiagnosticLogs(t: TFunction): Promise<string | null> {
@@ -226,12 +204,12 @@ interface DataBackupRowProps {
 export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0 }) => {
   const { t } = useTranslation();
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const { feedback, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
+  const { feedback, show, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const runAction = async (
     key: BusyAction,
-    task: () => Promise<string | null>,
+    task: () => Promise<string | FeedbackEntry | null>,
     failKey: FailI18nKey,
     cleanup?: () => void,
   ) => {
@@ -239,8 +217,10 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     setBusyAction(key);
     try {
       const msg = await task();
-      if (msg) {
+      if (typeof msg === 'string') {
         showSuccess(msg);
+      } else if (msg) {
+        show(msg.text, msg.tone);
       }
     } catch (e) {
       showError(t(failKey, { error: String(e) }));

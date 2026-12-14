@@ -157,6 +157,9 @@
     "import_success": "Import complete: Favorites +{{fav}} · Watched +{{watch}} · Settings {{settings}}",
     "settings_applied": "applied",
     "settings_unchanged": "unchanged",
+    "import_partial": "Partial import: Favorites +{{fav}} · Watched +{{watch}} · Settings {{settings}}",
+    "custom_partial": " (drafts: {{restored}} restored · {{skipped}} invalid and skipped · {{failed}} failed to save)",
+    "custom_invalid": " (invalid draft list; no drafts restored)",
     "custom_suffix": " (drafts {{restored}}/{{total}})",
     "import_failed": "Failed to import backup: {{error}}"
   },

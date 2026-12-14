@@ -1,5 +1,9 @@
+import { createElement } from 'react';
+import { fireEvent, render } from '@testing-library/react';
+import fixture from '../../../../tests/fixtures/backup-v1.json';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DataBackupRow,
   buildUserDataBackup,
   exportInstalledAppsBackup,
   exportUserDataBackup,
@@ -144,6 +148,52 @@ describe('DataBackupRow backup schema', () => {
       listCustomSpy.mockRestore();
       exportFileSpy.mockRestore();
       exportLogSpy.mockRestore();
+    }
+  });
+});
+
+describe('DataBackupRow shared draft restore', () => {
+  it('sends the v1 export to core once and displays its partial result without saving again', async () => {
+    const backup = buildUserDataBackup(
+      fixture.backup.favorites,
+      fixture.backup.watched,
+      { theme: 'dark', detail_cache_ttl_minutes: '60', show_custom: 'false' },
+      fixture.backup.custom_apps,
+    );
+    expect(JSON.parse(JSON.stringify(backup))).toEqual(fixture.backup);
+    const text = JSON.stringify({
+      ...backup,
+      custom_apps: [...fixture.backup.custom_apps, ...fixture.invalid_entries],
+    });
+    const restore = vi.spyOn(tauriApi, 'importUserData').mockResolvedValue(fixture.partial_result);
+    const save = vi.spyOn(tauriApi, 'saveCustomApp').mockRejectedValue(new Error('duplicate'));
+    const draftsChanged = vi.fn();
+    const imported = vi.fn();
+    window.addEventListener('yezi:custom-apps-changed', draftsChanged);
+    window.addEventListener('yezi:data-imported', imported);
+    const previous = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    const view = render(createElement(DataBackupRow));
+    try {
+      fireEvent.change(view.container.querySelector('input[type=file]')!, {
+        target: { files: [{ text: async () => text }] },
+      });
+      const notice = await view.findByRole('status');
+      expect(notice.classList.contains('is-warning')).toBe(true);
+      expect(notice.textContent).toContain('部分导入');
+      expect(notice.textContent).toContain('已恢复 1 · 格式错误跳过 1 · 保存失败 1');
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(restore).toHaveBeenCalledWith(text);
+      expect(save).not.toHaveBeenCalled();
+      expect(draftsChanged).toHaveBeenCalledTimes(1);
+      expect(imported).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      window.removeEventListener('yezi:custom-apps-changed', draftsChanged);
+      window.removeEventListener('yezi:data-imported', imported);
+      restore.mockRestore();
+      save.mockRestore();
+      await i18n.changeLanguage(previous);
     }
   });
 });

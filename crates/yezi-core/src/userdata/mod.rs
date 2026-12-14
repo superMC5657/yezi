@@ -1,4 +1,4 @@
-//! 用户数据备份导入：校验、允许合入白名单与单事务 SQLite 合入。
+//! 用户数据备份：收藏、关注与白名单设置原子合入，草稿在主事务提交后逐条恢复。
 
 #[cfg(test)]
 mod tests;
@@ -25,8 +25,8 @@ pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "showCustom",
 ];
 
-#[derive(Debug, Serialize)]
-struct ExportCustomAppItem {
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupCustomAppItem {
     id: String,
     item: crate::github::models::CatalogItem,
 }
@@ -38,7 +38,7 @@ struct ExportBackupPayload {
     watched: Vec<String>,
     settings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    custom_apps: Vec<ExportCustomAppItem>,
+    custom_apps: Vec<BackupCustomAppItem>,
 }
 
 /// 组装用户数据备份 JSON（`version: 1`）：仅包含收藏、关注、白名单设置项与未归档自维护条目；
@@ -51,18 +51,18 @@ pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String
         .into_iter()
         .map(|w| w.app_id)
         .collect();
-    let all_settings = db.get_all_settings().map_err(|e| e.to_string())?;
     let mut settings = BTreeMap::new();
-    for (k, v) in all_settings {
-        if IMPORT_SETTINGS_ALLOWLIST.contains(&k.as_str()) && !v.trim().is_empty() {
-            settings.insert(k, v);
+    for &key in IMPORT_SETTINGS_ALLOWLIST {
+        let value = db.get_setting(key).map_err(|e| e.to_string())?;
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            settings.insert(key.to_string(), value);
         }
     }
-    let custom_apps: Vec<ExportCustomAppItem> = db
+    let custom_apps: Vec<BackupCustomAppItem> = db
         .list_custom_apps(false)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|entry| ExportCustomAppItem {
+        .map(|entry| BackupCustomAppItem {
             id: entry.id,
             item: entry.item,
         })
@@ -106,6 +106,12 @@ struct ImportPayload {
     watched: Vec<serde_json::Value>,
     #[serde(default)]
     settings: HashMap<String, serde_json::Value>,
+    #[serde(default = "empty_custom_apps")]
+    custom_apps: serde_json::Value,
+}
+
+fn empty_custom_apps() -> serde_json::Value {
+    serde_json::Value::Array(Vec::new())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,11 +126,16 @@ pub struct ImportPlan {
 pub(crate) struct ImportSideEffects {
     pub active_mirror: Option<String>,
     pub launch_on_startup: Option<bool>,
+    pub custom_apps: Vec<serde_json::Value>,
 }
 
 /// 解析并清洗导入 JSON（纯函数）：版本必须为 1；非法或无法归一的 ID 与非白名单
 /// 设置项直接丢弃；`settings` 值统一转字符串。
 pub fn parse_import_payload(json: &str) -> Result<ImportPlan, String> {
+    parse_backup(json).map(|(plan, _)| plan)
+}
+
+fn parse_backup(json: &str) -> Result<(ImportPlan, serde_json::Value), String> {
     let payload: ImportPayload =
         serde_json::from_str(json).map_err(|e| format!("导入数据不是有效的 JSON: {}", e))?;
     if payload.version != 1 {
@@ -167,11 +178,12 @@ pub fn parse_import_payload(json: &str) -> Result<ImportPlan, String> {
         }
     }
 
-    Ok(ImportPlan {
+    let plan = ImportPlan {
         favorites: clean_ids(&payload.favorites),
         watched: clean_ids(&payload.watched),
         settings,
-    })
+    };
+    Ok((plan, payload.custom_apps))
 }
 
 /// 解析、校验并在单事务内合并导入用户备份数据（fail-fast，任一设置项校验失败或写入失败整体回滚），
@@ -181,13 +193,13 @@ pub(crate) fn import_backup_with_effects(
     is_cataloged: impl Fn(&str) -> bool,
     json: &str,
 ) -> Result<(crate::models::ImportUserDataResult, ImportSideEffects), String> {
-    let plan = parse_import_payload(json)?;
+    let (plan, custom_apps) = parse_backup(json)?;
     for (key, value) in &plan.settings {
         crate::services::settings::validate_setting_value(key, value)?;
     }
 
     let mut effects = ImportSideEffects::default();
-    let result = db
+    let mut result = db
         .with_immediate_transaction(|| {
             let mut favorites_added = 0usize;
             let mut watched_added = 0usize;
@@ -218,8 +230,25 @@ pub(crate) fn import_backup_with_effects(
                 favorites_added,
                 watched_added,
                 settings_applied,
+                ..Default::default()
             })
         })
         .map_err(|e| e.to_string())?;
+    match custom_apps {
+        serde_json::Value::Array(entries) => effects.custom_apps = entries,
+        _ => result.custom_apps_invalid = true,
+    }
     Ok((result, effects))
+}
+
+/// v1 外层 id 是非空标记，写入键与校验均由 item 决定。
+pub(crate) fn parse_backup_draft(
+    entry: serde_json::Value,
+) -> Option<crate::github::models::CatalogItem> {
+    // serde 也接受按字段顺序排列的数组，v1 只接受对象。
+    if !entry.get("item")?.is_object() {
+        return None;
+    }
+    let draft = serde_json::from_value::<BackupCustomAppItem>(entry).ok()?;
+    (!draft.id.trim().is_empty()).then_some(draft.item)
 }
