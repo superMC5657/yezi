@@ -268,6 +268,25 @@ describe('useWatchState：关注检查快照', () => {
     expect(showToast).toHaveBeenCalledTimes(1);
   });
 
+  it('已读请求迟到时仅移除提交时的版本，保留期间到达的推送', async () => {
+    const dismiss = delayed<boolean>();
+    mocks.dismissWatchNotification.mockReturnValueOnce(dismiss.promise);
+    const { rendered: { result }, showToast } = renderWatch();
+    await flush();
+    const newTag = { app_id: 'gh:ORG/A', version: 'rolling-2028' };
+    const request = result.current.handleDismissWatchNotification(a.app_id);
+    expect(mocks.dismissWatchNotification).toHaveBeenCalledExactlyOnceWith(a.app_id);
+    act(() => subs.emit(newTag));
+    expect(result.current.watchNotifications).toEqual([newTag, b]);
+    await act(async () => {
+      dismiss.resolve(true);
+      await request;
+      subs.emit(a);
+    });
+    expect(result.current.watchNotifications).toEqual([newTag, b]);
+    expect(showToast).toHaveBeenCalledTimes(1);
+  });
+
   it('关注集未加载时也接收推送；失败检查可重试，失败操作不阻止快照替换', async () => {
     const apps = delayed<{ app_id: string }[]>();
     mocks.getWatchedApps.mockReturnValueOnce(apps.promise);

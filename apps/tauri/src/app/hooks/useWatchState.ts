@@ -219,9 +219,14 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         showToastRef.current(tRef.current('toast.watch_failed', { error: String(e) }), 'error');
         return;
       }
-      if (dismissed) rememberDismissed(key, dismissed.version);
       noteChange(key);
-      commitPending(pendingRef.current.filter((n) => normalizeId(n.app_id) !== key));
+      if (dismissed) {
+        rememberDismissed(key, dismissed.version);
+        // 已读回包可能晚于新版本推送，只移除发起操作时的提醒。
+        commitPending(pendingRef.current.filter(
+          (n) => normalizeId(n.app_id) !== key || n.version !== dismissed.version,
+        ));
+      }
       void refreshDismissedWatches();
     },
     [commitPending, noteChange, refreshDismissedWatches, rememberDismissed],
