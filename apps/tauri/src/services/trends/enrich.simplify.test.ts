@@ -13,7 +13,7 @@ import {
   TREND_ENRICH_CACHE_TTL_MS,
 } from './enrich';
 import { tauriApi } from '../api';
-import { makeEnrichedApp, makeTrendRepo } from '../../views/test-utils/trendFixture';
+import { makeEnrichedApp, makeFreshTrendCard, makeTrendRepo } from '../../views/test-utils/trendFixture';
 
 const HOUR_MS = 3600 * 1000;
 
@@ -63,7 +63,7 @@ describe('takeFreshEnrichEntry 分支', () => {
     vi.spyOn(Date, 'now').mockReturnValue(staleNow);
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
       rs.map((r) => ({
-        ...makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
+        ...makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
         icon: '',
         description: 'new',
       })),
@@ -86,7 +86,7 @@ describe('takeFreshEnrichEntry 分支', () => {
     expect(takeFreshEnrichEntry('acme/atlas', t0 - 1000, false)).toBe(false);
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
       rs.map((r) => ({
-        ...makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
+        ...makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
         icon: '',
       })),
     );
@@ -135,7 +135,7 @@ describe('enrichTrendRepos forceRefresh', () => {
     });
     const backend = vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs, force) =>
       rs.map((r) => ({
-        ...makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
+        ...makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
         description: `fresh-force-${String(force)}`,
       })),
     );
@@ -152,7 +152,7 @@ describe('enrichTrendRepos forceRefresh', () => {
     });
     const spy = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
-      .mockImplementation(async (rs) => rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })));
+      .mockImplementation(async (rs) => rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })));
     const out = await enrichTrendRepos([makeTrendRepo({ id: 'acme/atlas' })]);
     expect(spy).not.toHaveBeenCalled();
     expect(out.get('acme/atlas')?.description).toBe('old');
@@ -161,7 +161,7 @@ describe('enrichTrendRepos forceRefresh', () => {
   it('透传 board 参数至 tauriApi.enrichTrendRepos 以支持跨榜 stale-board 门控', async () => {
     const backend = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
-      .mockImplementation(async (rs) => rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })));
+      .mockImplementation(async (rs) => rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })));
     const repos = [makeTrendRepo({ id: 'acme/atlas' })];
     await enrichTrendRepos(repos, { forceRefresh: false, board: 'monthly' });
     expect(backend).toHaveBeenCalledTimes(1);
@@ -273,7 +273,7 @@ describe('mergeIconSticky 单口', () => {
 
   it('批量 data: 注入 M1 直显，且富卡剥离 data: 为空串后存入 trendEnrichCache（不丢富卡）', async () => {
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
-      rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, icon: 'data:image/png;base64,xx' })),
+      rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, icon: 'data:image/png;base64,xx' })),
     );
     const out = await enrichTrendRepos([makeTrendRepo({ id: 'acme/atlas' })]);
     expect(out.get('acme/atlas')?.icon.startsWith('data:')).toBe(true);

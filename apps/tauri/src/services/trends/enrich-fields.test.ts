@@ -14,7 +14,7 @@ import {
   upsertRepoCardFromDetail,
 } from './enrich';
 import { tauriApi } from '../api';
-import { makeEnrichedApp, makeTrendRepo } from '../../views/test-utils/trendFixture';
+import { makeEnrichedApp, makeFreshTrendCard, makeTrendRepo } from '../../views/test-utils/trendFixture';
 import type { AppDetail } from '../../types';
 
 const HOUR_MS = 3600 * 1000;
@@ -66,10 +66,27 @@ describe('per-field TTL：icon sticky / summary 12h（仅具平台）', () => {
     });
     const spy = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
-      .mockImplementation(async (rs) => rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })));
+      .mockImplementation(async (rs) => rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })));
     const out = await enrichTrendRepos([makeTrendRepo({ id: 'acme/atlas' })]);
     expect(spy).not.toHaveBeenCalled();
     expect(out.get('acme/atlas')?.description).toBe('old');
+  });
+
+  it('降级回包有内容但不补写时间；0、过期、旧版缺字段均保持可再次刷新', async () => {
+    const now = 1_700_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    const repos = ['acme/atlas', 'acme/beacon', 'acme/comet'].map((id) => makeTrendRepo({ id }));
+    const reply = [
+      { ...makeEnrichedApp({ id: 'acme/atlas' }), updated_at: 0 },
+      { ...makeEnrichedApp({ id: 'acme/beacon' }), updated_at: now - 43_200 },
+      makeEnrichedApp({ id: 'acme/comet' }),
+    ];
+    const spy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue(reply);
+    const first = await enrichTrendRepos(repos);
+    expect([...first.keys()]).toEqual(repos.map(({ id }) => id));
+    expect(snapshotTrendEnrichCache()).toEqual({});
+    await enrichTrendRepos(repos);
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 
   it('stale summary 重拉，fresh icon 粘性保留（out 与内存一致）', async () => {
@@ -87,7 +104,7 @@ describe('per-field TTL：icon sticky / summary 12h（仅具平台）', () => {
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockImplementation(async (rs) =>
         rs.map((r) => ({
-          ...makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
+          ...makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] }),
           icon: '',
           description: 'new desc',
         })),
@@ -115,7 +132,7 @@ describe('loading 永不持久化', () => {
     const spy = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockImplementation(async (rs) =>
-        rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: [] })),
+        rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: [] })),
       );
     const repos = [makeTrendRepo({ id: 'acme/atlas' })];
     const first = await enrichTrendRepos(repos);
@@ -130,7 +147,7 @@ describe('loading 永不持久化', () => {
 
   it('详情治愈后命中（具平台进缓存，不再重拉）', async () => {
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
-      rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: [] })),
+      rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: [] })),
     );
     const repos = [makeTrendRepo({ id: 'acme/atlas' })];
     const loadingOut = await enrichTrendRepos(repos);
@@ -141,7 +158,7 @@ describe('loading 永不持久化', () => {
     expect(snapshotTrendEnrichCache()['acme/atlas']?.platforms).toEqual(['windows']);
     const spy2 = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
-      .mockImplementation(async (rs) => rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })));
+      .mockImplementation(async (rs) => rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })));
     const healed = await enrichTrendRepos(repos);
     expect(spy2).not.toHaveBeenCalled();
     expect(healed.get('acme/atlas')?.platforms).toEqual(['windows']);
@@ -214,7 +231,7 @@ describe('已确认 loading 进内存（Other 写透联动）', () => {
     const spy = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockImplementation(async (rs) =>
-        rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] })),
+        rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: ['windows'] })),
       );
     // 新鲜命中：不重拉
     const hit = await enrichTrendRepos([makeTrendRepo({ id: 'acme/atlas' })]);

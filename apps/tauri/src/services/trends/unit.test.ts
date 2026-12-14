@@ -15,7 +15,7 @@ import {
   enrichTrendRepos,
 } from './enrich';
 import {
-  makeEnrichedApp,
+  makeFreshTrendCard,
   makeTrendRepo,
 } from '../../views/test-utils/trendFixture';
 
@@ -63,7 +63,7 @@ describe('enrichTrendRepos 内部记忆缓存契约', () => {
 
   it('命中走记忆：同坐标二次调用不再触达后端', async () => {
     enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (repos) =>
-      repos.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })),
+      repos.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })),
     );
     const repos = [
       makeTrendRepo({ id: 'acme/atlas', stars: 12000 }),
@@ -86,7 +86,7 @@ describe('enrichTrendRepos 内部记忆缓存契约', () => {
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockResolvedValueOnce([null])
       .mockImplementation(async (repos) =>
-        repos.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}` })),
+        repos.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}` })),
       );
     const repos = [makeTrendRepo({ id: 'acme/atlas', stars: 12000 })];
     expect((await enrichTrendRepos(repos)).size).toBe(0);
