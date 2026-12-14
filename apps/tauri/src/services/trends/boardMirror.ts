@@ -157,15 +157,14 @@ export function mergeDbIconsIntoMirror(
 
 export function collectMissingEnrichRepos(
   items: readonly DisplayTrendItem[],
-  enrichedApps: Record<string, AppSummary>,
-  needsRefresh: ReadonlySet<string>,
+  isFresh: (repo: TrendRepo) => boolean,
 ): Map<string, TrendRepo> {
   const missing = new Map<string, TrendRepo>();
   for (const item of items) {
     if (item.type !== 'uncataloged') continue;
-    const key = item.repo.id.toLowerCase();
-    if (missing.has(key)) continue;
-    if (!enrichedApps[key] || needsRefresh.has(key)) missing.set(key, item.repo);
+    const key = item.repo.id.trim().toLowerCase();
+    if (!key || missing.has(key) || isFresh(item.repo)) continue;
+    missing.set(key, item.repo);
   }
   return missing;
 }

@@ -7,6 +7,7 @@ import { tauriApi } from '../api';
 import {
   clearPrivateSharedRepoCards,
   hydrateCardsByIds,
+  inlinePrivateRepoIcon,
   isSharedPrivateRepo,
   patchFreshRepoCard,
   peekFreshRepoCard,
@@ -28,11 +29,11 @@ import {
   unionConfirmedSets,
   type LiteFetch,
 } from '../../lib/platformFilter';
+import { normalizeId } from '../normalizeId';
 import { isPersistableIcon } from './cache';
 import {
   enrichTrendRepos,
   markTrendConfirmedOthers,
-  putTrendEnrichMemory,
   snapshotTrendEnrichCache,
   snapshotTrendRepoCards,
   unmarkTrendConfirmedOthers,
@@ -105,8 +106,8 @@ export interface TrendBoardSession {
 export function createTrendBoardSession(
   options: TrendBoardSessionOptions = {},
 ): TrendBoardSession {
-  let enrichedApps: Record<string, AppSummary> =
-    options.initialEnrichedApps ?? snapshotTrendEnrichCache();
+  const privateKeys = new Set<string>();
+  let enrichedApps = containPrivateIcons(options.initialEnrichedApps ?? snapshotTrendEnrichCache());
   let confirmedOtherIds = new Set<string>();
   const listeners = new Set<(state: TrendMirrorState) => void>();
 
@@ -135,10 +136,7 @@ export function createTrendBoardSession(
   let lastTrustedResult: TrendsResult | null = null;
   let trustedConcreteCache = new Set<string>();
   /** 当前榜单的批量水合（`get_repo_cards_batch`）：enrich 决策等待其完成，避免重复请求。 */
-  let hydration: { trendResult: TrendsResult; promise: Promise<void> } | null = null;
-  /** 已水合但元数据超出 12h 新鲜窗口、仍需 enrich 刷新的键。 */
-  const staleHydratedKeys = new Set<string>();
-  const privateKeys = new Set<string>();
+  let hydration: { trendResult: TrendsResult; boardSeq: number; promise: Promise<void> } | null = null;
 
   function getSnapshot(): TrendMirrorState {
     return { enrichedApps, confirmedOtherIds };
@@ -157,8 +155,9 @@ export function createTrendBoardSession(
       | ((prev: Record<string, AppSummary>) => Record<string, AppSummary>),
   ): void {
     const next = typeof updater === 'function' ? updater(enrichedApps) : updater;
-    if (next === enrichedApps) return;
-    enrichedApps = next;
+    const safe = containPrivateIcons(next);
+    if (safe === enrichedApps) return;
+    enrichedApps = safe;
     notify();
   }
 
@@ -253,30 +252,41 @@ export function createTrendBoardSession(
     });
   }
 
+  function isPrivateKey(key: string): boolean {
+    return privateKeys.has(normalizeId(key)) || isSharedPrivateRepo(key);
+  }
+
+  function containPrivateIcons(rows: Record<string, AppSummary>): Record<string, AppSummary> {
+    let next: Record<string, AppSummary> | undefined;
+    for (const [key, row] of Object.entries(rows)) {
+      if (!isPrivateKey(key) && !isPrivateKey(row.id)) continue;
+      privateKeys.add(normalizeId(key));
+      privateKeys.add(normalizeId(row.id));
+      const safe = inlinePrivateRepoIcon(row);
+      if (safe !== row) {
+        next ??= { ...rows };
+        next[key] = safe;
+      }
+    }
+    return next ?? rows;
+  }
+
   /** enrich 批量取回后并入镜像（`enrichTrendRepos` 内已写富卡池，榜单 L2 不重写）。 */
   function runEnrichment(
     toEnrich: TrendRepo[],
     force: boolean,
     board: TrendBoardId,
-    seqAtStart: number,
-    epochAtStart: number,
+    isStale: () => boolean,
   ): void {
-    const isStale = (): boolean => epochAtStart !== sessionEpoch || enrichCycle.seq !== seqAtStart;
     void enrichTrendRepos(toEnrich, { forceRefresh: force, board, isCurrent: () => !isStale() }).then((found) => {
       if (isStale() || found.size === 0) return;
       const { next, concreteKeys } = mergeEnrichFoundMirror(enrichedApps, found);
       if (next !== enrichedApps) updateEnrichedApps(next);
-      const freshRows: AppSummary[] = [];
-      for (const [k, row] of found) {
-        if (peekFreshRepoCard(k)) {
-          staleHydratedKeys.delete(k);
-          freshRows.push(row);
-        } else if (row.is_cataloged !== true) {
-          staleHydratedKeys.add(k);
-        }
-      }
-      queueAssembledRowIcons(freshRows);
-      const remainingEmptyKeys = collectEmptyIconKeys(next).filter((key) => !staleHydratedKeys.has(key));
+      const freshRows = [...found].filter(([k]) => !isPrivateKey(k) && peekFreshRepoCard(k));
+      queueAssembledRowIcons(freshRows.map(([, row]) => row));
+      const remainingEmptyKeys = collectEmptyIconKeys(next).filter(
+        (key) => !isPrivateKey(key) && peekFreshRepoCard(key),
+      );
       if (remainingEmptyKeys.length > 0) backfillDbIconsForEmptyKeys(remainingEmptyKeys, isStale);
       if (concreteKeys.length > 0) {
         unmarkTrendConfirmedOthers(concreteKeys);
@@ -287,10 +297,12 @@ export function createTrendBoardSession(
 
   /** 批量水合未命中缓冲的榜单仓库，并按新鲜度标记交由后续 enrich 刷新。 */
   function ensureHydration(trendResult: TrendsResult): Promise<void> {
-    if (hydration && hydration.trendResult === trendResult) return hydration.promise;
+    const myBoardSeq = boardSeq;
+    if (hydration?.trendResult === trendResult && hydration.boardSeq === myBoardSeq) return hydration.promise;
     const myEpoch = sessionEpoch;
     const myToken = swrBackfillToken;
-    const isCancelled = (): boolean => myEpoch !== sessionEpoch || myToken !== swrBackfillToken;
+    const isCancelled = (): boolean =>
+      myEpoch !== sessionEpoch || myBoardSeq !== boardSeq || myToken !== swrBackfillToken;
     const snap = snapshotTrendRepoCards(trendResult.repos);
     for (const key of Object.keys(snap)) {
       if (isSharedPrivateRepo(key)) privateKeys.add(key);
@@ -305,7 +317,7 @@ export function createTrendBoardSession(
       if (pending.length > 0) {
         let hydrated: Awaited<ReturnType<typeof hydrateCardsByIds>> | null = null;
         try {
-          hydrated = await hydrateCardsByIds(pending, { uncatalogedOnly: true, isCurrent: () => !isCancelled() });
+          hydrated = await hydrateCardsByIds(pending, { uncatalogedOnly: true, privateIconsInline: true, isCurrent: () => !isCancelled() });
         } catch {
           hydrated = null;
         }
@@ -315,8 +327,6 @@ export function createTrendBoardSession(
             if (card.is_cataloged === true) continue;
             found[k] = card;
             if (isSharedPrivateRepo(k)) privateKeys.add(k);
-            if (hydrated.freshCardIds.has(k)) staleHydratedKeys.delete(k);
-            else staleHydratedKeys.add(k);
           }
           if (Object.keys(found).length > 0) {
             updateEnrichedApps((prev) => mergeSwrEnrichedMirror(prev, found));
@@ -328,10 +338,10 @@ export function createTrendBoardSession(
         }
       }
       if (isCancelled()) return;
-      const emptyKeys = collectEmptyIconKeys(enrichedApps).filter((key) => !privateKeys.has(key));
+      const emptyKeys = collectEmptyIconKeys(enrichedApps).filter((key) => !isPrivateKey(key));
       if (emptyKeys.length > 0) backfillDbIconsForEmptyKeys(emptyKeys, isCancelled);
     })();
-    hydration = { trendResult, promise };
+    hydration = { trendResult, boardSeq: myBoardSeq, promise };
     return promise;
   }
 
@@ -354,13 +364,13 @@ export function createTrendBoardSession(
         const prevEnriched = enrichedApps;
         let next = prevEnriched;
         for (const t of targets) {
-          next = patchIconMirror(next, t, icon);
+          if (!isPrivateKey(t)) next = patchIconMirror(next, t, icon);
         }
         if (next !== prevEnriched) {
           updateEnrichedApps(next);
           if (typeof icon === 'string' && !icon.startsWith('data:')) {
             for (const k of Object.keys(next)) {
-              if (next[k] !== prevEnriched[k]) patchFreshRepoCard(k, next[k]);
+              if (next[k] !== prevEnriched[k] && !isPrivateKey(k)) patchFreshRepoCard(k, next[k]);
             }
           }
         }
@@ -377,7 +387,6 @@ export function createTrendBoardSession(
           if (!privateKeys.has(k) && !isSharedPrivateRepo(k)) continue;
           delete next[k];
           confirmed.delete(k);
-          staleHydratedKeys.delete(k);
         }
         privateKeys.clear();
         clearPrivateSharedRepoCards();
@@ -403,7 +412,6 @@ export function createTrendBoardSession(
       enrichCycle.seq += 1;
       attemptedEnrichKeys.clear();
       hydration = null;
-      staleHydratedKeys.clear();
       privateKeys.clear();
       boardSeq += 1;
       setActiveTrendIconGate(null);
@@ -432,7 +440,7 @@ export function createTrendBoardSession(
         updateConfirmedOtherIds((prev) => mergeSwrConfirmedMirror(prev, l2Confirmed, snap));
       }
       updateEnrichedApps(mergeSwrEnrichedMirror(enrichedApps, snap));
-      queueAssembledRowIcons(Object.entries(snap).filter(([k]) => !isSharedPrivateRepo(k)).map(([, row]) => row));
+      queueAssembledRowIcons(Object.entries(snap).filter(([k, row]) => !isPrivateKey(k) && !isPrivateKey(row.id)).map(([, row]) => row));
       void ensureHydration(trendResult);
     },
 
@@ -445,7 +453,8 @@ export function createTrendBoardSession(
     },
 
     syncEnrichment({ trendResult, activeBoard, displayItems, boardReady, consumeForceEnrich }) {
-      if (trendResult?.status !== 'ok' || !boardReady) return;
+      if (trendResult?.status !== 'ok' || !boardReady ||
+          currentActiveBoard !== activeBoard || currentTrendResult !== trendResult) return;
       const enrichForce = consumeForceEnrich();
       if (enrichForce) advanceTrendIconGateOnRefresh();
       if (
@@ -459,22 +468,30 @@ export function createTrendBoardSession(
         attemptedEnrichKeys.clear();
       }
       const seqAtStart = enrichCycle.seq;
+      const boardSeqAtStart = boardSeq;
       const epochAtStart = sessionEpoch;
+      const isStale = (): boolean => epochAtStart !== sessionEpoch ||
+        boardSeqAtStart !== boardSeq || enrichCycle.seq !== seqAtStart ||
+        currentActiveBoard !== activeBoard || currentTrendResult !== trendResult;
       // 冷启动：先等本榜批量水合落定，再判定真正缺失（或超 12h）的仓库，避免重复 enrich。
       void ensureHydration(trendResult).then(() => {
-        if (epochAtStart !== sessionEpoch || enrichCycle.seq !== seqAtStart) return;
-        const { snap } = buildSwrFill(trendResult.repos);
-        const effectiveEnriched = mergeSwrEnrichedMirror(enrichedApps, snap);
-        const missing = collectMissingEnrichRepos(displayItems, effectiveEnriched, staleHydratedKeys);
+        if (isStale()) return;
+        const now = Date.now();
+        const missing = collectMissingEnrichRepos(
+          displayItems,
+          (repo) => !enrichForce && !!(
+            peekFreshRepoCard(repo.id, now) || peekFreshRepoCard(`${repo.owner}/${repo.repo}`, now)
+          ),
+        );
         if (missing.size === 0) return;
         const toEnrich: TrendRepo[] = [];
         for (const [key, repo] of missing) {
-          if (privateKeys.has(key) || attemptedEnrichKeys.has(key)) continue;
+          if (isPrivateKey(key) || attemptedEnrichKeys.has(key)) continue;
           attemptedEnrichKeys.add(key);
           toEnrich.push(repo);
         }
         if (toEnrich.length === 0) return;
-        runEnrichment(toEnrich, enrichForce, activeBoard, seqAtStart, epochAtStart);
+        runEnrichment(toEnrich, enrichForce, activeBoard, isStale);
       });
     },
 
@@ -538,6 +555,7 @@ export function createTrendBoardSession(
       if (globalConfirmed === undefined || trendResult?.status !== 'ok') return () => {};
       const combinedConfirmed = unionConfirmedSets(globalConfirmed, confirmedOtherIds);
       const epoch = sessionEpoch;
+      const settleBoardSeq = boardSeq;
       const { loadingKeys, repoByKey } = collectSettleLoading(
         rawItems,
         enrichedApps,
@@ -550,7 +568,7 @@ export function createTrendBoardSession(
         recheck: (snapshot) =>
           filterStillLoading(snapshot, enrichedApps, latestGlobalConfirmed, confirmedOtherIds),
         onConfirm: (stillLoading) => {
-          if (epoch !== sessionEpoch) return;
+          if (epoch !== sessionEpoch || settleBoardSeq !== boardSeq) return;
           const { toHydrate, aliasKeys } = buildSettleHydration(
             stillLoading.filter((key) => !privateKeys.has(key)),
             enrichedApps,
@@ -560,10 +578,6 @@ export function createTrendBoardSession(
           if (aliasKeys.length === 0) return;
           try {
             markTrendConfirmedOthers(aliasKeys);
-            const syntheticRows = Object.fromEntries(
-              Object.entries(toHydrate).filter(([k]) => !enrichedApps[k] && !privateKeys.has(k)),
-            );
-            if (Object.keys(syntheticRows).length > 0) putTrendEnrichMemory(syntheticRows);
           } catch {
             // 标记失败仍尝试本地落定
           }

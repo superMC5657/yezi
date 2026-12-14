@@ -31,6 +31,8 @@ interface AppCardProps {
   className?: string;
   /** 首屏卡片传入 true（图标 eager），其余默认 lazy，避免全网格抢加载。 */
   eager?: boolean;
+  /** 需要仅显示内联图标的行不用共享图标读取、订阅和落盘路径。 */
+  iconOverride?: string;
   onOpenDetail: (id: string) => void;
   onQuickInstall: (id: string) => void;
   onToggleFavorite?: (id: string) => void;
@@ -95,6 +97,7 @@ function areAppCardPropsEqual(prev: AppCardProps, next: AppCardProps): boolean {
     prev.trendGainText === next.trendGainText &&
     prev.className === next.className &&
     (prev.eager ?? false) === (next.eager ?? false) &&
+    prev.iconOverride === next.iconOverride &&
     (prev.isMovingIn ?? false) === (next.isMovingIn ?? false) &&
     (prev.isCustomExisting ?? false) === (next.isCustomExisting ?? false) &&
     prev.alternativeHint === next.alternativeHint &&
@@ -118,6 +121,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   trendGainText,
   className,
   eager = false,
+  iconOverride,
   onOpenDetail,
   onQuickInstall,
   onToggleFavorite,
@@ -164,7 +168,8 @@ export const AppCard: React.FC<AppCardProps> = memo(({
           size="md"
           icon={app.icon}
           name={displayName}
-          appId={app.id}
+          appId={iconOverride === undefined ? app.id : undefined}
+          iconOverride={iconOverride}
           loading={eager ? 'eager' : 'lazy'}
         />
         <div className="app-meta">
