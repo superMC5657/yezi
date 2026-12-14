@@ -8,6 +8,7 @@ import {
   handleGetCustomAppPrUrl,
   handleGetLicenseAllowlist,
   handleListCustomApps,
+  handleMoveInToDraft,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
   handleWithdrawSubmitted,
@@ -54,6 +55,32 @@ beforeEach(() => {
 describe('custom apps mock', () => {
   const byStatus = (status: string) =>
     handleListCustomApps({}).find((e) => e.status === status && !e.archived)!;
+
+  it('stores the move-in command result as an editable draft', () => {
+    const app = { ...byStatus('draft').item, id: 'Acme/Tool', owner: 'Acme', repo: 'Tool', platforms: ['windows'] };
+    const entry = handleMoveInToDraft({ app });
+    expect(entry.id).toBe('acme/tool');
+    expect(entry.status).toBe('draft');
+    expect(entry.item.identifiers.windows).toEqual(['Tool.exe', 'tool.exe']);
+    expect(handleListCustomApps({})).toContainEqual(entry);
+  });
+
+  it('fills missing move-in metadata and desktop candidates for bare trend rows', () => {
+    const app = {
+      ...byStatus('draft').item, id: 'Acme/My-Tool.X', owner: 'Acme', repo: 'My-Tool.X',
+      name: 'My-Tool.X', description: 'Video player', description_en: '', homepage: null,
+      category: 'external', category_name: 'external', latest_version: 'latest', platforms: [],
+    };
+    const { item } = handleMoveInToDraft({ app });
+    expect(item.homepage).toBe('https://github.com/Acme/My-Tool.X');
+    expect(item.default_version).toBe('v0.1.0');
+    expect(item.category).toBe('media');
+    expect(item.platforms).toEqual(['windows', 'macos', 'linux']);
+    expect(item.identifiers.windows).toEqual(['My-Tool.X.exe', 'my-tool.x.exe', 'mytoolx.exe']);
+    expect(item.identifiers.macos).toEqual(['My-Tool.X', 'my-tool.x', 'mytoolx']);
+    expect(item.identifiers.linux).toEqual(item.identifiers.macos);
+    expect(() => handleMoveInToDraft({ app: { ...app, owner: 'other' } })).toThrow();
+  });
 
   it('lists newest-updated first and hides archived rows by default', () => {
     const rows = handleListCustomApps({});

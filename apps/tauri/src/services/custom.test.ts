@@ -1,10 +1,8 @@
-/** `services/custom.ts` 线格式转换、forge 校验与 `moveInToDraft` 接口测试。 */
+/** `services/custom.ts` 线格式转换与 `moveInToDraft` 接口测试。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppSummary } from '../types';
 import { tauriApi } from './api';
 import {
-  buildCustomDraftItemFromSummary,
-  draftForgeGateError,
   entryFromWire,
   entryToCollectedSummary,
   isCollectedStatus,
@@ -208,175 +206,25 @@ describe('草稿 mappers 与状态判定', () => {
   });
 });
 
-describe('移入收录预填图标与 forge 门', () => {
-  const summaryWithIcon = (icon: unknown): AppSummary =>
-    onlineApp({ icon: icon as string, license: 'MIT', category: 'dev', category_name: '开发工具', is_verified: true });
-
-  it('仅保留 http(s) 远程图标真值，base64/空/相对路径置空', () => {
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('data:image/png;base64,AAA')).icon).toBe('');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('http://example.com/icon.png')).icon).toBe('http://example.com/icon.png');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('  https://example.com/icon.png  ')).icon).toBe('https://example.com/icon.png');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('')).icon).toBe('');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('   ')).icon).toBe('');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('/icons/atlas.png')).icon).toBe('');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('icons/atlas.png')).icon).toBe('');
+describe('moveInToDraft', () => {
+  it('传递原始摘要并使用核心返回的草稿和规范 ID 广播变更', async () => {
+    const app = onlineApp({ id: 'Acme/Atlas' });
+    const entry = wireEntry({ status: 'draft', item: wireItem({ icon: 'https://example.com/atlas.png' }) });
+    const move = vi.spyOn(tauriApi, 'moveInToDraft').mockResolvedValue(entry);
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    expect(await moveInToDraft(app)).toEqual({ ok: true, id: entry.id, item: entry.item });
+    expect(move).toHaveBeenCalledExactlyOnceWith(app);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'yezi:custom-apps-changed', detail: { id: entry.id },
+    }));
   });
 
-  it('iconRemote 远程真值优先于摘要图标，且不接受 data:', () => {
-    expect(
-      buildCustomDraftItemFromSummary(
-        summaryWithIcon('data:image/png;base64,AAA'),
-        'https://example.com/remote.png',
-      ).icon,
-    ).toBe('https://example.com/remote.png');
-    expect(
-      buildCustomDraftItemFromSummary(
-        summaryWithIcon('http://example.com/stale.png'),
-        'https://example.com/remote.png',
-      ).icon,
-    ).toBe('https://example.com/remote.png');
-    expect(
-      buildCustomDraftItemFromSummary(
-        summaryWithIcon('https://example.com/app.png'),
-        'data:image/png;base64,AAA',
-      ).icon,
-    ).toBe('https://example.com/app.png');
-    expect(buildCustomDraftItemFromSummary(summaryWithIcon('data:image/png;base64,AAA'), null).icon).toBe('');
-  });
-
-  it('forge 门：GitHub 放行，非 GitHub / 未知前缀 / forge 形态 id 拒绝', () => {
-    expect(draftForgeGateError(summaryWithIcon(''))).toBeNull();
-    const cb = { ...summaryWithIcon(''), id: 'codeberg:acme/atlas', forge: 'codeberg' };
-    expect(draftForgeGateError(cb)).toContain('codeberg');
-    expect(() => buildCustomDraftItemFromSummary(cb as AppSummary)).toThrow(/codeberg/);
-
-    const unknown = { ...summaryWithIcon(''), id: 'xyz:acme/atlas' };
-    expect(draftForgeGateError(unknown)).toContain('无法识别的应用标识');
-    expect(() => buildCustomDraftItemFromSummary(unknown as AppSummary)).toThrow(/无法识别/);
-
-    expect(draftForgeGateError({ ...summaryWithIcon(''), id: 'gh:acme/atlas' })).toContain(
-      'forge 形态 id 暂不收录',
-    );
-  });
-});
-
-describe('moveInToDraft（移入收录唯一入口）', () => {
-  it('remote 图标真值优先，落库后广播变更事件', async () => {
-    const cycleSpy = vi
-      .spyOn(tauriApi, 'restoreOrFetchIconCycle')
-      .mockResolvedValue({ remote_url: 'https://example.com/atlas.png' } as never);
-    const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({} as never);
-    const events: string[] = [];
-    const onChanged = (e: Event) => events.push((e as CustomEvent).detail?.id);
-    window.addEventListener('yezi:custom-apps-changed', onChanged);
-
-    const res = await moveInToDraft(onlineApp());
-
-    expect(res.ok).toBe(true);
-    expect(res.id).toBe('acme/atlas');
-    expect(cycleSpy).toHaveBeenCalledWith('acme/atlas');
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-    const payload = saveSpy.mock.calls[0]?.[0];
-    expect(payload?.id).toBe('acme/atlas');
-    expect(payload?.is_verified).toBe(false);
-    expect(payload?.icon).toBe('https://example.com/atlas.png');
-    expect(events).toEqual(['acme/atlas']);
-
-    window.removeEventListener('yezi:custom-apps-changed', onChanged);
-  });
-
-  it('探测失败回退摘要图标归一，落库失败不广播且返回原因', async () => {
-    vi.spyOn(tauriApi, 'restoreOrFetchIconCycle').mockRejectedValue(new Error('ipc down'));
-    const saveSpy = vi
-      .spyOn(tauriApi, 'saveCustomApp')
-      .mockRejectedValue(new Error('db locked'));
-    const events: string[] = [];
-    const onChanged = (e: Event) => events.push((e as CustomEvent).detail?.id);
-    window.addEventListener('yezi:custom-apps-changed', onChanged);
-
-    const res = await moveInToDraft(
-      onlineApp({ id: 'acme/Beacon', owner: 'acme', repo: 'Beacon', icon: 'data:image/png;base64,AA' }),
-    );
-
-    expect(res.ok).toBe(false);
-    expect(res.id).toBe('acme/beacon');
-    expect(res.error).toContain('db locked');
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-    expect(saveSpy.mock.calls[0]?.[0]?.icon).toBe('');
-    expect(events).toEqual([]);
-
-    window.removeEventListener('yezi:custom-apps-changed', onChanged);
-  });
-
-  it('forge 门：非 GitHub 摘要入口即拒，不探测不落库不广播', async () => {
-    const cycleSpy = vi.spyOn(tauriApi, 'restoreOrFetchIconCycle');
-    const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp');
-
-    const res = await moveInToDraft(
-      onlineApp({ id: 'codeberg:acme/atlas', forge: 'codeberg', forge_host: 'codeberg.org' }),
-    );
-
-    expect(res.ok).toBe(false);
-    expect(res.id).toBe('codeberg:acme/atlas');
-    expect(res.error).toContain('codeberg');
-    expect(cycleSpy).not.toHaveBeenCalled();
-    expect(saveSpy).not.toHaveBeenCalled();
-  });
-
-  it('当协议为占位符时拉取详情解析真实开源协议及平台元数据', async () => {
-    vi.spyOn(tauriApi, 'restoreOrFetchIconCycle').mockResolvedValue({
-      remote_url: 'https://example.com/icon.png',
-    } as never);
-    const detailSpy = vi.spyOn(tauriApi, 'getAppDetails').mockResolvedValue({
-      id: 'yetone/magpie',
-      name: 'magpie',
-      owner: 'yetone',
-      repo: 'magpie',
-      license: 'MIT',
-      homepage: 'https://usemagpie.ai',
-      platforms: ['darwin-arm64'],
-      latest_version: 'v1.0.0',
-    } as never);
-    const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({} as never);
-
-    const res = await moveInToDraft(
-      onlineApp({
-        id: 'yetone/magpie',
-        name: 'magpie',
-        owner: 'yetone',
-        repo: 'magpie',
-        license: 'OpenSource',
-      }),
-    );
-
-    expect(res.ok).toBe(true);
-    expect(detailSpy).toHaveBeenCalledWith('yetone/magpie');
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-    const payload = saveSpy.mock.calls[0]?.[0];
-    expect(payload?.license).toBe('MIT');
-    expect(payload?.homepage).toBe('https://usemagpie.ai');
-    expect(payload?.platforms).toEqual(['darwin-arm64']);
-    expect(payload?.default_version).toBe('v1.0.0');
-  });
-
-  it('当协议已有真实 SPDX 时不触发详情查询', async () => {
-    vi.spyOn(tauriApi, 'restoreOrFetchIconCycle').mockResolvedValue({ remote_url: '' } as never);
-    const detailSpy = vi.spyOn(tauriApi, 'getAppDetails');
-    const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({} as never);
-
-    const res = await moveInToDraft(
-      onlineApp({
-        id: 'yetone/magpie',
-        name: 'magpie',
-        owner: 'yetone',
-        repo: 'magpie',
-        license: 'Apache-2.0',
-      }),
-    );
-
-    expect(res.ok).toBe(true);
-    expect(detailSpy).not.toHaveBeenCalled();
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-    expect(saveSpy.mock.calls[0]?.[0]?.license).toBe('Apache-2.0');
+  it('核心拒绝或保存失败时返回错误且不广播', async () => {
+    vi.spyOn(tauriApi, 'moveInToDraft').mockRejectedValue(new Error('db locked'));
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    expect(await moveInToDraft(onlineApp({ id: 'Acme/Atlas' }))).toEqual({
+      ok: false, id: 'acme/atlas', error: 'db locked',
+    });
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

@@ -190,7 +190,7 @@ pub(crate) fn bearer_headers(token: Option<&str>) -> HeaderMap {
 
 /// 分类元信息结构体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CategoryMeta {
+pub struct CategoryMeta {
     pub key: &'static str,
     pub name: &'static str,
     pub gradient: &'static str,
@@ -200,7 +200,7 @@ pub use yezi_model::github_meta::DEFAULT_ICON_BG;
 
 /// 与 `yezi-catalog` 仓库 `guessCategory` 同源的分类关键词表（system/network/media/security/dev/graphics/office/reading/ops/games）。
 /// 依据 description（含中文与英文）及 GitHub topics 标签推断最贴切的分类。
-pub(crate) fn guess_category(
+pub fn guess_category(
     desc: Option<&str>,
     desc_en: Option<&str>,
     topics: &[String],

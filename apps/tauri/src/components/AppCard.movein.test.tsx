@@ -167,7 +167,7 @@ describe('AppCard 移入收录内部入口门控', () => {
 
 describe('SearchResultsView 在线段内部入口接线', () => {
   beforeEach(() => {
-    vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({ id: 'o/a' } as never);
+    vi.spyOn(tauriApi, 'moveInToDraft').mockResolvedValue({ id: 'o/a' } as never);
   });
 
   function renderOnline(customIds?: ReadonlySet<string>) {
@@ -201,9 +201,11 @@ describe('SearchResultsView 在线段内部入口接线', () => {
       expect(entries).toHaveLength(1);
       expect(entries[0]?.closest('.app-card-footer')).toBeTruthy();
       fireEvent.click(entries[0] as HTMLElement);
-      await waitFor(() => expect(tauriApi.saveCustomApp).toHaveBeenCalledTimes(1));
-      const draft = (tauriApi.saveCustomApp as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as { id: string };
-      expect(draft.id).toBe('o/a');
+      await waitFor(() =>
+        expect(tauriApi.moveInToDraft).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: 'o/a' }),
+        ),
+      );
       await waitFor(() => expect(seen).toEqual(['o/a']));
     } finally {
       window.removeEventListener('yezi:custom-apps-changed', onChanged);
@@ -281,7 +283,7 @@ describe('TrendsView 未收录行入口位置', () => {
     window.localStorage.clear();
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
-    vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({ id: 'acme/atlas' } as never);
+    vi.spyOn(tauriApi, 'moveInToDraft').mockResolvedValue({ id: 'acme/atlas' } as never);
   });
 
   function renderBoard(customIds?: ReadonlySet<string>) {
@@ -316,9 +318,11 @@ describe('TrendsView 未收录行入口位置', () => {
     // 三行裸行各一迷你入口（atlas/beacon/comet）。
     expect(container.querySelectorAll('[data-testid^="trend-move-in-"]')).toHaveLength(3);
     fireEvent.click(btn);
-    await waitFor(() => expect(tauriApi.saveCustomApp).toHaveBeenCalledTimes(1));
-    const draft = (tauriApi.saveCustomApp as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as { id: string };
-    expect(draft.id).toBe('acme/atlas');
+    await waitFor(() =>
+      expect(tauriApi.moveInToDraft).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'acme/atlas' }),
+      ),
+    );
   });
 
   it('裸行 customIds 命中即隐藏迷你入口', async () => {
@@ -346,9 +350,11 @@ describe('TrendsView 未收录行入口位置', () => {
       const btn = await screen.findByTestId('move-in-acme/atlas');
       expect(btn.closest('.app-card-footer')).toBeTruthy();
       fireEvent.click(btn);
-      await waitFor(() => expect(tauriApi.saveCustomApp).toHaveBeenCalledTimes(1));
-      const draft = (tauriApi.saveCustomApp as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0] as { id: string };
-      expect(draft.id).toBe('acme/atlas');
+      await waitFor(() =>
+        expect(tauriApi.moveInToDraft).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: 'acme/atlas' }),
+        ),
+      );
       await waitFor(() => expect(seen).toEqual(['acme/atlas']));
       void container;
     } finally {

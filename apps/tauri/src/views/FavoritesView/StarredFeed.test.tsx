@@ -386,7 +386,7 @@ describe('StarredFeed', () => {
     ];
     vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({ rows, has_more: false });
     vi.spyOn(tauriApi, 'getPlatformsLite').mockResolvedValue({ id: 'x', platforms: [] });
-    const saveSpy = vi.spyOn(tauriApi, 'saveCustomApp').mockResolvedValue({ id: 'acme/guess-dev' } as never);
+    const saveSpy = vi.spyOn(tauriApi, 'moveInToDraft').mockResolvedValue({ id: 'acme/guess-dev' } as never);
     const onOpenDetail = vi.fn();
 
     const seen: string[] = [];

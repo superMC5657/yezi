@@ -8,6 +8,31 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
+    let remote = "https://example.com/chosen.png";
+    let icons = core.state.icons_dir();
+    std::fs::create_dir_all(&icons).unwrap();
+    std::fs::write(
+        icons.join("chosen.png"),
+        include_bytes!("../../../../../assets/brand/icons/32x32.png"),
+    )
+    .unwrap();
+    core.state
+        .db()
+        .unwrap()
+        .upsert_icon_cycle(&yezi_core::db::AppIconCycle {
+            app_id: "acme/tool".into(),
+            owner: "acme".into(),
+            repo: "tool".into(),
+            level: 2,
+            l2_url: remote.into(),
+            selected_url: remote.into(),
+            cache_file: "chosen.png".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let custom = core.custom();
+    let existing = make_custom_entry("other-owner/tool", "draft", false, &[]);
+    custom.save_custom_app(existing.item.clone()).unwrap();
     let store = cx.update(|cx| {
         Locale::init(cx, Locale::EnUs);
         let store = AppStore::init(cx);
@@ -21,7 +46,7 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
     store.update(cx, |s, cx| {
         s.library.set_custom_app_entries(vec![draft]);
         let mut invalid = target.clone();
-        invalid.core.owner = "bad owner".into();
+        invalid.core.owner = "other-owner".into();
         s.move_in_to_draft(invalid, cx);
         let state = s.app_card_state(&target);
         assert!(state.is_custom_existing && state.is_moving_in);
@@ -29,6 +54,10 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
     wait_until(cx, |cx| {
         !store.read(cx).app_card_state(&target).is_moving_in
     });
+    let drafts = custom.list_custom_apps(true).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, existing.id);
+    assert_eq!(drafts[0].item.description, existing.item.description);
     store.update(cx, |s, cx| {
         assert!(!s.app_card_state(&target).is_custom_existing);
         assert!(s.app_card_state(&alias).is_custom_existing);
@@ -45,6 +74,17 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
     store.update(cx, |s, _| {
         assert!(s.app_card_state(&target).is_custom_existing);
         assert!(!s.app_card_state(&alias).is_custom_existing);
+        let saved = &s
+            .library
+            .custom_app_entries
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.id == "acme/tool")
+            .unwrap()
+            .item;
+        assert_eq!(saved.icon, remote);
+        assert_eq!(saved.identifiers["windows"], ["Tool.exe", "tool.exe"]);
         for (status, archived, in_library) in [
             ("draft", false, false),
             ("collected", false, true),

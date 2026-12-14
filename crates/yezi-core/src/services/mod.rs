@@ -1,5 +1,6 @@
 pub mod catalog_custom;
 pub mod catalog_detail;
+pub mod catalog_draft;
 pub mod catalog_feed;
 pub mod catalog_search;
 pub mod catalog_sync;

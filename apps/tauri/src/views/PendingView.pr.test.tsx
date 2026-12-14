@@ -7,10 +7,8 @@ import {
 } from './pending/draftModel';
 import { renderPending } from './pending/pendingTestHarness';
 import { PREFILL_URL_LENGTH_LIMIT, runSubmitPrefillFlow } from './pending/submitPrefillFlow';
-import { buildCustomDraftItemFromSummary } from '../services/custom';
 import { tauriApi } from '../services/api';
 import * as clientModule from '../services/api/client';
-import type { AppSummary } from '../types';
 import type { LicenseAllowlistResult } from '../services/api/catalog';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
@@ -295,95 +293,6 @@ describe('PendingView revert collected to draft (secondary + double-confirm)', (
 });
 
 describe('move-in placeholder license (draft-lenient, submit-strict)', () => {
-  function summaryWithLicense(license: string): AppSummary {
-    return {
-      id: 'o/a',
-      name: 'Demo',
-      owner: 'o',
-      repo: 'a',
-      icon: '',
-      icon_bg: '',
-      description: 'demo',
-      stars: 0,
-      forks: 0,
-      license,
-      latest_version: 'v0.1.0',
-      category: 'dev',
-      category_name: 'dev',
-      is_verified: false,
-      forge: 'github',
-      forge_host: 'github.com',
-      homepage: null,
-      platforms: [],
-    };
-  }
-
-  it('move-in builders keep an honest OpenSource placeholder instead of faking MIT', () => {
-    expect(buildCustomDraftItemFromSummary(summaryWithLicense('')).license).toBe('OpenSource');
-    expect(buildCustomDraftItemFromSummary(summaryWithLicense('OpenSource')).license).toBe(
-      'OpenSource',
-    );
-    expect(buildCustomDraftItemFromSummary(summaryWithLicense('MIT')).license).toBe('MIT');
-  });
-
-  it('move-in builders heuristically prefill empty arrays/objects (editable, truth-preserving)', () => {
-    const draft = buildCustomDraftItemFromSummary(summaryWithLicense('MIT'));
-    // 有推断即预填（可编辑，提交前人工校对）。
-    expect(draft.aliases.length).toBeGreaterThan(0);
-    expect(draft.aliases).toContain('o/a');
-    expect(draft.install_dirs).toEqual(['a']);
-    expect(draft.search_subdirs).toEqual(['bin']);
-    expect(draft.publishers).toEqual(['O']);
-    expect(draft.platforms.length).toBeGreaterThan(0);
-    expect(Object.keys(draft.identifiers).length).toBeGreaterThan(0);
-    expect(draft.identifiers.windows?.join(' ')).toContain('a.exe');
-    // 源 category 非空原样保留（dev 不强制改写）。
-    expect(draft.category).toBe('dev');
-
-    const desktopGuess = buildCustomDraftItemFromSummary({
-      ...summaryWithLicense(''),
-      id: 'o/rustdesk',
-      repo: 'RustDesk',
-      name: 'RustDesk',
-      platforms: [],
-    });
-    expect(desktopGuess.install_dirs).toEqual(['RustDesk', 'rustdesk']);
-    expect(desktopGuess.search_subdirs).toEqual(['bin']);
-    expect(desktopGuess.publishers).toEqual(['O']);
-    expect(desktopGuess.aliases).toContain('o/rustdesk');
-    expect(desktopGuess.platforms).toEqual(['windows', 'macos', 'linux']);
-    expect(desktopGuess.identifiers.windows).toContain('RustDesk.exe');
-    expect(desktopGuess.identifiers.linux).toContain('rustdesk');
-  });
-
-  it('platforms source non-empty wins; category empty falls back to keyword guess + name sync', () => {
-    const withPlatforms = buildCustomDraftItemFromSummary({
-      ...summaryWithLicense('MIT'),
-      owner: 'acme',
-      repo: 'AtlasPlayer',
-      name: 'AtlasPlayer',
-      description: 'Music and video stream player',
-      category: '',
-      category_name: '',
-      platforms: ['windows'],
-    });
-    // 有真值绝不覆盖：源 platforms 非空即用。
-    expect(withPlatforms.platforms).toEqual(['windows']);
-    expect(Object.keys(withPlatforms.identifiers)).toEqual(['windows']);
-    // 源 category 为空才猜：播放器关键词 → media + 中文名同步。
-    expect(withPlatforms.category).toBe('media');
-    expect(withPlatforms.category_name).toBe('影音视听');
-
-    const keepExternal = buildCustomDraftItemFromSummary({
-      ...summaryWithLicense('MIT'),
-      category: 'external',
-      category_name: 'external',
-      platforms: [],
-    });
-    expect(keepExternal.category).toBe('external');
-    expect(keepExternal.platforms.length).toBeGreaterThan(0);
-  });
-
   it('single submit stays clickable on placeholder license, shows inline and locates first error', async () => {
     await i18n.changeLanguage('zh-CN');
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
