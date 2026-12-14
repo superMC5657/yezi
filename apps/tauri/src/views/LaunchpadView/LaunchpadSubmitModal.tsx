@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import '../../i18n';
+import { InlineNotice } from '../../components/InlineNotice';
 import { ModalShell } from '../../components/ModalShell';
 import { ModalHeader } from '../../components/ModalHeader';
 import { tauriApi } from '../../services/api';
@@ -527,7 +528,9 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                 </div>
               )}
 
-              {submitError && <div className="launchpad-preflight-item is-fail" role="alert">{submitError}</div>}
+              {submitError && (
+                <InlineNotice tone="error" role="alert">{submitError}</InlineNotice>
+              )}
 
               {preflightError && (
                 <div className="launchpad-preflight-item is-fail" role="alert">

@@ -338,7 +338,9 @@ describe('Launchpad submission lifecycle', () => {
     expect(submit.disabled).toBe(true);
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => { rejectOpen(new Error('opener denied')); });
-    expect(screen.getByRole('alert').textContent).toContain('opener denied');
+    const notice = screen.getByRole('alert');
+    expect(notice.classList.contains('inline-notice')).toBe(true);
+    expect(notice.textContent).toContain('opener denied');
     expect(submit.disabled).toBe(false);
     expect(name.value).toBe('HyperTerm');
     expect(note.value).toBe('开源 + 工具 & 中文');
