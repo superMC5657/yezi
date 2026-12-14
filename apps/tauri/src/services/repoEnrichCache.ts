@@ -824,6 +824,8 @@ interface HydrateCardsResult {
   rows: AppSummary[];
   /** 归一小写 id → 已水合卡片（会话私有图标不合并 M1）。 */
   byId: Map<string, AppSummary>;
+  /** 只记录这次 IPC 自带的私有内联图，不从热卡或共享图标缓存回读。 */
+  privateInlineIcons: Map<string, string>;
   /** 本批命中已确认 Other 的归一小写 id。 */
   confirmedOtherIds: string[];
   /** 卡片元数据仍在 12h 新鲜窗口内的归一小写 id（供趋势榜跳过重复 enrich）。 */
@@ -864,6 +866,7 @@ export async function hydrateCardsByIds(
     order.push(k);
   }
   const byId = new Map<string, AppSummary>();
+  const privateInlineIcons = new Map<string, string>();
   const confirmedOther = new Set<string>();
   const freshCardIds = new Set<string>();
   const catalogIndex = buildCatalogIndex(opts);
@@ -894,7 +897,9 @@ export async function hydrateCardsByIds(
     } catch {
       cards = [];
     }
-    if (opts?.isCurrent?.() === false) return { rows: [], byId: new Map(), confirmedOtherIds: [], freshCardIds: new Set() };
+    if (opts?.isCurrent?.() === false) {
+      return { rows: [], byId: new Map(), privateInlineIcons, confirmedOtherIds: [], freshCardIds: new Set() };
+    }
     missing.forEach((id, i) => {
       const card = Array.isArray(cards) ? cards[i] : null;
       const summary = card?.summary;
@@ -916,7 +921,13 @@ export async function hydrateCardsByIds(
           freshCardIds.add(id);
         }
       }
-      byId.set(id, inlineOnly ? inlinePrivateRepoIcon(summary) : resolveIconWithBuffer(undefined, summary));
+      if (inlineOnly) {
+        const scoped = inlinePrivateRepoIcon(summary);
+        byId.set(id, scoped);
+        privateInlineIcons.set(id, scoped.icon);
+      } else {
+        byId.set(id, resolveIconWithBuffer(undefined, summary));
+      }
     });
   }
 
@@ -925,5 +936,5 @@ export async function hydrateCardsByIds(
     const row = byId.get(id);
     if (row) rows.push(row);
   }
-  return { rows, byId, confirmedOtherIds: [...confirmedOther], freshCardIds };
+  return { rows, byId, privateInlineIcons, confirmedOtherIds: [...confirmedOther], freshCardIds };
 }

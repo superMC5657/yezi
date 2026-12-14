@@ -3,9 +3,10 @@ import type { TrendBoardId, TrendsResult } from '../../types';
 import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
 import { makeEnrichedApp, makeFreshTrendCard, makeTrendRepo } from '../../views/test-utils/trendFixture';
 import { tauriApi } from '../api';
-import { __resetIconStoreForTests, getBufferedIcon } from '../iconStore';
+import { __resetIconStoreForTests, admitIconHit, getBufferedIcon } from '../iconStore';
 import { createTrendBoardSession, type TrendBoardSession } from './boardSession';
 import { clearTrendEnrichCache, peekFreshRepoCard } from './enrich';
+import { clearPrivateSharedRepoCards, putRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
 
 const NOW = 1_700_000_000;
 
@@ -37,6 +38,7 @@ function deferred<T>() {
 
 describe('趋势榜镜像新鲜度与切榜世代', () => {
   afterEach(() => {
+    clearPrivateSharedRepoCards();
     clearTrendEnrichCache();
     __resetIconStoreForTests();
     vi.useRealTimers();
@@ -108,6 +110,78 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
       );
       expect(hydrate).toHaveBeenCalledTimes(1); // Existing visible mirror needn't repeat L2 reads.
       expect(lookup).toHaveBeenCalledTimes(3);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('热私有卡图标为空时不读 M1 内联图；只显示同会话水合携带的内联图', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const iconFromOtherScope = 'data:image/png;base64,AQID';
+    const ownIcon = 'data:image/png;base64,BAUG';
+    const warm = makeEnrichedApp({ id: 'acme/warm', icon: '' });
+    putRepoCard(warm.id, warm);
+    recordSharedPrivateRepos([warm.id]);
+    admitIconHit({ id: warm.id, icon: iconFromOtherScope, via: 'm2' });
+    expect(peekFreshRepoCard(warm.id)?.icon).toBe('');
+    expect(getBufferedIcon(warm.id)).toBe(iconFromOtherScope);
+    vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([{
+      summary: makeEnrichedApp({ id: 'acme/scoped', icon: ownIcon }),
+      confirmed_other: false,
+      is_private: true,
+      updated_at: NOW,
+    }]);
+    const icons = vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockResolvedValue([]);
+    const online = vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    const session = createTrendBoardSession();
+    try {
+      show(session, board(warm.id, 'acme/scoped'), 'weekly');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.getSnapshot().enrichedApps[warm.id]?.icon).toBe('');
+      expect(session.getSnapshot().enrichedApps['acme/scoped']?.icon).toBe(ownIcon);
+      expect(getBufferedIcon(warm.id)).toBe(iconFromOtherScope);
+      expect(getBufferedIcon('acme/scoped')).toBeUndefined();
+      expect(icons).not.toHaveBeenCalled();
+      expect(online).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('DB 补图返回前分类变私有：镜像键和别名均拒绝写入，但公开同批仍落定', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const privateKey = 'acme/flipped-direct';
+    const aliasKey = 'acme/flipped-alias';
+    const canonical = 'acme/canonical';
+    const coordinate = 'acme/coordinate';
+    const coordKey = 'acme/flipped-coordinate';
+    const publicKey = 'acme/public';
+    const pending = deferred<(string | null)[]>();
+    const icons = vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockReturnValue(pending.promise);
+    vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    putRepoCard(privateKey, makeEnrichedApp({ id: privateKey, icon: '' }));
+    putRepoCard(aliasKey, makeEnrichedApp({ id: canonical, icon: '' }));
+    putRepoCard(coordKey, makeEnrichedApp({ id: 'local:coordinate', owner: 'acme', repo: 'coordinate', icon: '' }));
+    putRepoCard(publicKey, makeEnrichedApp({ id: publicKey, icon: '' }));
+    const session = createTrendBoardSession();
+    try {
+      show(session, board(privateKey, aliasKey, coordKey, publicKey), 'weekly');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(icons).toHaveBeenCalledExactlyOnceWith([privateKey, aliasKey, coordKey, publicKey]);
+      recordSharedPrivateRepos([privateKey, canonical, coordinate]);
+      pending.resolve(['https://safe.example/direct.png', 'https://safe.example/alias.png',
+        'https://safe.example/coord.png', 'https://safe.example/public.png']);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const key of [privateKey, aliasKey, canonical, coordKey, coordinate]) {
+        expect(getBufferedIcon(key)).toBeUndefined();
+      }
+      for (const key of [privateKey, aliasKey, coordKey]) {
+        expect(peekFreshRepoCard(key)?.icon).toBe('');
+        expect(session.getSnapshot().enrichedApps[key]?.icon).toBe('');
+      }
+      expect(getBufferedIcon(publicKey)).toBe('https://safe.example/public.png');
+      expect(peekFreshRepoCard(publicKey)?.icon).toBe('https://safe.example/public.png');
     } finally {
       session.dispose();
     }

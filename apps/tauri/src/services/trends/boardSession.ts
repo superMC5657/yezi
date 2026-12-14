@@ -6,8 +6,8 @@ import type { AppSummary, TrendBoardId, TrendRepo, TrendsResult } from '../../ty
 import { tauriApi } from '../api';
 import {
   clearPrivateSharedRepoCards,
+  detailHealKeysFor,
   hydrateCardsByIds,
-  inlinePrivateRepoIcon,
   isSharedPrivateRepo,
   patchFreshRepoCard,
   peekFreshRepoCard,
@@ -107,6 +107,7 @@ export function createTrendBoardSession(
   options: TrendBoardSessionOptions = {},
 ): TrendBoardSession {
   const privateKeys = new Set<string>();
+  const privateInlineIcons = new Map<string, string>();
   let enrichedApps = containPrivateIcons(options.initialEnrichedApps ?? snapshotTrendEnrichCache());
   let confirmedOtherIds = new Set<string>();
   const listeners = new Set<(state: TrendMirrorState) => void>();
@@ -197,13 +198,13 @@ export function createTrendBoardSession(
         if (typeof icon === 'string' && icon.trim() !== '') iconMap.set(k, icon);
       });
       if (iconMap.size === 0) return;
-      const merged = mergeDbIconsIntoMirror(enrichedApps, iconMap);
+      const merged = mergeDbIconsIntoMirror(enrichedApps, iconMap, isPrivateRow);
       if (merged.patchedKeys.length === 0 || isCancelled()) return;
       updateEnrichedApps(merged.next);
       try {
         for (const k of merged.patchedKeys) {
           const row = merged.next[k];
-          if (row && isPersistableIcon(row.icon)) patchFreshRepoCard(k, row);
+          if (row && !isPrivateRow(k, row) && isPersistableIcon(row.icon)) patchFreshRepoCard(k, row);
         }
       } catch {
         // 内存同步失败不影响已呈现
@@ -256,16 +257,21 @@ export function createTrendBoardSession(
     return privateKeys.has(normalizeId(key)) || isSharedPrivateRepo(key);
   }
 
+  function isPrivateRow(key: string, row: AppSummary): boolean {
+    return isPrivateKey(key) || detailHealKeysFor(row.id, row.owner, row.repo).some(isPrivateKey);
+  }
+
   function containPrivateIcons(rows: Record<string, AppSummary>): Record<string, AppSummary> {
     let next: Record<string, AppSummary> | undefined;
     for (const [key, row] of Object.entries(rows)) {
-      if (!isPrivateKey(key) && !isPrivateKey(row.id)) continue;
-      privateKeys.add(normalizeId(key));
-      privateKeys.add(normalizeId(row.id));
-      const safe = inlinePrivateRepoIcon(row);
-      if (safe !== row) {
+      if (!isPrivateRow(key, row)) continue;
+      const scopedKey = normalizeId(key);
+      privateKeys.add(scopedKey);
+      for (const alias of detailHealKeysFor(row.id, row.owner, row.repo)) privateKeys.add(alias);
+      const icon = privateInlineIcons.get(scopedKey) ?? '';
+      if (row.icon !== icon) {
         next ??= { ...rows };
-        next[key] = safe;
+        next[key] = { ...row, icon };
       }
     }
     return next ?? rows;
@@ -322,6 +328,7 @@ export function createTrendBoardSession(
           hydrated = null;
         }
         if (hydrated && !isCancelled()) {
+          for (const [key, icon] of hydrated.privateInlineIcons) privateInlineIcons.set(key, icon);
           const found: Record<string, AppSummary> = {};
           for (const [k, card] of hydrated.byId) {
             if (card.is_cataloged === true) continue;
@@ -329,8 +336,8 @@ export function createTrendBoardSession(
             if (isSharedPrivateRepo(k)) privateKeys.add(k);
           }
           if (Object.keys(found).length > 0) {
-            updateEnrichedApps((prev) => mergeSwrEnrichedMirror(prev, found));
-            queueAssembledRowIcons(Object.entries(found).filter(([k]) => !privateKeys.has(k)).map(([, row]) => row));
+            updateEnrichedApps((prev) => mergeSwrEnrichedMirror(prev, found, isPrivateRow));
+            queueAssembledRowIcons(Object.entries(found).filter(([k, row]) => !isPrivateRow(k, row)).map(([, row]) => row));
           }
           if (hydrated.confirmedOtherIds.length > 0) {
             updateConfirmedOtherIds((prev) => addConfirmedMirror(prev, hydrated!.confirmedOtherIds));
@@ -389,6 +396,7 @@ export function createTrendBoardSession(
           confirmed.delete(k);
         }
         privateKeys.clear();
+        privateInlineIcons.clear();
         clearPrivateSharedRepoCards();
         updateEnrichedApps(next);
         updateConfirmedOtherIds(confirmed);
@@ -413,6 +421,7 @@ export function createTrendBoardSession(
       attemptedEnrichKeys.clear();
       hydration = null;
       privateKeys.clear();
+      privateInlineIcons.clear();
       boardSeq += 1;
       setActiveTrendIconGate(null);
       const cleanups = activeCleanups;
@@ -439,8 +448,8 @@ export function createTrendBoardSession(
       if (l2Confirmed.length > 0) {
         updateConfirmedOtherIds((prev) => mergeSwrConfirmedMirror(prev, l2Confirmed, snap));
       }
-      updateEnrichedApps(mergeSwrEnrichedMirror(enrichedApps, snap));
-      queueAssembledRowIcons(Object.entries(snap).filter(([k, row]) => !isPrivateKey(k) && !isPrivateKey(row.id)).map(([, row]) => row));
+      updateEnrichedApps(mergeSwrEnrichedMirror(enrichedApps, snap, isPrivateRow));
+      queueAssembledRowIcons(Object.entries(snap).filter(([k, row]) => !isPrivateRow(k, row)).map(([, row]) => row));
       void ensureHydration(trendResult);
     },
 
