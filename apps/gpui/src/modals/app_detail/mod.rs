@@ -599,6 +599,10 @@ impl AppDetailModal {
         let locale = Locale::current(cx);
         match res {
             Ok(cycle) => {
+                if !cycle.is_cataloged && self.icon_cycle.as_ref().is_some_and(|c| c.is_cataloged) {
+                    cx.notify();
+                    return true;
+                }
                 if let Some(icon_store) = self.app_store.read(cx).icon_store() {
                     let id_for_store = self.app_id.clone();
                     icon_store.update(cx, |s, cx| {
@@ -901,15 +905,16 @@ impl AppDetailModal {
                     return;
                 }
                 if let Ok(cycle) = res {
-                    if this.is_cycling_icon {
+                    if !cycle.is_cataloged
+                        && (this.is_cycling_icon
+                            || this.icon_cycle.as_ref().is_some_and(|c| c.is_cataloged))
+                    {
                         return;
                     }
                     if let Some(icon_store) = this.app_store.read(cx).icon_store() {
                         let result = icon_store
                             .update(cx, |s, cx| s.admit_restored_icon(&this.app_id, &cycle, cx));
-                        if result.reject_reason
-                            == Some(crate::stores::AdmitRejectReason::LevelStale)
-                        {
+                        if !cycle.is_cataloged && !result.accepted {
                             return;
                         }
                     }

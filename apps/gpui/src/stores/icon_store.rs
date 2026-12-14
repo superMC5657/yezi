@@ -68,9 +68,9 @@ pub fn compare_icon_priority(a: u8, b: u8) -> Ordering {
     rank(a).cmp(&rank(b))
 }
 
-/// 规范 URL 键（去空白并小写化），用于去重与 LRU 索引。
+/// 仅去除外围空白；路径和查询参数可能区分大小写。
 fn normalize_url_key(url: &str) -> String {
-    url.trim().to_ascii_lowercase()
+    url.trim().to_owned()
 }
 
 /// 单条应用图标缓存记录。
@@ -89,7 +89,14 @@ pub struct IconEntry {
 struct IconChoices {
     standby: [Option<PathBuf>; 5],
     manual: bool,
-    pending: Option<(String, u8)>,
+    pending: [Option<PendingIcon>; 5],
+    core_retry_gen: [Option<u64>; 4],
+}
+
+struct PendingIcon {
+    url: String,
+    context: Option<IconFetchCtx>,
+    gate: Option<IconGateOverride>,
 }
 
 impl IconChoices {
@@ -721,12 +728,6 @@ impl IconStore {
         }
 
         let pure_level = args.level.filter(|&l| is_pure_level(l));
-        let via = args
-            .via
-            .as_deref()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-
         // L5 显式空徽章：仅当无实图且 level == 5 时定格首字母徽章。
         let local_path = args.path.filter(|p| is_local_image_path(p));
         let remote_url = args
@@ -735,7 +736,7 @@ impl IconStore {
             .filter(|u| !u.is_empty());
 
         if local_path.is_none() && remote_url.is_none() {
-            if pure_level == Some(5) {
+            if pure_level == Some(5) && args.force {
                 if let Err(reason) =
                     self.check_and_record_gate(args.context.as_ref(), args.gate.as_ref())
                 {
@@ -805,10 +806,8 @@ impl IconStore {
             }
             self.choices.remove(&target_id);
             pure_level.unwrap_or(0)
-        } else if via == "m2" {
-            existing.as_ref().map(|e| e.level).unwrap_or(0)
         } else {
-            pure_level.unwrap_or_else(|| existing.as_ref().map(|e| e.level).unwrap_or(0))
+            pure_level.unwrap_or(0)
         };
 
         if let Some(path) = local_path {
@@ -884,14 +883,15 @@ impl IconStore {
         }
 
         let norm_url = normalize_url_key(&url);
-        if args.force || self.source_url_by_id.get(&target_id) != Some(&url) {
+        if args.force {
             self.retried_decode_failures.remove(&target_id);
+            self.source_url_by_id.remove(&target_id);
         }
-        self.source_url_by_id.insert(target_id.clone(), url.clone());
 
         // 先查 URL 维度的已落盘本地缓存。
         if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
             if is_local_image_path(&cached) {
+                self.source_url_by_id.insert(target_id.clone(), url.clone());
                 self.remember_entry(
                     target_id.clone(),
                     IconEntry {
@@ -926,9 +926,13 @@ impl IconStore {
             cx,
         );
         let queued = self.enqueue_remote_fetch(&target_id, &url, cx);
-        if queued && pure_level.is_some() {
-            self.choices.entry(target_id.clone()).or_default().pending =
-                Some((norm_url, next_level));
+        if queued && next_level <= 4 {
+            self.choices.entry(target_id.clone()).or_default().pending[usize::from(next_level)] =
+                Some(PendingIcon {
+                    url: norm_url,
+                    context: args.context,
+                    gate: args.gate,
+                });
         }
         AdmitIconHitResult {
             accepted: true,
@@ -940,20 +944,46 @@ impl IconStore {
         }
     }
 
-    /// 处理来自 `CoreEvent::IconReady` 的本地路径命中事件。
+    /// 流式补探已发现图标但写盘失败时，按应用和 lane 世代补一次落盘。
     pub fn admit_core_icon_ready(
         &mut self,
         payload: &IconReadyPayload,
         cx: &mut Context<Self>,
     ) -> AdmitIconHitResult {
-        let level = u8::try_from(payload.level).ok();
-        let mut args = AdmitIconHitArgs::local(&payload.id, payload.path.clone())
+        let id = canonical_lookup_id(&payload.id);
+        let local = is_local_image_path(&payload.path);
+        let url = is_remote_http_url(&payload.url).then(|| payload.url.trim().to_owned());
+        if id.is_empty() {
+            return AdmitIconHitResult::rejected(id, AdmitRejectReason::EmptyId, 0);
+        }
+        let retry = if !local && url.is_some() {
+            if let Err(reason) = self.check_and_record_gate(Some(&payload.context), None) {
+                return AdmitIconHitResult::rejected(id, reason, 0);
+            }
+            let (lane, gen) = IconLane::of(&payload.context);
+            let slot = match lane {
+                IconLane::Search => 0,
+                IconLane::Trend => 1,
+                IconLane::Starred => 2,
+                IconLane::Launchpad => 3,
+            };
+            if self.choices.get(&id).and_then(|c| c.core_retry_gen[slot]) == Some(gen) {
+                return AdmitIconHitResult::rejected(id, AdmitRejectReason::EmptyNoop, 0);
+            }
+            Some((slot, gen))
+        } else {
+            None
+        };
+        let mut args = AdmitIconHitArgs::local(&id, payload.path.clone())
             .via(&payload.via)
             .context(payload.context.clone());
-        if let Some(lvl) = level {
-            args = args.level(lvl);
+        args.level = u8::try_from(payload.level).ok();
+        args.remote_url = url;
+        let result = self.admit_icon_hit(args, cx);
+        if let Some((slot, gen)) = retry.filter(|_| result.queued) {
+            self.choices.entry(id).or_default().core_retry_gen[slot] = Some(gen);
         }
-        self.admit_icon_hit(args, cx)
+        result
     }
 
     /// 用户的明确轮换可以越级；同一会话未完成的自动探测不能改回旧选择。
@@ -963,6 +993,9 @@ impl IconStore {
         cycle: &IconCycleResult,
         cx: &mut Context<Self>,
     ) -> AdmitIconHitResult {
+        if cycle.is_cataloged {
+            return self.admit_restored_icon(app_id, cycle, cx);
+        }
         let result = self.admit_cycle(app_id, cycle, true, cx);
         if result.path.is_some() {
             self.choices
@@ -973,8 +1006,8 @@ impl IconStore {
         result
     }
 
-    /// 收录应用不支持手动轮换；无目录图的 L5 是临时占位，不应锁住以后的候选。
-    /// 未收录的持久化 L5 与探测为空共用 DTO，保留原先的恢复语义。
+    /// 只有明确的轮换结果可以创建锁定徽章。未收录的旧 L5 恢复与探测为空
+    /// 共用 DTO，不能据此覆盖已显示的实图或锁定后续补探。
     pub(crate) fn admit_restored_icon(
         &mut self,
         app_id: &str,
@@ -982,14 +1015,30 @@ impl IconStore {
         cx: &mut Context<Self>,
     ) -> AdmitIconHitResult {
         let id = canonical_lookup_id(app_id);
-        if self.is_explicit_badge(&id) || self.choices.get(&id).is_some_and(|c| c.manual) {
+        if cycle.is_cataloged {
+            // Core 的目录确认解除未收录时的选择，不依赖旧列表项是否已刷新。
+            if self.is_explicit_badge(&id) {
+                self.remember_entry(
+                    id.clone(),
+                    IconEntry {
+                        path: None,
+                        level: 0,
+                        is_explicit_badge: false,
+                    },
+                    cx,
+                );
+            }
+            if let Some(choices) = self.choices.get_mut(&id) {
+                choices.manual = false;
+            }
+        } else if self.is_explicit_badge(&id) || self.choices.get(&id).is_some_and(|c| c.manual) {
             return AdmitIconHitResult::rejected(
                 id,
                 AdmitRejectReason::LevelStale,
                 self.entry(app_id).map_or(0, |e| e.level),
             );
         }
-        if cycle.level == 5 && cycle.is_cataloged {
+        if cycle.level == 5 {
             return AdmitIconHitResult::rejected(id, AdmitRejectReason::EmptyNoop, 0);
         }
         self.admit_cycle(app_id, cycle, false, cx)
@@ -1045,7 +1094,7 @@ impl IconStore {
                     || self
                         .source_url_by_id
                         .get(&norm_id)
-                        .is_some_and(|source| !source.eq_ignore_ascii_case(trimmed))
+                        .is_some_and(|source| source != trimmed)
             }) {
                 return false;
             }
@@ -1105,7 +1154,7 @@ impl IconStore {
                 continue;
             }
             let norm_url = normalize_url_key(trimmed);
-            if !seen.insert(norm_url) {
+            if !seen.insert((canonical_lookup_id(id), norm_url)) {
                 continue;
             }
             if self.ensure_remote_icon((!id.trim().is_empty()).then_some(id), trimmed, cx) {
@@ -1144,8 +1193,9 @@ impl IconStore {
         if key.is_empty() {
             return false;
         }
-        let old_path = self.entries.get(&key).and_then(|e| e.path.clone());
-        if let Some(bad_path) = old_path {
+        let active = self.entries.get(&key).cloned();
+        let old_level = active.as_ref().map_or(0, |e| e.level);
+        if let Some(bad_path) = active.and_then(|e| e.path) {
             let next = self
                 .choices
                 .get_mut(&key)
@@ -1186,7 +1236,16 @@ impl IconStore {
             return false;
         }
         self.backoff_until.remove(&norm_url);
-        self.enqueue_remote_fetch(&key, &url, cx)
+        let queued = self.enqueue_remote_fetch(&key, &url, cx);
+        if queued && (1..=4).contains(&old_level) {
+            self.choices.entry(key).or_default().pending[usize::from(old_level)] =
+                Some(PendingIcon {
+                    url: norm_url,
+                    context: None,
+                    gate: None,
+                });
+        }
+        queued
     }
 
     fn enqueue_remote_fetch(
@@ -1257,7 +1316,7 @@ impl IconStore {
             let norm_url = normalize_url_key(&url);
             if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
                 if is_local_image_path(&cached) {
-                    self.apply_fetched_path(&aliases, &norm_url, &cached, None, cx);
+                    self.apply_fetched_path(&aliases, &norm_url, &cached, cx);
                     continue;
                 }
             }
@@ -1322,32 +1381,21 @@ impl IconStore {
             return;
         }
         super::local_image::invalidate(&hit.path, cx);
-        // core.get_or_fetch_icon_in 对收录应用始终回报 L1，即使原 URL 失败后
-        // 改用 probe_anon_simple。只有来源实际变更才是按仓库名探测的 L2；
-        // 不能把它写到失败的共享 URL 上，或发给同 URL 的其他应用。
-        if hit.source_url != requested && hit.source_url.starts_with("https://cdn.simpleicons.org/")
-        {
+        // level 属于 core 调用所用的单个 app_id；它甚至可能描述该应用的
+        // 当前选中项，而非返回的文件。只共享可证明来自原 URL 的字节。
+        if hit.source_url.trim() != norm {
             self.backoff_until.insert(
                 norm.clone(),
                 Instant::now() + Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS),
             );
             if let Some(id) = primary_id.filter(|id| aliases.contains(*id)) {
-                if self
-                    .source_url_by_id
-                    .get(id)
-                    .is_some_and(|url| url.eq_ignore_ascii_case(&norm))
-                {
-                    let mut args = AdmitIconHitArgs::local(id, hit.path).level(2);
-                    args.remote_url = Some(hit.source_url);
-                    self.admit_icon_hit(args, cx);
-                }
+                self.apply_fetched_icon(id, &norm, &hit.path, false, cx);
             }
             return;
         }
         self.backoff_until.remove(&norm);
         self.remember_url_path(norm.clone(), hit.path.clone(), cx);
-        let level = hit.level.and_then(|l| u8::try_from(l).ok());
-        self.apply_fetched_path(aliases, &norm, &hit.path, level, cx);
+        self.apply_fetched_path(aliases, &norm, &hit.path, cx);
     }
 
     fn apply_fetched_path(
@@ -1355,26 +1403,51 @@ impl IconStore {
         aliases: &HashSet<String>,
         norm_url: &str,
         path: &Path,
-        level: Option<u8>,
         cx: &mut Context<Self>,
     ) {
         for id in aliases {
-            let pending = self
-                .choices
-                .get_mut(id)
-                .and_then(|c| c.pending.take_if(|(url, _)| url == norm_url));
-            let source = self
-                .source_url_by_id
-                .get(id)
-                .filter(|s| s.eq_ignore_ascii_case(norm_url));
-            if source.is_none() && pending.is_none() {
-                continue;
-            }
-            let mut args = AdmitIconHitArgs::local(id, path.to_path_buf());
-            args.remote_url = source.cloned();
-            args.level = level.or_else(|| pending.map(|(_, level)| level));
-            self.admit_icon_hit(args, cx);
+            self.apply_fetched_icon(id, norm_url, path, true, cx);
         }
+    }
+
+    fn apply_fetched_icon(
+        &mut self,
+        id: &str,
+        url: &str,
+        path: &Path,
+        same_source: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self
+            .choices
+            .get_mut(id)
+            .map(|choices| {
+                [1_u8, 2, 3, 4, 0]
+                    .into_iter()
+                    .filter_map(|level| {
+                        choices.pending[usize::from(level)]
+                            .take_if(|req| req.url == url)
+                            .map(|req| (level, req))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let rank = pending.into_iter().find_map(|(level, req)| {
+            self.check_and_record_gate(req.context.as_ref(), req.gate.as_ref())
+                .ok()
+                .map(|_| level)
+        });
+        let listed = self.source_url_by_id.get(id).is_some_and(|s| s == url);
+        if rank.is_none() && !listed {
+            return;
+        }
+        let mut args = AdmitIconHitArgs::local(id, path.to_path_buf());
+        // 新来源没有逐应用的来源级别，作为未定级候选且不写入共享 URL 缓存。
+        if same_source {
+            args.level = rank;
+            args.remote_url = Some(url.to_owned());
+        }
+        self.admit_icon_hit(args, cx);
     }
 }
 
@@ -1803,7 +1876,10 @@ mod tests {
 
         // L5 explicit badge overrides L1 (rank 0) and pins explicit badge
         let r5 = store.update(cx, |s, cx| {
-            s.admit_icon_hit(AdmitIconHitArgs::explicit_badge("acme/tool"), cx)
+            s.admit_icon_hit(
+                AdmitIconHitArgs::explicit_badge("acme/tool").force(true),
+                cx,
+            )
         });
         assert!(r5.accepted);
         assert_eq!(r5.level, 5);
@@ -1872,36 +1948,109 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_store_catalog_miss_does_not_poison_l1_or_peer_url(cx: &mut TestAppContext) {
+    fn icon_store_shared_download_preserves_per_app_rank_in_both_alias_orders(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.new(|_| IconStore::new());
+        store.update(cx, |s, cx| {
+            for (n, order) in [[1_u8, 3], [3, 1]].into_iter().enumerate() {
+                let url = format!("https://example.invalid/shared-{n}.png");
+                let ids = |level| format!("owner/rank-{n}-{level}");
+                for level in order {
+                    s.admit_icon_hit(AdmitIconHitArgs::remote(ids(level), &url).level(level), cx);
+                }
+                let aliases = s.preload_queue[&url].clone();
+                s.record_download(
+                    &url,
+                    Some(&ids(order[0])),
+                    &aliases,
+                    IconHit {
+                        path: "shared.png".into(),
+                        source_url: url.clone(),
+                        level: Some(i32::from(order[0])),
+                    },
+                    cx,
+                );
+                for level in order {
+                    let id = ids(level);
+                    assert_eq!(s.entry(&id).unwrap().level, level);
+                    assert_eq!(s.resolved_path(&id).unwrap(), Path::new("shared.png"));
+                }
+                let unknown = ids(0);
+                s.ensure_remote_icon(Some(&unknown), &url, cx);
+                assert_eq!(s.entry(&unknown).unwrap().level, 0);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn icon_store_changed_source_never_uses_the_shared_url_or_primary_rank(
+        cx: &mut TestAppContext,
+    ) {
         let store = cx.new(|_| IconStore::new());
         store.update(cx, |s, cx| {
             let id = "alice/tool";
             let peer = "bob/other";
             let shared = "https://example.invalid/default.png";
-            let simple = "https://cdn.simpleicons.org/tool";
-            for key in [id, peer] {
-                assert!(s.ensure_remote_icon(Some(key), shared, cx));
+            let fallback = "https://brand.example.invalid/tool";
+            for (key, level) in [(id, 1), (peer, 3)] {
+                s.admit_icon_hit(AdmitIconHitArgs::remote(key, shared).level(level), cx);
             }
             let aliases = s.preload_queue[shared].clone();
-            let hit = |path: &str| IconHit {
-                path: path.into(),
-                source_url: simple.to_owned(),
-                level: Some(1),
-            };
-            s.record_download(shared, Some(id), &aliases, hit("brand.png"), cx);
-            assert_eq!(s.entry(id).unwrap().level, 2);
+            s.record_download(
+                shared,
+                Some(id),
+                &aliases,
+                IconHit {
+                    path: "brand.png".into(),
+                    source_url: fallback.to_owned(),
+                    level: Some(1),
+                },
+                cx,
+            );
+            assert_eq!(s.entry(id).unwrap().level, 0);
             assert_eq!(s.resolved_path(id).unwrap(), Path::new("brand.png"));
             assert!(s.resolved_path(peer).is_none());
             assert!(s.cached_path_for_url(shared).is_none());
-            assert_eq!(
-                s.cached_path_for_url(simple).unwrap(),
-                Path::new("brand.png")
-            );
+            assert!(s.cached_path_for_url(fallback).is_none());
+        });
+    }
 
-            // Explicit catalog URL on the same CDN is not an automatic brand fallback.
-            s.admit_icon_hit(AdmitIconHitArgs::remote(peer, simple).level(1), cx);
-            assert_eq!(s.entry(peer).unwrap().level, 1);
-            assert_eq!(s.resolved_path(peer).unwrap(), Path::new("brand.png"));
+    #[gpui::test]
+    fn icon_store_url_only_core_hit_retries_once_and_respects_generation(cx: &mut TestAppContext) {
+        let store = cx.new(|_| IconStore::new());
+        store.update(cx, |s, cx| {
+            let id = "alice/tool";
+            let url = "https://example.invalid/write-failed.png";
+            let payload = |gen| IconReadyPayload {
+                id: id.to_owned(),
+                path: PathBuf::new(),
+                url: url.to_owned(),
+                level: 3,
+                via: "m2".to_owned(),
+                context: IconFetchCtx::Search {
+                    search_id: "search".to_owned(),
+                    gen,
+                },
+            };
+            s.set_search_gate(Some("search".to_owned()), Some(11));
+            assert_eq!(
+                s.admit_core_icon_ready(&payload(10), cx).reject_reason,
+                Some(AdmitRejectReason::StaleSearchGen)
+            );
+            assert_eq!(s.pending_count(), 0);
+            assert!(s.admit_core_icon_ready(&payload(11), cx).queued);
+            assert!(!s.admit_core_icon_ready(&payload(11), cx).queued);
+            let aliases = s.preload_queue.remove(url).unwrap();
+            s.set_search_gate(Some("search".to_owned()), Some(12));
+            s.apply_fetched_path(&aliases, url, Path::new("old.png"), cx);
+            assert!(s.resolved_path(id).is_none());
+            assert!(s.admit_core_icon_ready(&payload(12), cx).queued);
+            let aliases = s.preload_queue.remove(url).unwrap();
+            s.apply_fetched_path(&aliases, url, Path::new("new.png"), cx);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("new.png"));
+            assert_eq!(s.entry(id).unwrap().level, 3);
+            assert!(!s.admit_core_icon_ready(&payload(12), cx).queued);
         });
     }
 
@@ -1922,7 +2071,12 @@ mod tests {
             assert!(!s.admit_restored_icon(id, &cycle(5, true), cx).accepted);
             assert!(!s.is_explicit_badge(id));
             assert!(s.admit_restored_icon(id, &cycle(2, false), cx).accepted);
+            assert!(!s.admit_restored_icon(id, &cycle(5, false), cx).accepted);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("l2.png"));
+            assert!(!s.is_explicit_badge(id));
             assert!(!s.admit_restored_icon(id, &cycle(3, false), cx).accepted);
+            assert!(s.admit_restored_icon(id, &cycle(1, false), cx).accepted);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("l1.png"));
             assert!(s.admit_icon_cycle_result(id, &cycle(4, false), cx).accepted);
             assert!(!s.admit_restored_icon(id, &cycle(5, false), cx).accepted);
             assert!(!s.admit_restored_icon(id, &cycle(2, false), cx).accepted);
@@ -1930,6 +2084,18 @@ mod tests {
             assert!(s.admit_icon_cycle_result(id, &cycle(5, false), cx).accepted);
             assert!(!s.admit_restored_icon(id, &cycle(2, false), cx).accepted);
             assert!(s.is_explicit_badge(id));
+            assert!(s.admit_restored_icon(id, &cycle(1, true), cx).accepted);
+            assert_eq!(s.resolved_path(id).unwrap(), Path::new("l1.png"));
+            assert!(!s.is_explicit_badge(id));
+
+            let second = "alice/second";
+            assert!(
+                s.admit_icon_cycle_result(second, &cycle(4, false), cx)
+                    .accepted
+            );
+            assert!(!s.admit_restored_icon(second, &cycle(2, false), cx).accepted);
+            assert!(s.admit_restored_icon(second, &cycle(1, true), cx).accepted);
+            assert_eq!(s.resolved_path(second).unwrap(), Path::new("l1.png"));
         });
     }
 
@@ -1950,7 +2116,7 @@ mod tests {
                 s.admit_icon_hit(AdmitIconHitArgs::local(id, "brand.png".into()).level(2), cx)
                     .accepted
             );
-            s.apply_fetched_path(&aliases, remote, Path::new("official.png"), None, cx);
+            s.apply_fetched_path(&aliases, remote, Path::new("official.png"), cx);
             assert_eq!(s.entry(id).unwrap().level, 1);
             assert_eq!(s.resolved_path(id).unwrap(), Path::new("official.png"));
             s.report_decode_failure(id, cx);
@@ -2115,10 +2281,10 @@ mod tests {
                 .force(true);
             rotation.remote_url = Some(new.to_owned());
             assert!(s.admit_icon_hit(rotation, cx).accepted);
-            s.apply_fetched_path(&aliases, old, Path::new("old.png"), Some(1), cx);
+            s.apply_fetched_path(&aliases, old, Path::new("old.png"), cx);
             assert_eq!(s.resolved_path(peer).unwrap(), Path::new("old.png"));
             assert_eq!(s.resolved_path(id).unwrap(), Path::new("new.png"));
-            s.apply_fetched_path(&aliases, new, Path::new("lower.png"), Some(3), cx);
+            s.apply_fetched_path(&aliases, new, Path::new("lower.png"), cx);
             assert_eq!(s.resolved_path(id).unwrap(), Path::new("new.png"));
             assert_eq!(s.entry(id).unwrap().level, 1);
             assert!(!s.ensure_remote_icon(Some(id), old, cx));
@@ -2129,7 +2295,7 @@ mod tests {
                 )
                 .accepted
             );
-            s.apply_fetched_path(&aliases, new, Path::new("new.png"), Some(1), cx);
+            s.apply_fetched_path(&aliases, new, Path::new("new.png"), cx);
             assert_eq!(s.resolved_path(id).unwrap(), Path::new("local.png"));
         });
     }
