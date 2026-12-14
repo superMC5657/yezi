@@ -717,7 +717,6 @@ describe('TrendsView L2可信分档：具平台免验，loading后台补验', ()
       .mockImplementation(async (id: string) => ({ id, platforms: ['windows'], is_stale: false }));
     const { container } = renderLiteBoard();
 
-    await clickTrendsRefresh();
     await screen.findByText('acme/atlas enriched desc');
     await waitFor(() => {
       expect(container.querySelectorAll('.trend-uncataloged-row')).toHaveLength(0);
@@ -725,6 +724,18 @@ describe('TrendsView L2可信分档：具平台免验，loading后台补验', ()
     expect(container.querySelectorAll('.app-card').length).toBeGreaterThanOrEqual(3);
     await new Promise((r) => setTimeout(r, 50));
     expect(enrichSpy).not.toHaveBeenCalled();
+    expect(liteSpy).not.toHaveBeenCalled();
+
+    await clickTrendsRefresh();
+    await waitFor(() => expect(enrichSpy).toHaveBeenCalledExactlyOnceWith(
+      [
+        { owner: 'acme', repo: 'atlas' },
+        { owner: 'acme', repo: 'beacon' },
+        { owner: 'acme', repo: 'comet' },
+      ],
+      true,
+      'weekly',
+    ));
     expect(liteSpy).not.toHaveBeenCalled();
   });
 
@@ -745,7 +756,6 @@ describe('TrendsView L2可信分档：具平台免验，loading后台补验', ()
     });
     const { container } = renderLiteBoard();
 
-    await clickTrendsRefresh();
     await screen.findByText('acme/atlas enriched desc');
     await waitFor(() => {
       expect(liteSpy.mock.calls.length).toBeGreaterThan(0);

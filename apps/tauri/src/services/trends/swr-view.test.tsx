@@ -11,8 +11,9 @@ import { makeApp } from '../../views/test-utils/filterFixture';
 import { tauriApi } from '../api';
 import * as clientModule from '../api/client';
 import { clearTrendsCache } from './cache';
-import { clearPrivateSharedRepoCards } from '../repoEnrichCache';
-import { __resetIconStoreForTests, getBufferedIcon } from '../iconStore';
+import { clearPrivateSharedRepoCards, recordSharedPrivateRepos } from '../repoEnrichCache';
+import * as iconStore from '../iconStore';
+import { __resetIconStoreForTests, admitIconHit, getBufferedIcon } from '../iconStore';
 import {
   clearTrendEnrichCache,
   peekFreshRepoCard,
@@ -223,6 +224,33 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
     expect(screen.queryByText('Private fixture only')).toBeNull();
     expect(peekFreshRepoCard('acme/atlas')).toBeUndefined();
     expect(getBufferedIcon('acme/atlas')).not.toBe('https://x/private-fixture.png');
+  });
+
+  it('已缓存的私有行只用临时图标，不回读共享 URL 或启动后台补图', async () => {
+    const id = 'acme/atlas';
+    const remoteIcon = 'https://safe.example/private-fixture.png';
+    recordSharedPrivateRepos([id]);
+    putTrendEnrichMemory({ [id]: makeEnrichedApp({ id, icon: remoteIcon, description: 'Private warm card' }) });
+    admitIconHit({ id, icon: remoteIcon, via: 'm2' });
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture({
+      repos: trendBoardResponseFixture().repos.filter((row) => row.id === id),
+    }));
+    const hydrate = vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([]);
+    const enrich = vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    const glimpse = vi.spyOn(iconStore, 'requestIconLocalCache').mockImplementation(() => {});
+    const backfill = vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockResolvedValue([]);
+    try {
+      renderBoard();
+      const row = (await screen.findByText('Private warm card')).closest('.app-card');
+      expect(getBufferedIcon(id)).toBe(remoteIcon); // A different view could have populated this key.
+      expect(row?.querySelector('.app-icon-image')).toBeNull();
+      expect(glimpse).not.toHaveBeenCalled();
+      expect(backfill).not.toHaveBeenCalled();
+      expect(hydrate).not.toHaveBeenCalled();
+      expect(enrich).not.toHaveBeenCalled();
+    } finally {
+      clearPrivateSharedRepoCards();
+    }
   });
 
   it('未充实行移入收录：保留仓库名展示，IPC 仅传真实简介，缺失时留空', async () => {
