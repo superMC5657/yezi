@@ -1,8 +1,9 @@
 //! `AppDetailModal` 底部零网络「相似开源项目」栏（ADR-0030）：可解释理由徽章 + 原地切换对比。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    format_stars, localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge, StatusTag,
+    format_stars, localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::AppDetailModal;
@@ -11,8 +12,9 @@ use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::platform_icon;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon};
 use yezi_core::recommend::Reason;
 use yezi_core::services::SimilarAppItem;
@@ -64,6 +66,7 @@ pub fn pick_similar_reason_label(reasons: &[Reason], locale: Locale) -> Option<S
 pub fn render_similar_apps(
     items: &[SimilarAppItem],
     app_store: &Entity<AppStore>,
+    content_width: Pixels,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
     if items.is_empty() {
@@ -74,6 +77,13 @@ pub fn render_similar_apps(
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
     let icon_store = app_store.read(cx).icon_store();
+    // 以弹窗实际正文宽度为准，优先让星标、平台标识和长标题能同时读到。
+    let gap = px(8.0);
+    let min_card = theme.control(144.0);
+    let columns = [4, 2, 1]
+        .into_iter()
+        .find(|&count| content_width >= min_card * count as f32 + gap * (count - 1) as f32)
+        .unwrap_or(1);
 
     let cards: Vec<AnyElement> = items
         .iter()
@@ -108,6 +118,11 @@ pub fn render_similar_apps(
 
             v_flex()
                 .id(("detail-similar-card", ix))
+                .debug_selector(|| format!("detail-similar-card-{ix}"))
+                .card_focus(palette.brand_primary, app.name.clone())
+                .when_some(reason_label.as_ref(), |card, reason| {
+                    card.aria_description(reason.clone())
+                })
                 .flex_1()
                 .min_w_0()
                 .p(px(12.0))
@@ -146,6 +161,7 @@ pub fn render_similar_apps(
                                 .child(
                                     h_flex()
                                         .items_center()
+                                        .flex_wrap()
                                         .gap(px(6.0))
                                         .child(
                                             h_flex()
@@ -175,7 +191,26 @@ pub fn render_similar_apps(
                         ),
                 )
                 .when_some(reason_label, |col, reason| {
-                    col.child(StatusTag::new(reason))
+                    let tooltip = reason.clone();
+                    col.child(
+                        div()
+                            .id(("detail-similar-reason", ix))
+                            .min_w_0()
+                            .max_w_full()
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(theme.radii.xs)
+                            .border_1()
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_fill_control)
+                            .text_color(palette.text_tertiary)
+                            .text_size(theme.typography.xs)
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip.clone()).build(window, cx)
+                            })
+                            .child(reason),
+                    )
                 })
                 .into_any_element()
         })
@@ -184,12 +219,12 @@ pub fn render_similar_apps(
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut iter = cards.into_iter();
     loop {
-        let chunk: Vec<AnyElement> = iter.by_ref().take(4).collect();
+        let chunk: Vec<AnyElement> = iter.by_ref().take(columns).collect();
         if chunk.is_empty() {
             break;
         }
-        let missing = 4usize.saturating_sub(chunk.len());
-        let mut row = h_flex().w_full().gap(px(8.0)).children(chunk);
+        let missing = columns - chunk.len();
+        let mut row = h_flex().w_full().gap(gap).children(chunk);
         for _ in 0..missing {
             row = row.child(div().flex_1().min_w_0());
         }
