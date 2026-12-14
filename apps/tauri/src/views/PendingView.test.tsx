@@ -1259,6 +1259,45 @@ describe('PendingView 写入回执和延迟响应', () => {
     expect(screen.getByTestId('pending-card-preview')).toBeTruthy();
   });
 
+  it.each([
+    { renameRepo: false, id: 'acme/tool', intent: 'edit' },
+    { renameRepo: true, id: 'acme/other', intent: 'create' },
+  ])('新建延迟完成，保留较新的输入并用 $intent 保存 $id', async ({ renameRepo, id, intent }) => {
+    const onNotify = vi.fn();
+    const { backend } = await renderPending({ gate, onNotify });
+    const save = backend.saveCustomApp.getMockImplementation()!;
+    let finish!: () => void;
+    const delayed = new Promise<void>((resolve) => { finish = resolve; });
+    backend.saveCustomApp.mockImplementationOnce(async (...args) => {
+      await delayed;
+      return save(...args);
+    });
+
+    fireEvent.click(screen.getByText('新建草稿'));
+    const [owner, repo] = screen.getAllByPlaceholderText('rustdesk');
+    fireEvent.change(owner, { target: { value: 'Acme' } });
+    fireEvent.change(repo, { target: { value: 'Tool' } });
+    const name = screen.getByPlaceholderText('例如：RustDesk');
+    fireEvent.change(name, { target: { value: 'First draft' } });
+    fireEvent.click(screen.getByText('保存草稿'));
+    expect(backend.saveCustomApp).toHaveBeenNthCalledWith(1,
+      expect.objectContaining({ id: 'acme/tool', name: 'First draft' }), 'create');
+    expect(backend.rows).toHaveLength(0);
+
+    fireEvent.change(name, { target: { value: 'Keep my newer text' } });
+    if (renameRepo) fireEvent.change(repo, { target: { value: 'Other' } });
+    await act(async () => finish());
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('acme/tool'), 'success'));
+    expect(screen.getByDisplayValue('Keep my newer text')).toBeTruthy();
+    expect(backend.rows.find((row) => row.id === 'acme/tool')?.item.name).toBe('First draft');
+
+    fireEvent.click(screen.getByText('保存草稿'));
+    await waitFor(() => expect(backend.saveCustomApp).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ id, name: 'Keep my newer text' }), intent));
+    await waitFor(() => expect(backend.rows.find((row) => row.id === id)?.item.name).toBe('Keep my newer text'));
+    expect(backend.rows).toHaveLength(renameRepo ? 2 : 1);
+  });
+
   it.each(['save', 'collect'] as const)('A 的 %s 延迟完成时，不改变 B 的未保存表单', async (action) => {
     const onNotify = vi.fn();
     const a = draftEntry({ id: 'o/a' });
