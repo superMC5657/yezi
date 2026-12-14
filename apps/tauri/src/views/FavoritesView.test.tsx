@@ -137,7 +137,7 @@ describe('watch release alerts live on the Watched tab', () => {
     fireEvent.click(within(panel).getByRole('button', { name: '查看' }));
     expect(onOpenDetail).toHaveBeenCalledWith('rustdesk/rustdesk');
     fireEvent.click(within(panel).getByRole('button', { name: '知道了' }));
-    expect(onDismissWatch).toHaveBeenCalledWith('rustdesk/rustdesk');
+    expect(onDismissWatch).toHaveBeenCalledWith('rustdesk/rustdesk', 'v1.5.0');
   });
 
   it('stays on the Favorites tab and renders no alert section when nothing is pending', () => {

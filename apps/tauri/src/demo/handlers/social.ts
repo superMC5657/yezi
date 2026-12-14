@@ -100,10 +100,12 @@ export function handleGetDismissedWatchNotifications(): WatchDismissedEntry[] {
 }
 
 export function handleDismissWatchNotification(a: InvokeArgs): boolean {
-  warnUnknownArgs(['appId'], a, 'handleDismissWatchNotification');
+  warnUnknownArgs(['appId', 'expectedVersion'], a, 'handleDismissWatchNotification');
   const id = argStr(a, 'appId').toLowerCase();
+  const expected = typeof a.expectedVersion === 'string' ? a.expectedVersion : undefined;
   const notes = loadWatchNotes();
-  const hit = notes.pending.find((n) => n.app_id.toLowerCase() === id);
+  const hit = notes.pending.find((n) => n.app_id.toLowerCase() === id &&
+    (expected === undefined || n.version === expected));
   if (!hit) return false;
   notes.pending = notes.pending.filter((n) => n !== hit);
   notes.dismissed = [

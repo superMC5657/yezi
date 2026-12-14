@@ -305,7 +305,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(social.unwatchApp('o/r'));
     await swallow(social.getWatchNotifications());
     await swallow(social.checkWatchedUpdates(true));
-    await swallow(social.dismissWatchNotification('o/r'));
+    await swallow(social.dismissWatchNotification('o/r', 'v1'));
     await swallow(social.getDismissedWatchNotifications());
     await swallow(social.restoreWatchNotification('o/r'));
     await swallow(social.oauthDevicePoll('code'));
