@@ -735,10 +735,10 @@ pub struct ImportUserDataResult {
     /// 按备份条目计数（含成功更新的同 ID 草稿），不代表新增行数。
     #[serde(default)]
     pub custom_apps_restored: usize,
-    /// 格式不符的条目，未尝试写入。
+    /// 格式不符或未通过草稿校验的条目，未尝试写入。
     #[serde(default)]
     pub custom_apps_skipped: usize,
-    /// 未通过草稿校验或保存失败的条目。
+    /// 格式与草稿校验通过，但未能保存的条目。
     #[serde(default)]
     pub custom_apps_failed: usize,
     /// custom_apps 存在但不是数组，此时无法统计条目数。

@@ -526,8 +526,9 @@ pub async fn export_backup_file(
 }
 
 #[tauri::command]
-pub fn import_user_data(rt: Rt<'_>, json: String) -> AppResult<ImportUserDataResult> {
-    services::import_user_data(&rt.state, json)
+pub async fn import_user_data(rt: Rt<'_>, json: String) -> AppResult<ImportUserDataResult> {
+    let state = Arc::clone(&rt.state);
+    blocking(move || services::import_user_data(&state, json)).await
 }
 
 // ---------------------------------------------------------------------------

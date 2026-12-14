@@ -557,13 +557,24 @@ mod tests {
             serde_json::from_str(include_str!("../../../../../tests/fixtures/backup-v1.json"))
                 .unwrap();
         let mut backup = fixture["backup"].clone();
-        backup["custom_apps"].as_array_mut().unwrap().extend(
+        let entries = backup["custom_apps"].as_array_mut().unwrap();
+        entries.extend(
             fixture["invalid_entries"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .cloned(),
         );
+        entries.push(fixture["blocked_entry"].clone());
+        {
+            let db = core.state.db().unwrap();
+            db.exec_write(
+                "CREATE TRIGGER reject_backup_app BEFORE INSERT ON custom_apps
+                WHEN NEW.id = 'owner/blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+                [],
+            )
+            .unwrap();
+        }
         let result = core.social().import_user_data(&backup.to_string()).unwrap();
         assert_eq!(
             serde_json::to_value(&result).unwrap(),
@@ -572,10 +583,10 @@ mod tests {
         let (message, tone) = import_notice(Locale::ZhCn, &result);
         assert_eq!(tone, NoticeTone::Warning);
         assert!(message.contains("部分导入"));
-        assert!(message.contains("已恢复 1 · 格式错误跳过 1 · 保存失败 1"));
+        assert!(message.contains("已恢复 1 · 无效跳过 2 · 保存失败 1"));
         let (message, tone) = import_notice(Locale::EnUs, &result);
         assert_eq!(tone, NoticeTone::Warning);
-        assert!(message.contains("1 restored · 1 invalid and skipped · 1 failed to save"));
+        assert!(message.contains("1 restored · 2 invalid and skipped · 1 failed to save"));
     }
 
     #[test]

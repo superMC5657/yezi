@@ -209,6 +209,7 @@ pub(crate) fn import_user_data_inner(
         };
         match super::save_custom_app(state, item) {
             Ok(_) => result.custom_apps_restored += 1,
+            Err(crate::AppError::InvalidInput(_)) => result.custom_apps_skipped += 1,
             Err(_) => result.custom_apps_failed += 1,
         }
     }

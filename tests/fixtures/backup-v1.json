@@ -28,12 +28,21 @@
       }
     }
   ],
+  "blocked_entry": {
+    "id": "owner/blocked",
+    "item": {
+      "id": "owner/blocked", "owner": "owner", "repo": "blocked", "name": "Blocked write",
+      "icon": "", "icon_bg": "", "description": "", "category": "", "category_name": "",
+      "aliases": [], "default_version": "", "license": "", "stars": 0, "forks": 0,
+      "is_verified": false, "platforms": []
+    }
+  },
   "partial_result": {
     "favorites_added": 1,
     "watched_added": 1,
     "settings_applied": 3,
     "custom_apps_restored": 1,
-    "custom_apps_skipped": 1,
+    "custom_apps_skipped": 2,
     "custom_apps_failed": 1,
     "custom_apps_invalid": false
   }

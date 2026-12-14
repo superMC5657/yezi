@@ -350,7 +350,7 @@ impl CatalogService {
         use crate::db::custom_apps::{resolve_license_gate, validate_custom_item, ValidateMode};
         let canonical =
             validate_custom_item(&item, ValidateMode::DraftLenient, &resolve_license_gate())
-                .map_err(crate::AppError::new)?;
+                .map_err(crate::AppError::invalid_input)?;
         let mut normalized = item;
         normalized.id = canonical;
         normalized.is_verified = false;
