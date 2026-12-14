@@ -1,6 +1,7 @@
 //! 精选页顶部主推横幅（`HeroBanner`）：左文右图；内容区 `< 600px` 时自动隐藏右侧配图。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     card_description, resolve_install_action, skeleton_box, AppIcon, InstallActionKind, StarTag,
     VerifiedBadge, VerifiedBadgeSize,
@@ -239,6 +240,8 @@ impl RenderOnce for HeroBanner {
                 let id_for_detail = action_app_id.clone();
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
+                    .card_focus(palette.brand_primary, t(locale, "app.view_details"))
+                    .debug_selector(|| "featured-hero-open-detail".into())
                     .h(theme.space(30.0))
                     .px(px(12.0))
                     .gap(px(6.0))
@@ -347,6 +350,8 @@ impl RenderOnce for HeroBanner {
 
         let root = v_flex()
             .id(self.id)
+            .card_focus(palette.brand_primary, self.app.core.name.clone())
+            .debug_selector(|| format!("featured-hero-{}", self.app.core.id))
             .w_full()
             .rounded(theme.radii.lg)
             .border_1()
