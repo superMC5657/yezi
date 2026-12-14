@@ -901,11 +901,17 @@ impl AppDetailModal {
                     return;
                 }
                 if let Ok(cycle) = res {
+                    if this.is_cycling_icon {
+                        return;
+                    }
                     if let Some(icon_store) = this.app_store.read(cx).icon_store() {
-                        let id_for_store = this.app_id.clone();
-                        icon_store.update(cx, |s, cx| {
-                            s.admit_icon_cycle_result(&id_for_store, &cycle, cx);
-                        });
+                        let result = icon_store
+                            .update(cx, |s, cx| s.admit_restored_icon(&this.app_id, &cycle, cx));
+                        if result.reject_reason
+                            == Some(crate::stores::AdmitRejectReason::LevelStale)
+                        {
+                            return;
+                        }
                     }
                     this.icon_cycle = Some(cycle);
                     cx.notify();

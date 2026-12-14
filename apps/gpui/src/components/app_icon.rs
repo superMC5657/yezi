@@ -384,6 +384,7 @@ impl RenderOnce for AppIcon {
 
         let initials: SharedString = get_initials(&self.name).into();
 
+        let has_image = valid_local_path.is_some();
         let content: AnyElement = if let Some(path) = valid_local_path {
             let fb_initials = initials.clone();
             img(path)
@@ -433,6 +434,13 @@ impl RenderOnce for AppIcon {
         };
 
         div()
+            .debug_selector(|| {
+                let kind = if has_image { "image" } else { "fallback" };
+                format!(
+                    "app-icon-{kind}-{}",
+                    self.app_id.as_deref().unwrap_or_default()
+                )
+            })
             .size(self.size)
             .flex_shrink_0()
             .flex()
