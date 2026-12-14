@@ -21,6 +21,7 @@ urlencoding.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
+getrandom = "0.4"
 sha2.workspace = true
 hex.workspace = true
 zip.workspace = true

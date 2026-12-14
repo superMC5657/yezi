@@ -339,6 +339,14 @@ impl InstallerFacade {
         super::installer_install::install_app(&self.state, req).await
     }
 
+    pub async fn install_app_with_approval(
+        &self,
+        req: crate::installer::InstallRequest,
+        approval: Option<String>,
+    ) -> Result<InstalledApp, crate::installer::InstallFailure> {
+        super::installer_install::install_app_with_approval(&self.state, req, approval).await
+    }
+
     pub async fn download_asset(
         &self,
         app_id: &str,

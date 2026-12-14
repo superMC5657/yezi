@@ -1,3 +1,4 @@
+mod approval;
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
@@ -16,6 +17,7 @@ pub mod version_probe;
 #[cfg(test)]
 mod tests;
 
+pub use approval::InstallFailure;
 pub use download::DownloadAssetResult;
 pub use downloader_http::{
     download_with_progress, download_with_progress_cancellable, download_with_progress_tracked,
