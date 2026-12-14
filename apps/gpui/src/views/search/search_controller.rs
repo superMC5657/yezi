@@ -420,6 +420,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
         if q.is_empty() {
             return None;
         }
+        store.search.online_more_error = None;
         let next_p = store.search.online_page.saturating_add(1).max(2);
         let seq = store.search.search_seq;
         let sid = store.search.current_search_id.clone();
@@ -453,6 +454,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
     let Some(global) = YeziGlobal::try_global(cx) else {
         app_store.update(cx, |s, cx| {
             s.search.is_loading_online_more = false;
+            s.search.online_more_error = Some(crate::stores::OnlineSearchErrorKind::Unavailable);
             cx.notify();
         });
         return;
@@ -513,8 +515,13 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                     ))
                 }
                 Some(Err(err)) => {
-                    // 错误由页面 `StatusBanner` 呈现；有过期 L2 页时先回退展示。
-                    store.search.online_error = Some(classify_online_error(&err.to_string()));
+                    // 有缓存时页码照常前进；只有未能续页时才给出原页重试。
+                    let kind = classify_online_error(&err.to_string());
+                    if l2.is_some() {
+                        store.search.online_error = Some(kind);
+                    } else {
+                        store.search.online_more_error = Some(kind);
+                    }
                     l2.map(|p| (p.rows, p.has_more, p.has_private, false))
                 }
             };

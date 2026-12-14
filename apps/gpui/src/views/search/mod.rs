@@ -24,12 +24,19 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageIntent {
+    Pull,
+    Button,
+    Retry,
+}
+
 /// 搜索结果视图实体。
 pub struct SearchResultsView {
     app_store: Entity<AppStore>,
     local_visible_count: usize,
     last_query: String,
-    last_pull_at: Option<Instant>,
+    last_pull_at: Option<(u64, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -114,28 +121,37 @@ impl SearchResultsView {
         cx.notify();
     }
 
-    /// 供外层滚动容器接近底部时调用：先扩本地分片，在线活跃时带冷却防连发续拉下一页。
+    /// 通用近底通知只扩展本地列表，不发起在线请求。
     pub fn on_near_bottom(&mut self, total_local: usize, cx: &mut Context<Self>) {
         if self.local_visible_count < total_local {
             self.local_visible_count += SEARCH_LOCAL_PAGE;
             cx.notify();
         }
-        let can_pull = {
-            let s = self.app_store.read(cx);
-            s.search.online_has_more
-                && !s.search.is_searching_online
-                && !s.search.is_loading_online_more
-        };
-        if can_pull {
-            let cooled = self
-                .last_pull_at
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(ONLINE_PULL_COOLDOWN_MS));
-            if cooled {
-                self.last_pull_at = Some(Instant::now());
-                let store = self.app_store.clone();
-                load_more_online(&store, cx);
-            }
+    }
+
+    fn request_more(&mut self, seq: u64, page: u32, intent: PageIntent, cx: &mut Context<Self>) {
+        let store = self.app_store.read(cx);
+        let search = &store.search;
+        // 同一帧内按钮、滚轮可能先后命中；L1 命中会同步推进页码。
+        if ViewRoute::from_store(store) != ViewRoute::HomeSearch
+            || search.search_seq != seq
+            || search.online_page != page
+            || !search.online_has_more
+            || search.is_searching_online
+            || search.is_loading_online_more
+            || search.online_more_error.is_some() != (intent == PageIntent::Retry)
+        {
+            return;
         }
+        if intent == PageIntent::Pull
+            && self.last_pull_at.is_some_and(|(last_seq, at)| {
+                last_seq == seq && at.elapsed() < Duration::from_millis(ONLINE_PULL_COOLDOWN_MS)
+            })
+        {
+            return;
+        }
+        self.last_pull_at = Some((seq, Instant::now()));
+        load_more_online(&self.app_store, cx);
     }
 }
 
@@ -640,77 +656,189 @@ mod tests {
         assert_eq!(online_ids(&store, cx).0, 2);
     }
 
-    #[gpui::test]
-    fn manual_page_and_near_bottom_share_the_l1_cooldown(cx: &mut TestAppContext) {
-        let store = init_online_page_one(cx);
-        store.update(cx, |s, _| {
-            seed_l1_page(s, "editor", 2, &["acme/two"], true);
-            seed_l1_page(s, "editor", 3, &["acme/three"], false);
-        });
+    fn draw_search(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn search_window(
+        store: &Entity<AppStore>,
+        cx: &mut TestAppContext,
+    ) -> (VisualTestContext, Entity<SearchResultsView>) {
+        let mut view = None;
         let handle = cx.update(|cx| {
             cx.open_window(Default::default(), |window, cx| {
                 let v = cx.new(|cx| SearchResultsView::new(store.clone(), window, cx));
-                cx.new(|cx| Root::new(v, window, cx))
+                view = Some(v.clone());
+                let shell = cx.new(|cx| {
+                    crate::views::ViewShell::new(
+                        store.clone(),
+                        move |_, _, _| v.clone().into_any_element(),
+                        cx,
+                    )
+                });
+                crate::views::ViewShell::install_global(cx, &shell);
+                cx.new(|cx| Root::new(shell, window, cx))
             })
             .unwrap()
         });
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         window.simulate_resize(size(px(1280.), px(860.)));
-        window.run_until_parked();
-        let button = window.debug_bounds("online-more").unwrap();
-        window.simulate_click(button.center(), gpui::Modifiers::none());
-        window.run_until_parked();
-        assert_eq!(online_ids(&store, cx).0, 2);
-        store.update(cx, |_, cx| {
-            cx.emit(AppEvent::ViewNearBottom {
-                view: ViewType::Home,
-            })
+        draw_search(&mut window);
+        (window, view.unwrap())
+    }
+
+    fn wheel(window: &mut VisualTestContext, x: f32, y: f32) {
+        let position = window.debug_bounds("online-more").unwrap().center();
+        window.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            ..Default::default()
         });
-        window.run_until_parked();
-        assert_eq!(online_ids(&store, cx).0, 2);
+        draw_search(window);
     }
 
     #[gpui::test]
-    fn near_bottom_pull_loads_one_online_page_per_cooldown_window(cx: &mut TestAppContext) {
+    fn near_bottom_only_expands_local_results_on_the_active_search(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            seed_l1_page(s, "editor", 2, &["acme/two"], true);
+            s.set_search_local_apps(
+                (0..=SEARCH_LOCAL_PAGE)
+                    .map(|i| {
+                        make_alt_app(
+                            &format!("local/editor{i}"),
+                            "Editor",
+                            vec![],
+                            vec!["windows"],
+                        )
+                    })
+                    .collect(),
+                cx,
+            );
+        });
+        let (_window, view) = search_window(&store, cx);
+        let near_bottom = |route, cx: &mut TestAppContext| {
+            store.update(cx, |_, cx| {
+                cx.emit(AppEvent::ViewNearBottom { view: route })
+            });
+            cx.run_until_parked();
+        };
+        near_bottom(ViewType::Latest, cx);
+        store.update(cx, |s, cx| s.navigate(ViewType::Settings, cx));
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.local_visible_count),
+            SEARCH_LOCAL_PAGE
+        );
+        store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.local_visible_count),
+            2 * SEARCH_LOCAL_PAGE
+        );
+        near_bottom(ViewType::Home, cx);
+        assert_eq!(online_ids(&store, cx).0, 1);
+    }
+
+    #[gpui::test]
+    fn online_pull_requires_another_downward_scroll_at_the_bottom(cx: &mut TestAppContext) {
         let store = init_online_page_one(cx);
         store.update(cx, |s, _| {
             seed_l1_page(s, "editor", 2, &["acme/two"], true);
             seed_l1_page(s, "editor", 3, &["acme/three"], false);
         });
-        let st_win = store.clone();
-        let _handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
-                cx.new(|cx| Root::new(v, window, cx))
-            })
-            .unwrap()
+        let (mut window, _) = search_window(&store, cx);
+        window.simulate_resize(size(px(1000.), px(250.)));
+        draw_search(&mut window);
+        let shell = cx.read(|cx| crate::views::ViewShell::try_global(cx).unwrap());
+        shell.update(&mut window, |s, cx| {
+            let max = f32::from(s.scroll_handle().max_offset().y);
+            assert!(max > 24.);
+            s.set_scroll_y(max - 24.);
+            cx.notify();
         });
-        cx.run_until_parked();
+        draw_search(&mut window);
 
-        let near_bottom = |view: ViewType, cx: &mut TestAppContext| {
-            store.update(cx, |_, cx| cx.emit(AppEvent::ViewNearBottom { view }));
-            cx.run_until_parked();
-        };
-
-        // 其他视图触底不驱动搜索续拉。
-        near_bottom(ViewType::Latest, cx);
+        // 首次到达底部、微小位移、横滚、上滚都不能抢跑。
+        wheel(&mut window, 0., -48.);
+        wheel(&mut window, 0., -1.);
+        wheel(&mut window, -48., 0.);
+        wheel(&mut window, 0., 18.);
+        wheel(&mut window, 0., -36.);
         assert_eq!(online_ids(&store, cx).0, 1);
-
-        store.update(cx, |s, cx| s.navigate(ViewType::Settings, cx));
-        near_bottom(ViewType::Home, cx);
-        assert_eq!(online_ids(&store, cx).0, 1);
-        store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
-
-        // 搜索页触底：续拉恰好一页。
-        near_bottom(ViewType::Home, cx);
+        wheel(&mut window, 0., -24.);
         assert_eq!(online_ids(&store, cx).0, 2);
+        window.simulate_resize(size(px(1000.), px(860.)));
+        draw_search(&mut window);
+        assert_eq!(online_ids(&store, cx).0, 2);
+        wheel(&mut window, 0., -24.);
+        assert_eq!(online_ids(&store, cx).0, 2);
+    }
 
-        // 同一手势冷却窗口内的连续触底不重复续拉。
-        near_bottom(ViewType::Home, cx);
+    #[gpui::test]
+    fn manual_page_shares_pull_cooldown_and_rejects_stale_callbacks(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        let seq = store.update(cx, |s, _| {
+            seed_l1_page(s, "editor", 2, &["acme/two"], true);
+            seed_l1_page(s, "editor", 3, &["acme/three"], false);
+            s.search.search_seq
+        });
+        let (mut window, view) = search_window(&store, cx);
+        let button = window.debug_bounds("online-more").unwrap();
+        window.simulate_click(button.center(), gpui::Modifiers::none());
+        draw_search(&mut window);
+        assert_eq!(online_ids(&store, cx).0, 2);
+        view.update(cx, |v, cx| v.request_more(seq, 1, PageIntent::Button, cx));
+        wheel(&mut window, 0., -48.);
+        assert_eq!(online_ids(&store, cx).0, 2);
+        store.update(cx, |s, cx| {
+            s.set_search_query("other", cx);
+            s.set_search_local_apps(vec![], cx);
+            s.set_online_apps(
+                vec![make_alt_app("acme/fresh", "Fresh", vec![], vec!["windows"])],
+                cx,
+            );
+            s.search.online_query = "other".to_string();
+            s.search.online_search_performed = true;
+            s.search.online_has_more = true;
+            seed_l1_page(s, "other", 2, &["acme/other"], false);
+        });
+        draw_search(&mut window);
+        view.update(cx, |v, cx| v.request_more(seq, 1, PageIntent::Button, cx));
+        assert_eq!(online_ids(&store, cx).0, 1);
+        wheel(&mut window, 0., -48.);
+        assert_eq!(online_ids(&store, cx).0, 2);
+        assert!(window.debug_bounds("online-more").is_none());
+    }
+
+    #[gpui::test]
+    fn failed_pagination_retries_the_same_page_without_replacing_rows(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        let (mut window, _) = search_window(&store, cx);
+        let button = window.debug_bounds("online-more").unwrap();
+        // 无核心运行时且缓存未命中：续页失败，不丢失第一页。
+        window.simulate_click(button.center(), gpui::Modifiers::none());
+        draw_search(&mut window);
+        assert_eq!(online_ids(&store, cx), (1, vec!["acme/one".to_string()]));
+        assert!(window.debug_bounds("online-retry").is_none());
+        assert!(window.debug_bounds("online-more").is_none());
+        let retry = window.debug_bounds("online-more-retry").unwrap();
+        store.update(cx, |s, _| seed_l1_page(s, "editor", 2, &["acme/two"], true));
+        window.simulate_click(retry.center(), gpui::Modifiers::none());
+        draw_search(&mut window);
         assert_eq!(
             online_ids(&store, cx),
             (2, vec!["acme/one".to_string(), "acme/two".to_string()])
         );
+        assert!(window.debug_bounds("online-more-retry").is_none());
+        cx.update(|cx| load_more_online(&store, cx));
+        store.update(cx, |s, cx| {
+            assert!(s.search.online_more_error.is_some());
+            s.set_search_query("other", cx);
+            assert!(s.search.online_more_error.is_none());
+        });
     }
 
     fn seed_l2_page(
