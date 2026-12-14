@@ -12,7 +12,7 @@ use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 
 /// 富卡池 TTL：12 小时。
-pub const REPO_ENRICH_CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
+pub const REPO_ENRICH_CACHE_TTL_MS: u64 = yezi_core::models::REPO_CARD_FRESH_TTL_SECS as u64 * 1000;
 /// 富卡池容量上限：600 条。
 pub const REPO_ENRICH_CACHE_MAX_ENTRIES: usize = 600;
 

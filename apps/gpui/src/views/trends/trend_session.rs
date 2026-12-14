@@ -2,11 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub use crate::utils::time::now_epoch_ms;
-
 use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
-use yezi_core::models::AppSummary;
+use yezi_core::models::{repo_card_is_fresh, AppSummary, HydratedRepoCard};
 use yezi_core::services::TrendEnrichRequest;
 use yezi_core::trends::models::{
     TrendBoardId, TrendBoardResponse, TrendBoardStatus, TrendErrorKind, TrendRepoItem,
@@ -200,12 +198,13 @@ impl TrendSessionState {
         &mut self,
         cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
+        now_ms: u64,
     ) -> Vec<String> {
-        let now_ms = now_epoch_ms();
         let mut need_batch = Vec::new();
+        let mut seen = HashSet::new();
         for item in &self.repos {
             let lower = normalize_id(&item.id);
-            if match_catalog_app(&item.id, matching_base).is_some() {
+            if !seen.insert(lower.clone()) || match_catalog_app(&item.id, matching_base).is_some() {
                 continue;
             }
             if let Some(summary) = cache.fresh_card(&lower, now_ms) {
@@ -220,27 +219,67 @@ impl TrendSessionState {
         need_batch
     }
 
-    /// 落定在线 / L2 充实结果并同步写入共享 [`RepoEnrichCache`]。
-    pub fn apply_enriched_summaries(
+    /// L2 过期卡和详情回退仍可直展，但只有新鲜卡按原始时间进入 L1。
+    /// 私有标记独立于新鲜度，后续在线充实同一个键也要随登出清理。
+    pub fn apply_hydrated_cards(
         &mut self,
         gen: u64,
-        summaries: impl IntoIterator<Item = (AppSummary, bool)>,
+        cards: impl IntoIterator<Item = HydratedRepoCard>,
         cache: &mut RepoEnrichCache,
-    ) -> bool {
+        now_ms: u64,
+    ) -> Vec<String> {
+        let mut confirmed = Vec::new();
         if gen != self.board_gen {
-            return false;
+            return confirmed;
         }
-        let now_ms = now_epoch_ms();
-        for (app, confirmed_other) in summaries {
-            let lower = normalize_id(&app.core.id);
-            cache.put_card(&lower, app.clone(), now_ms, false);
-            if confirmed_other {
+        for card in cards {
+            let lower = normalize_id(&card.summary.core.id);
+            if card.is_private {
+                cache.record_private_repos(std::slice::from_ref(&lower));
+            }
+            // 等待 L2 时其他视图可能已写入了新鲜卡。
+            if let Some(current) = cache.fresh_card(&lower, now_ms) {
+                self.enriched_by_id.insert(lower, current.clone());
+                continue;
+            }
+            if repo_card_is_fresh(card.updated_at, (now_ms / 1000) as i64) {
+                cache.put_card(
+                    &lower,
+                    card.summary.clone(),
+                    card.updated_at as u64 * 1000,
+                    card.is_private,
+                );
+            }
+            // 平台确认独立于元数据的新鲜度，与 Tauri 的确认池口径一致。
+            if card.confirmed_other && card.summary.core.platforms.is_empty() {
                 cache.mark_confirmed_other(&lower, now_ms);
                 self.confirmed_other_ids.insert(lower.clone());
+                confirmed.push(lower.clone());
+            }
+            self.enriched_by_id.insert(lower, card.summary);
+        }
+        confirmed
+    }
+
+    /// 在线充实接口仅返回成功项的摘要，缺席项继续展示已有快照。
+    pub fn apply_online_summaries(
+        &mut self,
+        gen: u64,
+        summaries: impl IntoIterator<Item = AppSummary>,
+        cache: &mut RepoEnrichCache,
+        now_ms: u64,
+    ) {
+        if gen != self.board_gen {
+            return;
+        }
+        for app in summaries {
+            let lower = normalize_id(&app.core.id);
+            cache.put_card(&lower, app.clone(), now_ms, false);
+            if !app.core.platforms.is_empty() {
+                self.confirmed_other_ids.remove(&lower);
             }
             self.enriched_by_id.insert(lower, app);
         }
-        true
     }
 
     /// 构造未按平台筛选的完整展示列表（1-based 榜单名次）。
@@ -284,14 +323,20 @@ impl TrendSessionState {
             .collect()
     }
 
-    /// 生成未命中的充实请求（上限 [`MAX_ENRICH_REPOS`] 条）。
-    pub fn build_enrich_requests(&self, matching_base: &[AppSummary]) -> Vec<TrendEnrichRequest> {
+    /// 展示副本不代表新鲜，按 L1 的实际时间判定是否需要充实。
+    pub fn build_enrich_requests(
+        &self,
+        cache: &RepoEnrichCache,
+        matching_base: &[AppSummary],
+        now_ms: u64,
+    ) -> Vec<TrendEnrichRequest> {
+        let mut seen = HashSet::new();
         self.repos
             .iter()
             .filter(|item| {
-                let lower = normalize_id(&item.id);
-                match_catalog_app(&item.id, matching_base).is_none()
-                    && !self.enriched_by_id.contains_key(&lower)
+                seen.insert(normalize_id(&item.id))
+                    && match_catalog_app(&item.id, matching_base).is_none()
+                    && cache.fresh_card(&item.id, now_ms).is_none()
             })
             .take(MAX_ENRICH_REPOS)
             .map(|item| TrendEnrichRequest {
@@ -390,6 +435,72 @@ mod tests {
             description: Some("sample trend repo".to_string()),
             url: Some(format!("https://github.com/{id}")),
         }
+    }
+
+    #[test]
+    fn trend_session_hydration_displays_stale_without_renewing_source_age() {
+        use crate::views::trends::trend_card::bare_trend_to_summary;
+
+        let now = 1_700_000_000_i64;
+        let now_ms = now as u64 * 1000;
+        let mut cache = RepoEnrichCache::default();
+        let mut session = TrendSessionState::default();
+        let (gen, key) = session.begin_fetch(false);
+        let ids = ["acme/atlas", "acme/beacon", "acme/comet"];
+        session.apply_board_response(
+            gen,
+            &key,
+            TrendBoardResponse {
+                repos: ids.iter().map(|id| sample_repo(id, 1, None)).collect(),
+                status: TrendBoardStatus::Ok,
+                error_kind: None,
+                stale: false,
+            },
+        );
+        assert_eq!(session.collect_uncached_ids(&cache, &[], now_ms), ids);
+        let cards: Vec<_> = session
+            .build_display_items(&[])
+            .iter()
+            .zip([now - 43_199, now - 43_200, 0])
+            .map(|(row, updated_at)| HydratedRepoCard {
+                summary: bare_trend_to_summary(row),
+                confirmed_other: false,
+                is_private: row.lower_id == "acme/beacon",
+                updated_at,
+            })
+            .collect();
+        session.enriching = true;
+        session.apply_hydrated_cards(gen, cards.clone(), &mut cache, now_ms);
+        assert!(session
+            .build_display_items(&[])
+            .iter()
+            .all(|row| row.best_summary().is_some() && !row.enrichment_loading));
+        let missing = |s: &TrendSessionState, c: &RepoEnrichCache, ms| {
+            s.build_enrich_requests(c, &[], ms)
+                .into_iter()
+                .map(|r| r.repo)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(missing(&session, &cache, now_ms + 999), ["beacon", "comet"]);
+        assert_eq!(
+            missing(&session, &cache, now_ms + 1000),
+            ["atlas", "beacon", "comet"]
+        );
+        assert_eq!(cache.card_count(), 1);
+
+        let (forced, _) = session.begin_fetch(true);
+        session.apply_online_summaries(gen, [cards[1].summary.clone()], &mut cache, now_ms);
+        assert_eq!(missing(&session, &cache, now_ms), ["beacon", "comet"]);
+        session.apply_online_summaries(
+            forced,
+            cards.into_iter().skip(1).map(|c| c.summary),
+            &mut cache,
+            now_ms,
+        );
+        assert!(session.collect_uncached_ids(&cache, &[], now_ms).is_empty());
+        assert!(missing(&session, &cache, now_ms).is_empty());
+        assert_eq!(cache.clear_private_repos(), ["acme/beacon"]);
+        assert!(cache.peek_card("acme/beacon").is_none());
     }
 
     #[test]

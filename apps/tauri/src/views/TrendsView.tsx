@@ -391,7 +391,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                             repo: item.repo.repo,
                             icon: '',
                             icon_bg: '',
-                            description: item.repo.description ?? item.repo.name,
+                            description: item.repo.description ?? '',
                             stars: item.repo.stars,
                             forks: item.repo.forks ?? 0,
                             license: '',

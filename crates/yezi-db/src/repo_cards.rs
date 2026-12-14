@@ -10,8 +10,7 @@ use yezi_model::models::{AppCore, AppSummary};
 
 /// 单仓富卡表最大保留行数（按 `last_accessed_at DESC` LRU 淘汰）。
 pub const REPO_CARD_CACHE_MAX_ROWS: usize = 2000;
-/// 单仓富卡新鲜窗口：12 小时内的完整卡片可免除 enrich / 平台推导网络请求。
-pub const REPO_CARD_FRESH_TTL_SECS: i64 = 12 * 3600;
+pub use yezi_model::models::REPO_CARD_FRESH_TTL_SECS;
 
 const DEFAULT_CATEGORY: &str = "external";
 const DEFAULT_CATEGORY_NAME: &str = "跨平台开源";
