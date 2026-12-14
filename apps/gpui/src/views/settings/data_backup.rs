@@ -7,14 +7,15 @@ use crate::assets::YeziIcon;
 use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use gpui::{
-    div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    Styled as _, Subscription, Window,
+use crate::theme::{NoticeTone, YeziTheme};
+use crate::views::settings::{
+    settings_col_row, settings_fill_button, settings_row_label, settings_section,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui::{
+    prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window,
+};
+use gpui_component::h_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::z_log::{export_log_bundle, log_dir};
@@ -25,7 +26,7 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         t(locale, "settings.data_management"),
         t(locale, "settings.export_apps"),
         t(locale, "settings.export_user_data"),
@@ -33,14 +34,23 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
         t(locale, "settings.log_dir_label"),
         t(locale, "zlog.export"),
         "backup export import json log bundle token",
+        "数据 管理 备份 导出 导入 日志",
     )
     .to_lowercase();
     hay.contains(&q)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BusyAction {
+    ExportApps,
+    ExportBackup,
+    ImportBackup,
+    ExportLogs,
+}
+
 pub struct DataBackupSection {
     app_store: Entity<AppStore>,
-    busy: bool,
+    busy: Option<BusyAction>,
     notice: Entity<FeedbackState>,
     _sub: Subscription,
 }
@@ -51,18 +61,18 @@ impl DataBackupSection {
         let sub = cx.observe(&notice, |_, _, cx| cx.notify());
         Self {
             app_store,
-            busy: false,
+            busy: None,
             notice,
             _sub: sub,
         }
     }
 
     pub fn is_busy(&self) -> bool {
-        self.busy
+        self.busy.is_some()
     }
 
     fn export_backup(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.is_busy() {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
@@ -89,14 +99,14 @@ impl DataBackupSection {
             let s = self.app_store.read(cx);
             (s.library.favorite_ids.len(), s.library.watched_ids.len())
         };
-        self.busy = true;
+        self.busy = Some(BusyAction::ExportBackup);
         cx.notify();
 
         spawn_core(
             cx,
             async move { core.social().export_backup_to(&dest) },
             move |this, res, cx| {
-                this.busy = false;
+                this.busy = None;
                 let locale = Locale::current(cx);
                 match res {
                     Ok(saved) => {
@@ -137,7 +147,7 @@ impl DataBackupSection {
     }
 
     fn export_apps_list(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.is_busy() {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
@@ -152,7 +162,7 @@ impl DataBackupSection {
                         return;
                     };
                     let core = Arc::clone(&global.core);
-                    this.busy = true;
+                    this.busy = Some(BusyAction::ExportApps);
                     cx.notify();
                     spawn_core(
                         cx,
@@ -172,7 +182,7 @@ impl DataBackupSection {
                             core.social().export_raw_backup_to(&dest, raw)
                         },
                         |this, res, cx| {
-                            this.busy = false;
+                            this.busy = None;
                             let locale = Locale::current(cx);
                             match res {
                                 Ok(path) => {
@@ -214,7 +224,7 @@ impl DataBackupSection {
     }
 
     fn import_backup(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.is_busy() {
             return;
         }
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -240,7 +250,7 @@ impl DataBackupSection {
             return;
         };
         let core = Arc::clone(&global.core);
-        self.busy = true;
+        self.busy = Some(BusyAction::ImportBackup);
         cx.notify();
 
         spawn_core(
@@ -251,7 +261,7 @@ impl DataBackupSection {
                 core.social().import_user_data(&raw)
             },
             |this, res, cx| {
-                this.busy = false;
+                this.busy = None;
                 let locale = Locale::current(cx);
                 match res {
                     Ok(summary) => {
@@ -322,7 +332,7 @@ impl DataBackupSection {
     }
 
     fn export_logs(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.is_busy() {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
@@ -337,13 +347,13 @@ impl DataBackupSection {
                         return;
                     };
                     let src_dir = log_dir(&global.core.paths);
-                    this.busy = true;
+                    this.busy = Some(BusyAction::ExportLogs);
                     cx.notify();
                     spawn_core(
                         cx,
                         async move { export_log_bundle(&src_dir, &dest) },
                         |this, res, cx| {
-                            this.busy = false;
+                            this.busy = None;
                             let locale = Locale::current(cx);
                             match res {
                                 Ok(saved) => {
@@ -390,154 +400,117 @@ impl Render for DataBackupSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let current_log_dir = YeziGlobal::try_global(cx)
-            .map(|g| log_dir(&g.core.paths).display().to_string())
-            .unwrap_or_else(|| "—".to_string());
+        let any_busy = self.is_busy();
+        let installed_empty = self.app_store.read(cx).library.installed_apps.is_empty();
 
-        v_flex()
-            .id("settings-section-data-backup")
-            .w_full()
-            .p(px(16.0))
-            .rounded(theme.radii.lg)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(theme.typography.base)
-                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(t(locale, "settings.data_management").to_string()),
-            )
-            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(InlineNotice::new(entry.tone, entry.text))
-            })
-            .child(
-                v_flex()
-                    .gap(px(6.0))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_primary)
-                                    .child(
-                                        t(locale, "settings.export_and_backup_title").to_string(),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap(px(6.0))
-                                    .child(
-                                        Button::new("settings-export-apps")
-                                            .disabled(self.busy)
-                                            .secondary()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::Download).size(px(12.0)))
-                                            .label(t(locale, "settings.export_apps"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_apps_list(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("settings-export-backup")
-                                            .disabled(self.busy)
-                                            .secondary()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::Archive).size(px(12.0)))
-                                            .label(t(locale, "settings.export_user_data"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_backup(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("settings-import-backup")
-                                            .disabled(self.busy)
-                                            .primary()
-                                            .xsmall()
-                                            .compact()
-                                            .label(t(locale, "settings.import_user_data"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.import_backup(cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .text_color(palette.text_tertiary)
-                            .child(t(locale, "settings.backup_excludes_token_hint").to_string()),
-                    ),
-            )
-            // Diagnostic logs
+        let card_body = settings_col_row(true, 8.0, theme)
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(palette.border_subtle)
+                    .gap(px(8.0))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "settings.log_dir_label").to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(current_log_dir),
-                            ),
+                        settings_row_label(t(locale, "settings.export_and_backup_title"), theme)
+                            .whitespace_nowrap(),
                     )
                     .child(
                         h_flex()
-                            .gap(px(6.0))
-                            .child(
-                                Button::new("settings-open-log-dir")
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .icon(Icon::new(YeziIcon::FolderOpen).size(px(12.0)))
-                                    .label(t(locale, "zlog.open_folder"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_logs_folder(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("settings-export-logs")
-                                    .disabled(self.busy)
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .label(t(locale, "zlog.export"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.export_logs(cx);
-                                    })),
-                            ),
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(settings_fill_button(
+                                "settings-export-apps",
+                                Some(if self.busy == Some(BusyAction::ExportApps) {
+                                    YeziIcon::RotateCcw
+                                } else {
+                                    YeziIcon::FileJson
+                                }),
+                                t(locale, "settings.export_apps"),
+                                installed_empty || any_busy,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.export_apps_list(cx);
+                                }),
+                            ))
+                            .child(settings_fill_button(
+                                "settings-export-backup",
+                                Some(if self.busy == Some(BusyAction::ExportBackup) {
+                                    YeziIcon::RotateCcw
+                                } else {
+                                    YeziIcon::FileOutput
+                                }),
+                                if self.busy == Some(BusyAction::ExportBackup) {
+                                    t(locale, "backup.exporting")
+                                } else {
+                                    t(locale, "settings.export_user_data")
+                                },
+                                any_busy,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.export_backup(cx);
+                                }),
+                            ))
+                            .child(settings_fill_button(
+                                "settings-import-backup",
+                                Some(if self.busy == Some(BusyAction::ImportBackup) {
+                                    YeziIcon::RotateCcw
+                                } else {
+                                    YeziIcon::FileInput
+                                }),
+                                if self.busy == Some(BusyAction::ImportBackup) {
+                                    t(locale, "backup.importing")
+                                } else {
+                                    t(locale, "settings.import_user_data")
+                                },
+                                any_busy,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.import_backup(cx);
+                                }),
+                            ))
+                            .child(settings_fill_button(
+                                "settings-export-logs",
+                                Some(if self.busy == Some(BusyAction::ExportLogs) {
+                                    YeziIcon::RotateCcw
+                                } else {
+                                    YeziIcon::FileArchive
+                                }),
+                                if self.busy == Some(BusyAction::ExportLogs) {
+                                    t(locale, "zlog.exporting")
+                                } else {
+                                    t(locale, "zlog.export")
+                                },
+                                any_busy,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.export_logs(cx);
+                                }),
+                            ))
+                            .child(settings_fill_button(
+                                "settings-open-log-dir",
+                                Some(YeziIcon::FolderOpen),
+                                t(locale, "zlog.open_folder"),
+                                any_busy,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_logs_folder(cx);
+                                }),
+                            )),
                     ),
             )
+            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                this.child(InlineNotice::new(entry.tone, entry.text))
+            });
+
+        settings_section(
+            "settings-section-data-backup",
+            t(locale, "settings.data_management"),
+            false,
+            theme,
+            card_body,
+        )
     }
 }
 

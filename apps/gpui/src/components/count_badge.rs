@@ -100,7 +100,7 @@ impl RenderOnce for CountBadge {
             .debug_selector(|| format!("badge-{}", self.value))
             .h(theme.control(18.0))
             .min_w(theme.control(18.0))
-            .px(theme.space(5.0))
+            .px(theme.space(4.0))
             .rounded(theme.radii.xs)
             .border_1()
             .border_color(border)

@@ -49,7 +49,7 @@ pub struct TrendOpts {
 impl Default for TrendOpts {
     fn default() -> Self {
         Self {
-            board: TrendBoardId::Daily,
+            board: TrendBoardId::Weekly,
             language: None,
             category: None,
         }
@@ -407,7 +407,7 @@ mod tests {
     fn trend_session_discards_stale_board_gen_responses() {
         let mut session = TrendSessionState::default();
         let (gen1, key1) = session.begin_fetch(false);
-        session.opts.board = TrendBoardId::Weekly;
+        session.opts.board = TrendBoardId::Monthly;
         let (gen2, key2) = session.begin_fetch(false);
         assert!(gen2 > gen1);
 

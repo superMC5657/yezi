@@ -52,6 +52,7 @@ fn light_palette_matches_baseline_tokens_css() {
     assert_rgb(p.bg_canvas, 0xF7F8F8, "light.bg_canvas");
     assert_rgb(p.bg_panel, 0xFFFFFF, "light.bg_panel");
     assert_rgb(p.bg_card, 0xFFFFFF, "light.bg_card");
+    assert_rgba(p.bg_card_hover, 0, 0, 0, 0.035, "light.bg_card_hover");
     assert_rgba(p.bg_hover, 0, 0, 0, 0.035, "light.bg_hover");
     assert_rgba(p.bg_input, 0, 0, 0, 0.02, "light.bg_input");
     assert_rgba(p.bg_fill_control, 0, 0, 0, 0.045, "light.bg_fill_control");
@@ -163,36 +164,37 @@ fn light_palette_matches_baseline_tokens_css() {
     assert_rgba(p.brand_subtle, 94, 106, 210, 0.08, "light.brand_subtle");
     assert_rgba(p.brand_glow, 94, 106, 210, 0.20, "light.brand_glow");
     assert_rgba(p.selection_bg, 94, 106, 210, 0.35, "light.selection_bg");
-    assert_rgb(p.status_success, 0x16A34A, "light.status_success");
+    assert_rgb(p.status_success, 0x1F7A4D, "light.status_success");
     assert_rgba(
         p.status_success_bg,
-        22,
-        163,
-        74,
+        31,
+        122,
+        77,
         0.08,
         "light.status_success_bg",
     );
-    assert_rgb(p.status_warning, 0xD97706, "light.status_warning");
+    assert_rgb(p.status_warning, 0xB7791F, "light.status_warning");
     assert_rgba(
         p.status_warning_bg,
-        217,
-        119,
-        6,
+        183,
+        121,
+        31,
         0.08,
         "light.status_warning_bg",
     );
-    assert_rgb(p.status_danger, 0xDC2626, "light.status_danger");
+    assert_rgb(p.status_danger, 0xC93C37, "light.status_danger");
     assert_rgba(
         p.status_danger_bg,
-        220,
-        38,
-        38,
+        201,
+        60,
+        55,
         0.08,
         "light.status_danger_bg",
     );
+    assert_rgb(p.accent_star, 0xC28A1E, "light.accent_star");
     assert_rgb(
         p.verified_local_amber,
-        0xF59E0B,
+        0xB7791F,
         "light.verified_local_amber",
     );
 
@@ -225,6 +227,7 @@ fn dark_palette_matches_baseline_tokens_css() {
     assert_rgb(p.bg_canvas, 0x1A1A1E, "dark.bg_canvas");
     assert_rgb(p.bg_panel, 0x1A1A1E, "dark.bg_panel");
     assert_rgb(p.bg_card, 0x232327, "dark.bg_card");
+    assert_rgb(p.bg_card_hover, 0x2C2C30, "dark.bg_card_hover");
     assert_rgba(p.bg_hover, 255, 255, 255, 0.04, "dark.bg_hover");
     assert_rgba(p.bg_input, 255, 255, 255, 0.03, "dark.bg_input");
     assert_rgba(
@@ -359,27 +362,28 @@ fn dark_palette_matches_baseline_tokens_css() {
         0.12,
         "dark.status_success_bg",
     );
-    assert_rgb(p.status_warning, 0xF5A524, "dark.status_warning");
+    assert_rgb(p.status_warning, 0xD9A441, "dark.status_warning");
     assert_rgba(
         p.status_warning_bg,
-        245,
-        165,
-        36,
+        217,
+        164,
+        65,
         0.12,
         "dark.status_warning_bg",
     );
-    assert_rgb(p.status_danger, 0xEF4444, "dark.status_danger");
+    assert_rgb(p.status_danger, 0xE5534B, "dark.status_danger");
     assert_rgba(
         p.status_danger_bg,
-        239,
-        68,
-        68,
+        229,
+        83,
+        75,
         0.12,
         "dark.status_danger_bg",
     );
+    assert_rgb(p.accent_star, 0xD9A441, "dark.accent_star");
     assert_rgb(
         p.verified_local_amber,
-        0xD97706,
+        0xD9A441,
         "dark.verified_local_amber",
     );
 
@@ -436,11 +440,12 @@ fn radii_weights_fonts_and_ui_scale_match_spec_and_core() {
     assert_eq!(radii.md, px(6.0));
     assert_eq!(radii.lg, px(8.0));
     assert_eq!(radii.xl, px(8.0));
+    assert_eq!(radii.dialog, px(12.0));
     assert_eq!(radii.pill, px(9999.0));
 
     assert_eq!(FONT_WEIGHT_REGULAR.0, 400.0);
-    assert_eq!(FONT_WEIGHT_MEDIUM.0, 500.0);
-    assert_eq!(FONT_WEIGHT_SEMIBOLD.0, 600.0);
+    assert_eq!(FONT_WEIGHT_MEDIUM.0, 510.0);
+    assert_eq!(FONT_WEIGHT_SEMIBOLD.0, 590.0);
     const {
         assert!(FONT_WEIGHT_SEMIBOLD.0 < 700.0);
     }
@@ -521,7 +526,7 @@ fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut
         assert_eq!(theme.colors.sidebar, yezi.palette.bg_panel);
         assert_eq!(theme.colors.popover, yezi.palette.bg_card);
         assert_eq!(theme.colors.primary, yezi.palette.btn_primary_bg);
-        assert_eq!(theme.colors.link, yezi.palette.text_primary);
+        assert_eq!(theme.colors.link, yezi.palette.brand_primary);
         assert_eq!(theme.colors.selection, yezi.palette.selection_bg);
         assert_eq!(theme.colors.chart_1, yezi.palette.brand_primary);
         assert_eq!(theme.colors.chart_2, yezi.palette.text_primary);

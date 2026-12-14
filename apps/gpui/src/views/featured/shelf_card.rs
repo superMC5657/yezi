@@ -135,16 +135,18 @@ impl RenderOnce for ShelfCard {
         v_flex()
             .id(self.id)
             .w_full()
+            .h_full()
             .min_w_0()
-            .p(px(14.0))
+            .p(px(16.0))
             .gap(px(8.0))
             .rounded(theme.radii.lg)
             .border_1()
-            .border_color(palette.border_default)
+            .border_color(palette.border_subtle)
             .bg(palette.bg_card)
+            .when(!theme.is_dark(), |d| d.shadow_2xs())
             .cursor_pointer()
             .hover(|s| {
-                s.bg(palette.bg_hover)
+                s.bg(palette.bg_card_hover)
                     .border_color(palette.border_highlight)
             })
             .on_click(move |_, _, cx| {
@@ -161,7 +163,7 @@ impl RenderOnce for ShelfCard {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .min_w_0()
                     .child(icon)
                     .child(
@@ -189,16 +191,18 @@ impl RenderOnce for ShelfCard {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(palette.text_tertiary)
-                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_secondary)
+                                    .text_size(theme.typography.sm)
+                                    .line_height(relative(1.4))
                                     .child(sub_text),
                             ),
                     )
-                    .when_some(feedback_menu, |this, menu| this.child(menu)),
+                    .when_some(feedback_menu, |this, menu| {
+                        this.child(div().self_start().child(menu))
+                    }),
             )
             .child(
                 div()
-                    .min_h(px(36.0))
                     .text_color(palette.text_secondary)
                     .text_size(theme.typography.sm)
                     .line_height(relative(1.4))
@@ -211,16 +215,18 @@ impl RenderOnce for ShelfCard {
                         .min_w_0()
                         .truncate()
                         .text_color(palette.text_tertiary)
-                        .text_size(theme.typography.xs)
+                        .text_size(theme.typography.sm)
+                        .line_height(relative(1.4))
                         .child(reason),
                 )
             })
             .child(
                 h_flex()
+                    .mt_auto()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .pt(px(2.0))
+                    .pt(px(4.0))
                     .child(StarTag::new(self.app.core.stars))
                     .child(install_btn),
             )

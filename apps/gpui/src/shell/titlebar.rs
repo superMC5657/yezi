@@ -23,10 +23,10 @@ use std::time::Duration;
 
 /// 标题栏固定高度。
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
-/// 侧栏展开态对应的标题栏左区宽度。
-pub const TITLEBAR_LEFT_EXPANDED_WIDTH: f32 = 220.0;
-/// 侧栏折叠态对应的标题栏左区宽度。
-pub const TITLEBAR_LEFT_COLLAPSED_WIDTH: f32 = 56.0;
+/// 侧栏展开态对应的标题栏左区宽度（与 Tauri `layout-titlebar.css` 218px 对齐）。
+pub const TITLEBAR_LEFT_EXPANDED_WIDTH: f32 = 218.0;
+/// 侧栏折叠态对应的标题栏左区宽度（36px 居中 28px 按钮，与 60px 折叠侧栏对齐）。
+pub const TITLEBAR_LEFT_COLLAPSED_WIDTH: f32 = 36.0;
 /// macOS 交通灯避让占位宽度。
 pub const MACOS_TRAFFIC_LIGHT_SPACER_WIDTH: f32 = 68.0;
 /// 搜索输入防抖延迟（毫秒）。
@@ -458,10 +458,10 @@ impl TitleBar {
                 h_flex()
                     .id(("search-history-chip", ix))
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .pl(px(8.0))
-                    .pr(px(4.0))
-                    .py(px(3.0))
+                    .pr(px(6.0))
+                    .py(px(4.0))
                     .rounded(theme.radii.xs)
                     .bg(palette.bg_hover)
                     .border_1()
@@ -501,11 +501,7 @@ impl TitleBar {
                                 cx.stop_propagation();
                                 this.remove_history_item(&item_remove, cx);
                             }))
-                            .child(
-                                Icon::new(YeziIcon::X)
-                                    .size(px(11.0))
-                                    .text_color(palette.text_tertiary),
-                            ),
+                            .child(Icon::new(YeziIcon::X).size(px(11.0))),
                     )
             })
             .collect();
@@ -513,15 +509,13 @@ impl TitleBar {
         let clear_tip: SharedString = t(locale, "titlebar.clear_history_tooltip").into();
         let panel = v_flex()
             .id("search-history-popover")
-            .w(px(520.0))
-            .max_w(px(640.0))
-            .mt(px(4.0))
-            .px(px(12.0))
-            .py(px(10.0))
+            .w(theme.space(640.0))
+            .max_w(theme.space(640.0))
+            .p(px(8.0))
             .gap(px(8.0))
             .rounded(theme.radii.lg)
             .border_1()
-            .border_color(palette.border_default)
+            .border_color(palette.shadow_modal_ring)
             .bg(palette.bg_card)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -537,7 +531,7 @@ impl TitleBar {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(4.0))
                             .child(
                                 Icon::new(YeziIcon::Clock)
                                     .size(px(12.0))
@@ -548,10 +542,15 @@ impl TitleBar {
                     .child(
                         div()
                             .id("search-history-clear-all")
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(theme.radii.xs)
+                            .h(theme.space(26.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
                             .text_color(palette.text_secondary)
+                            .text_size(theme.typography.sm)
+                            .font_weight(FONT_WEIGHT_MEDIUM)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                             .tooltip(move |window, cx| {
@@ -574,7 +573,7 @@ impl TitleBar {
             deferred(
                 anchored()
                     .anchor(Anchor::TopLeft)
-                    .offset(Point::new(px(0.0), theme.control(34.0)))
+                    .offset(Point::new(px(0.0), theme.space(34.0)))
                     .child(panel),
             )
             .with_priority(2),
@@ -625,8 +624,12 @@ fn window_drag_area<E: InteractiveElement + gpui::ParentElement>(
         })
 }
 
-fn drag_spacer(controls: &NativeControls, id: &'static str) -> impl IntoElement + use<> {
-    window_drag_area(controls, div().id(id).h_full().flex_1().min_w(px(8.0))).on_double_click(
+fn drag_spacer(
+    controls: &NativeControls,
+    id: &'static str,
+    min_width: gpui::Pixels,
+) -> impl IntoElement + use<> {
+    window_drag_area(controls, div().id(id).h_full().flex_1().min_w(min_width)).on_double_click(
         |_, window, _| {
             #[cfg(target_os = "macos")]
             window.titlebar_double_click();
@@ -672,8 +675,7 @@ impl Render for TitleBar {
         let shortcut_tip: SharedString = t(locale, "titlebar.search_shortcut_title").into();
         let lang_tip: SharedString = t(locale, "titlebar.lang_toggle_tooltip").into();
         let theme_tip: SharedString = t(locale, "titlebar.theme_toggle").into();
-        let show_shortcut = window.viewport_size().width > theme.space(720.);
-        let kbd_label = if is_macos { "⌘K" } else { "Ctrl+K" };
+        let kbd_label = "⌘K";
         let lang_label: SharedString = if locale == Locale::EnUs {
             t(locale, "titlebar.lang_target_zh").into()
         } else {
@@ -693,10 +695,10 @@ impl Render for TitleBar {
                 this.focus_search(window, cx);
             }))
             .w_full()
-            .h(theme.control(TITLEBAR_HEIGHT))
-            .min_h(theme.control(TITLEBAR_HEIGHT))
-            .max_h(theme.control(TITLEBAR_HEIGHT))
-            .px(px(10.0))
+            .h(theme.space(TITLEBAR_HEIGHT))
+            .min_h(theme.space(TITLEBAR_HEIGHT))
+            .max_h(theme.space(TITLEBAR_HEIGHT))
+            .px(theme.space(12.0))
             .items_center()
             .justify_between()
             .border_b_1()
@@ -720,7 +722,11 @@ impl Render for TitleBar {
                     .h_full()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(if self.is_sidebar_collapsed {
+                        px(0.0)
+                    } else {
+                        px(8.0)
+                    })
                     .when(self.is_sidebar_collapsed, |this| this.justify_center())
                     .child(
                         div()
@@ -734,8 +740,13 @@ impl Render for TitleBar {
                             .rounded(theme.radii.sm)
                             .border_1()
                             .border_color(gpui::transparent_black())
+                            .text_color(palette.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.bg_hover).border_color(palette.border_subtle))
+                            .hover(|s| {
+                                s.bg(palette.bg_hover)
+                                    .border_color(palette.border_subtle)
+                                    .text_color(palette.text_primary)
+                            })
                             .tooltip(move |window, cx| {
                                 Tooltip::new(toggle_tip.clone()).build(window, cx)
                             })
@@ -744,11 +755,7 @@ impl Render for TitleBar {
                                     let _ = sidebar.update(cx, |sb, cx| sb.toggle_collapsed(cx));
                                 }
                             }))
-                            .child(
-                                Icon::new(YeziIcon::Menu)
-                                    .size(px(14.0))
-                                    .text_color(palette.text_secondary),
-                            ),
+                            .child(Icon::new(YeziIcon::Menu).size(px(14.0))),
                     )
                     .when(!self.is_sidebar_collapsed, |this| {
                         this.child(
@@ -769,8 +776,7 @@ impl Render for TitleBar {
                             })
                             .child(
                                 img(YeziIcon::BrandSprout.path())
-                                    .size(px(22.0))
-                                    .rounded(px(5.0))
+                                    .size(theme.space(22.0))
                                     .flex_shrink_0(),
                             )
                             .child(
@@ -783,18 +789,20 @@ impl Render for TitleBar {
                         )
                     }),
             )
-            .child(drag_spacer(&self.controls, "titlebar-drag-left"))
-            // 中部：Linear Cmd/Ctrl+K 搜索框 + 历史浮层
+            .child(drag_spacer(
+                &self.controls,
+                "titlebar-drag-left",
+                theme.space(16.0),
+            ))
+            // 中部：Linear Cmd+K 搜索框 + 历史浮层（flex-basis 640 + shrink 保证优先撑满 640px 且两端拖拽区互不遮挡）
             .child(
                 div()
                     .id("titlebar-search-wrapper")
                     .relative()
-                    .flex_1()
-                    .when(window.viewport_size().width < theme.space(760.), |this| {
-                        this.flex_basis(theme.space(120.))
-                    })
-                    .max_w(px(640.0))
-                    .min_w_0()
+                    .flex_basis(theme.space(640.0))
+                    .flex_shrink(1.0)
+                    .max_w(theme.space(640.0))
+                    .min_w(theme.space(120.0))
                     .key_context("YeziSearchBox")
                     .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
                         this.escape_search(window, cx);
@@ -813,24 +821,20 @@ impl Render for TitleBar {
                             .id("titlebar-search-box")
                             .debug_selector(|| "titlebar-search-box".into())
                             .w_full()
-                            .h(theme.control(30.0))
+                            .h(theme.space(30.0))
                             .px(px(8.0))
                             .gap(px(6.0))
                             .items_center()
                             .rounded(theme.radii.sm)
                             .bg(palette.bg_search_box)
-                            .border_1()
-                            .border_color(if search_focused {
-                                palette.brand_primary
-                            } else {
-                                palette.border_default
+                            .when(!is_dark && !search_focused, |d| d.shadow_2xs())
+                            .when(search_focused, |d| {
+                                d.border_2().border_color(palette.brand_primary)
                             })
-                            .hover(|s| {
-                                if search_focused {
-                                    s
-                                } else {
-                                    s.border_color(palette.border_highlight)
-                                }
+                            .when(!search_focused, |d| {
+                                d.border_1()
+                                    .border_color(palette.border_default)
+                                    .hover(|s| s.border_color(palette.border_highlight))
                             })
                             .child(Icon::new(YeziIcon::Search).size(px(14.0)).text_color(
                                 if search_focused {
@@ -845,44 +849,47 @@ impl Render for TitleBar {
                                         .appearance(false)
                                         .bordered(false)
                                         .focus_bordered(false)
-                                        .cleanable(true)
-                                        .text_size(theme.typography.base)
-                                        .h(theme.control(26.0)),
+                                        .cleanable(false)
+                                        .text_size(theme.typography.sm)
+                                        .h(theme.space(26.0)),
                                 ),
                             )
-                            .when(show_shortcut, |this| {
-                                this.child(
-                                    div()
-                                        .id("titlebar-search-kbd")
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(theme.radii.xs)
-                                        .bg(palette.bg_hover)
-                                        .border_1()
-                                        .border_color(palette.border_subtle)
-                                        .text_color(palette.text_tertiary)
-                                        .text_size(theme.typography.xs)
-                                        .font_weight(FONT_WEIGHT_MEDIUM)
-                                        .line_height(relative(1.2))
-                                        .whitespace_nowrap()
-                                        .cursor_pointer()
-                                        .hover(|s| {
-                                            s.text_color(palette.text_primary)
-                                                .border_color(palette.border_highlight)
-                                        })
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(shortcut_tip.clone()).build(window, cx)
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.focus_search(window, cx);
-                                        }))
-                                        .child(kbd_label),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .id("titlebar-search-kbd")
+                                    .px(px(4.0))
+                                    .py(px(1.0))
+                                    .rounded(theme.radii.xs)
+                                    .bg(palette.bg_hover)
+                                    .border_1()
+                                    .border_color(palette.border_subtle)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(palette.text_tertiary)
+                                    .text_size(theme.typography.xs)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .line_height(relative(1.2))
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.text_color(palette.text_primary)
+                                            .border_color(palette.border_highlight)
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(shortcut_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.focus_search(window, cx);
+                                    }))
+                                    .child(kbd_label),
+                            ),
                     )
                     .when_some(history_popover, |this, pop| this.child(pop)),
             )
-            .child(drag_spacer(&self.controls, "titlebar-drag-right"))
+            .child(drag_spacer(
+                &self.controls,
+                "titlebar-drag-right",
+                theme.space(16.0),
+            ))
             // 右侧：语言切换 + 主题切换 + Windows/Linux 窗口三键
             .child(
                 h_flex()
@@ -895,8 +902,8 @@ impl Render for TitleBar {
                         div()
                             .id("titlebar-lang-toggle")
                             .debug_selector(|| "titlebar-lang-toggle".into())
-                            .w(theme.control(40.0))
-                            .h(theme.control(28.0))
+                            .w(theme.space(40.0))
+                            .h(theme.space(28.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -930,8 +937,13 @@ impl Render for TitleBar {
                             .rounded(theme.radii.sm)
                             .border_1()
                             .border_color(gpui::transparent_black())
+                            .text_color(palette.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.bg_hover).border_color(palette.border_subtle))
+                            .hover(|s| {
+                                s.bg(palette.bg_hover)
+                                    .border_color(palette.border_subtle)
+                                    .text_color(palette.text_primary)
+                            })
                             .tooltip(move |window, cx| {
                                 Tooltip::new(theme_tip.clone()).build(window, cx)
                             })
@@ -944,8 +956,7 @@ impl Render for TitleBar {
                                 } else {
                                     YeziIcon::Moon
                                 })
-                                .size(px(14.0))
-                                .text_color(palette.text_secondary),
+                                .size(px(14.0)),
                             ),
                     )
                     .when(!is_macos, |this| {
@@ -978,14 +989,17 @@ impl Render for TitleBar {
                                 .child(
                                     div()
                                         .id("win-btn-minimize")
-                                        .w(px(32.0))
-                                        .h(px(28.0))
+                                        .w(theme.space(32.0))
+                                        .h(theme.space(28.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(theme.radii.xs)
+                                        .text_color(palette.text_secondary)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(palette.bg_hover))
+                                        .hover(|s| {
+                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
+                                        })
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(min_tip.clone()).build(window, cx)
                                         })
@@ -995,23 +1009,22 @@ impl Render for TitleBar {
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.minimize_window())
                                         })
-                                        .child(
-                                            Icon::new(YeziIcon::WindowMinimize)
-                                                .size(px(11.0))
-                                                .text_color(palette.text_secondary),
-                                        ),
+                                        .child(Icon::new(YeziIcon::WindowMinimize).size(px(10.0))),
                                 )
                                 .child(
                                     div()
                                         .id("win-btn-maximize")
-                                        .w(px(32.0))
-                                        .h(px(28.0))
+                                        .w(theme.space(32.0))
+                                        .h(theme.space(28.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(theme.radii.xs)
+                                        .text_color(palette.text_secondary)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(palette.bg_hover))
+                                        .hover(|s| {
+                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
+                                        })
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(max_tip.clone()).build(window, cx)
                                         })
@@ -1021,23 +1034,23 @@ impl Render for TitleBar {
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.zoom_window())
                                         })
-                                        .child(
-                                            Icon::new(max_icon)
-                                                .size(px(11.0))
-                                                .text_color(palette.text_secondary),
-                                        ),
+                                        .child(Icon::new(max_icon).size(px(10.0))),
                                 )
                                 .child(
                                     div()
                                         .id("win-btn-close")
-                                        .w(px(32.0))
-                                        .h(px(28.0))
+                                        .w(theme.space(32.0))
+                                        .h(theme.space(28.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(theme.radii.xs)
+                                        .text_color(palette.text_secondary)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(palette.status_danger))
+                                        .hover(|s| {
+                                            s.bg(palette.status_danger)
+                                                .text_color(palette.danger_foreground)
+                                        })
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(close_tip.clone()).build(window, cx)
                                         })
@@ -1049,11 +1062,7 @@ impl Render for TitleBar {
                                                 close_main_window(window, cx)
                                             })
                                         })
-                                        .child(
-                                            Icon::new(YeziIcon::WindowClose)
-                                                .size(px(11.0))
-                                                .text_color(palette.text_secondary),
-                                        ),
+                                        .child(Icon::new(YeziIcon::WindowClose).size(px(10.0))),
                                 ),
                         )
                     }),

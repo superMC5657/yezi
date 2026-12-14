@@ -1,4 +1,4 @@
-//! `RulesManagerModal` 的渲染层。
+//! `RulesManagerModal` 的渲染层（1:1 对齐 Tauri `RulesManagerModal.tsx`）。
 
 use super::*;
 
@@ -20,7 +20,6 @@ impl Render for RulesManagerModal {
             installed_by_id.insert(canonical_lookup_id(&inst.app_id), inst.clone());
         }
         let mut catalog_by_id: HashMap<String, AppSummary> = HashMap::new();
-        // 合并目录（官方 + 本地库）作为身份来源，本地收录/自定义应用同样能解析名称与图标
         for sum in store_snap.full_merged_catalog_apps() {
             catalog_by_id.insert(canonical_lookup_id(&sum.core.id), sum.clone());
         }
@@ -44,114 +43,104 @@ impl Render for RulesManagerModal {
         );
         let total_count = update_rules.len() + dismissed_watches.len();
 
-        // 标题严格不挂角标（数量落在 Tab 上）
-        let header = h_flex()
-            .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Icon::new(YeziIcon::Shield)
-                            .size(px(18.0))
-                            .text_color(palette.brand_primary),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "rules.title")),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("rules-toggle-add-btn")
-                            .when(self.is_add_open, |b| {
-                                b.secondary()
-                                    .icon(Icon::new(YeziIcon::ChevronUp).size(px(13.0)))
-                                    .label(SharedString::from(t(locale, "rules.collapse_add")))
-                            })
-                            .when(!self.is_add_open, |b| {
-                                b.primary()
-                                    .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
-                                    .label(SharedString::from(t(locale, "rules.add_rule")))
-                            })
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.is_add_open = !this.is_add_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("rules-close-btn")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close(cx);
-                            })),
-                    ),
-            )
-            .into_any_element();
+        let add_toggle_btn = Button::new("rules-toggle-add-btn")
+            .when(self.is_add_open, |b| {
+                b.secondary()
+                    .icon(Icon::new(YeziIcon::ChevronUp).size(px(13.0)))
+                    .label(SharedString::from(t(locale, "rules.collapse_add")))
+            })
+            .when(!self.is_add_open, |b| {
+                b.primary()
+                    .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
+                    .label(SharedString::from(t(locale, "rules.add_rule")))
+            })
+            .small()
+            .h(px(28.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_add_open = !this.is_add_open;
+                cx.notify();
+            }));
 
+        let weak_entity = cx.weak_entity();
         let add_panel = if self.is_add_open {
             let inst_count_s = installed_apps.len().to_string();
-            let installed_chips: Vec<AnyElement> = installed_apps
-                .iter()
-                .take(12)
-                .enumerate()
-                .map(|(ix, inst)| {
+            let current_target_label: String = self
+                .selected_installed_id
+                .as_deref()
+                .and_then(|sel| {
+                    let key = canonical_lookup_id(sel);
+                    installed_apps
+                        .iter()
+                        .find(|a| canonical_lookup_id(&a.app_id) == key)
+                })
+                .map(|inst| {
+                    if inst.version.trim().is_empty() {
+                        inst.app_name.clone()
+                    } else {
+                        format!("{} v{}", inst.app_name, strip_version_prefix(&inst.version))
+                    }
+                })
+                .unwrap_or_else(|| t(locale, "rules.form_custom_input_placeholder").to_string());
+
+            let mut target_items: Vec<FlyoutMenuItem> = Vec::with_capacity(installed_apps.len() + 2);
+            let weak_custom = weak_entity.clone();
+            target_items.push(
+                FlyoutMenuItem::action(
+                    t(locale, "rules.form_custom_input_placeholder"),
+                    move |_, _, cx| {
+                        let _ = weak_custom.update(cx, |m, cx| {
+                            m.selected_installed_id = None;
+                            cx.notify();
+                        });
+                    },
+                )
+                .checked(self.selected_installed_id.is_none()),
+            );
+            if !installed_apps.is_empty() {
+                target_items.push(FlyoutMenuItem::separator());
+                for inst in &installed_apps {
+                    let aid = inst.app_id.clone();
                     let active = self.selected_installed_id.as_deref().is_some_and(|s| {
                         canonical_lookup_id(s) == canonical_lookup_id(&inst.app_id)
                     });
-                    let aid = inst.app_id.clone();
                     let label = if inst.version.trim().is_empty() {
                         inst.app_name.clone()
                     } else {
                         format!("{} v{}", inst.app_name, strip_version_prefix(&inst.version))
                     };
-                    Button::new(("rules-pick-inst", ix))
-                        .when(active, |b| b.primary())
-                        .when(!active, |b| b.secondary())
-                        .xsmall()
-                        .compact()
-                        .label(SharedString::from(label))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this
-                                .selected_installed_id
-                                .as_deref()
-                                .is_some_and(|s| s == aid)
-                            {
-                                this.selected_installed_id = None;
-                            } else {
-                                this.selected_installed_id = Some(aid.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                })
-                .collect();
+                    let weak = weak_entity.clone();
+                    target_items.push(
+                        FlyoutMenuItem::action(label, move |_, _, cx| {
+                            let _ = weak.update(cx, |m, cx| {
+                                m.selected_installed_id = Some(aid.clone());
+                                cx.notify();
+                            });
+                        })
+                        .checked(active),
+                    );
+                }
+            }
+
+            let target_trigger = Button::new("rules-target-app-select")
+                .secondary()
+                .h(px(30.0))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(div().truncate().child(current_target_label))
+                        .child(Icon::new(YeziIcon::ChevronDown).size(px(13.0))),
+                );
 
             Some(
                 v_flex()
                     .w_full()
-                    .px(px(24.0))
-                    .py(px(14.0))
-                    .gap(px(10.0))
+                    .flex_shrink_0()
+                    .px(px(20.0))
+                    .py(px(16.0))
+                    .gap(px(12.0))
                     .bg(palette.card_bg_subtle)
                     .border_b_1()
                     .border_color(palette.border_subtle)
@@ -159,13 +148,13 @@ impl Render for RulesManagerModal {
                         h_flex()
                             .items_center()
                             .gap(px(6.0))
-                            .text_size(theme.typography.sm)
+                            .text_size(theme.typography.base)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(
                                 Icon::new(YeziIcon::Plus)
                                     .size(px(14.0))
-                                    .text_color(palette.brand_primary),
+                                    .text_color(palette.text_primary),
                             )
                             .child(t(locale, "rules.form_manual_title")),
                     )
@@ -174,34 +163,53 @@ impl Render for RulesManagerModal {
                             .w_full()
                             .gap(px(6.0))
                             .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "rules.form_step_target")),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(theme.typography.sm)
+                                            .font_weight(FONT_WEIGHT_MEDIUM)
+                                            .text_color(palette.text_primary)
+                                            .child(t(locale, "rules.form_step_target")),
+                                    )
+                                    .when(!installed_apps.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(theme.typography.xs)
+                                                .text_color(palette.text_tertiary)
+                                                .child(t_args(
+                                                    locale,
+                                                    "rules.form_select_installed",
+                                                    &[("count", inst_count_s.as_str())],
+                                                )),
+                                        )
+                                    }),
                             )
-                            .when(!installed_chips.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .text_size(theme.typography.xs)
-                                        .text_color(palette.text_tertiary)
-                                        .child(t_args(
-                                            locale,
-                                            "rules.form_select_installed",
-                                            &[("count", inst_count_s.as_str())],
-                                        )),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .flex_wrap()
-                                        .gap(px(6.0))
-                                        .children(installed_chips),
-                                )
-                            })
-                            .when(self.selected_installed_id.is_none(), |col| {
-                                col.child(Input::new(&self.custom_id_input).small())
-                            }),
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .when(!installed_apps.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(240.0))
+                                                .child(
+                                                    FlyoutMenu::new(target_trigger)
+                                                        .items(target_items),
+                                                ),
+                                        )
+                                    })
+                                    .when(self.selected_installed_id.is_none(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&self.custom_id_input).h(px(30.0))),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -209,43 +217,50 @@ impl Render for RulesManagerModal {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(theme.typography.xs)
+                                    .text_size(theme.typography.sm)
                                     .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
+                                    .text_color(palette.text_primary)
                                     .child(t(locale, "rules.form_step_action")),
                             )
-                            .child(SegmentedControl::new(
-                                "rules-manual-type",
-                                self.rule_type,
-                                vec![
-                                    SegmentedOption::new(
-                                        ManualRuleType::Frozen,
-                                        t(locale, "rules.form_type_frozen"),
-                                    )
-                                    .icon(YeziIcon::Lock),
-                                    SegmentedOption::new(
-                                        ManualRuleType::Hidden,
-                                        t(locale, "rules.form_type_hidden"),
-                                    )
-                                    .icon(YeziIcon::EyeOff),
-                                    SegmentedOption::new(
-                                        ManualRuleType::Skip,
-                                        t(locale, "rules.form_type_skip"),
-                                    )
-                                    .icon(YeziIcon::SkipForward),
-                                ],
-                                cx.listener(|this, val: &ManualRuleType, _, cx| {
-                                    this.rule_type = *val;
-                                    cx.notify();
-                                }),
-                            ))
-                            .when(self.rule_type == ManualRuleType::Skip, |col| {
-                                col.child(
-                                    div()
-                                        .w(px(260.0))
-                                        .child(Input::new(&self.skip_version_input).small()),
-                                )
-                            }),
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .flex_wrap()
+                                    .child(SegmentedControl::new(
+                                        "rules-manual-type",
+                                        self.rule_type,
+                                        vec![
+                                            SegmentedOption::new(
+                                                ManualRuleType::Frozen,
+                                                t(locale, "rules.form_type_frozen"),
+                                            )
+                                            .icon(YeziIcon::Lock),
+                                            SegmentedOption::new(
+                                                ManualRuleType::Hidden,
+                                                t(locale, "rules.form_type_hidden"),
+                                            )
+                                            .icon(YeziIcon::EyeOff),
+                                            SegmentedOption::new(
+                                                ManualRuleType::Skip,
+                                                t(locale, "rules.form_type_skip"),
+                                            )
+                                            .icon(YeziIcon::SkipForward),
+                                        ],
+                                        cx.listener(|this, val: &ManualRuleType, _, cx| {
+                                            this.rule_type = *val;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .when(self.rule_type == ManualRuleType::Skip, |row| {
+                                        row.child(
+                                            div().w(px(220.0)).child(
+                                                Input::new(&self.skip_version_input).h(px(30.0)),
+                                            ),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -255,7 +270,7 @@ impl Render for RulesManagerModal {
                             .child(
                                 Button::new("rules-add-cancel")
                                     .secondary()
-                                    .small()
+                                    .h(px(30.0))
                                     .label(SharedString::from(t(locale, "rules.cancel")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.is_add_open = false;
@@ -266,7 +281,7 @@ impl Render for RulesManagerModal {
                             .child(
                                 Button::new("rules-add-submit")
                                     .primary()
-                                    .small()
+                                    .h(px(30.0))
                                     .label(SharedString::from(if self.is_submitting {
                                         t(locale, "rules.form_saving")
                                     } else {
@@ -285,8 +300,9 @@ impl Render for RulesManagerModal {
 
         let tabs_bar = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(10.0))
+            .flex_shrink_0()
+            .px(px(20.0))
+            .py(px(12.0))
             .gap(px(8.0))
             .flex_wrap()
             .items_center()
@@ -323,9 +339,15 @@ impl Render for RulesManagerModal {
                 .size(SegmentedSize::Compact),
             )
             .child(
-                div()
-                    .w(px(200.0))
-                    .child(Input::new(&self.search_input).small()),
+                div().w(px(200.0)).child(
+                    Input::new(&self.search_input)
+                        .h(px(30.0))
+                        .prefix(
+                            Icon::new(YeziIcon::Search)
+                                .size(px(13.0))
+                                .text_color(palette.text_tertiary),
+                        ),
+                ),
             );
 
         let list_body = if filtered_rules.is_empty() && filtered_watches.is_empty() {
@@ -374,14 +396,14 @@ impl Render for RulesManagerModal {
                     h_flex()
                         .id(("rules-row", ix))
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(10.0))
+                        .p(px(12.0))
                         .gap(px(12.0))
                         .items_center()
-                        .rounded(theme.radii.md)
+                        .rounded(theme.radii.lg)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
+                        .hover(|h| h.bg(palette.bg_hover))
                         .child({
                             let frame = AppIconFrame::new(identity.display_name.clone())
                                 .app_id(app_id.clone())
@@ -401,10 +423,10 @@ impl Render for RulesManagerModal {
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(theme.typography.md)
+                                                .text_size(theme.typography.base)
                                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .truncate()
@@ -427,16 +449,26 @@ impl Render for RulesManagerModal {
                                         .items_center()
                                         .gap(px(6.0))
                                         .when_some(skip_badge, |r, lbl| {
-                                            r.child(StatusTag::new(lbl).tone(NoticeTone::Warning))
+                                            r.child(
+                                                div().max_w(px(220.0)).overflow_hidden().child(
+                                                    StatusTag::new(lbl)
+                                                        .tone(NoticeTone::Warning)
+                                                        .icon(YeziIcon::SkipForward),
+                                                ),
+                                            )
                                         })
                                         .when(rule.is_frozen, |r| {
                                             r.child(
                                                 StatusTag::new(t(locale, "rules.badge_frozen"))
-                                                    .tone(NoticeTone::Info),
+                                                    .brand_accent()
+                                                    .icon(YeziIcon::Lock),
                                             )
                                         })
                                         .when(rule.is_hidden, |r| {
-                                            r.child(StatusTag::new(t(locale, "rules.badge_hidden")))
+                                            r.child(
+                                                StatusTag::new(t(locale, "rules.badge_hidden"))
+                                                    .icon(YeziIcon::EyeOff),
+                                            )
                                         })
                                         .child(
                                             div()
@@ -539,14 +571,14 @@ impl Render for RulesManagerModal {
                     h_flex()
                         .id(("rules-watch-row", wix))
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(10.0))
+                        .p(px(12.0))
                         .gap(px(12.0))
                         .items_center()
-                        .rounded(theme.radii.md)
+                        .rounded(theme.radii.lg)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
+                        .hover(|h| h.bg(palette.bg_hover))
                         .child({
                             let frame = AppIconFrame::new(identity.display_name.clone())
                                 .app_id(app_id.clone())
@@ -566,10 +598,10 @@ impl Render for RulesManagerModal {
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_size(theme.typography.md)
+                                                .text_size(theme.typography.base)
                                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                                 .text_color(palette.text_primary)
                                                 .truncate()
@@ -590,7 +622,13 @@ impl Render for RulesManagerModal {
                                     h_flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .child(StatusTag::new(read_label).tone(NoticeTone::Info))
+                                        .child(
+                                            div().max_w(px(220.0)).overflow_hidden().child(
+                                                StatusTag::new(read_label)
+                                                    .tone(NoticeTone::Success)
+                                                    .icon(YeziIcon::Eye),
+                                            ),
+                                        )
                                         .child(
                                             div()
                                                 .text_size(theme.typography.xs)
@@ -614,26 +652,34 @@ impl Render for RulesManagerModal {
 
             v_flex()
                 .w_full()
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .children(rows)
                 .into_any_element()
         };
 
+        // 固定新增表单与筛选工具栏，仅规则列表区域滚动
         let body = v_flex()
+            .flex_1()
+            .min_h_0()
             .w_full()
             .when_some(add_panel, |col, panel| col.child(panel))
             .child(tabs_bar)
-            .child(div().w_full().p(px(20.0)).child(list_body))
+            .child(
+                div()
+                    .id("rules-list-area-scroll")
+                    .flex_1()
+                    .min_h(px(160.0))
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .px(px(20.0))
+                    .py(px(16.0))
+                    .child(list_body),
+            )
             .into_any_element();
 
         let notice_entry = self.notice.read(cx).feedback().cloned();
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
             .items_center()
             .justify_between()
             .gap(px(12.0))
@@ -648,6 +694,7 @@ impl Render for RulesManagerModal {
             .child(
                 Button::new("rules-done-btn")
                     .primary()
+                    .h(px(30.0))
                     .label(SharedString::from(t(locale, "rules.done")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close(cx);
@@ -655,12 +702,20 @@ impl Render for RulesManagerModal {
             )
             .into_any_element();
 
+        let vh = f32::from(window.viewport_size().height);
+        let fixed_h = (vh * 0.86).min(640.0).min((vh - 32.0).max(260.0));
+
         ModalShell::new("yezi-rules-manager-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(760.0))
-            .max_height(Some(px(640.0)))
+            .size(ModalSize::Lg)
+            .fixed_height(px(fixed_h))
             .padding(px(0.0))
-            .custom_header(header)
+            .scrollable_body(false)
+            .title(t(locale, "rules.title"))
+            .header_extra(add_toggle_btn)
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.close(cx);
+            }))
             .body(body)
             .footer(footer)
     }

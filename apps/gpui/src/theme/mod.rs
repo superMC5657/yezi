@@ -7,8 +7,8 @@ pub mod scale;
 mod tests;
 
 pub use palette::{
-    NoticeColors, NoticeTone, YeziPalette, YeziRadii, DEFAULT_ICON_BG, RADIUS_LG, RADIUS_MD,
-    RADIUS_PILL, RADIUS_SM, RADIUS_XL, RADIUS_XS,
+    NoticeColors, NoticeTone, YeziPalette, YeziRadii, DEFAULT_ICON_BG, RADIUS_DIALOG, RADIUS_LG,
+    RADIUS_MD, RADIUS_PILL, RADIUS_SM, RADIUS_XL, RADIUS_XS,
 };
 pub use scale::{
     apply_window_rem_size, platform_mono_fonts, platform_ui_fonts, rem_size_for,

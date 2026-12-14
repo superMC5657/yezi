@@ -9,19 +9,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight,
-    IntoElement, Pixels, Render, Subscription, Window,
+    canvas, div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, IntoElement,
+    Pixels, Render, SharedString, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Icon, Sizable as _};
+use gpui_component::Icon;
 use yezi_core::icons::IconLane;
 use yezi_core::launchpad::LaunchpadFeedResponse;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    skeleton_box, CountBadge, EmptyState, FeaturedCardGrid, FeaturedGridVariant, FilterEmptyState,
-    FlyoutMenu, FlyoutMenuItem, SegmentedControl, SegmentedOption, StatusBanner,
+    CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, SegmentedControl,
+    SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::app_store::AppStore;
@@ -52,7 +52,7 @@ fn sort_label_key(mode: LaunchpadSortMode) -> &'static str {
 
 /// 广场卡片栅格单列最小宽度（按可用宽度自动填充列数）。
 pub const LAUNCHPAD_CARD_MIN_WIDTH: f32 = 320.0;
-const LAUNCHPAD_GRID_GAP: f32 = 12.0;
+const LAUNCHPAD_GRID_GAP: f32 = 16.0;
 
 /// 按容器宽度计算 `minmax(320px, 1fr)` 自适应列数（至少 1 列）。
 pub fn launchpad_grid_columns(width_px: f32) -> usize {
@@ -106,6 +106,7 @@ fn adaptive_card_grid(
             div()
                 .w_full()
                 .flex()
+                .items_stretch()
                 .gap(px(LAUNCHPAD_GRID_GAP))
                 .children(row)
                 .into_any_element(),
@@ -538,7 +539,13 @@ impl LaunchpadView {
         }
     }
 
-    fn render_submit_menu(&self, locale: Locale, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_submit_menu(
+        &self,
+        id: &'static str,
+        primary: bool,
+        locale: Locale,
+        _cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let issue_url = self
             .state
             .feed
@@ -560,14 +567,14 @@ impl LaunchpadView {
                         s.open_modal(OpenModal::LaunchpadSubmit, cx);
                     });
                 })
-                .icon(YeziIcon::Rocket),
+                .icon(YeziIcon::SearchCheck),
             ];
         if let Some(url) = issue_url {
             items.push(
                 FlyoutMenuItem::action(t(locale, "launchpad.submit_issue"), move |_, _, cx| {
                     crate::utils::external::open_external_url(&url, cx);
                 })
-                .icon(YeziIcon::ExternalLink),
+                .icon(YeziIcon::FilePlus),
             );
         }
         if let Some(url) = web_url {
@@ -575,62 +582,27 @@ impl LaunchpadView {
                 FlyoutMenuItem::action(t(locale, "launchpad.submit_web"), move |_, _, cx| {
                     crate::utils::external::open_external_url(&url, cx);
                 })
-                .icon(YeziIcon::Globe),
+                .icon(YeziIcon::BookOpen),
             );
         }
 
-        let trigger = Button::new("launchpad-submit-trigger")
-            .primary()
-            .small()
-            .icon(Icon::new(YeziIcon::Megaphone).size(px(13.5)))
+        let theme = YeziTheme::global(_cx);
+        let trigger = Button::new(id)
+            .h(theme.space(28.0))
+            .px(px(8.0))
+            .text_size(theme.typography.sm)
+            .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
             .label(t(locale, "launchpad.submit"));
+        let trigger = if primary {
+            trigger.primary()
+        } else {
+            trigger.secondary()
+        };
 
         FlyoutMenu::new(trigger)
             .anchor(Anchor::TopRight)
-            .min_width(px(210.0))
+            .min_width(px(280.0))
             .items(items)
-    }
-
-    fn render_skeleton_cards(&self, cx: &App) -> impl IntoElement {
-        let theme = YeziTheme::global(cx);
-        let card_bg = theme.palette.bg_card;
-        let border_subtle = theme.palette.border_subtle;
-        let radius_lg = theme.radii.lg;
-        let items: Vec<AnyElement> = (0..4)
-            .map(|idx| {
-                div()
-                    .id(ElementId::Name(format!("launchpad-skeleton-{idx}").into()))
-                    .w_full()
-                    .p(px(16.0))
-                    .rounded(radius_lg)
-                    .border_1()
-                    .border_color(border_subtle)
-                    .bg(card_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(skeleton_box(px(44.0).into(), px(44.0).into(), cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .child(skeleton_box(px(160.0).into(), px(14.0).into(), cx))
-                                    .child(skeleton_box(px(110.0).into(), px(11.0).into(), cx)),
-                            ),
-                    )
-                    .child(skeleton_box(px(260.0).into(), px(13.0).into(), cx))
-                    .into_any_element()
-            })
-            .collect();
-        FeaturedCardGrid::new("launchpad-skeleton-grid", items)
-            .variant(FeaturedGridVariant::Standard)
     }
 }
 
@@ -663,7 +635,9 @@ impl Render for LaunchpadView {
         self.ensure_active_load(cx);
 
         let locale = self.app_store.read(cx).library.settings.language;
-        let submit_menu = self.render_submit_menu(locale, cx);
+        let submit_menu = self.render_submit_menu("launchpad-submit-trigger", false, locale, cx);
+        let empty_submit_menu =
+            self.render_submit_menu("launchpad-empty-submit", true, locale, cx);
 
         let (selected_platforms, resolved_other_ids) = {
             let store = self.app_store.read(cx);
@@ -712,17 +686,22 @@ impl Render for LaunchpadView {
                     cx.notify();
                 }
             }),
-        );
+        )
+        .size(crate::components::SegmentedSize::Compact);
 
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
+        let refresh_loading = self.state.loading;
+        let refresh_tip: SharedString = t(locale, "launchpad.refresh").into();
 
         let header = div()
             .w_full()
+            .mt(px(16.0))
+            .mb(px(16.0))
             .flex()
             .items_start()
             .justify_between()
-            .gap(px(16.0))
+            .gap(px(12.0))
             .flex_wrap()
             .child(
                 div()
@@ -735,16 +714,16 @@ impl Render for LaunchpadView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .child(
-                                Icon::new(YeziIcon::Rocket)
-                                    .size(px(20.0))
-                                    .text_color(palette.brand_primary),
+                                Icon::new(YeziIcon::Megaphone)
+                                    .size(px(18.0))
+                                    .text_color(palette.text_primary),
                             )
                             .child(
                                 div()
-                                    .text_size(theme.typography.xl)
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(theme.typography.base)
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child(t(locale, "launchpad.title")),
                             ),
@@ -752,7 +731,7 @@ impl Render for LaunchpadView {
                     .child(
                         div()
                             .text_size(theme.typography.sm)
-                            .text_color(palette.text_tertiary)
+                            .text_color(palette.text_secondary)
                             .child(t(locale, "launchpad.subtitle")),
                     ),
             )
@@ -760,16 +739,32 @@ impl Render for LaunchpadView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(
-                        Button::new("launchpad-refresh-btn")
-                            .outline()
-                            .small()
-                            .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.5)))
-                            .label(t(locale, "launchpad.refresh"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_feed(true, cx);
-                            })),
+                        div()
+                            .id("launchpad-refresh-btn")
+                            .size(theme.space(28.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .text_color(palette.text_secondary)
+                            .when(refresh_loading, |d| d.opacity(0.45).cursor_default())
+                            .when(!refresh_loading, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(palette.bg_hover).text_color(palette.text_primary)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.load_feed(true, cx);
+                                    }))
+                            })
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(refresh_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .child(Icon::new(YeziIcon::RefreshCw).size(px(13.0))),
                     )
                     .child(submit_menu),
             );
@@ -780,9 +775,10 @@ impl Render for LaunchpadView {
                 .icon(YeziIcon::WifiOff)
                 .action(
                     Button::new("launchpad-stale-refresh")
-                        .secondary()
-                        .xsmall()
-                        .compact()
+                        .ghost()
+                        .h(theme.space(28.0))
+                        .px(px(8.0))
+                        .text_size(theme.typography.sm)
                         .label(t(locale, "launchpad.refresh"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.load_feed(true, cx);
@@ -790,40 +786,20 @@ impl Render for LaunchpadView {
                 )
         });
 
-        let error_banner = self.state.error.as_ref().map(|err_msg| {
-            StatusBanner::new(
-                NoticeTone::Error,
-                format!("{} — {err_msg}", t(locale, "launchpad.error_title")),
-            )
-            .action(
-                Button::new("launchpad-error-retry")
-                    .secondary()
-                    .xsmall()
-                    .compact()
-                    .label(t(locale, "launchpad.retry"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.load_feed(true, cx);
-                    })),
-            )
-        });
-
         let body = if self.state.loading && self.state.feed.is_none() {
-            self.render_skeleton_cards(cx).into_any_element()
+            div().into_any_element()
         } else if self.state.feed.is_none() && self.state.error.is_some() {
-            EmptyState::new()
-                .icon(YeziIcon::Rocket)
-                .title(t(locale, "launchpad.error_title"))
-                .description(t(locale, "launchpad.error_desc"))
-                .action(
-                    Button::new("launchpad-empty-retry")
-                        .secondary()
-                        .small()
-                        .label(t(locale, "launchpad.retry"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.load_feed(true, cx);
-                        })),
-                )
-                .into_any_element()
+            FilterEmptyState::new(
+                "launchpad-empty-retry",
+                t(locale, "launchpad.error_title"),
+                t(locale, "launchpad.retry"),
+                cx.listener(|this, _, _, cx| {
+                    this.load_feed(true, cx);
+                }),
+            )
+            .icon(YeziIcon::WifiOff)
+            .description(t(locale, "launchpad.error_desc"))
+            .into_any_element()
         } else if platform_empty
             || (total_unfiltered > 0 && spotlight.is_empty() && recent_items.is_empty())
         {
@@ -837,14 +813,15 @@ impl Render for LaunchpadView {
                     });
                 }),
             )
-            .icon(YeziIcon::Rocket)
             .description(t(locale, "launchpad.filter_empty_desc"))
             .into_any_element()
         } else if total_unfiltered == 0 {
             EmptyState::new()
                 .icon(YeziIcon::Rocket)
+                .icon_size(px(32.0))
                 .title(t(locale, "launchpad.empty_title"))
                 .description(t(locale, "launchpad.empty_desc"))
+                .action(empty_submit_menu)
                 .into_any_element()
         } else {
             let store_ref = &self.app_store;
@@ -894,9 +871,8 @@ impl Render for LaunchpadView {
                 })
                 .collect();
 
-            let text_tertiary = palette.text_tertiary;
             let text_primary = palette.text_primary;
-            let section_title_size = theme.typography.md;
+            let section_title_size = theme.typography.base;
             let spotlight_count = spotlight_cards.len();
             let recent_count = recent_cards.len();
             let spotlight_grid = (!spotlight_cards.is_empty()).then(|| {
@@ -909,7 +885,7 @@ impl Render for LaunchpadView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(20.0))
+                .gap(px(24.0))
                 .when_some(spotlight_grid, |this, grid| {
                     this.child(
                         div()
@@ -921,11 +897,11 @@ impl Render for LaunchpadView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .child(
                                         Icon::new(YeziIcon::Pin)
                                             .size(px(15.0))
-                                            .text_color(text_tertiary),
+                                            .text_color(text_primary),
                                     )
                                     .child(
                                         div()
@@ -934,49 +910,45 @@ impl Render for LaunchpadView {
                                             .text_color(text_primary)
                                             .child(t(locale, "launchpad.spotlight_title")),
                                     )
-                                    .when(counts_ready, |this| {
-                                        this.child(CountBadge::new(spotlight_count))
-                                    }),
+                                    .child(CountBadge::new(spotlight_count)),
                             )
                             .child(grid),
                     )
                 })
-                .when_some(recent_grid, |this, grid| {
-                    this.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.0))
-                                    .flex_wrap()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_size(section_title_size)
-                                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                    .text_color(text_primary)
-                                                    .child(t(locale, "launchpad.recent_title")),
-                                            )
-                                            .when(counts_ready, |this| {
-                                                this.child(CountBadge::new(recent_count))
-                                            }),
-                                    )
-                                    .child(sort_tabs),
-                            )
-                            .child(grid),
-                    )
-                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(section_title_size)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .text_color(text_primary)
+                                                .child(t(locale, "launchpad.recent_title")),
+                                        )
+                                        .when(counts_ready, |this| {
+                                            this.child(CountBadge::new(recent_count))
+                                        }),
+                                )
+                                .child(sort_tabs),
+                        )
+                        .when_some(recent_grid, |this, grid| this.child(grid)),
+                )
                 .into_any_element()
         };
 
@@ -985,10 +957,10 @@ impl Render for LaunchpadView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
             .child(header)
-            .when_some(stale_banner, |this, b| this.child(b))
-            .when_some(error_banner, |this, b| this.child(b))
+            .when_some(stale_banner, |this, b| {
+                this.child(div().mb(px(16.0)).child(b))
+            })
             .child(body)
     }
 }
@@ -1124,8 +1096,8 @@ mod tests {
     #[test]
     fn launchpad_grid_columns_follow_minmax_320() {
         assert_eq!(launchpad_grid_columns(200.0), 1);
-        assert_eq!(launchpad_grid_columns(651.0), 1);
-        assert_eq!(launchpad_grid_columns(652.0), 2);
+        assert_eq!(launchpad_grid_columns(655.0), 1);
+        assert_eq!(launchpad_grid_columns(656.0), 2);
         assert_eq!(launchpad_grid_columns(1000.0), 3);
         assert_eq!(launchpad_grid_columns(1600.0), 4);
     }

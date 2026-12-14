@@ -10,7 +10,7 @@ use crate::components::{
     FeedbackState, InlineNotice, InlineNoticeSize, SegmentedControl, SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::share_badge::{
@@ -211,97 +211,53 @@ impl Render for ShareBadgeModal {
             }
         }
 
-        let display_title = if self.app_name.trim().is_empty() {
-            self.app_id.clone()
-        } else {
-            self.app_name.clone()
+        let (preview_bg, is_dark_pill, pill_right_bg, pill_right_text) = match self.style {
+            ShareBadgeStyle::Dark => (
+                palette.badge_preview_dark_surface,
+                true,
+                palette.badge_pill_left_bg,
+                palette.badge_pill_dark_right_fg,
+            ),
+            ShareBadgeStyle::Light => (
+                palette.badge_preview_light_surface,
+                false,
+                palette.badge_pill_light_right_bg,
+                palette.badge_pill_left_bg,
+            ),
         };
 
-        let header = h_flex()
-            .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "share_badge.title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "share_badge.subtitle")),
-                    ),
-            )
-            .child(
-                Button::new("share-badge-close")
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            )
-            .into_any_element();
-
-        let (preview_bg, pill_left_bg, pill_left_text, pill_right_bg, pill_right_text) =
-            match self.style {
-                ShareBadgeStyle::Light => (
-                    palette.btn_primary_bg,
-                    palette.btn_primary_bg,
-                    palette.btn_primary_text,
-                    palette.bg_card,
-                    palette.text_primary,
-                ),
-                ShareBadgeStyle::Dark => (
-                    palette.bg_canvas,
-                    palette.btn_primary_bg,
-                    palette.btn_primary_text,
-                    palette.btn_primary_bg,
-                    palette.btn_primary_text,
-                ),
-            };
-
         let preview_widget: AnyElement = if let Some(path) = cached_badge_path {
-            img(path).h(px(22.0)).into_any_element()
+            img(path)
+                .h(px(20.0))
+                .rounded(theme.radii.xs)
+                .into_any_element()
         } else {
             h_flex()
-                .h(px(22.0))
-                .rounded(px(3.0))
+                .h(px(20.0))
+                .rounded(theme.radii.xs)
                 .overflow_hidden()
-                .border_1()
-                .border_color(palette.border_default)
                 .text_size(theme.typography.xs)
-                .font_weight(FONT_WEIGHT_MEDIUM)
                 .child(
-                    div()
+                    h_flex()
+                        .h_full()
                         .px(px(8.0))
-                        .py(px(2.0))
-                        .bg(pill_left_bg)
-                        .text_color(pill_left_text)
+                        .items_center()
+                        .bg(palette.badge_pill_left_bg)
+                        .text_color(palette.badge_pill_left_fg)
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child("YeZi"),
                 )
                 .child(
-                    div()
+                    h_flex()
+                        .h_full()
                         .px(px(8.0))
-                        .py(px(2.0))
+                        .items_center()
+                        .when(is_dark_pill, |d| {
+                            d.border_l_1().border_color(palette.badge_pill_dark_divider)
+                        })
                         .bg(pill_right_bg)
                         .text_color(pill_right_text)
+                        .font_weight(FONT_WEIGHT_MEDIUM)
                         .child(self.app_id.clone()),
                 )
                 .into_any_element()
@@ -337,8 +293,8 @@ impl Render for ShareBadgeModal {
                 v_flex()
                     .w_full()
                     .p(px(12.0))
-                    .gap(px(6.0))
-                    .rounded(theme.radii.md)
+                    .gap(px(8.0))
+                    .rounded(theme.radii.lg)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
@@ -351,15 +307,15 @@ impl Render for ShareBadgeModal {
                             .child(
                                 div()
                                     .text_size(theme.typography.sm)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(label.to_string()),
                             )
                             .child(
                                 Button::new(("share-badge-copy", ix))
-                                    .when(is_copied, |b| b.primary())
-                                    .when(!is_copied, |b| b.secondary())
+                                    .secondary()
                                     .xsmall()
+                                    .h(px(26.0))
                                     .icon(
                                         Icon::new(if is_copied {
                                             YeziIcon::Check
@@ -383,22 +339,20 @@ impl Render for ShareBadgeModal {
                     )
                     .child(
                         div()
-                            .w_full()
-                            .p(px(8.0))
-                            .rounded(theme.radii.sm)
-                            .bg(palette.bg_input)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(theme.typography.xs)
-                            .text_color(palette.text_primary)
-                            .child(value),
-                    )
-                    .child(
-                        div()
                             .text_size(theme.typography.xs)
                             .text_color(palette.text_tertiary)
                             .child(hint.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(8.0))
+                            .rounded(theme.radii.sm)
+                            .bg(palette.bg_fill_control)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(theme.typography.xs)
+                            .text_color(palette.text_secondary)
+                            .child(value),
                     )
                     .into_any_element()
             })
@@ -406,8 +360,7 @@ impl Render for ShareBadgeModal {
 
         let body = v_flex()
             .w_full()
-            .p(px(20.0))
-            .gap(px(14.0))
+            .gap(px(16.0))
             .child(
                 h_flex()
                     .w_full()
@@ -418,7 +371,7 @@ impl Render for ShareBadgeModal {
                         div()
                             .text_size(theme.typography.sm)
                             .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
+                            .text_color(palette.text_primary)
                             .child(t(locale, "share_badge.style_label")),
                     )
                     .child(
@@ -452,7 +405,7 @@ impl Render for ShareBadgeModal {
                         div()
                             .text_size(theme.typography.sm)
                             .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
+                            .text_color(palette.text_primary)
                             .child(t(locale, "share_badge.link_target_label")),
                     )
                     .child(
@@ -479,21 +432,14 @@ impl Render for ShareBadgeModal {
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(64.0))
-                    .px(px(16.0))
+                    .p(px(16.0))
                     .items_center()
-                    .justify_between()
-                    .rounded(theme.radii.md)
+                    .justify_center()
+                    .rounded(theme.radii.lg)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(preview_bg)
-                    .child(preview_widget)
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .text_color(palette.text_tertiary)
-                            .child(display_title),
-                    ),
+                    .child(preview_widget),
             )
             .children(snippet_cards)
             .into_any_element();
@@ -501,11 +447,6 @@ impl Render for ShareBadgeModal {
         let feedback_entry = self.feedback.read(cx).feedback().cloned();
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
             .items_center()
             .justify_between()
             .gap(px(12.0))
@@ -531,10 +472,14 @@ impl Render for ShareBadgeModal {
 
         ModalShell::new("yezi-share-badge-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(600.0))
-            .max_height(Some(px(680.0)))
-            .padding(px(0.0))
-            .custom_header(header)
+            .size(ModalSize::Md)
+            .max_height_ratio(0.88)
+            .padding(px(20.0))
+            .title(t(locale, "share_badge.title"))
+            .subtitle(t(locale, "share_badge.subtitle"))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.close(cx);
+            }))
             .body(body)
             .footer(footer)
     }

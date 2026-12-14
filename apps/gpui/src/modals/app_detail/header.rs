@@ -4,11 +4,12 @@
 use crate::assets::YeziIcon;
 use crate::components::{
     is_app_cataloged, localized_category_label, resolve_move_in_state,
-    resolve_verified_badge_variant, AppIconFrame, AppIconFrameSize, MoveInState, StarTag,
-    StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    resolve_verified_badge_variant, skeleton_box, AppIconFrame, AppIconFrameSize, MoveInState,
+    StarTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
+use crate::modals::modal_icon_button;
 use crate::stores::{
     is_local_image_path, is_remote_http_url, OpenModal, PlatformId, ViewFocus, ViewType,
 };
@@ -18,12 +19,12 @@ use crate::utils::app_helper::{
     platform_icon, resolve_external_homepage_url,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconCycleResult;
@@ -41,7 +42,7 @@ fn icon_level_name(locale: Locale, level: i32) -> SharedString {
 }
 
 fn next_cycle_hint(locale: Locale, cycle: Option<&IconCycleResult>) -> SharedString {
-    let curr = cycle.map(|c| c.level).unwrap_or(2);
+    let curr = cycle.map(|c| c.level).unwrap_or(1);
     let total = cycle.map(|c| c.total_levels).unwrap_or(5).max(1);
     let next = if !(1..=5).contains(&curr) {
         2
@@ -51,13 +52,12 @@ fn next_cycle_hint(locale: Locale, cycle: Option<&IconCycleResult>) -> SharedStr
     let lvl_str = next.to_string();
     let total_str = total.to_string();
     let name = icon_level_name(locale, next);
-    let suffix = format!(" · {name}");
     t_args(
         locale,
         "detail.icon_next_level_title",
         &[
             ("level", &lvl_str),
-            ("name", &suffix),
+            ("name", name.as_ref()),
             ("total", &total_str),
         ],
     )
@@ -147,6 +147,7 @@ pub struct DetailHeaderState<'a> {
     pub is_starring: bool,
     pub is_loading: bool,
     pub is_refreshing: bool,
+    pub refresh_success_notice: bool,
     pub load_error: Option<&'a str>,
     pub target_alternatives: &'a [String],
 }
@@ -164,6 +165,7 @@ pub fn render_detail_header(
         is_starring,
         is_loading,
         is_refreshing,
+        refresh_success_notice,
         load_error,
         target_alternatives,
     } = state;
@@ -176,6 +178,11 @@ pub fn render_detail_header(
     let is_favorite = store_ref.library.favorite_ids.contains(&key);
     let is_watched = store_ref.library.watched_ids.contains(&key);
     let is_logged_in = store_ref.library.oauth_user.is_some();
+    let has_list_scope = store_ref
+        .library
+        .oauth_user
+        .as_ref()
+        .is_some_and(|u| u.has_list_scope);
     let is_custom_existing = store_ref.library.is_custom_or_moved_in(&snap.id);
     let is_moving_in = store_ref.library.is_moving_in(&key);
     let is_cataloged = resolve_header_cataloged(
@@ -205,14 +212,6 @@ pub fn render_detail_header(
     let cycle_ready = !is_cataloged && !is_loading && !snap.owner.is_empty();
     let cycle_tooltip = next_cycle_hint(locale, icon_cycle);
 
-    if cycle_ready {
-        icon_frame = icon_frame
-            .title(cycle_tooltip.clone())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.cycle_icon(cx);
-            }));
-    }
-
     let badge_variant = resolve_verified_badge_variant(
         snap.is_verified,
         snap.source.as_deref(),
@@ -224,7 +223,8 @@ pub fn render_detail_header(
     let homepage_display = homepage_url.as_deref().map(format_homepage_display);
 
     let move_in_state = resolve_move_in_state(&snap.summary, is_custom_existing);
-    let show_move_in = move_in_state != MoveInState::Official;
+    let move_in_pending = is_loading && snap.is_cataloged.is_none();
+    let show_move_in = !move_in_pending && move_in_state != MoveInState::Official;
     let is_moved_in = move_in_state == MoveInState::MovedIn;
 
     let display_category = localized_category_label(&snap.category, &snap.category_name, locale);
@@ -247,7 +247,11 @@ pub fn render_detail_header(
     let star_tip: SharedString = if is_starred {
         t(locale, "detail.star_title_active").into()
     } else if is_logged_in {
-        t(locale, "detail.star_title_default").into()
+        if has_list_scope {
+            t(locale, "detail.star_title_default").into()
+        } else {
+            t(locale, "detail.star_title_no_user_scope").into()
+        }
     } else {
         t(locale, "detail.star_title_need_auth").into()
     };
@@ -290,7 +294,7 @@ pub fn render_detail_header(
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
-            .h(px(22.0))
+            .h(px(20.0))
             .px(px(8.0))
             .rounded(theme.radii.xs)
             .bg(palette.bg_fill_control)
@@ -311,7 +315,7 @@ pub fn render_detail_header(
         .px(px(20.0))
         .py(px(16.0))
         .gap(px(16.0))
-        .items_center()
+        .items_start()
         .child(icon_frame)
         .child(
             v_flex()
@@ -319,7 +323,7 @@ pub fn render_detail_header(
                 .min_w_0()
                 .gap(px(4.0))
                 .child(
-                    // 第 1 行：应用标题 + 认证徽标 + 右侧快捷操作组
+                    // 第 1 行：应用标题 + 认证徽标 + 右侧 28×28 快捷操作组（Tauri 顺序：Refresh → Watch → Favorite → Star → MoveIn → Share → Close）
                     h_flex()
                         .w_full()
                         .items_center()
@@ -352,125 +356,128 @@ pub fn render_detail_header(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(px(8.0))
                                 .child(
-                                    Button::new("detail-action-refresh")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(is_refreshing)
-                                        .icon(
-                                            Icon::new(if is_refreshing {
-                                                YeziIcon::LoaderCircle
-                                            } else {
-                                                YeziIcon::RefreshCw
-                                            })
-                                            .size(px(14.0))
-                                            .text_color(if is_refreshing {
-                                                palette.brand_primary
-                                            } else {
-                                                palette.text_secondary
-                                            }),
-                                        )
-                                        .tooltip(refresh_tip)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    modal_icon_button(
+                                        "detail-action-refresh",
+                                        if is_refreshing {
+                                            YeziIcon::LoaderCircle
+                                        } else {
+                                            YeziIcon::RefreshCw
+                                        },
+                                        if is_refreshing {
+                                            palette.brand_primary
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                        is_refreshing,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(refresh_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !is_refreshing {
                                             this.force_refresh(cx);
-                                        })),
+                                        }
+                                    })),
                                 )
                                 .child(
-                                    Button::new("detail-action-favorite")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(
-                                            Icon::new(if is_favorite {
-                                                YeziIcon::BookmarkFill
-                                            } else {
-                                                YeziIcon::Bookmark
-                                            })
-                                            .size(px(14.0))
-                                            .text_color(if is_favorite {
-                                                palette.verified_local_amber
-                                            } else {
-                                                palette.text_secondary
-                                            }),
-                                        )
-                                        .tooltip(fav_tip)
-                                        .on_click(move |_, _, cx| {
-                                            store_fav.update(cx, |s, cx| {
-                                                s.toggle_favorite(&app_id_for_fav, false, cx);
+                                    modal_icon_button(
+                                        "detail-action-watch",
+                                        if is_watched {
+                                            YeziIcon::WatchEyeActive
+                                        } else {
+                                            YeziIcon::Eye
+                                        },
+                                        if is_watched {
+                                            palette.brand_primary
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                        false,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(watch_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_watch.update(cx, |s, cx| {
+                                            s.toggle_watch(&app_id_for_watch, cx);
+                                        });
+                                    }),
+                                )
+                                .child(
+                                    modal_icon_button(
+                                        "detail-action-favorite",
+                                        if is_favorite {
+                                            YeziIcon::BookmarkFill
+                                        } else {
+                                            YeziIcon::Bookmark
+                                        },
+                                        if is_favorite {
+                                            palette.accent_star
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                        false,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(fav_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_fav.update(cx, |s, cx| {
+                                            s.toggle_favorite(&app_id_for_fav, false, cx);
+                                        });
+                                    }),
+                                )
+                                .child(
+                                    modal_icon_button(
+                                        "detail-action-github-star",
+                                        if is_starring {
+                                            YeziIcon::LoaderCircle
+                                        } else if is_starred {
+                                            YeziIcon::StarFill
+                                        } else {
+                                            YeziIcon::Star
+                                        },
+                                        if is_starred {
+                                            palette.accent_star
+                                        } else {
+                                            palette.text_secondary
+                                        },
+                                        is_starring,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(star_tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_starring {
+                                            return;
+                                        }
+                                        if !is_logged_in {
+                                            this.app_store().update(cx, |s, cx| {
+                                                s.close_top_modal(cx);
+                                                s.navigate_with_focus(
+                                                    ViewType::Settings,
+                                                    Some(ViewFocus::SettingsAccount),
+                                                    cx,
+                                                );
+                                                s.emit_toast(
+                                                    t(
+                                                        Locale::current(cx),
+                                                        "detail.star.login_required",
+                                                    ),
+                                                    NoticeTone::Info,
+                                                    cx,
+                                                );
                                             });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("detail-action-watch")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(
-                                            Icon::new(if is_watched {
-                                                YeziIcon::WatchEyeActive
-                                            } else {
-                                                YeziIcon::Eye
-                                            })
-                                            .size(px(14.0))
-                                            .text_color(if is_watched {
-                                                palette.brand_primary
-                                            } else {
-                                                palette.text_secondary
-                                            }),
-                                        )
-                                        .tooltip(watch_tip)
-                                        .on_click(move |_, _, cx| {
-                                            store_watch.update(cx, |s, cx| {
-                                                s.toggle_watch(&app_id_for_watch, cx);
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("detail-action-github-star")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(is_starring || is_loading)
-                                        .icon(
-                                            Icon::new(if is_starring {
-                                                YeziIcon::LoaderCircle
-                                            } else if is_starred {
-                                                YeziIcon::StarFill
-                                            } else {
-                                                YeziIcon::Star
-                                            })
-                                            .size(px(14.0))
-                                            .text_color(if is_starred {
-                                                palette.verified_local_amber
-                                            } else {
-                                                palette.text_secondary
-                                            }),
-                                        )
-                                        .tooltip(star_tip)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !is_logged_in {
-                                                this.app_store().update(cx, |s, cx| {
-                                                    s.close_top_modal(cx);
-                                                    s.navigate_with_focus(
-                                                        ViewType::Settings,
-                                                        Some(ViewFocus::SettingsAccount),
-                                                        cx,
-                                                    );
-                                                    s.emit_toast(
-                                                        t(
-                                                            Locale::current(cx),
-                                                            "detail.star.login_required",
-                                                        ),
-                                                        NoticeTone::Info,
-                                                        cx,
-                                                    );
-                                                });
-                                                return;
-                                            }
-                                            this.toggle_github_star(cx);
-                                        })),
+                                            return;
+                                        }
+                                        this.toggle_github_star(cx);
+                                    })),
                                 )
                                 .when(show_move_in, |row| {
                                     let move_tip: SharedString = if is_moved_in {
@@ -479,76 +486,83 @@ pub fn render_detail_header(
                                         t(locale, "custom.move_in_hint").into()
                                     };
                                     row.child(
-                                        Button::new("detail-action-move-in")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .disabled(is_moved_in || is_moving_in)
-                                            .icon(
-                                                Icon::new(if is_moving_in {
-                                                    YeziIcon::LoaderCircle
-                                                } else {
-                                                    YeziIcon::Inbox
-                                                })
-                                                .size(px(14.0))
-                                                .text_color(if is_moved_in {
-                                                    palette.brand_primary
-                                                } else {
-                                                    palette.text_secondary
-                                                }),
-                                            )
-                                            .tooltip(move_tip)
-                                            .on_click(move |_, _, cx| {
-                                                store_move.update(cx, |s, cx| {
-                                                    s.move_in_to_draft(
-                                                        summary_for_move.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
+                                        modal_icon_button(
+                                            "detail-action-move-in",
+                                            if is_moving_in {
+                                                YeziIcon::LoaderCircle
+                                            } else {
+                                                YeziIcon::Inbox
+                                            },
+                                            if is_moved_in {
+                                                palette.brand_primary
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                            is_moving_in,
+                                            theme,
+                                        )
+                                        .when(is_moved_in, |btn| {
+                                            btn.bg(palette.brand_subtle).cursor_default()
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(move_tip.clone()).build(window, cx)
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            if is_moved_in || is_moving_in {
+                                                return;
+                                            }
+                                            store_move.update(cx, |s, cx| {
+                                                s.move_in_to_draft(summary_for_move.clone(), cx);
+                                            });
+                                        }),
                                     )
                                 })
                                 .child(
-                                    Button::new("detail-action-share-badge")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(
-                                            Icon::new(YeziIcon::Share2)
-                                                .size(px(14.0))
-                                                .text_color(palette.text_secondary),
-                                        )
-                                        .tooltip(SharedString::from(t(
+                                    modal_icon_button(
+                                        "detail-action-share-badge",
+                                        YeziIcon::Share2,
+                                        palette.text_secondary,
+                                        false,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(SharedString::from(t(
                                             locale,
                                             "share_badge.entry_button",
                                         )))
-                                        .on_click(move |_, _, cx| {
-                                            store_share.update(cx, |s, cx| {
-                                                s.open_modal(
-                                                    OpenModal::ShareBadge {
-                                                        app_id: app_id_for_share.clone(),
-                                                    },
-                                                    cx,
-                                                );
-                                            });
-                                        }),
+                                        .build(window, cx)
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_share.update(cx, |s, cx| {
+                                            s.open_modal(
+                                                OpenModal::ShareBadge {
+                                                    app_id: app_id_for_share.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }),
                                 )
                                 .child(
-                                    Button::new("detail-action-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(
-                                            Icon::new(YeziIcon::X)
-                                                .size(px(14.0))
-                                                .text_color(palette.text_secondary),
-                                        )
-                                        .tooltip(SharedString::from(t(locale, "detail.close_aria")))
-                                        .on_click(move |_, _, cx| {
-                                            store_close.update(cx, |s, cx| {
-                                                s.close_top_modal(cx);
-                                            });
-                                        }),
+                                    modal_icon_button(
+                                        "detail-action-close",
+                                        YeziIcon::X,
+                                        palette.text_secondary,
+                                        false,
+                                        theme,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(SharedString::from(t(
+                                            locale,
+                                            "detail.close_aria",
+                                        )))
+                                        .build(window, cx)
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_close.update(cx, |s, cx| {
+                                            s.close_top_modal(cx);
+                                        });
+                                    }),
                                 ),
                         ),
                 )
@@ -556,6 +570,7 @@ pub fn render_detail_header(
                     // 第 2 行：开发者按钮 / 仓库名 ↗ · 最新发布 vX.Y.Z · 问题反馈 + L1–L5 图标切换
                     h_flex()
                         .w_full()
+                        .mb(px(2.0))
                         .items_center()
                         .gap(px(6.0))
                         .flex_wrap()
@@ -572,19 +587,19 @@ pub fn render_detail_header(
                             row.child(
                                 h_flex()
                                     .id("detail-owner-link")
-                                    .h(px(22.0))
+                                    .h(px(26.0))
                                     .px(px(8.0))
-                                    .gap(px(5.0))
+                                    .gap(px(4.0))
                                     .items_center()
                                     .rounded(theme.radii.xs)
                                     .border_1()
-                                    .border_color(palette.border_subtle)
-                                    .bg(palette.bg_fill_control)
+                                    .border_color(palette.btn_secondary_border)
+                                    .bg(transparent_black())
                                     .text_color(palette.text_secondary)
                                     .font_weight(FONT_WEIGHT_MEDIUM)
                                     .cursor_pointer()
                                     .hover(|s| {
-                                        s.bg(palette.bg_fill_control_hover)
+                                        s.bg(palette.bg_hover)
                                             .border_color(palette.border_default)
                                             .text_color(palette.text_primary)
                                     })
@@ -604,7 +619,7 @@ pub fn render_detail_header(
                                     .child(
                                         Icon::new(YeziIcon::User)
                                             .size(px(12.0))
-                                            .text_color(palette.text_tertiary),
+                                            .text_color(palette.text_secondary),
                                     )
                                     .child(owner_label),
                             )
@@ -625,15 +640,19 @@ pub fn render_detail_header(
                                 h_flex()
                                     .id("detail-repo-link")
                                     .items_center()
-                                    .gap(px(3.0))
+                                    .gap(px(4.0))
                                     .px(px(4.0))
                                     .py(px(1.0))
                                     .rounded(theme.radii.xs)
+                                    .border_1()
+                                    .border_color(transparent_black())
                                     .text_color(palette.text_secondary)
                                     .font_weight(FONT_WEIGHT_MEDIUM)
                                     .cursor_pointer()
                                     .hover(|s| {
-                                        s.bg(palette.bg_hover).text_color(palette.text_primary)
+                                        s.bg(palette.bg_hover)
+                                            .border_color(palette.border_subtle)
+                                            .text_color(palette.text_primary)
                                     })
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(repo_tip.clone()).build(window, cx)
@@ -665,11 +684,15 @@ pub fn render_detail_header(
                                         .px(px(4.0))
                                         .py(px(1.0))
                                         .rounded(theme.radii.xs)
+                                        .border_1()
+                                        .border_color(transparent_black())
                                         .text_color(palette.text_secondary)
                                         .font_weight(FONT_WEIGHT_MEDIUM)
                                         .cursor_pointer()
                                         .hover(|s| {
-                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
+                                            s.bg(palette.bg_hover)
+                                                .border_color(palette.border_subtle)
+                                                .text_color(palette.text_primary)
                                         })
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(tip.clone()).build(window, cx)
@@ -694,23 +717,27 @@ pub fn render_detail_header(
                                     .id("detail-icon-level-badge")
                                     .size(px(20.0))
                                     .rounded_full()
-                                    .bg(palette.bg_fill_control)
+                                    .bg(palette.bg_hover)
                                     .border_1()
                                     .border_color(palette.border_subtle)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.border_color(palette.border_default)
-                                            .bg(palette.bg_fill_control_hover)
+                                    .when(is_cycling_icon, |d| d.opacity(0.55).cursor_default())
+                                    .when(!is_cycling_icon, |d| {
+                                        d.cursor_pointer().hover(|s| {
+                                            s.border_color(palette.border_default)
+                                                .bg(palette.bg_fill_control_hover)
+                                        })
                                     })
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(tip.clone()).build(window, cx)
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.cycle_icon(cx);
+                                        if !is_cycling_icon {
+                                            this.cycle_icon(cx);
+                                        }
                                     }))
                                     .child(
                                         Icon::new(if is_cycling_icon {
@@ -736,12 +763,12 @@ pub fn render_detail_header(
                     )
                 })
                 .child(
-                    // 第 4 行：元信息标签行（缩进在右侧信息列内，与标题/简介左对齐）
+                    // 第 4 行：元信息标签行（统一 20px 高度，4px 间距）
                     h_flex()
                         .w_full()
                         .mt(px(2.0))
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(px(4.0))
                         .flex_wrap()
                         .child(modal_tag().child(StarTag::new(snap.stars)))
                         .when(
@@ -751,8 +778,8 @@ pub fn render_detail_header(
                         .when(!display_category.trim().is_empty(), |row| {
                             row.child(modal_tag().child(display_category))
                         })
-                        .when(!snap.platforms.is_empty(), |row| {
-                            let icons: Vec<AnyElement> = snap
+                        .child({
+                            let plat_icons: Vec<AnyElement> = snap
                                 .platforms
                                 .iter()
                                 .take(6)
@@ -764,7 +791,29 @@ pub fn render_detail_header(
                                         .into_any_element()
                                 })
                                 .collect();
-                            row.child(modal_tag().gap(px(5.0)).children(icons))
+                            if !plat_icons.is_empty() {
+                                modal_tag()
+                                    .min_w(px(52.0))
+                                    .justify_center()
+                                    .gap(px(4.0))
+                                    .children(plat_icons)
+                            } else if is_loading {
+                                modal_tag()
+                                    .min_w(px(52.0))
+                                    .justify_center()
+                                    .child(skeleton_box(px(34.0).into(), px(10.0).into(), cx))
+                            } else {
+                                modal_tag()
+                                    .min_w(px(52.0))
+                                    .justify_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        Icon::new(YeziIcon::PlatformOther)
+                                            .size(px(12.0))
+                                            .text_color(palette.text_secondary),
+                                    )
+                                    .child("Other")
+                            }
                         })
                         .when_some(non_github_forge, |row, forge| {
                             let label = match forge.to_ascii_lowercase().as_str() {
@@ -830,45 +879,92 @@ pub fn render_detail_header(
                                             .size(px(11.0))
                                             .text_color(palette.text_secondary),
                                     )
-                                    .child(disp),
+                                    .child(div().max_w(px(200.0)).truncate().child(disp)),
                             )
                         })
                         .when(snap.is_stale == Some(true), |row| {
+                            let colors = NoticeTone::Warning.colors(palette);
                             row.child(
-                                StatusTag::new(t(locale, "detail.stale_badge"))
-                                    .tone(NoticeTone::Warning)
-                                    .icon(YeziIcon::AlertTriangle),
+                                modal_tag()
+                                    .bg(colors.background)
+                                    .text_color(colors.text)
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .child(
+                                        Icon::new(YeziIcon::AlertTriangle)
+                                            .size(px(11.0))
+                                            .text_color(colors.icon),
+                                    )
+                                    .child(t(locale, "detail.stale_badge")),
                             )
                         })
                         .when_some(load_error, |row, _err| {
+                            let colors = NoticeTone::Error.colors(palette);
                             row.child(
-                                StatusTag::new(t(locale, "detail.sync_error"))
-                                    .tone(NoticeTone::Error)
-                                    .icon(YeziIcon::AlertTriangle),
+                                modal_tag()
+                                    .bg(colors.background)
+                                    .text_color(colors.text)
+                                    .child(
+                                        Icon::new(YeziIcon::AlertTriangle)
+                                            .size(px(11.0))
+                                            .text_color(colors.icon),
+                                    )
+                                    .child(t(locale, "detail.sync_error")),
                             )
                         })
                         .when(
                             load_error.is_none() && snap.is_stale != Some(true) && is_refreshing,
                             |row| {
+                                let colors = NoticeTone::Info.colors(palette);
                                 row.child(
-                                    StatusTag::new(t(locale, "detail.syncing"))
-                                        .tone(NoticeTone::Info)
-                                        .icon(YeziIcon::LoaderCircle),
+                                    modal_tag()
+                                        .bg(colors.background)
+                                        .text_color(colors.text)
+                                        .child(
+                                            Icon::new(YeziIcon::LoaderCircle)
+                                                .size(px(11.0))
+                                                .text_color(colors.icon),
+                                        )
+                                        .child(t(locale, "detail.syncing")),
+                                )
+                            },
+                        )
+                        .when(
+                            load_error.is_none()
+                                && snap.is_stale != Some(true)
+                                && !is_refreshing
+                                && refresh_success_notice,
+                            |row| {
+                                let colors = NoticeTone::Success.colors(palette);
+                                row.child(
+                                    modal_tag()
+                                        .bg(colors.background)
+                                        .text_color(colors.text)
+                                        .child(
+                                            Icon::new(YeziIcon::CheckCircle2)
+                                                .size(px(11.0))
+                                                .text_color(colors.icon),
+                                        )
+                                        .child(t(locale, "detail.sync_success")),
                                 )
                             },
                         )
                         .when_some(
-                            snap.cached_at
-                                .filter(|_| !is_refreshing && snap.is_stale != Some(true)),
+                            snap.cached_at.filter(|_| {
+                                !is_refreshing
+                                    && !refresh_success_notice
+                                    && snap.is_stale != Some(true)
+                            }),
                             |row, ts| {
                                 let hhmm = format_cached_time_hhmm(ts);
                                 row.child(
                                     modal_tag()
-                                        .text_color(palette.text_tertiary)
+                                        .text_color(palette.text_secondary)
+                                        .opacity(0.8)
                                         .child(
                                             Icon::new(YeziIcon::Clock)
                                                 .size(px(11.0))
-                                                .text_color(palette.text_tertiary),
+                                                .text_color(palette.text_secondary),
                                         )
                                         .child(t_args(
                                             locale,

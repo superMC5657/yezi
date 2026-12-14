@@ -6,6 +6,7 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::views::settings::settings_fill_button;
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Styled as _, Window,
@@ -114,16 +115,16 @@ impl RenderOnce for AffinityInterestsRow {
         v_flex()
             .id("affinity-interests-row")
             .w_full()
-            .pt(px(10.0))
+            .pt(px(12.0))
             .border_t_1()
             .border_color(palette.border_subtle)
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(16.0))
                     .flex_wrap()
                     .child(
                         h_flex()
@@ -132,11 +133,11 @@ impl RenderOnce for AffinityInterestsRow {
                             .child(
                                 Icon::new(YeziIcon::Compass)
                                     .size(px(14.0))
-                                    .text_color(palette.text_secondary),
+                                    .text_color(palette.text_primary),
                             )
                             .child(
                                 div()
-                                    .text_size(theme.typography.sm)
+                                    .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(
@@ -151,39 +152,31 @@ impl RenderOnce for AffinityInterestsRow {
                                 .gap(px(8.0))
                                 .when(has_interests, |row| {
                                     let on_clear = Rc::clone(&on_clear);
-                                    row.child(
-                                        Button::new("affinity-clear-interests-btn")
-                                            .secondary()
-                                            .xsmall()
-                                            .compact()
-                                            .disabled(busy)
-                                            .label(
-                                                t(locale, "affinity_privacy.clear_interests_btn")
-                                                    .to_string(),
-                                            )
-                                            .on_click(move |_, window, cx| {
-                                                on_clear(window, cx);
-                                            }),
-                                    )
+                                    row.child(settings_fill_button(
+                                        "affinity-clear-interests-btn",
+                                        None,
+                                        t(locale, "affinity_privacy.clear_interests_btn"),
+                                        busy,
+                                        theme,
+                                        move |_, window, cx| {
+                                            on_clear(window, cx);
+                                        },
+                                    ))
                                 })
-                                .child(
-                                    Button::new("affinity-edit-interests-btn")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(busy)
-                                        .label(
-                                            if has_interests {
-                                                t(locale, "affinity_privacy.reselect_interests_btn")
-                                            } else {
-                                                t(locale, "affinity_privacy.select_interests_btn")
-                                            }
-                                            .to_string(),
-                                        )
-                                        .on_click(move |_, window, cx| {
-                                            on_open(window, cx);
-                                        }),
-                                ),
+                                .child(settings_fill_button(
+                                    "affinity-edit-interests-btn",
+                                    None,
+                                    if has_interests {
+                                        t(locale, "affinity_privacy.reselect_interests_btn")
+                                    } else {
+                                        t(locale, "affinity_privacy.select_interests_btn")
+                                    },
+                                    busy,
+                                    theme,
+                                    move |_, window, cx| {
+                                        on_open(window, cx);
+                                    },
+                                )),
                         )
                     }),
             )
@@ -192,7 +185,7 @@ impl RenderOnce for AffinityInterestsRow {
                     v_flex()
                         .id("affinity-interests-editor")
                         .w_full()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
                             InterestChips::new(self.draft, move |cat, window, cx| {
                                 on_toggle(cat, window, cx);
@@ -215,17 +208,16 @@ impl RenderOnce for AffinityInterestsRow {
                                             on_save(window, cx);
                                         }),
                                 )
-                                .child(
-                                    Button::new("affinity-cancel-interests-btn")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(busy)
-                                        .label(t(locale, "common.cancel").to_string())
-                                        .on_click(move |_, window, cx| {
-                                            on_cancel(window, cx);
-                                        }),
-                                ),
+                                .child(settings_fill_button(
+                                    "affinity-cancel-interests-btn",
+                                    None,
+                                    t(locale, "common.cancel"),
+                                    busy,
+                                    theme,
+                                    move |_, window, cx| {
+                                        on_cancel(window, cx);
+                                    },
+                                )),
                         ),
                 )
             })

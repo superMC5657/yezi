@@ -5,19 +5,22 @@ use super::affinity_interests_row::{AffinityInterestsRow, AffinityInterestsState
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    normalize_interest_seeds, ordered_categories, CountBadge, FeedbackState, InlineConfirmState,
-    InlineNotice, StatusTag,
+    localized_category_label, normalize_interest_seeds, ordered_categories, CountBadge,
+    FeedbackState, InlineConfirmState, InlineNotice, InlineNoticeSize, InlineNoticeVariant,
+    SegmentedControl, SegmentedOption, SegmentedVariant,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::views::settings::{
+    settings_col_row, settings_fill_button, settings_row_label, settings_section,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui::{
+    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, AppContext as _, Context,
+    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window,
+};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::sync::Arc;
 use std::time::Duration;
 use yezi_core::services::recommend::AffinityProfileSummary;
@@ -406,6 +409,10 @@ impl Render for AffinityPrivacySection {
             },
         );
 
+        let github_enabled = settings.enable_github_affinity;
+        let local_enabled = settings.enable_local_affinity;
+        let feedback_count = self.summary.as_ref().map(|s| s.feedback_count).unwrap_or(0);
+
         let dashboard: Option<AnyElement> = self.summary.as_ref().map(|sum| {
             let synced = match sum.last_synced_at {
                 Some(ts) => t_args(
@@ -415,182 +422,299 @@ impl Render for AffinityPrivacySection {
                 ),
                 None => t(locale, "affinity_privacy.never_synced").to_string(),
             };
+            let stat_pill = |id: String, label: String, count: Option<usize>, dimmed: bool| {
+                h_flex()
+                    .id(SharedString::from(id))
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(theme.radii.xs)
+                    .bg(palette.bg_fill_control)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .text_size(theme.typography.xs)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .when(dimmed, |s| s.opacity(0.5))
+                    .child(label)
+                    .when_some(count, |this, n| this.child(CountBadge::new(n)))
+            };
+
+            let github_tags = [
+                ("affinity_privacy.label_starred", sum.starred_repo_count),
+                ("affinity_privacy.label_forked", sum.forked_repo_count),
+                ("affinity_privacy.label_owned", sum.owned_repo_count),
+            ];
+            let local_tags = [
+                ("affinity_privacy.label_favorites", sum.favorites_count),
+                ("affinity_privacy.label_watched", sum.watched_count),
+                ("affinity_privacy.label_installed", sum.installed_count),
+                ("affinity_privacy.label_viewed", sum.viewed_count),
+                ("affinity_privacy.label_searches", sum.search_query_count),
+            ];
+
+            let mut tag_strip = h_flex().w_full().flex_wrap().gap(px(8.0));
+            for (k, c) in github_tags {
+                tag_strip = tag_strip.child(stat_pill(
+                    format!("affinity-stat-{k}"),
+                    t(locale, k).to_string(),
+                    Some(c),
+                    !github_enabled,
+                ));
+            }
+            tag_strip = tag_strip.child(stat_pill(
+                "affinity-stat-synced".to_string(),
+                synced,
+                None,
+                !github_enabled,
+            ));
+            for (k, c) in local_tags {
+                tag_strip = tag_strip.child(stat_pill(
+                    format!("affinity-stat-{k}"),
+                    t(locale, k).to_string(),
+                    Some(c),
+                    !local_enabled,
+                ));
+            }
+            tag_strip = tag_strip.child(stat_pill(
+                "affinity-stat-feedback".to_string(),
+                t(locale, "affinity_privacy.label_feedback").to_string(),
+                Some(sum.feedback_count),
+                false,
+            ));
+
+            let mut top_spans: Vec<String> = Vec::new();
+            let top_cats: Vec<String> = sum
+                .top_categories
+                .iter()
+                .filter(|c| !c.category.trim().is_empty())
+                .map(|c| {
+                    let lbl = localized_category_label(&c.category, "", locale);
+                    let pct = (c.weight * 100.0).round() as i64;
+                    format!("{lbl} ({pct}%)")
+                })
+                .collect();
+            if !top_cats.is_empty() {
+                let joined = top_cats.join(" · ");
+                top_spans.push(t_args(
+                    locale,
+                    "affinity_privacy.top_categories",
+                    &[("items", joined.as_str())],
+                ));
+            }
+            if !sum.top_languages.is_empty() {
+                let joined = sum.top_languages.join(" / ");
+                top_spans.push(t_args(
+                    locale,
+                    "affinity_privacy.top_languages",
+                    &[("items", joined.as_str())],
+                ));
+            }
+            if !sum.interest_seeds.is_empty() {
+                let joined = sum
+                    .interest_seeds
+                    .iter()
+                    .map(|c| localized_category_label(c, "", locale))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                top_spans.push(t_args(
+                    locale,
+                    "affinity_privacy.interest_seeds",
+                    &[("items", joined.as_str())],
+                ));
+            }
+
             v_flex()
                 .w_full()
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(palette.border_subtle)
                 .gap(px(8.0))
-                .child(h_flex().w_full().flex_wrap().gap(px(6.0)).children(
-                    affinity_count_items(sum).into_iter().map(|(key, count)| {
+                .child(tag_strip)
+                .when(!top_spans.is_empty(), |this| {
+                    this.child(
                         h_flex()
-                            .id(SharedString::from(format!("affinity-stat-{key}")))
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(theme.radii.sm)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .child(
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .children(top_spans.into_iter().map(|line| {
                                 div()
                                     .text_size(theme.typography.xs)
                                     .text_color(palette.text_secondary)
-                                    .child(t(locale, key).to_string()),
-                            )
-                            .child(CountBadge::new(count))
-                    }),
-                ))
-                .children(affinity_list_items(sum).into_iter().map(|(key, items)| {
-                    div()
-                        .text_size(theme.typography.xs)
-                        .text_color(palette.text_secondary)
-                        .child(t_args(locale, key, &[("items", items.as_str())]))
-                }))
-                .child(
-                    div()
-                        .text_size(theme.typography.xs)
-                        .text_color(palette.text_tertiary)
-                        .child(synced),
-                )
+                                    .child(line)
+                            })),
+                    )
+                })
                 .into_any_element()
         });
 
-        v_flex()
-            .id("settings-affinity")
+        let card_body = settings_col_row(true, 12.0, theme)
             .track_focus(&self.affinity_focus)
-            .w_full()
-            .p(px(16.0))
-            .rounded(theme.radii.lg)
-            .border_1()
-            .border_color(if self.highlighted {
-                palette.border_nav_active
-            } else {
-                palette.border_subtle
-            })
-            .bg(palette.bg_card)
-            .gap(px(10.0))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .flex_wrap()
+                    .gap(px(12.0))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(YeziIcon::Compass)
+                                    .size(px(14.0))
+                                    .text_color(palette.text_primary),
+                            )
+                            .child(settings_row_label(t(locale, "affinity_privacy.title"), theme))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(theme.radii.xs)
+                                    .bg(palette.bg_fill_control)
+                                    .border_1()
+                                    .border_color(palette.border_subtle)
+                                    .text_size(theme.typography.xs)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .text_color(palette.text_secondary)
+                                    .child(Icon::new(YeziIcon::ShieldCheck).size(px(14.0)))
+                                    .child(t(locale, "affinity_privacy.local_badge").to_string()),
+                            )
+                            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                                this.child(
+                                    InlineNotice::new(entry.tone, entry.text)
+                                        .variant(InlineNoticeVariant::Badge)
+                                        .size(InlineNoticeSize::Xs),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(settings_fill_button(
+                                "affinity-sync-btn",
+                                Some(YeziIcon::RefreshCw),
+                                if self.syncing {
+                                    t(locale, "affinity_privacy.syncing")
+                                } else {
+                                    t(locale, "affinity_privacy.sync_btn")
+                                },
+                                busy || !github_enabled,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.handle_sync(cx);
+                                }),
+                            ))
+                            .when(feedback_count > 0, |row| {
+                                row.child(settings_fill_button(
+                                    "affinity-clear-feedback",
+                                    Some(YeziIcon::EyeOff),
+                                    if confirming_clear {
+                                        t(locale, "affinity_privacy.clear_feedback_confirm")
+                                    } else {
+                                        t(locale, "affinity_privacy.clear_feedback_btn")
+                                    },
+                                    busy,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.handle_clear_feedback(cx);
+                                    }),
+                                ))
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(palette.border_subtle)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
                     .child(
                         h_flex()
                             .items_center()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .text_size(theme.typography.base)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "settings.affinity_profile").to_string()),
+                                Icon::new(YeziIcon::Monitor)
+                                    .size(px(14.0))
+                                    .text_color(palette.text_primary),
                             )
-                            .child(StatusTag::new(t(locale, "affinity_privacy.local_badge"))),
+                            .child(settings_row_label(
+                                t(locale, "affinity_privacy.local_source"),
+                                theme,
+                            )),
                     )
                     .child(
-                        Button::new("affinity-sync-btn")
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .disabled(busy)
-                            .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                            .label(if self.syncing {
-                                t(locale, "affinity_privacy.syncing")
-                            } else {
-                                t(locale, "affinity_privacy.sync_btn")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.handle_sync(cx);
-                            })),
+                        SegmentedControl::new(
+                            "affinity-local-seg",
+                            if local_enabled { "on" } else { "off" },
+                            vec![
+                                SegmentedOption::new("off", t(locale, "affinity_privacy.source_off")),
+                                SegmentedOption::new("on", t(locale, "affinity_privacy.source_on")),
+                            ],
+                            cx.listener(|this, v: &&str, _, cx| {
+                                this.toggle_setting("enable_local_affinity", *v == "on", cx);
+                            }),
+                        )
+                        .variant(SegmentedVariant::Inset),
                     ),
             )
-            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(InlineNotice::new(entry.tone, entry.text))
-            })
             .child(
                 h_flex()
                     .w_full()
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(palette.border_subtle)
                     .items_center()
                     .justify_between()
-                    .py(px(4.0))
+                    .gap(px(16.0))
                     .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "affinity_privacy.local_source").to_string()),
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(YeziIcon::ForgeGithub)
+                                    .size(px(14.0))
+                                    .text_color(palette.text_primary),
+                            )
+                            .child(settings_row_label(
+                                t(locale, "affinity_privacy.github_source"),
+                                theme,
+                            )),
                     )
-                    .child({
-                        let enabled = settings.enable_local_affinity;
-                        let btn = Button::new("affinity-toggle-local")
-                            .xsmall()
-                            .compact()
-                            .disabled(busy)
-                            .label(if enabled {
-                                t(locale, "affinity_privacy.source_on")
-                            } else {
-                                t(locale, "affinity_privacy.source_off")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_setting("enable_local_affinity", !enabled, cx);
-                            }));
-                        if enabled {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
-                    }),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .py(px(4.0))
                     .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "affinity_privacy.github_source").to_string()),
-                    )
-                    .child({
-                        let enabled = settings.enable_github_affinity;
-                        let btn = Button::new("affinity-toggle-github")
-                            .xsmall()
-                            .compact()
-                            .disabled(busy)
-                            .label(if enabled {
-                                t(locale, "affinity_privacy.source_on")
-                            } else {
-                                t(locale, "affinity_privacy.source_off")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_setting("enable_github_affinity", !enabled, cx);
-                            }));
-                        if enabled {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
-                    }),
+                        SegmentedControl::new(
+                            "affinity-github-seg",
+                            if github_enabled { "on" } else { "off" },
+                            vec![
+                                SegmentedOption::new("off", t(locale, "affinity_privacy.source_off")),
+                                SegmentedOption::new("on", t(locale, "affinity_privacy.source_on")),
+                            ],
+                            cx.listener(|this, v: &&str, _, cx| {
+                                this.toggle_setting("enable_github_affinity", *v == "on", cx);
+                            }),
+                        )
+                        .variant(SegmentedVariant::Inset),
+                    ),
             )
             .child(interests_row)
-            .when_some(dashboard, |this, el| this.child(el))
-            .child(
-                h_flex().w_full().justify_end().pt(px(4.0)).child(
-                    Button::new("affinity-clear-feedback")
-                        .danger()
-                        .xsmall()
-                        .compact()
-                        .disabled(busy)
-                        .label(if confirming_clear {
-                            t(locale, "affinity_privacy.clear_feedback_confirm")
-                        } else {
-                            t(locale, "affinity_privacy.clear_feedback_btn")
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.handle_clear_feedback(cx);
-                        })),
-                ),
-            )
+            .when_some(dashboard, |this, el| this.child(el));
+
+        settings_section(
+            "settings-affinity",
+            t(locale, "settings.affinity_profile"),
+            self.highlighted,
+            theme,
+            card_body,
+        )
     }
 }
 

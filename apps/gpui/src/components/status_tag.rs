@@ -17,6 +17,8 @@ use std::sync::Arc;
 pub struct StatusTag {
     label: SharedString,
     tone: Option<NoticeTone>,
+    brand_accent: bool,
+    bordered: bool,
     icon: Option<YeziIcon>,
 }
 
@@ -25,13 +27,27 @@ impl StatusTag {
         Self {
             label: label.into(),
             tone: None,
+            brand_accent: false,
+            bordered: false,
             icon: None,
         }
     }
 
-    /// 可选语义着色（如「已提交」使用 `NoticeTone::Info` 品牌浅色描边）。
+    /// 可选语义着色（默认无边框浅填充，匹配 Tauri `.status-tag`）。
     pub fn tone(mut self, tone: NoticeTone) -> Self {
         self.tone = Some(tone);
+        self
+    }
+
+    /// 品牌浅紫底 + 品牌紫字（无边框），匹配 Tauri `.app-tag-locked` / `.manage-version-chip.is-target` / 已提交标记。
+    pub fn brand_accent(mut self) -> Self {
+        self.brand_accent = true;
+        self
+    }
+
+    /// 显式显示语义细描边。
+    pub fn bordered(mut self, bordered: bool) -> Self {
+        self.bordered = bordered;
         self
     }
 
@@ -46,17 +62,43 @@ impl RenderOnce for StatusTag {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let (bg, border, text_color, icon_color) = match self.tone {
-            Some(tone) => {
-                let colors = tone.colors(palette);
-                (colors.background, colors.border, colors.text, colors.icon)
+        let (bg, border, text_color, icon_color) = if self.brand_accent {
+            (
+                palette.brand_subtle,
+                if self.bordered {
+                    palette.border_nav_active
+                } else {
+                    gpui::transparent_black()
+                },
+                palette.brand_primary,
+                palette.brand_primary,
+            )
+        } else {
+            match self.tone {
+                Some(tone) => {
+                    let colors = tone.colors(palette);
+                    (
+                        colors.background,
+                        if self.bordered {
+                            colors.border
+                        } else {
+                            gpui::transparent_black()
+                        },
+                        colors.text,
+                        colors.icon,
+                    )
+                }
+                None => (
+                    palette.bg_fill_control,
+                    if self.bordered {
+                        palette.border_subtle
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    palette.text_tertiary,
+                    palette.text_tertiary,
+                ),
             }
-            None => (
-                palette.bg_hover,
-                palette.border_subtle,
-                palette.text_tertiary,
-                palette.text_tertiary,
-            ),
         };
 
         h_flex()
@@ -64,8 +106,8 @@ impl RenderOnce for StatusTag {
             .items_center()
             .justify_center()
             .gap(px(4.0))
-            .h(theme.control(18.0))
-            .px(px(5.0))
+            .h(theme.space(18.0))
+            .px(px(4.0))
             .rounded(theme.radii.xs)
             .border_1()
             .border_color(border)
@@ -78,7 +120,7 @@ impl RenderOnce for StatusTag {
             .when_some(self.icon, |el, icon| {
                 el.child(
                     Icon::new(icon)
-                        .size(theme.space(11.0))
+                        .size(theme.space(10.0))
                         .text_color(icon_color),
                 )
             })
@@ -175,7 +217,7 @@ impl RenderOnce for VerifiedBadge {
         let locale = Locale::current(cx);
         let color = match self.variant {
             VerifiedBadgeVariant::Verified => palette.brand_primary,
-            VerifiedBadgeVariant::Local => palette.verified_local_amber,
+            VerifiedBadgeVariant::Local => palette.status_warning,
         };
         let resolved_title: SharedString = self.title.unwrap_or_else(|| match self.variant {
             VerifiedBadgeVariant::Verified => t(locale, "app.verified_badge").into(),
@@ -238,15 +280,22 @@ impl RenderOnce for StarTag {
             .flex_shrink_0()
             .items_center()
             .gap(px(4.0))
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(theme.radii.xs)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(palette.bg_fill_control)
             .text_color(palette.text_primary)
             .text_size(theme.typography.xs)
             .font_weight(FONT_WEIGHT_MEDIUM)
             .font_features(FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])))
+            .line_height(relative(1.2))
             .whitespace_nowrap()
             .child(
                 Icon::new(YeziIcon::StarFill)
                     .size(theme.space(11.0))
-                    .text_color(palette.verified_local_amber),
+                    .text_color(palette.accent_star),
             )
             .child(format_stars(self.stars))
     }

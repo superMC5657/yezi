@@ -5,17 +5,17 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{FeedbackState, InlineNotice, StatusTag};
+use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme};
+use crate::views::settings::{settings_fill_button, settings_row, settings_row_label};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex};
 use std::path::PathBuf;
 use tokio::sync::watch;
 use yezi_core::self_update::{
@@ -457,153 +457,208 @@ impl Render for ClientUpdateRow {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let channel = YeziGlobal::try_global(cx)
-            .map(|g| g.core.channel)
-            .unwrap_or_else(|| yezi_core::config::active_process_app_config().channel);
         let cur_ver = current_app_version();
-        let checking_or_downloading = matches!(
-            self.stage,
-            ClientUpdateStage::Checking | ClientUpdateStage::Downloading { .. }
-        );
 
-        let status_notice = persistent_stage_notice(&self.stage, locale);
-        let feedback = self.feedback.read(cx).feedback().cloned();
-        let is_downloading = matches!(self.stage, ClientUpdateStage::Downloading { .. });
-        let cancel_requested = self.is_cancel_requested();
-
-        v_flex()
-            .id("settings-client-update-row")
-            .w_full()
-            .py(px(8.0))
-            .gap(px(8.0))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "client_update.title").to_string()),
-                            )
-                            .child(StatusTag::new(t_args(
-                                locale,
-                                "client_update.current_version",
-                                &[("version", cur_ver)],
-                            )))
-                            .child(StatusTag::new(t_args(
-                                locale,
-                                "client_update.channel_label",
-                                &[("channel", channel.as_str())],
-                            ))),
+        let status_node: Option<AnyElement> = match &self.stage {
+            ClientUpdateStage::Idle => None,
+            ClientUpdateStage::Checking => Some(
+                div()
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.text_tertiary)
+                    .child(t(locale, "client_update.checking").to_string())
+                    .into_any_element(),
+            ),
+            ClientUpdateStage::UpToDate => Some(
+                InlineNotice::new(NoticeTone::Success, t(locale, "client_update.latest"))
+                    .into_any_element(),
+            ),
+            ClientUpdateStage::Available => {
+                let ver = self
+                    .pending
+                    .as_ref()
+                    .map(|u| u.version.as_str())
+                    .unwrap_or("");
+                let mut msg = t_args(locale, "client_update.available", &[("version", ver)]);
+                let cur_text = t_args(
+                    locale,
+                    "client_update.current_version",
+                    &[("version", cur_ver)],
+                );
+                msg.push_str(" (");
+                msg.push_str(&cur_text);
+                msg.push(')');
+                if let Some(notes) = self
+                    .pending
+                    .as_ref()
+                    .map(|u| u.notes.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    let snippet: String = notes.chars().take(120).collect();
+                    msg.push_str(" — ");
+                    msg.push_str(&snippet);
+                }
+                Some(
+                    InlineNotice::new(NoticeTone::Info, msg)
+                        .icon(YeziIcon::CircleArrowUp)
+                        .into_any_element(),
+                )
+            }
+            ClientUpdateStage::Downloading { percent } => {
+                let pct = percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
+                Some(
+                    InlineNotice::new(
+                        NoticeTone::Info,
+                        t_args(
+                            locale,
+                            "client_update.downloading_package",
+                            &[("percent", pct.as_str())],
+                        ),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .when_some(
-                                self.pending.as_ref().map(|u| u.version.clone()),
-                                |this, ver| {
-                                    this.when(
-                                        matches!(self.stage, ClientUpdateStage::Available),
-                                        |b| {
-                                            b.child(
-                                                Button::new("client-update-download-btn")
-                                                    .primary()
-                                                    .xsmall()
-                                                    .compact()
-                                                    .label(t_args(
-                                                        locale,
-                                                        "client_update.download_and_install",
-                                                        &[("version", ver.as_str())],
-                                                    ))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.handle_download_and_install(cx);
-                                                    })),
-                                            )
-                                        },
-                                    )
-                                },
-                            )
-                            .when(
-                                matches!(self.stage, ClientUpdateStage::ReadyToRestart),
-                                |this| {
-                                    this.child(
-                                        Button::new("client-update-restart-btn")
-                                            .primary()
-                                            .xsmall()
-                                            .compact()
-                                            .label(t(locale, "client_update.restart_btn"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.handle_restart(cx);
-                                            })),
-                                    )
-                                },
-                            )
-                            .when(
-                                matches!(self.stage, ClientUpdateStage::Failed { .. }),
-                                |this| {
-                                    this.child(
-                                        Button::new("client-update-releases-fallback")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                            .label(t(locale, "client_update.open_releases_page"))
-                                            .on_click(|_, _, cx| {
-                                                crate::utils::external::open_external_url(
-                                                    &fallback_releases_url(),
-                                                    cx,
-                                                );
-                                            }),
-                                    )
-                                },
-                            )
-                            .when(is_downloading, |this| {
-                                this.child(
-                                    Button::new("client-update-cancel-btn")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(cancel_requested)
-                                        .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                        .label(t(locale, "client_update.cancel_btn"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.handle_cancel(cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("client-update-check-btn")
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .disabled(checking_or_downloading)
-                                    .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                                    .label(if matches!(self.stage, ClientUpdateStage::Checking) {
-                                        t(locale, "client_update.checking")
-                                    } else {
-                                        t(locale, "client_update.check_btn")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.handle_check(cx);
-                                    })),
-                            ),
+                    .icon(YeziIcon::RotateCcw)
+                    .into_any_element(),
+                )
+            }
+            ClientUpdateStage::ReadyToRestart => {
+                let msg = format!(
+                    "{}{}",
+                    t(locale, "client_update.ready"),
+                    t(locale, "client_update.click_restart_hint")
+                );
+                Some(InlineNotice::new(NoticeTone::Success, msg).into_any_element())
+            }
+            ClientUpdateStage::ManualInstallDeb { path } => {
+                let p = path.display().to_string();
+                Some(
+                    InlineNotice::new(
+                        NoticeTone::Warning,
+                        t_args(
+                            locale,
+                            "client_update.manual_install_deb",
+                            &[("path", p.as_str())],
+                        ),
+                    )
+                    .into_any_element(),
+                )
+            }
+            ClientUpdateStage::Failed { kind, message } => {
+                let msg = t_args(locale, kind.message_key(), &[("error", message.as_str())]);
+                let link = div()
+                    .id("client-update-releases-fallback")
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.brand_primary)
+                    .underline()
+                    .cursor_pointer()
+                    .on_click(|_, _, cx| {
+                        crate::utils::external::open_external_url(&fallback_releases_url(), cx);
+                    })
+                    .child(t(locale, "client_update.open_releases_page").to_string());
+                Some(
+                    InlineNotice::new(NoticeTone::Error, msg)
+                        .action(link)
+                        .into_any_element(),
+                )
+            }
+        };
+
+        let action_node: AnyElement = match &self.stage {
+            ClientUpdateStage::Checking => settings_fill_button(
+                "client-update-check-btn",
+                Some(YeziIcon::RotateCcw),
+                t(locale, "client_update.checking"),
+                true,
+                theme,
+                |_, _, _| {},
+            ),
+            ClientUpdateStage::Available => {
+                let ver = self
+                    .pending
+                    .as_ref()
+                    .map(|u| u.version.as_str())
+                    .unwrap_or("");
+                settings_fill_button(
+                    "client-update-download-btn",
+                    Some(YeziIcon::Download),
+                    t_args(
+                        locale,
+                        "client_update.download_and_install",
+                        &[("version", ver)],
                     ),
+                    false,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.handle_download_and_install(cx);
+                    }),
+                )
+            }
+            ClientUpdateStage::Downloading { percent } => {
+                let label = match percent {
+                    Some(p) => t_args(
+                        locale,
+                        "client_update.downloading_percent",
+                        &[("percent", p.to_string().as_str())],
+                    ),
+                    None => t(locale, "client_update.downloading_btn").to_string(),
+                };
+                let cancel_requested = self.is_cancel_requested();
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(settings_fill_button(
+                        "client-update-downloading-btn",
+                        Some(YeziIcon::RotateCcw),
+                        label,
+                        true,
+                        theme,
+                        |_, _, _| {},
+                    ))
+                    .child(settings_fill_button(
+                        "client-update-cancel-btn",
+                        Some(YeziIcon::X),
+                        t(locale, "client_update.cancel_btn"),
+                        cancel_requested,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.handle_cancel(cx);
+                        }),
+                    ))
+                    .into_any_element()
+            }
+            ClientUpdateStage::ReadyToRestart => settings_fill_button(
+                "client-update-restart-btn",
+                Some(YeziIcon::RotateCcw),
+                t(locale, "client_update.restart_btn"),
+                false,
+                theme,
+                cx.listener(|this, _, _, cx| {
+                    this.handle_restart(cx);
+                }),
+            ),
+            ClientUpdateStage::Idle
+            | ClientUpdateStage::UpToDate
+            | ClientUpdateStage::ManualInstallDeb { .. }
+            | ClientUpdateStage::Failed { .. } => settings_fill_button(
+                "client-update-check-btn",
+                Some(YeziIcon::Search),
+                t(locale, "client_update.check_btn"),
+                false,
+                theme,
+                cx.listener(|this, _, _, cx| {
+                    this.handle_check(cx);
+                }),
+            ),
+        };
+
+        settings_row(false, theme)
+            .id("settings-client-update-row")
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(settings_row_label(t(locale, "client_update.title"), theme))
+                    .when_some(status_node, |this, el| this.child(el)),
             )
-            .when_some(status_notice, |this, (tone, msg)| {
-                this.child(InlineNotice::new(tone, msg))
-            })
-            .when_some(feedback, |this, entry| {
-                this.child(InlineNotice::new(entry.tone, entry.text))
-            })
+            .child(action_node)
     }
 }
 

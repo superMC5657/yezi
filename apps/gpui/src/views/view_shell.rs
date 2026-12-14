@@ -310,7 +310,16 @@ impl Render for ViewShell {
         self.sync_view_transition(cx);
 
         let content = (self.content_builder)(&self.app_store, window, cx);
-        let palette = &YeziTheme::global(cx).palette;
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let viewport_w = f32::from(window.viewport_size().width);
+        let scale = theme.ui_scale.factor();
+        let (pad_x, pad_y) = if viewport_w <= 768.0 * scale {
+            (theme.space(16.0), theme.space(12.0))
+        } else {
+            let fluid_x = (viewport_w * 0.03).clamp(16.0 * scale, 56.0 * scale);
+            (px(fluid_x), theme.space(20.0))
+        };
         let handle_for_restore = self.scroll_handle.clone();
         let pending_target = self.memory.pending_restore();
         let pending_anchor = Rc::clone(&self.pending_anchor);
@@ -329,8 +338,8 @@ impl Render for ViewShell {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .px(px(24.0))
-                    .py(px(20.0))
+                    .px(pad_x)
+                    .py(pad_y)
                     .on_scroll(cx.listener(|this, _, _, cx| {
                         this.memory.clear_pending_restore();
                         let current = (-f32::from(this.scroll_handle.offset().y)).max(0.0);

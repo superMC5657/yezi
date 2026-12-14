@@ -1,9 +1,9 @@
 //! 精选页冷启动兴趣选择器（`InterestPicker`）：10 个官方功能分类芯片多选并落库。
 
 use crate::assets::YeziIcon;
-use crate::components::{InlineNotice, InterestChips};
+use crate::components::InterestChips;
 use crate::i18n::{t, Locale};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Styled as _, Window,
@@ -60,12 +60,13 @@ impl RenderOnce for InterestPicker {
         v_flex()
             .id("interest-picker")
             .w_full()
-            .p(px(18.0))
+            .px(px(20.0))
+            .py(px(16.0))
             .gap(px(12.0))
-            .rounded(theme.radii.xl)
+            .rounded(theme.radii.lg)
             .border_1()
-            .border_color(palette.border_default)
-            .bg(palette.bg_card)
+            .border_color(palette.border_subtle)
+            .bg(palette.bg_hero_banner)
             .child(
                 h_flex()
                     .items_start()
@@ -110,12 +111,13 @@ impl RenderOnce for InterestPicker {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .pt(px(2.0))
+                    .gap(px(12.0))
                     .child(
                         Button::new("interest-picker-save")
                             .primary()
-                            .small()
+                            .h(theme.space(30.0))
+                            .px(px(12.0))
+                            .text_size(theme.typography.base)
                             .label(t(locale, "featured.interest.save").to_string())
                             .disabled(self.saving)
                             .on_click(move |_, window, cx| {
@@ -123,10 +125,12 @@ impl RenderOnce for InterestPicker {
                             }),
                     )
                     .when(self.show_empty_error, |this| {
-                        this.child(InlineNotice::new(
-                            NoticeTone::Error,
-                            t(locale, "featured.interest.pick_one").to_string(),
-                        ))
+                        this.child(
+                            div()
+                                .text_size(theme.typography.sm)
+                                .text_color(palette.status_danger)
+                                .child(t(locale, "featured.interest.pick_one").to_string()),
+                        )
                     }),
             )
     }

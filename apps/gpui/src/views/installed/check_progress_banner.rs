@@ -7,7 +7,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, InteractiveElement as _,
     IntoElement, ParentElement as _, Styled as _,
 };
-use gpui_component::{h_flex, v_flex, Icon};
+use gpui_component::{h_flex, Icon};
 use yezi_core::events::UpdateCheckProgress;
 
 /// 渲染流式检查更新横幅（含已检查数 / 总数、当前正在检查的应用名与百分比进度条）。
@@ -48,22 +48,23 @@ pub fn render_check_progress_banner(
         String::new()
     };
 
-    v_flex()
+    div()
         .id("installed-check-progress-banner")
+        .relative()
         .w_full()
-        .gap(px(8.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .rounded(theme.radii.md)
+        .overflow_hidden()
+        .rounded(theme.radii.lg)
         .border_1()
-        .border_color(palette.border_default)
+        .border_color(palette.border_subtle)
         .bg(palette.bg_card)
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.0))
+                .gap(px(12.0))
+                .px(px(12.0))
+                .py(px(8.0))
                 .child(
                     h_flex()
                         .flex_1()
@@ -72,7 +73,7 @@ pub fn render_check_progress_banner(
                         .gap(px(8.0))
                         .child(
                             Icon::new(YeziIcon::LoaderCircle)
-                                .size(px(14.0))
+                                .size(px(12.0))
                                 .text_color(palette.brand_primary),
                         )
                         .child(
@@ -98,24 +99,26 @@ pub fn render_check_progress_banner(
                     this.child(
                         div()
                             .flex_shrink_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .font_features(crate::components::count_badge::tabular_nums())
                             .text_size(theme.typography.xs)
-                            .text_color(palette.text_tertiary)
+                            .text_color(palette.text_secondary)
                             .child(format!("{}%", pct.round() as u32)),
                     )
                 }),
         )
         .child(
             div()
-                .w_full()
-                .h(px(4.0))
-                .rounded(theme.radii.pill)
-                .bg(palette.bg_fill_control)
-                .overflow_hidden()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(2.0))
+                .bg(palette.border_subtle)
                 .child(
                     div()
                         .h_full()
                         .w(relative(pct / 100.0))
-                        .rounded(theme.radii.pill)
                         .bg(palette.brand_primary),
                 ),
         )

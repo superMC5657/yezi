@@ -10,8 +10,8 @@ pub mod watch_releases_panel;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppCardVariant, EmptyState, FilterEmptyState, SegmentedControl, SegmentedOption,
-    SegmentedSize,
+    AppCard, AppCardVariant, EmptyState, FilterEmptyState, FilterEmptyVariant, SegmentedControl,
+    SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{
@@ -26,7 +26,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use starred_feed::StarredFeed;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -442,20 +442,18 @@ fn card_grid(
 ) -> AnyElement {
     let keys = apps.clone();
     let theme = YeziTheme::global(cx);
-    let gap = theme.space(10.);
-    crate::views::viewport::Viewport::new(
-        prefix,
-        apps.len(),
-        theme.control(150.),
-        move |start, columns, _, cx| {
-            h_flex()
-                .w_full()
-                .gap(gap)
-                .pb(gap)
-                .children((start..start + columns).map(|ix| {
-                    let slot = div().flex_1().min_w_0();
+    let len = apps.len();
+    div()
+        .w_full()
+        .mb(px(20.0))
+        .child(
+            crate::views::viewport::Viewport::new(
+                prefix,
+                len,
+                theme.space(50.),
+                move |ix, _, _, cx| {
                     let Some(app) = apps.get(ix) else {
-                        return slot;
+                        return div().into_any_element();
                     };
                     let mut card = AppCard::new(
                         SharedString::from(format!(
@@ -464,7 +462,7 @@ fn card_grid(
                         )),
                         app.clone(),
                     )
-                    .variant(AppCardVariant::FeaturedCard)
+                    .variant(AppCardVariant::CompactRow)
                     .bind_app_store(store.clone(), cx);
                     if starred {
                         let store = store.clone();
@@ -472,14 +470,16 @@ fn card_grid(
                             store.update(cx, |s, cx| s.move_in_to_draft(summary.clone(), cx));
                         });
                     }
-                    slot.child(card)
-                }))
-                .into_any_element()
-        },
-    )
-    .grid()
-    .keyed(move |ix| canonical_lookup_id(&keys[ix].core.id))
-    .into_any_element()
+                    div()
+                        .w_full()
+                        .when(ix + 1 < len, |this| this.pb(px(4.0)))
+                        .child(card)
+                        .into_any_element()
+                },
+            )
+            .keyed(move |ix| canonical_lookup_id(&keys[ix].core.id)),
+        )
+        .into_any_element()
 }
 
 impl Render for FavoritesView {
@@ -493,7 +493,6 @@ impl Render for FavoritesView {
         let store = self.app_store.read(cx);
         let selected_platforms = store.platform_filter.selected_platforms.clone();
         let watch_notifications = &store.library.watch_notifications;
-        let watch_refreshing = store.is_refreshing_watched;
         let visible_favs = pools.visible_favs.clone();
         let visible_watched = pools.visible_watched.clone();
         let visible_watch_notifications = filter_visible_watch_notifications(
@@ -504,23 +503,23 @@ impl Render for FavoritesView {
         );
         let tabs = vec![
             SegmentedOption::new("local", t(locale, "favorites.tab_local"))
+                .icon(YeziIcon::Bookmark)
                 .count(visible_favs.len()),
             SegmentedOption::new("watched", t(locale, "favorites.tab_watched"))
+                .icon(YeziIcon::Eye)
                 .count(visible_watched.len()),
-            SegmentedOption::new("starred", t(locale, "favorites.tab_starred")),
+            SegmentedOption::new("starred", t(locale, "favorites.tab_starred"))
+                .icon(YeziIcon::Star),
         ];
 
         let has_query = !self.search_query.trim().is_empty();
         let platform_empty = selected_platforms.is_empty();
         let store_share = self.app_store.clone();
-        let store_refresh = self.app_store.clone();
-        let store_explore_fav = self.app_store.clone();
-        let store_explore_watch = self.app_store.clone();
         let store_reset_fav = self.app_store.clone();
         let store_reset_watch = self.app_store.clone();
         let share_ids: Vec<String> = match self.active_tab {
-            FavoritesTab::Local => fav_pool.iter().map(|a| a.core.id.clone()).collect(),
-            FavoritesTab::Watched => watch_pool.iter().map(|a| a.core.id.clone()).collect(),
+            FavoritesTab::Local => visible_favs.iter().map(|a| a.core.id.clone()).collect(),
+            FavoritesTab::Watched => visible_watched.iter().map(|a| a.core.id.clone()).collect(),
             FavoritesTab::Starred => Vec::new(),
         };
 
@@ -535,20 +534,9 @@ impl Render for FavoritesView {
                     card_grid(visible_favs, "fav-card", self.app_store.clone(), false, cx)
                 }
                 PoolEmptyKind::PoolEmpty => EmptyState::new()
-                    .icon(YeziIcon::Star)
+                    .icon(YeziIcon::Bookmark)
                     .title(t(locale, "favorites.empty_fav_title"))
                     .description(t(locale, "favorites.empty_fav_desc"))
-                    .action(
-                        Button::new("fav-explore-home")
-                            .primary()
-                            .small()
-                            .label(t(locale, "nav.items.home"))
-                            .on_click(move |_, _, cx| {
-                                store_explore_fav.update(cx, |s, cx| {
-                                    s.navigate(ViewType::Home, cx);
-                                });
-                            }),
-                    )
                     .into_any_element(),
                 PoolEmptyKind::SearchMiss => FilterEmptyState::new(
                     "fav-clear-search",
@@ -559,6 +547,9 @@ impl Render for FavoritesView {
                     }),
                 )
                 .icon(YeziIcon::Search)
+                .icon_size(px(36.0))
+                .variant(FilterEmptyVariant::Secondary)
+                .compact_action(true)
                 .description(t(locale, "favorites.no_match_fav_desc"))
                 .into_any_element(),
                 PoolEmptyKind::PlatformFilter => FilterEmptyState::new(
@@ -571,7 +562,7 @@ impl Render for FavoritesView {
                         });
                     },
                 )
-                .icon(YeziIcon::Star)
+                .icon(YeziIcon::Bookmark)
                 .description(t(locale, "favorites.filter_empty_desc"))
                 .into_any_element(),
             },
@@ -580,14 +571,12 @@ impl Render for FavoritesView {
                 if let Some(panel) = render_watch_releases_panel(
                     &visible_watch_notifications,
                     watch_pool,
-                    &store.library,
                     self.app_store.clone(),
                     locale,
                     theme,
                 ) {
                     children.push(panel);
                 }
-                let has_notices = !visible_watch_notifications.is_empty();
                 let kind = resolve_pool_empty_kind(
                     visible_watched.len(),
                     watch_pool.len(),
@@ -604,25 +593,14 @@ impl Render for FavoritesView {
                             cx,
                         ));
                     }
-                    PoolEmptyKind::PoolEmpty if !has_notices => children.push(
+                    PoolEmptyKind::PoolEmpty => children.push(
                         EmptyState::new()
-                            .icon(YeziIcon::BellRing)
+                            .icon(YeziIcon::Eye)
                             .title(t(locale, "favorites.empty_watch_title"))
                             .description(t(locale, "favorites.empty_watch_desc"))
-                            .action(
-                                Button::new("watch-explore-home")
-                                    .primary()
-                                    .small()
-                                    .label(t(locale, "nav.items.home"))
-                                    .on_click(move |_, _, cx| {
-                                        store_explore_watch.update(cx, |s, cx| {
-                                            s.navigate(ViewType::Home, cx);
-                                        });
-                                    }),
-                            )
                             .into_any_element(),
                     ),
-                    PoolEmptyKind::SearchMiss if !has_notices => children.push(
+                    PoolEmptyKind::SearchMiss => children.push(
                         FilterEmptyState::new(
                             "watch-clear-search",
                             t(locale, "favorites.no_match_watch"),
@@ -632,10 +610,13 @@ impl Render for FavoritesView {
                             }),
                         )
                         .icon(YeziIcon::Search)
+                        .icon_size(px(36.0))
+                        .variant(FilterEmptyVariant::Secondary)
+                        .compact_action(true)
                         .description(t(locale, "favorites.no_match_watch_desc"))
                         .into_any_element(),
                     ),
-                    PoolEmptyKind::PlatformFilter if !has_notices => children.push(
+                    PoolEmptyKind::PlatformFilter => children.push(
                         FilterEmptyState::new(
                             "watch-reset-platform",
                             t(locale, "favorites.watch_filter_empty_title"),
@@ -646,11 +627,10 @@ impl Render for FavoritesView {
                                 });
                             },
                         )
-                        .icon(YeziIcon::BellRing)
+                        .icon(YeziIcon::Eye)
                         .description(t(locale, "favorites.filter_empty_desc"))
                         .into_any_element(),
                     ),
-                    _ => {}
                 }
                 v_flex()
                     .w_full()
@@ -671,10 +651,7 @@ impl Render for FavoritesView {
                     .items_center()
                     .justify_between()
                     .flex_wrap()
-                    .gap(px(12.0))
-                    .pb(px(8.0))
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
+                    .gap(px(8.0))
                     .child(
                         SegmentedControl::new(
                             "favorites-tabs",
@@ -713,31 +690,34 @@ impl Render for FavoritesView {
                                         }),
                                 )
                             })
-                            .when(matches!(self.active_tab, FavoritesTab::Watched), |this| {
-                                this.child(
-                                    Button::new("fav-refresh-watched")
-                                        .secondary()
-                                        .xsmall()
-                                        .compact()
-                                        .disabled(watch_refreshing)
-                                        .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
-                                        .label(if watch_refreshing {
-                                            t(locale, "favorites.refreshing_watched")
-                                        } else {
-                                            t(locale, "favorites.refresh_watched")
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            store_refresh.update(cx, |s, cx| {
-                                                s.refresh_watched_updates(cx);
-                                            });
-                                        }),
-                                )
-                            })
                             .when(!matches!(self.active_tab, FavoritesTab::Starred), |this| {
                                 this.child(
-                                    div().w(px(220.0)).child(
-                                        Input::new(&self.search_input).xsmall().cleanable(true),
-                                    ),
+                                    h_flex()
+                                        .w(px(220.0))
+                                        .h(theme.space(30.0))
+                                        .px(px(8.0))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .rounded(theme.radii.sm)
+                                        .bg(palette.bg_search_box)
+                                        .border_1()
+                                        .border_color(palette.border_default)
+                                        .child(
+                                            Icon::new(YeziIcon::Search)
+                                                .size(px(14.0))
+                                                .text_color(palette.text_tertiary),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(theme.typography.sm)
+                                                .child(
+                                                    Input::new(&self.search_input)
+                                                        .appearance(false)
+                                                        .cleanable(false),
+                                                ),
+                                        ),
                                 )
                             }),
                     ),

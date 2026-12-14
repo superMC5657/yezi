@@ -10,9 +10,9 @@ use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
-    prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, StyleRefinement, Styled as _,
-    Window,
+    prelude::FluentBuilder as _, relative, AnyElement, App, AppContext as _, Context, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, StyleRefinement,
+    Styled as _, Window,
 };
 use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
@@ -159,6 +159,9 @@ impl Render for MainShellView {
             .relative()
             .size_full()
             .font(ui_font_with_fallbacks(theme.ui_font_family.clone()))
+            .font_features(crate::components::count_badge::tabular_nums())
+            .text_size(theme.typography.base)
+            .line_height(relative(1.5))
             .bg(palette.bg_canvas)
             .text_color(palette.text_primary)
             .when(crate::frame_trace::enabled(), |this| {
@@ -170,7 +173,7 @@ impl Render for MainShellView {
                 self.titlebar.clone().cached(
                     StyleRefinement::default()
                         .w_full()
-                        .h(theme.control(TITLEBAR_HEIGHT))
+                        .h(theme.space(TITLEBAR_HEIGHT))
                         .flex_shrink_0(),
                 ),
             )

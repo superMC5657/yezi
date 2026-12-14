@@ -1,17 +1,18 @@
 //! 浮出菜单与右键菜单原语（封装 `gpui-component` `DropdownMenu` / `Popover` / `ContextMenuExt`）。
 
 use crate::assets::YeziIcon;
-use crate::theme::YeziTheme;
+use crate::components::CountBadge;
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    px, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    div, px, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{
     ContextMenu, ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem,
 };
 use gpui_component::popover::{Popover, PopoverState};
-use gpui_component::{Icon, Selectable};
+use gpui_component::{h_flex, Icon, Selectable};
 use std::rc::Rc;
 
 type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -29,6 +30,8 @@ pub enum FlyoutMenuItem {
         disabled: bool,
         danger: bool,
         checked: bool,
+        badge: Option<SharedString>,
+        count: Option<usize>,
         on_click: ClickCallback,
     },
     Separator,
@@ -46,6 +49,8 @@ impl FlyoutMenuItem {
             disabled: false,
             danger: false,
             checked: false,
+            badge: None,
+            count: None,
             on_click: Rc::new(on_click),
         }
     }
@@ -85,6 +90,22 @@ impl FlyoutMenuItem {
         }
         self
     }
+
+    /// 菜单项右侧微型徽章（如 `locked` / `hidden`）。
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        if let Self::Action { badge: slot, .. } = &mut self {
+            *slot = Some(badge.into());
+        }
+        self
+    }
+
+    /// 菜单项右侧计数徽章（> 0 时展示 `<CountBadge>`）。
+    pub fn count(mut self, count: usize) -> Self {
+        if let Self::Action { count: slot, .. } = &mut self {
+            *slot = (count > 0).then_some(count);
+        }
+        self
+    }
 }
 
 /// 将 `FlyoutMenuItem` 列表写入 `gpui_component::menu::PopupMenu`。
@@ -99,13 +120,52 @@ pub fn apply_flyout_items(mut menu: PopupMenu, items: &[FlyoutMenuItem]) -> Popu
                 disabled,
                 danger,
                 checked,
+                badge,
+                count,
                 on_click,
             } => {
                 let cb = Rc::clone(on_click);
-                let mut pm = PopupMenuItem::new(label.clone())
+                let mut pm = if badge.is_some() || count.is_some() {
+                    let label_clone = label.clone();
+                    let badge_clone = badge.clone();
+                    let count_val = *count;
+                    PopupMenuItem::element(move |_, cx| {
+                        let theme = YeziTheme::global(cx);
+                        let palette = &theme.palette;
+                        let mut row = h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(div().truncate().child(label_clone.clone()));
+                        if let Some(n) = count_val {
+                            row = row.child(CountBadge::new(n).hide_zero(true));
+                        } else if let Some(b) = badge_clone.as_ref() {
+                            row = row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(theme.radii.xs)
+                                    .bg(palette.bg_fill_control)
+                                    .text_size(theme.typography.xs)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .text_color(palette.text_tertiary)
+                                    .child(b.clone()),
+                            );
+                        }
+                        row
+                    })
+                    .accessibility_label(label.clone())
                     .disabled(*disabled)
                     .checked(*checked)
-                    .on_click(move |ev, window, cx| (cb)(ev, window, cx));
+                    .on_click(move |ev, window, cx| (cb)(ev, window, cx))
+                } else {
+                    PopupMenuItem::new(label.clone())
+                        .disabled(*disabled)
+                        .checked(*checked)
+                        .on_click(move |ev, window, cx| (cb)(ev, window, cx))
+                };
                 if let Some(icon) = *icon {
                     pm = pm.icon(Icon::new(icon));
                 }

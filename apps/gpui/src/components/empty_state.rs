@@ -4,17 +4,27 @@ use crate::assets::YeziIcon;
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
-    IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{v_flex, Icon};
 use std::rc::Rc;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EmptyIconTone {
+    #[default]
+    Muted,
+    Warning,
+    Danger,
+    Success,
+}
+
 /// 标准空状态卡片（图标 + 标题 + 说明 + 可选主操作）。
 #[derive(IntoElement)]
 pub struct EmptyState {
     icon: Option<YeziIcon>,
-    icon_color_warning: bool,
+    icon_size: Pixels,
+    icon_tone: EmptyIconTone,
     title: Option<SharedString>,
     description: Option<SharedString>,
     action: Option<AnyElement>,
@@ -24,7 +34,8 @@ impl EmptyState {
     pub fn new() -> Self {
         Self {
             icon: None,
-            icon_color_warning: false,
+            icon_size: px(40.0),
+            icon_tone: EmptyIconTone::Muted,
             title: None,
             description: None,
             action: None,
@@ -36,9 +47,32 @@ impl EmptyState {
         self
     }
 
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = size;
+        self
+    }
+
     /// 错误/降级态时用警示色渲染图标以区分普通空态。
     pub fn warning_icon(mut self, warning: bool) -> Self {
-        self.icon_color_warning = warning;
+        if warning {
+            self.icon_tone = EmptyIconTone::Warning;
+        }
+        self
+    }
+
+    /// 网络/加载错误态用危险色渲染图标。
+    pub fn danger_icon(mut self, danger: bool) -> Self {
+        if danger {
+            self.icon_tone = EmptyIconTone::Danger;
+        }
+        self
+    }
+
+    /// 成功/全最新空态用成功色渲染图标。
+    pub fn success_icon(mut self, success: bool) -> Self {
+        if success {
+            self.icon_tone = EmptyIconTone::Success;
+        }
         self
     }
 
@@ -68,10 +102,11 @@ impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let icon_color = if self.icon_color_warning {
-            palette.status_warning
-        } else {
-            palette.text_tertiary
+        let icon_color = match self.icon_tone {
+            EmptyIconTone::Muted => palette.text_tertiary,
+            EmptyIconTone::Warning => palette.status_warning,
+            EmptyIconTone::Danger => palette.status_danger,
+            EmptyIconTone::Success => palette.status_success,
         };
 
         v_flex()
@@ -83,7 +118,7 @@ impl RenderOnce for EmptyState {
             .py(px(48.0))
             .bg(palette.bg_card)
             .border_1()
-            .border_color(palette.border_default)
+            .border_color(palette.border_subtle)
             .rounded(theme.radii.lg)
             .when_some(self.icon, |this, icon| {
                 this.child(
@@ -92,7 +127,7 @@ impl RenderOnce for EmptyState {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(icon).size(px(40.0)).text_color(icon_color)),
+                        .child(Icon::new(icon).size(self.icon_size).text_color(icon_color)),
                 )
             })
             .when_some(self.title, |this, title| {
@@ -136,10 +171,13 @@ type ResetCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct FilterEmptyState {
     id: ElementId,
     icon: Option<YeziIcon>,
+    icon_size: Option<Pixels>,
+    danger_icon: bool,
     title: SharedString,
     description: Option<SharedString>,
     reset_label: SharedString,
     variant: FilterEmptyVariant,
+    compact_action: bool,
     on_reset: ResetCallback,
 }
 
@@ -153,16 +191,34 @@ impl FilterEmptyState {
         Self {
             id: id.into(),
             icon: None,
+            icon_size: None,
+            danger_icon: false,
             title: title.into(),
             description: None,
             reset_label: reset_label.into(),
             variant: FilterEmptyVariant::Primary,
+            compact_action: false,
             on_reset: Rc::new(on_reset),
         }
     }
 
     pub fn icon(mut self, icon: YeziIcon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = Some(size);
+        self
+    }
+
+    pub fn danger_icon(mut self, danger: bool) -> Self {
+        self.danger_icon = danger;
+        self
+    }
+
+    pub fn compact_action(mut self, compact: bool) -> Self {
+        self.compact_action = compact;
         self
     }
 
@@ -178,10 +234,18 @@ impl FilterEmptyState {
 }
 
 impl RenderOnce for FilterEmptyState {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = YeziTheme::global(cx);
         let on_reset = self.on_reset;
         let btn = Button::new(self.id)
             .label(self.reset_label)
+            .h(theme.space(if self.compact_action { 28.0 } else { 30.0 }))
+            .px(px(if self.compact_action { 8.0 } else { 12.0 }))
+            .text_size(if self.compact_action {
+                theme.typography.sm
+            } else {
+                theme.typography.base
+            })
             .on_click(move |ev, window, cx| {
                 (on_reset)(ev, window, cx);
             });
@@ -190,9 +254,15 @@ impl RenderOnce for FilterEmptyState {
             FilterEmptyVariant::Secondary => btn.secondary(),
         };
 
-        let mut empty = EmptyState::new().title(self.title).action(btn);
+        let mut empty = EmptyState::new()
+            .title(self.title)
+            .danger_icon(self.danger_icon)
+            .action(btn);
         if let Some(icon) = self.icon {
             empty = empty.icon(icon);
+        }
+        if let Some(sz) = self.icon_size {
+            empty = empty.icon_size(sz);
         }
         if let Some(desc) = self.description {
             empty = empty.description(desc);

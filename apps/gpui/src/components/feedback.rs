@@ -52,7 +52,7 @@ pub const fn notice_icon_for_tone(tone: NoticeTone) -> YeziIcon {
         NoticeTone::Info => YeziIcon::Info,
         NoticeTone::Success => YeziIcon::CheckCircle2,
         NoticeTone::Warning => YeziIcon::AlertTriangle,
-        NoticeTone::Error => YeziIcon::XCircle,
+        NoticeTone::Error => YeziIcon::AlertCircle,
     }
 }
 
@@ -268,14 +268,14 @@ impl gpui::Render for ToastLayer {
                     .id(("yezi-toast", toast_id))
                     .occlude()
                     .items_center()
-                    .gap(px(10.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
                     .bg(palette.bg_card)
                     .border_1()
-                    .border_color(palette.border_default)
+                    .border_color(palette.border_subtle)
                     .rounded(theme.radii.lg)
-                    .shadow_md()
+                    .shadow_lg()
                     .child(
                         div()
                             .size(px(20.0))
@@ -292,7 +292,7 @@ impl gpui::Render for ToastLayer {
                             .flex_1()
                             .min_w_0()
                             .text_color(palette.text_primary)
-                            .text_size(theme.typography.base)
+                            .text_size(px(12.5 * theme.ui_scale.factor() * theme.font_scale.factor()))
                             .font_weight(FONT_WEIGHT_MEDIUM)
                             .line_height(relative(1.45))
                             .child(toast.text),
@@ -305,6 +305,8 @@ impl gpui::Render for ToastLayer {
                                     .ghost()
                                     .xsmall()
                                     .compact()
+                                    .p(px(2.0))
+                                    .rounded(theme.radii.xs)
                                     .icon(Icon::new(YeziIcon::X).size(px(12.0)))
                                     .tooltip(close_label)
                                     .on_click(move |_, _, cx| {
@@ -562,6 +564,8 @@ impl RenderOnce for InlineNotice {
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.background)
+                    .text_size(theme.typography.xs)
+                    .whitespace_nowrap()
                     .font_weight(FONT_WEIGHT_MEDIUM)
             })
             .when(self.show_icon, |this| {
@@ -635,7 +639,7 @@ impl RenderOnce for StatusBanner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let colors = self.tone.colors(palette);
+        let colors = self.tone.banner_colors(palette);
 
         h_flex()
             .w_full()
@@ -643,8 +647,8 @@ impl RenderOnce for StatusBanner {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .px(px(14.0))
-            .py(px(10.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .rounded(theme.radii.md)
             .border_1()
             .border_color(colors.border)

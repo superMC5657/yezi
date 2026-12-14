@@ -3,10 +3,10 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    localized_category_label, InlineNotice, InlineNoticeSize, StatusBanner, StatusTag,
+    localized_category_label, FlyoutMenu, FlyoutMenuItem,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::ModalShell;
+use crate::modals::{ModalShell, ModalSize};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::launchpad_submit::{
@@ -23,7 +23,7 @@ use gpui::{
     Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ pub struct LaunchpadSubmitModal {
     app_store: Entity<AppStore>,
     repo_input: Entity<InputState>,
     app_name_input: Entity<InputState>,
-    note_input: Entity<InputState>,
+    note_input: Entity<TextareaState>,
     note_en_input: Entity<InputState>,
     custom_icon_input: Entity<InputState>,
     repo_text: String,
@@ -69,7 +69,8 @@ impl LaunchpadSubmitModal {
                 .placeholder(t(locale, "launchpad.wizard.app_name_placeholder"))
         });
         let note_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .rows(2)
                 .placeholder(t(locale, "launchpad.wizard.maker_note_placeholder"))
         });
         let note_en_input = cx.new(|cx| {
@@ -276,112 +277,136 @@ impl Render for LaunchpadSubmitModal {
         let oauth = self.app_store.read(cx).library.oauth_user.clone();
         let note_val = validate_maker_note(&self.note_text);
         let note_en_val = validate_maker_note_en(&self.note_en_text);
+        let icon_val = validate_custom_icon_url(&self.custom_icon_text);
         let preflight_matches =
             self.preflight.is_some() && self.checked_key == self.current_preflight_key();
         let is_stale = self.preflight.is_some() && !preflight_matches;
         let can_submit = self.can_submit();
 
-        let header = h_flex()
-            .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                Icon::new(YeziIcon::Rocket)
-                                    .size(px(18.0))
-                                    .text_color(palette.brand_primary),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.lg)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "launchpad.wizard.title")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.wizard.subtitle")),
-                    ),
-            )
-            .child(
-                Button::new("lp-submit-close")
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            )
-            .into_any_element();
-
-        let category_pills: Vec<AnyElement> = LaunchpadCategoryKey::ALL
+        let weak_entity = cx.weak_entity();
+        let active_cat_label = format!(
+            "{} · {}",
+            self.category.as_key(),
+            localized_category_label(self.category.as_key(), self.category.as_key(), locale)
+        );
+        let category_items: Vec<FlyoutMenuItem> = LaunchpadCategoryKey::ALL
             .iter()
-            .enumerate()
-            .map(|(ix, cat)| {
-                let active = self.category == *cat;
+            .map(|cat| {
                 let cat_val = *cat;
-                Button::new(("lp-cat-pill", ix))
-                    .when(active, |b| b.primary())
-                    .when(!active, |b| b.secondary())
-                    .xsmall()
-                    .compact()
-                    .label(SharedString::from(localized_category_label(
-                        cat.as_key(),
-                        cat.as_key(),
-                        locale,
-                    )))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.category = cat_val;
+                let lbl = format!(
+                    "{} · {}",
+                    cat.as_key(),
+                    localized_category_label(cat.as_key(), cat.as_key(), locale)
+                );
+                let weak = weak_entity.clone();
+                FlyoutMenuItem::action(lbl, move |_, _, cx| {
+                    let _ = weak.update(cx, |m, cx| {
+                        m.category = cat_val;
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    });
+                })
+                .checked(self.category == cat_val)
             })
             .collect();
+        let category_trigger = Button::new("lp-cat-select")
+            .secondary()
+            .h(px(30.0))
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(div().truncate().child(active_cat_label))
+                    .child(Icon::new(YeziIcon::ChevronDown).size(px(13.0))),
+            );
 
-        let tier_pills: Vec<AnyElement> = LaunchpadTier::ALL
+        let active_tier_label = t(locale, self.launch_tier.i18n_key()).to_string();
+        let tier_items: Vec<FlyoutMenuItem> = LaunchpadTier::ALL
             .iter()
-            .enumerate()
-            .map(|(ix, tier)| {
-                let active = self.launch_tier == *tier;
+            .map(|tier| {
                 let tier_val = *tier;
-                Button::new(("lp-tier-pill", ix))
-                    .when(active, |b| b.primary())
-                    .when(!active, |b| b.secondary())
-                    .xsmall()
-                    .compact()
-                    .label(SharedString::from(t(locale, tier.i18n_key())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.launch_tier = tier_val;
+                let weak = weak_entity.clone();
+                FlyoutMenuItem::action(t(locale, tier.i18n_key()), move |_, _, cx| {
+                    let _ = weak.update(cx, |m, cx| {
+                        m.launch_tier = tier_val;
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    });
+                })
+                .checked(self.launch_tier == tier_val)
             })
             .collect();
+        let tier_trigger = Button::new("lp-tier-select")
+            .secondary()
+            .h(px(30.0))
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(div().truncate().child(active_tier_label))
+                    .child(Icon::new(YeziIcon::ChevronDown).size(px(13.0))),
+            );
+
+        let field_label = |text: &'static str, required: bool| {
+            h_flex()
+                .items_center()
+                .gap(px(3.0))
+                .text_size(theme.typography.sm)
+                .font_weight(FONT_WEIGHT_MEDIUM)
+                .text_color(palette.text_primary)
+                .child(t(locale, text))
+                .when(required, |row| {
+                    row.child(div().text_color(palette.text_tertiary).child("*"))
+                })
+        };
+
+        let field_error = |msg: String| {
+            h_flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(theme.typography.xs)
+                .text_color(palette.status_danger)
+                .child(
+                    Icon::new(YeziIcon::XCircle)
+                        .size(px(12.0))
+                        .text_color(palette.status_danger),
+                )
+                .child(msg)
+        };
+
+        let note_err = if !self.note_text.is_empty() && !note_val.ok {
+            if self.note_text.contains('\n') || self.note_text.contains('\r') {
+                Some(t(locale, "launchpad.wizard.err_note_newline").to_string())
+            } else if note_val.length > MAKER_NOTE_MAX_LENGTH {
+                Some(t(locale, "launchpad.wizard.err_note_too_long").to_string())
+            } else {
+                Some(t(locale, "launchpad.wizard.err_note_empty").to_string())
+            }
+        } else {
+            None
+        };
+        let note_en_err = if !self.note_en_text.is_empty() && !note_en_val.ok {
+            if self.note_en_text.contains('\n') || self.note_en_text.contains('\r') {
+                Some(t(locale, "launchpad.wizard.err_note_en_newline").to_string())
+            } else {
+                Some(t(locale, "launchpad.wizard.err_note_en_too_long").to_string())
+            }
+        } else {
+            None
+        };
+        let icon_err = (!self.custom_icon_text.trim().is_empty() && icon_val.is_err())
+            .then(|| t(locale, "launchpad.wizard.err_custom_icon_https").to_string());
 
         let quick_login = oauth.as_ref().map(|u| u.login.clone());
         let repo_input_fill = self.repo_input.clone();
 
         let left_form = v_flex()
-            .flex_1()
+            .flex_grow(1.05)
+            .flex_basis(px(0.0))
             .min_w(px(300.0))
             .gap(px(12.0))
             .child(
@@ -390,16 +415,11 @@ impl Render for LaunchpadSubmitModal {
                     .gap(px(4.0))
                     .child(
                         h_flex()
+                            .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "launchpad.wizard.repo_label")),
-                            )
+                            .child(field_label("launchpad.wizard.repo_label", true))
                             .when_some(quick_login, |r, login| {
-                                let prefix = format!("{login}/");
+                                let prefix = format!("@{login}/");
                                 let lbl = t_args(
                                     locale,
                                     "launchpad.wizard.quick_fill_login",
@@ -407,8 +427,9 @@ impl Render for LaunchpadSubmitModal {
                                 );
                                 r.child(
                                     Button::new("lp-quick-fill-login")
-                                        .ghost()
+                                        .secondary()
                                         .xsmall()
+                                        .h(px(26.0))
                                         .label(SharedString::from(lbl))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.repo_text = prefix.clone();
@@ -420,45 +441,27 @@ impl Render for LaunchpadSubmitModal {
                                 )
                             }),
                     )
-                    .child(Input::new(&self.repo_input).small())
                     .child(
                         div()
                             .text_size(theme.typography.xs)
                             .text_color(palette.text_tertiary)
                             .child(t(locale, "launchpad.wizard.repo_hint")),
-                    ),
+                    )
+                    .child(Input::new(&self.repo_input).h(px(30.0))),
             )
             .child(
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.wizard.app_name_label")),
-                    )
-                    .child(Input::new(&self.app_name_input).small()),
+                    .child(field_label("launchpad.wizard.app_name_label", true))
+                    .child(Input::new(&self.app_name_input).h(px(30.0))),
             )
             .child(
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.wizard.category_label")),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(px(6.0))
-                            .children(category_pills),
-                    ),
+                    .child(field_label("launchpad.wizard.category_label", false))
+                    .child(FlyoutMenu::new(category_trigger).items(category_items)),
             )
             .child(
                 v_flex()
@@ -467,13 +470,7 @@ impl Render for LaunchpadSubmitModal {
                     .child(
                         h_flex()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "launchpad.wizard.maker_note_label")),
-                            )
+                            .child(field_label("launchpad.wizard.maker_note_label", true))
                             .child(
                                 div()
                                     .text_size(theme.typography.xs)
@@ -483,76 +480,51 @@ impl Render for LaunchpadSubmitModal {
                                         palette.text_tertiary
                                     })
                                     .child(format!(
-                                        "{}/{}",
+                                        "{} / {}",
                                         note_val.length, MAKER_NOTE_MAX_LENGTH
                                     )),
                             ),
                     )
-                    .child(Input::new(&self.note_input).small()),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.0))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child(t(locale, "launchpad.wizard.maker_note_en_label")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(if note_en_val.length > MAKER_NOTE_MAX_LENGTH {
-                                        palette.status_danger
-                                    } else {
-                                        palette.text_tertiary
-                                    })
-                                    .child(format!(
-                                        "{}/{}",
-                                        note_en_val.length, MAKER_NOTE_MAX_LENGTH
-                                    )),
-                            ),
-                    )
-                    .child(Input::new(&self.note_en_input).small()),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(theme.typography.xs)
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.wizard.launch_tier_label")),
+                            .w_full()
+                            .min_h(px(58.0))
+                            .child(Textarea::new(&self.note_input)),
                     )
-                    .child(v_flex().w_full().gap(px(6.0)).children(tier_pills)),
+                    .when_some(note_err, |col, err| col.child(field_error(err))),
             )
             .child(
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.wizard.custom_icon_label")),
-                    )
-                    .child(Input::new(&self.custom_icon_input).small())
+                    .child(field_label("launchpad.wizard.maker_note_en_label", false))
+                    .child(Input::new(&self.note_en_input).h(px(30.0)))
+                    .when_some(note_en_err, |col, err| col.child(field_error(err))),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(field_label("launchpad.wizard.launch_tier_label", false))
+                    .child(FlyoutMenu::new(tier_trigger).items(tier_items)),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(field_label("launchpad.wizard.custom_icon_label", false))
                     .child(
                         div()
                             .text_size(theme.typography.xs)
                             .text_color(palette.text_tertiary)
                             .child(t(locale, "launchpad.wizard.custom_icon_hint")),
-                    ),
+                    )
+                    .child(Input::new(&self.custom_icon_input).h(px(30.0)))
+                    .when_some(icon_err, |col, err| col.child(field_error(err))),
             );
 
+        let err_colors = NoticeTone::Error.colors(palette);
+        let warn_colors = NoticeTone::Warning.colors(palette);
         let checks_list: Vec<AnyElement> = self
             .preflight
             .as_ref()
@@ -560,32 +532,50 @@ impl Render for LaunchpadSubmitModal {
                 pf.checks
                     .iter()
                     .map(|item| {
-                        let (icon, tone) = match item.status {
-                            PreflightCheckStatus::Pass => {
-                                (YeziIcon::CheckCircle2, palette.status_success)
-                            }
-                            PreflightCheckStatus::Warn => {
-                                (YeziIcon::AlertTriangle, palette.status_warning)
-                            }
-                            PreflightCheckStatus::Fail => {
-                                (YeziIcon::XCircle, palette.status_danger)
-                            }
-                        };
+                        let (icon, icon_color, card_bg, card_border, text_color) =
+                            match item.status {
+                                PreflightCheckStatus::Pass => (
+                                    YeziIcon::CheckCircle2,
+                                    palette.text_primary,
+                                    palette.bg_hover,
+                                    palette.border_subtle,
+                                    palette.text_secondary,
+                                ),
+                                PreflightCheckStatus::Warn => (
+                                    YeziIcon::AlertTriangle,
+                                    palette.status_warning,
+                                    warn_colors.background,
+                                    warn_colors.border,
+                                    palette.text_primary,
+                                ),
+                                PreflightCheckStatus::Fail => (
+                                    YeziIcon::XCircle,
+                                    palette.status_danger,
+                                    err_colors.background,
+                                    palette.status_danger.alpha(0.25),
+                                    palette.text_primary,
+                                ),
+                            };
                         h_flex()
                             .w_full()
+                            .p(px(8.0))
                             .items_start()
                             .gap(px(8.0))
+                            .rounded(theme.radii.sm)
+                            .border_1()
+                            .border_color(card_border)
+                            .bg(card_bg)
                             .child(
                                 Icon::new(icon)
                                     .size(px(14.0))
-                                    .text_color(tone)
+                                    .text_color(icon_color)
                                     .flex_shrink_0(),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .text_size(theme.typography.xs)
-                                    .text_color(palette.text_primary)
+                                    .text_color(text_color)
                                     .child(item.detail.clone()),
                             )
                             .into_any_element()
@@ -627,15 +617,16 @@ impl Render for LaunchpadSubmitModal {
         );
 
         let right_col = v_flex()
-            .flex_1()
-            .min_w(px(320.0))
-            .gap(px(14.0))
+            .flex_grow(1.0)
+            .flex_basis(px(0.0))
+            .min_w(px(300.0))
+            .gap(px(16.0))
             .child(
                 v_flex()
                     .w_full()
-                    .p(px(14.0))
-                    .gap(px(10.0))
-                    .rounded(theme.radii.md)
+                    .p(px(12.0))
+                    .gap(px(8.0))
+                    .rounded(theme.radii.lg)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
@@ -655,6 +646,7 @@ impl Render for LaunchpadSubmitModal {
                                 Button::new("lp-run-preflight-btn")
                                     .secondary()
                                     .small()
+                                    .h(px(28.0))
                                     .icon(Icon::new(YeziIcon::SearchCheck).size(px(13.0)))
                                     .label(SharedString::from(t(
                                         locale,
@@ -672,15 +664,55 @@ impl Render for LaunchpadSubmitModal {
                     )
                     .when(is_stale, |col| {
                         col.child(
-                            InlineNotice::new(
-                                NoticeTone::Warning,
-                                t(locale, "launchpad.wizard.rerun_hint"),
-                            )
-                            .size(InlineNoticeSize::Xs),
+                            h_flex()
+                                .w_full()
+                                .p(px(8.0))
+                                .items_start()
+                                .gap(px(8.0))
+                                .rounded(theme.radii.sm)
+                                .border_1()
+                                .border_color(warn_colors.border)
+                                .bg(warn_colors.background)
+                                .child(
+                                    Icon::new(YeziIcon::AlertTriangle)
+                                        .size(px(14.0))
+                                        .text_color(palette.status_warning)
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(theme.typography.xs)
+                                        .text_color(palette.text_primary)
+                                        .child(t(locale, "launchpad.wizard.rerun_hint")),
+                                ),
                         )
                     })
                     .when_some(self.preflight_error.clone(), |col, err| {
-                        col.child(StatusBanner::new(NoticeTone::Error, err))
+                        col.child(
+                            h_flex()
+                                .w_full()
+                                .p(px(8.0))
+                                .items_start()
+                                .gap(px(8.0))
+                                .rounded(theme.radii.sm)
+                                .border_1()
+                                .border_color(palette.status_danger.alpha(0.25))
+                                .bg(err_colors.background)
+                                .child(
+                                    Icon::new(YeziIcon::XCircle)
+                                        .size(px(14.0))
+                                        .text_color(palette.status_danger)
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(theme.typography.xs)
+                                        .text_color(palette.text_primary)
+                                        .child(err),
+                                ),
+                        )
                     })
                     .child(if checks_list.is_empty() {
                         div()
@@ -699,29 +731,30 @@ impl Render for LaunchpadSubmitModal {
             .child(
                 v_flex()
                     .w_full()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "launchpad.wizard.preview_title")),
-                            )
-                            .child(StatusTag::new(t(
-                                locale,
-                                "launchpad.wizard.preview_disabled_notice",
-                            ))),
+                        div()
+                            .text_size(theme.typography.sm)
+                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(t(locale, "launchpad.wizard.preview_title")),
                     )
-                    .child(preview_card),
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(8.0))
+                            .rounded(theme.radii.lg)
+                            .border_1()
+                            .border_dashed()
+                            .border_color(palette.border_default)
+                            .bg(palette.bg_hover)
+                            .child(preview_card),
+                    ),
             );
 
         let body = h_flex()
             .w_full()
-            .p(px(20.0))
-            .gap(px(20.0))
+            .gap(px(16.0))
             .items_start()
             .flex_wrap()
             .child(left_form)
@@ -736,16 +769,16 @@ impl Render for LaunchpadSubmitModal {
 
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.card_bg_subtle)
             .items_center()
             .justify_between()
             .gap(px(12.0))
             .child(div().flex_1().min_w_0().when_some(failed_msg, |slot, msg| {
-                slot.child(InlineNotice::new(NoticeTone::Error, msg).size(InlineNoticeSize::Xs))
+                slot.child(
+                    div()
+                        .text_size(theme.typography.sm)
+                        .text_color(palette.text_tertiary)
+                        .child(msg),
+                )
             }))
             .child(
                 h_flex()
@@ -754,6 +787,7 @@ impl Render for LaunchpadSubmitModal {
                     .child(
                         Button::new("lp-submit-cancel")
                             .secondary()
+                            .h(px(30.0))
                             .label(SharedString::from(t(locale, "launchpad.wizard.cancel")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close(cx);
@@ -762,6 +796,7 @@ impl Render for LaunchpadSubmitModal {
                     .child(
                         Button::new("lp-submit-github")
                             .primary()
+                            .h(px(30.0))
                             .icon(Icon::new(YeziIcon::ExternalLink).size(px(13.0)))
                             .label(SharedString::from(t(
                                 locale,
@@ -777,10 +812,14 @@ impl Render for LaunchpadSubmitModal {
 
         ModalShell::new("yezi-launchpad-submit-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(920.0))
-            .max_height(Some(px(740.0)))
-            .padding(px(0.0))
-            .custom_header(header)
+            .size(ModalSize::Xl)
+            .max_height_ratio(0.90)
+            .padding(px(20.0))
+            .title(t(locale, "launchpad.wizard.title"))
+            .subtitle(t(locale, "launchpad.wizard.subtitle"))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.close(cx);
+            }))
             .body(body)
             .footer(footer)
     }

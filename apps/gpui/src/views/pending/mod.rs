@@ -12,8 +12,8 @@ pub mod submit_flow;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    EmptyState, FeedbackState, FilterEmptyState, InlineConfirmState, InlineNotice,
-    SegmentedControl, SegmentedOption, SegmentedSize, StatusTag,
+    AppCard, AppCardVariant, FeedbackState, FilterEmptyState, FilterEmptyVariant,
+    InlineConfirmState, InlineNotice, SegmentedControl, SegmentedOption, SegmentedSize, StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{
@@ -23,13 +23,13 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use draft_form::PendingDraftForm;
 use draft_model::{
-    compute_pending_platform_counts, duplicate_archived_as_draft, make_blank_draft_item,
-    partition_pending_entries, pick_default_pending_bucket, PendingBuckets,
+    catalog_item_to_summary, compute_pending_platform_counts, duplicate_archived_as_draft,
+    make_blank_draft_item, partition_pending_entries, pick_default_pending_bucket, PendingBuckets,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, ClipboardItem, Context,
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -67,12 +67,11 @@ impl PendingView {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft_form = cx.new(|cx| PendingDraftForm::new(app_store.clone(), window, cx));
         let pr_url_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("https://github.com/superMC5657/yezi-catalog/issues/...")
+            InputState::new(window, cx).placeholder("https://github.com/…/pull/…")
         });
-        let revert_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
-        let withdraw_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
-        let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(2400)));
+        let revert_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
+        let withdraw_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
+        let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
         let notice = cx.new(|_| FeedbackState::new());
 
         let sub_form = cx.observe(&draft_form, |_, _, cx| cx.notify());
@@ -409,254 +408,388 @@ impl PendingView {
         let id_for_revert = entry.id.clone();
         let id_for_withdraw = entry.id.clone();
         let entry_for_dup = entry.clone();
-        let open_pr_url = entry.pr_url.clone();
+        let pr_url = entry
+            .pr_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let header_icon = match self.active_bucket {
+            PendingBucket::Archived => YeziIcon::Archive,
+            PendingBucket::Submitted => YeziIcon::Send,
+            _ => YeziIcon::PackageCheck,
+        };
+        let header_badge = match self.active_bucket {
+            PendingBucket::Submitted => {
+                StatusTag::new(t(locale, "pending.submitted_badge")).brand_accent()
+            }
+            PendingBucket::Archived => StatusTag::new(t(locale, "pending.archived_badge")),
+            _ => StatusTag::new(t(locale, "pending.groups.library")),
+        };
+
+        let preview_summary = catalog_item_to_summary(&entry.item);
+        let preview_card = AppCard::new(
+            SharedString::from(format!("pending-rich-preview-{}", entry.id)),
+            preview_summary,
+        )
+        .variant(AppCardVariant::CompactRow);
+
+        let render_pr_link = |url: String| {
+            let open_url = url.clone();
+            h_flex()
+                .id("pending-rich-pr-link")
+                .items_center()
+                .gap(px(4.0))
+                .text_size(theme.typography.xs)
+                .text_color(palette.text_secondary)
+                .cursor_pointer()
+                .hover(|s| s.text_color(palette.text_primary).underline())
+                .on_click(move |_, _, cx| {
+                    crate::utils::external::open_external_url(&open_url, cx);
+                })
+                .child(Icon::new(YeziIcon::Link2).size(px(12.0)))
+                .child(div().flex_1().min_w_0().truncate().child(url))
+        };
+
+        let actions_row: Option<AnyElement> = match self.active_bucket {
+            PendingBucket::ToSubmit => {
+                let rev_btn = Button::new("pending-revert-draft-btn")
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::Archive).size(px(13.0)))
+                    .label(if revert_confirming {
+                        t(locale, "pending.confirm_revert")
+                    } else {
+                        t(locale, "pending.revert_to_draft")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.revert_confirm.read(cx).is_confirming() {
+                            this.revert_confirm.update(cx, |t, cx| t.begin(cx));
+                            return;
+                        }
+                        this.revert_confirm.update(cx, |t, cx| t.reset(cx));
+                        let id = id_for_revert.clone();
+                        this.app_store.update(cx, |s, cx| {
+                            s.revert_collected_to_draft(&id, cx);
+                        });
+                    }));
+                let rev_btn = if revert_confirming {
+                    rev_btn.warning()
+                } else {
+                    rev_btn.secondary()
+                };
+                Some(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(rev_btn)
+                        .when(revert_confirming, |row| {
+                            row.child(
+                                Button::new("pending-revert-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                    .tooltip(t(locale, "common.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.revert_confirm.update(cx, |t, cx| t.reset(cx));
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("pending-submit-issue-btn")
+                                .primary()
+                                .xsmall()
+                                .compact()
+                                .disabled(self.submitting_issue)
+                                .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
+                                .label(if self.submitting_issue {
+                                    t(locale, "pending.pr.submitting")
+                                } else {
+                                    t(locale, "pending.pr.submit_pr")
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.handle_submit_issue(id_for_submit.clone(), cx);
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+            PendingBucket::Submitted => {
+                let withdraw_btn = Button::new("pending-withdraw-btn")
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::Undo2).size(px(13.0)))
+                    .label(if withdraw_confirming {
+                        t(locale, "pending.confirm_withdraw")
+                    } else {
+                        t(locale, "pending.withdraw_submitted")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.withdraw_confirm.read(cx).is_confirming() {
+                            this.withdraw_confirm.update(cx, |t, cx| t.begin(cx));
+                            return;
+                        }
+                        this.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
+                        let id = id_for_withdraw.clone();
+                        this.app_store.update(cx, |s, cx| {
+                            s.withdraw_submitted(&id, cx);
+                        });
+                    }));
+                let withdraw_btn = if withdraw_confirming {
+                    withdraw_btn.warning()
+                } else {
+                    withdraw_btn.secondary()
+                };
+
+                let del_btn = Button::new("pending-submitted-delete-btn")
+                    .xsmall()
+                    .compact()
+                    .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
+                    .label(if delete_confirming {
+                        t(locale, "pending.confirm_delete")
+                    } else {
+                        t(locale, "pending.delete")
+                    })
+                    .tooltip(t(locale, "pending.delete_hint"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.delete_confirm.read(cx).is_confirming() {
+                            this.delete_confirm.update(cx, |t, cx| t.begin(cx));
+                            return;
+                        }
+                        this.delete_confirm.update(cx, |t, cx| t.reset(cx));
+                        let id = id_for_delete.clone();
+                        this.app_store.update(cx, |s, cx| {
+                            s.delete_custom_app(&id, cx);
+                        });
+                    }));
+                let del_btn = if delete_confirming {
+                    del_btn.danger()
+                } else {
+                    del_btn.secondary()
+                };
+
+                Some(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(withdraw_btn)
+                                .when(withdraw_confirming, |row| {
+                                    row.child(
+                                        Button::new("pending-withdraw-cancel")
+                                            .ghost()
+                                            .xsmall()
+                                            .compact()
+                                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                            .tooltip(t(locale, "common.cancel"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.withdraw_confirm
+                                                    .update(cx, |t, cx| t.reset(cx));
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(del_btn)
+                                .when(delete_confirming, |row| {
+                                    row.child(
+                                        Button::new("pending-submitted-delete-cancel")
+                                            .ghost()
+                                            .xsmall()
+                                            .compact()
+                                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                            .tooltip(t(locale, "common.cancel"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_confirm
+                                                    .update(cx, |t, cx| t.reset(cx));
+                                            })),
+                                    )
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
+
+        let manual_box: Option<AnyElement> = match self.active_bucket {
+            PendingBucket::ToSubmit => Some(
+                v_flex()
+                    .w_full()
+                    .p(px(8.0))
+                    .gap(px(8.0))
+                    .rounded(theme.radii.sm)
+                    .bg(palette.bg_input)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .child(
+                        div()
+                            .text_size(theme.typography.xs)
+                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_secondary)
+                            .child(t(locale, "pending.submit_title").to_string()),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().child(Input::new(&self.pr_url_input).xsmall()))
+                            .child(
+                                Button::new("pending-mark-submitted-btn")
+                                    .secondary()
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
+                                    .label(t(locale, "pending.mark_submitted"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let url = this
+                                            .pr_url_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        if !url.starts_with("https://") {
+                                            this.show_notice(
+                                                NoticeTone::Warning,
+                                                t(
+                                                    Locale::current(cx),
+                                                    "pending.errors.pr_url_scheme",
+                                                ),
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        let id = id_for_mark.clone();
+                                        this.app_store.update(cx, |s, cx| {
+                                            s.mark_custom_submitted(&id, &url, cx);
+                                        });
+                                        this.show_notice(
+                                            NoticeTone::Success,
+                                            t_args(
+                                                Locale::current(cx),
+                                                "pending.marked_submitted",
+                                                &[("id", id.as_str())],
+                                            ),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .when_some(pr_url.clone(), |this, url| this.child(render_pr_link(url)))
+                    .into_any_element(),
+            ),
+            PendingBucket::Submitted => pr_url.clone().map(|url| {
+                v_flex()
+                    .w_full()
+                    .p(px(8.0))
+                    .gap(px(8.0))
+                    .rounded(theme.radii.sm)
+                    .bg(palette.bg_input)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .child(render_pr_link(url))
+                    .into_any_element()
+            }),
+            PendingBucket::Archived => Some(
+                v_flex()
+                    .w_full()
+                    .p(px(8.0))
+                    .gap(px(8.0))
+                    .rounded(theme.radii.sm)
+                    .bg(palette.bg_input)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .when_some(pr_url.clone(), |this, url| this.child(render_pr_link(url)))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .child(t(locale, "pending.archived_readonly_hint").to_string()),
+                            )
+                            .child(
+                                Button::new("pending-duplicate-draft-btn")
+                                    .secondary()
+                                    .xsmall()
+                                    .compact()
+                                    .label(t(locale, "pending.duplicate_as_new_draft"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.handle_duplicate_as_draft(&entry_for_dup, window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            PendingBucket::Draft => None,
+        };
 
         v_flex()
             .id("pending-non-draft-detail")
             .w_full()
-            .flex_1()
-            .min_w(px(320.0))
-            .p(px(16.0))
+            .py(px(16.0))
+            .px(px(20.0))
             .rounded(theme.radii.lg)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
-            .gap(px(14.0))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .justify_between()
                     .gap(px(8.0))
+                    .pb(px(12.0))
+                    .mb(px(12.0))
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
                     .child(
-                        v_flex()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.md)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(if entry.item.name.trim().is_empty() {
-                                        entry.id.clone()
-                                    } else {
-                                        entry.item.name.clone()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .child(entry.id.clone()),
-                            ),
+                        Icon::new(header_icon)
+                            .size(px(15.0))
+                            .text_color(palette.text_secondary),
                     )
-                    .child(match self.active_bucket {
-                        PendingBucket::ToSubmit => {
-                            StatusTag::new(t(locale, "pending.groups.to_submit"))
-                                .tone(NoticeTone::Info)
-                        }
-                        PendingBucket::Submitted => {
-                            StatusTag::new(t(locale, "pending.submitted_badge"))
-                                .tone(NoticeTone::Info)
-                        }
-                        _ => StatusTag::new(t(locale, "pending.archived_badge"))
-                            .tone(NoticeTone::Success),
-                    }),
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(13.5))
+                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(entry.id.clone()),
+                    )
+                    .child(header_badge),
             )
             .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(InlineNotice::new(entry.tone, entry.text))
+                this.child(div().mb(px(10.0)).child(InlineNotice::new(entry.tone, entry.text)))
             })
-            .when(self.active_bucket == PendingBucket::Archived, |this| {
-                this.child(InlineNotice::new(
-                    NoticeTone::Info,
-                    t(locale, "pending.archived_readonly_hint"),
-                ))
-            })
-            .when(self.active_bucket == PendingBucket::ToSubmit, |this| {
-                this.child(
-                    v_flex()
-                        .w_full()
-                        .p(px(12.0))
-                        .rounded(theme.radii.md)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child(t(locale, "pending.submit_title").to_string()),
-                        )
-                        .child(
-                            h_flex().items_center().gap(px(8.0)).child(
-                                Button::new("pending-submit-issue-btn")
-                                    .primary()
-                                    .small()
-                                    .disabled(self.submitting_issue)
-                                    .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
-                                    .label(if self.submitting_issue {
-                                        t(locale, "pending.pr.submitting")
-                                    } else {
-                                        t(locale, "pending.pr.submit_pr")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.handle_submit_issue(id_for_submit.clone(), cx);
-                                    })),
-                            ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(div().flex_1().child(Input::new(&self.pr_url_input).small()))
-                                .child(
-                                    Button::new("pending-mark-submitted-btn")
-                                        .secondary()
-                                        .small()
-                                        .label(t(locale, "pending.mark_submitted"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let url = this
-                                                .pr_url_input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            if !url.starts_with("https://") {
-                                                this.show_notice(
-                                                    NoticeTone::Warning,
-                                                    t(
-                                                        Locale::current(cx),
-                                                        "pending.errors.pr_url_scheme",
-                                                    ),
-                                                    cx,
-                                                );
-                                                return;
-                                            }
-                                            let id = id_for_mark.clone();
-                                            this.app_store.update(cx, |s, cx| {
-                                                s.mark_custom_submitted(&id, &url, cx);
-                                            });
-                                            this.show_notice(
-                                                NoticeTone::Success,
-                                                t_args(
-                                                    Locale::current(cx),
-                                                    "pending.marked_submitted",
-                                                    &[("id", id.as_str())],
-                                                ),
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        ),
-                )
-            })
+            .child(div().w_full().mb(px(12.0)).child(preview_card))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .flex_wrap()
-                    .items_center()
+                    .mt(px(4.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(palette.border_subtle)
                     .gap(px(8.0))
-                    .when(self.active_bucket == PendingBucket::Submitted, |this| {
-                        let url_opt = open_pr_url.clone();
-                        this.when_some(url_opt, |b, pr| {
-                            b.child(
-                                Button::new("pending-open-pr-url")
-                                    .secondary()
-                                    .small()
-                                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(13.0)))
-                                    .label(t(locale, "pending.pr.open_pr"))
-                                    .on_click(move |_, _, cx| {
-                                        crate::utils::external::open_external_url(&pr, cx);
-                                    }),
-                            )
-                        })
-                        .child(
-                            Button::new("pending-withdraw-btn")
-                                .secondary()
-                                .small()
-                                .label(if withdraw_confirming {
-                                    t(locale, "pending.confirm_withdraw")
-                                } else {
-                                    t(locale, "pending.withdraw_submitted")
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.withdraw_confirm.read(cx).is_confirming() {
-                                        this.withdraw_confirm.update(cx, |t, cx| t.begin(cx));
-                                        return;
-                                    }
-                                    this.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
-                                    let id = id_for_withdraw.clone();
-                                    this.app_store.update(cx, |s, cx| {
-                                        s.withdraw_submitted(&id, cx);
-                                    });
-                                })),
-                        )
-                    })
-                    .when(
-                        matches!(
-                            self.active_bucket,
-                            PendingBucket::ToSubmit | PendingBucket::Submitted
-                        ),
-                        |this| {
-                            this.child(
-                                Button::new("pending-revert-draft-btn")
-                                    .ghost()
-                                    .small()
-                                    .label(if revert_confirming {
-                                        t(locale, "pending.confirm_revert")
-                                    } else {
-                                        t(locale, "pending.revert_to_draft")
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.revert_confirm.read(cx).is_confirming() {
-                                            this.revert_confirm.update(cx, |t, cx| t.begin(cx));
-                                            return;
-                                        }
-                                        this.revert_confirm.update(cx, |t, cx| t.reset(cx));
-                                        let id = id_for_revert.clone();
-                                        this.app_store.update(cx, |s, cx| {
-                                            s.revert_collected_to_draft(&id, cx);
-                                        });
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        Button::new("pending-duplicate-draft-btn")
-                            .secondary()
-                            .small()
-                            .icon(Icon::new(YeziIcon::Copy).size(px(13.0)))
-                            .label(t(locale, "pending.duplicate_as_new_draft"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.handle_duplicate_as_draft(&entry_for_dup, window, cx);
-                            })),
-                    )
-                    .when(self.active_bucket == PendingBucket::Archived, |this| {
-                        this.child(
-                            Button::new("pending-archived-delete-btn")
-                                .danger()
-                                .small()
-                                .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
-                                .label(if delete_confirming {
-                                    t(locale, "pending.confirm_delete")
-                                } else {
-                                    t(locale, "pending.delete")
-                                })
-                                .tooltip(t(locale, "pending.delete_hint"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.delete_confirm.read(cx).is_confirming() {
-                                        this.delete_confirm.update(cx, |t, cx| t.begin(cx));
-                                        return;
-                                    }
-                                    this.delete_confirm.update(cx, |t, cx| t.reset(cx));
-                                    let id = id_for_delete.clone();
-                                    this.app_store.update(cx, |s, cx| {
-                                        s.delete_custom_app(&id, cx);
-                                    });
-                                })),
-                        )
-                    }),
+                    .when_some(actions_row, |this, row| this.child(row))
+                    .when_some(manual_box, |this, mbox| this.child(mbox)),
             )
             .into_any_element()
     }
@@ -700,15 +833,23 @@ impl Render for PendingView {
 
         let tabs = vec![
             SegmentedOption::new("draft", t(locale, "pending.groups.draft"))
+                .icon(YeziIcon::FilePlus2)
                 .count(buckets.filtered_counts.draft),
             SegmentedOption::new("to_submit", t(locale, "pending.groups.to_submit"))
+                .icon(YeziIcon::PackageCheck)
                 .count(buckets.filtered_counts.to_submit),
             SegmentedOption::new("submitted", t(locale, "pending.groups.submitted"))
+                .icon(YeziIcon::Send)
                 .count(buckets.filtered_counts.submitted),
             SegmentedOption::new("archived", t(locale, "pending.groups.archived"))
+                .icon(YeziIcon::Archive)
                 .count(buckets.filtered_counts.archived),
         ];
 
+        let total_all_entries = buckets.total_counts.draft
+            + buckets.total_counts.to_submit
+            + buckets.total_counts.submitted
+            + buckets.total_counts.archived;
         let total_for_active_bucket = match self.active_bucket {
             PendingBucket::Draft => buckets.total_counts.draft,
             PendingBucket::ToSubmit => buckets.total_counts.to_submit,
@@ -723,58 +864,28 @@ impl Render for PendingView {
             .selected_platforms
             .is_empty();
         let store_reset = self.app_store.clone();
-        let preview_item = if self.active_bucket == PendingBucket::Draft || self.is_new_draft_mode {
-            Some(self.draft_form.read(cx).current_item().clone())
-        } else {
-            selected_entry.as_ref().map(|e| e.item.clone())
-        };
-
         let weak_self = cx.entity().downgrade();
         let entries_owned = active_entries.to_vec();
 
-        let body: AnyElement = if active_entries.is_empty() && !self.is_new_draft_mode {
-            if platform_empty || total_for_active_bucket > 0 {
-                FilterEmptyState::new(
-                    "pending-reset-platform",
-                    t(locale, "pending.platform_empty_title"),
-                    t(locale, "pending.platform_empty_reset"),
-                    move |_, _, cx| {
-                        store_reset.update(cx, |s, cx| {
-                            s.reset_platform_filter(cx);
-                        });
-                    },
-                )
-                .icon(YeziIcon::Package)
-                .description(t(locale, "pending.platform_empty_desc"))
-                .into_any_element()
-            } else {
-                let empty_key = match self.active_bucket {
-                    PendingBucket::Draft => "pending.group_empty.draft.title",
-                    PendingBucket::ToSubmit => "pending.group_empty.to_submit.title",
-                    PendingBucket::Submitted => "pending.group_empty.submitted.title",
-                    PendingBucket::Archived => "pending.group_empty.archived.title",
-                };
-                let mut empty = EmptyState::new()
-                    .icon(YeziIcon::FilePlus)
-                    .title(t(locale, empty_key));
-                if self.active_bucket == PendingBucket::Draft {
-                    empty = empty.description(t(locale, "pending.empty_desc")).action(
-                        Button::new("pending-empty-new-draft")
-                            .primary()
-                            .small()
-                            .icon(Icon::new(YeziIcon::Plus).size(px(13.0)))
-                            .label(t(locale, "pending.new_draft"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_new_draft(window, cx);
-                            })),
-                    );
-                }
-                empty.into_any_element()
-            }
+        let body: AnyElement = if total_all_entries == 0 && !self.is_new_draft_mode {
+            FilterEmptyState::new(
+                "pending-empty-new-draft",
+                t(locale, "pending.empty_title"),
+                t(locale, "pending.new_draft"),
+                cx.listener(|this, _, window, cx| {
+                    this.start_new_draft(window, cx);
+                }),
+            )
+            .icon(YeziIcon::Inbox)
+            .icon_size(px(28.0))
+            .description(t(locale, "pending.empty_desc"))
+            .into_any_element()
         } else {
             let list_col = render_pending_list_column(
                 &entries_owned,
                 self.active_bucket,
+                total_for_active_bucket,
+                platform_empty,
                 selected_entry.as_ref().map(|e| e.id.as_str()),
                 locale,
                 &theme,
@@ -789,31 +900,19 @@ impl Render for PendingView {
                         }
                     }
                 },
-                {
-                    let weak = weak_self.clone();
-                    move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.start_new_draft(window, cx);
-                        });
-                    }
+                move |_, _, cx| {
+                    store_reset.update(cx, |s, cx| {
+                        s.reset_platform_filter(cx);
+                    });
                 },
             );
 
-            let detail_pane: AnyElement =
-                if self.is_new_draft_mode || self.active_bucket == PendingBucket::Draft {
-                    self.draft_form.clone().into_any_element()
-                } else if let Some(ref entry) = selected_entry {
-                    self.render_non_draft_workbench(entry, locale, &theme, cx)
-                } else {
-                    EmptyState::new()
-                        .icon(YeziIcon::FilePlus)
-                        .title(t(locale, "pending.pick_hint_title"))
-                        .into_any_element()
-                };
-
-            let preview_pane = preview_item.map(|item| {
+            let right_pane: AnyElement = if self.is_new_draft_mode
+                || (self.active_bucket == PendingBucket::Draft && selected_entry.is_some())
+            {
+                let item = self.draft_form.read(cx).current_item().clone();
                 let weak = weak_self.clone();
-                render_pending_preview_lane(
+                let preview_lane = render_pending_preview_lane(
                     &item,
                     self.preview_collapsed,
                     locale,
@@ -824,53 +923,93 @@ impl Render for PendingView {
                             cx.notify();
                         });
                     },
-                )
-            });
+                );
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(preview_lane)
+                    .child(self.draft_form.clone())
+                    .into_any_element()
+            } else if let Some(ref entry) = selected_entry {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_non_draft_workbench(entry, locale, &theme, cx))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        FilterEmptyState::new(
+                            "pending-pick-new-draft",
+                            t(locale, "pending.pick_hint_title"),
+                            t(locale, "pending.new_draft"),
+                            cx.listener(|this, _, window, cx| {
+                                this.start_new_draft(window, cx);
+                            }),
+                        )
+                        .icon(YeziIcon::PencilLine)
+                        .icon_size(px(24.0))
+                        .variant(FilterEmptyVariant::Secondary),
+                    )
+                    .into_any_element()
+            };
 
             h_flex()
                 .w_full()
                 .items_start()
                 .gap(px(16.0))
                 .child(list_col)
-                .child(detail_pane)
-                .when_some(preview_pane, |this, lane| this.child(lane))
+                .child(right_pane)
                 .into_any_element()
         };
 
         v_flex()
             .id("pending-view")
             .w_full()
-            .gap(px(16.0))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .justify_between()
-                    .pb(px(8.0))
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
+                    .gap(px(8.0))
+                    .mb(px(12.0))
                     .child(
-                        SegmentedControl::new(
-                            "pending-group-tabs",
-                            match self.active_bucket {
-                                PendingBucket::Draft => "draft",
-                                PendingBucket::ToSubmit => "to_submit",
-                                PendingBucket::Submitted => "submitted",
-                                PendingBucket::Archived => "archived",
-                            },
-                            tabs,
-                            cx.listener(|this, key: &&str, window, cx| {
-                                let next = match *key {
-                                    "to_submit" => PendingBucket::ToSubmit,
-                                    "submitted" => PendingBucket::Submitted,
-                                    "archived" => PendingBucket::Archived,
-                                    _ => PendingBucket::Draft,
-                                };
-                                this.select_bucket(next, window, cx);
-                            }),
-                        )
-                        .size(SegmentedSize::Compact),
+                        Icon::new(YeziIcon::Inbox)
+                            .size(px(18.0))
+                            .text_color(palette.text_primary),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.typography.lg)
+                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(t(locale, "pending.title").to_string()),
                     ),
+            )
+            .child(
+                div().mb(px(12.0)).child(
+                    SegmentedControl::new(
+                        "pending-group-tabs",
+                        match self.active_bucket {
+                            PendingBucket::Draft => "draft",
+                            PendingBucket::ToSubmit => "to_submit",
+                            PendingBucket::Submitted => "submitted",
+                            PendingBucket::Archived => "archived",
+                        },
+                        tabs,
+                        cx.listener(|this, key: &&str, window, cx| {
+                            let next = match *key {
+                                "to_submit" => PendingBucket::ToSubmit,
+                                "submitted" => PendingBucket::Submitted,
+                                "archived" => PendingBucket::Archived,
+                                _ => PendingBucket::Draft,
+                            };
+                            this.select_bucket(next, window, cx);
+                        }),
+                    )
+                    .size(SegmentedSize::Default),
+                ),
             )
             .child(body)
     }

@@ -1,12 +1,14 @@
-//! `LaunchpadDiscussionModal` 的渲染层。
+//! `LaunchpadDiscussionModal` 的渲染层（1:1 对齐 Tauri `LaunchpadDiscussionModal.tsx` 与 `DiscussionComposer.tsx`）。
 
 use super::*;
 
-/// 评论卡片渲染上下文（层级、写权限与 Markdown 资源）。
+/// 评论渲染上下文（层级、写权限、Maker 标识与 Markdown 资源）。
 pub struct CommentCardContext<'a> {
     pub is_reply: bool,
     pub can_write: bool,
     pub locked: bool,
+    pub maker_login: Option<&'a str>,
+    pub now_secs: i64,
     pub repo_ctx: &'a MarkdownRepoContext,
     pub asset_cache: Option<&'a Entity<AssetImageCache>>,
 }
@@ -20,7 +22,9 @@ impl LaunchpadDiscussionModal {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = &YeziTheme::global(cx).palette;
+        let locale = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
         let picker_open = self.open_reaction_for.as_deref() == Some(subject_id);
         let busy = self.reacting_subjects.contains(subject_id);
         let sid_trigger = subject_id.to_string();
@@ -28,31 +32,8 @@ impl LaunchpadDiscussionModal {
         h_flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(4.0))
             .when(!locked, |row| {
-                row.child(
-                    Button::new(SharedString::from(format!("lp-react-trig-{subject_id}")))
-                        .secondary()
-                        .xsmall()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::SmilePlus).size(px(13.0)))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !can_write {
-                                this.nudge_login(cx);
-                                return;
-                            }
-                            this.open_reaction_for =
-                                if this.open_reaction_for.as_deref() == Some(&sid_trigger) {
-                                    None
-                                } else {
-                                    Some(sid_trigger.clone())
-                                };
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(picker_open && !locked, |row| {
                 let opts: Vec<AnyElement> = REACTIONS
                     .iter()
                     .enumerate()
@@ -63,58 +44,144 @@ impl LaunchpadDiscussionModal {
                             .is_some_and(|g| g.viewer_has_reacted);
                         let sid_opt = subject_id.to_string();
                         let name_s = *name;
-                        Button::new(SharedString::from(format!("lp-ropt-{subject_id}-{rix}")))
-                            .when(reacted, |b| b.primary())
-                            .when(!reacted, |b| b.ghost())
-                            .xsmall()
-                            .compact()
-                            .label(*emoji)
+                        h_flex()
+                            .id(SharedString::from(format!("lp-ropt-{subject_id}-{rix}")))
+                            .size(px(26.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radii.sm)
+                            .bg(if reacted {
+                                palette.brand_subtle
+                            } else {
+                                transparent_black()
+                            })
+                            .cursor_pointer()
+                            .hover(|h| h.bg(palette.bg_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_reaction(sid_opt.clone(), name_s, reacted, cx);
                             }))
+                            .child(*emoji)
                             .into_any_element()
                     })
                     .collect();
+
                 row.child(
-                    h_flex()
-                        .p(px(4.0))
-                        .gap(px(2.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(palette.border_default)
-                        .bg(palette.bg_card)
-                        .children(opts),
+                    div()
+                        .relative()
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("lp-react-trig-{subject_id}")))
+                                .size(px(24.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .text_color(palette.text_tertiary)
+                                .when(busy, |d| d.opacity(0.45).cursor_default())
+                                .when(!busy, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|h| {
+                                            h.bg(palette.bg_hover)
+                                                .border_color(palette.border_default)
+                                                .text_color(palette.text_primary)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !can_write {
+                                                this.nudge_login(cx);
+                                                return;
+                                            }
+                                            this.open_reaction_for =
+                                                if this.open_reaction_for.as_deref()
+                                                    == Some(&sid_trigger)
+                                                {
+                                                    None
+                                                } else {
+                                                    Some(sid_trigger.clone())
+                                                };
+                                            cx.notify();
+                                        }))
+                                })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(SharedString::from(t(
+                                        locale,
+                                        "launchpad.add_reaction",
+                                    )))
+                                    .build(window, cx)
+                                })
+                                .child(Icon::new(YeziIcon::SmilePlus).size(px(13.0))),
+                        )
+                        .when(picker_open, |wrap| {
+                            wrap.child(
+                                h_flex()
+                                    .absolute()
+                                    .bottom(px(28.0))
+                                    .left_0()
+                                    .p(px(4.0))
+                                    .gap(px(2.0))
+                                    .rounded(theme.radii.md)
+                                    .border_1()
+                                    .border_color(palette.border_default)
+                                    .bg(palette.bg_card)
+                                    .shadow_md()
+                                    .children(opts),
+                            )
+                        }),
                 )
             })
             .children(groups.iter().filter(|g| g.count > 0).map(|g| {
                 let sid_pill = subject_id.to_string();
                 let content_s = g.content.clone();
                 let reacted = g.viewer_has_reacted;
-                Button::new(SharedString::from(format!(
-                    "lp-rpill-{subject_id}-{}",
-                    g.content
-                )))
-                .when(reacted, |b| b.primary())
-                .when(!reacted, |b| b.secondary())
-                .xsmall()
-                .compact()
-                .disabled(locked || busy)
-                .label(SharedString::from(format!(
-                    "{} {}",
-                    reaction_emoji(&g.content),
-                    g.count
-                )))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_reaction(sid_pill.clone(), &content_s, reacted, cx);
-                }))
+                let disabled = locked || busy;
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "lp-rpill-{subject_id}-{}",
+                        g.content
+                    )))
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .gap(px(4.0))
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if reacted {
+                        palette.border_nav_active
+                    } else {
+                        palette.border_subtle
+                    })
+                    .bg(if reacted {
+                        palette.brand_subtle
+                    } else {
+                        transparent_black()
+                    })
+                    .text_size(theme.typography.xs)
+                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .text_color(if reacted {
+                        palette.brand_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .font_features(crate::components::count_badge::tabular_nums())
+                    .when(disabled, |d| d.opacity(0.55).cursor_default())
+                    .when(!disabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|h| h.bg(palette.bg_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_reaction(sid_pill.clone(), &content_s, reacted, cx);
+                            }))
+                    })
+                    .child(reaction_emoji(&g.content))
+                    .child(g.count.to_string())
             }))
             .into_any_element()
     }
 
-    fn render_comment_card(
+    fn render_comment_row(
         &self,
         comment: &LaunchpadDiscussionComment,
         thread_id: &str,
+        is_first: bool,
         state: CommentCardContext<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -122,6 +189,8 @@ impl LaunchpadDiscussionModal {
             is_reply,
             can_write,
             locked,
+            maker_login,
+            now_secs,
             repo_ctx,
             asset_cache,
         } = state;
@@ -134,24 +203,37 @@ impl LaunchpadDiscussionModal {
             .as_ref()
             .map(|a| a.login.clone())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "ghost".to_string());
+            .unwrap_or_else(|| t(locale, "launchpad.ghost_user").to_string());
+        let raw_login = comment
+            .author
+            .as_ref()
+            .map(|a| a.login.clone())
+            .filter(|s| !s.is_empty());
+        let is_maker = raw_login
+            .as_deref()
+            .zip(maker_login)
+            .is_some_and(|(a, m)| a.eq_ignore_ascii_case(m));
         let avatar_url = comment
             .author
             .as_ref()
             .map(|a| a.avatar_url.clone())
             .unwrap_or_default();
-        let login_open = login.clone();
+        let avatar_size = if is_reply { px(24.0) } else { px(32.0) };
+
         let cid_vote = comment.id.clone();
         let voting = self.voting_comments.contains(&comment.id);
         let upvoted = comment.viewer_has_upvoted;
         let thread_owned = thread_id.to_string();
-        let reply_login = login.clone();
+        let reply_login = raw_login.clone().unwrap_or_default();
+        let rel_time = format_relative_push_time(Some(&comment.created_at), locale, now_secs)
+            .unwrap_or_else(|| comment.created_at.chars().take(10).collect());
 
         let md = MarkdownView::new(
             SharedString::from(format!("lp-cmt-md-{}", comment.id)),
             self.documents[&comment.id].clone(),
         )
         .repo_context(repo_ctx.clone())
+        .compact(true)
         .when_some(asset_cache.cloned(), |v, cache| v.asset_cache(cache))
         .scrollable(false);
 
@@ -165,14 +247,18 @@ impl LaunchpadDiscussionModal {
         let nested_ui: Vec<AnyElement> = comment
             .replies
             .iter()
-            .map(|rep| {
-                self.render_comment_card(
+            .enumerate()
+            .map(|(rix, rep)| {
+                self.render_comment_row(
                     rep,
                     thread_id,
+                    rix == 0,
                     CommentCardContext {
                         is_reply: true,
                         can_write,
                         locked,
+                        maker_login,
+                        now_secs,
                         repo_ctx,
                         asset_cache,
                     },
@@ -181,116 +267,179 @@ impl LaunchpadDiscussionModal {
             })
             .collect();
 
-        v_flex()
-            .w_full()
-            .p(px(12.0))
-            .gap(px(8.0))
-            .rounded(theme.radii.md)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(if is_reply {
-                palette.bg_canvas
-            } else {
-                palette.bg_card
+        let avatar_login = raw_login.clone();
+        let author_login = raw_login.clone();
+        let avatar_el = div()
+            .id(SharedString::from(format!("lp-cmt-av-{}", comment.id)))
+            .flex_shrink_0()
+            .when_some(avatar_login, |d, l| {
+                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_developer(l.clone(), cx);
+                }))
             })
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
+                CachedAvatar::new(login.clone(), avatar_size)
+                    .maybe_src_url((!avatar_url.is_empty()).then_some(avatar_url.as_str())),
+            );
+
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(8.0))
+            .when(is_reply, |d| d.pt(px(8.0)).pb(px(4.0)).px(px(4.0)))
+            .when(!is_reply, |d| d.p(px(8.0)))
+            .when(!is_reply && !is_first, |d| {
+                d.border_t_1().border_color(palette.border_subtle)
+            })
+            .child(avatar_el)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         h_flex()
+                            .w_full()
                             .items_center()
-                            .gap(px(8.0))
-                            .child(CachedAvatar::new(login.clone(), px(22.0)).maybe_src_url(
-                                (!avatar_url.is_empty()).then_some(avatar_url.as_str()),
-                            ))
+                            .gap(px(6.0))
+                            .mb(px(2.0))
+                            .text_size(theme.typography.xs)
                             .child(
-                                Button::new(SharedString::from(format!(
-                                    "lp-cmt-author-{}",
-                                    comment.id
-                                )))
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .label(SharedString::from(format!("@{login}")))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.open_developer(login_open.clone(), cx);
-                                    },
-                                )),
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "lp-cmt-author-{}",
+                                        comment.id
+                                    )))
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .when_some(author_login, |d, l| {
+                                        d.cursor_pointer()
+                                            .hover(|h| h.underline())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_developer(l.clone(), cx);
+                                            }))
+                                    })
+                                    .child(format!("@{login}")),
                             )
-                            .when(!comment.author_association.is_empty(), |r| {
-                                r.child(StatusTag::new(comment.author_association.clone()))
+                            .when(is_maker, |r| {
+                                r.child(StatusTag::new(t(locale, "launchpad.maker_tag")).brand_accent())
+                            })
+                            .child(div().text_color(palette.text_tertiary).child(rel_time)),
+                    )
+                    .child(md)
+                    .child(
+                        // 操作顺序（对齐 Tauri）：顶层 Upvote → Reactions → Reply
+                        h_flex()
+                            .w_full()
+                            .mt(px(6.0))
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.0))
+                            .when(!is_reply, |row| {
+                                row.child(
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "lp-cmt-up-{}",
+                                            comment.id
+                                        )))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .gap(px(3.0))
+                                        .items_center()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(if upvoted {
+                                            palette.border_nav_active
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .bg(if upvoted {
+                                            palette.brand_subtle
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .text_size(theme.typography.xs)
+                                        .font_weight(FONT_WEIGHT_MEDIUM)
+                                        .text_color(if upvoted {
+                                            palette.brand_primary
+                                        } else {
+                                            palette.text_tertiary
+                                        })
+                                        .font_features(
+                                            crate::components::count_badge::tabular_nums(),
+                                        )
+                                        .when(voting, |d| d.opacity(0.5).cursor_default())
+                                        .when(!voting, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|h| {
+                                                    h.bg(palette.bg_hover)
+                                                        .border_color(palette.border_subtle)
+                                                        .text_color(palette.text_primary)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_comment_upvote(
+                                                        cid_vote.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                        })
+                                        .child(Icon::new(YeziIcon::ArrowBigUp).size(px(14.0)))
+                                        .child(comment.upvote_count.to_string()),
+                                )
+                            })
+                            .child(reactions_strip)
+                            .when(can_write && !locked, |row| {
+                                row.child(
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "lp-cmt-reply-{}",
+                                            comment.id
+                                        )))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .gap(px(4.0))
+                                        .items_center()
+                                        .rounded_full()
+                                        .text_size(theme.typography.xs)
+                                        .font_weight(FONT_WEIGHT_MEDIUM)
+                                        .text_color(palette.text_tertiary)
+                                        .cursor_pointer()
+                                        .hover(|h| {
+                                            h.bg(palette.bg_hover).text_color(palette.text_primary)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.reply_to = Some(ReplyTarget {
+                                                thread_id: thread_owned.clone(),
+                                                target_login: reply_login.clone(),
+                                            });
+                                            if is_reply && !reply_login.is_empty() {
+                                                let prefix = format!("@{reply_login} ");
+                                                if this.draft_text.trim().is_empty() {
+                                                    this.draft_text = prefix.clone();
+                                                    this.composer_input.update(cx, |st, cx| {
+                                                        st.set_value(prefix, window, cx);
+                                                    });
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(Icon::new(YeziIcon::Reply).size(px(13.0)))
+                                        .child(t(locale, "launchpad.reply")),
+                                )
                             }),
                     )
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .text_color(palette.text_tertiary)
-                            .child(comment.created_at.chars().take(10).collect::<String>()),
-                    ),
-            )
-            .child(md)
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new(SharedString::from(format!("lp-cmt-up-{}", comment.id)))
-                            .when(upvoted, |b| b.primary())
-                            .when(!upvoted, |b| b.secondary())
-                            .xsmall()
-                            .compact()
-                            .disabled(voting)
-                            .icon(Icon::new(YeziIcon::ArrowBigUp).size(px(13.0)))
-                            .label(SharedString::from(comment.upvote_count.to_string()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_comment_upvote(cid_vote.clone(), cx);
-                            })),
-                    )
-                    .when(can_write && !locked, |row| {
-                        row.child(
-                            Button::new(SharedString::from(format!("lp-cmt-reply-{}", comment.id)))
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .icon(Icon::new(YeziIcon::Reply).size(px(12.0)))
-                                .label(SharedString::from(t(locale, "launchpad.reply")))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.reply_to = Some(ReplyTarget {
-                                        thread_id: thread_owned.clone(),
-                                        target_login: reply_login.clone(),
-                                    });
-                                    if is_reply && !reply_login.is_empty() {
-                                        let prefix = format!("@{reply_login} ");
-                                        if this.draft_text.trim().is_empty() {
-                                            this.draft_text = prefix.clone();
-                                            this.composer_input.update(cx, |st, cx| {
-                                                st.set_value(prefix, window, cx);
-                                            });
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
+                    .when(!nested_ui.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .mt(px(6.0))
+                                .pl(px(12.0))
+                                .border_l_2()
+                                .border_color(palette.border_subtle)
+                                .gap(px(2.0))
+                                .children(nested_ui),
                         )
-                    })
-                    .child(reactions_strip),
+                    }),
             )
-            .when(!nested_ui.is_empty(), |col| {
-                col.child(
-                    v_flex()
-                        .w_full()
-                        .pl(px(16.0))
-                        .border_l_2()
-                        .border_color(palette.border_subtle)
-                        .gap(px(8.0))
-                        .children(nested_ui),
-                )
-            })
             .into_any_element()
     }
 }
@@ -301,108 +450,403 @@ impl Render for LaunchpadDiscussionModal {
         let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
 
-        let oauth = self.app_store.read(cx).library.oauth_user.clone();
-        let logged_in = oauth.as_ref().is_some_and(|u| !u.is_expired);
+        let store_snap = self.app_store.read(cx);
+        let oauth = store_snap.library.oauth_user.clone();
+        let icon_store = store_snap.icon_store();
+        let catalog_summary = self
+            .app_id
+            .as_deref()
+            .and_then(|id| store_snap.catalog.find_by_id(id))
+            .cloned();
         let can_write = self.can_write(cx);
-        let readonly_anon = !logged_in
-            || self
-                .detail
-                .as_ref()
-                .is_some_and(|d| d.auth_required_for_write);
         let asset_cache = AssetImageCache::try_global(cx);
         let repo_ctx = self.markdown_repo_context();
+        let now_secs = crate::utils::time::now_epoch_secs();
 
-        let title_str = self
-            .detail
-            .as_ref()
-            .map(|d| d.title.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{} #{}", self.discussion_repo, self.discussion_number));
+        let fallback_web_url = format!(
+            "https://github.com/{}/discussions/{}",
+            self.discussion_repo, self.discussion_number
+        );
         let web_url = self
             .detail
             .as_ref()
             .map(|d| d.url.clone())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_web_url);
 
+        // Hero 元数据解析：优先 LaunchpadEntry，其次 catalog_summary / detail
+        let display_name = self
+            .entry
+            .as_ref()
+            .map(|e| e.summary.core.name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| catalog_summary.as_ref().map(|s| s.core.name.clone()))
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .map(|d| d.title.clone())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| format!("{} #{}", self.discussion_repo, self.discussion_number));
+
+        let badge_variant = self
+            .entry
+            .as_ref()
+            .and_then(|e| {
+                resolve_verified_badge_variant(
+                    e.summary.core.is_verified,
+                    e.summary.core.source.as_deref(),
+                    e.summary.core.status.as_deref(),
+                )
+            })
+            .or_else(|| {
+                catalog_summary.as_ref().and_then(|s| {
+                    resolve_verified_badge_variant(
+                        s.core.is_verified,
+                        s.core.source.as_deref(),
+                        s.core.status.as_deref(),
+                    )
+                })
+            });
+
+        let is_spotlight = self.entry.as_ref().is_some_and(|e| e.is_pinned);
+        let maker_login = self
+            .entry
+            .as_ref()
+            .map(|e| e.maker.login.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .and_then(|d| d.author.as_ref().map(|a| a.login.clone()))
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let maker_avatar = self
+            .entry
+            .as_ref()
+            .map(|e| e.maker.avatar_url.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .and_then(|d| d.author.as_ref().map(|a| a.avatar_url.clone()))
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let launched_label = self
+            .entry
+            .as_ref()
+            .and_then(|e| format_relative_push_time(Some(&e.launched_at), locale, now_secs))
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .and_then(|d| format_relative_push_time(Some(&d.created_at), locale, now_secs))
+            });
+        let category_label = self
+            .entry
+            .as_ref()
+            .filter(|e| !e.summary.core.category.trim().is_empty())
+            .map(|e| {
+                localized_category_label(
+                    &e.summary.core.category,
+                    &e.summary.core.category_name,
+                    locale,
+                )
+            })
+            .or_else(|| {
+                catalog_summary
+                    .as_ref()
+                    .filter(|s| !s.core.category.trim().is_empty())
+                    .map(|s| localized_category_label(&s.core.category, &s.core.category_name, locale))
+            });
+        let maker_note = self
+            .entry
+            .as_ref()
+            .map(|e| resolve_maker_note(e, locale))
+            .filter(|s| !s.trim().is_empty());
+
+        let is_github_app = self
+            .entry
+            .as_ref()
+            .map(|e| {
+                e.summary
+                    .core
+                    .forge
+                    .as_deref()
+                    .unwrap_or("github")
+                    .eq_ignore_ascii_case("github")
+            })
+            .unwrap_or(true)
+            && self.app_id.is_some();
+
+        let topic_upvoted = self.detail.as_ref().is_some_and(|d| d.viewer_has_upvoted);
+        let topic_upvote_count = self
+            .detail
+            .as_ref()
+            .map(|d| d.upvote_count)
+            .or_else(|| self.entry.as_ref().map(|e| e.discussion_upvotes))
+            .unwrap_or(0);
+
+        let mut hero_icon = AppIconFrame::new(display_name.clone())
+            .id("lp-disc-hero-icon")
+            .size(AppIconFrameSize::Lg);
+        if let Some(id) = self.app_id.as_ref() {
+            hero_icon = hero_icon.app_id(id.clone());
+        }
+        if let Some(store) = icon_store {
+            hero_icon = hero_icon.icon_store(store);
+        }
+        if let Some(url) = self
+            .entry
+            .as_ref()
+            .map(|e| e.summary.core.icon.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                catalog_summary
+                    .as_ref()
+                    .map(|s| s.core.icon.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+        {
+            hero_icon = hero_icon.remote_url_hint(url.to_string());
+        }
+
+        let web_url_hdr = web_url.clone();
+        // 3 列 Hero 顶栏（对齐 Tauri .launchpad-dm-header）
         let header = h_flex()
             .w_full()
-            .px(px(24.0))
-            .pt(px(16.0))
-            .pb(px(12.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
+            .px(px(20.0))
+            .py(px(16.0))
+            .gap(px(16.0))
+            .items_start()
+            .bg(palette.bg_card)
+            .child(hero_icon)
             .child(
-                h_flex()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(8.0))
+                    .gap(px(4.0))
                     .child(
-                        Icon::new(YeziIcon::MessageSquare)
-                            .size(px(18.0))
-                            .text_color(palette.brand_primary),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(theme.typography.xl)
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(display_name),
+                            )
+                            .when_some(badge_variant, |r, v| {
+                                r.child(VerifiedBadge::new(v).size(VerifiedBadgeSize::Sm))
+                            })
+                            .when(is_spotlight, |r| {
+                                r.child(
+                                    StatusTag::new(t(locale, "launchpad.spotlight_tag"))
+                                        .brand_accent(),
+                                )
+                            }),
                     )
                     .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .truncate()
-                            .child(title_str),
+                        h_flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(4.0))
+                            .text_size(theme.typography.xs)
+                            .text_color(palette.text_tertiary)
+                            .when_some(maker_login.clone(), |r, login| {
+                                let av = maker_avatar.clone();
+                                let open_login = login.clone();
+                                r.child(
+                                    h_flex()
+                                        .id("lp-disc-maker-link")
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_color(palette.text_secondary)
+                                        .cursor_pointer()
+                                        .hover(|h| h.text_color(palette.text_primary).underline())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_developer(open_login.clone(), cx);
+                                        }))
+                                        .child(
+                                            CachedAvatar::new(login.clone(), px(18.0))
+                                                .maybe_src_url(av.as_deref()),
+                                        )
+                                        .child(format!("@{login}")),
+                                )
+                            })
+                            .when_some(launched_label, |r, ts| r.child("·").child(ts))
+                            .when_some(category_label, |r, cat| r.child("·").child(cat)),
+                    )
+                    .when_some(maker_note, |col, note| {
+                        col.child(
+                            div()
+                                .mt(px(4.0))
+                                .text_size(theme.typography.sm)
+                                .line_height(relative(1.5))
+                                .line_clamp(2)
+                                .overflow_hidden()
+                                .text_color(palette.text_secondary)
+                                .child(note),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .mt(px(8.0))
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(self.app_id.is_some(), |r| {
+                                r.child(
+                                    Button::new("lp-disc-open-detail")
+                                        .secondary()
+                                        .small()
+                                        .h(px(28.0))
+                                        .label(SharedString::from(t(
+                                            locale,
+                                            "launchpad.view_app_detail",
+                                        )))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_app_detail(cx);
+                                        })),
+                                )
+                            })
+                            .when(is_github_app, |r| {
+                                r.child(
+                                    Button::new("lp-disc-star-btn")
+                                        .secondary()
+                                        .small()
+                                        .h(px(28.0))
+                                        .disabled(self.is_starring)
+                                        .icon(
+                                            Icon::new(if self.is_starred {
+                                                YeziIcon::StarFill
+                                            } else {
+                                                YeziIcon::Star
+                                            })
+                                            .size(px(12.0))
+                                            .text_color(if self.is_starred {
+                                                palette.accent_star
+                                            } else {
+                                                palette.text_secondary
+                                            }),
+                                        )
+                                        .label("Star")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_app_star(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("lp-disc-open-web")
+                                    .secondary()
+                                    .small()
+                                    .h(px(28.0))
+                                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                                    .label(SharedString::from(t(
+                                        locale,
+                                        "launchpad.open_on_github",
+                                    )))
+                                    .on_click(move |_, _, cx| {
+                                        crate::utils::external::open_external_url(&web_url_hdr, cx);
+                                    }),
+                            ),
                     ),
             )
             .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .when(self.app_id.is_some(), |r| {
-                        r.child(
-                            Button::new("lp-disc-open-detail")
-                                .secondary()
-                                .xsmall()
-                                .icon(Icon::new(YeziIcon::AppWindow).size(px(12.0)))
-                                .label(SharedString::from(t(locale, "app.view_details")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_app_detail(cx);
-                                })),
-                        )
-                    })
-                    .when_some(web_url.clone(), |r, url| {
-                        r.child(
-                            Button::new("lp-disc-open-web")
-                                .secondary()
-                                .xsmall()
-                                .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                .label(SharedString::from(t(locale, "launchpad.open_on_github")))
-                                .on_click(move |_, _, cx| {
-                                    crate::utils::external::open_external_url(&url, cx);
-                                }),
-                        )
-                    })
+                v_flex()
+                    .flex_shrink_0()
+                    .items_end()
+                    .gap(px(8.0))
                     .child(
-                        Button::new("lp-disc-refresh")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .disabled(self.loading || self.refreshing)
-                            .icon(Icon::new(YeziIcon::RefreshCw).size(px(13.0)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_discussion(true, cx);
-                            })),
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                modal_icon_button(
+                                    "lp-disc-refresh",
+                                    if self.refreshing {
+                                        YeziIcon::LoaderCircle
+                                    } else {
+                                        YeziIcon::RefreshCw
+                                    },
+                                    palette.text_secondary,
+                                    self.loading || self.refreshing,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.loading && !this.refreshing {
+                                        this.load_discussion(true, cx);
+                                    }
+                                })),
+                            )
+                            .child(
+                                modal_icon_button(
+                                    "lp-disc-close",
+                                    YeziIcon::X,
+                                    palette.text_secondary,
+                                    false,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close(cx);
+                                })),
+                            ),
                     )
                     .child(
-                        Button::new("lp-disc-close")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close(cx);
-                            })),
+                        // 56×58px 竖向顶帖卡片（对齐 Tauri .launchpad-vote-box）
+                        v_flex()
+                            .id("lp-topic-upvote-btn")
+                            .w(px(56.0))
+                            .h(px(58.0))
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .rounded(theme.radii.md)
+                            .border_1()
+                            .border_color(if topic_upvoted {
+                                palette.border_nav_active
+                            } else {
+                                palette.border_subtle
+                            })
+                            .bg(if topic_upvoted {
+                                palette.brand_subtle
+                            } else {
+                                palette.bg_card
+                            })
+                            .text_color(if topic_upvoted {
+                                palette.brand_primary
+                            } else {
+                                palette.text_secondary
+                            })
+                            .when(self.upvoting_topic, |d| d.opacity(0.55).cursor_default())
+                            .when(!self.upvoting_topic, |d| {
+                                d.cursor_pointer()
+                                    .hover(|h| {
+                                        h.bg(if topic_upvoted {
+                                            palette.brand_subtle
+                                        } else {
+                                            palette.bg_hover
+                                        })
+                                        .border_color(if topic_upvoted {
+                                            palette.border_nav_active
+                                        } else {
+                                            palette.border_default
+                                        })
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_topic_upvote(cx);
+                                    }))
+                            })
+                            .child(Icon::new(YeziIcon::ArrowBigUp).size(px(20.0)))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.md)
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .font_features(crate::components::count_badge::tabular_nums())
+                                    .child(topic_upvote_count.to_string()),
+                            ),
                     ),
             )
             .into_any_element();
@@ -413,34 +857,53 @@ impl Render for LaunchpadDiscussionModal {
                 .p(px(20.0))
                 .gap(px(12.0))
                 .child(skeleton_box(px(320.0).into(), px(22.0).into(), cx))
-                .child(skeleton_box(px(520.0).into(), px(100.0).into(), cx))
-                .child(skeleton_box(px(520.0).into(), px(80.0).into(), cx))
+                .child(skeleton_box(relative(1.0).into(), px(100.0).into(), cx))
+                .child(skeleton_box(relative(1.0).into(), px(80.0).into(), cx))
                 .into_any_element()
         } else if let Some(err) = self.error.clone() {
+            let err_url = web_url.clone();
             div()
                 .w_full()
                 .p(px(20.0))
-                .child(StatusBanner::new(NoticeTone::Error, err))
+                .child(
+                    StatusBanner::new(NoticeTone::Error, err).action(
+                        Button::new("lp-disc-err-github")
+                            .secondary()
+                            .small()
+                            .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                            .label(SharedString::from(t(locale, "launchpad.open_on_github")))
+                            .on_click(move |_, _, cx| {
+                                crate::utils::external::open_external_url(&err_url, cx);
+                            }),
+                    ),
+                )
                 .into_any_element()
         } else if let Some(detail) = self.detail.as_ref() {
-            let topic_upvoted = detail.viewer_has_upvoted;
             let locked = detail.locked;
+            let post_has_body = !detail.body.trim().is_empty();
+            let post_time = format_relative_push_time(Some(&detail.created_at), locale, now_secs)
+                .unwrap_or_else(|| detail.created_at.chars().take(10).collect());
             let topic_md = MarkdownView::new("lp-topic-body", self.documents[&detail.id].clone())
                 .repo_context(repo_ctx.clone())
+                .compact(true)
                 .when_some(asset_cache.clone(), |v, c| v.asset_cache(c))
                 .scrollable(false);
 
             let comments_ui: Vec<AnyElement> = detail
                 .comments
                 .iter()
-                .map(|c| {
-                    self.render_comment_card(
+                .enumerate()
+                .map(|(ix, c)| {
+                    self.render_comment_row(
                         c,
                         &c.id,
+                        ix == 0,
                         CommentCardContext {
                             is_reply: false,
                             can_write,
                             locked,
+                            maker_login: maker_login.as_deref(),
+                            now_secs,
                             repo_ctx: &repo_ctx,
                             asset_cache: asset_cache.as_ref(),
                         },
@@ -449,110 +912,154 @@ impl Render for LaunchpadDiscussionModal {
                 })
                 .collect();
 
+            let post_url = web_url.clone();
             v_flex()
                 .w_full()
                 .p(px(20.0))
                 .gap(px(16.0))
-                .when(readonly_anon, |col| {
-                    col.child(
-                        StatusBanner::new(NoticeTone::Info, t(locale, "launchpad.login_bar"))
-                            .action(
-                                Button::new("lp-disc-login-cta")
-                                    .primary()
-                                    .xsmall()
-                                    .icon(Icon::new(YeziIcon::LogIn).size(px(12.0)))
-                                    .label(SharedString::from(t(locale, "launchpad.go_login")))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_account_settings(cx);
-                                    })),
-                            ),
-                    )
-                })
                 .child(
                     v_flex()
                         .w_full()
-                        .p(px(14.0))
-                        .gap(px(10.0))
-                        .rounded(theme.radii.md)
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .rounded(theme.radii.lg)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .child(topic_md)
                         .child(
                             h_flex()
                                 .w_full()
-                                .flex_wrap()
                                 .items_center()
-                                .gap(px(8.0))
+                                .justify_between()
+                                .mb(px(8.0))
+                                .text_size(theme.typography.xs)
+                                .text_color(palette.text_tertiary)
                                 .child(
-                                    Button::new("lp-topic-upvote-btn")
-                                        .when(topic_upvoted, |b| b.primary())
-                                        .when(!topic_upvoted, |b| b.secondary())
-                                        .small()
-                                        .compact()
-                                        .disabled(self.upvoting_topic)
-                                        .icon(Icon::new(YeziIcon::ArrowBigUp).size(px(14.0)))
-                                        .label(SharedString::from(detail.upvote_count.to_string()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_topic_upvote(cx);
-                                        })),
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(Icon::new(YeziIcon::MessageSquare).size(px(14.0)))
+                                        .child(
+                                            div()
+                                                .font_weight(FONT_WEIGHT_MEDIUM)
+                                                .text_color(palette.text_secondary)
+                                                .child(t(locale, "launchpad.post_title")),
+                                        ),
                                 )
-                                .child(self.render_reaction_strip(
-                                    &detail.id,
-                                    &detail.reaction_groups,
-                                    can_write,
-                                    locked,
-                                    cx,
-                                )),
+                                .child(post_time),
+                        )
+                        .child(if post_has_body {
+                            topic_md.into_any_element()
+                        } else {
+                            h_flex()
+                                .w_full()
+                                .py(px(8.0))
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.sm)
+                                        .text_color(palette.text_tertiary)
+                                        .child(t(locale, "launchpad.read_on_github_hint")),
+                                )
+                                .child(
+                                    Button::new("lp-post-empty-github")
+                                        .secondary()
+                                        .small()
+                                        .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                                        .label(SharedString::from(t(
+                                            locale,
+                                            "launchpad.open_on_github",
+                                        )))
+                                        .on_click(move |_, _, cx| {
+                                            crate::utils::external::open_external_url(
+                                                &post_url, cx,
+                                            );
+                                        }),
+                                )
+                                .into_any_element()
+                        })
+                        .child(
+                            div().w_full().mt(px(12.0)).child(self.render_reaction_strip(
+                                &detail.id,
+                                &detail.reaction_groups,
+                                can_write,
+                                locked,
+                                cx,
+                            )),
                         ),
                 )
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .child(t(locale, "launchpad.comments_title")),
-                        )
-                        .child(CountBadge::new(detail.comments_total as usize)),
-                )
-                .child(if comments_ui.is_empty() {
-                    EmptyState::new()
-                        .icon(YeziIcon::MessageSquare)
-                        .title(t(locale, "launchpad.no_comments"))
-                        .into_any_element()
-                } else {
                     v_flex()
                         .w_full()
-                        .gap(px(10.0))
-                        .children(comments_ui)
-                        .into_any_element()
-                })
-                .when(detail.has_next_page, |col| {
-                    col.child(
-                        Button::new("lp-disc-load-more")
-                            .secondary()
-                            .small()
-                            .disabled(self.loading_more)
-                            .label(SharedString::from(t(
-                                locale,
-                                "launchpad.load_more_comments",
-                            )))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_more_comments(cx);
-                            })),
-                    )
-                })
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.sm)
+                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(t(locale, "launchpad.comments_title")),
+                                )
+                                .child(CountBadge::new(detail.comments_total as usize)),
+                        )
+                        .child(if comments_ui.is_empty() {
+                            v_flex()
+                                .w_full()
+                                .py(px(24.0))
+                                .px(px(12.0))
+                                .items_center()
+                                .justify_center()
+                                .gap(px(8.0))
+                                .rounded(theme.radii.lg)
+                                .border_1()
+                                .border_dashed()
+                                .border_color(palette.border_subtle)
+                                .text_color(palette.text_tertiary)
+                                .child(Icon::new(YeziIcon::MessageSquare).size(px(22.0)))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.sm)
+                                        .child(t(locale, "launchpad.no_comments")),
+                                )
+                                .into_any_element()
+                        } else {
+                            v_flex().w_full().children(comments_ui).into_any_element()
+                        })
+                        .when(detail.has_next_page, |col| {
+                            col.child(
+                                h_flex()
+                                    .w_full()
+                                    .mt(px(12.0))
+                                    .justify_center()
+                                    .child(
+                                        Button::new("lp-disc-load-more")
+                                            .secondary()
+                                            .small()
+                                            .h(px(28.0))
+                                            .disabled(self.loading_more)
+                                            .label(SharedString::from(t(
+                                                locale,
+                                                "launchpad.load_more_comments",
+                                            )))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.load_more_comments(cx);
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
                 .into_any_element()
         } else {
             div().into_any_element()
         };
 
-        // 匿名只读或锁定态隐藏可编辑发布框，仅展示只读提示或锁帖标签
+        // Footer: DiscussionComposer（Write/Preview + 8 工具栏 + 多行输入框）或匿名登录条
         let footer = if can_write {
             let reply_label = self.reply_to.as_ref().map(|r| {
                 t_args(
@@ -561,17 +1068,64 @@ impl Render for LaunchpadDiscussionModal {
                     &[("login", r.target_login.as_str())],
                 )
             });
+            let is_replying = self.reply_to.is_some();
+            let viewer_login = oauth
+                .as_ref()
+                .map(|u| u.login.clone())
+                .unwrap_or_default();
+            let viewer_avatar = oauth
+                .as_ref()
+                .map(|u| u.avatar_url.clone())
+                .filter(|s| !s.trim().is_empty());
+
+            let placeholder_word = t(locale, "launchpad.md_placeholder").to_string();
+            let link_word = t(locale, "launchpad.md_link_text").to_string();
+
+            let tool_btn = |id: &'static str,
+                            icon: YeziIcon,
+                            tip_key: &'static str,
+                            active: bool| {
+                h_flex()
+                    .id(id)
+                    .size(px(26.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radii.xs)
+                    .bg(if active {
+                        palette.bg_fill_control
+                    } else {
+                        transparent_black()
+                    })
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .cursor_pointer()
+                    .hover(|h| h.bg(palette.bg_hover).text_color(palette.text_primary))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(SharedString::from(t(locale, tip_key))).build(window, cx)
+                    })
+                    .child(Icon::new(icon).size(px(13.0)))
+            };
+
+            let bold_snip = format!("**{placeholder_word}**");
+            let italic_snip = format!("*{placeholder_word}*");
+            let code_snip = format!("`{placeholder_word}`");
+            let link_snip = format!("[{link_word}](https://)");
+
             v_flex()
                 .w_full()
-                .px(px(20.0))
-                .py(px(12.0))
-                .gap(px(8.0))
-                .border_t_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.card_bg_subtle)
+                .gap(px(6.0))
                 .when_some(reply_label, |col, lbl| {
                     col.child(
                         h_flex()
+                            .w_full()
+                            .pl(px(8.0))
+                            .pr(px(4.0))
+                            .py(px(2.0))
+                            .rounded(theme.radii.xs)
+                            .bg(palette.brand_subtle)
                             .items_center()
                             .justify_between()
                             .child(
@@ -581,71 +1135,525 @@ impl Render for LaunchpadDiscussionModal {
                                     .child(lbl),
                             )
                             .child(
-                                Button::new("lp-disc-cancel-reply")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(SharedString::from(t(locale, "launchpad.cancel_reply")))
+                                h_flex()
+                                    .id("lp-disc-cancel-reply")
+                                    .size(px(20.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme.radii.xs)
+                                    .text_color(palette.brand_primary)
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(palette.bg_hover))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.reply_to = None;
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .child(Icon::new(YeziIcon::X).size(px(12.0))),
                             ),
                     )
                 })
                 .child(
                     h_flex()
                         .w_full()
-                        .items_end()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(Input::new(&self.composer_input)))
+                        .items_start()
+                        .gap(px(10.0))
                         .child(
-                            Button::new("lp-disc-send-btn")
-                                .primary()
-                                .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
-                                .label(SharedString::from(t(locale, "launchpad.send_comment")))
-                                .disabled(self.sending_comment || self.draft_text.trim().is_empty())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.send_comment(window, cx);
-                                })),
+                            CachedAvatar::new(viewer_login, px(28.0))
+                                .maybe_src_url(viewer_avatar.as_deref()),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(6.0))
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .rounded(theme.radii.md)
+                                        .border_1()
+                                        .border_color(palette.border_default)
+                                        .bg(palette.bg_input)
+                                        .overflow_hidden()
+                                        .child(
+                                            // Write / Preview Tabs + 8 Markdown 工具按钮
+                                            h_flex()
+                                                .w_full()
+                                                .px(px(6.0))
+                                                .py(px(4.0))
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .border_b_1()
+                                                .border_color(palette.border_subtle)
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            h_flex()
+                                                                .id("lp-composer-tab-write")
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .items_center()
+                                                                .rounded(theme.radii.xs)
+                                                                .bg(if !self.composer_preview {
+                                                                    palette.bg_fill_control
+                                                                } else {
+                                                                    transparent_black()
+                                                                })
+                                                                .text_size(theme.typography.xs)
+                                                                .font_weight(FONT_WEIGHT_MEDIUM)
+                                                                .text_color(if !self.composer_preview {
+                                                                    palette.text_primary
+                                                                } else {
+                                                                    palette.text_secondary
+                                                                })
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.composer_preview =
+                                                                            false;
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(t(
+                                                                    locale,
+                                                                    "launchpad.composer_write",
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            h_flex()
+                                                                .id("lp-composer-tab-preview")
+                                                                .h(px(24.0))
+                                                                .px(px(8.0))
+                                                                .items_center()
+                                                                .rounded(theme.radii.xs)
+                                                                .bg(if self.composer_preview {
+                                                                    palette.bg_fill_control
+                                                                } else {
+                                                                    transparent_black()
+                                                                })
+                                                                .text_size(theme.typography.xs)
+                                                                .font_weight(FONT_WEIGHT_MEDIUM)
+                                                                .text_color(if self.composer_preview {
+                                                                    palette.text_primary
+                                                                } else {
+                                                                    palette.text_secondary
+                                                                })
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.composer_preview =
+                                                                            true;
+                                                                        this.composer_popover =
+                                                                            None;
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(t(
+                                                                    locale,
+                                                                    "launchpad.composer_preview",
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-bold",
+                                                                YeziIcon::Bold,
+                                                                "launchpad.md_bold",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        &bold_snip, window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-italic",
+                                                                YeziIcon::Italic,
+                                                                "launchpad.md_italic",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        &italic_snip,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-code",
+                                                                YeziIcon::Code,
+                                                                "launchpad.md_code",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        &code_snip, window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-link",
+                                                                YeziIcon::Link,
+                                                                "launchpad.md_link",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        &link_snip, window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-quote",
+                                                                YeziIcon::Quote,
+                                                                "launchpad.md_quote",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        "\n> ", window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-list",
+                                                                YeziIcon::List,
+                                                                "launchpad.md_list",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.append_composer_snippet(
+                                                                        "\n- ", window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(1.0))
+                                                                .h(px(14.0))
+                                                                .mx(px(3.0))
+                                                                .bg(palette.border_subtle),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-image",
+                                                                YeziIcon::Image,
+                                                                "launchpad.md_image",
+                                                                self.composer_popover
+                                                                    == Some(ComposerPopover::Image),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.composer_popover =
+                                                                        if this.composer_popover
+                                                                            == Some(
+                                                                                ComposerPopover::Image,
+                                                                            )
+                                                                        {
+                                                                            None
+                                                                        } else {
+                                                                            Some(
+                                                                                ComposerPopover::Image,
+                                                                            )
+                                                                        };
+                                                                    this.image_url_error = None;
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            tool_btn(
+                                                                "lp-md-emoji",
+                                                                YeziIcon::Smile,
+                                                                "launchpad.md_emoji",
+                                                                self.composer_popover
+                                                                    == Some(ComposerPopover::Emoji),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.composer_popover =
+                                                                        if this.composer_popover
+                                                                            == Some(
+                                                                                ComposerPopover::Emoji,
+                                                                            )
+                                                                        {
+                                                                            None
+                                                                        } else {
+                                                                            Some(
+                                                                                ComposerPopover::Emoji,
+                                                                            )
+                                                                        };
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        ),
+                                                ),
+                                        )
+                                        .when(
+                                            self.composer_popover == Some(ComposerPopover::Image),
+                                            |box_el| {
+                                                box_el.child(
+                                                    v_flex()
+                                                        .w_full()
+                                                        .p(px(10.0))
+                                                        .gap(px(6.0))
+                                                        .bg(palette.bg_card)
+                                                        .border_b_1()
+                                                        .border_color(palette.border_subtle)
+                                                        .child(
+                                                            h_flex()
+                                                                .w_full()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div().flex_1().child(
+                                                                        Input::new(
+                                                                            &self.image_url_input,
+                                                                        )
+                                                                        .small(),
+                                                                    ),
+                                                                )
+                                                                .child(
+                                                                    div().w(px(160.0)).child(
+                                                                        Input::new(
+                                                                            &self.image_alt_input,
+                                                                        )
+                                                                        .small(),
+                                                                    ),
+                                                                )
+                                                                .child(
+                                                                    Button::new("lp-img-insert")
+                                                                        .primary()
+                                                                        .small()
+                                                                        .label(SharedString::from(
+                                                                            t(
+                                                                                locale,
+                                                                                "launchpad.image_insert",
+                                                                            ),
+                                                                        ))
+                                                                        .on_click(cx.listener(
+                                                                            |this, _, window, cx| {
+                                                                                this.insert_image_from_popover(window, cx);
+                                                                            },
+                                                                        )),
+                                                                ),
+                                                        )
+                                                        .when_some(
+                                                            self.image_url_error.clone(),
+                                                            |c, e| {
+                                                                c.child(
+                                                                    div()
+                                                                        .text_size(
+                                                                            theme.typography.xs,
+                                                                        )
+                                                                        .text_color(
+                                                                            palette.status_danger,
+                                                                        )
+                                                                        .child(e),
+                                                                )
+                                                            },
+                                                        ),
+                                                )
+                                            },
+                                        )
+                                        .when(
+                                            self.composer_popover == Some(ComposerPopover::Emoji),
+                                            |box_el| {
+                                                box_el.child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .flex_wrap()
+                                                        .p(px(6.0))
+                                                        .gap(px(2.0))
+                                                        .bg(palette.bg_card)
+                                                        .border_b_1()
+                                                        .border_color(palette.border_subtle)
+                                                        .children(
+                                                            COMPOSER_EMOJIS.iter().enumerate().map(
+                                                                |(eix, &em)| {
+                                                                    h_flex()
+                                                                        .id(("lp-comp-em", eix))
+                                                                        .size(px(26.0))
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .rounded(theme.radii.xs)
+                                                                        .cursor_pointer()
+                                                                        .hover(|h| {
+                                                                            h.bg(palette.bg_hover)
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this,
+                                                                                  _,
+                                                                                  window,
+                                                                                  cx| {
+                                                                                this.composer_popover = None;
+                                                                                this.append_composer_snippet(em, window, cx);
+                                                                            },
+                                                                        ))
+                                                                        .child(em)
+                                                                },
+                                                            ),
+                                                        ),
+                                                )
+                                            },
+                                        )
+                                        .child(if self.composer_preview {
+                                            div()
+                                                .w_full()
+                                                .min_h(px(76.0))
+                                                .max_h(px(220.0))
+                                                .p(px(10.0))
+                                                .child(if self.draft_text.trim().is_empty() {
+                                                    div()
+                                                        .text_size(theme.typography.sm)
+                                                        .text_color(palette.text_tertiary)
+                                                        .child(t(locale, "launchpad.preview_empty"))
+                                                        .into_any_element()
+                                                } else {
+                                                    MarkdownView::new(
+                                                        "lp-composer-preview-md",
+                                                        self.draft_text.clone(),
+                                                    )
+                                                    .repo_context(repo_ctx.clone())
+                                                    .compact(true)
+                                                    .when_some(asset_cache.clone(), |v, c| {
+                                                        v.asset_cache(c)
+                                                    })
+                                                    .scrollable(false)
+                                                    .into_any_element()
+                                                })
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .w_full()
+                                                .min_h(px(76.0))
+                                                .max_h(px(220.0))
+                                                .child(
+                                                    Textarea::new(&self.composer_input)
+                                                        .appearance(false),
+                                                )
+                                                .into_any_element()
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(theme.typography.xs)
+                                                .text_color(palette.text_tertiary)
+                                                .child(t(locale, "launchpad.composer_hint")),
+                                        )
+                                        .child(
+                                            Button::new("lp-disc-send-btn")
+                                                .primary()
+                                                .small()
+                                                .h(px(28.0))
+                                                .icon(Icon::new(YeziIcon::Send).size(px(12.0)))
+                                                .label(SharedString::from(t(
+                                                    locale,
+                                                    if is_replying {
+                                                        "launchpad.send_reply"
+                                                    } else {
+                                                        "launchpad.send_comment"
+                                                    },
+                                                )))
+                                                .disabled(
+                                                    self.sending_comment
+                                                        || self.draft_text.trim().is_empty(),
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.send_comment(window, cx);
+                                                })),
+                                        ),
+                                ),
                         ),
                 )
                 .into_any_element()
         } else {
+            let is_locked = self.detail.as_ref().is_some_and(|d| d.locked);
+            let join_url = web_url.clone();
             h_flex()
                 .w_full()
-                .px(px(20.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.card_bg_subtle)
                 .items_center()
                 .justify_between()
+                .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(theme.typography.xs)
+                        .text_size(theme.typography.sm)
                         .text_color(palette.text_tertiary)
-                        .child(if self.detail.as_ref().is_some_and(|d| d.locked) {
+                        .child(if is_locked {
                             t(locale, "launchpad.locked_notice")
                         } else {
                             t(locale, "launchpad.login_bar")
                         }),
                 )
-                .child(
-                    Button::new("lp-disc-footer-close")
-                        .secondary()
-                        .xsmall()
-                        .label(SharedString::from(t(locale, "launchpad.close")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close(cx);
-                        })),
-                )
+                .when(!is_locked, |row| {
+                    row.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("lp-disc-go-login")
+                                    .primary()
+                                    .small()
+                                    .h(px(28.0))
+                                    .icon(Icon::new(YeziIcon::LogIn).size(px(13.0)))
+                                    .label(SharedString::from(t(locale, "launchpad.go_login")))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_account_settings(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("lp-disc-join-github")
+                                    .secondary()
+                                    .small()
+                                    .h(px(28.0))
+                                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                                    .label(SharedString::from(t(
+                                        locale,
+                                        "launchpad.join_on_github",
+                                    )))
+                                    .on_click(move |_, _, cx| {
+                                        crate::utils::external::open_external_url(&join_url, cx);
+                                    }),
+                            ),
+                    )
+                })
                 .into_any_element()
         };
 
         ModalShell::new("yezi-launchpad-discussion-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(760.0))
-            .max_height(Some(px(740.0)))
+            .size(ModalSize::Lg)
+            .fixed_height_ratio(0.88)
             .padding(px(0.0))
             .custom_header(header)
             .body(body)

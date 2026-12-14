@@ -9,10 +9,10 @@ use crate::i18n::{t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache, IconStore};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative,
-    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, Pixels, RenderOnce, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
+    Entity, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
+    RenderOnce, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Icon;
@@ -122,28 +122,31 @@ fn parse_hex_color(token: &str) -> Option<Hsla> {
 
 fn render_initials_tile(
     initials: SharedString,
-    bg_start: Hsla,
-    bg_end: Hsla,
+    bg: Hsla,
     text_color: Hsla,
     font_size: Pixels,
     radius: Pixels,
 ) -> AnyElement {
+    let is_empty_symbol = initials.as_ref() == "?";
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .rounded(radius)
-        .bg(linear_gradient(
-            135.0,
-            linear_color_stop(bg_start, 0.0),
-            linear_color_stop(bg_end, 1.0),
-        ))
+        .bg(bg)
         .text_color(text_color)
         .text_size(font_size)
         .font_weight(FONT_WEIGHT_SEMIBOLD)
         .line_height(relative(1.0))
-        .child(initials)
+        .when(is_empty_symbol, |this| {
+            this.child(
+                Icon::new(YeziIcon::Package)
+                    .size(font_size * 1.1)
+                    .text_color(text_color),
+            )
+        })
+        .when(!is_empty_symbol, |this| this.child(initials))
         .into_any_element()
 }
 
@@ -293,16 +296,10 @@ impl RenderOnce for AppIcon {
         let badge_font = self
             .badge_font_size
             .unwrap_or_else(|| px((f32::from(self.size) * 0.42).max(10.0)));
-        let (bg_start, bg_end) = match (self.bg_override, self.icon_bg) {
-            (Some(bg), _) => (bg, bg),
-            (None, Some(pair)) => pair,
-            (None, None) => (palette.default_icon_bg_start, palette.default_icon_bg_end),
-        };
-        let badge_text_color = if theme.is_dark() {
-            palette.text_primary
-        } else {
-            palette.btn_primary_text
-        };
+        // Tauri AppIcon.tsx D4 去彩规范：首字母徽章恒用中性 `--bg-fill-control` 与 `--text-secondary`
+        let _ = self.icon_bg;
+        let badge_bg = self.bg_override.unwrap_or(palette.bg_fill_control);
+        let badge_text_color = palette.text_secondary;
         let icon_text_color = palette.text_secondary;
 
         let store_ref = self
@@ -396,8 +393,7 @@ impl RenderOnce for AppIcon {
                 .with_fallback(move || {
                     render_initials_tile(
                         fb_initials.clone(),
-                        bg_start,
-                        bg_end,
+                        badge_bg,
                         badge_text_color,
                         badge_font,
                         inner_radius,
@@ -420,8 +416,7 @@ impl RenderOnce for AppIcon {
             } else {
                 render_initials_tile(
                     initials,
-                    bg_start,
-                    bg_end,
+                    badge_bg,
                     badge_text_color,
                     badge_font,
                     inner_radius,
@@ -430,8 +425,7 @@ impl RenderOnce for AppIcon {
         } else {
             render_initials_tile(
                 initials,
-                bg_start,
-                bg_end,
+                badge_bg,
                 badge_text_color,
                 badge_font,
                 inner_radius,
@@ -628,7 +622,9 @@ impl RenderOnce for AppIconFrame {
             .fit(ObjectFit::Contain)
             .inset_padding(theme.space(self.size.inset_px()))
             .radius(radius)
-            .badge_font_size(theme.control(self.size.badge_font_px()))
+            .badge_font_size(px(
+                self.size.badge_font_px() * theme.ui_scale.factor() * theme.font_scale.factor()
+            ))
             .force_badge(self.force_badge);
         if let Some(app_id) = self.app_id {
             icon = icon.app_id(app_id);
@@ -671,7 +667,7 @@ impl RenderOnce for AppIconFrame {
                 .items_center()
                 .justify_center()
                 .rounded(radius)
-                .bg(palette.bg_card)
+                .bg(palette.bg_input)
                 .border_1()
                 .border_color(border_color)
                 .overflow_hidden()
@@ -695,7 +691,7 @@ impl RenderOnce for AppIconFrame {
                 .items_center()
                 .justify_center()
                 .rounded(radius)
-                .bg(palette.bg_card)
+                .bg(palette.bg_input)
                 .border_1()
                 .border_color(border_color)
                 .overflow_hidden()

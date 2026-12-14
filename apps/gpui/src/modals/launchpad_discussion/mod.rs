@@ -7,25 +7,31 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    skeleton_box, CachedAvatar, CountBadge, EmptyState, MarkdownRepoContext, MarkdownView,
-    StatusBanner, StatusTag,
+    localized_category_label, resolve_verified_badge_variant, skeleton_box, AppIconFrame,
+    AppIconFrameSize, CachedAvatar, CountBadge, MarkdownRepoContext, MarkdownView, StatusBanner,
+    StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::ModalShell;
+use crate::modals::developer_profile::model::format_relative_push_time;
+use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewFocus, ViewType};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::views::launchpad::launchpad_card::resolve_maker_note;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
-    FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, App,
+    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::HashSet;
 use std::sync::Arc;
+use yezi_core::forge::canonical_lookup_id;
 use yezi_core::launchpad::{
-    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionGroup,
+    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadEntry, LaunchpadReactionGroup,
 };
 use yezi_core::services::ReactionContent;
 
@@ -43,11 +49,25 @@ enum DiscussionUpdate {
     Created(Option<String>, LaunchpadDiscussionComment),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ComposerPopover {
+    Image,
+    Emoji,
+}
+
+pub(super) const COMPOSER_EMOJIS: &[&str] = &[
+    "👍", "❤️", "🎉", "🚀", "👀", "🔥", "✨", "😄", "👏",
+    "🙌", "💡", "🤔", "😮", "😅", "🙏", "💯", "🐛", "⚡",
+];
+
 pub struct LaunchpadDiscussionModal {
     app_store: Entity<AppStore>,
     discussion_repo: String,
     discussion_number: u64,
     app_id: Option<String>,
+    entry: Option<LaunchpadEntry>,
+    is_starred: bool,
+    is_starring: bool,
     req_seq: u64,
     loading: bool,
     refreshing: bool,
@@ -62,7 +82,12 @@ pub struct LaunchpadDiscussionModal {
     upvoting_topic: bool,
     sending_comment: bool,
     reply_to: Option<ReplyTarget>,
-    composer_input: Entity<InputState>,
+    composer_input: Entity<TextareaState>,
+    image_url_input: Entity<InputState>,
+    image_alt_input: Entity<InputState>,
+    image_url_error: Option<String>,
+    composer_preview: bool,
+    composer_popover: Option<ComposerPopover>,
     draft_text: String,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -85,7 +110,15 @@ impl LaunchpadDiscussionModal {
     ) -> Self {
         let locale = Locale::current(cx);
         let composer_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(locale, "launchpad.comment_placeholder"))
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder(t(locale, "launchpad.comment_placeholder"))
+        });
+        let image_url_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://...")
+        });
+        let image_alt_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(locale, "launchpad.image_alt_default"))
         });
         let sub_input = cx.subscribe_in(
             &composer_input,
@@ -111,10 +144,15 @@ impl LaunchpadDiscussionModal {
                     this.refreshing = false;
                     this.error = None;
                     this.reply_to = None;
+                    this.composer_preview = false;
+                    this.composer_popover = None;
+                    this.image_url_error = None;
+                    this.is_starred = false;
                     this.draft_text.clear();
                     this.composer_input
                         .update(cx, |input, cx| input.set_value(String::new(), window, cx));
                     this.load_discussion(false, cx);
+                    this.load_star_state(cx);
                     cx.notify();
                 }
             },
@@ -126,6 +164,9 @@ impl LaunchpadDiscussionModal {
             discussion_repo,
             discussion_number,
             app_id,
+            entry: None,
+            is_starred: false,
+            is_starring: false,
             req_seq: 0,
             loading: false,
             refreshing: false,
@@ -140,12 +181,174 @@ impl LaunchpadDiscussionModal {
             sending_comment: false,
             reply_to: None,
             composer_input,
+            image_url_input,
+            image_alt_input,
+            image_url_error: None,
+            composer_preview: false,
+            composer_popover: None,
             draft_text: String::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         };
+        modal.load_entry_metadata(cx);
         modal.load_discussion(false, cx);
+        modal.load_star_state(cx);
         modal
+    }
+
+    fn load_entry_metadata(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let num = self.discussion_number;
+        let target_id = self.app_id.as_deref().map(canonical_lookup_id);
+        spawn_core(
+            cx,
+            async move { core.launchpad().get_launchpad_feed(false).await },
+            move |this, res, cx| {
+                if let Ok(feed) = res {
+                    let found = feed
+                        .spotlight
+                        .into_iter()
+                        .chain(feed.items.into_iter())
+                        .find(|e| {
+                            e.discussion_number == num
+                                || target_id
+                                    .as_deref()
+                                    .is_some_and(|tid| canonical_lookup_id(&e.summary.core.id) == tid)
+                        });
+                    if let Some(entry) = found {
+                        if this.app_id.is_none() && !entry.summary.core.id.is_empty() {
+                            this.app_id = Some(entry.summary.core.id.clone());
+                        }
+                        this.entry = Some(entry);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn load_star_state(&mut self, cx: &mut Context<Self>) {
+        let Some(app_id) = self.app_id.clone() else {
+            return;
+        };
+        let logged_in = self
+            .app_store
+            .read(cx)
+            .library
+            .oauth_user
+            .as_ref()
+            .is_some_and(|u| !u.is_expired);
+        if !logged_in {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        spawn_core(
+            cx,
+            async move { core.oauth().fetch_starred_status(&app_id).await },
+            move |this, res, cx| {
+                if let Ok(starred) = res {
+                    this.is_starred = starred;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
+    pub fn toggle_app_star(&mut self, cx: &mut Context<Self>) {
+        let Some(app_id) = self.app_id.clone() else {
+            return;
+        };
+        let logged_in = self
+            .app_store
+            .read(cx)
+            .library
+            .oauth_user
+            .as_ref()
+            .is_some_and(|u| !u.is_expired);
+        if !logged_in {
+            self.open_account_settings(cx);
+            return;
+        }
+        if self.is_starring {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let was_starred = self.is_starred;
+        self.is_starring = true;
+        cx.notify();
+        spawn_core(
+            cx,
+            async move {
+                if was_starred {
+                    core.oauth().unstar_app(&app_id).await.map(|_| ())
+                } else {
+                    core.oauth().star_app(&app_id).await.map(|_| ())
+                }
+            },
+            move |this, res, cx| {
+                this.is_starring = false;
+                if res.is_ok() {
+                    this.is_starred = !was_starred;
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+    }
+
+    pub fn append_composer_snippet(
+        &mut self,
+        snippet: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.draft_text.push_str(snippet);
+        let next = self.draft_text.clone();
+        self.composer_input.update(cx, |st, cx| {
+            st.set_value(next, window, cx);
+        });
+        self.composer_preview = false;
+        cx.notify();
+    }
+
+    pub fn insert_image_from_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = Locale::current(cx);
+        let url = self.image_url_input.read(cx).value().trim().to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            self.image_url_error = Some(t(locale, "launchpad.image_url_invalid").to_string());
+            cx.notify();
+            return;
+        }
+        let alt_raw = self.image_alt_input.read(cx).value().trim().to_string();
+        let alt = if alt_raw.is_empty() {
+            t(locale, "launchpad.image_alt_default").to_string()
+        } else {
+            alt_raw
+        };
+        let prefix = if self.draft_text.is_empty() || self.draft_text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let snippet = format!("{prefix}![{alt}]({url})\n");
+        self.image_url_error = None;
+        self.composer_popover = None;
+        self.image_url_input
+            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
+        self.image_alt_input
+            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
+        self.append_composer_snippet(&snippet, window, cx);
     }
 
     pub fn can_write(&self, cx: &App) -> bool {

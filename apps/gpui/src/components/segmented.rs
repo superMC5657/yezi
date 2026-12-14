@@ -122,17 +122,29 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let track_h = match self.size {
-            SegmentedSize::Default => theme.control(34.0),
-            SegmentedSize::Compact => theme.control(30.0),
+        let is_inset = self.variant == SegmentedVariant::Inset;
+        let track_pad = if is_inset {
+            px(4.0)
+        } else {
+            match self.size {
+                SegmentedSize::Default => px(2.0),
+                SegmentedSize::Compact => px(1.0),
+            }
         };
-        let track_pad = match self.size {
-            SegmentedSize::Default => px(3.0),
-            SegmentedSize::Compact => px(1.0),
+        let (item_h, item_px) = match self.size {
+            SegmentedSize::Default => (theme.space(28.0), px(12.0)),
+            SegmentedSize::Compact => (theme.space(26.0), px(8.0)),
         };
-        let item_h = theme.control(26.0);
         let (track_bg, track_border, track_radius) = match self.variant {
-            SegmentedVariant::Default => (palette.bg_input, palette.border_default, theme.radii.md),
+            SegmentedVariant::Default => (
+                if theme.is_dark() {
+                    palette.bg_fill_control
+                } else {
+                    palette.bg_input
+                },
+                palette.border_subtle,
+                theme.radii.md,
+            ),
             SegmentedVariant::Inset => {
                 (palette.bg_fill_control, transparent_black(), theme.radii.lg)
             }
@@ -144,17 +156,12 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
         h_flex()
             .id(self.id.clone())
             .items_center()
-            .min_h(track_h)
-            .flex_wrap()
+            .flex_shrink_0()
             .p(track_pad)
-            .gap(px(if self.variant == SegmentedVariant::Inset {
-                0.0
-            } else {
-                2.0
-            }))
+            .gap(px(if is_inset { 0.0 } else { 2.0 }))
             .rounded(track_radius)
             .bg(track_bg)
-            .when(self.variant == SegmentedVariant::Default, |this| {
+            .when(!is_inset, |this| {
                 this.border_1().border_color(track_border)
             })
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
@@ -166,8 +173,12 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                 let (item_bg, item_border, item_text) = if is_active {
                     match self.variant {
                         SegmentedVariant::Default => (
-                            palette.bg_card,
-                            palette.border_default,
+                            if theme.is_dark() {
+                                palette.bg_fill_control_hover
+                            } else {
+                                palette.bg_card
+                            },
+                            palette.border_subtle,
                             palette.text_primary,
                         ),
                         SegmentedVariant::Inset => (
@@ -190,7 +201,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
 
                 let hover_bg = if is_active || disabled {
                     item_bg
-                } else if self.variant == SegmentedVariant::Inset {
+                } else if is_inset {
                     transparent_black()
                 } else {
                     palette.bg_hover
@@ -207,7 +218,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                         .items_center()
                         .gap(px(6.0))
                         .when_some(opt.icon, |this, icon| {
-                            this.child(Icon::new(icon).size(px(13.0)).text_color(item_text))
+                            this.child(Icon::new(icon).size(px(13.0)))
                         })
                         .child(div().child(opt.label))
                         .into_any_element()
@@ -218,7 +229,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     .items_center()
                     .justify_center()
                     .h(item_h)
-                    .px(px(10.0))
+                    .px(item_px)
                     .rounded(theme.radii.sm)
                     .border_1()
                     .border_color(item_border)
@@ -227,7 +238,9 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     .text_size(theme.typography.sm)
                     .font_weight(FONT_WEIGHT_MEDIUM)
                     .whitespace_nowrap()
-                    .when(is_active, |this| this.shadow_2xs())
+                    .when(is_active && !(theme.is_dark() && is_inset), |this| {
+                        this.shadow_2xs()
+                    })
                     .when(disabled, |this| this.opacity(0.45))
                     .when(!disabled, |this| {
                         this.cursor_pointer()

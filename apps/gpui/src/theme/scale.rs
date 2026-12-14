@@ -3,15 +3,21 @@
 use gpui::{font, px, App, Font, FontFallbacks, FontWeight, Pixels, SharedString, Window};
 use yezi_core::window_size::ui_zoom_factor;
 
-/// Linear 字重标准：仅使用 400 / 500 / 600，禁止 700+ 粗体。
+/// Linear 字重标准：仅使用 400 / 510 / 590，禁止 700+ 粗体（与 `tokens.css` 完全同值）。
 pub const FONT_WEIGHT_REGULAR: FontWeight = FontWeight(400.0);
-pub const FONT_WEIGHT_MEDIUM: FontWeight = FontWeight(500.0);
-pub const FONT_WEIGHT_SEMIBOLD: FontWeight = FontWeight(600.0);
+pub const FONT_WEIGHT_MEDIUM: FontWeight = FontWeight(510.0);
+pub const FONT_WEIGHT_SEMIBOLD: FontWeight = FontWeight(590.0);
 
 /// Windows 平台无衬线主字体与中文回退栈。
-pub const WINDOWS_UI_FONTS: &[&str] = &["Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI"];
+pub const WINDOWS_UI_FONTS: &[&str] = &[
+    "Inter",
+    "Segoe UI Variable Text",
+    "Segoe UI Variable",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+];
 /// macOS 平台无衬线主字体与中文回退栈。
-pub const MACOS_UI_FONTS: &[&str] = &[".AppleSystemUIFont", "PingFang SC"];
+pub const MACOS_UI_FONTS: &[&str] = &["Inter", ".AppleSystemUIFont", "PingFang SC"];
 /// Linux 平台无衬线主字体与中文回退栈。
 pub const LINUX_UI_FONTS: &[&str] = &["Inter", "Noto Sans CJK SC", "Noto Sans"];
 /// 跨平台等宽字体候选栈。

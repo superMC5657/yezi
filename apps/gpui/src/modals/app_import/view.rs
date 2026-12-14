@@ -1,98 +1,23 @@
-//! `AppImportModal` 的渲染层。
+//! `AppImportModal` 的渲染层（1:1 对齐 Tauri `AppImportModal.tsx`）。
 
 use super::*;
 
 impl Render for AppImportModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let icon_store = self.app_store.read(cx).icon_store();
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let header = h_flex()
-            .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(14.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                Icon::new(YeziIcon::ScanLine)
-                                    .size(px(18.0))
-                                    .text_color(palette.brand_primary),
-                            )
-                            .child(
-                                div()
-                                    .text_color(palette.text_primary)
-                                    .text_size(theme.typography.lg)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .child(t(locale, "import_modal.title")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_secondary)
-                            .text_size(theme.typography.sm)
-                            .child(t(locale, "import_modal.description")),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Button::new("import-rescan-btn")
-                            .secondary()
-                            .xsmall()
-                            .icon(Icon::new(YeziIcon::RefreshCw).size(px(12.0)))
-                            .tooltip(SharedString::from(t(
-                                locale,
-                                if self.is_loading {
-                                    "import_modal.scanning"
-                                } else {
-                                    "modal_copy.rescan"
-                                },
-                            )))
-                            .disabled(self.is_loading || self.is_importing)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.run_scan(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("import-close-btn")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(14.0)))
-                            .disabled(self.is_importing)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close(cx);
-                            })),
-                    ),
-            )
-            .into_any_element();
-
+        let add_disabled = self.is_loading || self.is_saving_paths || self.is_importing;
         let scope_bar = v_flex()
             .w_full()
-            .px(px(24.0))
+            .flex_shrink_0()
+            .px(px(20.0))
             .py(px(8.0))
             .gap(px(8.0))
             .border_b_1()
             .border_color(palette.border_subtle)
-            .bg(palette.bg_canvas)
             .child(
                 h_flex()
                     .w_full()
@@ -126,37 +51,26 @@ impl Render for AppImportModal {
                     )
                     .child(
                         h_flex()
+                            .id("import-add-custom-dir")
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .gap(px(5.0))
                             .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                Button::new("import-open-settings-dirs")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(YeziIcon::Settings).size(px(12.0)))
-                                    .label(SharedString::from(t(
-                                        locale,
-                                        "settings.custom_scan_dirs",
-                                    )))
-                                    .disabled(self.is_importing)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_custom_scan_settings(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("import-add-custom-dir")
-                                    .secondary()
-                                    .xsmall()
-                                    .icon(Icon::new(YeziIcon::FolderPlus).size(px(12.0)))
-                                    .label(SharedString::from(t(locale, "custom_scan_dirs.add")))
-                                    .disabled(
-                                        self.is_loading
-                                            || self.is_saving_paths
-                                            || self.is_importing,
-                                    )
+                            .rounded(theme.radii.sm)
+                            .bg(palette.bg_fill_control)
+                            .text_size(theme.typography.sm)
+                            .font_weight(FONT_WEIGHT_MEDIUM)
+                            .text_color(palette.text_primary)
+                            .when(add_disabled, |d| d.opacity(0.45).cursor_default())
+                            .when(!add_disabled, |d| {
+                                d.cursor_pointer()
+                                    .hover(|h| h.bg(palette.bg_fill_control_hover))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pick_add_custom_dir(cx);
-                                    })),
-                            ),
+                                    }))
+                            })
+                            .child(Icon::new(YeziIcon::FolderPlus).size(px(12.0)))
+                            .child(t(locale, "custom_scan_dirs.add")),
                     ),
             )
             .when(
@@ -192,8 +106,7 @@ impl Render for AppImportModal {
                                             .px(px(8.0))
                                             .py(px(2.0))
                                             .rounded(theme.radii.xs)
-                                            .border_1()
-                                            .border_color(palette.border_subtle)
+                                            .bg(palette.bg_fill_control)
                                             .text_size(theme.typography.xs)
                                             .text_color(palette.text_secondary)
                                             .child(
@@ -242,11 +155,6 @@ impl Render for AppImportModal {
         let show_toolbar = !self.is_loading && self.error.is_none() && !self.matches.is_empty();
         let all_selected =
             !self.matches.is_empty() && self.selected_ids.len() == self.matches.len();
-        let high_count = self
-            .matches
-            .iter()
-            .filter(|m| is_high_confidence(m))
-            .count();
 
         let total_s = self.matches.len().to_string();
         let selected_s = self.selected_ids.len().to_string();
@@ -263,9 +171,9 @@ impl Render for AppImportModal {
             Some(
                 h_flex()
                     .w_full()
-                    .px(px(24.0))
-                    .py(px(10.0))
-                    .bg(palette.bg_canvas)
+                    .flex_shrink_0()
+                    .px(px(20.0))
+                    .py(px(8.0))
                     .border_b_1()
                     .border_color(palette.border_subtle)
                     .items_center()
@@ -273,44 +181,25 @@ impl Render for AppImportModal {
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .id("import-select-all-toggle")
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_select_all(cx);
+                            }))
+                            .child(render_checkbox(all_selected, theme))
                             .child(
-                                h_flex()
-                                    .id("import-select-all-toggle")
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_select_all(cx);
-                                    }))
-                                    .child(render_checkbox(all_selected, theme))
-                                    .child(
-                                        div()
-                                            .text_size(theme.typography.sm)
-                                            .font_weight(FONT_WEIGHT_MEDIUM)
-                                            .text_color(palette.text_primary)
-                                            .child(t(locale, "import_modal.select_all")),
-                                    ),
-                            )
-                            .when(high_count > 0 && high_count < self.matches.len(), |row| {
-                                row.child(
-                                    Button::new("import-select-high-btn")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(SharedString::from(t(
-                                            locale,
-                                            "import_modal.confidence_high",
-                                        )))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.select_high_confidence_only(cx);
-                                        })),
-                                )
-                            }),
+                                div()
+                                    .text_size(theme.typography.base)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(t(locale, "import_modal.select_all")),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(theme.typography.sm)
+                            .text_size(theme.typography.base)
                             .text_color(palette.text_secondary)
                             .child(summary_text),
                     ),
@@ -319,26 +208,37 @@ impl Render for AppImportModal {
             None
         };
 
+        let weak_entity = cx.weak_entity();
         let list_body = if self.is_loading {
             v_flex()
                 .w_full()
-                .py(px(36.0))
+                .py(px(60.0))
+                .px(px(20.0))
                 .items_center()
                 .justify_center()
-                .gap(px(12.0))
-                .child(skeleton_box(px(40.0).into(), px(40.0).into(), cx))
+                .gap(px(16.0))
                 .child(
-                    div()
-                        .text_size(theme.typography.md)
-                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(t(locale, "import_modal.scanning")),
+                    Icon::new(YeziIcon::LoaderCircle)
+                        .size(px(32.0))
+                        .text_color(palette.text_tertiary),
                 )
                 .child(
-                    div()
-                        .text_size(theme.typography.sm)
-                        .text_color(palette.text_tertiary)
-                        .child(t(locale, "import_modal.comparing")),
+                    v_flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.md)
+                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(t(locale, "import_modal.scanning")),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.sm)
+                                .text_color(palette.text_tertiary)
+                                .child(t(locale, "import_modal.comparing")),
+                        ),
                 )
                 .into_any_element()
         } else if let Some(err) = self.error.clone() {
@@ -346,6 +246,8 @@ impl Render for AppImportModal {
         } else if self.matches.is_empty() {
             EmptyState::new()
                 .icon(YeziIcon::CheckCircle2)
+                .icon_size(px(40.0))
+                .success_icon(true)
                 .title(t(locale, "import_modal.empty_title"))
                 .into_any_element()
         } else {
@@ -366,10 +268,16 @@ impl Render for AppImportModal {
                         "import_modal.match_rate",
                         &[("rate", rate_s.as_str())],
                     );
-                    let tier_tone = match active.confidence_tier {
-                        ConfidenceTier::High => NoticeTone::Success,
-                        ConfidenceTier::Medium => NoticeTone::Info,
-                        ConfidenceTier::Low => NoticeTone::Warning,
+                    let tier_tag = match active.confidence_tier {
+                        ConfidenceTier::High => StatusTag::new(rate_label)
+                            .tone(NoticeTone::Success)
+                            .icon(YeziIcon::ShieldCheck),
+                        ConfidenceTier::Medium => {
+                            StatusTag::new(rate_label).icon(YeziIcon::ShieldHalf)
+                        }
+                        ConfidenceTier::Low => StatusTag::new(rate_label)
+                            .tone(NoticeTone::Warning)
+                            .icon(YeziIcon::AlertTriangle),
                     };
 
                     let detected_name = detected_name_of(&active, &item.name).map(str::to_string);
@@ -403,14 +311,6 @@ impl Render for AppImportModal {
                         "import_modal.catalog_repo",
                         &[("repo", item.catalog_id.as_str())],
                     );
-                    let catalog_version_label =
-                        (!item.catalog_version.trim().is_empty()).then(|| {
-                            t_args(
-                                locale,
-                                "modal_copy.catalog_version",
-                                &[("version", strip_version_prefix(&item.catalog_version))],
-                            )
-                        });
 
                     let path_row = active
                         .resolved_executable_path
@@ -438,16 +338,75 @@ impl Render for AppImportModal {
 
                     let toggle_id = catalog_id.clone();
 
+                    let source_widget: Option<AnyElement> = if candidates.len() > 1 {
+                        let active_label = {
+                            let sk = active.scanned.source_kind.unwrap_or(SourceKind::Registry);
+                            let base = t(locale, source_kind_i18n_key(sk));
+                            if let Some(pkg) = active.scanned.package_name.as_deref() {
+                                format!("{base} · {pkg}")
+                            } else {
+                                base.to_string()
+                            }
+                        };
+                        let menu_items: Vec<FlyoutMenuItem> = candidates
+                            .iter()
+                            .enumerate()
+                            .map(|(c_ix, cand)| {
+                                let sk = cand.scanned.source_kind.unwrap_or(SourceKind::Registry);
+                                let base = t(locale, source_kind_i18n_key(sk));
+                                let label = if let Some(pkg) = cand.scanned.package_name.as_deref()
+                                {
+                                    format!("{base} · {pkg}")
+                                } else {
+                                    base.to_string()
+                                };
+                                let cid = item.catalog_id.clone();
+                                let weak = weak_entity.clone();
+                                FlyoutMenuItem::action(label, move |_, _, cx| {
+                                    let _ = weak.update(cx, |m, cx| {
+                                        m.select_source(&cid, c_ix, cx);
+                                    });
+                                })
+                                .checked(c_ix == selected_idx)
+                            })
+                            .collect();
+                        let trigger = Button::new(("import-src-select", row_ix))
+                            .secondary()
+                            .xsmall()
+                            .h(px(22.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .text_size(theme.typography.xs)
+                                    .child(active_label)
+                                    .child(Icon::new(YeziIcon::ChevronDown).size(px(11.0))),
+                            );
+                        Some(
+                            div()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(FlyoutMenu::new(trigger).items(menu_items))
+                                .into_any_element(),
+                        )
+                    } else {
+                        active.scanned.source_kind.map(|sk| {
+                            StatusTag::new(t(locale, source_kind_i18n_key(sk))).into_any_element()
+                        })
+                    };
+
                     h_flex()
                         .id(("import-match-row", row_ix))
                         .w_full()
-                        .p(px(14.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
                         .gap(px(12.0))
                         .items_center()
-                        .rounded(theme.radii.md)
+                        .rounded(theme.radii.lg)
                         .border_1()
                         .border_color(if is_selected {
-                            palette.brand_primary
+                            palette.brand_primary.alpha(0.45)
                         } else {
                             palette.border_subtle
                         })
@@ -489,7 +448,7 @@ impl Render for AppImportModal {
                                         .w_full()
                                         .flex_wrap()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
                                             div()
                                                 .text_size(theme.typography.md)
@@ -497,55 +456,8 @@ impl Render for AppImportModal {
                                                 .text_color(palette.text_primary)
                                                 .child(item.name.clone()),
                                         )
-                                        .child(StatusTag::new(rate_label).tone(tier_tone))
-                                        .when_some(active.scanned.source_kind, |row, sk| {
-                                            row.child(StatusTag::new(t(
-                                                locale,
-                                                source_kind_i18n_key(sk),
-                                            )))
-                                        })
-                                        .when(candidates.len() > 1, |row| {
-                                            let pills: Vec<AnyElement> = candidates
-                                                .iter()
-                                                .enumerate()
-                                                .map(|(c_ix, cand)| {
-                                                    let sk = cand
-                                                        .scanned
-                                                        .source_kind
-                                                        .unwrap_or(SourceKind::Registry);
-                                                    let base_label =
-                                                        t(locale, source_kind_i18n_key(sk));
-                                                    let label = if let Some(pkg) =
-                                                        cand.scanned.package_name.as_deref()
-                                                    {
-                                                        format!("{base_label} · {pkg}")
-                                                    } else {
-                                                        base_label.to_string()
-                                                    };
-                                                    let cid = item.catalog_id.clone();
-                                                    let active_cand = c_ix == selected_idx;
-                                                    Button::new(("import-src", row_ix * 16 + c_ix))
-                                                        .when(active_cand, |b| b.primary())
-                                                        .when(!active_cand, |b| b.secondary())
-                                                        .xsmall()
-                                                        .compact()
-                                                        .label(SharedString::from(label))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.select_source(&cid, c_ix, cx);
-                                                            },
-                                                        ))
-                                                        .into_any_element()
-                                                })
-                                                .collect();
-                                            row.child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .children(pills),
-                                            )
-                                        })
+                                        .child(tier_tag)
+                                        .when_some(source_widget, |row, sw| row.child(sw))
                                         .when(
                                             active.confidence_tier == ConfidenceTier::Low,
                                             |row| {
@@ -573,7 +485,7 @@ impl Render for AppImportModal {
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap(px(8.0))
-                                                .text_size(theme.typography.xs)
+                                                .text_size(theme.typography.sm)
                                                 .text_color(palette.text_secondary)
                                                 .when_some(detected_name, |r, dn| {
                                                     r.child(t_args(
@@ -619,14 +531,10 @@ impl Render for AppImportModal {
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(px(12.0))
                                         .text_size(theme.typography.sm)
                                         .text_color(palette.text_secondary)
                                         .child(version_label)
-                                        .when_some(catalog_version_label, |row, label| {
-                                            row.child("·").child(label)
-                                        })
-                                        .child("·")
                                         .child(repo_label),
                                 )
                                 .when_some(path_row, |col, (icon, label)| {
@@ -648,25 +556,33 @@ impl Render for AppImportModal {
 
             v_flex()
                 .w_full()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .children(rows)
                 .into_any_element()
         };
 
+        // 固定范围条与全选工具条，仅列表区滚动
         let body = v_flex()
+            .flex_1()
+            .min_h_0()
             .w_full()
             .child(scope_bar)
             .when_some(batch_toolbar, |col, bar| col.child(bar))
-            .child(div().w_full().p(px(20.0)).child(list_body))
+            .child(
+                div()
+                    .id("import-list-area-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .px(px(20.0))
+                    .py(px(16.0))
+                    .child(list_body),
+            )
             .into_any_element();
 
         let footer = h_flex()
             .w_full()
-            .px(px(24.0))
-            .py(px(14.0))
-            .border_t_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
             .items_center()
             .justify_between()
             .gap(px(12.0))
@@ -675,13 +591,13 @@ impl Render for AppImportModal {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .text_size(theme.typography.sm)
                     .text_color(palette.text_tertiary)
                     .child(
                         Icon::new(YeziIcon::Info)
                             .size(px(13.0))
-                            .text_color(palette.brand_primary),
+                            .text_color(palette.text_tertiary),
                     )
                     .child(div().truncate().child(t(locale, "import_modal.hint"))),
             )
@@ -692,6 +608,7 @@ impl Render for AppImportModal {
                     .child(
                         Button::new("import-cancel-btn")
                             .secondary()
+                            .h(px(30.0))
                             .label(SharedString::from(t(locale, "import_modal.cancel")))
                             .disabled(self.is_importing)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -701,6 +618,7 @@ impl Render for AppImportModal {
                     .child(
                         Button::new("import-confirm-btn")
                             .primary()
+                            .h(px(30.0))
                             .label(SharedString::from(if self.is_importing {
                                 t(locale, "import_modal.importing")
                             } else {
@@ -718,22 +636,37 @@ impl Render for AppImportModal {
             )
             .into_any_element();
 
-        ModalShell::new("yezi-app-import-modal")
+        let vh = f32::from(window.viewport_size().height);
+        let mut shell = ModalShell::new("yezi-app-import-modal")
             .focus_handle(self.focus_handle.clone())
-            .max_width(px(740.0))
-            .max_height(Some(px(700.0)))
+            .size(ModalSize::Lg)
+            .max_height_ratio(0.86)
             .padding(px(0.0))
-            .custom_header(header)
+            .scrollable_body(false)
+            .title(t(locale, "import_modal.title"))
+            .subtitle(t(locale, "import_modal.description"))
+            .close_disabled(self.is_importing)
+            .on_close(cx.listener(|this, _, _, cx| {
+                if !this.is_importing {
+                    this.close(cx);
+                }
+            }))
             .body(body)
-            .footer(footer)
+            .footer(footer);
+
+        if self.matches.len() > 2 {
+            let h = (vh * 0.82).min(700.0).min((vh - 32.0).max(260.0));
+            shell = shell.fixed_height(px(h));
+        }
+        shell
     }
 }
 
 pub(super) fn render_checkbox(checked: bool, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
     h_flex()
-        .w(px(16.0))
-        .h(px(16.0))
+        .w(px(15.0))
+        .h(px(15.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -752,7 +685,7 @@ pub(super) fn render_checkbox(checked: bool, theme: &YeziTheme) -> AnyElement {
         .when(checked, |b| {
             b.child(
                 Icon::new(YeziIcon::Check)
-                    .size(px(11.0))
+                    .size(px(10.0))
                     .text_color(palette.btn_primary_text),
             )
         })

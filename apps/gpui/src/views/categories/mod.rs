@@ -3,12 +3,11 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    featured_grid_columns, AppCard, AppIconFrame, AppIconFrameSize, AppRowList, CountBadge,
-    FeaturedGridVariant, FilterEmptyState, StatusBanner,
+    featured_grid_columns, AppCard, AppRowList, CountBadge, FeaturedGridVariant, FilterEmptyState,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Context, Entity,
@@ -16,7 +15,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;

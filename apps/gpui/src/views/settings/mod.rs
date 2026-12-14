@@ -16,22 +16,21 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
-use crate::components::EmptyState;
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
 use data_backup::{matches_data_backup_search, DataBackupSection};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, App, AppContext as _,
+    ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{h_flex, v_flex, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon};
 use network_account::{matches_network_search, NetworkAccountSection};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -85,6 +84,163 @@ pub fn filter_settings_sections(query: &str, locale: Locale) -> VisibleSettingsS
     }
 }
 
+/// `.settings-section`: 外置 11px eyebrow + 齐边无内边距卡片（暗色用 `border_default`，浅色用 `border_subtle` + `shadow_2xs`）。
+pub(super) fn settings_section(
+    id: &'static str,
+    eyebrow: impl Into<SharedString>,
+    highlighted: bool,
+    theme: &YeziTheme,
+    card_content: impl IntoElement,
+) -> AnyElement {
+    let palette = &theme.palette;
+    let border = if highlighted {
+        palette.border_nav_active
+    } else if theme.is_dark() {
+        palette.border_default
+    } else {
+        palette.border_subtle
+    };
+    v_flex()
+        .id(id)
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            div()
+                .pl(px(2.0))
+                .text_size(theme.typography.xs)
+                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .text_color(palette.text_tertiary)
+                .child(eyebrow.into()),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .overflow_hidden()
+                .rounded(theme.radii.lg)
+                .border_1()
+                .border_color(border)
+                .bg(palette.bg_card)
+                .when(!theme.is_dark(), |s| s.shadow_2xs())
+                .child(card_content),
+        )
+        .into_any_element()
+}
+
+/// 水平 `.settings-row`（min-h 44px, 8px 16px, gap 16px, hover bg_hover, 非末行底分隔线）。
+pub(super) fn settings_row(is_last: bool, theme: &YeziTheme) -> gpui::Div {
+    let palette = &theme.palette;
+    h_flex()
+        .w_full()
+        .min_h(theme.control(44.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap(px(16.0))
+        .hover(|s| s.bg(palette.bg_hover))
+        .when(!is_last, |s| {
+            s.border_b_1().border_color(palette.border_subtle)
+        })
+}
+
+/// 垂直 `.settings-row`（min-h 44px, 8px 16px, hover bg_hover, 非末行底分隔线）。
+pub(super) fn settings_col_row(is_last: bool, gap_px: f32, theme: &YeziTheme) -> gpui::Div {
+    let palette = &theme.palette;
+    v_flex()
+        .w_full()
+        .min_h(theme.control(44.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .gap(px(gap_px))
+        .hover(|s| s.bg(palette.bg_hover))
+        .when(!is_last, |s| {
+            s.border_b_1().border_color(palette.border_subtle)
+        })
+}
+
+/// `.settings-row` 主标题（13px, 510, text_primary）。
+pub(super) fn settings_row_label(text: impl Into<SharedString>, theme: &YeziTheme) -> gpui::Div {
+    div()
+        .text_size(theme.typography.base)
+        .font_weight(FONT_WEIGHT_MEDIUM)
+        .text_color(theme.palette.text_primary)
+        .child(text.into())
+}
+
+/// `.btn-fluent.btn-fill.btn-compact`（28px 无边框 `bg_fill_control` 紧凑填充按钮）。
+pub(super) fn settings_fill_button(
+    id: impl Into<ElementId>,
+    icon: Option<YeziIcon>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    theme: &YeziTheme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    settings_fill_button_ext(id, icon, label, None, disabled, theme, on_click)
+}
+
+/// 带尾部节点（`CountBadge` 或右侧图标）的 `.btn-fluent.btn-fill.btn-compact`。
+pub(super) fn settings_fill_button_ext(
+    id: impl Into<ElementId>,
+    icon: Option<YeziIcon>,
+    label: impl Into<SharedString>,
+    suffix: Option<AnyElement>,
+    disabled: bool,
+    theme: &YeziTheme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let palette = &theme.palette;
+    h_flex()
+        .id(id.into())
+        .flex_shrink_0()
+        .h(theme.control(28.0))
+        .px(px(8.0))
+        .gap(px(4.0))
+        .items_center()
+        .justify_center()
+        .rounded(theme.radii.sm)
+        .bg(palette.bg_fill_control)
+        .border_1()
+        .border_color(transparent_black())
+        .text_size(theme.typography.sm)
+        .font_weight(FONT_WEIGHT_MEDIUM)
+        .text_color(palette.text_secondary)
+        .whitespace_nowrap()
+        .when(disabled, |s| s.opacity(0.45))
+        .when(!disabled, |s| {
+            s.cursor_pointer()
+                .hover(|h| {
+                    h.bg(palette.bg_fill_control_hover)
+                        .text_color(palette.text_primary)
+                })
+                .on_click(on_click)
+        })
+        .when_some(icon, |this, ic| this.child(Icon::new(ic).size(px(13.0))))
+        .child(label.into())
+        .when_some(suffix, |this, el| this.child(el))
+        .into_any_element()
+}
+
+/// `.settings-group .settings-input`（28px 无边框 `bg_fill_control` 填充输入框）。
+pub(super) fn settings_input_box(input: &Entity<InputState>, theme: &YeziTheme) -> AnyElement {
+    let palette = &theme.palette;
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h(theme.control(28.0))
+        .px(px(8.0))
+        .items_center()
+        .rounded(theme.radii.sm)
+        .bg(palette.bg_fill_control)
+        .border_1()
+        .border_color(transparent_black())
+        .hover(|s| s.bg(palette.bg_fill_control_hover))
+        .text_size(theme.typography.sm)
+        .child(Input::new(input).appearance(false).cleanable(false))
+        .into_any_element()
+}
+
 pub struct SettingsView {
     app_store: Entity<AppStore>,
     search_input: Entity<InputState>,
@@ -111,7 +267,7 @@ impl SettingsView {
 
         let appearance = cx.new(|cx| AppearanceSection::new(app_store.clone(), cx));
         let updates_rules = cx.new(|cx| UpdatesRulesSection::new(app_store.clone(), cx));
-        let storage = cx.new(|cx| StorageSection::new(app_store.clone(), cx));
+        let storage = cx.new(|cx| StorageSection::new(app_store.clone(), window, cx));
         let network = cx.new(|cx| NetworkAccountSection::new(app_store.clone(), window, cx));
         let affinity = cx.new(|cx| AffinityPrivacySection::new(app_store.clone(), cx));
         let data_backup = cx.new(|cx| DataBackupSection::new(app_store.clone(), cx));
@@ -255,47 +411,107 @@ impl Render for SettingsView {
         v_flex()
             .id("settings-view")
             .w_full()
-            .max_w(px(860.0))
-            .mx_auto()
-            .gap(px(16.0))
             .child(
                 h_flex()
                     .w_full()
+                    .mt(px(4.0))
+                    .mb(px(20.0))
+                    .pb(px(12.0))
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(px(12.0))
-                    .pb(px(8.0))
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
                     .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "nav.items.settings").to_string()),
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.base)
+                                    .font_weight(FONT_WEIGHT_REGULAR)
+                                    .text_color(palette.text_tertiary)
+                                    .child(t(locale, "nav.items.settings").to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme.typography.base)
+                                    .text_color(palette.text_tertiary)
+                                    .opacity(0.5)
+                                    .child("/"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme.typography.md)
+                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(t(locale, "settings.general_preferences").to_string()),
+                            ),
                     )
                     .child(
-                        div()
-                            .w(px(240.0))
-                            .child(Input::new(&self.search_input).small().cleanable(true)),
+                        h_flex()
+                            .w(px(200.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .rounded(theme.radii.sm)
+                            .bg(palette.bg_fill_control)
+                            .border_1()
+                            .border_color(transparent_black())
+                            .hover(|s| s.bg(palette.bg_fill_control_hover))
+                            .child(
+                                Icon::new(YeziIcon::Search)
+                                    .size(px(12.0))
+                                    .text_color(palette.text_tertiary),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(theme.typography.sm)
+                                    .child(
+                                        Input::new(&self.search_input)
+                                            .appearance(false)
+                                            .cleanable(false),
+                                    ),
+                            )
+                            .when(!self.search_query.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .id("settings-search-clear")
+                                        .p(px(2.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(theme.radii.xs)
+                                        .text_color(palette.text_tertiary)
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(palette.bg_hover)
+                                                .text_color(palette.text_primary)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.clear_search(window, cx);
+                                        }))
+                                        .child(Icon::new(YeziIcon::X).size(px(12.0))),
+                                )
+                            }),
                     ),
             )
-            .when(visible.any(), |this| this.children(sections))
+            .when(visible.any(), |this| {
+                this.child(v_flex().w_full().gap(px(24.0)).children(sections))
+            })
             .when(!visible.any(), |this| {
                 this.child(
-                    EmptyState::new()
-                        .icon(YeziIcon::Search)
-                        .title(t(locale, "settings.search_no_results"))
-                        .action(
-                            Button::new("settings-clear-search")
-                                .secondary()
-                                .small()
-                                .label(t(locale, "settings.search_clear"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.clear_search(window, cx);
-                                })),
-                        ),
+                    div()
+                        .w_full()
+                        .py(px(40.0))
+                        .text_center()
+                        .text_size(theme.typography.base)
+                        .text_color(palette.text_tertiary)
+                        .child(t(locale, "settings.search_no_results").to_string()),
                 )
             })
     }

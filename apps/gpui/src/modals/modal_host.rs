@@ -76,14 +76,15 @@ impl ModalKind {
 
     pub const fn default_layer(self) -> ModalLayer {
         match self {
+            Self::LaunchpadDiscussion => ModalLayer::Sub,
             Self::InstallConfirm => ModalLayer::Confirm,
-            Self::ShareBadge | Self::CollectionShare | Self::LaunchpadSubmit => ModalLayer::Top,
+            Self::AppImport | Self::RulesManager => ModalLayer::Top,
             _ => ModalLayer::Base,
         }
     }
 
     pub const fn is_blocking(self) -> bool {
-        matches!(self, Self::InstallConfirm)
+        false
     }
 }
 
@@ -443,8 +444,19 @@ impl ModalHost {
         }
     }
 
+    fn is_top_dynamically_blocked(&self, cx: &App) -> bool {
+        let Some(top) = self.stack.top() else {
+            return false;
+        };
+        match &top.view {
+            ModalViewInstance::AppImport(e) => e.read(cx).is_importing(),
+            ModalViewInstance::CollectionPreview(e) => e.read(cx).is_batch_installing(),
+            _ => false,
+        }
+    }
+
     fn handle_escape(&mut self, cx: &mut Context<Self>) {
-        if !self.stack.can_close_top_on_escape() {
+        if !self.stack.can_close_top_on_escape() || self.is_top_dynamically_blocked(cx) {
             return;
         }
         self.app_store.update(cx, |store, cx| {
@@ -474,7 +486,10 @@ impl ModalHost {
     fn handle_backdrop_click(&mut self, cx: &mut Context<Self>) {
         let pressed = self.mouse_down_on_backdrop;
         self.mouse_down_on_backdrop = false;
-        if !pressed || !self.stack.can_close_top_on_backdrop() {
+        if !pressed
+            || !self.stack.can_close_top_on_backdrop()
+            || self.is_top_dynamically_blocked(cx)
+        {
             return;
         }
         self.app_store.update(cx, |store, cx| {
