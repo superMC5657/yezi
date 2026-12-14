@@ -10,7 +10,7 @@ use crate::stores::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use yezi_core::db::custom_apps::{is_allowed_license, CustomAppEntry, OFFICIAL_CATEGORIES};
+use yezi_core::db::custom_apps::CustomAppEntry;
 use yezi_core::forge::{
     canonical_app_id_from_parts, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
@@ -184,91 +184,40 @@ pub fn forge_from_item_id(id: &str) -> (ForgeType, Option<String>) {
     }
 }
 
-/// 草稿 `id` 是否为非 GitHub 托管源形态（core 草稿箱仅收录 GitHub `owner/repo`）。
-pub fn is_non_github_draft_id(id: &str) -> bool {
-    let trimmed = id.trim();
-    trimmed.contains(':') || forge_from_item_id(trimmed).0 != ForgeType::GitHub
-}
-
-pub fn is_official_category(cat: &str) -> bool {
-    let trimmed = cat.trim();
-    OFFICIAL_CATEGORIES.contains(&trimmed)
-}
-
-fn validate_identity(item: &CatalogItem) -> Option<&'static str> {
-    let owner = item.owner.trim();
-    let repo = item.repo.trim();
-    if owner.is_empty() {
-        return Some("pending.errors.owner_required");
-    }
-    if repo.is_empty() {
-        return Some("pending.errors.repo_required");
-    }
-    if owner.contains('/') || repo.contains('/') {
-        return Some("pending.errors.coord_slash");
-    }
-    if owner.chars().any(char::is_whitespace) || repo.chars().any(char::is_whitespace) {
-        return Some("pending.errors.coord_whitespace");
-    }
-    let id = item.id.trim();
-    if id.is_empty() {
-        return Some("pending.errors.id_required");
-    }
-    if is_non_github_draft_id(id) {
-        return Some("pending.errors.forge_unsupported");
-    }
-    let expected = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
-    if id != expected {
-        return Some("pending.errors.id_mismatch");
-    }
-    None
-}
-
-/// 草稿模式宽松校验：仅校验坐标与 `id` 合法性。
 pub fn validate_for_draft(item: &CatalogItem) -> ValidationErrors {
-    ValidationErrors {
-        identity: validate_identity(item),
-        ..ValidationErrors::default()
-    }
+    validation_errors(item, None)
 }
 
-/// 严格提交校验：坐标 + `name` + `description` + 官方分类 + `http(s)` 主页 + SPDX/OSI 协议白名单门禁。
 pub fn validate_for_submit(item: &CatalogItem, allowlist: &LicenseAllowlist) -> ValidationErrors {
-    let mut errors = ValidationErrors {
-        identity: validate_identity(item),
-        ..ValidationErrors::default()
-    };
+    validation_errors(item, Some(allowlist))
+}
 
-    if item.name.trim().is_empty() {
-        errors.name = Some("pending.errors.name_required");
-    }
-    if item.description.trim().is_empty() {
-        errors.description = Some("pending.errors.description_required");
-    }
-    let cat = item.category.trim();
-    if cat.is_empty() {
-        errors.category = Some("pending.errors.category_required");
-    } else if !is_official_category(cat) {
-        errors.category = Some("pending.errors.category_invalid");
-    }
-
-    let homepage = item.homepage.as_deref().unwrap_or("").trim();
-    if homepage.is_empty() {
-        errors.homepage = Some("pending.errors.homepage_required");
-    } else {
-        let lower = homepage.to_lowercase();
-        if !lower.starts_with("http://") && !lower.starts_with("https://") {
-            errors.homepage = Some("pending.errors.homepage_scheme");
+fn validation_errors(item: &CatalogItem, strict: Option<&LicenseAllowlist>) -> ValidationErrors {
+    use yezi_core::services::{draft_field_errors, DraftFieldError::*};
+    let mut errors = ValidationErrors::default();
+    for error in draft_field_errors(item, strict) {
+        match error {
+            OwnerRequired => errors.identity = Some("pending.errors.owner_required"),
+            RepoRequired => errors.identity = Some("pending.errors.repo_required"),
+            CoordSlash => errors.identity = Some("pending.errors.coord_slash"),
+            CoordWhitespace => errors.identity = Some("pending.errors.coord_whitespace"),
+            ForgeUnsupported(_) => errors.identity = Some("pending.errors.forge_unsupported"),
+            InvalidId(id) if id.trim().is_empty() => {
+                errors.identity = Some("pending.errors.id_required")
+            }
+            InvalidId(_) | IdMismatch(..) | NonCanonical(..) => {
+                errors.identity = Some("pending.errors.id_mismatch")
+            }
+            NameRequired => errors.name = Some("pending.errors.name_required"),
+            DescriptionRequired => errors.description = Some("pending.errors.description_required"),
+            CategoryRequired => errors.category = Some("pending.errors.category_required"),
+            InvalidCategory(..) => errors.category = Some("pending.errors.category_invalid"),
+            HomepageRequired => errors.homepage = Some("pending.errors.homepage_required"),
+            HomepageScheme => errors.homepage = Some("pending.errors.homepage_scheme"),
+            LicenseRequired => errors.license = Some("pending.errors.license_required"),
+            LicenseOsi(_) => errors.license = Some("pending.errors.license_osi"),
         }
     }
-
-    let lic = item.license.trim();
-    if lic.is_empty() {
-        errors.license = Some("pending.errors.license_required");
-    } else if allowlist.enabled && !is_allowed_license(lic, &allowlist.allowed) {
-        errors.license = Some("pending.errors.license_osi");
-    }
-
     errors
 }
 

@@ -2,8 +2,8 @@
 //! 草稿 `is_verified` 恒为 `false`；仅已收录条目允许进入 Issue 预填流程。
 
 use crate::config::LicenseGateConfig;
-pub use crate::db::custom_apps::DraftWrite;
 use crate::db::custom_apps::ValidateMode;
+pub use crate::db::custom_apps::{DraftFieldError, DraftWrite};
 use crate::db::CustomAppEntry;
 use crate::github::models::CatalogItem;
 use crate::AppState;
@@ -388,6 +388,30 @@ pub fn get_custom_app_pr_payload(state: &AppState, id: String) -> crate::AppResu
 pub struct LicenseAllowlist {
     pub enabled: bool,
     pub allowed: Vec<String>,
+}
+
+/// 未传名单为草稿档；收录档使用与落盘相同的字段校验，返回全部阻断字段。
+pub fn draft_field_errors(
+    item: &CatalogItem,
+    strict: Option<&LicenseAllowlist>,
+) -> Vec<DraftFieldError> {
+    let (mode, gate) = match strict {
+        None => (
+            ValidateMode::DraftLenient,
+            LicenseGateConfig {
+                enabled: false,
+                allowed: Vec::new(),
+            },
+        ),
+        Some(license) => (
+            ValidateMode::CollectStrict,
+            LicenseGateConfig {
+                enabled: license.enabled,
+                allowed: license.allowed.clone(),
+            },
+        ),
+    };
+    crate::db::custom_apps::draft_field_errors(item, mode, &gate)
 }
 
 /// 查询编译时开源许可白名单与门禁开关。
