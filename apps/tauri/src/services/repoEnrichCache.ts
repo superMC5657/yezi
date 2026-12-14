@@ -814,18 +814,25 @@ interface HydrateCardsOptions {
   localApps?: readonly AppSummary[];
   /** 仅水合未收录项（如趋势榜已在本地匹配目录）：跳过本地目录数组扫描。 */
   uncatalogedOnly?: boolean;
+  /** 趋势私有卡仅在本次结果中展示，禁止写入共享富卡与图标缓存。 */
+  privateIconsInline?: boolean;
   isCurrent?: () => boolean;
 }
 
 interface HydrateCardsResult {
   /** 按入参有序返回已水合的卡片（缺失 id 跳过）。 */
   rows: AppSummary[];
-  /** 归一小写 id → 已水合卡片（图标已过 M1 缓冲合并）。 */
+  /** 归一小写 id → 已水合卡片（会话私有图标不合并 M1）。 */
   byId: Map<string, AppSummary>;
   /** 本批命中已确认 Other 的归一小写 id。 */
   confirmedOtherIds: string[];
   /** 卡片元数据仍在 12h 新鲜窗口内的归一小写 id（供趋势榜跳过重复 enrich）。 */
   freshCardIds: Set<string>;
+}
+
+/** AppIcon 会按 URL 或图片路径触发本地缓存；私有卡仅直显内联图，其余使用徽章。 */
+export function inlinePrivateRepoIcon(summary: AppSummary): AppSummary {
+  return { ...summary, icon: isDataIcon(summary.icon) ? summary.icon : '' };
 }
 
 function buildCatalogIndex(opts: HydrateCardsOptions | undefined): Map<string, AppSummary> {
@@ -864,14 +871,15 @@ export async function hydrateCardsByIds(
   const now = Date.now();
 
   for (const id of order) {
+    const inlineOnly = opts?.privateIconsInline && isSharedPrivateRepo(id);
     const cataloged = catalogIndex.get(id);
     if (cataloged) {
-      byId.set(id, resolveIconWithBuffer(undefined, cataloged));
+      byId.set(id, inlineOnly ? inlinePrivateRepoIcon(cataloged) : resolveIconWithBuffer(undefined, cataloged));
       continue;
     }
     const pooled = peekFreshRepoCard(id);
     if (pooled) {
-      byId.set(id, resolveIconWithBuffer(undefined, pooled));
+      byId.set(id, inlineOnly ? inlinePrivateRepoIcon(pooled) : resolveIconWithBuffer(undefined, pooled));
       freshCardIds.add(id);
       if (!hasConcretePlatforms(pooled.platforms) && isRepoConfirmedOtherFresh(id)) confirmedOther.add(id);
       continue;
@@ -891,23 +899,24 @@ export async function hydrateCardsByIds(
       const card = Array.isArray(cards) ? cards[i] : null;
       const summary = card?.summary;
       if (!card || !summary || typeof summary !== 'object') return;
-      const icon = typeof summary.icon === 'string' ? summary.icon.trim() : '';
-      if (icon !== '') admitIconHit({ id, icon, via: 'm2' });
-      if (summary.is_cataloged === true) {
-        byId.set(id, resolveIconWithBuffer(undefined, summary));
-        return;
+      const inlineOnly = opts?.privateIconsInline && (card.is_private === true || isSharedPrivateRepo(id));
+      if (!inlineOnly) {
+        const icon = richStr(summary.icon);
+        if (icon !== '') admitIconHit({ id, icon, via: 'm2' });
       }
-      if (card.is_private === true) recordSharedPrivateRepos([id]);
-      if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)) {
-        markConfirmedOthersFreshNow([id]);
-        confirmedOther.add(id);
+      if (summary.is_cataloged !== true) {
+        if (card.is_private === true) recordSharedPrivateRepos([id]);
+        if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)) {
+          if (!inlineOnly) markConfirmedOthersFreshNow([id]);
+          confirmedOther.add(id);
+        }
+        const updatedAt = card.updated_at;
+        if (isRepoCardSourceFresh(updatedAt, now)) {
+          if (!inlineOnly) putRepoEnrichMemory(new Map([[id, summary]]), { timestamp: updatedAt * 1000 });
+          freshCardIds.add(id);
+        }
       }
-      const updatedAt = card.updated_at;
-      if (isRepoCardSourceFresh(updatedAt, now)) {
-        putRepoEnrichMemory(new Map([[id, summary]]), { timestamp: updatedAt * 1000 });
-        freshCardIds.add(id);
-      }
-      byId.set(id, resolveIconWithBuffer(undefined, summary));
+      byId.set(id, inlineOnly ? inlinePrivateRepoIcon(summary) : resolveIconWithBuffer(undefined, summary));
     });
   }
 
