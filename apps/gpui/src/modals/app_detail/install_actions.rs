@@ -625,15 +625,6 @@ pub fn render_install_actions(
                         primary_btn = primary_btn.primary();
                     }
 
-                    primary_btn = primary_btn
-                            .secondary()
-                            .icon(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)));
-                    } else if is_unavailable {
-                        primary_btn = primary_btn.secondary().opacity(0.6);
-                    } else {
-                        primary_btn = primary_btn.primary();
-                    }
-
                     primary_btn = primary_btn.on_click(cx.listener(move |this, _, _, cx| {
                         match action_kind {
                             AssetActionKind::DownloadOnly => {
