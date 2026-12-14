@@ -1067,6 +1067,93 @@ mod tests {
     }
 
     #[gpui::test]
+    fn card_keyboard_skips_launchpad_preview_and_keeps_child_actions_local(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::components::app_card::press_card_key;
+        use gpui_component::Root;
+
+        struct Cards {
+            store: Entity<AppStore>,
+            discussions: Rc<Cell<usize>>,
+            votes: Rc<Cell<usize>>,
+        }
+
+        impl Render for Cards {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let entry = make_entry("alice/tool", false, &["windows"]);
+                let card = |section, preview_disabled| {
+                    let votes = self.votes.clone();
+                    let discussions = self.discussions.clone();
+                    render_launchpad_card(
+                        LaunchpadCardProps {
+                            entry: &entry,
+                            section,
+                            focused: false,
+                            star_busy: false,
+                            now_ms: 0.,
+                            locale: Locale::ZhCn,
+                        },
+                        &self.store,
+                        &LaunchpadCardHandlers {
+                            on_toggle_upvote: Rc::new(move |_, _| votes.set(votes.get() + 1)),
+                            on_toggle_star: Rc::new(|_, _| panic!("unexpected star")),
+                            on_open_discussion: Rc::new(move |_, _| {
+                                discussions.set(discussions.get() + 1)
+                            }),
+                            preview_disabled,
+                        },
+                        cx,
+                    )
+                };
+                div()
+                    .child(div().h(px(230.)).child(card("preview", true)))
+                    .child(div().h(px(230.)).child(card("feed", false)))
+            }
+        }
+
+        let discussions = Rc::new(Cell::new(0));
+        let votes = Rc::new(Cell::new(0));
+        let (store, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|_| Cards {
+                        store: store.clone(),
+                        discussions: discussions.clone(),
+                        votes: votes.clone(),
+                    });
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .unwrap();
+            (store, handle)
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        for key in ["tab", "enter", "space"] {
+            press_card_key(&mut vcx, key);
+        }
+        assert_eq!(discussions.get(), 2);
+        for key in ["tab", "space"] {
+            press_card_key(&mut vcx, key);
+        }
+        assert_eq!(
+            store.update(cx, |s, cx| s.close_top_modal(cx)),
+            Some(OpenModal::DeveloperProfile {
+                login: "alice".into()
+            })
+        );
+        for key in ["tab", "enter"] {
+            press_card_key(&mut vcx, key);
+        }
+        assert_eq!(votes.get(), 1);
+        assert_eq!(discussions.get(), 2);
+    }
+
+    #[gpui::test]
     fn launchpad_view_never_writes_to_catalog_and_redirects_logged_out_star(
         cx: &mut gpui::TestAppContext,
     ) {

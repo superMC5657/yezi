@@ -140,10 +140,10 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
         assert_eq!(sb.macos, expected_all.macos);
     });
 
-    // Click into "dev" category -> first frame CountBadge is total backend dev count (NOT page size 20)
-    view.update(&mut vcx, |v, cx| {
-        v.select_category(Some("dev".to_string()), cx);
-    });
+    // Keyboard entry into "dev" -> CountBadge is the backend count (not page size).
+    crate::components::app_card::press_card_key(&mut vcx, "tab");
+    crate::components::app_card::press_card_key(&mut vcx, "space");
+    cx.read(|cx| assert_eq!(view.read(cx).selected_category(), Some("dev")));
     wait_until(cx, |cx| !view.read(cx).loading);
     vcx.update(|window, cx| {
         window.refresh();

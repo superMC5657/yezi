@@ -31,6 +31,25 @@ pub const APP_ROW_LIST_MAX_WIDTH: f32 = 1600.0;
 /// 紧凑行列表行间距（4px）。
 pub const APP_ROW_GAP_PX: f32 = 4.0;
 
+/// 卡片和内部控件各自参与 Tab 顺序。GPUI 只把当前焦点的 Enter/Space 转为
+/// 一次 on_click；内描边不改变布局，也不会被父容器的裁剪区截掉。
+pub(crate) trait CardFocus: gpui::StatefulInteractiveElement {
+    fn card_focus(self, color: gpui::Hsla, label: impl Into<SharedString>) -> Self {
+        self.role(gpui::Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .focus_visible(|s| {
+                s.opacity(1.0)
+                    .border_color(color)
+                    .shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), color)
+                        .spread_radius(px(2.))
+                        .inset()])
+            })
+    }
+}
+
+impl CardFocus for gpui::Stateful<gpui::Div> {}
+
 /// 应用主操作按钮状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallActionKind {
@@ -127,6 +146,7 @@ pub struct InstallActionButton {
     app_name: String,
     platforms: Vec<String>,
     status: InstallStatus,
+    tab_stop: bool,
     on_open_detail: Option<AppIdCallback>,
     on_quick_install: Option<AppIdCallback>,
     on_launch: Option<AppIdCallback>,
@@ -146,10 +166,16 @@ impl InstallActionButton {
             app_name: app_name.into(),
             platforms,
             status,
+            tab_stop: true,
             on_open_detail: None,
             on_quick_install: None,
             on_launch: None,
         }
+    }
+
+    pub(crate) fn tab_stop(mut self, enabled: bool) -> Self {
+        self.tab_stop = enabled;
+        self
     }
 
     pub fn on_open_detail(
@@ -197,6 +223,7 @@ impl RenderOnce for InstallActionButton {
                 .items_center()
                 .justify_center()
                 .opacity(0.65)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .tooltip(move |window, cx| {
                     Tooltip::new(t(locale, "app.loading").to_string()).build(window, cx)
                 })
@@ -271,6 +298,11 @@ impl RenderOnce for InstallActionButton {
 
         h_flex()
             .id(self.id)
+            .when(self.tab_stop, |d| {
+                d.card_focus(palette.brand_primary, tooltip_text.clone())
+                    .tab_stop(!disabled)
+            })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .h(theme.space(28.0))
             .flex_shrink_0()
             .min_w(btn_min_w)
@@ -299,9 +331,6 @@ impl RenderOnce for InstallActionButton {
                         s.bg(hover_bg)
                             .border_color(hover_border)
                             .text_color(hover_fg)
-                    })
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
                     })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -740,6 +769,8 @@ impl RenderOnce for AppCard {
         let app_id = self.app.core.id.clone();
         let owner = self.app.core.owner.clone();
 
+        let can_open_detail = self.app_store.is_some() || self.on_open_detail.is_some();
+        let can_open_owner = self.app_store.is_some() || self.on_open_developer.is_some();
         let store_for_detail = self.app_store.clone();
         let on_open_detail = self.on_open_detail.clone();
         let detail_handler: AppIdCallback = Rc::new(move |id, window, cx| {
@@ -825,6 +856,12 @@ impl RenderOnce for AppCard {
             let dev_cb = Rc::clone(&dev_handler);
             div()
                 .id(SharedString::from(format!("card-owner-{}", app_id)))
+                .when(can_open_owner, |d| {
+                    d.role(gpui::Role::Button)
+                        .aria_label(owner.clone())
+                        .tab_index(0)
+                        .focus_visible(|s| s.text_color(palette.brand_primary).underline())
+                })
                 .text_color(palette.text_tertiary)
                 .text_size(theme.typography.xs)
                 .cursor_pointer()
@@ -859,6 +896,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-watch-{}", app_id)))
+                .card_focus(palette.brand_primary, tip.clone())
                 .debug_selector(|| format!("watch-{app_id}"))
                 .size(theme.space(24.0))
                 .ml(px(2.0))
@@ -920,6 +958,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-fav-{}", app_id)))
+                .card_focus(palette.brand_primary, tip.clone())
                 .size(theme.space(24.0))
                 .ml(px(2.0))
                 .flex_shrink_0()
@@ -964,6 +1003,7 @@ impl RenderOnce for AppCard {
             self.app.core.platforms.clone(),
             self.install_status,
         )
+        .tab_stop(can_open_detail || self.on_quick_install.is_some())
         .on_open_detail(move |id, window, cx| detail_for_install(id, window, cx));
         if let Some(cb) = self.on_quick_install.clone() {
             install_btn = install_btn.on_quick_install(move |id, window, cx| cb(id, window, cx));
@@ -1101,6 +1141,9 @@ impl RenderOnce for AppCard {
                 .id(self.id)
                 .debug_selector(|| format!("compact-row-{app_id}"))
                 .group(row_group)
+                .when(can_open_detail, |d| {
+                    d.card_focus(palette.brand_primary, display_name.clone())
+                })
                 .w_full()
                 .min_w_0()
                 .min_h(theme.space(36.0))
@@ -1207,6 +1250,9 @@ impl RenderOnce for AppCard {
                 .debug_selector(|| format!("featured-{app_id}"))
                 .id(self.id)
                 .group(row_group)
+                .when(can_open_detail, |d| {
+                    d.card_focus(palette.brand_primary, display_name.clone())
+                })
                 .w_full()
                 .h_full()
                 .min_w_0()
@@ -1595,6 +1641,19 @@ impl RenderOnce for FeaturedCardGrid {
     }
 }
 
+/// GPUI 在 KeyUp 时派发键盘点击；simulate_keystrokes 只发送 KeyDown。
+#[cfg(test)]
+pub(crate) fn press_card_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1906,6 +1965,74 @@ mod tests {
             rendered.len(),
             *rendered
         );
+    }
+
+    #[gpui::test]
+    fn card_keyboard_activates_only_the_focused_target(cx: &mut TestAppContext) {
+        struct Cards(Rc<RefCell<Vec<&'static str>>>);
+
+        impl gpui::Render for Cards {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let record = |action: &'static str| {
+                    let events = self.0.clone();
+                    move |_: &str, _: &mut Window, _: &mut App| events.borrow_mut().push(action)
+                };
+                let app = sample_app("acme/tool", "acme", "Tool", vec!["windows"]);
+                v_flex()
+                    .w(px(900.))
+                    .child(AppCard::new("preview", app.clone()))
+                    .child(
+                        AppCard::new("row", app.clone())
+                            .on_open_detail(record("row"))
+                            .on_open_developer(record("author"))
+                            .on_toggle_watch(record("watch"))
+                            .on_toggle_favorite(record("favorite"))
+                            .on_quick_install(record("install")),
+                    )
+                    .child(
+                        div().h(px(220.)).child(
+                            AppCard::new("featured", app)
+                                .variant(AppCardVariant::FeaturedCard)
+                                .on_open_detail(record("featured"))
+                                .install_status(InstallStatus::new(false, None, true))
+                                .on_quick_install(record("disabled")),
+                        ),
+                    )
+            }
+        }
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let handle = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let view = cx.new(|_| Cards(events.clone()));
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Unbound previews and the busy install button must not create dead Tab stops.
+        for (direction, expected) in [
+            ("tab", "row"),
+            ("tab", "author"),
+            ("tab", "watch"),
+            ("tab", "favorite"),
+            ("tab", "install"),
+            ("tab", "featured"),
+            ("tab", "row"),
+            ("shift-tab", "featured"),
+        ] {
+            press_card_key(&mut vcx, direction);
+            for key in ["enter", "space"] {
+                press_card_key(&mut vcx, key);
+                assert_eq!(*events.borrow(), [expected], "{key} on {expected}");
+                events.borrow_mut().clear();
+            }
+        }
     }
 
     #[gpui::test]
