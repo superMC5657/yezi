@@ -7,9 +7,9 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, relative, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon};
@@ -62,6 +62,7 @@ fn truncate_login(login: &str) -> String {
 pub struct Sidebar {
     app_store: Entity<AppStore>,
     is_collapsed: bool,
+    first_platform_focus: FocusHandle,
     _subscription: Subscription,
 }
 
@@ -74,6 +75,7 @@ impl Sidebar {
         Self {
             app_store,
             is_collapsed: false,
+            first_platform_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             _subscription: subscription,
         }
     }
@@ -121,6 +123,15 @@ impl Sidebar {
 
         h_flex()
             .id(SharedString::from(format!("sidebar-nav-{}", view.as_str())))
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_toggled(if is_selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .focus_visible(|s| s.border_color(palette.brand_primary))
             .h(theme.space(item_height))
             .flex_shrink_0()
             .when(collapsed, |this| {
@@ -225,6 +236,19 @@ impl Sidebar {
 
         v_flex()
             .id(SharedString::from(format!("sidebar-plat-{}", pid.as_str())))
+            .when_else(
+                pid == PLATFORM_IDS[0],
+                |this| this.track_focus(&self.first_platform_focus),
+                |this| this.tab_index(0),
+            )
+            .role(Role::CheckBox)
+            .aria_label(tip.clone())
+            .aria_toggled(if is_checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .focus_visible(|s| s.opacity(1.0).border_color(palette.brand_primary))
             .flex_1()
             .min_w_0()
             .h(theme.space(chip_height))
@@ -302,6 +326,10 @@ impl Sidebar {
 
         h_flex()
             .id("sidebar-account-capsule")
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(tooltip_text.clone())
+            .focus_visible(|s| s.border_color(palette.brand_primary))
             .h(theme.space(item_height))
             .flex_shrink_0()
             .when(collapsed, |this| {
@@ -527,6 +555,8 @@ impl Render for Sidebar {
 
         v_flex()
             .id("yezi-sidebar")
+            .role(Role::Navigation)
+            .aria_label(t(locale, "sidebar.main_nav_aria"))
             .overflow_y_scroll()
             .w(width)
             .min_w(width)
@@ -621,6 +651,10 @@ impl Render for Sidebar {
                             d.child(
                                 div()
                                     .id("sidebar-platform-reset")
+                                    .tab_index(0)
+                                    .role(Role::Button)
+                                    .aria_label(all_tip.clone())
+                                    .focus_visible(|s| s.border_color(palette.brand_primary))
                                     .px(px(6.0))
                                     .py(px(1.0))
                                     .rounded(theme.radii.xs)
@@ -640,11 +674,17 @@ impl Render for Sidebar {
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(all_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.app_store.update(cx, |store, cx| {
-                                            store.reset_platform_filter(cx);
-                                        });
-                                    }))
+                                    .on_click(cx.listener(
+                                        |this, event: &gpui::ClickEvent, window, cx| {
+                                            this.app_store.update(cx, |store, cx| {
+                                                store.reset_platform_filter(cx);
+                                            });
+                                            // The reset button disappears; keep keyboard focus in the filters.
+                                            if event.is_keyboard() {
+                                                this.first_platform_focus.focus(window, cx);
+                                            }
+                                        },
+                                    ))
                                     .child(t(locale, "nav.platforms_show_all").to_string()),
                             )
                         }),
@@ -724,6 +764,81 @@ mod tests {
             let _ = nav_slot_and_icon(v);
         }
         assert_eq!(seen.len(), 9);
+    }
+
+    #[gpui::test]
+    fn sidebar_keyboard_reaches_every_route_and_filter_with_either_width(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+
+        for collapsed in [false, true] {
+            let (store, window) = cx.update(|cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Settings, cx);
+                    s.reset_platform_filter(cx);
+                });
+                let handle = cx
+                    .open_window(Default::default(), |window, cx| {
+                        let sidebar = cx.new(|cx| {
+                            let mut sidebar = Sidebar::new(store.clone(), cx);
+                            sidebar.set_collapsed(collapsed, cx);
+                            sidebar
+                        });
+                        cx.new(|cx| Root::new(sidebar, window, cx))
+                    })
+                    .unwrap();
+                (store, handle)
+            });
+            let mut vcx = VisualTestContext::from_window(window.into(), cx);
+            vcx.simulate_resize(size(px(1120.), px(720.)));
+            vcx.update(|window, cx| {
+                theme::set_ui_scale(theme::UiScale::Scale150, Some(window), cx);
+                theme::set_font_scale(theme::FontScale::Large, Some(window), cx);
+                window.draw(cx).clear(cx);
+            });
+
+            for (index, &view) in VIEW_TYPES.iter().enumerate().take(VIEW_TYPES.len() - 1) {
+                press_card_key(&mut vcx, "tab");
+                press_card_key(&mut vcx, if index % 2 == 0 { "enter" } else { "space" });
+                assert_eq!(store.read_with(&vcx, |s, _| s.current_view()), view);
+            }
+            for (index, platform) in PLATFORM_IDS.iter().enumerate() {
+                press_card_key(&mut vcx, "tab");
+                press_card_key(&mut vcx, "space");
+                assert!(!store.read_with(&vcx, |s, _| {
+                    s.platform_filter.selected_platforms.contains(platform)
+                }));
+                if index == 0 && !collapsed {
+                    press_card_key(&mut vcx, "shift-tab");
+                    press_card_key(&mut vcx, "enter");
+                    assert_eq!(
+                        store.read_with(&vcx, |s, _| s.platform_filter.selected_platforms.len()),
+                        PLATFORM_IDS.len(),
+                    );
+                    // Once it hides, the reset action returns focus to the first platform.
+                    press_card_key(&mut vcx, "space");
+                    assert!(!store.read_with(&vcx, |s, _| {
+                        s.platform_filter.selected_platforms.contains(platform)
+                    }));
+                }
+            }
+
+            press_card_key(&mut vcx, "tab");
+            press_card_key(&mut vcx, "enter");
+            assert_eq!(
+                store.read_with(&vcx, |s, _| s.current_view()),
+                ViewType::Settings
+            );
+            press_card_key(&mut vcx, "tab");
+            press_card_key(&mut vcx, "space");
+            assert_eq!(
+                store.read_with(&vcx, |s, _| s.navigation.view_focus.clone()),
+                Some(ViewFocus::SettingsAccount),
+            );
+        }
     }
 
     #[gpui::test]
