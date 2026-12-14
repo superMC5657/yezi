@@ -804,12 +804,33 @@ impl Render for PendingView {
         let buckets = self.buckets(cx);
         let active_entries = buckets.entries_for(self.active_bucket);
 
-        // 选中项须属于当前分组：悬空（被删除/迁移/被平台筛掉）时回落到首项，并保证草稿表单载入的是选中项。
-        let selected_entry = resolve_selected_entry(
-            active_entries,
-            self.selected_id.as_deref(),
-            self.is_new_draft_mode,
-        );
+        // 平台只筛左栏。已载入的草稿被筛掉时保留编辑上下文，删除或移组仍回落到可见首项。
+        let filtered_draft = self.selected_id.as_deref().and_then(|id| {
+            if self.active_bucket != PendingBucket::Draft
+                || self.is_new_draft_mode
+                || self.form_entry_id.as_deref() != Some(id)
+                || active_entries.iter().any(|entry| entry.id == id)
+            {
+                return None;
+            }
+            self.app_store
+                .read(cx)
+                .library
+                .custom_app_entries
+                .as_deref()?
+                .iter()
+                .find(|entry| {
+                    entry.id == id && classify_pending_bucket(entry) == PendingBucket::Draft
+                })
+        });
+        let filtered_id = filtered_draft.map(|entry| entry.id.clone());
+        let selected_entry = filtered_draft.cloned().or_else(|| {
+            resolve_selected_entry(
+                active_entries,
+                self.selected_id.as_deref(),
+                self.is_new_draft_mode,
+            )
+        });
         match selected_entry {
             Some(ref entry) => {
                 if self.selected_id.as_deref() != Some(entry.id.as_str()) {
@@ -927,6 +948,12 @@ impl Render for PendingView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .when_some(filtered_id, |pane, id| {
+                        pane.child(InlineNotice::new(
+                            NoticeTone::Info,
+                            t_args(locale, "pending.filtered_draft", &[("id", id.as_str())]),
+                        ))
+                    })
                     .child(preview_lane)
                     .child(self.draft_form.clone())
                     .into_any_element()
@@ -985,7 +1012,20 @@ impl Render for PendingView {
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(t(locale, "pending.title").to_string()),
-                    ),
+                    )
+                    .when(selected_entry.is_some(), |header| {
+                        header.child(
+                            Button::new("pending-new-draft")
+                                .debug_selector(|| "pending-new-draft".into())
+                                .secondary()
+                                .small()
+                                .icon(Icon::new(YeziIcon::FilePlus2).size(px(13.0)))
+                                .label(t(locale, "pending.new_draft"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_new_draft(window, cx);
+                                })),
+                        )
+                    }),
             )
             .child(
                 div().mb(px(12.0)).child(
@@ -1074,6 +1114,84 @@ mod tests {
         );
         assert!(resolve_selected_entry(&entries, Some("acme/d1"), true).is_none());
         assert!(resolve_selected_entry(&[], Some("acme/d1"), false).is_none());
+    }
+
+    #[gpui::test]
+    fn filtered_draft_survives_resize_and_new_draft_requires_confirmation(cx: &mut TestAppContext) {
+        use crate::stores::PlatformId;
+        use gpui::{size, Modifiers, VisualTestContext};
+        use gpui_component::Root;
+        let mut pending = None;
+        let (store, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.navigation.current_view = ViewType::Pending;
+                s.library.set_custom_app_entries(vec![
+                    sample_entry("acme/d1", "draft", false, &["windows"]),
+                    sample_entry("acme/d2", "draft", false, &["linux"]),
+                    sample_entry("acme/c1", "collected", false, &["windows"]),
+                    sample_entry("acme/s1", "submitted", false, &["windows"]),
+                    sample_entry("acme/a1", "submitted", true, &["windows"]),
+                ]);
+                s.reset_platform_filter(cx);
+            });
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|cx| PendingView::new(store.clone(), window, cx));
+                    pending = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .unwrap();
+            (store, handle)
+        });
+        let view = pending.unwrap();
+        let mut window = VisualTestContext::from_window(handle.into(), cx);
+        let draw = |w: &mut VisualTestContext| {
+            w.run_until_parked();
+            w.update(|w, cx| w.draw(cx).clear(cx));
+            w.run_until_parked();
+        };
+        draw(&mut window);
+        assert!(window.debug_bounds("pending-new-draft").is_some());
+        window.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.selected_id.as_deref(), Some("acme/d1"));
+                v.preview_collapsed = true;
+                v.draft_form
+                    .update(cx, |f, cx| f.edit_name("Unsaved", w, cx));
+            });
+        });
+        for (platforms, width) in [
+            (vec![PlatformId::Linux], 796.),
+            (vec![], 1280.),
+            (vec![PlatformId::Windows], 796.),
+        ] {
+            store.update(&mut window, |s, cx| {
+                s.set_selected_platforms(platforms.into_iter().collect(), cx);
+            });
+            window.simulate_resize(size(px(width), px(720.)));
+            draw(&mut window);
+            view.read_with(&window, |v, cx| {
+                assert_eq!(v.selected_id.as_deref(), Some("acme/d1"));
+                assert_eq!(v.draft_form.read(cx).current_item().name, "Unsaved");
+                assert!(v.draft_form.read(cx).is_dirty());
+                assert!(v.preview_collapsed);
+            });
+        }
+        for confirmed in [false, true] {
+            let button = window.debug_bounds("pending-new-draft").unwrap();
+            window.simulate_click(button.center(), Modifiers::none());
+            draw(&mut window);
+            view.read_with(&window, |v, cx| {
+                assert_eq!(v.is_new_draft_mode, confirmed);
+                assert_eq!(v.selected_id.is_none(), confirmed);
+                assert_eq!(v.draft_form.read(cx).is_dirty(), !confirmed);
+            });
+        }
+        assert!(window.debug_bounds("pending-new-draft").is_none());
     }
 
     #[gpui::test]

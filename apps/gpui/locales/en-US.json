@@ -331,6 +331,7 @@
     "empty_title": "No Drafts",
     "empty_desc": "Stash drafts and submit when ready.",
     "pick_hint_title": "Select or New Draft",
+    "filtered_draft": "Draft {{id}} is outside the selected platform filter. You can keep editing it.",
     "archived_badge": "Graduated",
     "submitted_badge": "Submitted",
     "submit_title": "Inclusion submission",
