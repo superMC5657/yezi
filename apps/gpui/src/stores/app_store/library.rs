@@ -240,6 +240,11 @@ impl AppStore {
                         this.apply_draft_receipt(receipt, &mut msg, &mut tone, cx);
                         this.push_toast_internal(msg, tone, cx);
                     }
+                    Err(yezi_core::AppError::DraftIdConflict(id)) => {
+                        this.library.rollback_move_in(&key);
+                        let msg = t_args(locale, "pending.duplicate_conflict_hint", &[("id", &id)]);
+                        this.push_toast_internal(msg, NoticeTone::Warning, cx);
+                    }
                     Err(err) => {
                         this.library.rollback_move_in(&key);
                         let msg = t_args(
@@ -300,7 +305,7 @@ impl AppStore {
         item: CatalogItem,
         intent: DraftWrite,
         collect: bool,
-        on_done: impl FnOnce(bool, NoticeTone, &str, &mut App) -> bool + 'static,
+        on_done: impl FnOnce(Option<&CustomAppEntry>, NoticeTone, &str, &mut App) -> bool + 'static,
         cx: &mut Context<Self>,
     ) {
         let core = Arc::clone(&YeziGlobal::global(cx).core);
@@ -324,8 +329,15 @@ impl AppStore {
             },
             move |this, result, cx| {
                 let locale = Locale::current(cx);
-                let saved = result.is_ok();
+                let saved = result
+                    .as_ref()
+                    .ok()
+                    .map(|(receipt, _)| receipt.entry.clone());
                 let (tone, message) = match result {
+                    Err(yezi_core::AppError::DraftIdConflict(id)) => (
+                        NoticeTone::Warning,
+                        t_args(locale, "pending.duplicate_conflict_hint", &[("id", &id)]),
+                    ),
                     Err(err) => (
                         NoticeTone::Error,
                         t_args(
@@ -361,7 +373,7 @@ impl AppStore {
                         (tone, msg)
                     }
                 };
-                if !on_done(saved, tone, &message, cx) {
+                if !on_done(saved.as_ref(), tone, &message, cx) {
                     this.push_toast_internal(message, tone, cx);
                 }
             },

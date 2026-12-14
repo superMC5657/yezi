@@ -371,7 +371,7 @@ impl PendingDraftForm {
         self.feedback.update(cx, |f, cx| f.clear(cx));
         self.app_store.update(cx, |store, cx| {
             store.write_draft(
-                item.clone(),
+                item,
                 intent,
                 collect,
                 move |saved, tone, msg, cx| {
@@ -383,12 +383,16 @@ impl PendingDraftForm {
                         if this.load_epoch != epoch {
                             return false;
                         }
-                        if saved {
+                        if let Some(entry) = saved {
                             this.is_new_draft = false;
-                            this.clean_snapshot = item;
+                            this.clean_snapshot = entry.item.clone();
+                            let category = this.editing_item.category.clone();
+                            this.editing_item = entry.item.clone();
+                            this.editing_item.category = category;
+                            this.sync_fields_from_inputs(cx);
                         }
                         // 收录成功切换分组后表单不可见，改用全局提示。
-                        if collect && saved && tone != NoticeTone::Error {
+                        if collect && saved.is_some() && tone != NoticeTone::Error {
                             return false;
                         }
                         this.show_feedback(tone, msg.to_owned(), cx);
@@ -966,17 +970,6 @@ mod tests {
         item.description = "description".into();
         item.license = "MIT".into();
         item.homepage = Some("https://example.com".into());
-
-        let mut source = item.clone();
-        source.install_dirs = vec!["Original".into()];
-        source.search_subdirs = vec!["bin".into()];
-        source.publishers = vec!["Acme".into()];
-        let copy = super::super::draft_model::duplicate_archived_as_draft(&source);
-        assert!(
-            copy.install_dirs.is_empty()
-                && copy.search_subdirs.is_empty()
-                && copy.publishers.is_empty()
-        );
 
         // Synthetic failures in the temporary database only.
         let sql = |query: &str| {

@@ -20,6 +20,10 @@ export function useMoveInToDraft() {
       try {
         const res = await moveInToDraft(app);
         if (!res.ok) {
+          if (res.conflict) {
+            notifyToast(t('pending.duplicate_conflict_hint', { id: res.id }), 'warning');
+            return;
+          }
           notifyToast(
             t('custom.move_in_failed', {
               error: res.error ?? '',

@@ -1,13 +1,14 @@
 /** 测试 `useCustomApps` 的写盘重拉序列与错误传播语义。 */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DraftEntryWire } from '../../services/custom';
 
 const mocks = vi.hoisted(() => ({
   listCustomApps: vi.fn(async (): Promise<unknown[]> => []),
   saveCustomApp: vi.fn(async () => {}),
   deleteCustomApp: vi.fn(async () => {}),
   markCustomSubmitted: vi.fn(async () => {}),
-  collectLocalApp: vi.fn(async () => {}),
+  collectLocalApp: vi.fn(async (): Promise<DraftEntryWire> => { throw new Error("missing fixture"); }),
   withdrawSubmitted: vi.fn(async () => {}),
   revertCollectedApp: vi.fn(async () => {}),
   getLicenseAllowlist: vi.fn(async (): Promise<{ enabled: boolean; allowed: string[] }> => ({
@@ -54,11 +55,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.listCustomApps.mockResolvedValue([]);
   mocks.getLicenseAllowlist.mockResolvedValue({ enabled: true, allowed: ['MIT'] });
+  mocks.collectLocalApp.mockResolvedValue({
+    id: 'acme/atlas', status: 'collected', created_at: 0, updated_at: 0, archived: false,
+    item: { id: 'acme/atlas', owner: 'acme', repo: 'atlas', platforms: ['windows'] } as DraftEntryWire['item'],
+  });
   for (const fn of [
     mocks.saveCustomApp,
     mocks.deleteCustomApp,
     mocks.markCustomSubmitted,
-    mocks.collectLocalApp,
     mocks.withdrawSubmitted,
     mocks.revertCollectedApp,
   ]) {
@@ -115,7 +119,7 @@ describe('useCustomApps：写入—重拉序列', () => {
 type CustomAppsHook = ReturnType<typeof useCustomApps>;
 
 describe('useCustomApps：落盘后目录同步广播', () => {
-  it.each<[string, (h: CustomAppsHook) => Promise<void>]>([
+  it.each<[string, (h: CustomAppsHook) => Promise<unknown>]>([
     ['handleRevertCollectedApp', (h) => h.handleRevertCollectedApp('acme/atlas')],
     ['handleDeleteCustomApp', (h) => h.handleDeleteCustomApp('acme/atlas')],
     ['handleCollectLocalApp', (h) => h.handleCollectLocalApp('acme/atlas')],

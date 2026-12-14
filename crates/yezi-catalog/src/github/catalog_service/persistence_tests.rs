@@ -304,20 +304,25 @@ fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
 
 #[test]
 fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadata() {
-    use crate::db::custom_apps::DraftWrite::{Create, Edit};
+    use crate::db::custom_apps::DraftWrite::{Create, Edit, MoveIn};
     let db = Database::open_in_memory().unwrap();
     let svc = CatalogService::new_empty();
     let mut original = item("o/app");
     original.install_dirs = vec!["Local".into()];
     original.search_subdirs = vec!["bin".into()];
     original.publishers = vec!["Owner".into()];
-    let first = svc.write_custom_draft(&db, original, Create).unwrap();
+    assert!(svc.write_custom_draft(&db, original.clone(), Edit).is_err());
+    assert!(db.get_custom_app("o/app").unwrap().is_none());
+    let first = svc.write_custom_draft(&db, original, MoveIn).unwrap();
     assert!(!first.item.is_verified);
     let mut changed = item("o/app");
     changed.name = "Changed".into();
-    assert!(svc
-        .write_custom_draft(&db, changed.clone(), Create)
-        .is_err());
+    assert_eq!(
+        svc.write_custom_draft(&db, changed.clone(), Create)
+            .unwrap_err()
+            .kind(),
+        crate::AppErrorKind::DraftIdConflict
+    );
     assert_eq!(
         db.get_custom_app("o/app").unwrap().unwrap().item.name,
         "app"
@@ -327,6 +332,17 @@ fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadat
     assert_eq!(edited.item.install_dirs, ["Local"]);
     assert_eq!(edited.item.search_subdirs, ["bin"]);
     assert_eq!(edited.item.publishers, ["Owner"]);
+    assert_eq!(edited.item.stars, first.item.stars);
+    let mut copy = edited.item;
+    copy.id = "o/new".into();
+    copy.repo = "new".into();
+    let copy = svc.write_custom_draft(&db, copy, Create).unwrap().item;
+    assert!(
+        copy.install_dirs.is_empty()
+            && copy.search_subdirs.is_empty()
+            && copy.publishers.is_empty()
+    );
+    assert_eq!((copy.stars, copy.forks), (0, 0));
     svc.apply_remote_manifest(&db, &[item("o/app")], None)
         .unwrap();
     assert!(svc.write_custom_draft(&db, item("o/app"), Create).is_err());

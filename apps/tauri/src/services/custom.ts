@@ -3,6 +3,7 @@ import type { AppSummary } from '../types';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { tauriApi } from './api';
 import { normalizeId } from './normalizeId';
+import { isDraftIdConflict } from './customDraftErrors';
 
 /** 草稿状态：`local_collected` 为存储层兼容同义值（判定与 `collected` 等同）。 */
 export type DraftStatus = 'draft' | 'submitted' | 'collected' | 'local_collected';
@@ -230,6 +231,7 @@ interface MoveInResult {
   id: string;
   item?: DraftItemWire;
   error?: string;
+  conflict?: boolean;
 }
 
 export async function moveInToDraft(app: AppSummary): Promise<MoveInResult> {
@@ -241,6 +243,7 @@ export async function moveInToDraft(app: AppSummary): Promise<MoveInResult> {
       ok: false,
       id: normalizeId(app.id),
       error: e instanceof Error ? e.message : String(e),
+      ...(isDraftIdConflict(e) && { conflict: true }),
     };
   }
   window.dispatchEvent(

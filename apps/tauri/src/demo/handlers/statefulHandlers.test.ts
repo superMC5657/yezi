@@ -8,6 +8,7 @@ import {
   handleGetCustomAppPrUrl,
   handleGetLicenseAllowlist,
   handleListCustomApps,
+  handleSaveCustomApp,
   handleMoveInToDraft,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
@@ -81,6 +82,22 @@ describe('custom apps mock', () => {
     expect(item.identifiers.macos).toEqual(['My-Tool.X', 'my-tool.x', 'mytoolx']);
     expect(item.identifiers.linux).toEqual(item.identifiers.macos);
     expect(() => handleMoveInToDraft({ app: { ...app, owner: 'other' } })).toThrow();
+  });
+
+  it('editor create clears source-only fields and missing edit never upserts', () => {
+    const item = {
+      ...byStatus('draft').item, id: 'acme/copied', owner: 'acme', repo: 'copied',
+      install_dirs: ['Original'], search_subdirs: ['bin'], publishers: ['Acme'], stars: 42, forks: 7,
+    };
+    expect(() => handleSaveCustomApp({ item, intent: 'edit' })).toThrow('草稿不存在');
+    expect(handleListCustomApps({ includeArchived: true }).some((e) => e.id === item.id)).toBe(false);
+    expect(handleSaveCustomApp({ item, intent: 'create' }).item).toMatchObject({
+      install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0,
+    });
+    expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-id-conflict:');
+    expect(handleSaveCustomApp({ item }).item).toMatchObject({ install_dirs: ['Original'], stars: 42 });
+    expect(handleSaveCustomApp({ item: { ...item, install_dirs: [], stars: 3 }, intent: 'edit' }).item)
+      .toMatchObject({ install_dirs: ['Original'], stars: 42 });
   });
 
   it('lists newest-updated first and hides archived rows by default', () => {

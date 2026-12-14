@@ -27,6 +27,7 @@ import {
 import { runSubmitPrefillFlow } from './pending/submitPrefillFlow';
 import { usePendingDraftEditor } from './pending/usePendingDraftEditor';
 import type { ShowToast } from '../types';
+import { isDraftIdConflict } from '../services/customDraftErrors';
 import { PendingListColumn } from './pending/PendingListColumn';
 import { PendingRichCard } from './pending/PendingRichCard';
 import { PendingPreviewLane } from './pending/PendingPreviewLane';
@@ -115,7 +116,29 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   // 后端许可名单快照（逐框校验用；提交/收录前另经 ensureLicenseGate 取真实门禁）。
   const [licenseGateSnapshot, setLicenseGateSnapshot] = useState<LicenseAllowlistResult | null>(null);
   const editor = usePendingDraftEditor(t, licenseGateSnapshot);
-  const { loadIntoForm, clearErrors } = editor;
+  const { revision, invalidate, loadIntoForm, clearErrors } = editor;
+  const writing = useRef(false);
+
+  const notifyDraftSaveFailure = (id: string, error: unknown) => {
+    if (isDraftIdConflict(error)) {
+      onNotify?.(t('pending.duplicate_conflict_hint', { id }), 'warning');
+    } else {
+      onNotify?.(t('pending.save_failed', { id, error: errorMessage(error) }), 'error');
+    }
+  };
+
+  const reportCommittedDraft = (
+    key: 'pending.saved' | 'pending.collected',
+    id: string,
+    refreshFailure: { error: unknown } | null,
+  ) => {
+    const message = t(key, { id });
+    if (refreshFailure) {
+      onNotify?.(`${message} ${t('pending.refresh_failed', { error: errorMessage(refreshFailure.error) })}`, 'warning');
+    } else {
+      onNotify?.(message, 'success');
+    }
+  };
 
   // 表单 B/C 分节的展开/收起偏好（localStorage 持久化）
   const [openSections, setOpenSections] = useState(() => getPendingSectionPrefs());
@@ -146,6 +169,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   // 切换顶层 Tab 时清空跨分组选中
   const handleGroupChange = (group: PendingGroupId) => {
     if (group === activeGroup) return;
+    invalidate();
     setActiveGroup(group);
     setSelectedId(null);
     setIsCreating(false);
@@ -234,39 +258,44 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   };
 
   const handleSave = async () => {
-    // 暂存档（DraftLenient）：仅校验身份，不卡 license/homepage/不完整字段；名单加载失败同样放行暂存。
+    if (writing.current) return;
     const { item, ok } = editor.validateForSave();
     if (!ok) {
       onNotify?.(t('pending.fix_errors'), 'warning');
       return;
     }
-    // 复制/手输撞已存在 id：warning 提示并中断，不静默建第二条（也不静默覆盖）。
     if (isCreating && entries.some((e) => e.id === item.id)) {
       onNotify?.(t('pending.duplicate_conflict_hint', { id: item.id }), 'warning');
       return;
     }
+    const revisionAtStart = revision.current;
+    writing.current = true;
     try {
-      await customApps.handleSaveCustomApp(item, isCreating ? null : selectedId);
-    } catch (e) {
-      // 落盘失败：停留编辑态（表单内容保留可重试）
-      onNotify?.(t('pending.save_failed', { id: item.id, error: errorMessage(e) }), 'error');
-      return;
+      const { entry, refreshFailure } = await customApps.handleSaveCustomApp(item, isCreating ? null : selectedId);
+      if (revision.current === revisionAtStart) {
+        loadIntoForm(entry.item);
+        setIsCreating(false);
+        setSelectedId(item.id);
+        setActiveGroup('draft');
+      }
+      reportCommittedDraft('pending.saved', item.id, refreshFailure);
+    } catch (error) {
+      notifyDraftSaveFailure(item.id, error);
+    } finally {
+      writing.current = false;
     }
-    setIsCreating(false);
-    setSelectedId(item.id);
-    // 保存后留在 draft 分组（新建/编辑均为草稿语义），避免切 Tab 后左右错配。
-    setActiveGroup('draft');
-    onNotify?.(t('pending.saved', { id: item.id }), 'success');
   };
 
   const handleDelete = async (id: string) => {
+    const revisionAtStart = revision.current;
     try {
       await customApps.handleDeleteCustomApp(id);
     } catch (e) {
       onNotify?.(t('pending.delete_failed', { id, error: errorMessage(e) }), 'error');
       return;
     }
-    if (selectedId === id) {
+    if (selectedId === id && revision.current === revisionAtStart) {
+      invalidate();
       setSelectedId(null);
       setIsCreating(false);
     }
@@ -340,10 +369,10 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     }
   };
 
-  // 收录进本地：确保许可名单就绪并校验通过后保存草稿并翻转为 collected
+  // 先写草稿，后收录。两次写入的回执和重拉结果分别处理。
   const handleCollectLocal = async (id: string) => {
     const target = entries.find((e) => e.id === id);
-    if (!target || collectingId === id) return;
+    if (!target || writing.current) return;
     if (target.archived) return;
     if (target.status === 'submitted') {
       onNotify?.(t('pending.errors.already_submitted', { id }), 'warning');
@@ -353,24 +382,42 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       onNotify?.(t('pending.already_collected', { id }), 'info');
       return;
     }
-    const gate = await ensureLicenseGate();
-    if (!gate) return;
-    // 点击校验当前表单归一结果（错即内联 + 定位首错，不 toast）
-    const { item, ok } = editor.validateForSubmit(gate);
-    if (!ok) return;
-    setCollectingId(id);
+    const revisionAtStart = revision.current;
+    writing.current = true;
     try {
-      // 收录前先把当前表单最新修改落盘。
-      await customApps.handleSaveCustomApp(item, id);
-      await customApps.handleCollectLocalApp(item.id);
-      loadIntoForm(item);
-      // 收录后切到待提交，右侧切富卡。
-      setActiveGroup('to_submit');
-      onNotify?.(t('pending.collected', { id }), 'success');
-    } catch (e) {
-      onNotify?.(errorMessage(e), 'error');
+      const gate = await ensureLicenseGate();
+      if (!gate || revision.current !== revisionAtStart) return;
+      const { item, ok } = editor.validateForSubmit(gate);
+      if (!ok) return;
+      setCollectingId(id);
+      let saved;
+      try {
+        saved = await customApps.handleSaveCustomApp(item, id);
+      } catch (error) {
+        notifyDraftSaveFailure(item.id, error);
+        return;
+      }
+      let collected;
+      try {
+        collected = await customApps.handleCollectLocalApp(item.id);
+      } catch (error) {
+        if (revision.current === revisionAtStart) loadIntoForm(saved.entry.item);
+        const text = t('pending.saved_collect_failed', { id: item.id, error: errorMessage(error) });
+        const refresh = saved.refreshFailure
+          ? t('pending.refresh_failed', { error: errorMessage(saved.refreshFailure.error) })
+          : '';
+        onNotify?.(refresh ? `${text} ${refresh}` : text, 'error');
+        return;
+      }
+      if (revision.current === revisionAtStart) {
+        loadIntoForm(collected.entry.item);
+        setSelectedId(item.id);
+        setActiveGroup('to_submit');
+      }
+      reportCommittedDraft('pending.collected', item.id, collected.refreshFailure);
     } finally {
       setCollectingId(null);
+      writing.current = false;
     }
   };
 

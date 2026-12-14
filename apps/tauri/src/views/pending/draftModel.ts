@@ -127,7 +127,14 @@ export function validatePendingDraft(
   } else {
     const expected = canonicalDraftId(item.owner, item.repo);
     const actual = item.id.trim();
-    if (!actual) {
+    if (item.owner.includes(':')) {
+      errors.owner = 'forge_unsupported';
+    } else if (item.repo.includes(':')) {
+      errors.repo = 'forge_unsupported';
+    }
+    if (actual.includes(':') && !errors.owner && !errors.repo) {
+      errors.id = 'forge_unsupported';
+    } else if (!actual) {
       errors.id = 'id_required';
     } else if (actual !== expected || actual !== actual.toLowerCase()) {
       errors.id = 'id_mismatch';

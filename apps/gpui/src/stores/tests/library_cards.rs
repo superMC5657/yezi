@@ -121,6 +121,12 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
         rows.iter().find(|e| e.id == "acme/tool").unwrap().item.name,
         "Duplicate"
     );
+    cx.read(|cx| {
+        let toast = store.read(cx).toast_store().unwrap();
+        let receipt = toast.read(cx).current().unwrap();
+        assert_eq!(receipt.tone, NoticeTone::Warning);
+        assert_eq!(receipt.text.as_ref(), "ID already exists: acme/tool");
+    });
 }
 
 #[gpui::test]
