@@ -1000,7 +1000,13 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        let similar_section = render_similar_apps(&self.similar_items, &self.app_store, cx);
+        let (target_w, target_h) = detail_modal_target_size(window.viewport_size());
+        let similar_section = render_similar_apps(
+            &self.similar_items,
+            &self.app_store,
+            px(target_w - 2.0 * DETAIL_CONTENT_PADDING),
+            cx,
+        );
 
         let body = v_flex()
             .relative()
@@ -1016,7 +1022,7 @@ impl Render for AppDetailModal {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .p(px(20.0))
+                    .p(px(DETAIL_CONTENT_PADDING))
                     .child(
                         v_flex()
                             .w_full()
@@ -1033,8 +1039,6 @@ impl Render for AppDetailModal {
                 "detail-modal-body-scrollbar",
                 &self.scroll_handle,
             ));
-
-        let (target_w, target_h) = detail_modal_target_size(window.viewport_size());
 
         ModalShell::new("yezi-app-detail-modal")
             .focus_handle(self.focus_handle.clone())
@@ -1072,6 +1076,7 @@ pub(super) fn render_vertical_scrollbar(
 }
 
 /// 应用详情弹窗尺寸规格（对齐 Tauri `ModalShell size="lg"`：`max-width: 800px; max-height: 88%`）。
+const DETAIL_CONTENT_PADDING: f32 = 20.0;
 const DETAIL_MODAL_MAX_WIDTH: f32 = 800.0;
 const DETAIL_MODAL_HEIGHT_RATIO: f32 = 0.88;
 const DETAIL_MODAL_VIEWPORT_PAD: f32 = 40.0;
@@ -1468,6 +1473,104 @@ mod tests {
             ));
             assert_eq!(m.readme_lang(), ReadmeLang::ZhCn);
         });
+    }
+
+    fn round_two_similar_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<AppDetailModal>, VisualTestContext) {
+        use yezi_core::models::AppSummary;
+        let mut modal = None;
+        let handle = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(store, "acme/source".into(), false, cx));
+                m.update(cx, |m, cx| {
+                    m.apply_loaded_detail(m.req_seq(), make_detail("acme/source", false, None), cx);
+                    m.similar_items = (0..4)
+                        .map(|i| {
+                            let mut core =
+                                make_detail(&format!("acme/similar-{i}"), false, None).core;
+                            core.name = format!("An unusually long application title 示例应用 {i}");
+                            core.platforms = ["windows", "linux", "macos", "android"]
+                                .map(str::to_owned)
+                                .to_vec();
+                            SimilarAppItem {
+                                app: AppSummary { core },
+                                similarity: 1.0,
+                                reasons: vec![yezi_core::recommend::Reason::Owner {
+                                    owner: "an-unusually-long-owner-account".into(),
+                                }],
+                                alternatives: Vec::new(),
+                            }
+                        })
+                        .collect();
+                });
+                modal = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        (
+            modal.unwrap(),
+            VisualTestContext::from_window(handle.into(), cx),
+        )
+    }
+
+    #[gpui::test]
+    fn round_two_similar_grid_preserves_wide_columns_and_reflows_at_large_type(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, mut vcx) = round_two_similar_window(cx);
+        let draw = |vcx: &mut VisualTestContext, width| {
+            vcx.simulate_resize(gpui::size(px(width), px(900.)));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(&mut vcx, 2560.);
+        let cards = |vcx: &mut VisualTestContext| {
+            [
+                "detail-similar-card-0",
+                "detail-similar-card-1",
+                "detail-similar-card-2",
+                "detail-similar-card-3",
+            ]
+            .into_iter()
+            .map(|id| vcx.debug_bounds(id).unwrap())
+            .collect::<Vec<_>>()
+        };
+        let wide = cards(&mut vcx);
+        assert!(wide.iter().all(|c| c.top() == wide[0].top()));
+        assert!(wide[3].right() - wide[0].left() <= px(760.));
+        vcx.update(|window, cx| {
+            theme::set_ui_scale(theme::UiScale::Scale150, Some(window), cx);
+            theme::set_font_scale(theme::FontScale::Large, Some(window), cx);
+        });
+        draw(&mut vcx, 1120.);
+        let scaled = cards(&mut vcx);
+        assert_eq!(scaled[0].top(), scaled[1].top());
+        assert!(scaled[2].top() >= scaled[0].bottom(), "{scaled:?}");
+        draw(&mut vcx, 560.);
+        let narrow = cards(&mut vcx);
+        assert!(narrow[1].top() >= narrow[0].bottom() || narrow[2].top() >= narrow[0].bottom());
+        assert!(narrow
+            .iter()
+            .all(|c| c.left() >= px(0.) && c.right() <= px(560.)));
+    }
+
+    #[gpui::test]
+    fn round_two_similar_card_can_activate_with_keyboard(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        let (modal, mut vcx) = round_two_similar_window(cx);
+        vcx.simulate_resize(gpui::size(px(1120.), px(900.)));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let point = vcx.debug_bounds("detail-similar-card-1").unwrap().center();
+        vcx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::none());
+        press_card_key(&mut vcx, "space");
+        modal.read_with(&vcx, |m, _| assert_eq!(m.app_id, "acme/similar-1"));
     }
 
     #[gpui::test]
