@@ -21,7 +21,7 @@ OSI 全量名单。用户需求希望门禁可配置、可控范围（例如本�
    并逐项检查归一化后的许可名非空且属于默认名单。测试不要求顺序或条目数量相同。
 2. **解析**：`config::LicenseGateConfig{enabled, allowed}`，名单匹配两侧均经
    `normalize_license_token` 归一（config 子集大小写/空格形态同样命中）。
-   内置 `[compile_locks].locked` 默认锁定 `license_gate`，外部 `config.toml`
+   内置 `[compile_locks].locked` 默认锁定 `license_gate`，外部 `yezi.toml`
    无法覆写该段。构建时显式解锁后，外部覆写遵循
    [ADR-0034](0034-unified-config-layering-and-compile-locks.md) 的合并与校验规则。
 3. **生效点**：仅提交档（`mark_submitted` / Issue 预填链接）；

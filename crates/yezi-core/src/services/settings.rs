@@ -76,7 +76,7 @@ pub struct RuntimeConfigPayload {
     pub launchpad_submit_issue_url: String,
 }
 
-/// 返回运行期生效的统一项目配置快照（合并外部 `config.toml` 与编译期锁定结果）。
+/// 返回运行期生效的统一项目配置快照（合并外部 `yezi.toml` 与编译期锁定结果）。
 pub fn get_runtime_config() -> RuntimeConfigPayload {
     let cfg = crate::config::get_project_config();
     RuntimeConfigPayload {

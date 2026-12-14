@@ -1,5 +1,5 @@
 //! 应用配置目录解析与旧目录迁移（与 Tauri 稳定版布局一致）：
-//! - 所有平台统一将 `config.toml`、`yezi.db`、`icons/`、`cache/` 与 `logs/` 存放在配置目录下；
+//! - 所有平台统一将 `yezi.toml`、`yezi.db`、`icons/`、`cache/` 与 `logs/` 存放在配置目录下；
 //! - 启动期幂等迁移历史数据目录（Linux `$XDG_DATA_HOME`）与历史日志目录中的文件。
 
 use crate::config::AppConfig;
@@ -217,7 +217,7 @@ pub fn resolve_platform_app_data_dir(app: &AppConfig) -> PathBuf {
 }
 
 /// 按当前进程生效通道解析平台默认应用数据目录（`preview` 通道带 `.preview` 后缀）；
-/// 不读取外部 `config.toml`，因此不会提前冻结全局配置。
+/// 不读取外部 `yezi.toml`，因此不会提前冻结全局配置。
 pub fn resolve_default_app_data_dir() -> PathBuf {
     resolve_platform_app_data_dir(&crate::config::active_process_app_config())
 }
@@ -423,10 +423,7 @@ pub(crate) fn migrate_legacy_dirs_with(
 ) {
     if let Some(legacy_data) = legacy_data_dir {
         if legacy_data != config_dir && legacy_data.is_dir() {
-            move_file_if_missing(
-                &legacy_data.join("config.toml"),
-                &config_dir.join("config.toml"),
-            );
+            crate::config::migrate_config_dir(legacy_data, config_dir);
             migrate_sqlite_bundle(legacy_data, config_dir);
             migrate_dir_merge(&legacy_data.join("icons"), &config_dir.join("icons"));
             migrate_dir_merge(&legacy_data.join("cache"), &config_dir.join("cache"));
@@ -472,7 +469,7 @@ pub fn migrate_legacy_dirs() {
     if has_custom_data_dir_env() {
         return;
     }
-    // 不读取外部 `config.toml` 以免在迁移前固化 `GLOBAL_CONFIG`，直接以当前进程生效通道为真源。
+    // 不读取外部 `yezi.toml` 以免在迁移前固化 `GLOBAL_CONFIG`，直接以当前进程生效通道为真源。
     let identifier = crate::config::active_process_app_config().effective_identifier();
     migrate_legacy_dirs_for_identifier(&identifier, true, true);
 }
@@ -514,7 +511,7 @@ mod tests {
         migrate_legacy_dirs_with(Some(&legacy_data), Some(&legacy_logs), &config_dir);
 
         assert!(legacy_data.join("EBWebView").join("Cache.bin").is_file());
-        assert!(config_dir.join("config.toml").is_file());
+        assert!(config_dir.join("yezi.toml").is_file());
         assert_eq!(
             std::fs::read(config_dir.join("yezi.db")).unwrap(),
             b"sqlite-main"

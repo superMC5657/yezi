@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use super::license_gate::validate_embedded_license_gate;
 pub use yezi_model::{LicenseGateConfig, ReleaseChannel};
 
-/// 编译期锁定策略配置：声明哪些配置段或字段路径在编译期锁死（忽略外部 `config.toml` 覆写）。
-/// 本段自身恒取编译期嵌入值，外部 `config.toml` 不可修改。
+/// 编译期锁定策略配置：声明哪些配置段或字段路径在编译期锁死（忽略外部 `yezi.toml` 覆写）。
+/// 本段自身恒取编译期嵌入值，外部 `yezi.toml` 不可修改。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompileLocksConfig {
     #[serde(default = "default_compile_locks")]
@@ -395,7 +395,7 @@ impl Default for LaunchpadConfig {
     }
 }
 
-/// 本地日志滚动与留存配额（支持外部 `config.toml` 覆写，零值或非法值回退编译期默认）。
+/// 本地日志滚动与留存配额（支持外部 `yezi.toml` 覆写，零值或非法值回退编译期默认）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoggingConfig {
     #[serde(default = "default_logging_keep_days")]
@@ -548,7 +548,7 @@ impl CatalogConfig {
         None
     }
 
-    /// 外部 `config.toml` 载入时把相对 `local_path` 锚定到该文件所在目录（绝对路径，不依赖进程 CWD）。
+    /// 外部 `yezi.toml` 载入时把相对 `local_path` 锚定到该文件所在目录（绝对路径，不依赖进程 CWD）。
     /// 编译期嵌入默认值按 CWD 相对语义解析。
     pub(super) fn rebase_local_path(&mut self, config_dir: &std::path::Path) {
         let configured = std::path::Path::new(&self.local_path);

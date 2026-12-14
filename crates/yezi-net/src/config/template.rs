@@ -1,6 +1,10 @@
-//! 用户配置目录 `config.toml` 全注释覆写模板渲染与启动期独占生成。
+//! 用户配置目录 `yezi.toml` 全注释覆写模板渲染与启动期独占生成。
 
-use super::{override_guard, push_startup_warning, ProjectConfig, EMBEDDED_CONFIG};
+use super::{
+    config_missing, external_config_path, override_guard, push_startup_warning, ProjectConfig,
+    CONFIG_FILE, EMBEDDED_CONFIG, LEGACY_CONFIG_FILE,
+};
+use std::path::Path;
 
 fn bracket_delta(line: &str) -> i32 {
     let mut depth = 0;
@@ -109,22 +113,64 @@ pub(super) fn render_user_config_template(embedded: &str, locked: &[String]) -> 
     out
 }
 
-fn warn_user_config_io(op: &str, path: &std::path::Path, err: &std::io::Error) {
+pub(super) fn warn_user_config_io(op: &str, path: &Path, err: &std::io::Error) {
     push_startup_warning(format!(
-        "user config.toml {} failed path='{}' reason={}",
+        "user config {} failed path='{}' reason={}",
         op,
         path.display(),
         crate::log_support::short_reason(&err.to_string())
     ));
 }
 
-/// 在指定配置目录不存在 `config.toml` 时独占创建并写入用户覆写配置模板；已存在时原样保留，失败仅记启动告警不阻塞启动。
+/// 创建目标时必须独占文件名，避免覆盖检查之后由其他进程写入的配置。
+pub(super) fn migrate_config_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    let dir = target.parent().expect("configuration directory");
+    std::fs::create_dir_all(dir)?;
+    match std::fs::hard_link(source, target) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+            std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+            staged.persist_noclobber(target).map_err(|err| err.error)?;
+        }
+        Err(e) => return Err(e),
+    }
+    std::fs::remove_file(source)
+}
+
+pub(crate) fn migrate_config_dir(source_dir: &Path, dir: &Path) {
+    if !config_missing(&dir.join(CONFIG_FILE)) || !config_missing(&dir.join(LEGACY_CONFIG_FILE)) {
+        return;
+    }
+    let source = external_config_path(source_dir);
+    if source.is_file() {
+        if let Err(e) = migrate_config_file(&source, &dir.join(CONFIG_FILE)) {
+            warn_user_config_io("migrate", &source, &e);
+        }
+    }
+}
+
+/// 优先保留现有配置，原样迁移旧文件，仅在两者都缺失时创建全注释模板。
 pub fn ensure_user_config_file_in(config_dir: &std::path::Path) -> bool {
     use std::io::Write;
 
-    let target = config_dir.join("config.toml");
-    if target.exists() {
+    let target = config_dir.join(CONFIG_FILE);
+    if !config_missing(&target) {
         return false;
+    }
+    let legacy = config_dir.join(LEGACY_CONFIG_FILE);
+    if !config_missing(&legacy) {
+        if !legacy.is_file() {
+            return false;
+        }
+        return match migrate_config_file(&legacy, &target) {
+            Ok(()) => true,
+            Err(err) => {
+                // 不生成会遮蔽旧配置的模板，加载时仍可读取旧文件。
+                warn_user_config_io("migrate", &legacy, &err);
+                false
+            }
+        };
     }
     if let Err(err) = std::fs::create_dir_all(config_dir) {
         warn_user_config_io("dir create", config_dir, &err);
@@ -154,7 +200,7 @@ pub fn ensure_user_config_file_in(config_dir: &std::path::Path) -> bool {
     }
 }
 
-/// 应用启动时确保默认配置目录下存在可编辑的 `config.toml`（缺失则生成全注释覆写模板，已存在不覆盖）。
+/// 应用启动时确保默认配置目录下存在可编辑的 `yezi.toml`（缺失则生成全注释覆写模板，已存在不覆盖）。
 /// 若设置了 `YEZI_DATA_DIR` 覆盖则跳过，避免隔离运行或测试污染宿主默认配置目录。
 pub fn ensure_user_config_file() {
     if crate::app_dirs::has_custom_data_dir_env() {

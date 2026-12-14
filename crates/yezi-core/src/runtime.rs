@@ -41,7 +41,7 @@ pub struct BootstrapOptions {
 
 impl BootstrapOptions {
     /// 构造默认引导选项：`background_tasks = true`，`init_logger = true`，`register_protocol` 仅在 `stable` 通道启用。
-    /// 不提前读取外部 `config.toml`，避免在通道注入或旧目录迁移前冻结全局配置。
+    /// 不提前读取外部 `yezi.toml`，避免在通道注入或旧目录迁移前冻结全局配置。
     pub fn new(tokio: tokio::runtime::Handle) -> Self {
         let app = crate::config::active_process_app_config();
         Self {
@@ -142,7 +142,7 @@ pub(crate) fn resolve_log_dir_with_env(
 }
 
 /// 在外部日志插件（如 Tauri `tauri-plugin-log`）挂载前执行旧目录迁移、日志目录解析与过期日志清理，
-/// 避免在迁移前固化外部 `config.toml` 或删除已被活动日志器持有的文件。
+/// 避免在迁移前固化外部 `yezi.toml` 或删除已被活动日志器持有的文件。
 pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
     let app = effective_app_config(opts);
     let _ = crate::config::set_process_channel(app.channel);

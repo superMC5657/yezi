@@ -1,5 +1,5 @@
 //! 运行时统一配置中心：加载编译期嵌入的 `config/yezi.toml`，并在启动时按 `[compile_locks]`
-//! 与防呆校验策略合并外部 `config.toml` 覆写。
+//! 与防呆校验策略合并外部 `yezi.toml` 覆写。
 
 mod license_gate;
 mod override_guard;
@@ -11,6 +11,31 @@ mod tests;
 use std::sync::OnceLock;
 
 pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config/yezi.toml");
+pub(crate) const CONFIG_FILE: &str = "yezi.toml";
+pub(crate) const LEGACY_CONFIG_FILE: &str = "config.toml";
+
+/// 悬空符号链接也占据文件名。只有确认缺失时才能回退或创建配置。
+fn config_missing(path: &std::path::Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            template::warn_user_config_io("inspect", path, &e);
+            false
+        }
+    }
+}
+
+/// 安装目录可能只读，用户目录也可能因文件占用而无法迁移。
+pub(crate) fn external_config_path(dir: &std::path::Path) -> std::path::PathBuf {
+    let target = dir.join(CONFIG_FILE);
+    let legacy = dir.join(LEGACY_CONFIG_FILE);
+    if config_missing(&target) && !config_missing(&legacy) {
+        legacy
+    } else {
+        target
+    }
+}
 
 pub use license_gate::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
 pub use schema::embedded_catalog_json;
@@ -20,6 +45,7 @@ pub use schema::{
     ReleaseChannel, RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig,
     ONLINE_SEARCH_PER_PAGE_MAX, ONLINE_SEARCH_PER_PAGE_MIN,
 };
+pub(crate) use template::migrate_config_dir;
 #[cfg(test)]
 use template::render_user_config_template;
 pub use template::{ensure_user_config_file, ensure_user_config_file_in};
@@ -30,12 +56,12 @@ static PROCESS_CHANNEL: OnceLock<ReleaseChannel> = OnceLock::new();
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// 在首次冻结全局配置前声明当前进程生效通道（[`ReleaseChannel::Stable`] / [`ReleaseChannel::Preview`]），
-/// 使外部 `config.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源；仅首调生效。
+/// 使外部 `yezi.toml` 查找、默认目录迁移与自更新端点均以壳层注入通道为真源；仅首调生效。
 pub fn set_process_channel(channel: ReleaseChannel) -> ReleaseChannel {
     *PROCESS_CHANNEL.get_or_init(|| channel)
 }
 
-/// 返回当前进程生效的 [`AppConfig`]（不触发读取外部 `config.toml`，避免过早冻结 `GLOBAL_CONFIG`）。
+/// 返回当前进程生效的 [`AppConfig`]（不触发读取外部 `yezi.toml`，避免过早冻结 `GLOBAL_CONFIG`）。
 pub fn active_process_app_config() -> AppConfig {
     let base = ProjectConfig::default().app;
     match PROCESS_CHANNEL.get().copied() {
@@ -65,7 +91,7 @@ pub fn take_startup_warnings() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 外部 config.toml 候选（全绝对路径，消除 CWD 依赖——同一机器不同工作目录
+/// 外部 yezi.toml 候选（全绝对路径，消除 CWD 依赖——同一机器不同工作目录
 /// 读到同一份配置）：安装目录随包覆盖优先，其次用户配置目录（与数据目录同域）。
 /// 开发期覆写走嵌入文件（`include_str!` 随构建生效）或放置于 target 调试目录。
 /// 用户配置目录按编译期 `[app]` 通道与标识解析（`stable` 不带 `.preview` 后缀）。
@@ -75,9 +101,11 @@ fn external_config_candidates_for(app: &AppConfig) -> Vec<std::path::PathBuf> {
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
     {
-        candidates.push(dir.join("config.toml"));
+        candidates.push(external_config_path(&dir));
     }
-    candidates.push(crate::resolve_platform_app_data_dir(app).join("config.toml"));
+    candidates.push(external_config_path(&crate::resolve_platform_app_data_dir(
+        app,
+    )));
     candidates
 }
 
@@ -109,7 +137,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
             compiled.app = compiled.app.with_channel(ch);
         }
         // 测试环境（含 yezi-core 集成测试与 yezi-gpui 测试，经 dev-dependency feature `test-isolated-config` 启用）
-        // 隔离宿主机用户目录下的外部 config.toml，避免本机自定义项污染断言；
+        // 隔离宿主机用户目录下的外部 yezi.toml，避免本机自定义项污染断言；
         // 外部覆写逻辑由 config::tests 针对临时目录与 load_external_config 独立验证。
         if cfg!(any(test, feature = "test-isolated-config")) {
             let _ = CONFIG_SOURCE.set("embedded".to_string());
@@ -137,7 +165,7 @@ pub fn get_project_config() -> &'static ProjectConfig {
                 }
                 Err(reason) => {
                     push_startup_warning(format!(
-                        "external config.toml parse failed path='{}' reason={}",
+                        "external config parse failed path='{}' reason={}",
                         path.display(),
                         crate::log_support::short_reason(&reason)
                     ));

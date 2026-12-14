@@ -62,7 +62,7 @@ pub(super) struct ParsedExternalConfig {
     pub has_explicit_local_path: bool,
 }
 
-/// 解析外部 `config.toml` 并按编译期 `[compile_locks].locked` 清单将指定段/字段强制覆写为编译期嵌入值；
+/// 解析外部 `yezi.toml` 并按编译期 `[compile_locks].locked` 清单将指定段/字段强制覆写为编译期嵌入值；
 /// 外部未显式声明的段/字段沿用 `compiled` 基线，`[compile_locks]` 段自身恒锁，外部不一致直接忽略并记告警。
 pub(super) fn parse_and_lock_external_config(
     content: &str,
@@ -160,7 +160,7 @@ pub(super) fn parse_and_lock_external_config(
     })
 }
 
-/// 完整加载外部 `config.toml`：按 `[compile_locks]` 合并、执行 fail-closed 防呆校验，
+/// 完整加载外部 `yezi.toml`：按 `[compile_locks]` 合并、执行 fail-closed 防呆校验，
 /// 且仅当外部文件显式声明且未锁定 `catalog.local_path` 时才将其相对路径锚定到 `config_dir`。
 pub(super) fn load_external_config(
     content: &str,
