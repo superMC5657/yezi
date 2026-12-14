@@ -86,13 +86,18 @@ fn build_source_url(entry: &LaunchpadEntry) -> String {
 }
 
 /// 作品图标：透传 `core.icon`（远端 URL 作为补图提示，已落盘本地路径直接展示）与 `icon_bg`。
-fn launchpad_icon_frame(entry: &LaunchpadEntry) -> AppIconFrame {
+fn launchpad_icon_frame(entry: &LaunchpadEntry, preview: bool) -> AppIconFrame {
     let core = &entry.summary.core;
-    AppIconFrame::new(core.name.clone())
-        .app_id(core.id.clone())
+    let frame = AppIconFrame::new(core.name.clone())
         .size(AppIconFrameSize::Md)
         .icon_bg(core.icon_bg.clone())
-        .icon_source(&core.icon)
+        .icon_source(&core.icon);
+    if preview {
+        // 投稿预检图标只按图源解析，不继承或修改同一应用的已选图标/徽章。
+        frame
+    } else {
+        frame.app_id(core.id.clone())
+    }
 }
 
 /// 渲染单张广场作品卡片。
@@ -292,7 +297,7 @@ pub fn render_launchpad_card(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(launchpad_icon_frame(entry))
+                .child(launchpad_icon_frame(entry, preview_disabled))
                 .child(
                     div()
                         .flex_1()
@@ -809,4 +814,154 @@ pub fn render_launchpad_card(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::stores::icon_store::AdmitIconHitArgs;
+    use crate::utils::launchpad_submit::{build_preview_launchpad_entry, LaunchpadSubmitForm};
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
+    use gpui_component::Root;
+    use std::path::Path;
+
+    #[gpui::test]
+    fn launchpad_submit_preview_icon_uses_its_url_without_changing_real_card(
+        cx: &mut TestAppContext,
+    ) {
+        const ID: &str = "maker/open-app";
+        const B_URL: &str = "https://example.invalid/preflight-b.png";
+        struct Card {
+            entry: LaunchpadEntry,
+            store: Entity<AppStore>,
+            preview: bool,
+        }
+        impl Render for Card {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                render_launchpad_card(
+                    LaunchpadCardProps {
+                        entry: &self.entry,
+                        section: if self.preview {
+                            "wizard-preview"
+                        } else {
+                            "pinned"
+                        },
+                        focused: false,
+                        star_busy: false,
+                        now_ms: 0.0,
+                        locale: Locale::EnUs,
+                    },
+                    &self.store,
+                    &LaunchpadCardHandlers {
+                        on_toggle_upvote: Rc::new(|_, _| {}),
+                        on_toggle_star: Rc::new(|_, _| {}),
+                        on_open_discussion: Rc::new(|_, _| {}),
+                        preview_disabled: self.preview,
+                    },
+                    cx,
+                )
+            }
+        }
+
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons");
+        let path_a = assets.join("32x32.png");
+        let path_b = assets.join("128x128.png");
+        let (icons, card, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let icons = store.read(cx).icon_store().unwrap();
+            icons.update(cx, |icons, cx| {
+                assert!(
+                    icons
+                        .admit_icon_hit(AdmitIconHitArgs::local(ID, path_a.clone()), cx)
+                        .accepted
+                );
+                let mut b = AdmitIconHitArgs::local("fixture/seed-b", path_b.clone());
+                b.remote_url = Some(B_URL.into());
+                assert!(icons.admit_icon_hit(b, cx).accepted);
+            });
+            let card = cx.new(|_| Card {
+                entry: build_preview_launchpad_entry(
+                    &LaunchpadSubmitForm {
+                        repo_url: "",
+                        app_name: "Demo",
+                        category: Default::default(),
+                        maker_note: "Example",
+                        maker_note_en: "",
+                        launch_tier: Default::default(),
+                        custom_icon_url: "",
+                    },
+                    None,
+                    None,
+                ),
+                store,
+                preview: false,
+            });
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Root::new(card.clone(), window, cx))
+                })
+                .unwrap();
+            (icons, card, handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        for pinned in [false, true] {
+            if pinned {
+                icons.update(&mut vcx, |icons, cx| {
+                    icons.admit_icon_hit(AdmitIconHitArgs::explicit_badge(ID).force(true), cx);
+                });
+            }
+            for (preview, source, expected) in [
+                (
+                    false,
+                    "",
+                    if pinned {
+                        "app-icon-fallback-maker/open-app"
+                    } else {
+                        "app-icon-image-maker/open-app"
+                    },
+                ),
+                (
+                    true,
+                    "https://example.invalid/unavailable.png",
+                    "app-icon-fallback-",
+                ),
+                (true, B_URL, "app-icon-image-"),
+                (true, "", "app-icon-fallback-"),
+                (
+                    false,
+                    "",
+                    if pinned {
+                        "app-icon-fallback-maker/open-app"
+                    } else {
+                        "app-icon-image-maker/open-app"
+                    },
+                ),
+            ] {
+                card.update(&mut vcx, |card, cx| {
+                    card.preview = preview;
+                    card.entry.summary.core.icon = source.into();
+                    cx.notify();
+                });
+                for _ in 0..5 {
+                    vcx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    vcx.run_until_parked();
+                }
+                assert!(
+                    vcx.debug_bounds(expected).is_some(),
+                    "preview={preview}; pinned={pinned}; source={source}; missing {expected}"
+                );
+                icons.read_with(&vcx, |icons, _| {
+                    assert_eq!(icons.is_explicit_badge(ID), pinned);
+                    assert_eq!(icons.resolved_path(ID), (!pinned).then_some(&path_a));
+                    assert_eq!(icons.cached_path_for_url(B_URL), Some(&path_b));
+                });
+            }
+        }
+    }
 }
