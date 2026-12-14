@@ -1173,7 +1173,7 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn mixed_search_expansion_emits_one_bottom_event(cx: &mut TestAppContext) {
+fn mixed_search_expands_local_near_bottom_and_awaits_explicit_online_pull(cx: &mut TestAppContext) {
     use gpui::{point, ScrollDelta, ScrollEvent};
     let (mut window, store, shell) = main_window(cx, ViewType::Home);
     store.update(&mut window, |s, cx| {
@@ -1209,22 +1209,58 @@ fn mixed_search_expansion_emits_one_bottom_event(cx: &mut TestAppContext) {
     let area = view.read_with(&window, |v, _| v.scroll_handle().bounds());
     let max_scroll =
         |w: &VisualTestContext| view.read_with(w, |v, _| v.scroll_handle().max_offset().y);
-    let initial = max_scroll(&window);
-    let scroll = |window: &mut VisualTestContext| {
+    let current_scroll = |w: &VisualTestContext| view.read_with(w, |v, _| v.current_scroll_y());
+    let online_page = |w: &VisualTestContext| store.read_with(w, |s, _| s.search.online_page);
+    let events = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _events = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&store, move |_, event: &AppEvent, _| {
+            if matches!(
+                event,
+                AppEvent::ViewNearBottom {
+                    view: ViewType::Home
+                }
+            ) {
+                events.set(events.get() + 1);
+            }
+        })
+    });
+    let scroll = |window: &mut VisualTestContext, position, delta| {
         window.simulate_event(ScrollEvent {
-            position: area.center(),
-            delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), delta)),
             ..Default::default()
         });
         draw(window);
     };
-    scroll(&mut window);
+    let initial = max_scroll(&window);
+    scroll(&mut window, area.center(), -initial);
     let expanded = max_scroll(&window);
     assert!(expanded > initial + px(900.));
-    assert_eq!(store.read_with(&window, |s, _| s.search.online_page), 2);
-    scroll(&mut window);
-    assert_eq!(max_scroll(&window), expanded);
-    assert_eq!(store.read_with(&window, |s, _| s.search.online_page), 2);
+    assert!((current_scroll(&window) - f32::from(initial)).abs() <= 1.);
+    assert_eq!(events.get(), 1);
+    assert_eq!(online_page(&window), 1);
+
+    // 虚拟行重新测量后最大偏移可能变化；先验证软件定位到底部不会发请求。
+    for _ in 0..4 {
+        let max = max_scroll(&window);
+        view.update(&mut window, |v, cx| {
+            v.set_scroll_y(f32::from(max));
+            cx.notify();
+        });
+        draw(&mut window);
+        if (current_scroll(&window) - f32::from(max_scroll(&window))).abs() <= 0.5 {
+            break;
+        }
+    }
+    assert!((current_scroll(&window) - f32::from(max_scroll(&window))).abs() <= 0.5);
+    assert_eq!(events.get(), 1);
+    assert_eq!(online_page(&window), 1);
+
+    let boundary = window.debug_bounds("online-more").unwrap().center();
+    assert!(area.contains(&boundary));
+    scroll(&mut window, boundary, px(-24.));
+    assert_eq!(online_page(&window), 2);
 }
 
 #[gpui::test]

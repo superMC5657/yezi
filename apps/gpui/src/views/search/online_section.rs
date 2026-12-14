@@ -1,5 +1,6 @@
 //! 搜索结果页在线 GitHub 搜索分区渲染（触发按钮、限流提示、分页列表与加载更多）。
 
+use super::{trigger_online_search, PageIntent};
 use crate::assets::YeziIcon;
 use crate::components::{
     skeleton_box, AppCard, AppCardVariant, CountBadge, FilterEmptyState, StatusBanner,
@@ -7,7 +8,7 @@ use crate::components::{
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use crate::views::search::search_controller::{load_more_online, trigger_online_search};
+use crate::views::ViewShell;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
@@ -46,16 +47,34 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
     let visible_count = props.online_filtered_apps.len();
     let count_ready = online_count_ready(&props);
     let store_trigger = props.app_store.clone();
-    let store_retry = props.app_store.clone();
-    let store_more = props.app_store.clone();
     let store_reset = props.app_store.clone();
     let store_login = props.app_store.clone();
 
-    let error_banner = props.online_error.map(|kind| {
+    let search = &props.app_store.read(cx).search;
+    let page = search.online_page;
+    let seq = search.search_seq;
+    let more_error = search.online_more_error;
+    let retry_view = props.view.clone();
+    let pull_view = props.view.clone();
+    let can_pull = visible_count > 0
+        && props.online_has_more
+        && more_error.is_none()
+        && !props.is_searching_online
+        && !props.is_loading_online_more;
+    let error_banner = more_error.or(props.online_error).map(|kind| {
+        let (selector, retry_key, error_key) = if more_error.is_some() {
+            ("online-more-retry", "latest.retry", "latest.list_error")
+        } else {
+            (
+                "online-retry",
+                "search.retry_online",
+                "search.online_failed",
+            )
+        };
         let (tone, msg_key) = match kind {
             OnlineSearchErrorKind::RateLimited => (NoticeTone::Warning, "search.rate_limited"),
             OnlineSearchErrorKind::Network | OnlineSearchErrorKind::Unavailable => {
-                (NoticeTone::Error, "search.online_failed")
+                (NoticeTone::Error, error_key)
             }
         };
         let mut banner =
@@ -79,23 +98,33 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                     }),
             );
         }
-        let store_r = store_retry.clone();
+        let store_r = props.app_store.clone();
         banner.action(
             Button::new("search-online-error-retry")
-                .debug_selector(|| "online-retry".into())
+                .debug_selector(move || selector.into())
                 .secondary()
                 .xsmall()
                 .compact()
-                .label(t(locale, "search.retry_online").to_string())
+                .label(t(locale, retry_key).to_string())
                 .on_click(move |_, _, cx| {
-                    trigger_online_search(&store_r, true, cx);
+                    if more_error.is_some() {
+                        let _ = retry_view.update(cx, |this, cx| {
+                            this.request_more(seq, page, PageIntent::Retry, cx)
+                        });
+                    } else if store_r.read(cx).search.search_seq == seq
+                        && !store_r.read(cx).search.is_loading_online_more
+                    {
+                        trigger_online_search(&store_r, true, cx);
+                    }
                 }),
         )
     });
 
-    let search = &props.app_store.read(cx).search;
-    let page = search.online_page;
-    let seq = search.search_seq;
+    let (header_error, footer_error) = if more_error.is_some() {
+        (None, error_banner)
+    } else {
+        (error_banner, None)
+    };
     let view = props.view;
     let apps = props.online_filtered_apps;
     let store = props.app_store.clone();
@@ -208,17 +237,17 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                     .child(
                         v_flex()
                             .flex_1()
-                            .child(
-                                div()
-                                    .mb(px(8.0))
-                                    .child(skeleton_box(relative(0.38).into(), px(12.0).into(), cx)),
-                            )
+                            .child(div().mb(px(8.0)).child(skeleton_box(
+                                relative(0.38).into(),
+                                px(12.0).into(),
+                                cx,
+                            )))
                             .child(skeleton_box(relative(0.78).into(), px(10.0).into(), cx)),
                     )
             }))
     });
 
-    let footer_controls = (visible_count > 0).then(|| {
+    let footer_controls = (visible_count > 0 && more_error.is_none()).then(|| {
         if props.online_has_more {
             let busy = props.is_searching_online || props.is_loading_online_more;
             let status_hint = if busy {
@@ -287,13 +316,9 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                             .disabled(busy)
                             .label(btn_label)
                             .on_click(move |_, _, cx| {
-                                let search = &store_more.read(cx).search;
-                                if search.online_page == page && search.search_seq == seq {
-                                    let _ = view.update(cx, |this, _| {
-                                        this.last_pull_at = Some(std::time::Instant::now())
-                                    });
-                                    load_more_online(&store_more, cx);
-                                }
+                                let _ = view.update(cx, |this, cx| {
+                                    this.request_more(seq, page, PageIntent::Button, cx)
+                                });
                             }),
                     ),
                 )
@@ -340,12 +365,34 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                 )
                 .when(count_ready, |row| row.child(CountBadge::new(visible_count))),
         )
-        .when_some(error_banner, |this, b| {
+        .when_some(header_error, |this, b| {
             this.child(div().mb(px(8.0)).child(b))
         })
         .when(visible_count > 0, |this| this.child(cards))
         .when_some(empty_or_trigger, |this, el| this.child(el))
         .when_some(loading_skeleton, |this, skel| this.child(skel))
+        .when_some(footer_error, |this, b| this.child(b))
         .when_some(footer_controls, |this, footer| this.child(footer))
+        .when(can_pull, |this| {
+            // 在线段是滚动内容最后一项；子元素先于外层 ViewShell 处理滚轮，
+            // 读取的是本次滚动前的位置，首次滚到底不会自动续页。
+            this.on_scroll(move |event, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.y >= px(-4.) || delta.x.abs() > delta.y.abs() {
+                    return;
+                }
+                let Some(shell) = ViewShell::try_global(cx) else {
+                    return;
+                };
+                let shell = shell.read(cx);
+                let remaining =
+                    f32::from(shell.scroll_handle().max_offset().y) - shell.current_scroll_y();
+                if remaining <= 0.5 {
+                    let _ = pull_view.update(cx, |this, cx| {
+                        this.request_more(seq, page, PageIntent::Pull, cx)
+                    });
+                }
+            })
+        })
         .into_any_element()
 }

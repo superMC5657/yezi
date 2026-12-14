@@ -303,6 +303,8 @@ pub struct SearchStore {
     pub online_page: u32,
     pub online_query: String,
     pub online_error: Option<OnlineSearchErrorKind>,
+    /// 续页失败时保留已加载的列表和页码，重试只请求下一页。
+    pub online_more_error: Option<OnlineSearchErrorKind>,
     pub list_cache: SearchListCache,
 }
 
@@ -330,6 +332,7 @@ impl SearchStore {
         self.online_page = 1;
         self.online_query.clear();
         self.online_error = None;
+        self.online_more_error = None;
         self.current_search_id = format!("local-{seq}");
     }
 
@@ -344,6 +347,7 @@ impl SearchStore {
         self.is_searching_online = true;
         self.is_loading_online_more = false;
         self.online_error = None;
+        self.online_more_error = None;
         self.current_search_id = sid.clone();
         (seq, sid)
     }
