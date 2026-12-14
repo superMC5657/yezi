@@ -216,7 +216,7 @@ impl Render for StarredFeed {
                         cx,
                     ))
                     .child(if self.has_more {
-                        let count_str = total_loaded.to_string();
+                        let count_str = filtered_count.to_string();
                         v_flex()
                             .w_full()
                             .mt(px(4.0))

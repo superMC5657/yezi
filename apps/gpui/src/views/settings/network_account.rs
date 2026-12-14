@@ -20,7 +20,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -101,7 +101,7 @@ pub struct NetworkAccountSection {
     proxy_input: Entity<InputState>,
     catalog_url_input: Entity<InputState>,
     testing_mirror: bool,
-    latency_result: Option<(NoticeTone, String)>,
+    latency_result: Entity<FeedbackState>,
     mirror_notice: Entity<FeedbackState>,
     pending_custom_catalog_confirm: bool,
     syncing_catalog: bool,
@@ -143,9 +143,17 @@ impl NetworkAccountSection {
             st
         });
 
+        let latency_result = cx.new(|_| FeedbackState::new());
         let mirror_notice = cx.new(|_| FeedbackState::new());
         let catalog_notice = cx.new(|_| FeedbackState::new());
         let subs = vec![
+            cx.observe(&latency_result, |_, _, cx| cx.notify()),
+            cx.subscribe(&proxy_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.latency_result.update(cx, |n, cx| n.clear(cx));
+                    this.mirror_notice.update(cx, |n, cx| n.clear(cx));
+                }
+            }),
             cx.observe(&mirror_notice, |_, _, cx| cx.notify()),
             cx.observe(&catalog_notice, |_, _, cx| cx.notify()),
             // 导入备份会覆盖镜像与清单源设置，输入框需随之回显。
@@ -168,7 +176,7 @@ impl NetworkAccountSection {
             proxy_input,
             catalog_url_input,
             testing_mirror: false,
-            latency_result: None,
+            latency_result,
             mirror_notice,
             pending_custom_catalog_confirm: false,
             syncing_catalog: false,
@@ -255,6 +263,7 @@ impl NetworkAccountSection {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.latency_result.update(cx, |n, cx| n.clear(cx));
         let trimmed = mirror_value.trim().to_string();
         if let Some(win) = window {
             self.proxy_input
@@ -313,23 +322,28 @@ impl NetworkAccountSection {
         };
         let core = Arc::clone(&global.core);
         let raw = self.proxy_input.read(cx).value().trim().to_string();
-        let target = if raw.is_empty() { None } else { Some(raw) };
+        let target = (!raw.is_empty()).then(|| raw.clone());
         self.testing_mirror = true;
-        self.latency_result = None;
+        self.latency_result.update(cx, |n, cx| n.clear(cx));
         self.mirror_notice.update(cx, |n, cx| n.clear(cx));
         cx.notify();
 
         spawn_core(
             cx,
             async move { core.network().test_proxy(target.as_deref()).await },
-            |this, res, cx| {
+            move |this, res, cx| {
                 this.testing_mirror = false;
+                if this.proxy_input.read(cx).value().trim() != raw {
+                    cx.notify();
+                    return;
+                }
                 let locale = Locale::current(cx);
                 match res {
                     Ok(report) => {
                         let (tone, msg) =
                             grade_mirror_latency(report.success, report.latency_ms, locale);
-                        this.latency_result = Some((tone, msg));
+                        this.latency_result
+                            .update(cx, |n, cx| n.show(msg, tone, cx));
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -404,8 +418,8 @@ impl Render for NetworkAccountSection {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let latency_pill = self.latency_result.as_ref().map(|(tone, msg)| {
-            let color = match tone {
+        let latency_pill = self.latency_result.read(cx).feedback().map(|entry| {
+            let color = match entry.tone {
                 NoticeTone::Success => palette.status_success,
                 NoticeTone::Warning => palette.status_warning,
                 NoticeTone::Error => palette.status_danger,
@@ -420,7 +434,7 @@ impl Render for NetworkAccountSection {
                         .text_size(theme.typography.sm)
                         .font_weight(FONT_WEIGHT_MEDIUM)
                         .text_color(color)
-                        .child(msg.clone()),
+                        .child(entry.text.clone()),
                 )
         });
 
@@ -494,9 +508,7 @@ impl Render for NetworkAccountSection {
                             .when_some(latency_pill, |this, pill| this.child(pill))
                             .when_some(
                                 self.mirror_notice.read(cx).feedback().cloned(),
-                                |this, entry| {
-                                    this.child(InlineNotice::new(entry.tone, entry.text))
-                                },
+                                |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
                             ),
                     )
                     .child(
@@ -617,12 +629,15 @@ impl Render for NetworkAccountSection {
                                     ))
                                 }),
                         )
-                        .when(self.pending_custom_catalog_confirm, |this| {
-                            this.child(InlineNotice::new(
-                                NoticeTone::Warning,
-                                t(locale, "settings.catalog_warn_custom"),
-                            ))
-                        })
+                        .when(
+                            self.pending_custom_catalog_confirm,
+                            |this| {
+                                this.child(InlineNotice::new(
+                                    NoticeTone::Warning,
+                                    t(locale, "settings.catalog_warn_custom"),
+                                ))
+                            },
+                        )
                     })
                     .when_some(
                         self.catalog_notice.read(cx).feedback().cloned(),

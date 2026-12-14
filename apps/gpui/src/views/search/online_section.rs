@@ -30,12 +30,12 @@ pub struct OnlineSectionProps<'a> {
 }
 
 /// 在线结果数已落定（已检索、未在加载/本地检索中且无错误）时才展示 `CountBadge`；
-/// SWR 预绘的缓存行在重新校验期间也视为已就绪。
 fn online_count_ready(props: &OnlineSectionProps<'_>) -> bool {
     !props.is_searching_local
         && props.online_error.is_none()
         && props.online_search_performed
-        && (!props.is_searching_online || props.raw_online_count > 0)
+        && !props.is_searching_online
+        && !props.is_loading_online_more
 }
 
 pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElement {
@@ -317,7 +317,6 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         }
     });
 
-    let _ = count_ready;
     v_flex()
         .id("search-online-section")
         .w_full()
@@ -339,7 +338,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child(t(locale, "search.online_results").to_string()),
                 )
-                .child(CountBadge::new(visible_count)),
+                .when(count_ready, |row| row.child(CountBadge::new(visible_count))),
         )
         .when_some(error_banner, |this, b| {
             this.child(div().mb(px(8.0)).child(b))

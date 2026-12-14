@@ -27,6 +27,7 @@ pub type LaunchpadCardCallback = Rc<dyn Fn(&str, &mut App)>;
 pub struct LaunchpadCardHandlers {
     pub on_toggle_upvote: LaunchpadCardCallback,
     pub on_toggle_star: LaunchpadCardCallback,
+    pub on_open_discussion: LaunchpadCardCallback,
     pub preview_disabled: bool,
 }
 
@@ -35,6 +36,7 @@ pub struct LaunchpadCardProps<'a> {
     pub entry: &'a LaunchpadEntry,
     pub section: &'a str,
     pub focused: bool,
+    pub star_busy: bool,
     pub now_ms: f64,
     pub locale: Locale,
 }
@@ -103,6 +105,7 @@ pub fn render_launchpad_card(
         entry,
         section,
         focused,
+        star_busy,
         now_ms,
         locale,
     } = props;
@@ -153,14 +156,12 @@ pub fn render_launchpad_card(
     let summary_id_disc = entry.summary.core.id.clone();
     let summary_id_badge = entry.summary.core.id.clone();
 
-    let disc_repo = entry.discussion_repo.clone();
-    let disc_number = entry.discussion_number;
     let source_url = build_source_url(entry);
 
     let store_detail = app_store.clone();
     let store_detail_btn = app_store.clone();
     let store_maker = app_store.clone();
-    let store_disc = app_store.clone();
+    let open_discussion = handlers.on_open_discussion.clone();
     let store_badge = app_store.clone();
     let store_move = app_store.clone();
     let store_install = app_store.clone();
@@ -176,7 +177,7 @@ pub fn render_launchpad_card(
         .as_deref()
         .map(str::trim)
         .is_none_or(|f| f.is_empty() || f.eq_ignore_ascii_case("github"));
-    let has_discussion = !disc_repo.trim().is_empty() && disc_number > 0;
+    let has_discussion = !entry.discussion_repo.trim().is_empty() && entry.discussion_number > 0;
     let badge = VerifiedBadge::from_app(
         entry.summary.core.is_verified,
         if is_local_collected {
@@ -214,7 +215,7 @@ pub fn render_launchpad_card(
         (forge.to_string(), host.to_string())
     });
 
-    let disc_repo_card = disc_repo.clone();
+    let open_card = open_discussion.clone();
     let summary_id_card_disc = summary_id_disc.clone();
     let upvote_tip: SharedString = t(
         locale,
@@ -266,18 +267,7 @@ pub fn render_launchpad_card(
                 return;
             }
             if has_discussion {
-                let repo = disc_repo_card.clone();
-                let id = summary_id_card_disc.clone();
-                store_detail.update(cx, |s, cx| {
-                    s.open_modal(
-                        OpenModal::LaunchpadDiscussion {
-                            discussion_repo: repo,
-                            discussion_number: disc_number,
-                            app_id: Some(id),
-                        },
-                        cx,
-                    );
-                });
+                open_card(&summary_id_card_disc, cx);
             } else {
                 let id = summary_id_detail.clone();
                 store_detail.update(cx, |s, cx| {
@@ -571,16 +561,7 @@ pub fn render_launchpad_card(
                                     if preview_disabled {
                                         return;
                                     }
-                                    store_disc.update(cx, |s, cx| {
-                                        s.open_modal(
-                                            OpenModal::LaunchpadDiscussion {
-                                                discussion_repo: disc_repo.clone(),
-                                                discussion_number: disc_number,
-                                                app_id: Some(summary_id_disc.clone()),
-                                            },
-                                            cx,
-                                        );
-                                    });
+                                    open_discussion(&summary_id_disc, cx);
                                 })
                                 .child(Icon::new(YeziIcon::MessageSquare).size(px(13.0)))
                                 .child(entry.discussion_comments_count.to_string()),
@@ -607,7 +588,8 @@ pub fn render_launchpad_card(
                                             .border_color(palette.btn_secondary_hover_border)
                                             .text_color(palette.btn_secondary_hover_text)
                                     })
-                                    .cursor_pointer()
+                                    .when(star_busy, |button| button.opacity(0.6).cursor_default())
+                                    .when(!star_busy, |button| button.cursor_pointer())
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
@@ -622,7 +604,7 @@ pub fn render_launchpad_card(
                                     })
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
-                                        if preview_disabled {
+                                        if preview_disabled || star_busy {
                                             return;
                                         }
                                         on_star(&summary_id_star, cx);

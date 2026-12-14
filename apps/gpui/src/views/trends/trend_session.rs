@@ -40,18 +40,12 @@ pub fn normalize_id(raw: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrendOpts {
     pub board: TrendBoardId,
-    #[serde(default)]
-    pub language: Option<String>,
-    #[serde(default)]
-    pub category: Option<String>,
 }
 
 impl Default for TrendOpts {
     fn default() -> Self {
         Self {
             board: TrendBoardId::Weekly,
-            language: None,
-            category: None,
         }
     }
 }
@@ -59,12 +53,7 @@ impl Default for TrendOpts {
 impl TrendOpts {
     /// 生成 SWR L1 缓存键。
     pub fn cache_key(&self) -> String {
-        format!(
-            "{}::{}::{}",
-            self.board.as_str(),
-            self.language.as_deref().unwrap_or(""),
-            self.category.as_deref().unwrap_or("")
-        )
+        self.board.as_str().to_owned()
     }
 }
 
@@ -436,10 +425,11 @@ mod tests {
     fn trend_opts_roundtrips_and_handles_corrupt_json() {
         let opts = TrendOpts {
             board: TrendBoardId::Healthy,
-            language: Some("rust".to_string()),
-            category: Some("dev-tools".to_string()),
         };
+        let legacy = r#"{"board":"healthy","language":"rust","category":"dev-tools"}"#;
+        assert_eq!(parse_trend_opts(Some(legacy)), opts);
         let encoded = serialize_trend_opts(&opts).expect("serialize opts");
+        assert_eq!(encoded, r#"{"board":"healthy"}"#);
         assert_eq!(parse_trend_opts(Some(&encoded)), opts);
         assert_eq!(parse_trend_opts(Some("{invalid")), TrendOpts::default());
         assert_eq!(parse_trend_opts(None), TrendOpts::default());

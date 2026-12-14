@@ -315,6 +315,7 @@ fn build_modal_entry(
             ModalViewInstance::RulesManager(entity)
         }
         OpenModal::LaunchpadDiscussion {
+            source,
             discussion_repo,
             discussion_number,
             app_id,
@@ -323,8 +324,9 @@ fn build_modal_entry(
             let repo = discussion_repo.clone();
             let num = *discussion_number;
             let aid = app_id.clone();
-            let entity =
-                cx.new(|cx| LaunchpadDiscussionModal::new(store, repo, num, aid, window, cx));
+            let entity = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(store, source.clone(), repo, num, aid, window, cx)
+            });
             ModalViewInstance::LaunchpadDiscussion(entity)
         }
         OpenModal::LaunchpadSubmit => {

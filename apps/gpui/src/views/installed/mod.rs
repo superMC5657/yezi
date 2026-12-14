@@ -10,7 +10,7 @@ pub mod installed_row;
 pub mod manage_model;
 
 use crate::assets::YeziIcon;
-use crate::components::{CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem};
+use crate::components::{CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -65,10 +65,31 @@ struct DownloadRows {
     finished: bool,
 }
 
+/// 以内容区实测宽度决定信息密度，侧栏展开和字号变化都可能挤压操作区。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct ManageLayout {
+    hide_method: bool,
+    compact_sort: bool,
+    compact_meta: bool,
+    compact_header: bool,
+}
+
+impl ManageLayout {
+    fn for_width(width: gpui::Pixels, theme: &YeziTheme) -> Self {
+        Self {
+            hide_method: width <= theme.control(760.),
+            compact_sort: width <= theme.control(720.),
+            compact_meta: width <= theme.control(640.),
+            compact_header: width <= theme.control(560.),
+        }
+    }
+}
+
 /// 「我的应用」视图组件。
 pub struct InstalledView {
     app_store: Entity<AppStore>,
     layout_revision: u64,
+    layout: ManageLayout,
     rows: Option<Rc<ManageRows>>,
     downloads: Option<DownloadRows>,
     changelog: Option<(String, MarkdownDocument)>,
@@ -126,6 +147,7 @@ impl InstalledView {
         let mut view = Self {
             app_store,
             layout_revision: 0,
+            layout: ManageLayout::default(),
             rows: None,
             downloads: None,
             changelog: None,
@@ -453,19 +475,16 @@ impl InstalledView {
         if !share_ids.is_empty() {
             let store_share = self.app_store.clone();
             items.push(
-                FlyoutMenuItem::action(
-                    t(locale, "installed.share_collection"),
-                    move |_, _, cx| {
-                        store_share.update(cx, |s, cx| {
-                            s.open_modal(
-                                OpenModal::CollectionShare {
-                                    app_ids: share_ids.as_ref().clone(),
-                                },
-                                cx,
-                            );
-                        });
-                    },
-                )
+                FlyoutMenuItem::action(t(locale, "installed.share_collection"), move |_, _, cx| {
+                    store_share.update(cx, |s, cx| {
+                        s.open_modal(
+                            OpenModal::CollectionShare {
+                                app_ids: share_ids.as_ref().clone(),
+                            },
+                            cx,
+                        );
+                    });
+                })
                 .icon(YeziIcon::Share2),
             );
         }
@@ -497,10 +516,12 @@ impl InstalledView {
             .compact()
             .disabled(is_checking || is_updating_all)
             .icon(Icon::new(YeziIcon::RotateCcw).size(px(13.0)))
-            .label(if is_checking {
-                t(locale, "installed.checking")
-            } else {
-                t(locale, "installed.check_updates")
+            .when(!self.layout.compact_header, |button| {
+                button.label(if is_checking {
+                    t(locale, "installed.checking")
+                } else {
+                    t(locale, "installed.check_updates")
+                })
             })
             .tooltip(t(locale, "installed.check_tooltip"))
             .on_click(move |_, _, cx| {
@@ -547,11 +568,14 @@ impl InstalledView {
             .compact()
             .disabled(is_updating_all || is_checking)
             .icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
-            .label(if is_updating_all {
-                t(locale, "installed.updating_all")
-            } else {
-                t(locale, "installed.update_all")
+            .when(!self.layout.compact_header, |button| {
+                button.label(if is_updating_all {
+                    t(locale, "installed.updating_all")
+                } else {
+                    t(locale, "installed.update_all")
+                })
             })
+            .tooltip(t(locale, "installed.update_all"))
             .on_click(move |_, _, cx| {
                 let targets = updatable_targets.as_ref().clone();
                 store.update(cx, |s, cx| {
@@ -594,7 +618,13 @@ impl InstalledView {
             ),
         ];
 
-        let mut tabs_row = h_flex().items_center().gap(px(2.0));
+        let mut tabs_row = h_flex()
+            .id("installed-filter-tabs")
+            .debug_selector(|| "installed-filter-tabs".into())
+            .min_w_0()
+            .overflow_x_scroll()
+            .items_center()
+            .gap(px(2.0));
         for (tab_id, label, count) in tab_specs {
             let active = self.active_tab == tab_id;
             let view_weak = cx.weak_entity();
@@ -605,6 +635,7 @@ impl InstalledView {
                         tab_id.key()
                     )))
                     .relative()
+                    .flex_shrink_0()
                     .h(theme.space(28.0))
                     .px(px(8.0))
                     .gap(px(6.0))
@@ -626,8 +657,7 @@ impl InstalledView {
                             v.set_active_tab(tab_id, cx);
                         });
                     })
-                    .child(label.to_string())
-                    .child(CountBadge::new(count).active(active))
+                    .child(CountLabel::new(label, count).active(active))
                     .when(active, |s| {
                         s.child(
                             div()
@@ -654,7 +684,14 @@ impl InstalledView {
         let clear_tip: SharedString = t(locale, "installed.clear_search").into();
         let view_weak_clear = cx.weak_entity();
         let search_box = h_flex()
-            .w(px(220.0))
+            .debug_selector(|| "installed-search-box".into())
+            .w(px(if self.layout.compact_header {
+                132.
+            } else if self.layout.compact_sort {
+                168.
+            } else {
+                220.
+            }))
             .h(theme.space(28.0))
             .px(px(8.0))
             .gap(px(6.0))
@@ -673,7 +710,11 @@ impl InstalledView {
                     .flex_1()
                     .min_w_0()
                     .text_size(theme.typography.sm)
-                    .child(Input::new(&self.search_input).appearance(false).cleanable(false)),
+                    .child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .cleanable(false),
+                    ),
             )
             .when(!self.search_query.is_empty(), |this| {
                 this.child(
@@ -719,7 +760,13 @@ impl InstalledView {
             .secondary()
             .xsmall()
             .compact()
-            .label(t(locale, "installed.downloads_clear_finished"))
+            .when(self.layout.compact_sort, |button| {
+                button.icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
+            })
+            .when(!self.layout.compact_sort, |button| {
+                button.label(t(locale, "installed.downloads_clear_finished"))
+            })
+            .tooltip(t(locale, "installed.downloads_clear_finished"))
             .on_click(move |_, _, cx| {
                 store.update(cx, |s, cx| {
                     s.clear_finished_downloads(cx);
@@ -735,9 +782,11 @@ impl InstalledView {
             .xsmall()
             .compact()
             .icon(Icon::new(YeziIcon::ArrowUpDown).size(px(13.0)))
-            .label(match self.sort_order {
-                InstalledSortOrder::Recent => t(locale, "installed.sort_recent"),
-                InstalledSortOrder::Name => t(locale, "installed.sort_name"),
+            .when(!self.layout.compact_sort, |button| {
+                button.label(match self.sort_order {
+                    InstalledSortOrder::Recent => t(locale, "installed.sort_recent"),
+                    InstalledSortOrder::Name => t(locale, "installed.sort_name"),
+                })
             })
             .tooltip(t(locale, "installed.sort_tooltip"))
             .on_click(move |_, _, cx| {
@@ -922,6 +971,7 @@ impl InstalledView {
         let keys = rows.clone();
         let palette = &theme.palette;
         let row_callbacks = self.build_row_callbacks(cx);
+        let layout = self.layout;
         v_flex()
             .w_full()
             .rounded(theme.radii.lg)
@@ -948,6 +998,8 @@ impl InstalledView {
                         render_installed_row(
                             InstalledRowProps {
                                 app,
+                                hide_method: layout.hide_method,
+                                compact_meta: layout.compact_meta,
                                 catalog: &s.catalog,
                                 rule,
                                 update,
@@ -1159,7 +1211,24 @@ impl Render for InstalledView {
             self.render_installed_list(rows.clone(), locale, theme, cx)
         };
 
+        let view = cx.weak_entity();
+        let layout = self.layout;
         v_flex()
+            .on_children_prepainted(move |children, _, cx| {
+                let Some(header) = children.first() else {
+                    return;
+                };
+                let next = ManageLayout::for_width(header.size.width, YeziTheme::global(cx));
+                if layout != next {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |v, cx| {
+                            v.layout = next;
+                            cx.notify();
+                        });
+                    });
+                }
+            })
             .id("installed-view-root")
             .w_full()
             .gap(px(12.0))
@@ -1244,6 +1313,27 @@ mod tests {
                 v.set_search_query("tool", window, cx);
             });
         });
+        for width in [540., 700., 900.] {
+            vcx.simulate_resize(size(px(width), px(800.)));
+            for _ in 0..2 {
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            let tabs = vcx.debug_bounds("installed-filter-tabs").unwrap();
+            let search = vcx.debug_bounds("installed-search-box").unwrap();
+            assert!(tabs.size.width > px(0.) && tabs.right() <= search.left());
+            assert!(search.right() <= px(width));
+            assert_eq!(
+                vcx.debug_bounds("installed-date-acme/tool").is_some(),
+                width > 640.
+            );
+            assert_eq!(
+                vcx.debug_bounds("installed-method-acme/tool").is_some(),
+                width > 760.
+            );
+        }
         store.update(&mut vcx, |s, cx| {
             s.navigate_with_focus(ViewType::Installed, Some(ViewFocus::Updates), cx);
         });

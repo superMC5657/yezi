@@ -1,6 +1,7 @@
 //! `LaunchpadDiscussionModal` 的纯数据类型与无副作用辅助函数。
 
 use super::*;
+use std::ops::Range;
 
 pub(super) const REACTIONS: &[(ReactionContent, &str, &str)] = &[
     (ReactionContent::ThumbsUp, "THUMBS_UP", "👍"),
@@ -91,4 +92,90 @@ pub(super) fn insert_created_comment(
 pub(super) struct ReplyTarget {
     pub(super) thread_id: String,
     pub(super) target_login: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ComposerEdit<'a> {
+    Bold,
+    Italic,
+    Code,
+    Link,
+    Quote,
+    List,
+    Emoji(&'a str),
+    Image(&'a str),
+}
+
+/// GPUI 选区和替换后的光标位置都使用 UTF-8 字节偏移。
+pub(super) struct ComposerChange {
+    pub range: Range<usize>,
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+impl ComposerEdit<'_> {
+    pub fn change(self, value: &str, range: Range<usize>, locale: Locale) -> ComposerChange {
+        let selected = &value[range.clone()];
+        let head = &value[..range.start];
+        let needs_break = !head.is_empty() && !head.ends_with('\n');
+        let placeholder = match self {
+            Self::Code => "code",
+            Self::Link => t(locale, "launchpad.md_link_text"),
+            _ => t(locale, "launchpad.md_placeholder"),
+        };
+        let inner = if selected.is_empty() {
+            placeholder
+        } else {
+            selected
+        };
+        let wrap = |before: &str, after: &str| {
+            let start = range.start + before.len();
+            ComposerChange {
+                range: range.clone(),
+                text: format!("{before}{inner}{after}"),
+                selection: start..start + inner.len(),
+            }
+        };
+        match self {
+            Self::Bold => wrap("**", "**"),
+            Self::Italic => wrap("_", "_"),
+            Self::Code if inner.contains('\n') => wrap("```\n", "\n```"),
+            Self::Code => wrap("`", "`"),
+            Self::Link => wrap("[", "](https://)"),
+            Self::Quote | Self::List => {
+                let prefix = if matches!(self, Self::Quote) {
+                    "> "
+                } else {
+                    "- "
+                };
+                if range.is_empty() {
+                    let lead = if needs_break { "\n" } else { "" };
+                    return wrap(&format!("{lead}{prefix}"), "");
+                }
+                let start = head.rfind('\n').map_or(0, |i| i + 1);
+                let text = format!(
+                    "{prefix}{}",
+                    value[start..range.end].replace('\n', &format!("\n{prefix}"))
+                );
+                ComposerChange {
+                    range: start..range.end,
+                    selection: start..start + text.len(),
+                    text,
+                }
+            }
+            Self::Emoji(text) | Self::Image(text) => {
+                let text = if matches!(self, Self::Image(_)) && needs_break {
+                    format!("\n{text}")
+                } else {
+                    text.to_owned()
+                };
+                let end = range.start + text.len();
+                ComposerChange {
+                    range,
+                    text,
+                    selection: end..end,
+                }
+            }
+        }
+    }
 }
