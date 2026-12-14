@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../../i18n';
 import { TrendsView } from '../../views/TrendsView';
 import {
   makeEnrichedApp,
+  makeFreshTrendCard,
   trendBoardResponseFixture,
 } from '../../views/test-utils/trendFixture';
 import { makeApp } from '../../views/test-utils/filterFixture';
 import { tauriApi } from '../api';
 import * as clientModule from '../api/client';
 import { clearTrendsCache } from './cache';
+import { clearPrivateSharedRepoCards } from '../repoEnrichCache';
 import { __resetIconStoreForTests, getBufferedIcon } from '../iconStore';
 import {
   clearTrendEnrichCache,
@@ -193,6 +195,36 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
     expect(icons).not.toHaveBeenCalled();
   });
 
+  it('登出不能落定晚到的私有富卡或图标', async () => {
+    const board = trendBoardResponseFixture();
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(board);
+    let resolveBatch!: (value: Awaited<ReturnType<typeof tauriApi.getRepoCardsBatch>>) => void;
+    const batch = vi.spyOn(tauriApi, 'getRepoCardsBatch').mockImplementationOnce(
+      () => new Promise((resolve) => { resolveBatch = resolve; }),
+    ).mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    renderBoard();
+    await waitFor(() => expect(batch).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      clearPrivateSharedRepoCards();
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      resolveBatch([{
+        summary: makeEnrichedApp({
+          id: 'acme/atlas',
+          description: 'Private fixture only',
+          icon: 'https://x/private-fixture.png',
+        }),
+        is_private: true,
+        confirmed_other: false,
+        updated_at: Math.floor(Date.now() / 1000),
+      }, null, null]);
+    });
+    await screen.findByText('acme/atlas');
+    expect(screen.queryByText('Private fixture only')).toBeNull();
+    expect(peekFreshRepoCard('acme/atlas')).toBeUndefined();
+    expect(getBufferedIcon('acme/atlas')).not.toBe('https://x/private-fixture.png');
+  });
+
   it('未充实行移入收录：保留仓库名展示，IPC 仅传真实简介，缺失时留空', async () => {
     vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([]);
@@ -251,7 +283,7 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
     const enrichSpy = vi
       .spyOn(tauriApi, 'enrichTrendRepos')
       .mockImplementation(async (rs) =>
-        rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
+        rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
       );
     const liteSpy = vi
       .spyOn(tauriApi, 'getPlatformsLite')
@@ -276,7 +308,7 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
     vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValue(undefined as never);
     vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
-      rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
+      rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
     );
     const liteSpy = vi
       .spyOn(tauriApi, 'getPlatformsLite')
@@ -420,7 +452,7 @@ describe('已确认Other落盘：重挂零lite直展Other卡、具平台可升�
     await mockBackendStores();
     vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
-      rs.map((r) => makeEnrichedApp({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
+      rs.map((r) => makeFreshTrendCard({ id: `${r.owner}/${r.repo}`, platforms: [], icon: '' })),
     );
     const liteSpy = vi.spyOn(tauriApi, 'getPlatformsLite').mockImplementation(async (id: string) => {
       const k = String(id).trim().toLowerCase();
@@ -548,7 +580,7 @@ describe('重挂图标自愈：SWR 空图标经 DB-only 回填，不走网络', 
     const dataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     vi.spyOn(tauriApi, 'enrichTrendRepos').mockImplementation(async (rs) =>
       rs.map((r) =>
-        makeEnrichedApp({
+        makeFreshTrendCard({
           id: `${r.owner}/${r.repo}`,
           platforms: [],
           icon: `${r.owner}/${r.repo}` === 'acme/atlas' ? dataUri : '',

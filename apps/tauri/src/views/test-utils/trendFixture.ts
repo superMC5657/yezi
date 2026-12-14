@@ -197,3 +197,8 @@ export function makeEnrichedApp(overrides: Partial<AppSummary> & { id: string })
     id: overrides.id,
   };
 }
+
+/** 富卡 IPC 中经当前时间成功验证的结果；普通 AppSummary 夹具仍不含线格式时间。 */
+export function makeFreshTrendCard(overrides: Partial<AppSummary> & { id: string }) {
+  return { ...makeEnrichedApp(overrides), updated_at: Math.floor(Date.now() / 1000) };
+}
