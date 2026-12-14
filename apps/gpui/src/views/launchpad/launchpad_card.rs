@@ -8,6 +8,7 @@ use gpui_component::Icon;
 use yezi_core::launchpad::LaunchpadEntry;
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     card_description, format_stars, localized_category_label, resolve_move_in_state, AppIconFrame,
     AppIconFrameSize, CachedAvatar, InstallActionButton, InstallStatus, MoveInState, StarTag,
@@ -242,6 +243,9 @@ pub fn render_launchpad_card(
 
     div()
         .id(ElementId::Name(card_id.into()))
+        .when(!preview_disabled, |d| {
+            d.card_focus(palette.brand_primary, entry.summary.core.name.clone())
+        })
         .w_full()
         .h_full()
         .p(px(16.0))
@@ -327,6 +331,12 @@ pub fn render_launchpad_card(
                                         .id(ElementId::Name(
                                             format!("lp-maker-{section}-{lower_id}").into(),
                                         ))
+                                        .when(!preview_disabled, |d| {
+                                            d.card_focus(
+                                                palette.brand_primary,
+                                                maker_tooltip.clone(),
+                                            )
+                                        })
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
@@ -491,6 +501,9 @@ pub fn render_launchpad_card(
                                 .id(ElementId::Name(
                                     format!("lp-upvote-{section}-{lower_id}").into(),
                                 ))
+                                .when(!preview_disabled, |d| {
+                                    d.card_focus(palette.brand_primary, upvote_tip.clone())
+                                })
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .rounded(theme.radii.sm)
@@ -533,6 +546,9 @@ pub fn render_launchpad_card(
                                 .id(ElementId::Name(
                                     format!("lp-disc-{section}-{lower_id}").into(),
                                 ))
+                                .when(!preview_disabled, |d| {
+                                    d.card_focus(palette.brand_primary, disc_tip.clone())
+                                })
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .rounded(theme.radii.sm)
@@ -572,6 +588,10 @@ pub fn render_launchpad_card(
                                     .id(ElementId::Name(
                                         format!("lp-star-{section}-{lower_id}").into(),
                                     ))
+                                    .when(!preview_disabled, |d| {
+                                        d.card_focus(palette.brand_primary, star_tip.clone())
+                                            .tab_stop(!star_busy)
+                                    })
                                     .h(theme.space(28.0))
                                     .px(px(8.0))
                                     .rounded(theme.radii.sm)
@@ -633,6 +653,9 @@ pub fn render_launchpad_card(
                                     .id(ElementId::Name(
                                         format!("lp-source-{section}-{lower_id}").into(),
                                     ))
+                                    .when(!preview_disabled, |d| {
+                                        d.card_focus(palette.brand_primary, source_tip.clone())
+                                    })
                                     .size(theme.space(28.0))
                                     .rounded(theme.radii.sm)
                                     .text_color(palette.text_secondary)
@@ -666,6 +689,10 @@ pub fn render_launchpad_card(
                                     .id(ElementId::Name(
                                         format!("lp-move-{section}-{lower_id}").into(),
                                     ))
+                                    .when(!preview_disabled, |d| {
+                                        d.card_focus(palette.brand_primary, move_tip.clone())
+                                            .tab_stop(!is_moving_in)
+                                    })
                                     .size(theme.space(28.0))
                                     .rounded(theme.radii.sm)
                                     .text_color(palette.text_secondary)
@@ -702,6 +729,9 @@ pub fn render_launchpad_card(
                                 .id(ElementId::Name(
                                     format!("lp-badge-{section}-{lower_id}").into(),
                                 ))
+                                .when(!preview_disabled, |d| {
+                                    d.card_focus(palette.brand_primary, share_tip.clone())
+                                })
                                 .size(theme.space(28.0))
                                 .rounded(theme.radii.sm)
                                 .text_color(palette.text_secondary)
@@ -739,6 +769,7 @@ pub fn render_launchpad_card(
                                     entry.summary.core.platforms.clone(),
                                     InstallStatus::new(is_installed, is_managed, is_installing),
                                 )
+                                .tab_stop(!preview_disabled)
                                 .on_open_detail(move |_, _, cx| {
                                     if preview_disabled {
                                         return;

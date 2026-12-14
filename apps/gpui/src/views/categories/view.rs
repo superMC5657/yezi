@@ -1,6 +1,7 @@
 //! `CategoriesView` 的渲染层。
 
 use super::*;
+use crate::components::app_card::CardFocus as _;
 
 impl Render for CategoriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -163,6 +164,7 @@ impl Render for CategoriesView {
                     v_flex()
                         .id(SharedString::from(format!("category-card-{cat_id}")))
                         .group(card_group.clone())
+                        .card_focus(palette.brand_primary, t(locale, stat.meta.name_key))
                         .w_full()
                         .h_full()
                         .min_h(px(card_min_h))

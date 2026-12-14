@@ -1,5 +1,6 @@
 //! 精选页货架单卡（`ShelfCard`）：含可解释推荐理由注脚与右上角负反馈菜单。
 
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     card_description, AppIconFrame, AppIconFrameSize, InstallActionButton, StarTag, VerifiedBadge,
     VerifiedBadgeSize,
@@ -134,6 +135,7 @@ impl RenderOnce for ShelfCard {
 
         v_flex()
             .id(self.id)
+            .card_focus(palette.brand_primary, self.app.core.name.clone())
             .w_full()
             .h_full()
             .min_w_0()
