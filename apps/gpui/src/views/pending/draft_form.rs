@@ -8,7 +8,7 @@ use crate::assets::YeziIcon;
 use crate::components::{
     FeedbackState, FlyoutMenu, FlyoutMenuItem, InlineConfirmState, InlineNotice,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::pending::draft_model::{
