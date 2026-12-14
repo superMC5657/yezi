@@ -22,7 +22,7 @@ pub use yezi_core::icons::IconLane;
 pub const ICON_STORE_MAX_ENTRIES: usize = 600;
 /// 列表组装图标预热单批上限。
 pub const ASSEMBLED_ROW_ICON_QUEUE_CAP: usize = 30;
-/// 远端资产内存 LRU 条数上限。
+/// 远端资产路径 LRU 上限，仍被视图使用的路径保留到最后一个读者离开。
 pub const ASSET_CACHE_MAX_ENTRIES: usize = 120;
 /// 动态徽章在前端 `AssetImageCache` 中的短时有效期（与后端 5 分钟代理缓存一致）。
 pub const DYNAMIC_ASSET_CACHE_TTL: Duration =
@@ -1627,6 +1627,24 @@ struct AssetCacheEntries {
 }
 
 impl AssetCacheEntries {
+    fn release(&mut self, key: &str) {
+        if !self.lru_order.iter().any(|entry| entry == key) {
+            self.entries.remove(key);
+        }
+    }
+
+    fn touch(&mut self, key: String, capacity: usize, views: &ViewDependencies) {
+        self.lru_order.retain(|k| k != &key);
+        self.lru_order.push_back(key);
+        if self.lru_order.len() > capacity {
+            let oldest = self.lru_order.pop_front().unwrap();
+            // 长 README 每帧都会查询全部图片，淘汰仍在使用的路径会触发循环重载。
+            if !views.is_tracked(&Resource::Asset(oldest.clone())) {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
     fn remove(&mut self, key: &str) {
         self.entries.remove(key);
         self.lru_order.retain(|k| k != key);
@@ -1638,7 +1656,7 @@ impl AssetCacheEntries {
             .get(key)
             .filter(|entry| entry.is_valid_at(now))
             .map(|entry| entry.path.clone());
-        if valid_path.is_none() {
+        if valid_path.is_none() && self.entries.contains_key(key) {
             self.remove(key);
         }
         valid_path
@@ -1650,7 +1668,7 @@ impl AssetCacheEntries {
 pub struct AssetImageCache {
     session: u64,
     views: ViewDependencies,
-    entries: std::cell::RefCell<AssetCacheEntries>,
+    entries: std::rc::Rc<std::cell::RefCell<AssetCacheEntries>>,
     in_flight: HashSet<String>,
     failed_backoff: HashMap<String, Instant>,
     retried_decode: std::cell::RefCell<HashSet<String>>,
@@ -1669,10 +1687,17 @@ impl AssetImageCache {
     }
 
     pub fn with_capacity(max_entries: usize) -> Self {
+        let entries = std::rc::Rc::new(std::cell::RefCell::new(AssetCacheEntries::default()));
+        let store = entries.clone();
+        let views = ViewDependencies::with_release(move |resource| {
+            if let Resource::Asset(key) = resource {
+                store.borrow_mut().release(key);
+            }
+        });
         Self {
             session: 0,
-            views: Default::default(),
-            entries: std::cell::RefCell::new(AssetCacheEntries::default()),
+            views,
+            entries,
             in_flight: HashSet::new(),
             failed_backoff: HashMap::new(),
             retried_decode: Default::default(),
@@ -1725,7 +1750,7 @@ impl AssetImageCache {
 
     pub(super) fn clear_session(&mut self, cx: &mut Context<Self>) {
         self.session = self.session.wrapping_add(1);
-        let old = std::mem::take(self.entries.get_mut());
+        let old = self.entries.take();
         for key in std::mem::take(&mut self.in_flight) {
             self.notify_url(&key, cx);
         }
@@ -1799,10 +1824,9 @@ impl AssetImageCache {
             return is_local_image_path(&p).then_some(p);
         }
         let now = Instant::now();
-        let store = self.entries.get_mut();
+        let mut store = self.entries.borrow_mut();
         let path = store.lookup_or_evict(trimmed, now)?;
-        store.lru_order.retain(|k| k != trimmed);
-        store.lru_order.push_back(trimmed.to_string());
+        store.touch(trimmed.to_owned(), self.max_entries, &self.views);
         Some(path)
     }
 
@@ -1811,20 +1835,11 @@ impl AssetImageCache {
         if key.is_empty() || !is_local_image_path(&path) {
             return false;
         }
-        let store = self.entries.get_mut();
-        if store.entries.contains_key(&key) {
-            store.lru_order.retain(|k| k != &key);
-        }
-        store.lru_order.push_back(key.clone());
+        let mut store = self.entries.borrow_mut();
+        store.touch(key.clone(), self.max_entries, &self.views);
         store
             .entries
             .insert(key, AssetCacheEntry { path, expires_at });
-        while store.entries.len() > self.max_entries {
-            let Some(oldest) = store.lru_order.pop_front() else {
-                break;
-            };
-            store.entries.remove(&oldest);
-        }
         true
     }
 
@@ -1923,7 +1938,7 @@ impl AssetImageCache {
         if key.is_empty() {
             return false;
         }
-        self.entries.get_mut().remove(&key);
+        self.entries.borrow_mut().remove(&key);
         self.notify_url(&key, cx);
         if !is_remote_http_url(&key) || !self.retried_decode.get_mut().insert(key.clone()) {
             self.failed_backoff.insert(

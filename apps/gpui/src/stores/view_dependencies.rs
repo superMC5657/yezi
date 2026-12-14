@@ -32,20 +32,26 @@ impl Resource {
     }
 }
 
-type Readers = Rc<RefCell<HashMap<Resource, HashMap<EntityId, usize>>>>;
+type ReleaseHandler = Box<dyn Fn(&Resource)>;
 
 #[derive(Default)]
-pub(super) struct ViewDependencies(Readers);
+struct Readers {
+    views: RefCell<HashMap<Resource, HashMap<EntityId, usize>>>,
+    on_release: Option<ReleaseHandler>,
+}
+
+#[derive(Default)]
+pub(super) struct ViewDependencies(Rc<Readers>);
 
 struct Registration {
-    readers: Readers,
+    readers: Rc<Readers>,
     key: Resource,
     view: EntityId,
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        let mut readers = self.readers.borrow_mut();
+        let mut readers = self.readers.views.borrow_mut();
         let views = readers.get_mut(&self.key).unwrap();
         let count = views.get_mut(&self.view).unwrap();
         *count -= 1;
@@ -54,11 +60,26 @@ impl Drop for Registration {
         }
         if views.is_empty() {
             readers.remove(&self.key);
+            drop(readers);
+            if let Some(release) = &self.readers.on_release {
+                release(&self.key);
+            }
         }
     }
 }
 
 impl ViewDependencies {
+    pub fn with_release(release: impl Fn(&Resource) + 'static) -> Self {
+        Self(Rc::new(Readers {
+            on_release: Some(Box::new(release)),
+            ..Default::default()
+        }))
+    }
+
+    pub fn is_tracked(&self, key: &Resource) -> bool {
+        self.0.views.borrow().contains_key(key)
+    }
+
     pub fn track(&self, key: Resource, window: &mut Window) {
         let view = window.current_view();
         let namespace = match key {
@@ -76,6 +97,7 @@ impl ViewDependencies {
                         .unwrap_or_else(|| {
                             *self
                                 .0
+                                .views
                                 .borrow_mut()
                                 .entry(key.clone())
                                 .or_default()
@@ -94,7 +116,7 @@ impl ViewDependencies {
     }
 
     pub fn notify<'a>(&self, changed: impl IntoIterator<Item = &'a Resource>, cx: &mut App) {
-        let readers = self.0.borrow();
+        let readers = self.0.views.borrow();
         let mut targets = HashSet::new();
         for key in changed {
             if let Some(views) = readers.get(key) {

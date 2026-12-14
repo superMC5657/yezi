@@ -2,10 +2,12 @@
 use super::icon_store::{
     is_local_image_path, ASSET_CACHE_MAX_ENTRIES, ICON_PRELOAD_BACKOFF_SECS, ICON_STORE_MAX_ENTRIES,
 };
-use gpui::{App, Asset, Global, ImageAssetLoader, RenderImage, Window};
+use gpui::{
+    App, AppContext as _, Asset, Entity, Global, ImageAssetLoader, RenderImage, WeakEntity, Window,
+};
 use std::future::Future;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -27,14 +29,46 @@ impl Asset for LocalImage {
 
 #[derive(Default)]
 struct Images {
-    paths: HashSet<PathBuf>,
-    order: VecDeque<PathBuf>,
+    paths: HashMap<PathBuf, WeakEntity<PathBuf>>,
+    order: VecDeque<Entity<PathBuf>>,
 }
 impl Global for Images {}
 
+// 队列和正在绘制的元素各持有一份引用，二者都释放后才淘汰解码结果。
+fn retain_image(path: &PathBuf, window: &mut Window, cx: &mut App) {
+    let active = cx
+        .default_global::<Images>()
+        .paths
+        .get(path)
+        .and_then(WeakEntity::upgrade);
+    let handle = active.unwrap_or_else(|| {
+        let handle = cx.new(|_| path.clone());
+        let weak = handle.downgrade();
+        cx.observe_release(&handle, move |path, cx| {
+            let images = cx.default_global::<Images>();
+            // 清空会话后，同一路径可能已经交给新的加载任务。
+            if images.paths.get(path) == Some(&weak) {
+                images.paths.remove(path);
+                cx.remove_asset::<LocalImage>(path);
+            }
+        })
+        .detach();
+        let images = cx.default_global::<Images>();
+        images.paths.insert(path.clone(), handle.downgrade());
+        images.order.push_back(handle.clone());
+        if images.order.len() > ICON_STORE_MAX_ENTRIES + ASSET_CACHE_MAX_ENTRIES {
+            images.order.pop_front();
+        }
+        handle
+    });
+    window.with_global_id(("local-image", handle.entity_id()).into(), |id, window| {
+        window.with_element_state(id, |_: Option<Entity<PathBuf>>, _| ((), handle));
+    });
+}
+
 pub(crate) fn clear(cx: &mut App) {
     let images = std::mem::take(cx.default_global::<Images>());
-    for path in images.paths {
+    for path in images.paths.into_keys() {
         cx.remove_asset::<LocalImage>(&path);
     }
 }
@@ -63,16 +97,7 @@ fn local_image_at(
     if !is_local_image_path(path) {
         return None;
     }
-    let images = cx.default_global::<Images>();
-    if !images.paths.contains(path) {
-        images.paths.insert(path.clone());
-        images.order.push_back(path.clone());
-        if images.order.len() > ICON_STORE_MAX_ENTRIES + ASSET_CACHE_MAX_ENTRIES {
-            let old = images.order.pop_front().unwrap();
-            images.paths.remove(&old);
-            cx.remove_asset::<LocalImage>(&old);
-        }
-    }
+    retain_image(path, window, cx);
     let (checked, image) = window.use_asset::<LocalImage>(path, cx)?;
     let ttl = if image.is_some() {
         Duration::from_secs(300)
@@ -115,7 +140,70 @@ pub(crate) fn asset_image(
 mod tests {
     use super::*;
     use crate::{frame_trace, stores::AssetImageCache};
-    use gpui::{AppContext as _, Context, IntoElement, Render, TestAppContext, VisualTestContext};
+    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn active_images_survive_decode_capacity_until_removed(cx: &mut TestAppContext) {
+        struct Gallery {
+            paths: Vec<PathBuf>,
+            ready: usize,
+        }
+        impl Render for Gallery {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.ready = self
+                    .paths
+                    .iter()
+                    .filter(|path| local_image(path, window, cx, |_| panic!("valid PNG")).is_some())
+                    .count();
+                gpui::div()
+            }
+        }
+        let count = ICON_STORE_MAX_ENTRIES + ASSET_CACHE_MAX_ENTRIES + 1;
+        let dir = tempfile::tempdir().unwrap();
+        let png = include_bytes!("../../../../assets/brand/icons/32x32.png");
+        let paths: Vec<_> = (0..count)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                std::fs::write(&path, png).unwrap();
+                path
+            })
+            .collect();
+        let first = paths[0].clone();
+        let last = paths[count - 1].clone();
+        frame_trace::enable_for_test();
+        let view = cx.new(|_| Gallery { paths, ready: 0 });
+        let handle = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, _| view.clone())
+                .unwrap()
+        });
+        let mut window = VisualTestContext::from_window(handle.into(), cx);
+        let draw = |w: &mut VisualTestContext| {
+            w.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        draw(&mut window);
+        window.update(|_, cx| assert!(cx.has_asset::<LocalImage>(&first)));
+        for _ in 0..3 {
+            window.run_until_parked();
+            draw(&mut window);
+            assert_eq!(view.read_with(&window, |v, _| v.ready), count);
+        }
+        assert_eq!(frame_trace::value("image.background_read"), count as u64);
+        view.update(&mut window, |v, cx| {
+            v.paths.clear();
+            cx.notify();
+        });
+        draw(&mut window);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(!cx.has_asset::<LocalImage>(&first));
+            assert!(cx.has_asset::<LocalImage>(&last));
+            clear(cx);
+            assert!(!cx.has_asset::<LocalImage>(&last));
+        });
+    }
 
     struct Preview {
         path: PathBuf,
