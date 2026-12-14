@@ -20,7 +20,7 @@ use gpui::{
 use gpui_component::{h_flex, v_flex, Icon};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use yezi_core::models::HostQuotaEvent;
+use yezi_core::models::{DevicePollResult, HostQuotaEvent};
 use yezi_core::oauth::{DeviceStartResult, OAuthUser};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,14 +242,21 @@ impl OAuthAccountCard {
         self.copied_code = false;
     }
 
-    fn poll_active(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+    fn poll_active(
+        &mut self,
+        generation: u64,
+        receipt: Option<&DevicePollResult>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.poll_gen != generation {
             return false;
         }
         let DeviceFlowState::Authorizing { expires_at, .. } = &self.flow else {
             return false;
         };
-        if device_code_expired(*expires_at, Instant::now()) {
+        // Core 先保存会话，再执行其他收尾工作；晚收到的已授权回执仍有效。
+        let committed = receipt.is_some_and(|result| result.status == "authorized");
+        if !committed && device_code_expired(*expires_at, Instant::now()) {
             self.flow = DeviceFlowState::Error {
                 message: t(Locale::current(cx), "oauth.poll_timeout").to_string(),
             };
@@ -285,7 +292,7 @@ impl OAuthAccountCard {
             // 等待归卡片任务所有；取消时不留下独立的 Tokio 定时任务。
             cx.background_executor().timer(delay).await;
             if !this
-                .update(cx, |this, cx| this.poll_active(gen, cx))
+                .update(cx, |this, cx| this.poll_active(gen, None, cx))
                 .unwrap_or(false)
             {
                 return;
@@ -295,7 +302,8 @@ impl OAuthAccountCard {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if !this.poll_active(gen, cx) {
+                let receipt = res.as_ref().ok().and_then(|outcome| outcome.as_ref().ok());
+                if !this.poll_active(gen, receipt, cx) {
                     return;
                 }
                 let locale = Locale::current(cx);
@@ -793,14 +801,14 @@ mod tests {
                 interval_secs: 5,
                 expires_at: None,
             };
-            assert!(c.poll_active(g0, cx));
+            assert!(c.poll_active(g0, None, cx));
             if let DeviceFlowState::Authorizing { expires_at, .. } = &mut c.flow {
                 *expires_at = Some(Instant::now());
             }
-            assert!(!c.poll_active(g0, cx));
+            assert!(!c.poll_active(g0, None, cx));
             assert!(matches!(c.flow, DeviceFlowState::Error { .. }));
             c.cancel_polling();
-            assert!(!c.poll_active(g0, cx));
+            assert!(!c.poll_active(g0, None, cx));
         });
         let g1 = card.read_with(cx, |c, _| c.active_poll_gen());
         assert_eq!(g1, g0 + 1);
@@ -808,6 +816,47 @@ mod tests {
             card.read_with(cx, |c, _| c.flow_state().clone()),
             DeviceFlowState::Idle
         );
+    }
+
+    #[gpui::test]
+    fn oauth_poll_receipt_preserves_committed_sign_in_only_for_current_generation(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.new(|cx| AppStore::new(cx));
+        let card = cx.new(|cx| OAuthAccountCard::new(store, cx));
+        card.update(cx, |card, cx| {
+            let result = |status: &str| DevicePollResult {
+                status: status.into(),
+                message: None,
+                retry_after_increment_secs: None,
+            };
+            let flow = |code: &str, expires_at| DeviceFlowState::Authorizing {
+                device_code: code.into(),
+                user_code: "ABCD-1234".into(),
+                verification_uri: "https://example.invalid".into(),
+                interval_secs: 5,
+                expires_at: Some(expires_at),
+            };
+            let authorized = result("authorized");
+            let generation = card.active_poll_gen();
+            card.flow = flow("fixture", Instant::now() + Duration::from_secs(60));
+            assert!(card.poll_active(generation, Some(&authorized), cx));
+            card.flow = flow("fixture", Instant::now());
+            assert!(card.poll_active(generation, Some(&authorized), cx));
+
+            for receipt in [Some(result("pending")), Some(result("error")), None] {
+                card.flow = flow("fixture", Instant::now());
+                assert!(!card.poll_active(generation, receipt.as_ref(), cx));
+                assert!(matches!(card.flow, DeviceFlowState::Error { .. }));
+            }
+
+            card.cancel_polling();
+            assert!(!card.poll_active(generation, Some(&authorized), cx));
+            let replacement = flow("replacement", Instant::now() + Duration::from_secs(60));
+            card.flow = replacement.clone();
+            assert!(!card.poll_active(generation, Some(&authorized), cx));
+            assert_eq!(card.flow, replacement);
+        });
     }
 
     #[test]
