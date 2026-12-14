@@ -601,12 +601,14 @@ impl Render for LaunchpadSubmitModal {
         let noop_handler = LaunchpadCardHandlers {
             on_toggle_upvote: Rc::new(|_, _| {}),
             on_toggle_star: Rc::new(|_, _| {}),
+            on_open_discussion: Rc::new(|_, _| {}),
             preview_disabled: true,
         };
         let preview_card = render_launchpad_card(
             LaunchpadCardProps {
                 entry: &preview_entry,
                 section: "wizard-preview",
+                star_busy: false,
                 focused: false,
                 now_ms: 0.0,
                 locale,

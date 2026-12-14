@@ -266,7 +266,9 @@ impl Render for SearchResultsView {
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(t(locale, "search.local_results").to_string()),
                     )
-                    .child(CountBadge::new(local_total)),
+                    .when(!is_searching_local, |row| {
+                        row.child(CountBadge::new(local_total))
+                    }),
             )
             .when(local_filtered_out, |this| {
                 this.child(
@@ -445,6 +447,28 @@ mod tests {
             assert_eq!(counts.linux, 1);
             assert_eq!(counts.macos, 1);
         });
+
+        for (local, online, error, expected_local, expected_online) in [
+            (true, false, false, false, false),
+            (false, true, false, true, false),
+            (false, false, true, true, false),
+            (false, false, false, true, true),
+        ] {
+            store.update(&mut vcx, |s, cx| {
+                s.search.is_searching_local = local;
+                s.search.is_searching_online = online;
+                s.search.online_search_performed = true;
+                s.search.online_error =
+                    error.then_some(crate::stores::OnlineSearchErrorKind::Network);
+                cx.notify();
+            });
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(vcx.debug_bounds("badge-1").is_some(), expected_local);
+            assert_eq!(vcx.debug_bounds("badge-2").is_some(), expected_online);
+        }
 
         // Empty platform selection renders FilterEmptyState cleanly
         store.update(&mut vcx, |s, cx| {

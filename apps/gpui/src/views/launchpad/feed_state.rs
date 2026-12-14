@@ -23,6 +23,8 @@ pub struct LaunchpadFeedState {
     pub feed_gen: u64,
     /// 按小写 `summary.core.id` 维护每条目的乐观操作代际，阻止在途脉冲覆盖本地 Star/顶帖结果。
     pub mutation_ver: HashMap<String, u64>,
+    /// 独立记录 Star 请求，避免同时顶帖使 Star 失败回滚失效。
+    pending_stars: HashMap<String, u64>,
 }
 
 impl LaunchpadFeedState {
@@ -91,7 +93,7 @@ impl LaunchpadFeedState {
             let key = normalize_id(&entry.summary.core.id);
             let current_ver = self.mutation_ver.get(&key).copied().unwrap_or(0);
             let before_ver = captured_versions.get(&key).copied().unwrap_or(0);
-            if current_ver != before_ver {
+            if current_ver != before_ver || self.pending_stars.contains_key(&key) {
                 continue;
             }
             if let Some(pulse) = by_id.get(&key) {
@@ -161,6 +163,9 @@ impl LaunchpadFeedState {
     pub fn optimistic_toggle_star(&mut self, app_id: &str) -> Option<(bool, u64, u64)> {
         let key = normalize_id(app_id);
         let feed = self.feed.as_mut()?;
+        if self.pending_stars.contains_key(&key) {
+            return None;
+        }
         let mut prev: Option<(bool, u64)> = None;
         for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
             if normalize_id(&entry.summary.core.id) == key {
@@ -178,14 +183,44 @@ impl LaunchpadFeedState {
         }
         let (was_starred, old_stars) = prev?;
         let ver = {
-            let slot = self.mutation_ver.entry(key).or_insert(0);
+            let slot = self.mutation_ver.entry(key.clone()).or_insert(0);
             *slot = slot.saturating_add(1);
             *slot
         };
+        self.pending_stars.insert(key, ver);
         Some((was_starred, old_stars, ver))
     }
 
-    /// 若版本号仍匹配当前 `mutation_ver`，按快照回滚 Star 状态。
+    pub fn has_pending_stars(&self) -> bool {
+        !self.pending_stars.is_empty()
+    }
+
+    pub fn star_pending(&self, app_id: &str) -> bool {
+        self.pending_stars.contains_key(&normalize_id(app_id))
+    }
+
+    pub fn finish_star(&mut self, app_id: &str, ver: u64) -> bool {
+        let key = normalize_id(app_id);
+        if self.pending_stars.get(&key) != Some(&ver) {
+            return false;
+        }
+        self.pending_stars.remove(&key);
+        true
+    }
+
+    pub fn reset_viewer(&mut self) {
+        self.pending_stars.clear();
+        self.mutation_ver
+            .values_mut()
+            .for_each(|v| *v = v.saturating_add(1));
+        if let Some(feed) = &mut self.feed {
+            for entry in feed.spotlight.iter_mut().chain(&mut feed.items) {
+                entry.viewer_has_starred = false;
+                entry.viewer_has_upvoted = false;
+            }
+        }
+    }
+
     pub fn rollback_star(
         &mut self,
         app_id: &str,
@@ -194,7 +229,7 @@ impl LaunchpadFeedState {
         prev_stars: u64,
     ) -> bool {
         let key = normalize_id(app_id);
-        if self.mutation_ver.get(&key).copied().unwrap_or(0) != ver {
+        if !self.finish_star(app_id, ver) {
             return false;
         }
         let Some(feed) = self.feed.as_mut() else {
@@ -344,14 +379,16 @@ impl LaunchpadFeedState {
 
     /// 判断当前 Feed（`spotlight` 或 `items`）是否包含目标聚焦 ID（不区分大小写）。
     pub fn contains_entry(&self, target_id: &str) -> bool {
+        self.entry(target_id).is_some()
+    }
+
+    pub fn entry(&self, target_id: &str) -> Option<&LaunchpadEntry> {
         let key = normalize_id(target_id);
-        let Some(feed) = self.feed.as_ref() else {
-            return false;
-        };
+        let feed = self.feed.as_ref()?;
         feed.spotlight
             .iter()
-            .chain(feed.items.iter())
-            .any(|e| normalize_id(&e.summary.core.id) == key)
+            .chain(&feed.items)
+            .find(|entry| normalize_id(&entry.summary.core.id) == key)
     }
 }
 
@@ -428,6 +465,23 @@ mod tests {
     }
 
     #[test]
+    fn star_completion_and_account_changes_reject_late_results() {
+        let mut state = LaunchpadFeedState::default();
+        let gen = state.begin_load(false);
+        state.apply_feed_response(gen, sample_feed());
+        let id = "maker/app1";
+        let (_, _, ver) = state.optimistic_toggle_star(id).unwrap();
+        assert!(state.finish_star(id, ver));
+        assert!(!state.has_pending_stars());
+        assert!(state.entry(id).unwrap().viewer_has_starred);
+        let (was_starred, stars, old_ver) = state.optimistic_toggle_star(id).unwrap();
+        state.reset_viewer();
+        let (_, _, new_ver) = state.optimistic_toggle_star(id).unwrap();
+        assert!(!state.rollback_star(id, old_ver, was_starred, stars));
+        assert!(state.finish_star(id, new_ver));
+    }
+
+    #[test]
     fn mutation_ver_fence_blocks_stale_pulse_overwrite_and_supports_rollback() {
         let mut state = LaunchpadFeedState::default();
         let gen = state.begin_load(false);
@@ -458,7 +512,11 @@ mod tests {
         assert!(entry.viewer_has_starred);
         assert_eq!(entry.summary.core.stars, 11);
 
+        assert!(state.star_pending("maker/app1"));
+        assert!(state.optimistic_toggle_star("maker/app1").is_none());
+        state.optimistic_toggle_upvote("maker/app1").unwrap();
         assert!(state.rollback_star("maker/app1", ver, prev_starred, prev_stars));
+        assert!(!state.star_pending("maker/app1"));
         let entry = &state.feed.as_ref().unwrap().items[0];
         assert!(!entry.viewer_has_starred);
         assert_eq!(entry.summary.core.stars, 10);

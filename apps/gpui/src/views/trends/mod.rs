@@ -18,14 +18,14 @@ use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
+    AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
 use crate::stores::build_catalog_id_set;
 use crate::stores::navigation::ViewType;
 use crate::stores::platform_filter::PlatformCounts;
-use crate::theme::YeziTheme;
+use crate::theme::{NoticeTone, YeziTheme};
 
 use trend_card::build_trend_card;
 use trend_session::{
@@ -217,8 +217,6 @@ impl TrendsView {
         self.begin_icon_gate(cx);
 
         let board = self.session.opts.board;
-        let language = self.session.opts.language.clone();
-        let category = self.session.opts.category.clone();
 
         if !self.session.repos.is_empty() {
             self.hydrating_from_caches(gen, cx);
@@ -235,12 +233,7 @@ impl TrendsView {
             cx,
             async move {
                 core.trends()
-                    .get_trend_board(
-                        board,
-                        language.as_deref(),
-                        category.as_deref(),
-                        force_refresh,
-                    )
+                    .get_trend_board(board, None, None, force_refresh)
                     .await
             },
             move |this, res, cx| {
@@ -610,9 +603,11 @@ impl Render for TrendsView {
                     .child(Icon::new(YeziIcon::RefreshCw).size(px(14.0))),
             );
 
+        let show_cached = !unfiltered_rows.is_empty()
+            && (self.session.stale || self.session.error_kind.is_some());
         let content = if self.session.loading && unfiltered_rows.is_empty() && !platform_empty {
             div().into_any_element()
-        } else if let Some(kind) = self.session.error_kind {
+        } else if let Some(kind) = self.session.error_kind.filter(|_| !show_cached) {
             FilterEmptyState::new(
                 "trends-error-retry",
                 t(locale, "trends.error_title"),
@@ -674,6 +669,20 @@ impl Render for TrendsView {
             .child(title_band)
             .child(toolbar_band)
             .child(meta_band)
+            .when(show_cached, |root| {
+                root.child(
+                    div()
+                        .debug_selector(|| "trends-cache-notice".into())
+                        .mb(px(8.0))
+                        .child(
+                            StatusBanner::new(
+                                NoticeTone::Warning,
+                                t(locale, "trends.stale_notice"),
+                            )
+                            .icon(YeziIcon::WifiOff),
+                        ),
+                )
+            })
             .child(content)
     }
 }
@@ -854,6 +863,8 @@ mod tests {
         };
         draw(&mut vcx);
 
+        assert!(vcx.debug_bounds("trends-cache-notice").is_some());
+
         for kind in [
             TrendErrorKind::Network,
             TrendErrorKind::Timeout,
@@ -865,7 +876,15 @@ mod tests {
                 cx.notify();
             });
             draw(&mut vcx);
+            assert!(vcx.debug_bounds("trends-cache-notice").is_some());
         }
+        view.update(&mut vcx, |v, cx| {
+            v.session.error_kind = None;
+            v.session.stale = false;
+            cx.notify();
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("trends-cache-notice").is_none());
 
         // 充实后空平台条目经平台回填写回本页副本。
         let gen = view.update(&mut vcx, |v, _| {

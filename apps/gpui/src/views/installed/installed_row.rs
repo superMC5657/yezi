@@ -47,6 +47,8 @@ pub struct InstalledRowCallbacks {
 pub struct InstalledRowProps<'a> {
     pub app: &'a InstalledApp,
     pub catalog: &'a CatalogStore,
+    pub hide_method: bool,
+    pub compact_meta: bool,
     pub rule: Option<&'a UpdateRule>,
     pub update: Option<&'a UpdateItem>,
     pub changelog: Option<&'a super::MarkdownDocument>,
@@ -299,8 +301,8 @@ pub fn render_installed_row(
                                         } else {
                                             version_node
                                         })
-                                        .when(!method_label.is_empty(), |this| {
-                                            this.child(StatusTag::new(method_label))
+                                        .when(!props.hide_method && !method_label.is_empty(), |this| {
+                                            this.child(div().debug_selector(|| format!("installed-method-{}", app.app_id)).child(StatusTag::new(method_label)))
                                         })
                                         .when(is_frozen, |this| {
                                             this.child(
@@ -320,7 +322,7 @@ pub fn render_installed_row(
                                                     .child(
                                                         Icon::new(YeziIcon::Lock).size(px(10.0)),
                                                     )
-                                                    .child(t(locale, "installed.locked").to_string()),
+                                                    .when(!props.compact_meta, |tag| tag.child(t(locale, "installed.locked").to_string())),
                                             )
                                         }),
                                 )
@@ -329,22 +331,23 @@ pub fn render_installed_row(
                                         .items_center()
                                         .gap(px(6.0))
                                         .min_w_0()
-                                        .child(
+                                        .when(!props.compact_meta, |line| line.child(
                                             div()
+                                                .debug_selector(|| format!("installed-date-{}", app.app_id))
                                                 .flex_shrink_0()
                                                 .font_features(crate::components::count_badge::tabular_nums())
                                                 .text_size(theme.typography.xs)
                                                 .text_color(palette.text_tertiary)
                                                 .child(date_text),
-                                        )
+                                        ))
                                         .when(!app.install_path.trim().is_empty(), |this| {
-                                            this.child(
+                                            this.when(!props.compact_meta, |line| line.child(
                                                 div()
                                                     .text_size(theme.typography.xs)
                                                     .text_color(palette.text_tertiary)
                                                     .opacity(0.55)
                                                     .child("·"),
-                                            )
+                                            ))
                                             .child(
                                                 h_flex()
                                                     .id(SharedString::from(format!(

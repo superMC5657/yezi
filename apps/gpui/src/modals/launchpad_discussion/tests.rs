@@ -62,11 +62,13 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
 
     let mut modal_entity = None;
     let st = store.clone();
+    let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
     let handle = cx.update(|cx| {
         cx.open_window(Default::default(), |window, cx| {
             let m = cx.new(|cx| {
                 LaunchpadDiscussionModal::new(
                     st,
+                    source.downgrade(),
                     "superMC5657/yezi-launchpad".into(),
                     12,
                     Some("acme/demo".into()),
@@ -81,6 +83,21 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
     });
     let modal = modal_entity.unwrap();
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| {
+            m.composer_input.update(cx, |input, cx| {
+                input.set_value("前🌱后", window, cx);
+                input.set_selected_range(3..7, cx);
+            });
+            m.edit_composer(ComposerEdit::Bold, window, cx);
+            assert_eq!(m.draft_text, "前**🌱**后");
+            assert_eq!(m.composer_input.read(cx).selected_range(), 5..9);
+            m.edit_composer(ComposerEdit::Emoji("🎉"), window, cx);
+            assert_eq!(m.draft_text, "前**🎉**后");
+            assert_eq!(m.composer_input.read(cx).selected_range(), 9..9);
+        });
+    });
 
     // 1. 匿名态禁止写操作
     vcx.update(|_window, cx| {
@@ -200,4 +217,28 @@ fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
 #[test]
 fn markdown_context_resolves_against_github_host() {
     assert_eq!(LAUNCHPAD_FORGE_HOST, "github.com");
+}
+
+#[test]
+fn composer_formats_selections_and_preserves_unicode_offsets() {
+    let value = "前🌱后";
+    let edit = ComposerEdit::Bold.change(value, 3..7, Locale::ZhCn);
+    assert_eq!(edit.text, "**🌱**");
+    assert_eq!(edit.selection, 5..9);
+    let link = ComposerEdit::Link.change(value, 3..3, Locale::EnUs);
+    assert_eq!(
+        &link.text[link.selection.start - 3..link.selection.end - 3],
+        t(Locale::EnUs, "launchpad.md_link_text")
+    );
+    let lines = "abc\n中文";
+    let quote = ComposerEdit::Quote.change(lines, 1..lines.len(), Locale::EnUs);
+    assert_eq!(quote.text, "> abc\n> 中文");
+    assert_eq!(quote.range, 0..lines.len());
+    let code = ComposerEdit::Code.change(lines, 0..lines.len(), Locale::EnUs);
+    assert_eq!(code.text, "```\nabc\n中文\n```");
+    let image = ComposerEdit::Image("![a](https://x)\n").change(lines, 4..4, Locale::EnUs);
+    assert!(!image.text.starts_with('\n'));
+    assert_eq!(image.selection.start, 4 + image.text.len());
+    let emoji = ComposerEdit::Emoji("🎉").change(value, 3..7, Locale::EnUs);
+    assert_eq!(emoji.selection, 7..7);
 }

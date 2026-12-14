@@ -61,6 +61,12 @@ impl ClientUpdateFailure {
     }
 }
 
+fn ready_message(locale: Locale, version: &str) -> String {
+    let mut message = t_args(locale, "client_update.ready", &[("version", version)]);
+    message.push_str(t(locale, "client_update.click_restart_hint"));
+    message
+}
+
 /// 由已下载字节与总字节换算百分比（总量未知时为 `None`）。
 pub fn progress_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
     let total = total.filter(|t| *t > 0)?;
@@ -224,15 +230,9 @@ impl ClientUpdateRow {
                 match res {
                     Ok(Some(upd)) => {
                         let ver = upd.version.clone();
-                        let msg = t_args(
-                            locale,
-                            "client_update.available",
-                            &[("version", ver.as_str())],
-                        );
                         let _ = weak.update(cx, |this, cx| {
                             this.pending = Some(upd);
                             this.stage = ClientUpdateStage::Available;
-                            this.show_feedback(NoticeTone::Info, msg, cx);
                             cx.notify();
                         });
                         if !alive_on_settings {
@@ -376,11 +376,7 @@ impl ClientUpdateRow {
                         cx.quit();
                     }
                     Ok(InstallOutcome::ReadyToRestart) => {
-                        let msg = t_args(
-                            locale,
-                            "client_update.ready",
-                            &[("version", version.as_str())],
-                        );
+                        let msg = ready_message(locale, &version);
                         let _ = weak.update(cx, |this, cx| {
                             this.stage = ClientUpdateStage::ReadyToRestart;
                             this.show_feedback(NoticeTone::Success, msg, cx);
@@ -468,10 +464,8 @@ impl Render for ClientUpdateRow {
                     .child(t(locale, "client_update.checking").to_string())
                     .into_any_element(),
             ),
-            ClientUpdateStage::UpToDate => Some(
-                InlineNotice::new(NoticeTone::Success, t(locale, "client_update.latest"))
-                    .into_any_element(),
-            ),
+            ClientUpdateStage::UpToDate | ClientUpdateStage::ReadyToRestart => None,
+            ClientUpdateStage::Available if self.feedback.read(cx).feedback().is_some() => None,
             ClientUpdateStage::Available => {
                 let ver = self
                     .pending
@@ -518,14 +512,6 @@ impl Render for ClientUpdateRow {
                     .into_any_element(),
                 )
             }
-            ClientUpdateStage::ReadyToRestart => {
-                let msg = format!(
-                    "{}{}",
-                    t(locale, "client_update.ready"),
-                    t(locale, "client_update.click_restart_hint")
-                );
-                Some(InlineNotice::new(NoticeTone::Success, msg).into_any_element())
-            }
             ClientUpdateStage::ManualInstallDeb { path } => {
                 let p = path.display().to_string();
                 Some(
@@ -559,6 +545,12 @@ impl Render for ClientUpdateRow {
                 )
             }
         };
+
+        let status_node = status_node.or_else(|| {
+            self.feedback.read(cx).feedback().map(|feedback| {
+                InlineNotice::new(feedback.tone, feedback.text.clone()).into_any_element()
+            })
+        });
 
         let action_node: AnyElement = match &self.stage {
             ClientUpdateStage::Checking => settings_fill_button(
@@ -669,6 +661,15 @@ mod tests {
     use gpui::TestAppContext;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn ready_notice_shows_the_installed_version_in_both_languages() {
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            let msg = ready_message(locale, "1.2.3");
+            assert!(msg.contains("1.2.3") && !msg.contains("{{"));
+            assert!(msg.ends_with(t(locale, "client_update.click_restart_hint")));
+        }
+    }
 
     #[test]
     fn progress_percent_handles_unknown_and_overflowing_totals() {

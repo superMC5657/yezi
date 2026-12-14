@@ -129,6 +129,7 @@ pub enum OpenModal {
     AppImport,
     RulesManager,
     LaunchpadDiscussion {
+        source: gpui::WeakEntity<crate::views::launchpad::LaunchpadView>,
         discussion_repo: String,
         discussion_number: u64,
         app_id: Option<String>,

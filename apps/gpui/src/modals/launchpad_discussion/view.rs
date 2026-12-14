@@ -475,9 +475,12 @@ impl Render for LaunchpadDiscussionModal {
             .unwrap_or(fallback_web_url);
 
         // Hero 元数据解析：优先 LaunchpadEntry，其次 catalog_summary / detail
-        let display_name = self
-            .entry
-            .as_ref()
+        let source = self.source.upgrade();
+        let view = source.as_ref().map(|source| source.read(cx));
+        let entry = view.and_then(|v| v.discussion_entry(self.app_id.as_deref()?));
+        let is_starred = entry.is_some_and(|e| e.viewer_has_starred);
+        let star_busy = view.zip(entry).is_none_or(|(v, e)| v.star_busy(&e.summary.core.id));
+        let display_name = entry
             .map(|e| e.summary.core.name.clone())
             .filter(|s| !s.trim().is_empty())
             .or_else(|| catalog_summary.as_ref().map(|s| s.core.name.clone()))
@@ -489,9 +492,7 @@ impl Render for LaunchpadDiscussionModal {
             })
             .unwrap_or_else(|| format!("{} #{}", self.discussion_repo, self.discussion_number));
 
-        let badge_variant = self
-            .entry
-            .as_ref()
+        let badge_variant = entry
             .and_then(|e| {
                 resolve_verified_badge_variant(
                     e.summary.core.is_verified,
@@ -509,10 +510,8 @@ impl Render for LaunchpadDiscussionModal {
                 })
             });
 
-        let is_spotlight = self.entry.as_ref().is_some_and(|e| e.is_pinned);
-        let maker_login = self
-            .entry
-            .as_ref()
+        let is_spotlight = entry.is_some_and(|e| e.is_pinned);
+        let maker_login = entry
             .map(|e| e.maker.login.clone())
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
@@ -521,9 +520,7 @@ impl Render for LaunchpadDiscussionModal {
                     .and_then(|d| d.author.as_ref().map(|a| a.login.clone()))
                     .filter(|s| !s.trim().is_empty())
             });
-        let maker_avatar = self
-            .entry
-            .as_ref()
+        let maker_avatar = entry
             .map(|e| e.maker.avatar_url.clone())
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
@@ -532,18 +529,14 @@ impl Render for LaunchpadDiscussionModal {
                     .and_then(|d| d.author.as_ref().map(|a| a.avatar_url.clone()))
                     .filter(|s| !s.trim().is_empty())
             });
-        let launched_label = self
-            .entry
-            .as_ref()
+        let launched_label = entry
             .and_then(|e| format_relative_push_time(Some(&e.launched_at), locale, now_secs))
             .or_else(|| {
                 self.detail
                     .as_ref()
                     .and_then(|d| format_relative_push_time(Some(&d.created_at), locale, now_secs))
             });
-        let category_label = self
-            .entry
-            .as_ref()
+        let category_label = entry
             .filter(|e| !e.summary.core.category.trim().is_empty())
             .map(|e| {
                 localized_category_label(
@@ -558,15 +551,11 @@ impl Render for LaunchpadDiscussionModal {
                     .filter(|s| !s.core.category.trim().is_empty())
                     .map(|s| localized_category_label(&s.core.category, &s.core.category_name, locale))
             });
-        let maker_note = self
-            .entry
-            .as_ref()
+        let maker_note = entry
             .map(|e| resolve_maker_note(e, locale))
             .filter(|s| !s.trim().is_empty());
 
-        let is_github_app = self
-            .entry
-            .as_ref()
+        let is_github_app = entry
             .map(|e| {
                 e.summary
                     .core
@@ -583,7 +572,7 @@ impl Render for LaunchpadDiscussionModal {
             .detail
             .as_ref()
             .map(|d| d.upvote_count)
-            .or_else(|| self.entry.as_ref().map(|e| e.discussion_upvotes))
+            .or_else(|| entry.map(|e| e.discussion_upvotes))
             .unwrap_or(0);
 
         let mut hero_icon = AppIconFrame::new(display_name.clone())
@@ -595,9 +584,7 @@ impl Render for LaunchpadDiscussionModal {
         if let Some(store) = icon_store {
             hero_icon = hero_icon.icon_store(store);
         }
-        if let Some(url) = self
-            .entry
-            .as_ref()
+        if let Some(url) = entry
             .map(|e| e.summary.core.icon.as_str())
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
@@ -718,15 +705,15 @@ impl Render for LaunchpadDiscussionModal {
                                         .secondary()
                                         .small()
                                         .h(px(28.0))
-                                        .disabled(self.is_starring)
+                                        .disabled(star_busy)
                                         .icon(
-                                            Icon::new(if self.is_starred {
+                                            Icon::new(if is_starred {
                                                 YeziIcon::StarFill
                                             } else {
                                                 YeziIcon::Star
                                             })
                                             .size(px(12.0))
-                                            .text_color(if self.is_starred {
+                                            .text_color(if is_starred {
                                                 palette.accent_star
                                             } else {
                                                 palette.text_secondary
@@ -1078,9 +1065,6 @@ impl Render for LaunchpadDiscussionModal {
                 .map(|u| u.avatar_url.clone())
                 .filter(|s| !s.trim().is_empty());
 
-            let placeholder_word = t(locale, "launchpad.md_placeholder").to_string();
-            let link_word = t(locale, "launchpad.md_link_text").to_string();
-
             let tool_btn = |id: &'static str,
                             icon: YeziIcon,
                             tip_key: &'static str,
@@ -1109,10 +1093,19 @@ impl Render for LaunchpadDiscussionModal {
                     .child(Icon::new(icon).size(px(13.0)))
             };
 
-            let bold_snip = format!("**{placeholder_word}**");
-            let italic_snip = format!("*{placeholder_word}*");
-            let code_snip = format!("`{placeholder_word}`");
-            let link_snip = format!("[{link_word}](https://)");
+            let format_buttons = [
+                ("lp-md-bold", YeziIcon::Bold, "launchpad.md_bold", ComposerEdit::Bold),
+                ("lp-md-italic", YeziIcon::Italic, "launchpad.md_italic", ComposerEdit::Italic),
+                ("lp-md-code", YeziIcon::Code, "launchpad.md_code", ComposerEdit::Code),
+                ("lp-md-link", YeziIcon::Link, "launchpad.md_link", ComposerEdit::Link),
+                ("lp-md-quote", YeziIcon::Quote, "launchpad.md_quote", ComposerEdit::Quote),
+                ("lp-md-list", YeziIcon::List, "launchpad.md_list", ComposerEdit::List),
+            ].into_iter().map(|(id, icon, tip, edit)| {
+                tool_btn(id, icon, tip, false)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_composer(edit, window, cx);
+                    }))
+            }).collect::<Vec<_>>();
 
             v_flex()
                 .w_full()
@@ -1260,98 +1253,7 @@ impl Render for LaunchpadDiscussionModal {
                                                     h_flex()
                                                         .items_center()
                                                         .gap(px(2.0))
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-bold",
-                                                                YeziIcon::Bold,
-                                                                "launchpad.md_bold",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        &bold_snip, window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-italic",
-                                                                YeziIcon::Italic,
-                                                                "launchpad.md_italic",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        &italic_snip,
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-code",
-                                                                YeziIcon::Code,
-                                                                "launchpad.md_code",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        &code_snip, window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-link",
-                                                                YeziIcon::Link,
-                                                                "launchpad.md_link",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        &link_snip, window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-quote",
-                                                                YeziIcon::Quote,
-                                                                "launchpad.md_quote",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        "\n> ", window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            tool_btn(
-                                                                "lp-md-list",
-                                                                YeziIcon::List,
-                                                                "launchpad.md_list",
-                                                                false,
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.append_composer_snippet(
-                                                                        "\n- ", window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        )
+                                                        .children(format_buttons)
                                                         .child(
                                                             div()
                                                                 .w(px(1.0))
@@ -1510,8 +1412,7 @@ impl Render for LaunchpadDiscussionModal {
                                                                                   _,
                                                                                   window,
                                                                                   cx| {
-                                                                                this.composer_popover = None;
-                                                                                this.append_composer_snippet(em, window, cx);
+                                                                                this.edit_composer(ComposerEdit::Emoji(em), window, cx);
                                                                             },
                                                                         ))
                                                                         .child(em)

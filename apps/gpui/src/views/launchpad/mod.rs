@@ -13,7 +13,7 @@ use gpui::{
     Pixels, Render, SharedString, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::Icon;
+use gpui_component::{Disableable as _, Icon};
 use yezi_core::icons::IconLane;
 use yezi_core::launchpad::LaunchpadFeedResponse;
 
@@ -158,6 +158,7 @@ impl LaunchpadView {
         // 登录态变化后 viewer 的 Star/顶帖状态随之改变，需强刷清单与讨论脉冲。
         let event_sub = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
             if matches!(event, AppEvent::OAuthChanged) && this.initial_load_started {
+                this.state.reset_viewer();
                 this.load_feed(true, cx);
             }
         });
@@ -364,7 +365,7 @@ impl LaunchpadView {
     }
 
     fn require_login_or_proceed(&self, cx: &mut Context<Self>) -> bool {
-        let logged_in = self.app_store.read(cx).library.oauth_user.is_some();
+        let logged_in = self.app_store.read(cx).library.active_login().is_some();
         if logged_in {
             return true;
         }
@@ -377,19 +378,43 @@ impl LaunchpadView {
         false
     }
 
-    fn handle_toggle_star(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        if !self.require_login_or_proceed(cx) {
+    pub(crate) fn discussion_entry(
+        &self,
+        app_id: &str,
+    ) -> Option<&yezi_core::launchpad::LaunchpadEntry> {
+        self.state.entry(app_id)
+    }
+
+    pub(crate) fn star_busy(&self, app_id: &str) -> bool {
+        self.state.refreshing || self.state.star_pending(app_id)
+    }
+
+    fn open_discussion(&self, app_id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.state.entry(app_id) else {
+            return;
+        };
+        let modal = OpenModal::LaunchpadDiscussion {
+            source: cx.weak_entity(),
+            discussion_repo: entry.discussion_repo.clone(),
+            discussion_number: entry.discussion_number,
+            app_id: Some(entry.summary.core.id.clone()),
+        };
+        self.app_store
+            .update(cx, |store, cx| store.open_modal(modal, cx));
+    }
+
+    pub(crate) fn handle_toggle_star(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        if !self.require_login_or_proceed(cx) || self.star_busy(app_id) {
             return;
         }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
+            return;
+        };
         let Some((prev_starred, prev_stars, ver)) = self.state.optimistic_toggle_star(app_id)
         else {
             return;
         };
         cx.notify();
-
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
-            return;
-        };
         let target_id = app_id.to_string();
         let target_async = target_id.clone();
         let locale = self.app_store.read(cx).library.settings.language;
@@ -409,6 +434,9 @@ impl LaunchpadView {
                 }
             },
             move |this, res, cx| {
+                if res.is_ok() && !this.state.finish_star(&target_id, ver) {
+                    return;
+                }
                 match res {
                     Ok(Some(warning)) => {
                         this.app_store.update(cx, |s, cx| {
@@ -417,8 +445,12 @@ impl LaunchpadView {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        this.state
-                            .rollback_star(&target_id, ver, prev_starred, prev_stars);
+                        if !this
+                            .state
+                            .rollback_star(&target_id, ver, prev_starred, prev_stars)
+                        {
+                            return;
+                        }
                         let msg = t_args(
                             locale,
                             "launchpad.star_failed",
@@ -439,22 +471,12 @@ impl LaunchpadView {
         if !self.require_login_or_proceed(cx) {
             return;
         }
-        let Some(entry_meta) = self.state.feed.as_ref().and_then(|feed| {
-            let key = normalize_id(app_id);
-            feed.spotlight
-                .iter()
-                .chain(feed.items.iter())
-                .find(|e| normalize_id(&e.summary.core.id) == key)
-                .map(|e| {
-                    (
-                        e.discussion_repo.clone(),
-                        e.discussion_number,
-                        e.discussion_node_id.clone(),
-                    )
-                })
-        }) else {
+        let Some(entry) = self.state.entry(app_id) else {
             return;
         };
+        let repo = entry.discussion_repo.clone();
+        let number = entry.discussion_number;
+        let node_id = entry.discussion_node_id.clone();
         let Some((prev_upvoted, prev_upvotes, ver)) = self.state.optimistic_toggle_upvote(app_id)
         else {
             return;
@@ -465,7 +487,6 @@ impl LaunchpadView {
             return;
         };
         let target_id = app_id.to_string();
-        let (repo, number, node_id) = entry_meta;
         let locale = self.app_store.read(cx).library.settings.language;
         spawn_core(
             cx,
@@ -636,8 +657,7 @@ impl Render for LaunchpadView {
 
         let locale = self.app_store.read(cx).library.settings.language;
         let submit_menu = self.render_submit_menu("launchpad-submit-trigger", false, locale, cx);
-        let empty_submit_menu =
-            self.render_submit_menu("launchpad-empty-submit", true, locale, cx);
+        let empty_submit_menu = self.render_submit_menu("launchpad-empty-submit", true, locale, cx);
 
         let (selected_platforms, resolved_other_ids) = {
             let store = self.app_store.read(cx);
@@ -653,7 +673,11 @@ impl Render for LaunchpadView {
 
         let entity_star = cx.entity().clone();
         let entity_upvote = cx.entity().clone();
+        let discussion = cx.weak_entity();
         let handlers = LaunchpadCardHandlers {
+            on_open_discussion: Rc::new(move |id, cx| {
+                let _ = discussion.update(cx, |view, cx| view.open_discussion(id, cx));
+            }),
             on_toggle_star: Rc::new(move |id, cx| {
                 let id_owned = id.to_string();
                 entity_star.update(cx, |this, cx| {
@@ -691,7 +715,8 @@ impl Render for LaunchpadView {
 
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let refresh_loading = self.state.loading;
+        let refresh_loading =
+            self.state.loading || self.state.refreshing || self.state.has_pending_stars();
         let refresh_tip: SharedString = t(locale, "launchpad.refresh").into();
 
         let header = div()
@@ -769,12 +794,17 @@ impl Render for LaunchpadView {
                     .child(submit_menu),
             );
 
-        let is_stale = self.state.feed.as_ref().is_some_and(|f| f.is_stale);
+        let is_stale = self
+            .state
+            .feed
+            .as_ref()
+            .is_some_and(|feed| feed.is_stale || self.state.error.is_some());
         let stale_banner = is_stale.then(|| {
             StatusBanner::new(NoticeTone::Warning, t(locale, "launchpad.stale_notice"))
                 .icon(YeziIcon::WifiOff)
                 .action(
                     Button::new("launchpad-stale-refresh")
+                        .disabled(refresh_loading)
                         .ghost()
                         .h(theme.space(28.0))
                         .px(px(8.0))
@@ -837,6 +867,7 @@ impl Render for LaunchpadView {
                             entry,
                             section: "spotlight",
                             focused,
+                            star_busy: self.star_busy(&entry.summary.core.id),
                             now_ms,
                             locale,
                         },
@@ -860,6 +891,7 @@ impl Render for LaunchpadView {
                             entry,
                             section: "recent",
                             focused,
+                            star_busy: self.star_busy(&entry.summary.core.id),
                             now_ms,
                             locale,
                         },
@@ -959,7 +991,12 @@ impl Render for LaunchpadView {
             .flex_col()
             .child(header)
             .when_some(stale_banner, |this, b| {
-                this.child(div().mb(px(16.0)).child(b))
+                this.child(
+                    div()
+                        .debug_selector(|| "launchpad-cache-notice".into())
+                        .mb(px(16.0))
+                        .child(b),
+                )
             })
             .child(body)
     }
@@ -1078,7 +1115,27 @@ mod tests {
             assert_eq!(v.highlighted_id.as_deref(), Some("alice/tool-one"));
         });
 
+        view.update(cx, |v, cx| v.open_discussion("alice/tool-one", cx));
+        let modal = store.read_with(cx, |s, _| s.navigation.top_modal().cloned());
+        let Some(OpenModal::LaunchpadDiscussion {
+            source,
+            app_id: Some(id),
+            ..
+        }) = modal
+        else {
+            panic!("expected a discussion with a shared feed");
+        };
+        let (previous, stars, version) =
+            view.update(cx, |v, _| v.state.optimistic_toggle_star(&id).unwrap());
+        source.upgrade().unwrap().read_with(cx, |v, _| {
+            let entry = v.discussion_entry(&id).unwrap();
+            assert!(entry.viewer_has_starred && v.star_busy(&id));
+            assert_eq!(entry.summary.core.stars, stars + 1);
+        });
+        store.update(cx, |s, cx| s.close_top_modal(cx));
         view.update(cx, |v, cx| {
+            assert!(v.state.rollback_star(&id, version, previous, stars));
+            assert!(!v.star_busy(&id));
             v.handle_toggle_star("alice/tool-one", cx);
         });
         assert_eq!(
@@ -1197,6 +1254,15 @@ mod tests {
             });
         };
         draw(&mut vcx);
+        assert!(vcx.debug_bounds("launchpad-cache-notice").is_some());
+        view.update(&mut vcx, |v, cx| {
+            v.state.feed.as_mut().unwrap().is_stale = false;
+            let gen = v.state.begin_load(true);
+            v.state.apply_feed_error(gen, "offline");
+            cx.notify();
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("launchpad-cache-notice").is_some());
         view.read_with(&vcx, |v, _| {
             assert_eq!(v.highlighted_id.as_deref(), Some("alice/tool-one"));
             assert!(v.focus_anchor_top.get().is_some());
