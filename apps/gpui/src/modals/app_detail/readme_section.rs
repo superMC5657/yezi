@@ -85,6 +85,7 @@ pub fn render_readme_section(
     let card = || {
         v_flex()
             .w_full()
+            .min_w_0()
             .p(px(20.0))
             .gap(px(12.0))
             .rounded(theme.radii.lg)
@@ -228,6 +229,7 @@ pub fn render_readme_section(
         .child(
             h_flex()
                 .w_full()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
@@ -285,11 +287,199 @@ pub fn render_readme_section(
                 .into_any_element()
         } else {
             let mut md_view = MarkdownView::new("detail-readme-markdown-view", readme.clone())
-                .repo_context(repo_ctx);
+                .repo_context(repo_ctx)
+                .readme_layout();
             if let Some(cache) = asset_cache {
                 md_view = md_view.asset_cache(cache);
             }
-            div().w_full().child(md_view).into_any_element()
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .debug_selector(|| "detail-readme-body".into())
+                .child(md_view)
+                .into_any_element()
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        stores::AppStore,
+        theme::{self, FontScale, UiScale},
+    };
+    use gpui::{
+        point, size, AppContext as _, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext,
+    };
+    use gpui_component::Root;
+
+    fn readme_window(
+        cx: &mut TestAppContext,
+        md: String,
+    ) -> (Entity<AppDetailModal>, VisualTestContext) {
+        let mut modal = None;
+        let handle = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let m = cx.new(|cx| AppDetailModal::new(store, "fixture/Oracle".into(), false, cx));
+                m.update(cx, |m, cx| {
+                    m.readme = md.into();
+                    cx.notify();
+                });
+                modal = Some(m.clone());
+                cx.new(|cx| Root::new(m, window, cx))
+            })
+            .unwrap()
+        });
+        (
+            modal.unwrap(),
+            VisualTestContext::from_window(handle.into(), cx),
+        )
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn readme_detail_keeps_long_urls_inside_card_while_modal_scrolls(cx: &mut TestAppContext) {
+        let url = format!("https://example.invalid/{}", "W".repeat(205));
+        let md = format!(
+            "<p align=\"center\"><a href=\"{url}\">{url}</a></p>\n\n{}\n\n[{url}]({url})\n\n```sh\ncurl {url}\n```\n\n{}",
+            "Oracle示例命令".repeat(60), "More text\n\n".repeat(40)
+        );
+        let (modal, mut vcx) = readme_window(cx, md);
+        for (width, scale) in [(1120., UiScale::Scale150), (2560., UiScale::Scale100)] {
+            vcx.simulate_resize(size(px(width), px(920.)));
+            vcx.update(|window, cx| {
+                theme::set_ui_scale(scale, Some(window), cx);
+                theme::set_font_scale(FontScale::Large, Some(window), cx);
+                modal.update(cx, |m, cx| {
+                    m.scroll_handle().set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                });
+            });
+            draw(&mut vcx);
+            draw(&mut vcx);
+            let body = vcx.debug_bounds("detail-readme-body").unwrap();
+            let url_box = vcx
+                .debug_bounds("md-centered-text-link-0-0")
+                .unwrap_or_else(|| panic!("missing centered URL for {body:?}"));
+            let viewport = modal.read_with(&vcx, |m, _| m.scroll_handle().bounds());
+            assert!(
+                body.left() >= viewport.left() && body.right() <= viewport.right(),
+                "{body:?} vs {viewport:?}"
+            );
+            assert!(
+                url_box.left() >= body.left() - px(1.) && url_box.right() <= body.right() + px(1.),
+                "link {url_box:?} outside {body:?}"
+            );
+            assert!(
+                url_box.size.height > px(32.),
+                "URL must wrap rather than truncate"
+            );
+            let position = point(body.center().x, body.top() + px(20.));
+            assert!(
+                viewport.contains(&position),
+                "{position:?} outside {viewport:?}"
+            );
+            vcx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-115.))),
+                ..Default::default()
+            });
+            draw(&mut vcx);
+            assert!(modal.read_with(&vcx, |m, _| m.scroll_handle().offset().y) < px(0.));
+        }
+    }
+
+    #[gpui::test]
+    fn readme_detail_wide_table_reveals_last_link_with_horizontal_wheel(cx: &mut TestAppContext) {
+        use std::sync::{Arc, Mutex};
+        struct Table {
+            md: String,
+            opened: Arc<Mutex<Option<String>>>,
+        }
+        impl gpui::Render for Table {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let opened = self.opened.clone();
+                div()
+                    .w(px(360.))
+                    .debug_selector(|| "readme-table".into())
+                    .child(
+                        MarkdownView::new("fixture", self.md.clone())
+                            .readme_layout()
+                            .on_open_url(move |url, _, _| {
+                                *opened.lock().unwrap() = Some(url.to_string());
+                            }),
+                    )
+            }
+        }
+        let head = "| LongOracleField ".repeat(20);
+        let line = "| --- ".repeat(20);
+        let row = "| OracleData ".repeat(19);
+        let md =
+            format!("{head}|\n{line}|\n{row}| [LongOracleField](https://example.invalid/docs) |");
+        let opened = Arc::new(Mutex::new(None));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+        });
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|_| Table {
+                md,
+                opened: opened.clone(),
+            });
+            Root::new(table, window, cx)
+        });
+        draw(vcx);
+        draw(vcx);
+        let body = vcx.debug_bounds("readme-table").unwrap();
+        let position = point(body.right() - px(44.), body.bottom() - px(19.));
+        vcx.simulate_click(position, Modifiers::none());
+        assert_eq!(*opened.lock().unwrap(), None);
+        vcx.simulate_event(ScrollEvent {
+            position: point(body.center().x, body.top() + px(15.)),
+            delta: ScrollDelta::Pixels(point(px(-8000.), px(0.))),
+            ..Default::default()
+        });
+        draw(vcx);
+        vcx.simulate_click(position, Modifiers::none());
+        assert_eq!(
+            opened.lock().unwrap().as_deref(),
+            Some("https://example.invalid/docs"),
+            "horizontal wheel must reveal final column: {body:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn readme_detail_copies_unbroken_code_across_visual_lines(cx: &mut TestAppContext) {
+        let code = format!("echo {}_tail", "W".repeat(135));
+        let (_, mut vcx) = readme_window(cx, format!("```sh\n{code}\n```"));
+        vcx.simulate_resize(size(px(1120.), px(1300.)));
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let body = vcx.debug_bounds("detail-readme-body").unwrap();
+        assert!(
+            body.size.height > px(40.),
+            "long code is not wrapped: {body:?}"
+        );
+        let copy = vcx.debug_bounds("detail-readme-code-copy").unwrap();
+        assert!(copy.left() >= body.left() && copy.right() <= body.right());
+        vcx.simulate_click(copy.center(), Modifiers::none());
+        let selected = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            selected.as_deref(),
+            Some(code.as_str()),
+            "code selection at {body:?}"
+        );
+    }
 }

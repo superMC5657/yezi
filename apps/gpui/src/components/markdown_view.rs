@@ -8,6 +8,7 @@ use crate::app_runtime::YeziGlobal;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, rems, AnyElement, App, ClickEvent, ElementId, Entity, ImageSource,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderOnce, SharedString,
@@ -1279,6 +1280,7 @@ pub(crate) fn parse_centered_media_block(html: &str) -> Option<CenteredMediaBloc
 
 #[derive(Clone)]
 struct CenteredMediaRenderContext {
+    readme_layout: bool,
     local_images: Arc<HashMap<String, Arc<gpui::RenderImage>>>,
     repo_ctx: Option<MarkdownRepoContext>,
     on_open_url: Option<OpenExternalUrlFn>,
@@ -1314,6 +1316,12 @@ fn render_centered_media_block(
     let brand_primary = palette.brand_primary;
     let text_xs = theme.typography.xs;
     let text_sm = theme.typography.sm;
+    // 限制的是居中行的各个 flex 子项，而非裁掉溢出行；长链接仍可换行并维持点击目标。
+    let item_box = || {
+        div().when(render_ctx.readme_layout, |el| {
+            el.min_w_0().max_w_full().whitespace_normal()
+        })
+    };
     let row_elements: Vec<AnyElement> = block
         .rows
         .iter()
@@ -1351,7 +1359,7 @@ fn render_centered_media_block(
                                 } else {
                                     format!("[{}]", alt.trim())
                                 };
-                                div()
+                                item_box()
                                     .text_size(text_xs)
                                     .text_color(text_tertiary)
                                     .child(fallback)
@@ -1363,7 +1371,7 @@ fn render_centered_media_block(
                         });
                         if let Some(safe) = safe_href {
                             let opener = render_ctx.on_open_url.clone();
-                            div()
+                            item_box()
                                 .id(("md-centered-link", row_ix * 1024 + item_ix))
                                 .cursor_pointer()
                                 .on_click(move |_, window, cx| {
@@ -1379,8 +1387,9 @@ fn render_centered_media_block(
                         let safe_href =
                             validate_safe_external_url(url, render_ctx.repo_ctx.as_ref());
                         let is_anchor = url.trim().starts_with('#');
-                        let mut el = div()
+                        let mut el = item_box()
                             .id(("md-centered-text-link", row_ix * 1024 + item_ix))
+                            .debug_selector(|| format!("md-centered-text-link-{row_ix}-{item_ix}"))
                             .text_size(text_sm)
                             .text_color(if safe_href.is_some() || is_anchor {
                                 brand_primary
@@ -1402,7 +1411,7 @@ fn render_centered_media_block(
                     }
                     CenteredMediaItem::Text { text, bold } => {
                         let is_sep = matches!(text.as_str(), "·" | "|" | "•" | "/" | "-" | "—");
-                        let mut el = div().text_size(text_sm).text_color(if *bold {
+                        let mut el = item_box().text_size(text_sm).text_color(if *bold {
                             text_primary
                         } else if is_sep {
                             text_tertiary
@@ -1414,7 +1423,7 @@ fn render_centered_media_block(
                         }
                         el.child(text.clone()).into_any_element()
                     }
-                    CenteredMediaItem::Placeholder(text) => div()
+                    CenteredMediaItem::Placeholder(text) => item_box()
                         .text_size(text_xs)
                         .text_color(text_tertiary)
                         .italic()
@@ -1533,6 +1542,7 @@ pub struct MarkdownView {
     asset_cache: Option<Entity<AssetImageCache>>,
     scrollable: bool,
     compact: bool,
+    readme_layout: bool,
     on_open_url: Option<OpenExternalUrlFn>,
 }
 
@@ -1545,6 +1555,7 @@ impl MarkdownView {
             asset_cache: None,
             scrollable: false,
             compact: false,
+            readme_layout: false,
             on_open_url: None,
         }
     }
@@ -1567,6 +1578,12 @@ impl MarkdownView {
     /// 紧凑讨论模式（12px 正文 + 1.6 行高，匹配 `DiscussionMarkdown`）。
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    /// 详情页 README：由外层弹窗纵向滚动，仅宽表格按需横滚。
+    pub(crate) fn readme_layout(mut self) -> Self {
+        self.readme_layout = true;
         self
     }
 
@@ -1676,6 +1693,7 @@ impl RenderOnce for MarkdownView {
         let ctx_for_links = self.repo_ctx.clone();
         let custom_opener = self.on_open_url.clone();
         let centered_render_ctx = CenteredMediaRenderContext {
+            readme_layout: self.readme_layout,
             local_images: Arc::clone(&local_images),
             repo_ctx: self.repo_ctx.clone(),
             on_open_url: self.on_open_url.clone(),
@@ -1687,7 +1705,7 @@ impl RenderOnce for MarkdownView {
             },
         );
 
-        let style = TextViewStyle {
+        let mut style = TextViewStyle {
             paragraph_gap: rems(0.5),
             heading_base_font_size: base_size,
             heading_font_size: Some(Arc::new(move |level, _| match level {
@@ -1717,6 +1735,12 @@ impl RenderOnce for MarkdownView {
             ..Default::default()
         };
 
+        if self.readme_layout {
+            style.table.overflow.x = Some(gpui::Overflow::Scroll);
+            // 只给围栏操作留出一行；代码由 TextView 软换行，复制内容不含视觉折行。
+            style.code_block = style.code_block.pt(px(40.));
+        }
+
         let blockquote_style = StyleRefinement::default()
             .border_l_3()
             .border_color(brand_primary)
@@ -1736,6 +1760,27 @@ impl RenderOnce for MarkdownView {
             .child(
                 TextView::markdown(self.id, prepared.text)
                     .style(style)
+                    .when(self.readme_layout, |view| {
+                        view.code_block_actions(move |block, _, _| {
+                            h_flex()
+                                .gap(px(6.))
+                                .text_size(sm_font_size)
+                                .text_color(text_secondary)
+                                .when_some(block.lang(), |row, lang| {
+                                    row.child(div().max_w(px(120.)).truncate().child(lang))
+                                })
+                                .child(
+                                    div()
+                                        .debug_selector(|| "detail-readme-code-copy".into())
+                                        .child(
+                                            gpui_component::clipboard::Clipboard::new(
+                                                "readme-code-copy",
+                                            )
+                                            .value(block.code()),
+                                        ),
+                                )
+                        })
+                    })
                     .blockquote_style(blockquote_style)
                     .markdown_extensions(extensions)
                     .selectable(true)
