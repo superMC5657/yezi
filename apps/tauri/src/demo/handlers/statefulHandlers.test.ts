@@ -62,6 +62,7 @@ describe('custom apps mock', () => {
     expect(entry.id).toBe('acme/tool');
     expect(entry.status).toBe('draft');
     expect(entry.item.identifiers.windows).toEqual(['Tool.exe', 'tool.exe']);
+    expect(() => handleMoveInToDraft({ app: { ...app, name: 'Duplicate' } })).toThrow('已存在');
     expect(handleListCustomApps({})).toContainEqual(entry);
   });
 

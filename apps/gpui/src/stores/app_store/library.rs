@@ -2,6 +2,25 @@
 
 use super::*;
 use yezi_core::models::WatchDismissedEntry;
+use yezi_core::services::DraftWrite;
+
+/// 写入回执与随后的列表刷新相互独立。刷新失败不撤销已提交的写入。
+struct DraftReceipt {
+    entry: CustomAppEntry,
+    refresh: yezi_core::AppResult<(Vec<CustomAppEntry>, Vec<AppSummary>)>,
+}
+
+impl DraftReceipt {
+    async fn load(core: &CoreRuntime, entry: CustomAppEntry) -> Self {
+        let refresh = async {
+            let custom = core.custom().list_custom_apps(true)?;
+            let catalog = core.catalog().search_apps("", None, None).await?;
+            Ok((custom, catalog))
+        }
+        .await;
+        Self { entry, refresh }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct WatchCheck {
@@ -208,24 +227,18 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let id = core.custom().move_in_to_draft(app).await?.id;
-                let custom = core.custom().list_custom_apps(true)?;
-                let catalog = core.catalog().search_apps("", None, None).await?;
-                Ok::<_, yezi_core::AppError>((id, custom, catalog))
+                let entry = core.custom().move_in_to_draft(app).await?;
+                Ok::<_, yezi_core::AppError>(DraftReceipt::load(&core, entry).await)
             },
             move |this, res, cx| {
                 let locale = Locale::current(cx);
                 match res {
-                    Ok((id, custom_entries, catalog_apps)) => {
-                        this.library.set_custom_app_entries(custom_entries.clone());
-                        this.catalog
-                            .sync_local_library_from_entries(&custom_entries);
-                        this.catalog.set_full_catalog_apps(catalog_apps);
-                        this.hydrate_missing_installed_platforms(cx);
-                        let msg = t_args(locale, "custom.moved_in", &[("id", id.as_str())]);
-                        this.push_toast_internal(msg, NoticeTone::Success, cx);
-                        cx.emit(AppEvent::CustomAppsChanged { app_id: Some(id) });
-                        cx.emit(AppEvent::CatalogSynced);
+                    Ok(receipt) => {
+                        let mut msg =
+                            t_args(locale, "custom.moved_in", &[("id", &receipt.entry.id)]);
+                        let mut tone = NoticeTone::Success;
+                        this.apply_draft_receipt(receipt, &mut msg, &mut tone, cx);
+                        this.push_toast_internal(msg, tone, cx);
                     }
                     Err(err) => {
                         this.library.rollback_move_in(&key);
@@ -243,28 +256,117 @@ impl AppStore {
         .detach();
     }
 
-    pub fn save_custom_app(&mut self, item: CatalogItem, cx: &mut Context<Self>) {
-        let hint = Some(item.id.clone());
-        self.mutate_local_library(
-            move |core| {
-                core.custom().save_custom_app(item)?;
-                Ok(())
-            },
-            hint,
-            cx,
-        );
+    fn apply_draft_receipt(
+        &mut self,
+        receipt: DraftReceipt,
+        message: &mut String,
+        tone: &mut NoticeTone,
+        cx: &mut Context<Self>,
+    ) {
+        let id = receipt.entry.id.clone();
+        let (entries, catalog) = match receipt.refresh {
+            Ok((entries, catalog)) => (entries, Some(catalog)),
+            Err(err) => {
+                // 至少应用成功落盘的这一行，避免界面停在可重复创建/收录的旧状态。
+                let mut entries = self.library.custom_app_entries.take().unwrap_or_default();
+                entries.retain(|entry| entry.id != id);
+                entries.insert(0, receipt.entry);
+                message.push(' ');
+                message.push_str(&t_args(
+                    Locale::current(cx),
+                    "pending.refresh_failed",
+                    &[("error", &err.to_string())],
+                ));
+                if *tone == NoticeTone::Success {
+                    *tone = NoticeTone::Warning;
+                }
+                (entries, None)
+            }
+        };
+        self.catalog.sync_local_library_from_entries(&entries);
+        self.library.set_custom_app_entries(entries);
+        cx.emit(AppEvent::CustomAppsChanged { app_id: Some(id) });
+        if let Some(catalog) = catalog {
+            self.catalog.set_full_catalog_apps(catalog);
+            self.hydrate_missing_installed_platforms(cx);
+            cx.emit(AppEvent::CatalogSynced);
+        }
+        cx.notify();
     }
 
-    pub fn collect_local_app(&mut self, id: &str, cx: &mut Context<Self>) {
-        let id_owned = id.to_string();
-        self.mutate_local_library(
-            move |core| {
-                core.custom().collect_local_app(&id_owned)?;
-                Ok(())
-            },
-            Some(id.to_string()),
+    /// 按序保存、可选收录、刷新。即使表单已切换也要应用写入回执。
+    pub fn write_draft(
+        &mut self,
+        item: CatalogItem,
+        intent: DraftWrite,
+        collect: bool,
+        on_done: impl FnOnce(bool, NoticeTone, &str, &mut App) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let core = Arc::clone(&YeziGlobal::global(cx).core);
+        let id = item.id.clone();
+        spawn_core(
             cx,
-        );
+            async move {
+                let custom = core.custom();
+                let mut entry = custom.write_custom_draft(item, intent)?;
+                let mut collect_error = None;
+                if collect {
+                    match custom.collect_local_app(&entry.id) {
+                        Ok(collected) => entry = collected,
+                        Err(error) => collect_error = Some(error),
+                    }
+                }
+                Ok::<_, yezi_core::AppError>((
+                    DraftReceipt::load(&core, entry).await,
+                    collect_error,
+                ))
+            },
+            move |this, result, cx| {
+                let locale = Locale::current(cx);
+                let saved = result.is_ok();
+                let (tone, message) = match result {
+                    Err(err) => (
+                        NoticeTone::Error,
+                        t_args(
+                            locale,
+                            "pending.save_failed",
+                            &[("id", &id), ("error", &err.to_string())],
+                        ),
+                    ),
+                    Ok((receipt, collect_error)) => {
+                        let (mut tone, mut msg) = match collect_error {
+                            Some(err) => (
+                                NoticeTone::Error,
+                                t_args(
+                                    locale,
+                                    "pending.saved_collect_failed",
+                                    &[("id", &id), ("error", &err.to_string())],
+                                ),
+                            ),
+                            None => (
+                                NoticeTone::Success,
+                                t_args(
+                                    locale,
+                                    if collect {
+                                        "pending.collected"
+                                    } else {
+                                        "pending.saved"
+                                    },
+                                    &[("id", &id)],
+                                ),
+                            ),
+                        };
+                        this.apply_draft_receipt(receipt, &mut msg, &mut tone, cx);
+                        (tone, msg)
+                    }
+                };
+                if !on_done(saved, tone, &message, cx) {
+                    this.push_toast_internal(message, tone, cx);
+                }
+            },
+        )
+        .detach();
     }
 
     pub fn revert_collected_to_draft(&mut self, id: &str, cx: &mut Context<Self>) {

@@ -314,6 +314,8 @@
     "saved": "草稿已保存：{{id}}",
     "deleted": "草稿已删除：{{id}}",
     "marked_submitted": "已标记为已提交：{{id}}",
+    "saved_collect_failed": "草稿已保存，但收录进本地失败：{{id}}：{{error}}",
+    "refresh_failed": "列表刷新失败：{{error}}",
     "save_failed": "保存失败：{{id}}：{{error}}",
     "delete_failed": "删除失败：{{id}}：{{error}}",
     "mark_submitted_failed": "标记失败：{{id}}：{{error}}",

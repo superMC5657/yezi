@@ -108,6 +108,19 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
         let cleared = s.app_card_state(&alias);
         assert!(!cleared.is_custom_existing && !cleared.is_moving_in);
     });
+    // Stale picker: moving the same cached trend again cannot overwrite the draft.
+    let mut duplicate = target.clone();
+    duplicate.core.name = "Duplicate".into();
+    store.update(cx, |s, cx| s.move_in_to_draft(duplicate, cx));
+    wait_until(cx, |cx| {
+        !store.read(cx).app_card_state(&target).is_moving_in
+    });
+    let rows = custom.list_custom_apps(true).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(
+        rows.iter().find(|e| e.id == "acme/tool").unwrap().item.name,
+        "Duplicate"
+    );
 }
 
 #[gpui::test]

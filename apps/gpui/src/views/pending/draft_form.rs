@@ -3,7 +3,7 @@
 //! 2. Section B 补充信息 / Section C 运行配置可折叠持久段（写入 `ui.pending.section_prefs`）；
 //! 3. 「保存草稿」「收录进本地」「删除（二次确认）」全状态触发与行内校验错误提示。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{
     FeedbackState, FlyoutMenu, FlyoutMenuItem, InlineConfirmState, InlineNotice,
@@ -25,11 +25,11 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::sync::Arc;
 use std::time::Duration;
 use yezi_core::forge::ForgeType;
 use yezi_core::github::models::CatalogItem;
 use yezi_core::services::catalog_custom::{get_license_allowlist, LicenseAllowlist};
+use yezi_core::services::DraftWrite;
 
 /// 按序列化值比较两份草稿（`identifiers` 为无序映射，逐字段比较需忽略其迭代顺序）。
 pub fn catalog_items_differ(a: &CatalogItem, b: &CatalogItem) -> bool {
@@ -126,7 +126,9 @@ pub struct PendingDraftForm {
     feedback: Entity<FeedbackState>,
     /// 最近一次载入/保存时的表单快照，用于脏态判定。
     clean_snapshot: CatalogItem,
+    writing: bool,
     collecting: bool,
+    load_epoch: u64,
     delete_confirm: Entity<InlineConfirmState>,
 
     inputs: [Entity<InputState>; DraftField::COUNT],
@@ -183,7 +185,11 @@ impl PendingDraftForm {
                 }
             }));
         }
-        for ta in [&description_input, &description_en_input, &identifiers_input] {
+        for ta in [
+            &description_input,
+            &description_en_input,
+            &identifiers_input,
+        ] {
             subs.push(cx.subscribe(ta, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.sync_fields_from_inputs(cx);
@@ -206,7 +212,9 @@ impl PendingDraftForm {
             errors: ValidationErrors::default(),
             feedback,
             clean_snapshot: make_blank_draft_item(),
+            writing: false,
             collecting: false,
+            load_epoch: 0,
             delete_confirm,
             inputs,
             description_input,
@@ -247,6 +255,7 @@ impl PendingDraftForm {
         cx: &mut Context<Self>,
     ) {
         let (forge, host) = forge_from_item_id(&item.id);
+        self.load_epoch = self.load_epoch.wrapping_add(1);
         self.editing_item = item.clone();
         self.is_new_draft = is_new_draft;
         self.forge = forge;
@@ -271,8 +280,9 @@ impl PendingDraftForm {
             self.input(field)
                 .update(cx, |i, cx| i.set_value(value, window, cx));
         }
-        self.description_input
-            .update(cx, |i, cx| i.set_value(item.description.clone(), window, cx));
+        self.description_input.update(cx, |i, cx| {
+            i.set_value(item.description.clone(), window, cx)
+        });
         self.description_en_input.update(cx, |i, cx| {
             i.set_value(item.description_en.clone().unwrap_or_default(), window, cx)
         });
@@ -287,7 +297,12 @@ impl PendingDraftForm {
             field.apply(&mut self.editing_item, &raw);
         }
         self.editing_item.description = self.description_input.read(cx).value().to_string();
-        let desc_en = self.description_en_input.read(cx).value().trim().to_string();
+        let desc_en = self
+            .description_en_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         self.editing_item.description_en = (!desc_en.is_empty()).then_some(desc_en);
         self.editing_item.id = expected_canonical_id(
             self.forge,
@@ -323,91 +338,72 @@ impl PendingDraftForm {
         cx.notify();
     }
 
-    fn handle_save_draft(&mut self, cx: &mut Context<Self>) {
+    fn write_draft(&mut self, collect: bool, cx: &mut Context<Self>) {
+        if self.writing || YeziGlobal::try_global(cx).is_none() {
+            return;
+        }
         self.sync_fields_from_inputs(cx);
-        let errors = validate_for_draft(&self.editing_item);
-        let locale = Locale::current(cx);
-        if !errors.is_empty() {
-            self.errors = errors;
-            self.show_feedback(NoticeTone::Warning, t(locale, "pending.fix_errors"), cx);
+        self.errors = if collect {
+            self.allowlist = get_license_allowlist();
+            validate_for_submit(&self.editing_item, &self.allowlist)
+        } else {
+            validate_for_draft(&self.editing_item)
+        };
+        if !self.errors.is_empty() {
+            self.show_feedback(
+                NoticeTone::Warning,
+                t(Locale::current(cx), "pending.fix_errors"),
+                cx,
+            );
             cx.notify();
             return;
         }
-        self.errors = ValidationErrors::default();
         let item = self.editing_item.clone();
-        self.is_new_draft = false;
-        self.clean_snapshot = item.clone();
-        self.show_feedback(
-            NoticeTone::Success,
-            t_args(locale, "pending.saved", &[("id", item.id.as_str())]),
-            cx,
-        );
-        self.app_store.update(cx, |s, cx| {
-            s.save_custom_app(item, cx);
+        let intent = if self.is_new_draft || self.clean_snapshot.id != item.id {
+            DraftWrite::Create
+        } else {
+            DraftWrite::Edit
+        };
+        let form = cx.weak_entity();
+        let epoch = self.load_epoch;
+        self.writing = true;
+        self.collecting = collect;
+        self.feedback.update(cx, |f, cx| f.clear(cx));
+        self.app_store.update(cx, |store, cx| {
+            store.write_draft(
+                item.clone(),
+                intent,
+                collect,
+                move |saved, tone, msg, cx| {
+                    form.update(cx, |this, cx| {
+                        this.writing = false;
+                        this.collecting = false;
+                        cx.notify();
+                        // 切换过条目时，写入仍有效，但不能覆盖新表单的快照或提示。
+                        if this.load_epoch != epoch {
+                            return false;
+                        }
+                        if saved {
+                            this.is_new_draft = false;
+                            this.clean_snapshot = item;
+                        }
+                        // 收录成功切换分组后表单不可见，改用全局提示。
+                        if collect && saved && tone != NoticeTone::Error {
+                            return false;
+                        }
+                        this.show_feedback(tone, msg.to_owned(), cx);
+                        true
+                    })
+                    .unwrap_or(false)
+                },
+                cx,
+            );
         });
         cx.notify();
     }
 
-    fn handle_collect_local(&mut self, cx: &mut Context<Self>) {
-        self.sync_fields_from_inputs(cx);
-        self.allowlist = get_license_allowlist();
-        let errors = validate_for_submit(&self.editing_item, &self.allowlist);
-        let locale = Locale::current(cx);
-        if !errors.is_empty() {
-            self.errors = errors;
-            self.show_feedback(NoticeTone::Warning, t(locale, "pending.fix_errors"), cx);
-            cx.notify();
-            return;
-        }
-        if self.collecting {
-            return;
-        }
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
-            return;
-        };
-        self.errors = ValidationErrors::default();
-        let item = self.editing_item.clone();
-        let id = item.id.clone();
-        self.collecting = true;
-        cx.notify();
-
-        // 先落盘草稿，成功后才纳管，避免与 `collect_local_app` 并发竞态。
-        spawn_core(
-            cx,
-            async move { core.custom().save_custom_app(item.clone()).map(|_| item) },
-            move |this, res, cx| {
-                this.collecting = false;
-                let locale = Locale::current(cx);
-                match res {
-                    Ok(saved) => {
-                        this.is_new_draft = false;
-                        this.clean_snapshot = saved;
-                        this.app_store.update(cx, |s, cx| {
-                            s.collect_local_app(&id, cx);
-                        });
-                        this.show_feedback(
-                            NoticeTone::Success,
-                            t_args(locale, "pending.collected", &[("id", id.as_str())]),
-                            cx,
-                        );
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.show_feedback(
-                            NoticeTone::Error,
-                            t_args(locale, "pending.save_failed", &[("error", msg.as_str())]),
-                            cx,
-                        );
-                    }
-                }
-                cx.notify();
-            },
-        )
-        .detach();
-    }
-
     fn handle_delete_draft(&mut self, cx: &mut Context<Self>) {
-        if self.is_new_draft || self.editing_item.id.trim().is_empty() {
+        if self.writing || self.is_new_draft || self.editing_item.id.trim().is_empty() {
             return;
         }
         let is_confirming = self.delete_confirm.read(cx).is_confirming();
@@ -582,6 +578,7 @@ impl PendingDraftForm {
             .collect();
 
         let trigger = Button::new("pending-category-select")
+            .disabled(self.writing)
             .outline()
             .w_full()
             .h(theme.space(32.0))
@@ -628,16 +625,17 @@ impl Render for PendingDraftForm {
             div()
                 .w_full()
                 .font_family(theme.mono_font_family.clone())
-                .child(Input::new(self.input(field)).small())
+                .child(Input::new(self.input(field)).readonly(self.writing).small())
         };
 
         let save_btn = {
             let btn = Button::new("pending-save-draft")
+                .disabled(self.writing)
                 .xsmall()
                 .compact()
                 .label(t(locale, "pending.save"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.handle_save_draft(cx);
+                    this.write_draft(false, cx);
                 }));
             if self.is_new_draft {
                 btn.primary()
@@ -680,7 +678,11 @@ impl Render for PendingDraftForm {
                     ),
             )
             .when_some(self.feedback.read(cx).feedback().cloned(), |this, entry| {
-                this.child(div().mt(px(8.0)).child(InlineNotice::new(entry.tone, entry.text)))
+                this.child(
+                    div()
+                        .mt(px(8.0))
+                        .child(InlineNotice::new(entry.tone, entry.text)),
+                )
             })
             // Coords section (only when creating)
             .when(self.is_new_draft, |this| {
@@ -714,7 +716,9 @@ impl Render for PendingDraftForm {
             ))
             .child(Self::render_field(
                 t(locale, "pending.fields.name"),
-                Input::new(self.input(DraftField::Name)).small(),
+                Input::new(self.input(DraftField::Name))
+                    .readonly(self.writing)
+                    .small(),
                 self.errors.name,
                 None,
                 theme,
@@ -722,7 +726,7 @@ impl Render for PendingDraftForm {
             ))
             .child(Self::render_field(
                 t(locale, "pending.fields.description"),
-                Textarea::new(&self.description_input),
+                Textarea::new(&self.description_input).readonly(self.writing),
                 self.errors.description,
                 None,
                 theme,
@@ -746,7 +750,9 @@ impl Render for PendingDraftForm {
             ))
             .child(Self::render_field(
                 t(locale, "pending.fields.homepage"),
-                Input::new(self.input(DraftField::Homepage)).small(),
+                Input::new(self.input(DraftField::Homepage))
+                    .readonly(self.writing)
+                    .small(),
                 self.errors.homepage,
                 None,
                 theme,
@@ -776,7 +782,9 @@ impl Render for PendingDraftForm {
                 |this| {
                     this.child(Self::render_field(
                         t(locale, "pending.fields.category_name"),
-                        Input::new(self.input(DraftField::CategoryName)).small(),
+                        Input::new(self.input(DraftField::CategoryName))
+                            .readonly(self.writing)
+                            .small(),
                         None,
                         None,
                         theme,
@@ -784,7 +792,7 @@ impl Render for PendingDraftForm {
                     ))
                     .child(Self::render_field(
                         t(locale, "pending.fields.description_en"),
-                        Textarea::new(&self.description_en_input),
+                        Textarea::new(&self.description_en_input).readonly(self.writing),
                         None,
                         None,
                         theme,
@@ -792,7 +800,9 @@ impl Render for PendingDraftForm {
                     ))
                     .child(Self::render_field(
                         t(locale, "pending.fields.icon"),
-                        Input::new(self.input(DraftField::Icon)).small(),
+                        Input::new(self.input(DraftField::Icon))
+                            .readonly(self.writing)
+                            .small(),
                         None,
                         None,
                         theme,
@@ -800,7 +810,9 @@ impl Render for PendingDraftForm {
                     ))
                     .child(Self::render_field(
                         t(locale, "pending.fields.aliases"),
-                        Input::new(self.input(DraftField::Aliases)).small(),
+                        Input::new(self.input(DraftField::Aliases))
+                            .readonly(self.writing)
+                            .small(),
                         None,
                         None,
                         theme,
@@ -833,7 +845,7 @@ impl Render for PendingDraftForm {
                     div()
                         .w_full()
                         .font_family(theme.mono_font_family.clone())
-                        .child(Textarea::new(&self.identifiers_input)),
+                        .child(Textarea::new(&self.identifiers_input).readonly(self.writing)),
                     None,
                     Some(t(locale, "pending.identifiers_hint").into()),
                     theme,
@@ -851,53 +863,50 @@ impl Render for PendingDraftForm {
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(save_btn)
-                            .when(!self.is_new_draft, |this| {
-                                let del_btn = Button::new("pending-delete-draft")
-                                    .xsmall()
-                                    .compact()
-                                    .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
-                                    .label(if delete_confirming {
-                                        t(locale, "pending.confirm_delete")
-                                    } else {
-                                        t(locale, "pending.delete")
-                                    })
-                                    .tooltip(t(locale, "pending.delete_hint"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.handle_delete_draft(cx);
-                                    }));
-                                let del_btn = if delete_confirming {
-                                    del_btn.danger()
+                    .child(h_flex().items_center().gap(px(8.0)).child(save_btn).when(
+                        !self.is_new_draft,
+                        |this| {
+                            let del_btn = Button::new("pending-delete-draft")
+                                .disabled(self.writing)
+                                .xsmall()
+                                .compact()
+                                .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
+                                .label(if delete_confirming {
+                                    t(locale, "pending.confirm_delete")
                                 } else {
-                                    del_btn.secondary()
-                                };
-                                this.child(del_btn).when(delete_confirming, |row| {
-                                    row.child(
-                                        Button::new("pending-delete-cancel")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                            .tooltip(t(locale, "common.cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.delete_confirm
-                                                    .update(cx, |t, cx| t.reset(cx));
-                                            })),
-                                    )
+                                    t(locale, "pending.delete")
                                 })
-                            }),
-                    )
+                                .tooltip(t(locale, "pending.delete_hint"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.handle_delete_draft(cx);
+                                }));
+                            let del_btn = if delete_confirming {
+                                del_btn.danger()
+                            } else {
+                                del_btn.secondary()
+                            };
+                            this.child(del_btn).when(delete_confirming, |row| {
+                                row.child(
+                                    Button::new("pending-delete-cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                        .tooltip(t(locale, "common.cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.delete_confirm.update(cx, |t, cx| t.reset(cx));
+                                        })),
+                                )
+                            })
+                        },
+                    ))
                     .when(!self.is_new_draft, |this| {
                         this.child(
                             Button::new("pending-collect-local")
                                 .primary()
                                 .xsmall()
                                 .compact()
-                                .disabled(self.collecting)
+                                .disabled(self.writing)
                                 .icon(Icon::new(YeziIcon::Inbox).size(px(13.0)))
                                 .label(if self.collecting {
                                     t(locale, "pending.collecting")
@@ -905,10 +914,164 @@ impl Render for PendingDraftForm {
                                     t(locale, "pending.collect_local")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.handle_collect_local(cx);
+                                    this.write_draft(true, cx);
                                 })),
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::test_support::wait_until;
+    use gpui::TestAppContext;
+    use gpui_component::Root;
+    use yezi_core::runtime::BootstrapOptions;
+
+    #[gpui::test]
+    fn draft_write_receipts_keep_dirty_state_and_report_partial_results(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let tokio = build_tokio_runtime().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(&tokio, opts).unwrap();
+        let mut form = None;
+        let (store, window) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            YeziGlobal::init(cx, core.clone(), tokio);
+            let window = cx
+                .open_window(Default::default(), |window, cx| {
+                    let view = cx.new(|cx| PendingDraftForm::new(store.clone(), window, cx));
+                    form = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .unwrap();
+            (store, window)
+        });
+        let form = form.unwrap();
+        let mut item = make_blank_draft_item();
+        item.owner = "acme".into();
+        item.repo = "local".into();
+        item.id = "acme/local".into();
+        item.name = "Original".into();
+        item.description = "description".into();
+        item.license = "MIT".into();
+        item.homepage = Some("https://example.com".into());
+
+        let mut source = item.clone();
+        source.install_dirs = vec!["Original".into()];
+        source.search_subdirs = vec!["bin".into()];
+        source.publishers = vec!["Acme".into()];
+        let copy = super::super::draft_model::duplicate_archived_as_draft(&source);
+        assert!(
+            copy.install_dirs.is_empty()
+                && copy.search_subdirs.is_empty()
+                && copy.publishers.is_empty()
+        );
+
+        // Synthetic failures in the temporary database only.
+        let sql = |query: &str| {
+            core.state.db().unwrap().exec_write(query, []).unwrap();
+        };
+        sql("CREATE TRIGGER refuse_save BEFORE INSERT ON custom_apps BEGIN SELECT RAISE(ABORT, 'storage offline'); END");
+        window
+            .update(cx, |_, window, cx| {
+                form.update(cx, |f, cx| {
+                    f.load_item(item.clone(), true, window, cx);
+                    f.edit_name("Edited", window, cx);
+                    f.write_draft(false, cx);
+                    f.write_draft(false, cx);
+                    assert!(f.writing && f.is_dirty() && f.is_new_draft());
+                    assert!(f.feedback.read(cx).feedback().is_none());
+                });
+            })
+            .unwrap();
+        wait_until(cx, |cx| !form.read(cx).writing);
+        cx.read(|cx| {
+            let f = form.read(cx);
+            assert!(f.is_new_draft() && f.is_dirty());
+            assert_eq!(
+                f.feedback.read(cx).feedback().unwrap().tone,
+                NoticeTone::Error
+            );
+        });
+        assert!(core.custom().list_custom_apps(true).unwrap().is_empty());
+        sql("DROP TRIGGER refuse_save");
+        cx.update(|cx| form.update(cx, |f, cx| f.write_draft(false, cx)));
+        wait_until(cx, |cx| !form.read(cx).writing);
+        cx.read(|cx| {
+            let f = form.read(cx);
+            assert!(!f.is_new_draft() && !f.is_dirty());
+            assert_eq!(
+                f.feedback.read(cx).feedback().unwrap().tone,
+                NoticeTone::Success
+            );
+        });
+
+        window
+            .update(cx, |_, window, cx| {
+                form.update(cx, |f, cx| {
+                    f.edit_name("Not yet saved", window, cx);
+                    f.input(DraftField::Homepage).update(cx, |input, cx| {
+                        input.set_value("HTTPS://example.com", window, cx)
+                    });
+                    f.write_draft(true, cx);
+                    assert_eq!(f.errors.homepage, Some("pending.errors.homepage_scheme"));
+                    assert!(f.is_dirty() && !f.writing);
+                    f.input(DraftField::Homepage).update(cx, |input, cx| {
+                        input.set_value("https://example.com", window, cx)
+                    });
+                });
+            })
+            .unwrap();
+        assert_eq!(
+            core.custom().list_custom_apps(true).unwrap()[0].item.name,
+            "Edited"
+        );
+
+        sql("CREATE TRIGGER refuse_collect BEFORE UPDATE OF status ON custom_apps BEGIN SELECT RAISE(ABORT, 'cannot collect'); END");
+        cx.update(|cx| form.update(cx, |f, cx| f.write_draft(true, cx)));
+        wait_until(cx, |cx| !form.read(cx).writing);
+        cx.read(|cx| {
+            let f = form.read(cx);
+            assert!(!f.is_dirty());
+            let notice = f.feedback.read(cx).feedback().unwrap();
+            assert_eq!(notice.tone, NoticeTone::Error);
+            assert!(notice.text.contains("Draft saved") && notice.text.contains("cannot collect"));
+        });
+        let saved = core.custom().list_custom_apps(true).unwrap().remove(0);
+        assert_eq!(saved.status, "draft");
+        assert_eq!(saved.item.name, "Not yet saved");
+
+        // A separate unreadable row breaks list refresh after a valid collect.
+        sql("DROP TRIGGER refuse_collect");
+        sql("INSERT INTO custom_apps (id,payload_json,status,created_at,updated_at,archived) VALUES ('other/broken','bad','draft',1,1,0)");
+        cx.update(|cx| form.update(cx, |f, cx| f.write_draft(true, cx)));
+        wait_until(cx, |cx| !form.read(cx).writing);
+        let row = core
+            .state
+            .db()
+            .unwrap()
+            .get_custom_app(&item.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "collected");
+        cx.read(|cx| {
+            let store = store.read(cx);
+            let toasts = store.toast_store().unwrap();
+            let notice = toasts.read(cx).current().unwrap();
+            assert_eq!(notice.tone, NoticeTone::Warning);
+            assert!(notice.text.contains("Collected locally") && notice.text.contains("refresh"));
+            assert!(store.library.is_local_library_key(&item.id));
+        });
     }
 }
