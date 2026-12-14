@@ -97,6 +97,7 @@ export const CMD = {
   toggleLaunchpadUpvote: 'toggle_launchpad_upvote',
   toggleLaunchpadCommentUpvote: 'toggle_launchpad_comment_upvote',
   toggleLaunchpadReaction: 'toggle_launchpad_reaction',
+  buildLaunchpadIssueUrl: 'build_launchpad_issue_url',
   preflightLaunchpadSubmission: 'preflight_launchpad_submission',
   getAffinityProfileSummary: 'get_affinity_profile_summary',
   getFeaturedPage: 'get_featured_page',
@@ -311,6 +312,7 @@ export const tauriApi = {
   toggleLaunchpadUpvote: launchpadApi.toggleLaunchpadUpvote,
   toggleLaunchpadCommentUpvote: launchpadApi.toggleLaunchpadCommentUpvote,
   toggleLaunchpadReaction: launchpadApi.toggleLaunchpadReaction,
+  buildLaunchpadIssueUrl: launchpadApi.buildLaunchpadIssueUrl,
   preflightLaunchpadSubmission: launchpadApi.preflightLaunchpadSubmission,
 
   // Diagnostics / Logs

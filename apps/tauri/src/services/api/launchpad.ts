@@ -1,3 +1,5 @@
+import { getLaunchpadSubmitIssueUrl } from '../../config/projectConfig';
+import type { LaunchpadSubmitFormInput } from '../../utils/launchpadSubmit';
 import type {
   LaunchpadDiscussionComment,
   LaunchpadDiscussionDetail,
@@ -134,5 +136,24 @@ export async function preflightLaunchpadSubmission(
   return tauriInvoke<LaunchpadPreflightResult>(CMD.preflightLaunchpadSubmission, {
     repoUrl,
     ...(cleanIcon ? { customIconUrl: cleanIcon } : {}),
+  });
+}
+
+/** 只在确认时调用；原始表单与匹配的预检快照交由核心校验并生成链接。 */
+export async function buildLaunchpadIssueUrl(
+  baseIssueUrl: string | undefined,
+  form: LaunchpadSubmitFormInput,
+  preflight: Pick<LaunchpadPreflightResult, 'ok' | 'owner' | 'repo' | 'forge_host' | 'resolved_icon_url'>,
+): Promise<string> {
+  return tauriInvoke<string>(CMD.buildLaunchpadIssueUrl, {
+    baseIssueUrl: baseIssueUrl?.trim() || getLaunchpadSubmitIssueUrl(),
+    form: { ...form, makerNoteEn: form.makerNoteEn ?? '', customIconUrl: form.customIconUrl ?? '' },
+    target: {
+      ok: preflight.ok,
+      forgeHost: preflight.forge_host,
+      owner: preflight.owner,
+      repo: preflight.repo,
+      resolvedIconUrl: preflight.resolved_icon_url,
+    },
   });
 }

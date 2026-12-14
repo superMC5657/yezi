@@ -5,6 +5,7 @@ import * as clientModule from './client';
 import * as catalog from './catalog';
 import * as installer from './installer';
 import * as launchpad from './launchpad';
+import issue from '../../../../../tests/fixtures/launchpad-submission.json';
 import * as settings from './settings';
 import * as social from './social';
 
@@ -357,6 +358,15 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(launchpad.preflightLaunchpadSubmission('o/r'));
     await swallow(launchpad.preflightLaunchpadSubmission('o/r', 'https://example.com/icon.png'));
 
+    const form = { ...issue.form, category: 'ops', launchTier: 'spotlight-14d' } as const;
+    await swallow(launchpad.buildLaunchpadIssueUrl(issue.baseIssueUrl, form, {
+      ok: issue.target.ok,
+      forge_host: issue.target.forgeHost,
+      owner: issue.target.owner,
+      repo: issue.target.repo,
+      resolved_icon_url: issue.target.resolvedIconUrl,
+    }));
+
     expect(captured.map((c) => c.cmd)).toEqual([
       'get_launchpad_feed',
       'sync_launchpad_discussions',
@@ -368,6 +378,7 @@ describe('ipc args naming (camelCase)', () => {
       'toggle_launchpad_reaction',
       'preflight_launchpad_submission',
       'preflight_launchpad_submission',
+      'build_launchpad_issue_url',
     ]);
     expect(captured[0].args).toEqual({ forceRefresh: true });
     expect(captured[1].args).toEqual({ forceRefresh: true });
@@ -385,6 +396,7 @@ describe('ipc args naming (camelCase)', () => {
     });
     expect(captured[8].args).toEqual({ repoUrl: 'o/r' });
     expect(captured[9].args).toEqual({ repoUrl: 'o/r', customIconUrl: 'https://example.com/icon.png' });
+    expect(captured[10].args).toEqual({ baseIssueUrl: issue.baseIssueUrl, form: issue.form, target: issue.target });
     expectAllCamel();
   });
 

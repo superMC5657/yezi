@@ -885,13 +885,9 @@ mod tests {
             let card = cx.new(|_| Card {
                 entry: build_preview_launchpad_entry(
                     &LaunchpadSubmitForm {
-                        repo_url: "",
-                        app_name: "Demo",
-                        category: Default::default(),
-                        maker_note: "Example",
-                        maker_note_en: "",
-                        launch_tier: Default::default(),
-                        custom_icon_url: "",
+                        app_name: "Demo".into(),
+                        maker_note: "Example".into(),
+                        ..Default::default()
                     },
                     None,
                     None,

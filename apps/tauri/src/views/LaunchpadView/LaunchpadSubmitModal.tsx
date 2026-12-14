@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -17,9 +17,7 @@ import { LaunchpadCard } from './LaunchpadCard';
 import {
   LAUNCHPAD_CATEGORIES,
   MAKER_NOTE_MAX_LENGTH,
-  buildLaunchpadIssueUrl,
   buildPreviewLaunchpadEntry,
-  resolveIssueRepoUrl,
   validateCustomIconUrl,
   validateMakerNote,
   validateMakerNoteEn,
@@ -38,10 +36,6 @@ interface LaunchpadSubmitModalProps {
 }
 
 type FieldKey = 'repoUrl' | 'appName' | 'makerNote' | 'makerNoteEn' | 'customIconUrl';
-
-function buildPreflightKey(repoUrl: string, customIconUrl: string): string {
-  return `${repoUrl.trim()}||${customIconUrl.trim()}`;
-}
 
 export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   submitIssueUrl,
@@ -83,9 +77,30 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   });
   const [checking, setChecking] = useState(false);
   const [preflight, setPreflight] = useState<LaunchpadPreflightResult | null>(null);
-  const [checkedKey, setCheckedKey] = useState('');
+  const [isStalePreflight, setStalePreflight] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
+  const revision = useRef(0);
+  useEffect(() => () => {
+    reqSeqRef.current++;
+    revision.current++;
+  }, []);
+
+  const invalidatePreflight = () => {
+    reqSeqRef.current++;
+    if (preflight || checking) setStalePreflight(true);
+    setChecking(false);
+    setPreflight(null);
+    setPreflightError(null);
+    setSubmitError(null);
+  };
+
+  const changeRepo = (value: string) => {
+    if (value.trim() !== repoUrl.trim()) invalidatePreflight();
+    setRepoUrl(value);
+  };
 
   const repoInputRef = useRef<HTMLInputElement | null>(null);
   const appNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -123,14 +138,10 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     Boolean(noteEnError);
   const showIconError = touched.customIconUrl && Boolean(customIconError);
 
-  const currentKey = buildPreflightKey(repoUrl, customIconUrl);
-  const preflightMatchesCurrent = preflight !== null && checkedKey === currentKey;
-  const isPreflightPass = preflightMatchesCurrent && Boolean(preflight?.ok);
-  const isStalePreflight = preflight !== null && checkedKey !== currentKey;
-
   const canSubmit =
     !checking &&
-    isPreflightPass &&
+    !submitting &&
+    preflight?.ok === true &&
     !repoError &&
     !appNameError &&
     noteValidation.ok &&
@@ -142,6 +153,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   };
 
   const handleRunPreflight = async () => {
+    if (checking || submitting) return;
     markTouched('repoUrl');
     if (customIconUrl.trim()) markTouched('customIconUrl');
     if (repoError) {
@@ -156,7 +168,9 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     const reqId = ++reqSeqRef.current;
     const targetRepo = repoUrl.trim();
     const targetIcon = customIconUrl.trim();
-    const runKey = buildPreflightKey(targetRepo, targetIcon);
+    setPreflight(null);
+    setStalePreflight(false);
+    setSubmitError(null);
     setChecking(true);
     setPreflightError(null);
 
@@ -167,7 +181,6 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
       );
       if (reqSeqRef.current !== reqId) return;
       setPreflight(res);
-      setCheckedKey(runKey);
       if (res.repo_name) {
         setAppName((prev) => (prev.trim() ? prev : res.repo_name));
       }
@@ -181,36 +194,16 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     }
   };
 
+  const form = useMemo(
+    () => ({ repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl }),
+    [repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl],
+  );
   const previewEntry = useMemo(
-    () =>
-      buildPreviewLaunchpadEntry(
-        {
-          repoUrl: resolveIssueRepoUrl(repoUrl, preflightMatchesCurrent ? preflight : null),
-          appName,
-          category,
-          makerNote,
-          makerNoteEn,
-          launchTier,
-          customIconUrl,
-        },
-        preflightMatchesCurrent ? preflight : null,
-        oauthUser,
-      ),
-    [
-      repoUrl,
-      appName,
-      category,
-      makerNote,
-      makerNoteEn,
-      launchTier,
-      customIconUrl,
-      preflightMatchesCurrent,
-      preflight,
-      oauthUser,
-    ],
+    () => buildPreviewLaunchpadEntry(form, preflight, oauthUser),
+    [form, preflight, oauthUser],
   );
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setTouched({
       repoUrl: true,
@@ -239,22 +232,23 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
       iconInputRef.current?.focus();
       return;
     }
-    if (!isPreflightPass || !preflight) {
-      return;
-    }
+    if (!canSubmit || !preflight) return;
 
-    const effectiveIcon = preflight.resolved_icon_url || '';
-    const issueUrl = buildLaunchpadIssueUrl(submitIssueUrl, {
-      repoUrl: resolveIssueRepoUrl(repoUrl, preflight),
-      appName: appName.trim() || preflight.repo_name || preflight.repo,
-      category,
-      makerNote: noteValidation.sanitized,
-      makerNoteEn: noteEnValidation.sanitized,
-      launchTier,
-      customIconUrl: effectiveIcon,
-    });
-    void tauriApi.openUrl(issueUrl);
-    onClose();
+    const version = revision.current;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const url = await tauriApi.buildLaunchpadIssueUrl(submitIssueUrl, form, preflight);
+      if (version !== revision.current) return;
+      await tauriApi.openUrl(url);
+      if (version === revision.current) onClose();
+    } catch (error) {
+      if (version === revision.current) {
+        setSubmitError(t('pending.pr.open_failed', { message: String(error) }));
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const categoryOptions = useMemo(
@@ -295,7 +289,12 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
         closeLabel={t('launchpad.close')}
       />
 
-      <form className="launchpad-submit-form-shell" onSubmit={handleSubmit} noValidate>
+      <form
+        className="launchpad-submit-form-shell"
+        onSubmit={handleSubmit}
+        onChangeCapture={() => { revision.current++; setSubmitError(null); }}
+        noValidate
+      >
         <div className="launchpad-submit-body modal-scroll-area">
           <div className="launchpad-submit-col">
             <div className="launchpad-field">
@@ -310,7 +309,8 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                     className="btn-fluent btn-secondary btn-sm"
                     data-testid="launchpad-wizard-fill-login"
                     onClick={() => {
-                      setRepoUrl(`@${loggedInLogin}/`);
+                      revision.current++;
+                      changeRepo(`@${loggedInLogin}/`);
                       repoInputRef.current?.focus();
                     }}
                   >
@@ -328,7 +328,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                 type="text"
                 className="launchpad-input"
                 value={repoUrl}
-                onChange={(e) => setRepoUrl(e.target.value)}
+                onChange={(e) => changeRepo(e.target.value)}
                 onBlur={() => markTouched('repoUrl')}
                 placeholder={t('launchpad.wizard.repo_placeholder')}
                 autoCorrect="off"
@@ -475,7 +475,10 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                 type="url"
                 className="launchpad-input"
                 value={customIconUrl}
-                onChange={(e) => setCustomIconUrl(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value.trim() !== customIconUrl.trim()) invalidatePreflight();
+                  setCustomIconUrl(e.target.value);
+                }}
                 onBlur={() => markTouched('customIconUrl')}
                 placeholder={t('launchpad.wizard.custom_icon_placeholder')}
                 autoCorrect="off"
@@ -501,7 +504,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                   type="button"
                   className="btn-fluent btn-secondary btn-compact"
                   data-testid="launchpad-preflight-run"
-                  disabled={checking}
+                  disabled={checking || submitting}
                   onClick={() => void handleRunPreflight()}
                 >
                   {checking ? (
@@ -523,6 +526,8 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                   <span>{t('launchpad.wizard.rerun_hint')}</span>
                 </div>
               )}
+
+              {submitError && <div className="launchpad-preflight-item is-fail" role="alert">{submitError}</div>}
 
               {preflightError && (
                 <div className="launchpad-preflight-item is-fail" role="alert">
@@ -579,7 +584,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
 
         <div className="modal-footer">
           <span className="modal-footer-note">
-            {preflightMatchesCurrent && !preflight?.ok ? t('launchpad.wizard.err_preflight_failed') : ''}
+            {preflight && !preflight.ok ? t('launchpad.wizard.err_preflight_failed') : ''}
           </span>
           <div className="modal-footer-actions">
             <button

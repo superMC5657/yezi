@@ -7,6 +7,7 @@ pub mod feed;
 pub use yezi_model::launchpad_models as models;
 pub mod preflight;
 pub mod pulse;
+pub mod submission;
 
 pub use models::{
     LaunchpadDiscussionAuthor, LaunchpadDiscussionComment, LaunchpadDiscussionDetail,

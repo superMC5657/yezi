@@ -11,6 +11,14 @@ import type {
   LaunchpadUpvoteResult,
 } from '../../types';
 import { canonicalAppId } from '../../services/normalizeId';
+import {
+  validateCustomIconUrl,
+  validateMakerNote,
+  validateMakerNoteEn,
+  type LaunchpadCategoryKey,
+  type LaunchpadSubmitFormInput,
+} from '../../utils/launchpadSubmit';
+import type { LaunchpadTier } from '../../types';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoStore } from '../demoState';
 import { argNum, argStr, DAY_SECS, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
@@ -527,7 +535,7 @@ export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPref
   const alreadyInLaunchpad = allSeeds().some((s) => s.id.toLowerCase() === parsed.canonicalId);
   const badLicense = /non-osi|proprietary|no-license|busl/.test(lowerRepo);
   const noRelease = /no-release|source-only/.test(lowerRepo);
-  const invalidCustomIcon = customIconUrl !== '' && (!/^https:\/\/\S+$/i.test(customIconUrl) || /\s/.test(customIconUrl));
+  const invalidCustomIcon = !validateCustomIconUrl(customIconUrl).ok;
 
   const license = badLicense ? 'NOASSERTION' : 'MIT';
   const platforms = noRelease ? [] : ['windows', 'macos', 'linux'];
@@ -574,4 +582,65 @@ export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPref
           : { key: 'icon', status: 'warn', detail: '将使用默认首字母图标，建议补充图标直链或仓库 logo' },
     ],
   };
+}
+
+/** 与 `yezi-launchpad/.github/ISSUE_TEMPLATE/submit-launchpad.yml` 完全一致的分类下拉原文。 */
+const LAUNCHPAD_ISSUE_CATEGORY_OPTIONS: Readonly<Record<LaunchpadCategoryKey, string>> = {
+  dev: 'dev — 开发编程 / Developer tools',
+  system: 'system — 系统实用 / System utilities',
+  network: 'network — 网络工具 / Networking',
+  media: 'media — 影音播放 / Media',
+  security: 'security — 安全加密 / Security',
+  graphics: 'graphics — 图形创作 / Graphics',
+  office: 'office — 办公协同 / Productivity',
+  reading: 'reading — 阅读学习 / Reading',
+  ops: 'ops — 运维部署 / DevOps',
+  games: 'games — 休闲游戏 / Games',
+};
+
+/** 与 `submit-launchpad.yml` `launch_tier` 下拉项完全一致。 */
+const LAUNCHPAD_ISSUE_TIER_OPTIONS: Readonly<Record<LaunchpadTier, string>> = {
+  free: 'free — 免费加入「最新上架」新品池 / Free listing in Recent Launches',
+  'spotlight-7d': 'spotlight-7d — 申请顶部「置顶推荐」7 天赞助位 / Spotlight for 7 days',
+  'spotlight-14d': 'spotlight-14d — 申请顶部「置顶推荐」14 天赞助位 / Spotlight for 14 days',
+  'spotlight-30d': 'spotlight-30d — 申请顶部「置顶推荐」30 天赞助位 / Spotlight for 30 days',
+};
+
+/** Demo 无 Rust 宿主；按相同的预检快照模拟纯链接构造，不调用浏览器。 */
+export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
+  warnUnknownArgs(['baseIssueUrl', 'form', 'target'], a, 'build_launchpad_issue_url');
+  const form = a.form as LaunchpadSubmitFormInput;
+  const target = a.target as {
+    ok: boolean;
+    forgeHost: string;
+    owner: string;
+    repo: string;
+    resolvedIconUrl: string;
+  };
+  if (!target.ok || !target.owner.trim() || !target.repo.trim()) throw new Error('preflight_required');
+  const name = form.appName.trim();
+  const note = validateMakerNote(form.makerNote);
+  const en = validateMakerNoteEn(form.makerNoteEn);
+  const icon = validateCustomIconUrl(target.resolvedIconUrl);
+  const category = LAUNCHPAD_ISSUE_CATEGORY_OPTIONS[form.category];
+  const tier = LAUNCHPAD_ISSUE_TIER_OPTIONS[form.launchTier];
+  if (!form.repoUrl.trim() || !name || !category || !tier || !note.ok || !en.ok ||
+      !validateCustomIconUrl(form.customIconUrl).ok || !icon.ok) {
+    throw new Error('invalid_submission');
+  }
+  const url = new URL(argStr(a, 'baseIssueUrl'));
+  if (!/^https?:$/.test(url.protocol)) throw new Error('invalid_issue_url');
+  const params = url.searchParams;
+  if (!params.has('template')) params.set('template', 'submit-launchpad.yml');
+  params.set('title', '[Launchpad] ' + name);
+  params.set('repo_url', 'https://' + (target.forgeHost || 'github.com') + '/' + target.owner + '/' + target.repo);
+  params.set('app_name', name);
+  params.set('category', category);
+  params.set('maker_note', note.sanitized);
+  params.set('launch_tier', tier);
+  if (en.sanitized) params.set('maker_note_en', en.sanitized);
+  else params.delete('maker_note_en');
+  if (icon.clean) params.set('custom_icon_url', icon.clean);
+  else params.delete('custom_icon_url');
+  return url.toString();
 }

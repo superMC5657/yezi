@@ -791,6 +791,15 @@ pub async fn toggle_launchpad_reaction(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn build_launchpad_issue_url(
+    base_issue_url: Option<String>,
+    form: yezi_core::launchpad::submission::LaunchpadSubmitForm,
+    target: yezi_core::launchpad::submission::LaunchpadIssueTarget,
+) -> AppResult<String> {
+    services::build_launchpad_issue_url(base_issue_url.as_deref(), &form, &target)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn preflight_launchpad_submission(
     rt: Rt<'_>,
     repo_url: String,

@@ -1,10 +1,10 @@
+import fixture from '../../../../tests/fixtures/launchpad-submission.json';
+import { handleBuildLaunchpadIssueUrl } from '../demo/handlers/launchpad';
 import { describe, expect, it } from 'vitest';
 import {
-  buildLaunchpadIssueUrl,
   buildPreviewLaunchpadEntry,
   LAUNCHPAD_CATEGORIES,
   LAUNCHPAD_TIERS,
-  resolveIssueRepoUrl,
   validateCustomIconUrl,
   validateMakerNote,
   validateMakerNoteEn,
@@ -56,7 +56,7 @@ describe('launchpadSubmit helpers', () => {
     expect(validateMakerNoteEn('x'.repeat(141))).toMatchObject({ ok: false, error: 'too_long' });
   });
 
-  it('rejects non-https custom icon URLs and resolves repository URL', () => {
+  it('rejects non-https custom icon URLs', () => {
     expect(validateCustomIconUrl('')).toMatchObject({ ok: true, clean: '' });
     expect(validateCustomIconUrl('https://example.com/icon.png')).toMatchObject({ ok: true });
     expect(validateCustomIconUrl('http://example.com/icon.png')).toMatchObject({
@@ -67,11 +67,6 @@ describe('launchpadSubmit helpers', () => {
       ok: false,
       error: 'invalid_https',
     });
-
-    expect(resolveIssueRepoUrl('@acme/hyper-term', PASS_PREFLIGHT)).toBe(
-      'https://github.com/acme/hyper-term',
-    );
-    expect(resolveIssueRepoUrl('acme/hyper-term')).toBe('https://github.com/acme/hyper-term');
   });
 
   it('aligns categories and tiers and encodes submit-launchpad.yml Issue Form URL', () => {
@@ -89,9 +84,9 @@ describe('launchpadSubmit helpers', () => {
     ]);
     expect(LAUNCHPAD_TIERS).toEqual(['free', 'spotlight-7d', 'spotlight-14d', 'spotlight-30d']);
 
-    const urlStr = buildLaunchpadIssueUrl(
-      'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml&source=yezi',
-      {
+    const urlStr = handleBuildLaunchpadIssueUrl({
+      baseIssueUrl: 'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml&source=yezi',
+      form: {
         repoUrl: 'https://github.com/acme/hyper-term',
         appName: 'HyperTerm',
         category: 'dev',
@@ -100,7 +95,11 @@ describe('launchpadSubmit helpers', () => {
         launchTier: 'spotlight-7d',
         customIconUrl: 'https://example.com/logo.png',
       },
-    );
+      target: {
+        ok: true, forgeHost: 'github.com', owner: 'acme', repo: 'hyper-term',
+        resolvedIconUrl: 'https://example.com/logo.png',
+      },
+    });
     const parsed = new URL(urlStr);
     expect(parsed.origin + parsed.pathname).toBe(
       'https://github.com/superMC5657/yezi-launchpad/issues/new',
@@ -116,6 +115,25 @@ describe('launchpadSubmit helpers', () => {
     expect(parsed.searchParams.get('launch_tier')).toMatch(/^spotlight-7d\b/);
     expect(parsed.searchParams.get('custom_icon_url')).toBe('https://example.com/logo.png');
     expect(parsed.searchParams.has('homepage')).toBe(false);
+  });
+
+  it('matches the shared native Issue fixture and rejects invalid raw values', () => {
+    const { form, target, baseIssueUrl, query } = fixture;
+    const args = { baseIssueUrl, form, target };
+    const url = new URL(handleBuildLaunchpadIssueUrl(args));
+    expect(url.hash).toBe('#submit');
+    expect(Object.fromEntries(
+      [...url.searchParams.keys()].map((key) => [key, url.searchParams.getAll(key)]),
+    )).toEqual(query);
+    expect(() => handleBuildLaunchpadIssueUrl({
+      ...args, form: { ...form, makerNote: '🍃'.repeat(140) },
+    })).not.toThrow();
+    for (const invalid of [
+      { makerNote: '🍃'.repeat(141) }, { makerNote: 'a\r\nb' }, { makerNoteEn: 'a\r\nb' },
+      { customIconUrl: 'http://invalid.test/icon.png' },
+    ]) {
+      expect(() => handleBuildLaunchpadIssueUrl({ ...args, form: { ...form, ...invalid } })).toThrow();
+    }
   });
 
   it('builds LaunchpadEntry preview reflecting tier pin state and preflight resolved icon', () => {

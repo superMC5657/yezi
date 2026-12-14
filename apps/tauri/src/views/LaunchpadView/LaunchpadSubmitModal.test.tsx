@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import fixture from '../../../../../tests/fixtures/launchpad-submission.json';
 import i18n from '../../i18n';
+import * as client from '../../services/api/client';
+import { handleBuildLaunchpadIssueUrl } from '../../demo/handlers/launchpad';
 import type { LaunchpadPreflightResult, OAuthUser } from '../../types';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
 const api = vi.hoisted(() => ({
   preflightLaunchpadSubmission: vi.fn(),
-  openUrl: vi.fn(async (_url: string) => undefined),
+  openUrl: vi.fn(async (_url: string): Promise<void | null> => undefined),
 }));
 
 vi.mock('../../services/api', async (importOriginal) => {
@@ -71,10 +74,15 @@ const USER: OAuthUser = {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  api.preflightLaunchpadSubmission.mockReset();
+  vi.spyOn(client, 'tauriInvoke').mockImplementation(async (cmd, args = {}) => {
+    if (cmd !== 'build_launchpad_issue_url') throw new Error('unexpected: ' + cmd);
+    return handleBuildLaunchpadIssueUrl(args) as never;
+  });
   await i18n.changeLanguage('zh-CN');
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('LaunchpadSubmitModal', () => {
   it('runs preflight, updates live LaunchpadCard preview, and opens pre-filled issue URL when passed', async () => {
@@ -129,7 +137,7 @@ describe('LaunchpadSubmitModal', () => {
 
     expect(submitBtn.disabled).toBe(false);
 
-    fireEvent.click(submitBtn);
+    await act(async () => { fireEvent.click(submitBtn); });
     expect(api.openUrl).toHaveBeenCalledTimes(1);
     const openedUrl = new URL(api.openUrl.mock.calls[0][0]);
     expect(openedUrl.searchParams.get('template')).toBe('submit-launchpad.yml');
@@ -207,7 +215,7 @@ describe('LaunchpadSubmitModal', () => {
 
     const submitBtn = screen.getByTestId('launchpad-submit-confirm') as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(false);
-    fireEvent.click(submitBtn);
+    await act(async () => { fireEvent.click(submitBtn); });
 
     expect(api.openUrl).toHaveBeenCalledTimes(1);
     const openedUrl = new URL(api.openUrl.mock.calls[0][0]);
@@ -235,5 +243,126 @@ describe('LaunchpadSubmitModal', () => {
     });
 
     expect(nameInput.value).toBe('My Custom Name');
+  });
+});
+
+describe('Launchpad submission lifecycle', () => {
+  function wizard() {
+    const onClose = vi.fn();
+    const { unmount } = render(<LaunchpadSubmitModal onClose={onClose} />);
+    const repo = screen.getByLabelText(/开源仓库地址/);
+    const run = screen.getByTestId('launchpad-preflight-run');
+    const submit = screen.getByTestId('launchpad-submit-confirm') as HTMLButtonElement;
+    const name = screen.getByLabelText(/应用名称/) as HTMLInputElement;
+    const note = screen.getByLabelText(/一句话自荐语/) as HTMLTextAreaElement;
+    fireEvent.change(repo, { target: { value: 'acme/hyper-term' } });
+    fireEvent.change(note, { target: { value: '开源 + 工具 & 中文' } });
+    return { onClose, unmount, repo, run, submit, name, note };
+  }
+
+  it('passes the original form plus resolved provider metadata and accepts Demo null', async () => {
+    const { baseIssueUrl, form, target, query } = fixture;
+    const onClose = vi.fn();
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce({
+      ...PASS_RESULT,
+      forge: 'codeberg',
+      forge_host: target.forgeHost,
+      owner: target.owner,
+      repo: target.repo,
+      canonical_id: 'codeberg:acme/demo',
+      resolved_icon_url: target.resolvedIconUrl,
+    });
+    api.openUrl.mockResolvedValueOnce(null);
+    render(<LaunchpadSubmitModal submitIssueUrl={baseIssueUrl} onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText(/开源仓库地址/), { target: { value: form.repoUrl } });
+    fireEvent.change(screen.getByLabelText(/应用名称/), { target: { value: form.appName } });
+    fireEvent.change(screen.getByLabelText(/一句话自荐语/), { target: { value: form.makerNote } });
+    fireEvent.change(screen.getByLabelText(/功能分类/), { target: { value: form.category } });
+    fireEvent.change(screen.getByLabelText(/上架档位/), { target: { value: form.launchTier } });
+    fireEvent.change(screen.getByLabelText(/自定义图标/), { target: { value: form.customIconUrl } });
+    await act(async () => { fireEvent.click(screen.getByTestId('launchpad-preflight-run')); });
+    expect(api.preflightLaunchpadSubmission).toHaveBeenCalledWith(form.repoUrl, form.customIconUrl);
+    await act(async () => { fireEvent.click(screen.getByTestId('launchpad-submit-confirm')); });
+    expect(client.tauriInvoke).toHaveBeenCalledWith('build_launchpad_issue_url', {
+      baseIssueUrl, form: { ...form, makerNoteEn: '' }, target,
+    });
+    const url = new URL(api.openUrl.mock.calls[0][0]);
+    for (const [key, values] of Object.entries(query)) expect(url.searchParams.getAll(key)).toEqual(values);
+    expect(url.hash).toBe('#submit');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a successful result before a same-key retry even when IPC rejects', async () => {
+    api.preflightLaunchpadSubmission
+      .mockResolvedValueOnce(PASS_RESULT)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(PASS_RESULT);
+    const { run, submit } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(run);
+    expect(screen.queryByTestId('launchpad-preflight-checks')).toBeNull();
+    await screen.findByText(/offline/);
+    expect(submit.disabled).toBe(true);
+    expect(screen.queryByTestId('launchpad-card-acme/hyper-term')).toBeNull();
+    expect(api.openUrl).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(run); });
+    expect(submit.disabled).toBe(false);
+    expect(screen.queryByText(/offline/)).toBeNull();
+  });
+
+  it('ignores late A after switching to B and requires a fresh check on return', async () => {
+    let finish!: (result: LaunchpadPreflightResult) => void;
+    api.preflightLaunchpadSubmission.mockImplementationOnce(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    const { run, submit, repo, name } = wizard();
+    fireEvent.click(run);
+    fireEvent.change(repo, { target: { value: 'cb:acme/b' } });
+    await act(async () => { finish(PASS_RESULT); });
+    expect(name.value).toBe('');
+    expect(screen.queryByTestId('launchpad-preflight-checks')).toBeNull();
+    fireEvent.change(repo, { target: { value: 'acme/hyper-term' } });
+    expect(submit.disabled).toBe(true);
+    expect(api.openUrl).not.toHaveBeenCalled();
+  });
+
+  it('waits for the opener and retries without losing the form or rechecking', async () => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce(PASS_RESULT);
+    let rejectOpen!: (err: Error) => void;
+    api.openUrl.mockImplementationOnce(() => new Promise((_, reject) => { rejectOpen = reject; }));
+    const { run, submit, note, name, onClose } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    expect(client.tauriInvoke).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(submit); });
+    expect(submit.disabled).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { rejectOpen(new Error('opener denied')); });
+    expect(screen.getByRole('alert').textContent).toContain('opener denied');
+    expect(submit.disabled).toBe(false);
+    expect(name.value).toBe('HyperTerm');
+    expect(note.value).toBe('开源 + 工具 & 中文');
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(submit); });
+    expect(api.openUrl).toHaveBeenCalledTimes(2);
+    expect(api.openUrl.mock.calls[1]).toEqual(api.openUrl.mock.calls[0]);
+    expect(api.preflightLaunchpadSubmission).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['edit', 'unmount'])('drops an in-flight Issue link after %s', async (action) => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce(PASS_RESULT);
+    const { run, submit, name, onClose, unmount } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    let finish!: (url: string) => void;
+    vi.mocked(client.tauriInvoke).mockImplementationOnce(() => new Promise<string>((resolve) => {
+      finish = resolve;
+    }));
+    fireEvent.click(submit);
+    if (action === 'edit') fireEvent.change(name, { target: { value: 'New' } });
+    else unmount();
+    await act(async () => { finish('https://github.com/stale'); });
+    expect(api.openUrl).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
