@@ -875,6 +875,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-watch-{}", app_id)))
+                .debug_selector(|| format!("watch-{app_id}"))
                 .size(theme.space(24.0))
                 .flex_shrink_0()
                 .flex()
@@ -1147,11 +1148,12 @@ impl RenderOnce for AppCard {
                         .items_center()
                         .gap(px(10.0))
                         .min_w_0()
+                        .flex_wrap()
                         .child(icon_el)
                         .child(
                             v_flex()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(theme.control(40.))
                                 .gap(px(2.0))
                                 .child(
                                     h_flex()
@@ -1160,6 +1162,9 @@ impl RenderOnce for AppCard {
                                         .min_w_0()
                                         .child(
                                             div()
+                                                .debug_selector(|| {
+                                                    format!("featured-name-{app_id}")
+                                                })
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_color(palette.text_primary)
@@ -1182,8 +1187,16 @@ impl RenderOnce for AppCard {
                                         }),
                                 ),
                         )
-                        .when_some(watch_btn, |this, wb| this.child(wb))
-                        .when_some(fav_btn, |this, fb| this.child(fb)),
+                        .when(watch_btn.is_some() || fav_btn.is_some(), |this| {
+                            this.child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .gap(px(10.))
+                                    .ml_auto()
+                                    .when_some(watch_btn, |this, wb| this.child(wb))
+                                    .when_some(fav_btn, |this, fb| this.child(fb)),
+                            )
+                        }),
                 )
                 .child(
                     div()

@@ -103,8 +103,10 @@ impl SearchResultsView {
             self.last_pull_at = None;
             if let Some(shell) = crate::views::ViewShell::try_global(cx) {
                 shell.update(cx, |v, cx| {
-                    v.set_scroll_y(0.);
-                    cx.notify();
+                    if v.memory().active_key() == (ViewType::Home, true) {
+                        v.set_scroll_y(0.);
+                        cx.notify();
+                    }
                 });
             }
             Self::kick_pending_local_search(&store, cx);

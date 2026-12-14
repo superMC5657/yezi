@@ -104,7 +104,54 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
         modal.update(cx, |m, cx| {
             m.apply_detail(sample_discussion(false), cx);
             assert!(m.can_write(cx));
+            let mut page = sample_discussion(false);
+            let comment = |id: &str| LaunchpadDiscussionComment {
+                id: id.into(),
+                body: format!("body {id}"),
+                ..page.comments[0].clone()
+            };
+            let mut next = comment("C_2");
+            let mut reply = comment("R_1");
+            reply.replies.push(comment("R_2"));
+            next.replies.push(reply);
+            let created = comment("R_3");
+            page.comments = vec![next];
+            m.update_content(DiscussionUpdate::Append(page), cx);
+            m.update_content(DiscussionUpdate::Created(Some("C_2".into()), created), cx);
+            for id in ["C_2", "R_1", "R_2", "R_3"] {
+                assert!(m.documents[id].matches(&format!("body {id}")));
+            }
+            assert_eq!(m.detail.as_ref().unwrap().comments[1].replies.len(), 2);
         });
+    });
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| {
+            m.composer_input
+                .update(cx, |input, cx| input.set_value("private draft", window, cx));
+            m.draft_text = "private draft".into();
+            m.reply_to = Some(ReplyTarget {
+                thread_id: "C_1".into(),
+                target_login: "maker".into(),
+            });
+            m.upvoting_topic = true;
+            m.sending_comment = true;
+            m.voting_comments.insert("C_1".into());
+            m.reacting_subjects.insert("D_1".into());
+            m.open_reaction_for = Some("C_1".into());
+        });
+        store.update(cx, |s, cx| {
+            s.library.oauth_user.as_mut().unwrap().login = "bob".into();
+            cx.emit(crate::stores::AppEvent::OAuthChanged);
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        let m = modal.read(cx);
+        assert!(m.composer_input.read(cx).value().is_empty());
+        assert!(m.draft_text.is_empty() && m.reply_to.is_none());
+        assert!(!m.upvoting_topic && !m.sending_comment);
+        assert!(m.voting_comments.is_empty() && m.reacting_subjects.is_empty());
+        assert!(m.open_reaction_for.is_none() && m.detail.is_none() && m.documents.is_empty());
     });
 }
 

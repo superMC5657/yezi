@@ -37,6 +37,12 @@ mod tests;
 
 use model::*;
 
+enum DiscussionUpdate {
+    Replace(LaunchpadDiscussionDetail),
+    Append(LaunchpadDiscussionDetail),
+    Created(Option<String>, LaunchpadDiscussionComment),
+}
+
 pub struct LaunchpadDiscussionModal {
     app_store: Entity<AppStore>,
     discussion_repo: String,
@@ -92,14 +98,22 @@ impl LaunchpadDiscussionModal {
             },
         );
         let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
-        let account = cx.subscribe(
+        let account = cx.subscribe_in(
             &app_store,
-            |this, _, event: &crate::stores::AppEvent, cx| {
+            window,
+            |this, _, event: &crate::stores::AppEvent, window, cx| {
                 if matches!(event, crate::stores::AppEvent::OAuthChanged) {
                     this.req_seq += 1;
                     this.detail = None;
                     this.documents.clear();
-                    this.loading_more = false;
+                    this.reset_pending_actions();
+                    this.loading = false;
+                    this.refreshing = false;
+                    this.error = None;
+                    this.reply_to = None;
+                    this.draft_text.clear();
+                    this.composer_input
+                        .update(cx, |input, cx| input.set_value(String::new(), window, cx));
                     this.load_discussion(false, cx);
                     cx.notify();
                 }
@@ -144,11 +158,21 @@ impl LaunchpadDiscussionModal {
                 .is_some_and(|d| !d.auth_required_for_write && !d.locked)
     }
 
+    fn reset_pending_actions(&mut self) {
+        self.loading_more = false;
+        self.open_reaction_for = None;
+        self.voting_comments.clear();
+        self.reacting_subjects.clear();
+        self.upvoting_topic = false;
+        self.sending_comment = false;
+    }
+
     pub fn load_discussion(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
+        self.reset_pending_actions();
         self.req_seq += 1;
         let seq = self.req_seq;
         let repo = self.discussion_repo.clone();
@@ -188,50 +212,63 @@ impl LaunchpadDiscussionModal {
         .detach();
     }
 
-    fn remember_comment(&mut self, c: &LaunchpadDiscussionComment) {
-        self.documents.insert(c.id.clone(), c.body.clone().into());
-        for reply in &c.replies {
-            self.remember_comment(reply);
+    fn update_content(&mut self, update: DiscussionUpdate, cx: &mut Context<Self>) {
+        fn visit(comments: &[LaunchpadDiscussionComment], add: &mut impl FnMut(&str, &str)) {
+            for comment in comments {
+                add(&comment.id, &comment.body);
+                visit(&comment.replies, add);
+            }
+        }
+
+        let cache = AssetImageCache::try_global(cx);
+        let repo = self.markdown_repo_context();
+        let mut urls = HashSet::new();
+        if matches!(update, DiscussionUpdate::Replace(_)) {
+            self.documents.clear();
+        }
+        let mut add = |id: &str, body: &str| {
+            self.documents.insert(id.to_owned(), body.to_owned().into());
+            if cache.is_some() {
+                urls.extend(crate::components::extract_markdown_image_urls(
+                    body,
+                    Some(&repo),
+                ));
+            }
+        };
+        match update {
+            DiscussionUpdate::Replace(detail) => {
+                add(&detail.id, &detail.body);
+                visit(&detail.comments, &mut add);
+                self.detail = Some(detail);
+            }
+            DiscussionUpdate::Append(page) => {
+                let Some(cur) = self.detail.as_mut() else {
+                    return;
+                };
+                visit(&page.comments, &mut add);
+                cur.comments.extend(page.comments);
+                cur.has_next_page = page.has_next_page;
+                cur.end_cursor = page.end_cursor;
+            }
+            DiscussionUpdate::Created(parent, comment) => {
+                let Some(cur) = self.detail.as_mut() else {
+                    return;
+                };
+                visit(std::slice::from_ref(&comment), &mut add);
+                insert_created_comment(cur, parent.as_deref(), comment);
+            }
+        }
+        if let Some(cache) = cache.filter(|_| !urls.is_empty()) {
+            cache.update(cx, |c, cx| {
+                for url in urls {
+                    c.ensure_cached(&url, self.app_id.as_deref(), cx);
+                }
+            });
         }
     }
 
-    /// 注入讨论详情并预拉取文中/评论图片（供异步响应与单测复用）。
     pub fn apply_detail(&mut self, detail: LaunchpadDiscussionDetail, cx: &mut Context<Self>) {
-        if let Some(cache) = AssetImageCache::try_global(cx) {
-            let ctx = self.markdown_repo_context();
-            let mut urls = Vec::new();
-            urls.extend(crate::components::extract_markdown_image_urls(
-                &detail.body,
-                Some(&ctx),
-            ));
-            for c in &detail.comments {
-                urls.extend(crate::components::extract_markdown_image_urls(
-                    &c.body,
-                    Some(&ctx),
-                ));
-                for r in &c.replies {
-                    urls.extend(crate::components::extract_markdown_image_urls(
-                        &r.body,
-                        Some(&ctx),
-                    ));
-                }
-            }
-            if !urls.is_empty() {
-                let app_id_opt = self.app_id.clone();
-                cache.update(cx, |c, cx| {
-                    for u in urls {
-                        let _ = c.ensure_cached(&u, app_id_opt.as_deref(), cx);
-                    }
-                });
-            }
-        }
-        self.documents.clear();
-        self.documents
-            .insert(detail.id.clone(), detail.body.clone().into());
-        for comment in &detail.comments {
-            self.remember_comment(comment);
-        }
-        self.detail = Some(detail);
+        self.update_content(DiscussionUpdate::Replace(detail), cx);
         self.loading = false;
         self.refreshing = false;
         self.error = None;
@@ -287,14 +324,7 @@ impl LaunchpadDiscussionModal {
                 this.loading_more = false;
                 match res {
                     Ok(next_page) => {
-                        for comment in &next_page.comments {
-                            this.remember_comment(comment);
-                        }
-                        if let Some(cur) = this.detail.as_mut() {
-                            cur.comments.extend(next_page.comments);
-                            cur.has_next_page = next_page.has_next_page;
-                            cur.end_cursor = next_page.end_cursor;
-                        }
+                        this.update_content(DiscussionUpdate::Append(next_page), cx);
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
@@ -391,10 +421,10 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                this.voting_comments.remove(&comment_id);
                 if this.req_seq != seq {
                     return;
                 }
+                this.voting_comments.remove(&comment_id);
                 match res {
                     Ok(up) => {
                         if let Some(d) = this.detail.as_mut() {
@@ -451,10 +481,10 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                this.reacting_subjects.remove(&subject_id);
                 if this.req_seq != seq {
                     return;
                 }
+                this.reacting_subjects.remove(&subject_id);
                 match res {
                     Ok(groups) => {
                         if let Some(d) = this.detail.as_mut() {
@@ -510,17 +540,16 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                this.sending_comment = false;
                 if this.req_seq != seq {
-                    cx.notify();
                     return;
                 }
+                this.sending_comment = false;
                 match res {
                     Ok(created) => {
-                        this.remember_comment(&created);
-                        if let Some(d) = this.detail.as_mut() {
-                            insert_created_comment(d, reply_target_clone.as_deref(), created);
-                        }
+                        this.update_content(
+                            DiscussionUpdate::Created(reply_target_clone, created),
+                            cx,
+                        );
                         this.draft_text.clear();
                         this.reply_to = None;
                         let input = this.composer_input.clone();

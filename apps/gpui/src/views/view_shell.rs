@@ -33,21 +33,15 @@ struct PendingAnchor {
     retries_left: u8,
 }
 
-/// 「接近底部」状态门控：仅在由远及近跳变时派发一次，内容高度变化或切页时重新布防。
+/// 仅在进入触底区时派发一次。上方插入内容时锚点和滚动范围可能同步下移。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NearBottomGate {
     near_bottom: bool,
-    last_max_scroll: f32,
 }
 
 impl NearBottomGate {
     /// 输入当前滚动位置与最大滚动量，返回本次是否应派发 `ViewNearBottom`。
     pub fn observe(&mut self, current: f32, max_scroll: f32) -> bool {
-        // 行高复测、页脚加载状态等小幅尺寸变化不能让同一次触底重复请求。
-        if max_scroll - self.last_max_scroll > NEAR_BOTTOM_THRESHOLD {
-            self.near_bottom = false;
-        }
-        self.last_max_scroll = max_scroll;
         let near = max_scroll > 0.0 && (max_scroll - current) <= NEAR_BOTTOM_THRESHOLD;
         let fire = near && !self.near_bottom;
         self.near_bottom = near;
@@ -431,6 +425,17 @@ mod tests {
 
         // Returning from Home search restores Home featured offset (320.0).
         assert_eq!(mem.transition(ViewType::Home, false, 95.0), Some(320.0));
+    }
+
+    #[test]
+    fn regression_compensated_growth_stays_in_the_same_bottom_zone() {
+        let mut gate = NearBottomGate::default();
+        assert!(gate.observe(1900., 2000.));
+        // Twenty local rows inserted above the visible online results.
+        assert!(!gate.observe(3060., 3160.));
+        assert!(!gate.observe(3160., 3160.));
+        assert!(!gate.observe(3160., 4500.));
+        assert!(gate.observe(4400., 4500.));
     }
 
     #[test]
