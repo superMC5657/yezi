@@ -331,6 +331,7 @@
     "empty_title": "暂无收录草稿",
     "empty_desc": "暂存草稿，完善后可提交收录。",
     "pick_hint_title": "选择或新建草稿",
+    "filtered_draft": "当前草稿 {{id}} 不在所选平台的筛选结果中，仍可继续编辑。",
     "archived_badge": "已转正归档",
     "submitted_badge": "已提交",
     "submit_title": "收录申请提交",

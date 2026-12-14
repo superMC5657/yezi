@@ -299,6 +299,14 @@ impl PendingDraftForm {
             parse_identifiers_text(self.identifiers_input.read(cx).value().as_ref());
     }
 
+    #[cfg(test)]
+    pub(super) fn edit_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input(DraftField::Name)
+            .update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
+        self.sync_fields_from_inputs(cx);
+        cx.notify();
+    }
+
     fn input(&self, field: DraftField) -> &Entity<InputState> {
         &self.inputs[field as usize]
     }
