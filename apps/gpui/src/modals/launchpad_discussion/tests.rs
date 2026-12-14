@@ -6,7 +6,7 @@ use gpui_component::Root;
 use yezi_core::launchpad::LaunchpadDiscussionAuthor;
 use yezi_core::oauth::OAuthUser;
 
-fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetail {
+pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetail {
     LaunchpadDiscussionDetail {
         id: "D_1".into(),
         number: 12,

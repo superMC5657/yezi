@@ -1003,13 +1003,13 @@ impl Render for LaunchpadView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme;
     use yezi_core::launchpad::{LaunchpadEntry, LaunchpadMaker};
     use yezi_core::models::{AppCore, AppSummary};
 
-    fn make_entry(id: &str, pinned: bool, platforms: &[&str]) -> LaunchpadEntry {
+    pub(crate) fn make_entry(id: &str, pinned: bool, platforms: &[&str]) -> LaunchpadEntry {
         let mut parts = id.split('/');
         let s = AppSummary {
             core: AppCore {

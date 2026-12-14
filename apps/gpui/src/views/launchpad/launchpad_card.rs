@@ -242,6 +242,7 @@ pub fn render_launchpad_card(
     let source_tip: SharedString = t(locale, "launchpad.open_source").into();
 
     div()
+        .debug_selector(|| card_id.clone())
         .id(ElementId::Name(card_id.into()))
         .when(!preview_disabled, |d| {
             d.card_focus(palette.brand_primary, entry.summary.core.name.clone())

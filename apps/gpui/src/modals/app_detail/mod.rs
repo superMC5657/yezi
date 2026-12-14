@@ -1573,6 +1573,181 @@ mod tests {
         modal.read_with(&vcx, |m, _| assert_eq!(m.app_id, "acme/similar-1"));
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn detail_routes_pinned_discussion_isolate_wheel(cx: &mut TestAppContext) {
+        use crate::modals::ModalViewInstance;
+        use crate::shell::MainShellView;
+        use crate::stores::ViewType;
+        use crate::views::{
+            launchpad::{tests::make_entry, LaunchpadView},
+            ViewRoute, ViewRouter,
+        };
+        use gpui::{size, Modifiers, MouseButton, NavigationDirection, ScrollDelta, ScrollEvent};
+        use yezi_core::launchpad::LaunchpadFeedResponse;
+
+        let id = "superMC5657/jbgit";
+        let (store, shell, window) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut shell = None;
+            let window = cx
+                .open_window(Default::default(), |window, cx| {
+                    let plaza = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+                    plaza.update(cx, |view, cx| {
+                        view.set_test_feed(
+                            LaunchpadFeedResponse {
+                                spotlight: vec![make_entry(id, true, &["windows"])],
+                                items: (0..24)
+                                    .map(|i| {
+                                        make_entry(&format!("other/tool{i}"), false, &["windows"])
+                                    })
+                                    .collect(),
+                                discussions_repo: "yezi/discussions".into(),
+                                submit_issue_url: String::new(),
+                                submit_web_url: String::new(),
+                                generated_at: None,
+                                cached_at: None,
+                                is_stale: false,
+                            },
+                            cx,
+                        )
+                    });
+                    let router = ViewRouter::new()
+                        .with_route(ViewRoute::Launchpad, move |_, _, _| {
+                            plaza.clone().into_any_element()
+                        });
+                    let root =
+                        cx.new(|cx| MainShellView::with_router(store.clone(), router, window, cx));
+                    shell = Some(root.clone());
+                    cx.new(|cx| Root::new(root, window, cx))
+                })
+                .unwrap();
+            (store, shell.unwrap(), window)
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(size(px(1280.), px(820.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|w, cx| w.draw(cx).clear(cx));
+        };
+        let host = shell.read_with(&vcx, |s, _| s.modal_host().clone());
+        let page = shell.read_with(&vcx, |s, _| s.view_shell().clone());
+        let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+            let p = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"))
+                .center();
+            vcx.simulate_click(p, Modifiers::none());
+            draw(vcx);
+        };
+        let detail = |vcx: &VisualTestContext| {
+            host.read_with(vcx, |h, _| match &h.stack().top().unwrap().view {
+                ModalViewInstance::AppDetail(e) => e.clone(),
+                _ => panic!("expected an app detail"),
+            })
+        };
+        store.update(&mut vcx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+        draw(&mut vcx);
+        draw(&mut vcx);
+        click(&mut vcx, "lp-card-spotlight-supermc5657/jbgit");
+        let discussion = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::LaunchpadDiscussion(e) => e.clone(),
+            _ => panic!("expected the pinned discussion"),
+        });
+        discussion.update(&mut vcx, |m, cx| {
+            let mut d = crate::modals::launchpad_discussion::tests::sample_discussion(true);
+            d.body = "Long post paragraph.\n\n".repeat(80);
+            m.apply_detail(d, cx);
+        });
+        draw(&mut vcx);
+        let scroll = |vcx: &mut VisualTestContext, position| {
+            vcx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-70.))),
+                ..Default::default()
+            });
+            draw(vcx);
+        };
+        let post_y = |v: &mut VisualTestContext| v.debug_bounds("lp-disc-post").unwrap().top();
+        let initial = post_y(&mut vcx);
+        scroll(&mut vcx, point(px(610.), px(412.)));
+        let saved = post_y(&mut vcx);
+        assert!(saved < initial, "discussion itself must be scrollable");
+        let page_y = page.read_with(&vcx, |p, _| {
+            assert!(p.scroll_handle().max_offset().y > px(0.));
+            p.current_scroll_y()
+        });
+        click(&mut vcx, "lp-disc-open-detail");
+        let modal = detail(&vcx);
+        modal.update(&mut vcx, |m, cx| {
+            assert_eq!(m.current_app_id(), id);
+            let mut app = make_detail(id, false, None);
+            app.readme_markdown = "An application detail paragraph.\n\n".repeat(100);
+            m.apply_loaded_detail(m.req_seq(), app, cx);
+        });
+        draw(&mut vcx);
+        let body = modal.read_with(&vcx, |m, _| m.scroll_handle().clone());
+        scroll(&mut vcx, body.bounds().center());
+        assert!(body.offset().y < px(0.), "detail must consume wheel");
+        assert_eq!(post_y(&mut vcx), saved, "parent discussion must not scroll");
+        body.scroll_to_bottom();
+        modal.update(&mut vcx, |_, cx| cx.notify());
+        draw(&mut vcx);
+        scroll(&mut vcx, body.bounds().center());
+        scroll(&mut vcx, point(px(55.), px(500.)));
+        assert_eq!(
+            post_y(&mut vcx),
+            saved,
+            "wheel at the lower bound must not leak to discussion"
+        );
+        assert_eq!(page.read_with(&vcx, |p, _| p.current_scroll_y()), page_y);
+        let before = body.offset().y;
+        let owner = vcx.debug_bounds("detail-owner-link").unwrap().center();
+        vcx.simulate_mouse_down(owner, MouseButton::Left, Modifiers::none());
+        let trigger = vcx.update(|w, cx| w.focused(cx).unwrap());
+        vcx.simulate_mouse_up(owner, MouseButton::Left, Modifiers::none());
+        draw(&mut vcx);
+        assert_eq!(host.read_with(&vcx, |h, _| h.stack().len()), 3);
+        vcx.update(|w, cx| {
+            let overlay = theme::YeziTheme::global(cx).palette.overlay_bg;
+            let layers = w
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    q.background == gpui::Background::from(overlay)
+                        || q.background == gpui::Background::from(overlay.alpha(0.32))
+                })
+                .count();
+            assert_eq!(
+                layers, 2,
+                "only the root and the current layer should paint"
+            );
+        });
+        vcx.simulate_mouse_down(
+            point(px(530.), px(321.)),
+            MouseButton::Navigate(NavigationDirection::Back),
+            Modifiers::none(),
+        );
+        draw(&mut vcx);
+        assert_eq!(detail(&vcx), modal);
+        assert_eq!(body.offset().y, before);
+        vcx.update(|w, _| assert!(trigger.is_focused(w), "Back must restore the owner link"));
+        click(&mut vcx, "detail-owner-link");
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert_eq!(detail(&vcx), modal);
+        assert_eq!(body.offset().y, before);
+        vcx.update(|w, _| assert!(trigger.is_focused(w), "Esc must restore the owner link"));
+        click(&mut vcx, "detail-action-close");
+        assert_eq!(post_y(&mut vcx), saved);
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert!(!host.read_with(&vcx, |h, _| h.is_open()));
+    }
+
     #[gpui::test]
     fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};

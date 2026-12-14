@@ -556,6 +556,7 @@ pub fn render_detail_header(
                                         false,
                                         theme,
                                     )
+                                    .debug_selector(|| "detail-action-close".into())
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(SharedString::from(t(
                                             locale,
