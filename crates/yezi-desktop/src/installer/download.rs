@@ -202,32 +202,38 @@ pub async fn select_download_asset_with_plan(
     Ok((detail, asset))
 }
 
-/// 获取详情并择取待下载资产（默认安装语义，供仅下载与存量测试共用）。
+/// 仅下载择包的字符串错误兼容入口。
 pub async fn select_download_asset(
     state: &dyn InstallerHost,
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
 ) -> Result<(AppDetail, ReleaseAsset), String> {
+    select_download_asset_typed(state, app_id, asset_name, missing_asset_err)
+        .await
+        .map_err(String::from)
+}
+
+/// 仅下载允许显式选择其他平台的包；只有没指定文件时才按宿主择包。
+async fn select_download_asset_typed(
+    state: &dyn InstallerHost,
+    app_id: &str,
+    asset_name: Option<&str>,
+    missing_asset_err: &str,
+) -> AppResult<(AppDetail, ReleaseAsset)> {
     let clean_id = yezi_net::forge::canonical_app_id(app_id)
         .ok_or_else(|| format!("无法识别的应用标识: {}", app_id))?;
     let detail = fetch_detail_for_install(state, &clean_id, asset_name).await?;
-    let selected_asset = if let Some(target_name) = asset_name {
-        detail
+    let asset = match asset_name {
+        Some(name) => detail
             .releases
             .iter()
-            .find(|r| r.name == target_name)
-            .cloned()
-    } else {
-        None
-    };
-
-    let asset = selected_asset
-        .or_else(|| {
-            yezi_assets::select_best_asset_for_repo(&detail.releases, &detail.core.repo).cloned()
-        })
-        .ok_or_else(|| missing_asset_err.to_string())?;
-
+            .find(|r| r.name == name)
+            .ok_or_else(|| AppError::invalid_input("所选下载文件已不存在，请刷新详情后重新选择"))?,
+        None => yezi_assets::select_best_asset_for_repo(&detail.releases, &detail.core.repo)
+            .ok_or_else(|| AppError::new(missing_asset_err))?,
+    }
+    .clone();
     Ok((detail, asset))
 }
 
@@ -237,9 +243,10 @@ pub(crate) async fn prepare_and_download_asset(
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
-) -> Result<PreparedDownload, String> {
+) -> AppResult<PreparedDownload> {
+    let (_, asset) =
+        select_download_asset_typed(state, app_id, asset_name, missing_asset_err).await?;
     let custom_download_dir = resolve_download_dir(state);
-    let (_, asset) = select_download_asset(state, app_id, asset_name, missing_asset_err).await?;
 
     let (dest_path, actual_sha256) =
         download_asset_with_fallback(hub, state, app_id, &asset, custom_download_dir.as_deref())
@@ -313,6 +320,91 @@ mod tests {
             kind: "portable_zip".to_string(),
             recommended: false,
         }
+    }
+
+    struct SelectionHost {
+        releases: Vec<ReleaseAsset>,
+        revalidations: Mutex<Vec<bool>>,
+    }
+
+    impl super::InstallerHost for SelectionHost {
+        fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String> {
+            panic!("unexpected download directory lookup")
+        }
+        fn mirror(&self) -> &Mutex<MirrorManager> {
+            panic!("unexpected download")
+        }
+        fn downloads(&self) -> &crate::installer::DownloadRegistry {
+            panic!("unexpected download registration")
+        }
+        fn install_locks(&self) -> &crate::installer::InstallLockRegistry {
+            panic!("unexpected install")
+        }
+        fn get_catalog_item(&self, _: &str) -> Option<yezi_model::CatalogItem> {
+            panic!("unexpected catalog lookup")
+        }
+        fn resolve_detail<'a>(
+            &'a self,
+            app_id: &'a str,
+            revalidate: bool,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<super::AppDetail, String>> + Send + 'a>,
+        > {
+            self.revalidations.lock().unwrap().push(revalidate);
+            Box::pin(async move {
+                Ok(serde_json::from_value(serde_json::json!({
+                    "id":app_id, "name":"app", "owner":"owner", "repo":"app",
+                    "icon":"", "icon_bg":"", "description":"", "stars":0, "forks":0,
+                    "license":"", "latest_version":"v1", "category":"", "category_name":"",
+                    "is_verified":false, "platforms":[], "changelog":"", "readme_markdown":"",
+                    "releases":self.releases
+                }))
+                .unwrap())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn download_only_honors_exact_choice_and_never_substitutes_after_removal() {
+        let mut local = mk_asset("mock:local", None);
+        local.os = yezi_assets::current_target_os().into();
+        local.arch = yezi_assets::current_target_arch().into();
+        local.name = "app.zip".into();
+        let mut other = mk_asset("mock:other", None);
+        other.os = if local.os == "windows" {
+            "linux"
+        } else {
+            "windows"
+        }
+        .into();
+        other.name = "App.zip".into();
+
+        let mut host = SelectionHost {
+            releases: vec![local.clone(), other.clone()],
+            revalidations: Mutex::default(),
+        };
+        let (_, selected) =
+            super::select_download_asset(&host, "owner/app", Some(&other.name), "missing")
+                .await
+                .unwrap();
+        assert_eq!(selected.download_url, other.download_url);
+        let (_, automatic) = super::select_download_asset(&host, "owner/app", None, "missing")
+            .await
+            .unwrap();
+        assert_eq!(automatic.download_url, local.download_url);
+
+        host.releases.pop();
+        let hub = super::EventHub::new(4);
+        let mut events = hub.subscribe();
+        let err = super::download_only(&hub, &host, "owner/app", Some(&other.name))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), crate::AppErrorKind::InvalidInput);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(*host.revalidations.lock().unwrap(), [false, true, false]);
     }
 
     #[test]
