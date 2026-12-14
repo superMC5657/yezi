@@ -5,7 +5,11 @@ import type { AppSummary, InstalledApp, UpdateItem, ViewType } from '../../types
 import { UNVERIFIED_ASSET_MARKER } from '../../services/api';
 import { PLATFORM_IDS, type PlatformId } from '../../lib/platformFilter';
 
+const token = 'a'.repeat(64);
+const gateError = `${UNVERIFIED_ASSET_MARKER} fixture\ninstall-approval:${token}`;
+
 const mocks = vi.hoisted(() => ({
+  showToast: vi.fn(),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
   getUpdateRules: vi.fn(async () => []),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
@@ -94,8 +98,8 @@ function renderMyApps(initialView: ViewType = 'home', selected: PlatformId[] = [
         appsById,
         selectedPlatforms: platforms,
         platformResolvedOtherIds: new Set<string>(),
-        showToast: vi.fn(),
-        t: ((key: string) => key) as never,
+        showToast: mocks.showToast,
+        t: ((key: string, options: unknown) => [key, options]) as never,
       }),
     { initialProps: { view: initialView, platforms: new Set<PlatformId>(selected) } },
   );
@@ -177,7 +181,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
       { app_id: 'acme/win', app_name: 'win', current_version: '1.0.0', latest_version: '2.0.0', changelog: '' },
     ]);
     mocks.installApp
-      .mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/win`)
+      .mockRejectedValueOnce(gateError)
       .mockResolvedValueOnce({ ...makeInstalled('acme/win'), version: '2.0.0' });
 
     const { result } = renderMyApps('home');
@@ -196,7 +200,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     });
 
     await waitFor(() => expect(result.current.updates).toHaveLength(0));
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update');
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token);
     expect(result.current.installedApps.find((a) => a.app_id === 'acme/win')?.version).toBe('2.0.0');
   });
 
@@ -207,7 +211,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     ];
     mocks.getCachedUpdates.mockResolvedValue(updates);
     mocks.installApp
-      .mockRejectedValueOnce(`${UNVERIFIED_ASSET_MARKER}acme/win`)
+      .mockRejectedValueOnce(gateError)
       .mockResolvedValueOnce({ ...makeInstalled('acme/win'), version: '2.0.0' })
       .mockResolvedValueOnce({ ...makeInstalled('acme/mac'), version: '2.0.0' });
 
@@ -238,6 +242,62 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     expect(result.current.isUpdatingAll).toBe(false);
     expect(result.current.updates).toHaveLength(0);
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update');
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token);
+  });
+});
+
+describe('批量更新逐项授权', () => {
+  const targets = ['a', 'b', 'c'].map((name) => ({
+    app_id: 'acme/' + name, app_name: name, current_version: '1', latest_version: '2', changelog: '',
+  }));
+
+  it('A 确认并等待真实结果，B 单独取消，C 正常；只发一次汇总', async () => {
+    let finish!: (app: InstalledApp) => void;
+    mocks.installApp
+      .mockRejectedValueOnce(gateError)
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(gateError.replace(token, 'b'.repeat(64)))
+      .mockResolvedValueOnce(makeInstalled('acme/c'));
+    mocks.getCachedUpdates.mockResolvedValue(targets);
+    const { result } = renderMyApps();
+    await waitFor(() => expect(result.current.updates).toHaveLength(3));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.handleBatchUpdateAll(targets); });
+    await waitFor(() => expect(result.current.unverifiedInstallPrompt?.id).toBe('acme/a'));
+    const confirmA = result.current.confirmUnverifiedInstall;
+    await act(async () => { confirmA(); });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(result.current.isUpdatingAll).toBe(true);
+    expect(mocks.showToast).not.toHaveBeenCalled();
+    await act(async () => { finish(makeInstalled('acme/a')); });
+    await waitFor(() => expect(result.current.unverifiedInstallPrompt?.id).toBe('acme/b'));
+    await act(async () => { confirmA(); });
+    expect(result.current.unverifiedInstallPrompt?.id).toBe('acme/b');
+    expect(mocks.installApp).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      result.current.dismissUnverifiedInstall();
+      await pending;
+    });
+    expect(mocks.installApp.mock.calls).toEqual([
+      ['acme/a', undefined, undefined, false, 'update'],
+      ['acme/a', undefined, undefined, true, 'update', token],
+      ['acme/b', undefined, undefined, false, 'update'],
+      ['acme/c', undefined, undefined, false, 'update'],
+    ]);
+    expect(result.current.updates).toEqual([targets[1]]);
+    expect(result.current.isUpdatingAll).toBe(false);
+    expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 2, fail: 1 }], 'warning']]);
+  });
+
+  it('卸载时解除等待，停止其余队列且不发完成提示', async () => {
+    const { result, unmount } = renderMyApps();
+    mocks.installApp.mockRejectedValueOnce(gateError);
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.handleBatchUpdateAll(targets); });
+    await waitFor(() => expect(result.current.unverifiedInstallPrompt?.id).toBe('acme/a'));
+    unmount();
+    await pending;
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    expect(mocks.showToast).not.toHaveBeenCalled();
   });
 });

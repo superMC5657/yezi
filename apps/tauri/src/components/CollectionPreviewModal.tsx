@@ -22,7 +22,7 @@ interface CollectionPreviewModalProps {
   onClose: () => void;
   onOpenDetail?: (id: string) => void;
   onLoadUncatalogedDetail?: (id: string) => Promise<void> | void;
-  onInstallApp: (id: string) => Promise<BatchInstallOutcome | void>;
+  onInstallApp: (id: string, signal?: AbortSignal) => Promise<BatchInstallOutcome | void>;
   onToggleFavorite: (id: string) => Promise<boolean | void> | boolean | void;
   showToast?: ShowToast;
 }
@@ -57,11 +57,13 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
   const [loadingDetailIds, setLoadingDetailIds] = useState<Set<string>>(() => new Set());
   const [loadedDetailIds, setLoadedDetailIds] = useState<Set<string>>(() => new Set());
   const mountedRef = useRef(true);
+  const batchRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      batchRef.current?.abort();
     };
   }, []);
 
@@ -199,7 +201,9 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
   };
 
   const handleBatchInstall = async () => {
-    if (isBatchInstalling || selectedInstallItems.length === 0) return;
+    if (batchRef.current || selectedInstallItems.length === 0) return;
+    const batch = new AbortController();
+    batchRef.current = batch;
     const targets = [...selectedInstallItems];
     setIsBatchInstalling(true);
     let success = 0;
@@ -208,21 +212,26 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
     try {
       for (let i = 0; i < targets.length; i += 1) {
         const app = targets[i];
-        if (!mountedRef.current) break;
+        if (!mountedRef.current || batch.signal.aborted) break;
+        if (installedRef.current.has(normalizeId(app.id))) {
+          failed += 1;
+          continue;
+        }
         setInstallingAppId(normalizeId(app.id));
         setInstallProgress({ current: i + 1, total: targets.length, name: app.name });
         try {
-          const outcome = await onInstallApp(app.id);
-          if (outcome === 'cancelled' || outcome === 'skipped') {
-            failed += 1;
-          } else {
+          const outcome = await onInstallApp(app.id, batch.signal);
+          if (outcome === 'installed') {
             success += 1;
+          } else {
+            failed += 1;
           }
         } catch {
           failed += 1;
         }
       }
     } finally {
+      batchRef.current = null;
       if (mountedRef.current) {
         setIsBatchInstalling(false);
         setInstallingAppId(null);

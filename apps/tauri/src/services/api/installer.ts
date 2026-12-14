@@ -22,6 +22,7 @@ export async function installApp(
   // 无校验清单资产默认被后端拒绝，仅在用户确认后传 true 放行。
   allowUnverified?: boolean,
   mode?: InstallMode,
+  approval?: string,
 ): Promise<InstalledApp> {
   return tauriInvoke<InstalledApp>(CMD.installApp, {
     appId,
@@ -29,11 +30,19 @@ export async function installApp(
     customInstallDir: customInstallDir || null,
     allowUnverified: allowUnverified ?? null,
     mode: mode ?? null,
+    approval: approval ?? null,
   });
 }
 
 /** 后端拒绝无校验清单资产安装的机器可读错误前缀。 */
 export const UNVERIFIED_ASSET_MARKER = 'unverified-asset-required:';
+
+/** 只有同次拒绝携带的凭据才能用于确认；旧版无凭据错误保持拒绝。 */
+export function readInstallApproval(error: unknown): string | undefined {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return undefined;
+  return /\ninstall-approval:([a-f0-9]{64})$/.exec(message)?.[1];
+}
 
 /** 后端主动取消下载的机器可读错误前缀。 */
 export const DOWNLOAD_CANCELLED_MARKER = 'download-cancelled:';

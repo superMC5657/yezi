@@ -123,6 +123,7 @@ describe('CollectionPreviewModal', () => {
       if (id === 'localsend/localsend') {
         throw new Error('checksum mismatch');
       }
+      return 'installed' as const;
     });
     const showToast = vi.fn();
 
@@ -307,4 +308,55 @@ describe('CollectionPreviewModal', () => {
       expect(showToast).toHaveBeenCalledWith('已将 1 款应用加入收藏，2 款失败', 'warning');
     });
   });
+});
+
+it('stops the collection queue on unmount without starting another item', async () => {
+  const onInstallApp = vi.fn((_id: string, signal?: AbortSignal) =>
+    new Promise<'cancelled'>((resolve) => signal?.addEventListener('abort', () => resolve('cancelled'))),
+  );
+  const showToast = vi.fn();
+  const view = render(
+    <CollectionPreviewModal
+      collection={COLLECTION}
+      installedIds={new Set()}
+      favoriteIds={new Set()}
+      onClose={() => {}}
+      onInstallApp={onInstallApp}
+      onToggleFavorite={async () => {}}
+      showToast={showToast}
+    />,
+  );
+  await screen.findByText('LocalSend');
+  fireEvent.click(screen.getByRole('button', { name: /安装选中项/ }));
+  await waitFor(() => expect(onInstallApp).toHaveBeenCalledTimes(1));
+  view.unmount();
+  await onInstallApp.mock.results[0].value;
+  expect(onInstallApp.mock.calls[0][1]?.aborted).toBe(true);
+  expect(onInstallApp).toHaveBeenCalledTimes(1);
+  expect(showToast).not.toHaveBeenCalled();
+});
+
+it('only counts confirmed installation results and skips a newly installed item', async () => {
+  let release!: () => void;
+  const onInstallApp = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+  const showToast = vi.fn();
+  const props = {
+    collection: COLLECTION, favoriteIds: new Set<string>(), onClose: vi.fn(),
+    onInstallApp, onToggleFavorite: vi.fn(), showToast,
+  };
+  const view = render(<CollectionPreviewModal {...props} installedIds={new Set(['rustdesk/rustdesk'])} />);
+  await screen.findByText('LocalSend');
+  const start = screen.getByRole('button', { name: /安装选中项/ });
+  fireEvent.click(start);
+  fireEvent.click(start);
+  expect(onInstallApp).toHaveBeenCalledTimes(1);
+  view.rerender(
+    <CollectionPreviewModal {...props} installedIds={new Set(['rustdesk/rustdesk', 'acme/cold-tool'])} />,
+  );
+  release();
+  await waitFor(() => {
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('成功 0 款，失败或跳过 2 款'), 'warning');
+  });
+  expect(onInstallApp).toHaveBeenCalledTimes(1);
+  expect(showToast).toHaveBeenCalledTimes(1);
 });

@@ -63,8 +63,6 @@ interface InstallAppRequest {
   id: string;
   assetName?: string;
   customInstallDir?: string;
-  /** 用户在无校验资产警示弹窗中显式放行。 */
-  allowUnverified?: boolean;
 }
 
 export const App: React.FC = () => {
@@ -320,7 +318,7 @@ export const App: React.FC = () => {
   // 安装请求收口：以选项对象承接弹窗上下文（确认无校验资产后原样重试），避免位置参数膨胀。
   const handleInstallRequest = useCallback(
     (request: InstallAppRequest) =>
-      handleInstallApp(request.id, request.assetName, request.customInstallDir, request.allowUnverified),
+      handleInstallApp(request.id, request.assetName, request.customInstallDir),
     [handleInstallApp],
   );
 

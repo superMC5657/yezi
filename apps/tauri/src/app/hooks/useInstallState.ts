@@ -7,7 +7,7 @@ import type {
   InstalledApp,
   ViewType,
 } from '../../types';
-import { isCancelledDownloadError, tauriApi, UNVERIFIED_ASSET_MARKER } from '../../services/api';
+import { isCancelledDownloadError, tauriApi, readInstallApproval } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -45,7 +45,8 @@ interface InstallRunOptions {
   mode: 'install' | 'update';
   assetName?: string;
   customInstallDir?: string;
-  allowUnverified?: boolean;
+  approval?: string;
+  batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
   onCancelled?: (errStr: string) => void;
   onError?: (errStr: string) => void;
@@ -55,7 +56,7 @@ interface InstallRunOptions {
 type InstallRunResult =
   | { status: 'installed'; app: InstalledApp }
   | { status: 'skipped' }
-  | { status: 'unverified' }
+  | { status: 'unverified'; approval: string }
   | { status: 'cancelled' }
   | { status: 'failed' };
 
@@ -78,8 +79,11 @@ export function useInstallState({
   const [installLoadError, setInstallLoadError] = useState<string | null>(null);
   // 无校验资产待用户确认状态（null = 无待确认安装）
   const [unverifiedInstallPrompt, setUnverifiedInstallPrompt] = useState<UnverifiedInstallPrompt | null>(null);
-  const unverifiedPromptRef = useRef<UnverifiedInstallPrompt | null>(null);
-  const unverifiedWaiterRef = useRef<{ resolve: (confirmed: boolean) => void } | null>(null);
+  const mounted = useRef(true);
+  const unverifiedWaiterRef = useRef<{
+    prompt: UnverifiedInstallPrompt;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
 
   const {
     downloadTasks,
@@ -95,18 +99,11 @@ export function useInstallState({
     handleRevealDownloadFile,
   } = useDownloadTasks({ apps, appsById, installedApps, showToast, t });
 
-  const setUnverifiedPrompt = useCallback((next: UnverifiedInstallPrompt | null) => {
-    unverifiedPromptRef.current = next;
-    setUnverifiedInstallPrompt(next);
-  }, []);
-
   useEffect(() => {
+    mounted.current = true;
     return () => {
-      const waiter = unverifiedWaiterRef.current;
-      if (waiter) {
-        unverifiedWaiterRef.current = null;
-        waiter.resolve(false);
-      }
+      mounted.current = false;
+      unverifiedWaiterRef.current?.resolve(false);
     };
   }, []);
 
@@ -148,17 +145,15 @@ export function useInstallState({
   const executeInstallOrUpdate = useCallback(
     async (id: string, opts: InstallRunOptions): Promise<InstallRunResult> => {
       const key = normalizeId(id);
-      if (!key || installingRef.current.has(key)) return { status: 'skipped' };
+      if (!mounted.current || !key || installingRef.current.has(key) || unverifiedWaiterRef.current) {
+        return { status: 'skipped' };
+      }
       addInstallingId(key);
       beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir);
       try {
-        const installed = await tauriApi.installApp(
-          id,
-          opts.assetName,
-          opts.customInstallDir,
-          opts.allowUnverified,
-          opts.mode,
-        );
+        const installed = opts.approval
+          ? await tauriApi.installApp(id, opts.assetName, opts.customInstallDir, true, opts.mode, opts.approval)
+          : await tauriApi.installApp(id, opts.assetName, opts.customInstallDir, opts.batch ? false : undefined, opts.mode);
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
@@ -167,9 +162,10 @@ export function useInstallState({
         return { status: 'installed', app: installed };
       } catch (err) {
         const errStr = String(err);
-        if (!opts.allowUnverified && errStr.startsWith(UNVERIFIED_ASSET_MARKER)) {
+        const approval = readInstallApproval(err);
+        if (!opts.approval && approval) {
           removeDownloadTask(key);
-          return { status: 'unverified' };
+          return { status: 'unverified', approval };
         }
         if (isCancelledDownloadError(err)) {
           markTaskCancelled(key);
@@ -197,56 +193,67 @@ export function useInstallState({
     ],
   );
 
+  // 弹窗回调与其呈现时的单项请求绑定；旧回调、重复确认均不能放行下一项。
   const waitForUnverifiedConfirm = useCallback(
-    (prompt: UnverifiedInstallPrompt): Promise<boolean> => {
-      const prevWaiter = unverifiedWaiterRef.current;
-      if (prevWaiter) {
-        unverifiedWaiterRef.current = null;
-        prevWaiter.resolve(false);
-      }
+    (prompt: UnverifiedInstallPrompt, signal?: AbortSignal): Promise<boolean> => {
+      if (!mounted.current || signal?.aborted || unverifiedWaiterRef.current) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
-        unverifiedWaiterRef.current = { resolve };
-        setUnverifiedPrompt(prompt);
+        const cancel = () => finish(false);
+        const finish = (confirmed: boolean) => {
+          if (unverifiedWaiterRef.current?.prompt !== prompt) return;
+          signal?.removeEventListener('abort', cancel);
+          unverifiedWaiterRef.current = null;
+          if (mounted.current) setUnverifiedInstallPrompt(null);
+          resolve(confirmed);
+        };
+        unverifiedWaiterRef.current = { prompt, resolve: finish };
+        signal?.addEventListener('abort', cancel);
+        setUnverifiedInstallPrompt(prompt);
       });
     },
-    [setUnverifiedPrompt],
+    [],
   );
 
-  // 安装应用（稳定回调：经 ref 读 installing，搜索键入/图标升级时引用不变）
+  // 单项入口首次拒绝时立即返回；后续决定沿用原请求，不把自动选包改成显式指定。
+  const runSingle = useCallback(
+    async (id: string, opts: InstallRunOptions) => {
+      const res = await executeInstallOrUpdate(id, opts);
+      if (res.status !== 'unverified') return;
+      const prompt: UnverifiedInstallPrompt = opts.mode === 'update'
+        ? { id, mode: 'update' }
+        : { id, assetName: opts.assetName, customInstallDir: opts.customInstallDir };
+      void waitForUnverifiedConfirm(prompt).then((confirmed) => {
+        if (confirmed) {
+          void executeInstallOrUpdate(id, { ...opts, approval: res.approval, rethrowOnFailure: false });
+        }
+      });
+    },
+    [executeInstallOrUpdate, waitForUnverifiedConfirm],
+  );
+
   const handleInstallApp = useCallback(
-    async (id: string, assetName?: string, customInstallDir?: string, allowUnverified?: boolean): Promise<void> => {
-      const res = await executeInstallOrUpdate(id, {
+    (id: string, assetName?: string, customInstallDir?: string) =>
+      runSingle(id, {
         mode: 'install',
         assetName,
         customInstallDir,
-        allowUnverified,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
         onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
         rethrowOnFailure: true,
-      });
-      if (res.status === 'unverified') {
-        setUnverifiedPrompt({ id, assetName, customInstallDir });
-      }
-    },
-    [executeInstallOrUpdate, setUnverifiedPrompt, showToast, t],
+      }),
+    [runSingle, showToast, t],
   );
 
-  // 单项升级（复用全局 installingRef 锁与无校验资产确认门禁，错误由 toast 承接不向外抛未捕获异常）
   const handleUpdateApp = useCallback(
-    async (id: string, allowUnverified?: boolean): Promise<void> => {
-      const res = await executeInstallOrUpdate(id, {
+    (id: string) =>
+      runSingle(id, {
         mode: 'update',
-        allowUnverified,
         onSuccessToast: (updated) => showToast(t('toast.update_success', { name: updated.app_name || id }), 'success'),
         onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
         onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
-      });
-      if (res.status === 'unverified') {
-        setUnverifiedPrompt({ id, mode: 'update' });
-      }
-    },
-    [executeInstallOrUpdate, setUnverifiedPrompt, showToast, t],
+      }),
+    [runSingle, showToast, t],
   );
 
   // 应用内仅下载：纳入全局任务列表与并发锁，支持跨页面展示进度与取消。
@@ -284,84 +291,46 @@ export function useInstallState({
     ],
   );
 
-  // 批量安装专用的单条执行器：命中无校验清单时挂起等待 InstallConfirmDialog 决策后再继续下一款
-  const handleBatchInstallApp = useCallback(
-    async (id: string): Promise<BatchInstallOutcome> => {
-      const res = await executeInstallOrUpdate(id, {
-        mode: 'install',
-        onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
-        onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
-        onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
-        rethrowOnFailure: true,
-      });
-      if (res.status === 'installed') return 'installed';
-      if (res.status !== 'unverified') return 'skipped';
-
-      const confirmed = await waitForUnverifiedConfirm({ id });
-      if (!confirmed) return 'cancelled';
-      await handleInstallApp(id, undefined, undefined, true);
-      return 'installed';
-    },
-    [executeInstallOrUpdate, handleInstallApp, showToast, t, waitForUnverifiedConfirm],
-  );
-
-  // 批量更新专用的单条执行器：复用全局 installingRef 锁与无校验资产确认门禁，成功/失败汇总由上层批量流程统一 toast
-  const handleBatchUpdateApp = useCallback(
-    async (id: string): Promise<BatchInstallOutcome> => {
-      const runBatchUpdate = (allowUnverified?: boolean) =>
-        executeInstallOrUpdate(id, {
-          mode: 'update',
-          allowUnverified,
-          rethrowOnFailure: true,
-        }).catch((err) => {
-          if (isCancelledDownloadError(err)) return { status: 'cancelled' as const };
-          throw err;
-        });
-
-      const first = await runBatchUpdate(false);
-      if (first.status === 'installed') return 'installed';
-      if (first.status === 'cancelled') return 'cancelled';
-      if (first.status !== 'unverified') return 'skipped';
-
-      const confirmed = await waitForUnverifiedConfirm({ id, mode: 'update' });
-      if (!confirmed) return 'cancelled';
-
-      const retry = await runBatchUpdate(true);
-      if (retry.status === 'installed') return 'installed';
-      if (retry.status === 'cancelled') return 'cancelled';
-      return 'skipped';
+  // 批量入口等待每一项真实安装结果，由外层统一汇总；单项取消不终止队列。
+  const runBatchItem = useCallback(
+    async (id: string, mode: InstallRunOptions['mode'], signal?: AbortSignal): Promise<BatchInstallOutcome> => {
+      if (signal?.aborted || !mounted.current) return 'cancelled';
+      const run = (approval?: string) =>
+        executeInstallOrUpdate(id, { mode, approval, batch: true, rethrowOnFailure: true });
+      try {
+        let result = await run();
+        if (result.status === 'unverified') {
+          const prompt: UnverifiedInstallPrompt = mode === 'update' ? { id, mode } : { id };
+          const confirmed = await waitForUnverifiedConfirm(prompt, signal);
+          if (!confirmed || signal?.aborted || !mounted.current) return 'cancelled';
+          result = await run(result.approval);
+        }
+        return result.status === 'installed' ? 'installed' : 'skipped';
+      } catch (err) {
+        if (isCancelledDownloadError(err)) return 'cancelled';
+        throw err;
+      }
     },
     [executeInstallOrUpdate, waitForUnverifiedConfirm],
   );
 
-  // 无校验资产警示弹窗取消（同时唤醒阻塞中的批量安装流程）
-  const dismissUnverifiedInstall = useCallback(() => {
-    setUnverifiedPrompt(null);
-    const waiter = unverifiedWaiterRef.current;
-    if (waiter) {
-      unverifiedWaiterRef.current = null;
-      waiter.resolve(false);
-    }
-  }, [setUnverifiedPrompt]);
+  const handleBatchInstallApp = useCallback(
+    (id: string, signal?: AbortSignal) => runBatchItem(id, 'install', signal),
+    [runBatchItem],
+  );
 
-  // 无校验资产警示弹窗确认：批量场景交由等待方同步继续，单次场景立即携带 allowUnverified 重试
-  const confirmUnverifiedInstall = useCallback(() => {
-    const pending = unverifiedPromptRef.current;
-    setUnverifiedPrompt(null);
+  const handleBatchUpdateApp = useCallback(
+    (id: string) => runBatchItem(id, 'update'),
+    [runBatchItem],
+  );
+
+  const settleUnverifiedInstall = useCallback((confirmed: boolean) => {
     const waiter = unverifiedWaiterRef.current;
-    if (waiter) {
-      unverifiedWaiterRef.current = null;
-      waiter.resolve(true);
-      return;
-    }
-    if (pending) {
-      if (pending.mode === 'update') {
-        void handleUpdateApp(pending.id, true);
-      } else {
-        void handleInstallApp(pending.id, pending.assetName, pending.customInstallDir, true);
-      }
-    }
-  }, [handleInstallApp, handleUpdateApp, setUnverifiedPrompt]);
+    if (waiter?.prompt === unverifiedInstallPrompt) waiter.resolve(confirmed);
+  }, [unverifiedInstallPrompt]);
+
+  const dismissUnverifiedInstall = useCallback(() => settleUnverifiedInstall(false), [settleUnverifiedInstall]);
+  const confirmUnverifiedInstall = useCallback(() => settleUnverifiedInstall(true), [settleUnverifiedInstall]);
 
   // 快捷安装（稳定回调，供 memo 卡片复用）
   const handleQuickInstall = useCallback(
