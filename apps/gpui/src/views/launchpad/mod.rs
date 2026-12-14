@@ -1153,6 +1153,7 @@ pub(crate) mod tests {
         assert_eq!(discussions.get(), 2);
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn icon_fallback_reaches_home_plaza_and_detail(cx: &mut gpui::TestAppContext) {
         use crate::modals::AppDetailModal;

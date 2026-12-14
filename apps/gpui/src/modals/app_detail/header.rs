@@ -199,7 +199,7 @@ pub fn render_detail_header(
         .id("detail-header-icon-box")
         .app_id(snap.id.clone())
         .size(AppIconFrameSize::Lg)
-        .force_badge(force_badge);
+        .force_badge(force_badge && icon_store.is_none());
     if let Some(store) = icon_store {
         icon_frame = icon_frame.icon_store(store);
     }
