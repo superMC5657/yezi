@@ -2,6 +2,7 @@
 //! （1:1 对齐 Tauri `CatalogedAppsGrid.tsx` 与 `PublicReposList.tsx`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     format_stars, resolve_verified_badge_variant, AppIconFrame, AppIconFrameSize, CountBadge,
     InstallActionButton, InstallStatus, SegmentedControl, SegmentedOption, SegmentedSize,
@@ -70,7 +71,8 @@ pub fn render_cataloged_apps_grid(
                     .downloads
                     .get(&repo.id)
                     .is_some_and(|t| t.status.is_active());
-            let install_status = InstallStatus::new(is_installed, Some(is_installed), is_installing);
+            let install_status =
+                InstallStatus::new(is_installed, Some(is_installed), is_installing);
 
             let badge_variant =
                 resolve_verified_badge_variant(repo.is_verified, repo.source.as_deref(), None);
@@ -110,6 +112,7 @@ pub fn render_cataloged_apps_grid(
 
             v_flex()
                 .id(("dev-cataloged-card", ix))
+                .card_focus(palette.brand_primary, repo.name.clone())
                 .flex_1()
                 .min_w_0()
                 .p(px(16.0))
@@ -147,9 +150,7 @@ pub fn render_cataloged_apps_grid(
                                         .child(repo.name.clone()),
                                 )
                                 .when_some(badge_variant, |r, variant| {
-                                    r.child(
-                                        VerifiedBadge::new(variant).size(VerifiedBadgeSize::Sm),
-                                    )
+                                    r.child(VerifiedBadge::new(variant).size(VerifiedBadgeSize::Sm))
                                 })
                                 .when_some(
                                     repo.latest_release_tag
@@ -202,10 +203,7 @@ pub fn render_cataloged_apps_grid(
                                 .text_color(palette.text_tertiary)
                                 .when(!plat_icons.is_empty(), |r| {
                                     r.child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .children(plat_icons),
+                                        h_flex().items_center().gap(px(4.0)).children(plat_icons),
                                     )
                                 })
                                 .child(
@@ -236,9 +234,7 @@ pub fn render_cataloged_apps_grid(
                                                         .bg(lang_dot
                                                             .unwrap_or(palette.text_tertiary)),
                                                 )
-                                                .child(
-                                                    div().truncate().child(lang.to_string()),
-                                                ),
+                                                .child(div().truncate().child(lang.to_string())),
                                         )
                                     },
                                 ),
@@ -374,6 +370,8 @@ pub fn render_public_repos_list(
 
             h_flex()
                 .id(("dev-other-repo-row", ix))
+                .debug_selector(|| format!("dev-other-repo-row-{ix}"))
+                .card_focus(palette.brand_primary, repo.name.clone())
                 .w_full()
                 .px(px(16.0))
                 .py(px(12.0))

@@ -16,7 +16,7 @@ use crate::modals::developer_profile::repos_list::{
     render_cataloged_apps_grid, render_public_repos_list, PublicReposListProps,
 };
 use crate::modals::{modal_icon_button, ModalShell, ModalSize};
-use crate::stores::{AppStore, ViewFocus, ViewType};
+use crate::stores::{AppStore, OpenModal, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, App, AppContext as _, Context, Entity,
@@ -274,11 +274,17 @@ impl DeveloperProfileModal {
         });
     }
 
-    /// 关闭主页后打开详情；若主页是从详情弹窗叠开的，则原地替换下层详情而非再叠一层。
+    /// 仓库详情叠在当前作者页之上，返回时复用该页的筛选、滚动和触发焦点。
     pub fn open_repo_detail(&mut self, app_id: String, cx: &mut Context<Self>) {
         self.app_store.update(cx, |s, cx| {
-            s.close_top_modal(cx);
-            s.replace_or_open_app_detail(app_id, false, cx);
+            if matches!(s.navigation.top_modal(),
+                Some(OpenModal::DeveloperProfile { login }) if login.eq_ignore_ascii_case(&self.login))
+            {
+                s.open_modal(
+                    OpenModal::AppDetail { app_id, force_refresh: false },
+                    cx,
+                );
+            }
         });
     }
 
@@ -668,6 +674,135 @@ mod tests {
     }
 
     #[gpui::test]
+    fn round_three_repo_returns_to_the_same_author_filter_scroll_and_trigger(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::components::app_card::press_card_key;
+        use crate::modals::modal_host::{ModalHost, ModalViewInstance};
+        use gpui::{point, px, size, Modifiers, MouseButton, ScrollDelta, ScrollEvent};
+
+        let (store, host, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+                    slot = Some(host.clone());
+                    cx.new(|cx| Root::new(host, window, cx))
+                })
+                .unwrap();
+            (store, slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1120.), px(900.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: "acme/original".into(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+            s.open_modal(
+                OpenModal::DeveloperProfile {
+                    login: "alice".into(),
+                },
+                cx,
+            );
+        });
+        draw(&mut vcx);
+        let author = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::DeveloperProfile(e) => e.clone(),
+            _ => panic!("expected the developer profile"),
+        });
+        vcx.update(|window, cx| {
+            author.update(cx, |m, cx| {
+                let mut profile = sample_profile(false);
+                let template = profile.repos[1].clone();
+                profile.repos.extend((0..20).map(|i| {
+                    let mut repo = template.clone();
+                    repo.id = format!("alice/helper-{i}");
+                    repo.full_name = repo.id.clone();
+                    repo.name = format!("helper-{i}");
+                    repo.stars = 2;
+                    repo
+                }));
+                m.set_profile_for_test(profile, cx);
+                m.set_sort_by(DeveloperRepoSort::Stars, cx);
+                m.toggle_exclude_archived(cx);
+                m.filter_opts.query = "helper".into();
+                m.search_input
+                    .update(cx, |input, cx| input.set_value("helper", window, cx));
+            })
+        });
+        draw(&mut vcx);
+        let row = |vcx: &mut VisualTestContext| vcx.debug_bounds("dev-other-repo-row-0").unwrap();
+        let original_y = row(&mut vcx).top();
+        vcx.simulate_event(ScrollEvent {
+            position: point(px(560.), px(450.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-96.))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        let target = row(&mut vcx);
+        assert!(target.top() < original_y, "fixture must actually scroll");
+        let click = point(target.left() + px(25.), target.center().y);
+        vcx.simulate_mouse_down(click, MouseButton::Left, Modifiers::none());
+        let trigger = vcx.update(|window, cx| window.focused(cx));
+        vcx.simulate_mouse_up(click, MouseButton::Left, Modifiers::none());
+        draw(&mut vcx);
+        host.read_with(&vcx, |h, _| {
+            assert_eq!(
+                h.stack().len(),
+                3,
+                "project details must not discard the profile"
+            );
+            assert!(matches!(
+                h.stack().top().unwrap().spec,
+                OpenModal::AppDetail { ref app_id, .. } if app_id == "alice/helper-lib"
+            ));
+        });
+        press_card_key(&mut vcx, "escape");
+        draw(&mut vcx);
+        host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::DeveloperProfile(e) => assert_eq!(e.entity_id(), author.entity_id()),
+            _ => panic!("closing a project must return to its author"),
+        });
+        assert!((f32::from(row(&mut vcx).top()) - f32::from(target.top())).abs() <= 1.);
+        vcx.update(|window, cx| {
+            let m = author.read(cx);
+            assert_eq!(m.search_input.read(cx).value().as_ref(), "helper");
+            assert!(m.filter_opts.exclude_archived);
+            assert_eq!(m.filter_opts.sort_by, DeveloperRepoSort::Stars);
+            let trigger = trigger.unwrap();
+            assert!(m.focus_handle(cx).contains(&trigger, window));
+            assert!(!m.focus_handle(cx).is_focused(window));
+            assert!(trigger.is_focused(window));
+        });
+
+        // The restored row can activate again without mouse input.
+        press_card_key(&mut vcx, "space");
+        draw(&mut vcx);
+        host.read_with(&vcx, |h, _| assert_eq!(h.stack().len(), 3));
+        press_card_key(&mut vcx, "escape");
+        draw(&mut vcx);
+        press_card_key(&mut vcx, "escape");
+        draw(&mut vcx);
+        host.read_with(&vcx, |h, _| {
+            assert_eq!(h.stack().len(), 1);
+            assert!(matches!(h.stack().top().unwrap().spec,
+                OpenModal::AppDetail { ref app_id, .. } if app_id == "acme/original"));
+        });
+    }
+
+    #[gpui::test]
     fn developer_profile_modal_offline_state_filter_and_open_detail(cx: &mut TestAppContext) {
         let store = cx.update(|cx| {
             gpui_component::init(cx);
@@ -712,7 +847,7 @@ mod tests {
 
                 assert!(m.profile.as_ref().unwrap().is_offline_fallback);
 
-                // Simulate clicking a cataloged repo card -> closes current modal and opens AppDetail
+                // 点击收录仓库，在作者页上方打开 AppDetail。
                 m.app_store.update(cx, |s, cx| {
                     s.open_modal(
                         OpenModal::DeveloperProfile {
@@ -734,27 +869,15 @@ mod tests {
                 force_refresh: false,
             })
         );
-        // 从详情弹窗叠开的主页：点仓库后替换下层详情，栈中不出现两个详情弹窗
-        vcx.update(|_, cx| {
-            store.update(cx, |s, cx| {
-                s.open_modal(
-                    OpenModal::DeveloperProfile {
-                        login: "alice".into(),
-                    },
-                    cx,
-                );
-            });
-            modal.update(cx, |m, cx| {
-                m.open_repo_detail("alice/other".to_string(), cx)
-            });
+        store.update(&mut vcx, |s, cx| {
+            assert_eq!(s.navigation.modal_stack.len(), 2);
+            s.close_top_modal(cx);
+            assert_eq!(
+                s.navigation.top_modal(),
+                Some(&OpenModal::DeveloperProfile {
+                    login: "alice".into()
+                })
+            );
         });
-        let stack = vcx.update(|_, cx| store.read(cx).navigation.modal_stack.clone());
-        assert_eq!(
-            stack,
-            vec![OpenModal::AppDetail {
-                app_id: "alice/other".to_string(),
-                force_refresh: false,
-            }]
-        );
     }
 }
