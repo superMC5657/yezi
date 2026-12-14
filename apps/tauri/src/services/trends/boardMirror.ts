@@ -53,6 +53,7 @@ export function buildSwrFill(repos: TrendRepo[]): SwrFill {
 export function mergeSwrEnrichedMirror(
   prev: Record<string, AppSummary>,
   snap: Record<string, AppSummary>,
+  isPrivate: (key: string, row: AppSummary) => boolean,
 ): Record<string, AppSummary> {
   let changed = false;
   const next = { ...prev };
@@ -65,6 +66,13 @@ export function mergeSwrEnrichedMirror(
     }
     const curHas = !!cur.platforms && cur.platforms.length > 0;
     const incHas = !!v.platforms && v.platforms.length > 0;
+    if (isPrivate(k, cur) || isPrivate(k, v)) {
+      if (!curHas && incHas) {
+        next[k] = v;
+        changed = true;
+      }
+      continue;
+    }
     if (!curHas && incHas) {
       next[k] = resolveIconWithBuffer(cur, v);
       changed = true;
@@ -114,6 +122,7 @@ export function collectEmptyIconKeys(mirror: Record<string, AppSummary>, cap = 2
 export function mergeDbIconsIntoMirror(
   prev: Record<string, AppSummary>,
   icons: ReadonlyMap<string, string>,
+  isPrivate: (key: string, row: AppSummary) => boolean,
 ): { next: Record<string, AppSummary>; patchedKeys: string[] } {
   if (icons.size === 0) return { next: prev, patchedKeys: [] };
   const byKey = new Map<string, string>();
@@ -129,7 +138,7 @@ export function mergeDbIconsIntoMirror(
   const patchedKeys: string[] = [];
   for (const k of Object.keys(prev)) {
     const cur = prev[k];
-    if (!isMissingIconForDisplay(cur?.icon)) continue;
+    if (!isMissingIconForDisplay(cur?.icon) || isPrivate(k, cur)) continue;
     const alias = String(cur?.id ?? '').trim().toLowerCase();
     const hit =
       byKey.get(String(k).trim().toLowerCase()) ??
