@@ -679,6 +679,7 @@
       "err_note_en_newline": "英文自荐语必须为单行，不能包含换行符",
       "err_note_en_too_long": "英文自荐语超过 140 字上限",
       "err_custom_icon_https": "自定义图标仅支持无空白的 https:// 直链",
+      "err_open_issue": "打开 Issue 预填页失败，请重试。",
       "err_preflight_failed": "预检未通过，请先修复拦截项并重新预检",
       "submit_github": "前往 GitHub 提交投稿",
       "cancel": "取消"
