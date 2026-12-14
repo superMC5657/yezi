@@ -8,6 +8,7 @@ import { admitIconHit } from '../iconStore';
 import { normalizeId } from '../normalizeId';
 import {
   mergeIconSticky,
+  isRepoCardSourceFresh,
   peekRepoCardEntry,
   putRepoCard,
   takeFreshEnrichEntry,
@@ -51,6 +52,7 @@ async function enrichTrendReposCore(
   repos: TrendRepo[],
   force: boolean,
   board?: string,
+  isCurrent?: () => boolean,
 ): Promise<Map<string, AppSummary>> {
   const out = new Map<string, AppSummary>();
   const missing: TrendRepo[] = [];
@@ -72,7 +74,7 @@ async function enrichTrendReposCore(
   }
   if (missing.length === 0) return out;
   const capped = missing.slice(0, TREND_ENRICH_MAX_TOTAL);
-  let summaries: (AppSummary | null)[];
+  let summaries: Awaited<ReturnType<typeof tauriApi.enrichTrendRepos>>;
   try {
     const payload = capped.map((r) => ({ owner: r.owner, repo: r.repo }));
     summaries = board
@@ -81,33 +83,36 @@ async function enrichTrendReposCore(
   } catch {
     return out;
   }
+  if (isCurrent?.() === false) return out;
   const at = Date.now();
   capped.forEach((r, i) => {
-    let s = summaries[i];
-    if (!s || !Array.isArray(s.platforms)) return;
+    const row = summaries[i];
+    if (!row || !Array.isArray(row.platforms)) return;
+    const { updated_at, ...summary } = row;
+    const isFresh = isRepoCardSourceFresh(updated_at, at);
     const key = trendEnrichKey(r.owner, r.repo);
     // 确认图标（含 data: 与远端 URL）注入 iconStore M1 缓冲（via=m2），
     // 池内 data: 剥空后 resolveIconWithBuffer 仍能从 M1 回读直显。
-    const rawIcon = typeof s.icon === 'string' ? s.icon.trim() : '';
-    if (rawIcon !== '') {
+    const rawIcon = typeof summary.icon === 'string' ? summary.icon.trim() : '';
+    if (isFresh && rawIcon !== '') {
       admitIconHit({ id: key, icon: rawIcon, via: 'm2' });
-      const idKey = typeof s.id === 'string' ? normalizeId(s.id) : '';
+      const idKey = typeof summary.id === 'string' ? normalizeId(summary.id) : '';
       if (idKey && idKey !== key) admitIconHit({ id: idKey, icon: rawIcon, via: 'm2' });
     }
     // data: 原样透出供当次直显；池入口剥空 data: 但保留富卡本身。
-    s = mergeIconSticky(peekRepoCardEntry(key), s);
+    const s = mergeIconSticky(peekRepoCardEntry(key), summary);
     out.set(key, s);
-    if (s.is_cataloged === true) return;
-    putRepoCard(key, s, at);
+    if (s.is_cataloged === true || !isFresh) return;
+    putRepoCard(key, s, updated_at * 1000);
   });
   return out;
 }
 
 export async function enrichTrendRepos(
   repos: TrendRepo[],
-  opts?: { forceRefresh?: boolean; board?: string },
+  opts?: { forceRefresh?: boolean; board?: string; isCurrent?: () => boolean },
 ): Promise<Map<string, AppSummary>> {
-  return enrichTrendReposCore(repos, opts?.forceRefresh === true, opts?.board);
+  return enrichTrendReposCore(repos, opts?.forceRefresh === true, opts?.board, opts?.isCurrent);
 }
 
 /** 格式化星数显示（>=1000 显示为 `k`）。 */

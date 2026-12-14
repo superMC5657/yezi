@@ -150,12 +150,14 @@ export async function searchAppsOnline(
   }
 }
 
+export type TrendEnrichedCard = AppSummary & { updated_at?: number };
+
 export async function enrichTrendRepos(
   repos: { owner: string; repo: string }[],
   // 趋势刷新链传 true 走网络 + 流式；缺席即后端 DB-only（读 enrich 缓存）。
   forceRefresh = false,
   board?: string,
-): Promise<(AppSummary | null)[]> {
+): Promise<(TrendEnrichedCard | null)[]> {
   const fallback = repos.map(() => null);
   try {
     const args: Record<string, unknown> = {
@@ -164,7 +166,7 @@ export async function enrichTrendRepos(
     };
     const trimmedBoard = typeof board === 'string' ? board.trim() : '';
     if (trimmedBoard) args.board = trimmedBoard;
-    const res = await tauriInvoke<(AppSummary | null)[]>(CMD.enrichTrendRepos, args);
+    const res = await tauriInvoke<(TrendEnrichedCard | null)[]>(CMD.enrichTrendRepos, args);
     if (!Array.isArray(res)) return fallback;
     return repos.map((_, i) => res[i] ?? null);
   } catch (err) {

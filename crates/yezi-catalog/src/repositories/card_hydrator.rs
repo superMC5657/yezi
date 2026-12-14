@@ -375,14 +375,9 @@ fn hydrate_repo_cards_deferred(
         .filter(|id| !cards.contains_key(*id))
         .cloned()
         .collect();
-    let details: HashMap<String, AppSummary> =
-        crate::repositories::DetailRepository::cached_detail_summaries_without_icon(
-            db, &missing, false,
-        )
-        .into_iter()
-        .zip(missing.iter())
-        .filter_map(|(summary, id)| summary.map(|s| (id.clone(), s)))
-        .collect();
+    let details = db
+        .get_app_detail_summaries_batch(&missing, true)
+        .unwrap_or_default();
     let mut pendings = Vec::with_capacity(canonical.len());
     let out: Vec<Option<HydratedRepoCard>> = canonical
         .into_iter()
@@ -407,10 +402,12 @@ fn hydrate_repo_cards_deferred(
                     is_private: card.is_private,
                     updated_at: card.updated_at,
                 }),
-                None => details.get(&id).map(|summary| HydratedRepoCard {
-                    summary: summary.clone(),
+                None => details.get(&id).map(|detail| HydratedRepoCard {
+                    summary: crate::repositories::DetailRepository::detail_summary_without_icon(
+                        detail.clone(),
+                    ),
                     confirmed_other: false,
-                    is_private: false,
+                    is_private: detail.is_private,
                     updated_at: 0,
                 }),
             };
@@ -1049,6 +1046,8 @@ pub enum CardWrite {
     Skip,
     /// 写回单仓富卡（已收录行自动跳过）；`is_private` 为 `None` 时保留库内原值。
     Upsert { is_private: Option<bool> },
+    /// 公开榜仅写已明确公开的响应，不与任何在预读阶段出现的私有数据合并。
+    UpsertPublicTrend,
 }
 
 /// 一条远端组装好的卡片及其写透策略。
@@ -1129,6 +1128,21 @@ fn hydrate_rows(
             });
             continue;
         }
+        let cached_private = ctx
+            .card(&summary.core.id)
+            .and_then(|s| s.card.as_ref())
+            .is_some_and(|c| c.is_private);
+        if card == CardWrite::UpsertPublicTrend
+            && (cached_private || ctx.detail(&summary.core.id).is_some_and(|d| d.is_private))
+        {
+            out.push(HydratedRow {
+                summary,
+                confirmed_other: false,
+                had_confirmed_icon: false,
+                cached_private: true,
+            });
+            continue;
+        }
         let core = &summary.core;
         let had_confirmed_icon = ctx
             .confirmed_icon(&core.id, &core.owner, &core.repo)
@@ -1137,11 +1151,12 @@ fn hydrate_rows(
             cycles.push(cycle);
         }
         let confirmed_other = repo_card_confirmed_other(ctx, &summary);
-        let cached_private = ctx
-            .card(&summary.core.id)
-            .and_then(|s| s.card.as_ref())
-            .is_some_and(|c| c.is_private);
-        if let CardWrite::Upsert { is_private } = card {
+        let privacy = match card {
+            CardWrite::Skip => None,
+            CardWrite::Upsert { is_private } => Some(is_private),
+            CardWrite::UpsertPublicTrend => Some(None),
+        };
+        if let Some(is_private) = privacy {
             cards.extend(stage_repo_card(
                 catalog,
                 &summary,
@@ -1224,6 +1239,30 @@ impl RemoteSnapshot {
     /// 已解析确认图标（`None`：无确认图标）。
     pub fn confirmed_icon(&self, coord: &RepoCoord) -> Option<String> {
         self.0.confirmed_icon(&coord.id, &coord.owner, &coord.repo)
+    }
+
+    /// 公共趋势榜不刷新已知私有卡片，哪怕其缓存已过期。
+    pub fn known_private(&self, coord: &RepoCoord) -> bool {
+        self.0
+            .card(&coord.id)
+            .and_then(|row| row.card.as_ref())
+            .is_some_and(|c| c.is_private)
+            || self.0.detail(&coord.id).is_some_and(|d| d.is_private)
+    }
+
+    /// 单仓完整卡片的原始时间。
+    pub fn repo_card_updated_at(&self, coord: &RepoCoord) -> Option<i64> {
+        self.0
+            .card(&coord.id)?
+            .card
+            .as_ref()
+            .map(|card| card.updated_at)
+    }
+
+    /// 仓库 ETag 最近一次 revalidate 的原始时间。
+    pub fn repo_etag_checked_at(&self, coord: &RepoCoord) -> Option<i64> {
+        let url = crate::github::github_repo_endpoint(&coord.owner, &coord.repo);
+        self.0.etags.get(&url).map(|entry| entry.last_checked_at)
     }
 
     /// 已解析的确认图标集合（供写透阶段跳过重复读盘）。

@@ -304,6 +304,10 @@ impl RepoEnrichCache {
             .is_some_and(|&ts| is_fresh(ts, now_ms, REPO_ENRICH_CACHE_TTL_MS))
     }
 
+    pub fn is_private_repo(&self, id: &str) -> bool {
+        self.private_keys.contains(&canonical_lookup_id(id))
+    }
+
     pub fn record_private_repos(&mut self, ids: &[String]) {
         for raw in ids {
             let norm = canonical_lookup_id(raw);

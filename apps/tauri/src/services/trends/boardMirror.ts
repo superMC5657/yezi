@@ -1,3 +1,4 @@
+import { patchFreshRepoCard } from '../repoEnrichCache';
 /**
  * 趋势榜镜像合并、lite 补验选择、settle 兜底与详情补丁纯函数集。
  */
@@ -13,7 +14,6 @@ import {
   diffRichSummary,
   isPlaceholderDescription,
   markTrendConfirmedOthers,
-  putTrendEnrichMemory,
   snapshotTrendConfirmedOthers,
   snapshotTrendEnrichCache,
   snapshotTrendRepoCards,
@@ -314,17 +314,13 @@ export function recordLitePatched(
   patched: Map<string, string[]>,
   latest: Record<string, AppSummary>,
 ): void {
-  const toHydrate: Record<string, AppSummary> = {};
   for (const [k, plats] of patched) {
     const normKey = String(k).trim().toLowerCase();
-    if (!normKey) continue;
     const cur = latest[normKey];
-    if (!cur || (cur.platforms && cur.platforms.length > 0)) continue;
+    if (!normKey || !cur || (cur.platforms && cur.platforms.length > 0)) continue;
     const icon = isDataIcon(cur.icon) ? '' : cur.icon;
-    toHydrate[normKey] = { ...cur, icon, platforms: [...plats] };
+    patchFreshRepoCard(normKey, { ...cur, icon, platforms: [...plats] });
   }
-  if (Object.keys(toHydrate).length === 0) return;
-  putTrendEnrichMemory(toHydrate);
 }
 
 export function confirmLiteEmpty(
@@ -348,18 +344,10 @@ export function confirmLiteEmpty(
   }
   if (aliasConfirmed.length === 0) return aliasConfirmed;
   markTrendConfirmedOthers(aliasConfirmed);
-  try {
-    const toHydrate: Record<string, AppSummary> = {};
-    for (const k of aliasConfirmed) {
-      const cur = latest[k];
-      if (!cur || (cur.platforms && cur.platforms.length > 0)) continue;
-      toHydrate[k] = isDataIcon(cur.icon) ? { ...cur, icon: '' } : cur;
-    }
-    if (Object.keys(toHydrate).length > 0) {
-      putTrendEnrichMemory(toHydrate);
-    }
-  } catch {
-    // hydrate 失败不影响确认标记
+  for (const k of aliasConfirmed) {
+    const cur = latest[k];
+    if (!cur || (cur.platforms && cur.platforms.length > 0)) continue;
+    patchFreshRepoCard(k, isDataIcon(cur.icon) ? { ...cur, icon: '' } : cur);
   }
   return aliasConfirmed;
 }

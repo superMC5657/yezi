@@ -139,10 +139,11 @@ export function handleEnrichTrendRepos(a: InvokeArgs): (AppSummary | null)[] {
     const o = owner.toLowerCase();
     const ro = repo.toLowerCase();
     const hit = summaries.find((s) => s.owner.toLowerCase() === o && s.repo.toLowerCase() === ro) ?? null;
-    if (hit) return hit;
+    const updated_at = Math.floor(Date.now() / 1000);
+    if (hit) return { ...hit, updated_at };
     const ext = findExternalTrend(o, ro);
-    if (ext) return demoExternalFallback(ext);
-    return demoExternalFallback({
+    if (ext) return { ...demoExternalFallback(ext), updated_at };
+    return { ...demoExternalFallback({
       owner,
       repo,
       desc: `${owner}/${repo}`,
@@ -152,7 +153,7 @@ export function handleEnrichTrendRepos(a: InvokeArgs): (AppSummary | null)[] {
       gain: 0,
       icon: '',
       platforms: ['windows'],
-    });
+    }), updated_at };
   });
 }
 
