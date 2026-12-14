@@ -310,9 +310,20 @@ impl LibraryStore {
             .collect();
     }
 
+    /// 事件可能晚于取消关注或同版本的已读操作到达。
+    pub fn accepts_watch_update(&self, payload: &WatchUpdatedPayload) -> bool {
+        let key = canonical_lookup_id(&payload.app_id);
+        self.watched_ids.contains(&key)
+            && !self.dismissed_watches.iter().any(|item| {
+                item.version == payload.version && canonical_lookup_id(&item.app_id) == key
+            })
+    }
+
     /// 合入实时 `WatchUpdated` 推送：去重后置顶最新条目。
     pub fn push_watch_notification(&mut self, payload: WatchUpdatedPayload) {
         let key = canonical_lookup_id(&payload.app_id);
+        self.dismissed_watches
+            .retain(|item| canonical_lookup_id(&item.app_id) != key);
         self.watch_notifications
             .retain(|item| canonical_lookup_id(&item.app_id) != key);
         self.watch_notifications.insert(0, payload);

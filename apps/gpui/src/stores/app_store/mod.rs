@@ -149,7 +149,7 @@ pub struct AppStore {
     batch_update_seq: u64,
     /// 平台回填写回目录后递增，供持有本地列表副本的视图判断是否需重读。
     pub platform_backfill_generation: u64,
-    pub is_refreshing_watched: bool,
+    watch_check: library::WatchCheck,
 }
 
 impl EventEmitter<AppEvent> for AppStore {}
@@ -208,7 +208,7 @@ impl AppStore {
             installed_platforms: Default::default(),
             batch_update_seq: 0,
             platform_backfill_generation: 0,
-            is_refreshing_watched: false,
+            watch_check: library::WatchCheck::default(),
         };
 
         if let Some(global) = YeziGlobal::try_global(cx) {

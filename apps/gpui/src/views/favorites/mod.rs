@@ -260,22 +260,20 @@ impl FavoritesView {
 
     pub fn set_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
         self.user_picked_tab = true;
-        self.apply_tab(tab, cx);
-    }
-
-    fn apply_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
-            self.sync_starred_activity(cx);
+            self.sync_tab_activity(cx);
             self.sync_platform_counts(cx);
             cx.notify();
         }
     }
 
-    /// 仅「Star 同步」签激活且视图在前台时允许 `StarredFeed` 响应滚底续拉（ADR-0019）。
-    fn sync_starred_activity(&self, cx: &mut Context<Self>) {
-        let active = self.active_tab == FavoritesTab::Starred
-            && self.app_store.read(cx).navigation.current_view == ViewType::Favorites;
+    fn sync_tab_activity(&self, cx: &mut Context<Self>) {
+        let visible = self.app_store.read(cx).navigation.current_view == ViewType::Favorites;
+        self.app_store.update(cx, |store, cx| {
+            store.sync_watched_tab(visible && self.active_tab == FavoritesTab::Watched, cx);
+        });
+        let active = visible && self.active_tab == FavoritesTab::Starred;
         self.starred_feed
             .update(cx, |feed, _| feed.set_active(active));
     }
@@ -343,7 +341,7 @@ impl FavoritesView {
         let current_view = self.app_store.read(cx).navigation.current_view;
         if current_view != ViewType::Favorites {
             self.user_picked_tab = false;
-            self.sync_starred_activity(cx);
+            self.sync_tab_activity(cx);
             if self.last_reported_counts.is_some() {
                 self.last_reported_counts = None;
                 self.app_store.update(cx, |s, cx| {
@@ -356,9 +354,9 @@ impl FavoritesView {
         let notification_count = self.app_store.read(cx).library.watch_notifications.len();
         if should_auto_open_watched(self.user_picked_tab, self.active_tab, notification_count) {
             self.user_picked_tab = true;
-            self.apply_tab(FavoritesTab::Watched, cx);
+            self.active_tab = FavoritesTab::Watched;
         }
-        self.sync_starred_activity(cx);
+        self.sync_tab_activity(cx);
         self.maybe_hydrate_uncataloged(cx);
         self.sync_platform_counts(cx);
     }

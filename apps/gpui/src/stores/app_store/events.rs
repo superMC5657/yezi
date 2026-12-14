@@ -71,8 +71,10 @@ impl AppStore {
                 changes.resources.insert(Resource::Quotas);
                 self.library.upsert_host_quota(ev.clone());
             }
+            CoreEvent::WatchUpdated(payload) if !self.library.accepts_watch_update(payload) => {}
             CoreEvent::WatchUpdated(payload) => {
                 changes.structural = true;
+                self.watch_check.note_change(&payload.app_id);
                 self.library.push_watch_notification(payload.clone());
                 let name = self
                     .catalog

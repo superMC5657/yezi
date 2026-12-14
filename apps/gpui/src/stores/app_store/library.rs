@@ -1,6 +1,65 @@
 //! 本地库：已装/更新/规则/账号刷新、自定义条目生命周期、收藏、关注与隐藏。
 
 use super::*;
+use yezi_core::models::WatchDismissedEntry;
+
+#[derive(Default)]
+pub(super) struct WatchCheck {
+    active_with_apps: bool,
+    checked: bool,
+    in_flight: bool,
+    changed_ids: HashSet<String>,
+}
+
+impl WatchCheck {
+    fn enter(&mut self, active: bool, has_apps: bool) -> bool {
+        // 关注列表可能晚于页签加载。检查失败后的状态通知不能触发立即重试。
+        let ready = active && has_apps;
+        let entered = ready && !self.active_with_apps;
+        self.active_with_apps = ready;
+        if !entered || self.checked || self.in_flight {
+            return false;
+        }
+        self.checked = true;
+        self.in_flight = true;
+        true
+    }
+
+    pub(super) fn note_change(&mut self, app_id: &str) {
+        if self.in_flight {
+            self.changed_ids.insert(canonical_lookup_id(app_id));
+        }
+    }
+
+    // 检查期间收到的推送和用户操作优先，其他仓库仍从快照补齐。
+    fn apply_snapshot(
+        &self,
+        library: &mut LibraryStore,
+        pending: Vec<WatchUpdatedPayload>,
+        dismissed: Option<Vec<WatchDismissedEntry>>,
+    ) {
+        let changed = |id: &str| self.changed_ids.contains(&canonical_lookup_id(id));
+        library.watch_notifications.retain(|n| changed(&n.app_id));
+        library
+            .watch_notifications
+            .extend(pending.into_iter().filter(|n| !changed(&n.app_id)));
+        if let Some(dismissed) = dismissed {
+            library.dismissed_watches.retain(|n| changed(&n.app_id));
+            library
+                .dismissed_watches
+                .extend(dismissed.into_iter().filter(|n| !changed(&n.app_id)));
+        }
+    }
+
+    fn finish(&mut self, success: bool) {
+        self.changed_ids.clear();
+        self.in_flight = false;
+        // 检查期间新增关注也会重置 checked，成功返回时保留该重置。
+        if !success {
+            self.checked = false;
+        }
+    }
+}
 
 impl AppStore {
     pub fn refresh_installed_apps(&mut self, cx: &mut Context<Self>) {
@@ -365,13 +424,18 @@ impl AppStore {
         };
         match res {
             Ok(_) => {
+                self.watch_check.note_change(&key);
                 if is_watched {
                     self.library.watched_ids.remove(&key);
+                    self.library
+                        .dismissed_watches
+                        .retain(|n| canonical_lookup_id(&n.app_id) != key);
                     self.library
                         .watch_notifications
                         .retain(|n| canonical_lookup_id(&n.app_id) != key);
                 } else {
                     self.library.watched_ids.insert(key);
+                    self.watch_check.checked = false;
                 }
                 cx.notify();
             }
@@ -403,47 +467,138 @@ impl AppStore {
                 self.library.dismissed_watches = dismissed;
             }
         }
+        self.watch_check.note_change(&key);
         self.library
             .watch_notifications
             .retain(|n| canonical_lookup_id(&n.app_id) != key);
         cx.notify();
     }
 
-    pub fn refresh_watched_updates(&mut self, cx: &mut Context<Self>) {
-        if self.is_refreshing_watched {
+    pub fn watch_alert_restored(&mut self, app_id: &str) {
+        self.watch_check.note_change(app_id);
+        let key = canonical_lookup_id(app_id);
+        if let Some(entry) = self
+            .library
+            .dismissed_watches
+            .iter()
+            .find(|d| canonical_lookup_id(&d.app_id) == key)
+        {
+            self.library.push_watch_notification(WatchUpdatedPayload {
+                app_id: entry.app_id.clone(),
+                version: entry.version.clone(),
+            });
+        }
+    }
+
+    pub fn sync_watched_tab(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !self
+            .watch_check
+            .enter(active, !self.library.watched_ids.is_empty())
+        {
             return;
         }
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            self.watch_check.finish(false);
             return;
         };
-        self.is_refreshing_watched = true;
-        cx.notify();
 
         spawn_core(
             cx,
-            async move { core.social().check_watched_updates(true).await },
+            async move {
+                let pending = core.social().check_watched_updates(true).await?;
+                let dismissed = core.social().get_dismissed_watch_notifications().ok();
+                Ok::<_, yezi_core::AppError>((pending, dismissed))
+            },
             |this, res, cx| {
-                this.is_refreshing_watched = false;
-                let locale = Locale::current(cx);
-                match res {
-                    Ok(pending) => {
-                        this.library.merge_watch_notifications(pending);
-                    }
-                    Err(err) => {
-                        this.push_toast_internal(
-                            t_args(
-                                locale,
-                                "favorites.refresh_watched_failed",
-                                &[("error", err.to_string().as_str())],
-                            ),
-                            NoticeTone::Error,
-                            cx,
-                        );
-                    }
+                let success = res.is_ok();
+                if let Ok((pending, dismissed)) = res {
+                    this.watch_check
+                        .apply_snapshot(&mut this.library, pending, dismissed);
+                    cx.notify();
                 }
-                cx.notify();
+                this.watch_check.finish(success);
             },
         )
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_snapshot_preserves_dismissal_and_live_update_while_loading_other_apps() {
+        let mut check = WatchCheck::default();
+        let mut library = LibraryStore::new();
+        let release = |id: &str, version: &str| WatchUpdatedPayload {
+            app_id: id.into(),
+            version: version.into(),
+        };
+        assert!(check.enter(true, true));
+        check.note_change("org/read");
+        library.dismissed_watches.push(WatchDismissedEntry {
+            app_id: "org/read".into(),
+            version: "v1".into(),
+            dismissed_at: 10,
+        });
+        check.note_change("org/live");
+        library.push_watch_notification(release("org/live", "v2"));
+        check.note_change("org/removed");
+        check.apply_snapshot(
+            &mut library,
+            vec![
+                release("org/read", "v1"),
+                release("org/live", "v1"),
+                release("org/removed", "v1"),
+                release("org/other", "v1"),
+            ],
+            Some(vec![]),
+        );
+        assert_eq!(
+            library.watch_notifications,
+            vec![release("org/live", "v2"), release("org/other", "v1")]
+        );
+        assert_eq!(library.dismissed_watches[0].app_id, "org/read");
+        library.watched_ids.insert("org/read".into());
+        assert!(!library.accepts_watch_update(&release("org/read", "v1")));
+        assert!(library.accepts_watch_update(&release("org/read", "v2")));
+        assert!(!library.accepts_watch_update(&release("org/removed", "v1")));
+        check.finish(true);
+        assert!(check.changed_ids.is_empty());
+    }
+
+    #[test]
+    fn watched_tab_checks_once_when_apps_arrive() {
+        let mut check = WatchCheck::default();
+        assert!(!check.enter(false, true));
+        assert!(!check.enter(true, false));
+        assert!(check.enter(true, true));
+        check.finish(true);
+        assert!(!check.enter(false, true));
+        assert!(!check.enter(true, true));
+    }
+
+    #[test]
+    fn watched_tab_retries_failure_only_on_reentry() {
+        let mut check = WatchCheck::default();
+        assert!(check.enter(true, true));
+        check.finish(false);
+        assert!(!check.enter(true, true));
+        assert!(!check.enter(false, true));
+        assert!(check.enter(true, true));
+    }
+
+    #[test]
+    fn watched_tab_new_watch_during_check_allows_next_entry_without_overlap() {
+        let mut check = WatchCheck::default();
+        assert!(check.enter(true, true));
+        check.checked = false;
+        assert!(!check.enter(false, true));
+        assert!(!check.enter(true, true));
+        check.finish(true);
+        assert!(!check.enter(true, true));
+        assert!(!check.enter(false, true));
+        assert!(check.enter(true, true));
     }
 }
