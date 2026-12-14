@@ -163,7 +163,7 @@ describe('DataBackupRow shared draft restore', () => {
     expect(JSON.parse(JSON.stringify(backup))).toEqual(fixture.backup);
     const text = JSON.stringify({
       ...backup,
-      custom_apps: [...fixture.backup.custom_apps, ...fixture.invalid_entries],
+      custom_apps: [...fixture.backup.custom_apps, ...fixture.invalid_entries, fixture.blocked_entry],
     });
     const restore = vi.spyOn(tauriApi, 'importUserData').mockResolvedValue(fixture.partial_result);
     const save = vi.spyOn(tauriApi, 'saveCustomApp').mockRejectedValue(new Error('duplicate'));
@@ -181,7 +181,7 @@ describe('DataBackupRow shared draft restore', () => {
       const notice = await view.findByRole('status');
       expect(notice.classList.contains('is-warning')).toBe(true);
       expect(notice.textContent).toContain('部分导入');
-      expect(notice.textContent).toContain('已恢复 1 · 格式错误跳过 1 · 保存失败 1');
+      expect(notice.textContent).toContain('已恢复 1 · 无效跳过 2 · 保存失败 1');
       expect(restore).toHaveBeenCalledTimes(1);
       expect(restore).toHaveBeenCalledWith(text);
       expect(save).not.toHaveBeenCalled();

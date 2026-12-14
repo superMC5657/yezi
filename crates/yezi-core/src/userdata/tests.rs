@@ -351,22 +351,30 @@ mod draft_restore {
             serde_json::from_str(include_str!("../../../../tests/fixtures/backup-v1.json"))
                 .unwrap();
         let mut backup = fixture["backup"].clone();
-        backup["custom_apps"].as_array_mut().unwrap().extend(
+        let entries = backup["custom_apps"].as_array_mut().unwrap();
+        entries.extend(
             fixture["invalid_entries"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .cloned(),
         );
-        target
-            .db()
-            .unwrap()
-            .exec_write(
-                "CREATE TRIGGER reject_duplicate BEFORE UPDATE ON custom_apps
-            BEGIN SELECT RAISE(ABORT, 'duplicate save'); END",
+        entries.push(fixture["blocked_entry"].clone());
+        {
+            let db = target.db().unwrap();
+            db.exec_write(
+                "CREATE TRIGGER reject_backup_app BEFORE INSERT ON custom_apps
+                WHEN NEW.id = 'owner/blocked' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
                 [],
             )
             .unwrap();
+            db.exec_write(
+                "CREATE TRIGGER reject_duplicate BEFORE UPDATE ON custom_apps
+                BEGIN SELECT RAISE(ABORT, 'duplicate save'); END",
+                [],
+            )
+            .unwrap();
+        }
         let result = import_user_data(&target, backup.to_string()).unwrap();
         assert_eq!(
             serde_json::to_value(result).unwrap(),
@@ -416,8 +424,8 @@ mod draft_restore {
                 favorites_added: 1,
                 settings_applied: 1,
                 custom_apps_restored: 2,
-                custom_apps_skipped: 5,
-                custom_apps_failed: 2,
+                custom_apps_skipped: 6,
+                custom_apps_failed: 1,
                 ..Default::default()
             }
         );

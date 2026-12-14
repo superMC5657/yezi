@@ -1,5 +1,6 @@
 /** 校验 `services/api` 所有 IPC 请求参数键均为 camelCase。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fixture from '../../../../../tests/fixtures/backup-v1.json';
 import * as clientModule from './client';
 import * as catalog from './catalog';
 import * as installer from './installer';
@@ -133,6 +134,14 @@ describe('ipc args naming (camelCase)', () => {
     expect('allowedIds' in captured[4].args).toBe(false);
     expect(cat.matched_ids).toEqual(['a/b']);
     expect(latest.matched_ids).toEqual(['a/b']);
+  });
+
+  it('backup import preserves the command, JSON argument, and partial receipt', async () => {
+    const json = JSON.stringify(fixture.backup);
+    const invoke = vi.spyOn(clientModule, 'tauriInvoke').mockResolvedValue(fixture.partial_result);
+    await expect(settings.importUserData(json)).resolves.toEqual(fixture.partial_result);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('import_user_data', { json });
   });
 
   function expectAllCamel() {
