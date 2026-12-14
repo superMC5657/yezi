@@ -38,9 +38,8 @@ export const OAuthAccountCard: React.FC = () => {
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 连续轮询网络失败计数：抖动不断会话，攒够次数才停（用户码保留展示）
   const pollFailRef = useRef(0);
-  // 轮询会话取消标志：unmount/手动取消置位。in-flight poll 无法 abort，
-  // 返回后凭此标志丢弃结果且不重排定时器，防止卸载后轮询泄漏到 deadline。
-  const pollCancelledRef = useRef(false);
+  // 取消后立即重登也不能让旧请求重新排定计时器。
+  const pollGeneration = useRef(0);
   const mountedRef = useRef(true);
 
   const loadUser = async () => {
@@ -63,7 +62,7 @@ export const OAuthAccountCard: React.FC = () => {
     return () => {
       mountedRef.current = false;
       window.removeEventListener('yezi:oauth-changed', refresh);
-      pollCancelledRef.current = true;
+      pollGeneration.current += 1;
       stopPolling();
     };
   }, []);
@@ -76,17 +75,18 @@ export const OAuthAccountCard: React.FC = () => {
   };
 
   const schedulePoll = (deviceCode: string, deadline: number, intervalMs: number) => {
+    const generation = pollGeneration.current;
     stopPolling();
     pollTimerRef.current = setTimeout(async () => {
-      if (pollCancelledRef.current) return;
-      if (Date.now() > deadline) {
+      if (generation !== pollGeneration.current) return;
+      if (Date.now() >= deadline) {
         setError(t('oauth.poll_timeout'));
         setSession(null);
         return;
       }
       try {
         const res = await tauriApi.oauthDevicePoll(deviceCode);
-        if (pollCancelledRef.current) return;
+        if (generation !== pollGeneration.current) return;
         pollFailRef.current = 0;
         if (res.status === 'authorized') {
           stopPolling();
@@ -105,10 +105,11 @@ export const OAuthAccountCard: React.FC = () => {
           setSession(null);
           setError(res.message || t('oauth.poll_error'));
         } else {
-          schedulePoll(deviceCode, deadline, intervalMs);
+          const incrementMs = (res.retry_after_increment_secs ?? 0) * 1000;
+          schedulePoll(deviceCode, deadline, intervalMs + incrementMs);
         }
       } catch (e) {
-        if (pollCancelledRef.current) return;
+        if (generation !== pollGeneration.current) return;
         const detail = String(e);
         // 参数/调用错误与网络抖动要区分：前者停轮询并展示完整错误，后者才重试。
         if (detail.includes('invalid args')) {
@@ -127,17 +128,17 @@ export const OAuthAccountCard: React.FC = () => {
         setError(t('oauth.network_retry', { count: pollFailRef.current, error: detail }));
         schedulePoll(deviceCode, deadline, intervalMs);
       }
-    }, intervalMs);
+    }, Math.min(intervalMs, Math.max(0, deadline - Date.now())));
   };
 
   const handleLogin = async () => {
     setIsStarting(true);
     setError(null);
     pollFailRef.current = 0;
-    pollCancelledRef.current = false;
+    const generation = ++pollGeneration.current;
     try {
       const res = await tauriApi.oauthDeviceStart();
-      if (pollCancelledRef.current || !mountedRef.current) return;
+      if (generation !== pollGeneration.current || !mountedRef.current) return;
       const deadline = Date.now() + res.expires_in * 1000;
       const intervalMs = Math.max(1000, res.interval * 1000);
       const verificationUri = res.verification_uri_complete || res.verification_uri;
@@ -156,7 +157,7 @@ export const OAuthAccountCard: React.FC = () => {
         // ignore：用户可点「前往授权页」手动打开
       }
     } catch (e) {
-      if (!pollCancelledRef.current && mountedRef.current) {
+      if (generation === pollGeneration.current && mountedRef.current) {
         setError(t('oauth.login_failed', { error: String(e) }));
       }
     } finally {
@@ -167,7 +168,7 @@ export const OAuthAccountCard: React.FC = () => {
   };
 
   const handleCancelSession = () => {
-    pollCancelledRef.current = true;
+    pollGeneration.current += 1;
     stopPolling();
     pollFailRef.current = 0;
     setSession(null);
@@ -187,7 +188,10 @@ export const OAuthAccountCard: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await tauriApi.oauthLogout();
+      if ((await tauriApi.oauthLogout()) !== true) {
+        notifyToast(t('oauth.logout_unconfirmed'), 'error');
+        return;
+      }
     } catch (e) {
       notifyToast(t('oauth.logout_failed', { error: String(e) }), 'error');
       return;

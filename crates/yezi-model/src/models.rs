@@ -729,6 +729,9 @@ pub struct WatchDismissedEntry {
 /// OAuth Device 轮询结果：`pending` | `authorized` | `expired` | `denied` | `error`。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DevicePollResult {
+    /// 本次 pending 要求累加的等待秒数；缺省沿用上一次间隔。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_increment_secs: Option<u64>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -765,4 +768,17 @@ fn repo_card_age_requires_known_non_future_source_before_expiry() {
     assert!(repo_card_is_fresh(now, now));
     assert!(repo_card_is_fresh(now - 43_199, now));
     assert!(!repo_card_is_fresh(now - 43_200, now));
+}
+
+#[test]
+fn oauth_device_poll_increment_is_optional_on_the_wire() {
+    let pending = serde_json::json!({"status": "pending", "message": "fixture"});
+    let mut result: DevicePollResult = serde_json::from_value(pending.clone()).unwrap();
+    assert_eq!(result.retry_after_increment_secs, None);
+    assert_eq!(serde_json::to_value(&result).unwrap(), pending);
+
+    result.retry_after_increment_secs = Some(5);
+    let wire = serde_json::to_value(result).unwrap();
+    assert_eq!(wire["status"], "pending");
+    assert_eq!(wire["retry_after_increment_secs"], 5);
 }

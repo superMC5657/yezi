@@ -642,6 +642,7 @@ type OAuthPollStatus = 'pending' | 'authorized' | 'expired' | 'denied' | 'error'
 
 export interface OAuthPollResult {
   status: OAuthPollStatus;
+  retry_after_increment_secs?: number;
   message?: string;
 }
 

@@ -69,9 +69,10 @@ pub fn format_quota_line(quota: &HostQuotaEvent, locale: Locale) -> Option<Strin
     }
 }
 
-/// GitHub `slow_down` 要求在当前间隔上再加 5 秒，且后续轮询沿用新间隔。
-pub fn slowed_down_interval(interval_secs: u64) -> u64 {
-    interval_secs.max(5) + 5
+fn next_poll_interval(interval_secs: u64, increment: Option<u64>) -> u64 {
+    interval_secs
+        .max(5)
+        .saturating_add(increment.unwrap_or_default())
 }
 
 /// 设备码是否已过期（未提供 `expires_in` 时永不过期）。
@@ -241,6 +242,23 @@ impl OAuthAccountCard {
         self.copied_code = false;
     }
 
+    fn poll_active(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        if self.poll_gen != generation {
+            return false;
+        }
+        let DeviceFlowState::Authorizing { expires_at, .. } = &self.flow else {
+            return false;
+        };
+        if device_code_expired(*expires_at, Instant::now()) {
+            self.flow = DeviceFlowState::Error {
+                message: t(Locale::current(cx), "oauth.poll_timeout").to_string(),
+            };
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn schedule_next_poll(
         &mut self,
         device_code: String,
@@ -255,30 +273,32 @@ impl OAuthAccountCard {
         let handle = global.tokio.handle().clone();
         let core = Arc::clone(&global.core);
 
+        let mut delay = Duration::from_secs(interval_secs.max(5));
+        if let DeviceFlowState::Authorizing {
+            expires_at: Some(deadline),
+            ..
+        } = &self.flow
+        {
+            delay = delay.min(deadline.saturating_duration_since(Instant::now()));
+        }
         self.poll_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let sleep_dur = Duration::from_secs(interval_secs.max(5));
+            // 等待归卡片任务所有；取消时不留下独立的 Tokio 定时任务。
+            cx.background_executor().timer(delay).await;
+            if !this
+                .update(cx, |this, cx| this.poll_active(gen, cx))
+                .unwrap_or(false)
+            {
+                return;
+            }
             let res = handle
-                .spawn(async move {
-                    tokio::time::sleep(sleep_dur).await;
-                    core.oauth().oauth_device_poll(&device_code).await
-                })
+                .spawn(async move { core.oauth().oauth_device_poll(&device_code).await })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                if this.poll_gen != gen {
+                if !this.poll_active(gen, cx) {
                     return;
                 }
                 let locale = Locale::current(cx);
-                if let DeviceFlowState::Authorizing { expires_at, .. } = &this.flow {
-                    if device_code_expired(*expires_at, Instant::now()) {
-                        this.poll_task = None;
-                        this.flow = DeviceFlowState::Error {
-                            message: t(locale, "oauth.poll_timeout").to_string(),
-                        };
-                        cx.notify();
-                        return;
-                    }
-                }
                 let poll_res = match res {
                     Ok(inner) => inner,
                     Err(join_err) => {
@@ -306,19 +326,12 @@ impl OAuthAccountCard {
                                 device_code,
                                 interval_secs,
                                 ..
-                            } = this.flow.clone()
-                            {
-                                this.schedule_next_poll(device_code, interval_secs, 0, cx);
-                            }
-                        }
-                        "slow_down" => {
-                            if let DeviceFlowState::Authorizing {
-                                device_code,
-                                interval_secs,
-                                ..
                             } = &mut this.flow
                             {
-                                *interval_secs = slowed_down_interval(*interval_secs);
+                                *interval_secs = next_poll_interval(
+                                    *interval_secs,
+                                    outcome.retry_after_increment_secs,
+                                );
                                 let (code, next_iv) = (device_code.clone(), *interval_secs);
                                 this.schedule_next_poll(code, next_iv, 0, cx);
                             }
@@ -772,7 +785,7 @@ mod tests {
         let card = cx.new(|cx| OAuthAccountCard::new(store.clone(), cx));
 
         let g0 = card.read_with(cx, |c, _| c.active_poll_gen());
-        card.update(cx, |c, _| {
+        card.update(cx, |c, cx| {
             c.flow = DeviceFlowState::Authorizing {
                 device_code: "dev_1".to_string(),
                 user_code: "ABCD-1234".to_string(),
@@ -780,7 +793,14 @@ mod tests {
                 interval_secs: 5,
                 expires_at: None,
             };
+            assert!(c.poll_active(g0, cx));
+            if let DeviceFlowState::Authorizing { expires_at, .. } = &mut c.flow {
+                *expires_at = Some(Instant::now());
+            }
+            assert!(!c.poll_active(g0, cx));
+            assert!(matches!(c.flow, DeviceFlowState::Error { .. }));
             c.cancel_polling();
+            assert!(!c.poll_active(g0, cx));
         });
         let g1 = card.read_with(cx, |c, _| c.active_poll_gen());
         assert_eq!(g1, g0 + 1);
@@ -792,9 +812,11 @@ mod tests {
 
     #[test]
     fn slow_down_persists_interval_and_expiry_respects_deadline() {
-        assert_eq!(slowed_down_interval(5), 10);
-        assert_eq!(slowed_down_interval(slowed_down_interval(5)), 15);
-        assert_eq!(slowed_down_interval(0), 10);
+        let mut interval = 5;
+        for (increment, expected) in [(Some(5), 10), (None, 10), (Some(5), 15)] {
+            interval = next_poll_interval(interval, increment);
+            assert_eq!(interval, expected);
+        }
         let now = Instant::now();
         assert!(!device_code_expired(None, now));
         assert!(!device_code_expired(
