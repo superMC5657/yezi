@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppSummary, TrendBoardId, TrendsResult } from '../../types';
 import { tauriApi } from '../../services/api';
 import { createTrendBoardSession, type DisplayTrendItem } from '../../services/trends';
@@ -45,13 +45,13 @@ export function useTrendEnrichment({
     };
   }, [session]);
 
+  useLayoutEffect(() => {
+    session.resetLoadingBoard(activeBoard, trendResult);
+  }, [session, activeBoard, trendResult]);
+
   useEffect(() => {
     session.syncBoard({ trendResult, activeBoard });
   }, [session, trendResult, activeBoard]);
-
-  useEffect(() => {
-    session.resetLoadingBoard(activeBoard, trendResult);
-  }, [session, activeBoard, trendResult]);
 
   useEffect(() => {
     session.syncEnrichment({

@@ -21,6 +21,7 @@ import { useAppContextProps } from '../app/AppContext';
 import { TREND_BOARD_IDS, formatStars } from '../services/trends';
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
 import { normalizeId } from '../services/normalizeId';
+import { inlinePrivateRepoIcon, isSharedPrivateRepo } from '../services/repoEnrichCache';
 import type {
   AppSummary,
   TrendBoardId,
@@ -265,6 +266,9 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                 <AppCard
                   key={`uncataloged-${item.repo.id || item.repo.name}-${index}`}
                   app={enriched}
+                  iconOverride={isSharedPrivateRepo(repoKey) || isSharedPrivateRepo(enriched.id)
+                    ? inlinePrivateRepoIcon(enriched).icon
+                    : undefined}
                   platformLoading={enrichedLoading}
                   className="fluent-list-row"
                   eager={index < 6}

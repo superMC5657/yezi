@@ -74,7 +74,7 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
     return resolveTrendBoard(initialBoard) ?? 'weekly';
   });
   // null = 加载中；非 null 按 status 分流：error → 错误面板，empty/ok → 列表或空状态。
-  const [trendResult, setTrendResult] = useState<TrendsResult | null>(null);
+  const [resolved, setResolved] = useState<{ board: TrendBoardId; result: TrendsResult } | null>(null);
   // 重试计数：递增即重触发抓取 effect。
   const [retryCount, setRetryCount] = useState(0);
   // 手动刷新态：与首载 isLoading 分离，刷新期间保留旧榜（SWR  stale 展），仅按钮转圈 + 禁用。
@@ -89,6 +89,7 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
   // 经 trends SSOT 归一（非法输入边界回落 weekly，仅此一处回落语义）。
   const activeBoard: TrendBoardId = resolveTrendBoard(board) ?? 'weekly';
 
+  const trendResult = resolved?.board === activeBoard ? resolved.result : null;
   const gainKey = boardGainKey(activeBoard);
   const isLoading = trendResult === null;
   // 仅 status==='error' 才展示错误文案； genuine empty（status==='empty'）绝不走错误面板。
@@ -106,21 +107,24 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
   // 挂载、切换子榜或重试时拉取榜单（SWR/缓存优先）
   useEffect(() => {
     let isMounted = true;
-    setTrendResult(null);
+    refreshSeqRef.current += 1;
+    refreshEnrichForceRef.current = false;
+    setIsRefreshing(false);
+    setResolved(null);
     // 现状：读盘前未就绪，View 裸行直展不拦榜（门信号仅供升级判定）。
     setBoardReady(false);
 
     fetchTrendsResult(activeBoard)
       .then((res) => {
         if (!isMounted) return;
-        setTrendResult(res);
+        setResolved({ board: activeBoard, result: res });
         // 幂等兜底：boards 内三路径已统一 emit（订阅置位），此处直接置位防事件竞态漏置。
         setBoardReady(true);
       })
       .catch(() => {
         // service 按契约应总 resolve；此处兜底未知异常，归为 unavailable。
         if (!isMounted) return;
-        setTrendResult({ repos: [], status: 'error', errorKind: 'unavailable', stale: false });
+        setResolved({ board: activeBoard, result: { repos: [], status: 'error', errorKind: 'unavailable', stale: false } });
         setBoardReady(true);
       });
 
@@ -145,13 +149,13 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
         if (activeBoardRef.current !== boardAtClick) return;
         // 刷新链 enrich 跟随强制：board 落定后 effect 内消费一次。
         refreshEnrichForceRef.current = true;
-        setTrendResult(res);
+        setResolved({ board: boardAtClick, result: res });
       })
       .catch(() => {
         // service 按契约应总 resolve；此处兜底未知异常，归为 unavailable。
         if (seq !== refreshSeqRef.current) return;
         if (activeBoardRef.current !== boardAtClick) return;
-        setTrendResult({ repos: [], status: 'error', errorKind: 'unavailable', stale: false });
+        setResolved({ board: boardAtClick, result: { repos: [], status: 'error', errorKind: 'unavailable', stale: false } });
       })
       .finally(() => {
         if (seq === refreshSeqRef.current) setIsRefreshing(false);
@@ -181,7 +185,6 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
     setBoard,
     activeBoard,
     trendResult,
-    setTrendResult,
     gainKey,
     isLoading,
     boardReady,
