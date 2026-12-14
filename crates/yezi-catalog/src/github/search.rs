@@ -176,12 +176,29 @@ pub struct OnlineSearchFetch {
     pub repo_payloads: Vec<(String, String, String)>,
 }
 
+/// 趋势榜只允许明确公开的仓库元数据进入持久化及后台流式补图。
+pub fn repo_payload_is_public(text: &str) -> bool {
+    let Some(obj) = serde_json::from_str::<serde_json::Value>(text).ok() else {
+        return false;
+    };
+    match (
+        obj.get("private").and_then(|v| v.as_bool()),
+        obj.get("visibility"),
+    ) {
+        (Some(true), _) => false,
+        (_, Some(visibility)) => visibility.as_str() == Some("public"),
+        (Some(false), None) => true,
+        _ => false,
+    }
+}
+
 /// 单仓条件请求结果（区分 `200 Fresh` / `304 NotModified` / 离线旧载荷回退 `is_stale`）。
 pub struct RepoEtagFetchOutcome {
     pub item: AppSummary,
     pub etag_write: Option<(String, String, String)>,
     pub touched_url: Option<String>,
     pub is_stale: bool,
+    pub is_explicitly_public: bool,
 }
 
 impl CatalogService {
@@ -433,12 +450,14 @@ impl CatalogService {
                     token,
                 )
                 .await?;
+                let is_explicitly_public = repo_payload_is_public(&text);
                 let etag_write = etag.map(|e| (url, e, text));
                 Ok(RepoEtagFetchOutcome {
                     item,
                     etag_write,
                     touched_url: None,
                     is_stale: false,
+                    is_explicitly_public,
                 })
             }
             super::http::EtagGetOutcome::NotModified => {
@@ -458,6 +477,7 @@ impl CatalogService {
                         etag_write: None,
                         touched_url: Some(url),
                         is_stale: false,
+                        is_explicitly_public: repo_payload_is_public(cached_text),
                     });
                 }
                 Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
@@ -480,6 +500,7 @@ impl CatalogService {
                             etag_write: None,
                             touched_url: None,
                             is_stale: true,
+                            is_explicitly_public: repo_payload_is_public(cached_text),
                         });
                     }
                 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
 use yezi_core::models::{repo_card_is_fresh, AppSummary, HydratedRepoCard};
-use yezi_core::services::TrendEnrichRequest;
+use yezi_core::services::{TrendEnrichRequest, TrendEnrichedCard};
 use yezi_core::trends::models::{
     TrendBoardId, TrendBoardResponse, TrendBoardStatus, TrendErrorKind, TrendRepoItem,
 };
@@ -265,16 +265,22 @@ impl TrendSessionState {
     pub fn apply_online_summaries(
         &mut self,
         gen: u64,
-        summaries: impl IntoIterator<Item = AppSummary>,
+        summaries: impl IntoIterator<Item = TrendEnrichedCard>,
         cache: &mut RepoEnrichCache,
         now_ms: u64,
     ) {
         if gen != self.board_gen {
             return;
         }
-        for app in summaries {
+        for TrendEnrichedCard {
+            summary: app,
+            updated_at,
+        } in summaries
+        {
             let lower = normalize_id(&app.core.id);
-            cache.put_card(&lower, app.clone(), now_ms, false);
+            if repo_card_is_fresh(updated_at, (now_ms / 1000) as i64) {
+                cache.put_card(&lower, app.clone(), updated_at as u64 * 1000, false);
+            }
             if !app.core.platforms.is_empty() {
                 self.confirmed_other_ids.remove(&lower);
             }
@@ -336,6 +342,7 @@ impl TrendSessionState {
             .filter(|item| {
                 seen.insert(normalize_id(&item.id))
                     && match_catalog_app(&item.id, matching_base).is_none()
+                    && !cache.is_private_repo(&item.id)
                     && cache.fresh_card(&item.id, now_ms).is_none()
             })
             .take(MAX_ENRICH_REPOS)
@@ -465,7 +472,7 @@ mod tests {
             .map(|(row, updated_at)| HydratedRepoCard {
                 summary: bare_trend_to_summary(row),
                 confirmed_other: false,
-                is_private: row.lower_id == "acme/beacon",
+                is_private: false,
                 updated_at,
             })
             .collect();
@@ -488,19 +495,42 @@ mod tests {
         );
         assert_eq!(cache.card_count(), 1);
 
+        session.apply_online_summaries(
+            gen,
+            [TrendEnrichedCard {
+                summary: cards[2].summary.clone(),
+                updated_at: 0,
+            }],
+            &mut cache,
+            now_ms,
+        );
+        assert!(session.enriched_by_id.contains_key("acme/comet"));
+        assert!(cache.peek_card("acme/comet").is_none());
+        assert_eq!(missing(&session, &cache, now_ms), ["beacon", "comet"]);
+
         let (forced, _) = session.begin_fetch(true);
-        session.apply_online_summaries(gen, [cards[1].summary.clone()], &mut cache, now_ms);
+        session.apply_online_summaries(
+            gen,
+            [TrendEnrichedCard {
+                summary: cards[1].summary.clone(),
+                updated_at: now,
+            }],
+            &mut cache,
+            now_ms,
+        );
         assert_eq!(missing(&session, &cache, now_ms), ["beacon", "comet"]);
         session.apply_online_summaries(
             forced,
-            cards.into_iter().skip(1).map(|c| c.summary),
+            cards.into_iter().skip(1).map(|c| TrendEnrichedCard {
+                summary: c.summary,
+                updated_at: now,
+            }),
             &mut cache,
             now_ms,
         );
         assert!(session.collect_uncached_ids(&cache, &[], now_ms).is_empty());
         assert!(missing(&session, &cache, now_ms).is_empty());
-        assert_eq!(cache.clear_private_repos(), ["acme/beacon"]);
-        assert!(cache.peek_card("acme/beacon").is_none());
+        assert!(cache.clear_private_repos().is_empty());
     }
 
     #[test]

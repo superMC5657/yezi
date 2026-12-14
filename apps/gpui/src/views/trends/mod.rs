@@ -398,8 +398,15 @@ impl TrendsView {
     fn schedule_backfill_and_icons(&self, cx: &mut Context<Self>) {
         let matching_base = self.matching_base(cx);
         let items = self.session.build_display_items(&matching_base);
+        let cache = self.app_store.read(cx).enrich_cache();
+        let now = now_epoch_ms();
         let summaries: Vec<AppSummary> = items
             .iter()
+            .filter(|row| {
+                row.catalog_app.is_some()
+                    || (!cache.is_private_repo(&row.lower_id)
+                        && cache.fresh_card(&row.lower_id, now).is_some())
+            })
             .filter_map(|row| row.best_summary().cloned())
             .collect();
         if summaries.is_empty() {
@@ -793,6 +800,7 @@ mod tests {
     #[gpui::test]
     fn trends_logout_after_leaving_rejects_late_private_results(cx: &mut gpui::TestAppContext) {
         use yezi_core::models::HydratedRepoCard;
+        use yezi_core::services::TrendEnrichedCard;
 
         let store = cx.update(|cx| {
             gpui_component::init(cx);
@@ -852,8 +860,15 @@ mod tests {
                 s.update_enrich_cache(|cache| {
                     v.session
                         .apply_hydrated_cards(gen, cards.clone(), cache, now);
-                    v.session
-                        .apply_online_summaries(gen, [cards[0].summary.clone()], cache, now);
+                    v.session.apply_online_summaries(
+                        gen,
+                        [TrendEnrichedCard {
+                            summary: cards[0].summary.clone(),
+                            updated_at: (now / 1000) as i64,
+                        }],
+                        cache,
+                        now,
+                    );
                     assert!(cache.peek_card("acme/private").is_none());
                     assert!(!cache.confirmed_other_fresh("acme/private", now));
                     assert!(cache.peek_card("acme/public").is_some());

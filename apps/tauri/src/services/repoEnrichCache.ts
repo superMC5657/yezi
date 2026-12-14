@@ -153,6 +153,20 @@ export function peekRepoCardEntry(key: string): AppSummary | undefined {
   return k ? cardPool.get(k)?.data : undefined;
 }
 
+/** repo-card IPC carries Unix seconds, never the time at which the browser received the row. */
+export function isRepoCardSourceFresh(updatedAt: number | undefined, now: number): updatedAt is number {
+  return typeof updatedAt === 'number' && Number.isSafeInteger(updatedAt) && updatedAt > 0
+    && isFresh(updatedAt * 1000, now, REPO_ENRICH_CACHE_TTL_MS);
+}
+
+/** Icon and platform patches do not revalidate repository metadata. */
+export function patchFreshRepoCard(key: string, incoming: AppSummary, now = Date.now()): void {
+  const entry = cardPool.get(normalizeId(key));
+  if (entry && isFresh(entry.timestamp, now, REPO_ENRICH_CACHE_TTL_MS)) {
+    putCard(key, entry.timestamp, incoming);
+  }
+}
+
 /** 单键写入卡片表（供批处理写透；收录卡由调用方跳过）。 */
 export function putRepoCard(key: string, data: AppSummary, timestamp = Date.now()): void {
   putCard(key, timestamp, data);
@@ -657,6 +671,10 @@ export function recordSharedPrivateRepos(ids: readonly string[]): void {
   }
 }
 
+export function isSharedPrivateRepo(id: string): boolean {
+  return privateRepoIds.has(normalizeId(id));
+}
+
 /** 登出：从共享池清除全部私有仓库富卡与其已确认 Other 标记。 */
 export function clearPrivateSharedRepoCards(): void {
   if (privateRepoIds.size === 0) return;
@@ -796,6 +814,7 @@ interface HydrateCardsOptions {
   localApps?: readonly AppSummary[];
   /** 仅水合未收录项（如趋势榜已在本地匹配目录）：跳过本地目录数组扫描。 */
   uncatalogedOnly?: boolean;
+  isCurrent?: () => boolean;
 }
 
 interface HydrateCardsResult {
@@ -867,6 +886,7 @@ export async function hydrateCardsByIds(
     } catch {
       cards = [];
     }
+    if (opts?.isCurrent?.() === false) return { rows: [], byId: new Map(), confirmedOtherIds: [], freshCardIds: new Set() };
     missing.forEach((id, i) => {
       const card = Array.isArray(cards) ? cards[i] : null;
       const summary = card?.summary;
@@ -882,8 +902,8 @@ export async function hydrateCardsByIds(
         markConfirmedOthersFreshNow([id]);
         confirmedOther.add(id);
       }
-      const updatedAt = Number(card.updated_at);
-      if (Number.isFinite(updatedAt) && updatedAt > 0 && isFresh(updatedAt * 1000, now, REPO_ENRICH_CACHE_TTL_MS)) {
+      const updatedAt = card.updated_at;
+      if (isRepoCardSourceFresh(updatedAt, now)) {
         putRepoEnrichMemory(new Map([[id, summary]]), { timestamp: updatedAt * 1000 });
         freshCardIds.add(id);
       }

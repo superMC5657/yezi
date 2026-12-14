@@ -94,7 +94,7 @@ impl CatalogFacade {
         repos: Vec<TrendEnrichRequest>,
         board: Option<TrendBoardId>,
         force_refresh: bool,
-    ) -> AppResult<Vec<Option<AppSummary>>> {
+    ) -> AppResult<Vec<Option<super::TrendEnrichedCard>>> {
         super::catalog_search::enrich_trend_repos(
             &self.state,
             repos,

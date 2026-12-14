@@ -586,13 +586,35 @@ struct EnrichBatchJob {
     fallback_detail: Option<AppSummary>,
 }
 
-/// 单仓直查结果：卡片、待落库 ETag、304 待 touch 端点，以及是否为远端（含 `304`）成功结果（失败回退为 `false`）。
+/// 与原 AppSummary 线格式保持平铺；0 表示只可展示的详情／离线回退。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrendEnrichedCard {
+    #[serde(flatten)]
+    pub summary: AppSummary,
+    pub updated_at: i64,
+}
+
+/// 只有公开的 200／304 可以刷新卡片、写入 ETag 或派发补图。
 #[derive(Default)]
 struct EnrichFetchOutcome {
     item: Option<AppSummary>,
     etag: Option<(String, String, String)>,
     touched_url: Option<String>,
-    fetched: bool,
+    revalidated: bool,
+}
+
+impl EnrichFetchOutcome {
+    fn from_repo_response(out: crate::github::search::RepoEtagFetchOutcome) -> Self {
+        if !out.is_explicitly_public {
+            return Self::default();
+        }
+        Self {
+            item: Some(out.item),
+            etag: out.etag_write.filter(|_| !out.is_stale),
+            touched_url: out.touched_url.filter(|_| !out.is_stale),
+            revalidated: !out.is_stale,
+        }
+    }
 }
 
 /// 批量直查趋势仓库详情（并发上限 5，单仓失败回退本地详情或 `None`）。
@@ -624,17 +646,12 @@ async fn fetch_enrich_batch(
             )
             .await
             {
-                Ok(Ok(out)) => EnrichFetchOutcome {
-                    item: Some(out.item),
-                    etag: out.etag_write,
-                    touched_url: out.touched_url,
-                    fetched: !out.is_stale,
-                },
+                Ok(Ok(out)) => EnrichFetchOutcome::from_repo_response(out),
                 Ok(Err(_)) | Err(_) => EnrichFetchOutcome {
                     item: job.fallback_detail,
                     etag: None,
                     touched_url: None,
-                    fetched: false,
+                    revalidated: false,
                 },
             }
         }
@@ -662,19 +679,37 @@ pub async fn enrich_trend_repos(
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: bool,
-) -> crate::AppResult<Vec<Option<AppSummary>>> {
+) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
+    let timeout_each = crate::config::api_timeout_or(std::time::Duration::from_secs(10));
     state
-        .scope(enrich_trend_repos_inner(state, repos, board, force_refresh))
+        .scope(enrich_trend_repos_inner(
+            state,
+            repos,
+            board,
+            force_refresh,
+            |token, jobs| fetch_enrich_batch(&state.catalog, token, timeout_each, jobs),
+            |board, gen, coords| {
+                crate::icons::spawn_icon_fetch_lane(
+                    std::sync::Arc::clone(&state.db),
+                    state.events.as_ref(),
+                    state.icons_dir(),
+                    IconFetchCtx::Trend { board, gen },
+                    coords,
+                    None, // 公开榜补图不继承在途请求捕获的登录令牌。
+                )
+            },
+        ))
         .await
 }
 
-async fn enrich_trend_repos_inner(
+async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetchOutcome>>>(
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
-    force_refresh: bool,
-) -> crate::AppResult<Vec<Option<AppSummary>>> {
-    let is_force = force_refresh;
+    is_force: bool,
+    fetch: impl FnOnce(Option<String>, Vec<EnrichBatchJob>) -> F,
+    spawn_icons: impl FnOnce(String, u64, Vec<RepoCoord>),
+) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
     let current_gen = IconLane::Trend.advance();
@@ -684,56 +719,99 @@ async fn enrich_trend_repos_inner(
     if targets.is_empty() {
         return Ok(vec![None; requested]);
     }
-    let token = crate::services::resolve_active_github_token(state);
-    let timeout_each = crate::config::api_timeout_or(std::time::Duration::from_secs(10));
     let catalog = &state.catalog;
-    // 短锁预读本地富卡与 ETag（并发网络请求期间不持 DB 锁）。
     let pre = card_hydrator::preload(state, &targets, true, |_| {}).await;
-    let pre_confirmed: Vec<Option<String>> =
-        targets.iter().map(|t| pre.confirmed_icon(t)).collect();
-    let mut local_hits: Vec<Option<AppSummary>> = vec![None; targets.len()];
-    // 需写回 `repo_card_cache` 的结果下标（单仓富卡自身命中与失败回退不刷新新鲜度）。
-    let mut card_writable: Vec<bool> = vec![false; targets.len()];
-    let mut remote_indices: Vec<usize> = Vec::new();
-    let mut batch_jobs: Vec<EnrichBatchJob> = Vec::new();
+    let mut results = vec![None; targets.len()];
+    let mut remote_indices = Vec::new();
+    let mut batch_jobs = Vec::new();
+    let mut icon_coords = Vec::new();
     let now = crate::now_secs();
     for (idx, coord) in targets.iter().enumerate() {
-        let (cached_etag, cached_payload, soft_fresh_payload) =
+        // 趋势充实仅刷新公开卡片；勿为与账号关联的私有快照发请求或重建持久缓存。
+        if pre.known_private(coord) {
+            continue;
+        }
+        let confirmed = pre.confirmed_icon(coord);
+        let (mut cached_etag, mut cached_payload, mut soft_fresh_payload) =
             pre.etag_inputs(coord, now, is_force);
+        if let Some(payload) = &cached_payload {
+            if crate::github::search::repo_json_is_private(payload) == Some(true) {
+                continue;
+            }
+            if !crate::github::search::repo_payload_is_public(payload) {
+                cached_etag = None;
+                cached_payload = None;
+                soft_fresh_payload = None;
+            }
+        } else {
+            cached_etag = None;
+        }
+        let mut fallback_detail = pre.detail_fallback(coord, confirmed.as_deref());
         if !is_force {
             if let Some((hit, source)) = pre.local_hit(
                 catalog,
                 coord,
-                pre_confirmed[idx].as_deref(),
+                confirmed.as_deref(),
                 soft_fresh_payload.as_deref(),
                 true,
             ) {
-                card_writable[idx] =
-                    matches!(source, LocalHitSource::Detail | LocalHitSource::Payload);
-                local_hits[idx] = Some(hit);
-                continue;
+                let updated_at = match source {
+                    LocalHitSource::Catalog => Some(now),
+                    LocalHitSource::RepoCard => pre.repo_card_updated_at(coord),
+                    LocalHitSource::Payload => pre.repo_etag_checked_at(coord),
+                    LocalHitSource::Detail => None,
+                };
+                if let Some(updated_at) = updated_at {
+                    results[idx] = Some(TrendEnrichedCard {
+                        summary: hit,
+                        updated_at,
+                    });
+                    if confirmed.is_none() && !catalog.is_cataloged(&coord.id) {
+                        icon_coords.push(coord.clone());
+                    }
+                    continue;
+                }
+                fallback_detail = Some(hit);
             }
         }
         remote_indices.push(idx);
         batch_jobs.push(EnrichBatchJob {
             coord: coord.clone(),
-            pre: Some(pre_confirmed[idx].clone().unwrap_or_default()),
+            pre: Some(confirmed.unwrap_or_default()),
             cached_etag,
             cached_payload,
-            fallback_detail: pre.detail_fallback(coord, pre_confirmed[idx].as_deref()),
+            fallback_detail,
         });
     }
     let remote_results = if batch_jobs.is_empty() {
         Vec::new()
     } else {
-        fetch_enrich_batch(catalog, token.clone(), timeout_each, batch_jobs).await
+        let token = crate::services::resolve_active_github_token(state);
+        fetch(token, batch_jobs).await
     };
-    let mut results: Vec<Option<AppSummary>> = local_hits;
-    let mut etags_to_save: Vec<(String, String, String)> = Vec::new();
-    let mut etags_to_touch: Vec<String> = Vec::new();
+
+    let mut etags_to_save = Vec::new();
+    let mut etags_to_touch = Vec::new();
+    let mut positions = Vec::new();
+    let mut rows = Vec::new();
+    let revalidated_at = crate::now_secs();
     for (idx, outcome) in remote_indices.into_iter().zip(remote_results) {
-        results[idx] = outcome.item;
-        card_writable[idx] = outcome.fetched;
+        let Some(summary) = outcome.item else {
+            continue;
+        };
+        if !outcome.revalidated {
+            results[idx] = Some(TrendEnrichedCard {
+                summary,
+                updated_at: 0,
+            });
+            continue;
+        }
+        positions.push(idx);
+        rows.push(RemoteRow {
+            summary,
+            card: CardWrite::UpsertPublicTrend,
+            project_curated: false,
+        });
         if let Some(entry) = outcome.etag {
             etags_to_save.push(entry);
         }
@@ -741,56 +819,40 @@ async fn enrich_trend_repos_inner(
             etags_to_touch.push(url);
         }
     }
-
-    // 落库新 ETag 并批量回填富卡与图标周期状态。
-    let mut positions: Vec<usize> = Vec::new();
-    let mut rows: Vec<RemoteRow> = Vec::new();
-    for (idx, slot) in results.iter_mut().enumerate() {
-        if let Some(summary) = slot.take() {
-            positions.push(idx);
-            rows.push(RemoteRow {
-                summary,
-                card: if card_writable[idx] {
-                    CardWrite::Upsert { is_private: None }
-                } else {
-                    CardWrite::Skip
-                },
-                project_curated: false,
+    if !rows.is_empty() {
+        let hydrated = card_hydrator::write_through(state, rows, Some(pre.icons()), |db| {
+            for (url, etag, text) in &etags_to_save {
+                let _ = db.save_etag(url, etag, text, revalidated_at);
+            }
+            for url in &etags_to_touch {
+                if db
+                    .get_etag_and_payload(url)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(_, json)| crate::github::search::repo_payload_is_public(&json))
+                {
+                    let _ = db.touch_etag(url, revalidated_at);
+                }
+            }
+        })
+        .await;
+        for (idx, row) in positions.into_iter().zip(hydrated) {
+            let coord = &targets[idx];
+            if row.cached_private {
+                continue;
+            }
+            if !row.had_confirmed_icon && !catalog.is_cataloged(&coord.id) {
+                icon_coords.push(coord.clone());
+            }
+            results[idx] = Some(TrendEnrichedCard {
+                summary: row.summary,
+                updated_at: revalidated_at,
             });
         }
     }
-    let hydrated = card_hydrator::write_through(state, rows, Some(pre.icons()), |db| {
-        let now = crate::now_secs();
-        for (url, etag, text) in &etags_to_save {
-            let _ = db.save_etag(url, etag, text, now);
-        }
-        for url in &etags_to_touch {
-            let _ = db.touch_etag(url, now);
-        }
-    })
-    .await;
-    for (idx, row) in positions.into_iter().zip(hydrated) {
-        results[idx] = Some(row.summary);
+    if !icon_coords.is_empty() {
+        spawn_icons(board_name.clone(), current_gen, icon_coords);
     }
-
-    // 为未收录且无确认图标的仓库派发后台流式补图。
-    let icon_coords: Vec<RepoCoord> = targets
-        .into_iter()
-        .zip(pre_confirmed)
-        .filter(|(coord, pre)| !state.catalog.is_cataloged(&coord.id) && pre.is_none())
-        .map(|(coord, _)| coord)
-        .collect();
-    crate::icons::spawn_icon_fetch_lane(
-        std::sync::Arc::clone(&state.db),
-        state.events.as_ref(),
-        state.icons_dir(),
-        IconFetchCtx::Trend {
-            board: board_name.clone(),
-            gen: current_gen,
-        },
-        icon_coords,
-        token,
-    );
 
     let hits = results.iter().filter(|r| r.is_some()).count();
     let missed = requested.saturating_sub(hits);
@@ -815,6 +877,171 @@ async fn enrich_trend_repos_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_summary(repo: &str) -> AppSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("acme/{repo}"), "name": repo, "owner": "acme", "repo": repo,
+            "description": "Synthetic", "icon": "", "icon_bg": "", "stars": 5,
+            "forks": 0, "license": "", "latest_version": "latest", "category": "external",
+            "category_name": "External", "is_verified": false, "platforms": ["windows"],
+        }))
+        .unwrap()
+    }
+
+    fn trend_requests(repos: &[&str]) -> Vec<TrendEnrichRequest> {
+        repos
+            .iter()
+            .map(|repo| TrendEnrichRequest {
+                owner: "acme".into(),
+                repo: (*repo).into(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn trend_enrich_keeps_timeout_visible_without_writing_and_revalidates_public() {
+        use crate::github::search::{repo_payload_is_public, RepoEtagFetchOutcome};
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::test_with_dir(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+            temp.path().into(),
+        );
+        let before = crate::now_secs() - 600;
+        let url304 = crate::github::github_repo_endpoint("acme", "unchanged");
+        let public = r#"{"private":false,"visibility":"public"}"#;
+        state
+            .db()
+            .unwrap()
+            .save_etag(&url304, "v1", public, before)
+            .unwrap();
+        let icons = std::cell::RefCell::new(Vec::new());
+        let rows = enrich_trend_repos_inner(
+            &state,
+            trend_requests(&["timeout", "new", "unchanged"]),
+            Some("daily".into()),
+            true,
+            |_token, jobs| {
+                assert_eq!(jobs.len(), 3);
+                let public_outcome = |name: &str, touched_url| {
+                    EnrichFetchOutcome::from_repo_response(RepoEtagFetchOutcome {
+                        item: synthetic_summary(name),
+                        etag_write: None,
+                        touched_url,
+                        is_stale: false,
+                        is_explicitly_public: repo_payload_is_public(public),
+                    })
+                };
+                std::future::ready(vec![
+                    EnrichFetchOutcome {
+                        item: Some(synthetic_summary("timeout")),
+                        ..Default::default()
+                    },
+                    public_outcome("new", None), // 200 没有 ETag。
+                    public_outcome("unchanged", Some(url304.clone())), // 已验证的 304。
+                ])
+            },
+            |board, _, coords| {
+                assert_eq!(board, "daily");
+                icons.borrow_mut().extend(coords.into_iter().map(|x| x.id));
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().updated_at, 0);
+        assert_eq!(
+            rows[0].as_ref().unwrap().summary.core.description,
+            "Synthetic"
+        );
+        let db = state.db().unwrap();
+        assert!(db.get_repo_card("acme/timeout").unwrap().is_none());
+        for (i, repo) in ["new", "unchanged"].into_iter().enumerate() {
+            let row = rows[i + 1].as_ref().unwrap();
+            let stored = db.get_repo_card(&format!("acme/{repo}")).unwrap().unwrap();
+            assert!(row.updated_at > before);
+            assert!(stored.updated_at >= row.updated_at);
+            assert!(!stored.is_private);
+            assert_eq!(
+                serde_json::to_value(row).unwrap()["id"],
+                format!("acme/{repo}")
+            );
+        }
+        assert!(
+            db.get_etag_entries_batch(&[url304.clone()]).unwrap()[&url304].last_checked_at > before
+        );
+        assert_eq!(icons.into_inner(), ["acme/new", "acme/unchanged"]);
+    }
+
+    #[tokio::test]
+    async fn trend_enrich_logout_never_flushes_private_or_unknown_visibility() {
+        use crate::github::search::{repo_payload_is_public, RepoEtagFetchOutcome};
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::test_with_dir(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+            temp.path().into(),
+        );
+        state
+            .db()
+            .unwrap()
+            .upsert_repo_card(&crate::db::RepoCardUpsert {
+                summary: synthetic_summary("known"),
+                confirmed_other: false,
+                is_private: Some(true),
+            })
+            .unwrap();
+        let rows = enrich_trend_repos_inner(
+            &state,
+            trend_requests(&["known", "late-private", "unverified"]),
+            None,
+            true,
+            |_token, jobs| {
+                assert_eq!(
+                    jobs.into_iter().map(|j| j.coord.id).collect::<Vec<_>>(),
+                    ["acme/late-private", "acme/unverified"]
+                );
+                crate::oauth::revoke_oauth_session(
+                    &state.db().unwrap(),
+                    &state.github_token,
+                    crate::oauth::RevokeReason::ManualLogout,
+                )
+                .unwrap();
+                std::future::ready(
+                    [
+                        ("late-private", r#"{"private":true}"#),
+                        ("unverified", r#"{"name":"unknown"}"#),
+                    ]
+                    .into_iter()
+                    .map(|(repo, payload)| {
+                        EnrichFetchOutcome::from_repo_response(RepoEtagFetchOutcome {
+                            item: synthetic_summary(repo),
+                            etag_write: Some((
+                                crate::github::github_repo_endpoint("acme", repo),
+                                "etag".into(),
+                                payload.into(),
+                            )),
+                            touched_url: None,
+                            is_stale: false,
+                            is_explicitly_public: repo_payload_is_public(payload),
+                        })
+                    })
+                    .collect(),
+                )
+            },
+            |_, _, _| panic!("non-public repos must not reach the icon lane"),
+        )
+        .await
+        .unwrap();
+        assert!(rows.iter().all(Option::is_none));
+        let db = state.db().unwrap();
+        for repo in ["known", "late-private", "unverified"] {
+            assert!(db.get_repo_card(&format!("acme/{repo}")).unwrap().is_none());
+            assert!(db
+                .get_etag(&crate::github::github_repo_endpoint("acme", repo))
+                .unwrap()
+                .is_none());
+        }
+    }
 
     #[test]
     fn enrich_targets_keeps_positions_and_rejects_dirty_segments() {

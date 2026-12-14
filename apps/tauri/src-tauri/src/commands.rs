@@ -28,7 +28,7 @@ use yezi_core::scanner::{AppMatchResult, ImportAppRequest};
 use yezi_core::services::{
     self, AffinityProfileSummary, FeedPage, LatestWindow, LicenseAllowlist, OnlineSearchResult,
     ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SimilarAppsResponse,
-    TrendEnrichRequest,
+    TrendEnrichRequest, TrendEnrichedCard,
 };
 use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse};
 use yezi_core::{AppError, AppResult};
@@ -372,11 +372,16 @@ pub async fn enrich_trend_repos(
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: Option<bool>,
-) -> AppResult<Vec<Option<AppSummary>>> {
+) -> AppResult<Vec<Option<TrendEnrichedCard>>> {
     let rows =
         services::enrich_trend_repos(&rt.state, repos, board, force_refresh.unwrap_or(false))
             .await?;
-    with_icons(&rt, rows, |rows, dir| adapt_optional_summaries(rows, dir)).await
+    with_icons(&rt, rows, |rows, dir| {
+        for row in rows.iter_mut().flatten() {
+            icon_codec::adapt_summary(&mut row.summary, dir);
+        }
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
