@@ -254,7 +254,7 @@ pub fn render_cataloged_apps_grid(
                             })
                             .on_quick_install(move |id, _, cx| {
                                 st_install.update(cx, |s, cx| {
-                                    s.install_app_with_options(id, None, None, false, false, cx);
+                                    s.install_app_with_options(id, None, None, false, cx);
                                 });
                             })
                             .on_launch(move |id, _, cx| {

@@ -103,6 +103,7 @@ pub fn resolve_view_target(raw: &str) -> Option<ViewTarget> {
 pub enum InstallConfirmKind {
     DeepLink,
     UnverifiedAsset {
+        gate_id: u64,
         asset_name: Option<String>,
         custom_install_dir: Option<PathBuf>,
         is_update: bool,

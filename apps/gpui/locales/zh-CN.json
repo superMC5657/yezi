@@ -1080,7 +1080,7 @@
     "rule_hidden": "已隐藏 {{id}}",
     "rule_unhidden": "已取消隐藏 {{id}}",
     "batch_update_success": "全部 {{count}} 款应用升级成功",
-    "batch_update_partial": "批量升级: {{success}} 成功 · {{fail}} 失败",
+    "batch_update_partial": "批量升级：成功 {{success}} 款，失败 {{failed}} 款，跳过或取消 {{skipped}} 款",
     "all_latest": "所有应用已是最新版本",
     "updates_found": "发现 {{count}} 个新版本",
     "check_failed": "检查更新失败: {{error}}",
@@ -1324,12 +1324,13 @@
       "favorite_all_done": "已将 {{count}} 款应用加入收藏",
       "favorite_all_partial": "已将 {{added}} 款应用加入收藏，{{failed}} 款失败",
       "favorite_all_failed": "{{failed}} 款应用加入收藏失败",
+      "favorite_read_failed": "无法读取收藏，未更改任何收藏。",
       "favorite_all_noop": "合集中的应用均已收藏",
       "selected_summary": "已选 {{count}} 款",
       "install_selected": "安装选中项",
       "installing_progress": "正在安装第 {{current}} / {{total}} 款：{{name}}",
       "batch_install_done": "合集安装完成，成功 {{success}} 款",
-      "batch_install_partial": "合集安装结束：成功 {{success}} 款，失败或跳过 {{failed}} 款"
+      "batch_install_partial": "合集安装：成功 {{success}} 款，失败 {{failed}} 款，跳过或取消 {{skipped}} 款"
     },
     "share": {
       "title": "分享应用合集",

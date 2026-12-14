@@ -1,13 +1,11 @@
 //! 应用合集预览弹窗（`CollectionPreviewModal`）。
 //!
 //! 安全红线：`CollectionPreviewModal` 仅水合预览列表，打开时默认**绝不**触发任何自动下载或安装；
-//! 只有用户显式勾选未安装条目并点击「安装所选」才逐个派发 `AppStore::install_app_with_options`。
+//! 只有用户显式勾选未安装条目并点击「安装所选」才逐个等待安装回执。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{
-    AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag,
-};
+use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, OpenModal, PlatformId};
@@ -155,6 +153,9 @@ impl CollectionPreviewModal {
     }
 
     pub fn toggle_select_uninstalled(&mut self, cx: &mut Context<Self>) {
+        if self.is_batch_installing {
+            return;
+        }
         let store = self.app_store.read(cx);
         let uninstalled: Vec<String> = self
             .items
@@ -173,48 +174,64 @@ impl CollectionPreviewModal {
     }
 
     pub fn favorite_all(&mut self, cx: &mut Context<Self>) {
-        if self.is_favoriting_all || self.items.is_empty() {
+        if self.is_favoriting_all || self.is_batch_installing || self.items.is_empty() {
             return;
         }
         self.is_favoriting_all = true;
-        let to_fav: Vec<String> = {
-            let store = self.app_store.read(cx);
-            let existing: HashSet<String> = store
-                .library
-                .favorite_ids
-                .iter()
-                .map(|s| canonical_lookup_id(s))
-                .collect();
-            self.items
-                .iter()
-                .filter(|a| !existing.contains(&canonical_lookup_id(&a.core.id)))
-                .map(|a| a.core.id.clone())
-                .collect()
-        };
-        let count = to_fav.len();
         self.app_store.update(cx, |s, cx| {
-            for id in &to_fav {
-                s.toggle_favorite(id, true, cx);
-            }
             let locale = Locale::current(cx);
-            if count == 0 {
+            // toggle 不是幂等操作。先读取持久化状态，读取失败时绝不切换。
+            let existing =
+                YeziGlobal::try_global(cx).and_then(|g| g.core.social().get_favorites().ok());
+            let Some(existing) = existing else {
                 s.emit_toast(
-                    t(locale, "collection.preview.favorite_all_noop"),
-                    NoticeTone::Info,
+                    t(locale, "collection.preview.favorite_read_failed"),
+                    NoticeTone::Error,
                     cx,
                 );
-            } else {
-                let c_s = count.to_string();
-                s.emit_toast(
-                    t_args(
-                        locale,
-                        "collection.preview.favorite_all_done",
-                        &[("count", c_s.as_str())],
-                    ),
-                    NoticeTone::Success,
-                    cx,
-                );
+                return;
+            };
+            s.library.set_favorites_from_raw(&existing);
+            let mut seen = HashSet::new();
+            let mut added = 0;
+            let mut failed = 0;
+            for app in &self.items {
+                let key = canonical_lookup_id(&app.core.id);
+                if !seen.insert(key.clone()) || s.library.favorite_ids.contains(&key) {
+                    continue;
+                }
+                // 同步写入；只有后端确认已添加才会进入 favorite_ids。
+                s.toggle_favorite(&key, true, cx);
+                if s.library.favorite_ids.contains(&key) {
+                    added += 1;
+                } else {
+                    failed += 1;
+                }
             }
+            let (key, tone) = match (added, failed) {
+                (0, 0) => ("collection.preview.favorite_all_noop", NoticeTone::Info),
+                (0, _) => ("collection.preview.favorite_all_failed", NoticeTone::Error),
+                (_, 0) => ("collection.preview.favorite_all_done", NoticeTone::Success),
+                _ => (
+                    "collection.preview.favorite_all_partial",
+                    NoticeTone::Warning,
+                ),
+            };
+            let added = added.to_string();
+            s.emit_toast(
+                t_args(
+                    locale,
+                    key,
+                    &[
+                        ("count", &added),
+                        ("added", &added),
+                        ("failed", &failed.to_string()),
+                    ],
+                ),
+                tone,
+                cx,
+            );
+            cx.notify();
         });
         self.is_favoriting_all = false;
         cx.notify();
@@ -224,36 +241,39 @@ impl CollectionPreviewModal {
         self.is_batch_installing
     }
 
-    /// 显式勾选确认后逐个入队标准安装流程（由核心与安全门禁负责校验与 Confirm）。
-    pub fn install_selected(&mut self, cx: &mut Context<Self>) {
-        if self.is_batch_installing || self.selected_ids.is_empty() {
-            return;
-        }
-        let targets: Vec<(String, String)> = {
-            let store = self.app_store.read(cx);
-            self.items
-                .iter()
-                .filter(|a| {
-                    let key = canonical_lookup_id(&a.core.id);
-                    self.selected_ids.contains(&key) && !store.library.is_installed(&a.core.id)
-                })
-                .map(|a| (a.core.id.clone(), a.core.name.clone()))
-                .collect()
-        };
-        if targets.is_empty() {
-            return;
-        }
+    pub(crate) fn set_install_progress(
+        &mut self,
+        progress: Option<(usize, usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_batch_installing = progress.is_some();
+        self.install_progress = progress;
+        cx.notify();
+    }
 
-        let total = targets.len();
-        self.is_batch_installing = true;
-        self.app_store.update(cx, |s, cx| {
-            for (ix, (id, name)) in targets.iter().enumerate() {
-                self.install_progress = Some((ix + 1, total, name.clone()));
-                s.install_app_with_options(id, None, None, false, false, cx);
-            }
-        });
-        self.is_batch_installing = false;
-        self.install_progress = None;
+    #[cfg(test)]
+    pub(crate) fn install_progress(&self) -> Option<&(usize, usize, String)> {
+        self.install_progress.as_ref()
+    }
+
+    pub fn install_selected(&mut self, cx: &mut Context<Self>) {
+        if self.is_batch_installing || self.selected_ids.is_empty() || self.is_loading {
+            return;
+        }
+        let store = self.app_store.read(cx);
+        let targets = self
+            .items
+            .iter()
+            .filter(|a| {
+                self.selected_ids.contains(&canonical_lookup_id(&a.core.id))
+                    && !store.library.is_installed(&a.core.id)
+            })
+            .map(|a| (a.core.id.clone(), a.core.name.clone()))
+            .collect();
+        let owner = cx.weak_entity();
+        self.is_batch_installing = self
+            .app_store
+            .update(cx, |s, cx| s.start_install_batch(targets, Some(owner), cx));
         cx.notify();
     }
 
@@ -270,6 +290,9 @@ impl CollectionPreviewModal {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.is_batch_installing {
+            return;
+        }
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);
         });
@@ -477,7 +500,11 @@ impl Render for CollectionPreviewModal {
                                     this.toggle_select(&toggle_id, cx);
                                 }))
                         })
-                        .child(render_preview_checkbox(installed || is_sel, installed, theme))
+                        .child(render_preview_checkbox(
+                            installed || is_sel,
+                            installed,
+                            theme,
+                        ))
                         .child({
                             let frame = AppIconFrame::new(app.core.name.clone())
                                 .app_id(app.core.id.clone())
@@ -673,7 +700,10 @@ impl Render for CollectionPreviewModal {
                                 "collection.preview.favorite_all",
                             )))
                             .disabled(
-                                self.is_loading || self.items.is_empty() || self.is_favoriting_all,
+                                self.is_loading
+                                    || self.items.is_empty()
+                                    || self.is_favoriting_all
+                                    || self.is_batch_installing,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.favorite_all(cx);
@@ -691,6 +721,7 @@ impl Render for CollectionPreviewModal {
                             .disabled(
                                 self.is_loading
                                     || selected_uninstalled_count == 0
+                                    || store.install_batch_busy()
                                     || self.is_batch_installing,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {

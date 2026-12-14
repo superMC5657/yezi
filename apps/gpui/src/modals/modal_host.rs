@@ -800,6 +800,7 @@ mod tests {
                     OpenModal::InstallConfirm(InstallConfirmRequest {
                         app_id: "acme/tool".into(),
                         kind: InstallConfirmKind::UnverifiedAsset {
+                            gate_id: 1,
                             asset_name: Some("tool.zip".into()),
                             custom_install_dir: None,
                             is_update: false,

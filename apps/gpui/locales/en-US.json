@@ -1080,7 +1080,7 @@
     "rule_hidden": "Hidden {{id}}",
     "rule_unhidden": "Unhidden {{id}}",
     "batch_update_success": "All {{count}} apps updated",
-    "batch_update_partial": "Batch update: {{success}} ok · {{fail}} failed",
+    "batch_update_partial": "Batch update: {{success}} succeeded · {{failed}} failed · {{skipped}} skipped or cancelled",
     "all_latest": "All apps are up to date",
     "updates_found": "Found {{count}} updates",
     "check_failed": "Failed to check for updates: {{error}}",
@@ -1324,12 +1324,13 @@
       "favorite_all_done": "Added {{count}} apps to favorites",
       "favorite_all_partial": "Added {{added}} apps to favorites, {{failed}} failed",
       "favorite_all_failed": "Failed to add {{failed}} apps to favorites",
+      "favorite_read_failed": "Could not read favorites. Nothing was changed.",
       "favorite_all_noop": "All apps in this collection are already favorited",
       "selected_summary": "{{count}} selected",
       "install_selected": "Install Selected",
       "installing_progress": "Installing {{current}} / {{total}}: {{name}}",
       "batch_install_done": "Collection installed ({{success}} succeeded)",
-      "batch_install_partial": "Collection install finished: {{success}} succeeded, {{failed}} failed or skipped"
+      "batch_install_partial": "Collection install: {{success}} succeeded · {{failed}} failed · {{skipped}} skipped or cancelled"
     },
     "share": {
       "title": "Share App Collection",

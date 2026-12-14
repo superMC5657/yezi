@@ -650,7 +650,6 @@ pub fn render_install_actions(
                                         selected_for_install.clone(),
                                         None,
                                         false,
-                                        false,
                                         cx,
                                     );
                                 });

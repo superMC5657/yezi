@@ -311,6 +311,7 @@ mod tests {
         let unverified_req = InstallConfirmRequest {
             app_id: "acme/portable-tool".to_string(),
             kind: InstallConfirmKind::UnverifiedAsset {
+                gate_id: 1,
                 asset_name: Some("tool-win-x64.zip".to_string()),
                 custom_install_dir: Some(PathBuf::from("D:/Portable/Tool")),
                 is_update: true,

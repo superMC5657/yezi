@@ -146,7 +146,7 @@ pub struct AppStore {
     pub(crate) updates_revision: u64,
     pub(crate) downloads_revision: u64,
     installed_platforms: std::cell::RefCell<Option<queries::InstalledPlatforms>>,
-    batch_update_seq: u64,
+    installs: install::InstallQueue,
     /// 平台回填写回目录后递增，供持有本地列表副本的视图判断是否需重读。
     pub platform_backfill_generation: u64,
     watch_check: library::WatchCheck,
@@ -206,7 +206,7 @@ impl AppStore {
             updates_revision: 0,
             downloads_revision: 0,
             installed_platforms: Default::default(),
-            batch_update_seq: 0,
+            installs: Default::default(),
             platform_backfill_generation: 0,
             watch_check: library::WatchCheck::default(),
         };
