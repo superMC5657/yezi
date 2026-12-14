@@ -3,6 +3,7 @@
 //! 与桌面协议注册（`deeplink`）。本 Crate 仅桌面端引入，不进入未来移动端（iOS / Android）构建图。
 
 pub mod autostart;
+pub mod browser;
 pub mod deeplink;
 pub mod installer;
 pub mod self_update;

@@ -159,6 +159,7 @@
     "copy_code": "Copy User Code",
     "copied": "Copied",
     "open_auth_page": "Open Auth Page",
+    "open_failed": "Could not open the browser. Visit {{url}} and enter the code.",
     "enter_code_hint": "Enter code in browser to authorize",
     "poll_timeout": "Authorization timed out. Please sign in again.",
     "poll_expired": "Authorization expired. Please sign in again.",

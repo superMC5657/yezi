@@ -981,8 +981,8 @@ pub fn get_cli_deep_link() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn open_url(url: String) -> AppResult<bool> {
-    services::open_url(url)
+pub async fn open_url(url: String) -> AppResult<bool> {
+    blocking(move || services::open_url(url)).await
 }
 
 // ---------------------------------------------------------------------------

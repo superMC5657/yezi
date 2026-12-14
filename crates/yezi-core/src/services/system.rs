@@ -50,65 +50,7 @@ pub fn get_cli_deep_link() -> Option<String> {
         .take()
 }
 
-/// 外链安全校验：仅放行无空白、无内嵌凭据且带主机的 `http`/`https` URL（协议头归一小写）。
-pub(crate) fn validate_external_http_url(url: &str) -> Result<String, String> {
-    const REJECT: &str = "仅支持打开 http/https 协议的安全链接";
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return Err(REJECT.to_string());
-    }
-    let clean = crate::github::detail_fetch::lowercase_http_scheme(trimmed)
-        .ok_or_else(|| REJECT.to_string())?;
-    let parsed = reqwest::Url::parse(&clean).map_err(|_| REJECT.to_string())?;
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.host_str().is_none_or(str::is_empty)
-    {
-        return Err(REJECT.to_string());
-    }
-    Ok(clean)
-}
-
-/// 拉起外部默认浏览器打开安全链接（http/https）。
-pub fn open_external_url(url: &str) -> Result<bool, String> {
-    let clean = validate_external_http_url(url)?;
-    let clean = clean.as_str();
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", clean])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("无法调起系统默认浏览器: {}", e))?;
-        Ok(true)
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(clean)
-            .spawn()
-            .map_err(|e| format!("无法调起系统默认浏览器: {}", e))?;
-        Ok(true)
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(clean)
-            .spawn()
-            .map_err(|e| format!("无法调起系统默认浏览器: {}", e))?;
-        Ok(true)
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        Err("当前操作系统不支持调起外部浏览器".to_string())
-    }
-}
+pub use yezi_desktop::browser::open_external_url;
 
 pub(crate) use crate::installer::paths::is_windows_network_path;
 
@@ -195,7 +137,7 @@ pub fn open_url(url: String) -> crate::AppResult<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_external_http_url as validate;
+    use yezi_desktop::browser::validate_external_http_url as validate;
 
     #[test]
     fn network_paths_are_detected() {
@@ -242,6 +184,7 @@ mod tests {
 
     #[test]
     fn test_validate_external_http_url_rejects_non_web_inputs() {
+        assert!(validate("https://github.com/login/device\0extra").is_err());
         for bad in [
             "",
             "   ",

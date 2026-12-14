@@ -159,6 +159,7 @@
     "copy_code": "复制用户码",
     "copied": "已复制",
     "open_auth_page": "前往授权页",
+    "open_failed": "无法打开浏览器，请手动访问 {{url}} 并输入验证码。",
     "enter_code_hint": "在浏览器中输入验证码",
     "poll_timeout": "授权超时，请重新登录",
     "poll_expired": "授权过期，请重新登录",

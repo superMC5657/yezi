@@ -355,11 +355,17 @@ impl SettingsView {
         };
         // 丢弃上一帧坐标，等待本次渲染重新测量（目标未就绪时 ViewShell 自动重试）。
         cell.set(None);
-        if let Some(shell) = ViewShell::try_global(cx) {
-            shell.update(cx, |shell, cx| {
-                shell.scroll_to_anchor_after_render(move |_, _| cell.get(), cx);
-            });
-        }
+        // 首次打开设置时，路由正在 ViewShell 的 render 内构造本视图。
+        let store = self.app_store.clone();
+        cx.defer(move |cx| {
+            if store.read(cx).current_view() == ViewType::Settings {
+                if let Some(shell) = ViewShell::try_global(cx) {
+                    shell.update(cx, |shell, cx| {
+                        shell.scroll_to_anchor_after_render(move |_, _| cell.get(), cx);
+                    });
+                }
+            }
+        });
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -577,6 +583,46 @@ mod tests {
             assert!(v.search_input.read(cx).focus_handle(cx).is_focused(window));
         });
         assert!(vcx.debug_bounds("settings-search-clear").is_none());
+    }
+
+    #[gpui::test]
+    fn sidebar_account_opens_lazy_settings_inside_view_shell(cx: &mut TestAppContext) {
+        let (store, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+            });
+            let router = crate::views::ViewRouter::with_all_routes();
+            let shell = cx.new(|cx| {
+                ViewShell::new(
+                    store.clone(),
+                    move |store, window, cx| router.render_active(store, window, cx),
+                    cx,
+                )
+            });
+            ViewShell::install_global(cx, &shell);
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Root::new(shell, window, cx))
+                })
+                .unwrap();
+            (store, handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        vcx.update(|_, cx| {
+            assert_eq!(store.read(cx).navigation.view_focus, None);
+            assert!(!ViewShell::try_global(cx)
+                .unwrap()
+                .read(cx)
+                .has_pending_anchor());
+        });
     }
 
     #[gpui::test]
