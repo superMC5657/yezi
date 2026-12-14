@@ -180,32 +180,25 @@ impl CollectionPreviewModal {
         self.is_favoriting_all = true;
         self.app_store.update(cx, |s, cx| {
             let locale = Locale::current(cx);
-            // toggle 不是幂等操作。先读取持久化状态，读取失败时绝不切换。
-            let existing =
-                YeziGlobal::try_global(cx).and_then(|g| g.core.social().get_favorites().ok());
-            let Some(existing) = existing else {
-                s.emit_toast(
-                    t(locale, "collection.preview.favorite_read_failed"),
-                    NoticeTone::Error,
-                    cx,
-                );
-                return;
-            };
-            s.library.set_favorites_from_raw(&existing);
+            let social = YeziGlobal::try_global(cx).map(|g| g.core.social());
             let mut seen = HashSet::new();
             let mut added = 0;
             let mut failed = 0;
             for app in &self.items {
                 let key = canonical_lookup_id(&app.core.id);
-                if !seen.insert(key.clone()) || s.library.favorite_ids.contains(&key) {
+                if !seen.insert(key.clone()) {
                     continue;
                 }
-                // 同步写入；只有后端确认已添加才会进入 favorite_ids。
-                s.toggle_favorite(&key, true, cx);
-                if s.library.favorite_ids.contains(&key) {
-                    added += 1;
-                } else {
-                    failed += 1;
+                // 由数据库原子判断是否已存在，不依赖可能已过期的收藏快照。
+                match social
+                    .as_ref()
+                    .map(|social| social.add_favorite(&app.core.id))
+                {
+                    Some(Ok(was_added)) => {
+                        s.library.favorite_ids.insert(key);
+                        added += usize::from(was_added);
+                    }
+                    Some(Err(_)) | None => failed += 1,
                 }
             }
             let (key, tone) = match (added, failed) {

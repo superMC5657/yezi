@@ -474,6 +474,11 @@ impl SocialFacade {
         super::history::get_favorite_entries(&self.state)
     }
 
+    /// 返回是否新增；现有收藏保持原样。
+    pub fn add_favorite(&self, app_id: &str) -> AppResult<bool> {
+        super::history::add_favorite(&self.state, app_id)
+    }
+
     pub fn toggle_favorite(&self, app_id: &str) -> AppResult<bool> {
         super::history::toggle_favorite(&self.state, app_id.to_string())
     }

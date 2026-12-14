@@ -15,6 +15,17 @@ pub fn get_favorite_entries(state: &AppState) -> crate::AppResult<Vec<FavoriteEn
     Ok(db.get_favorite_entries()?)
 }
 
+/// 新增收藏；已存在时不删除、不改写，也不发送收藏变化事件。
+pub fn add_favorite(state: &AppState, app_id: &str) -> crate::AppResult<bool> {
+    let app_id = super::require_app_id(app_id)?;
+    let flag = state.catalog.is_cataloged(&app_id);
+    let added = state.db()?.add_favorite(&app_id, flag)?;
+    if added {
+        state.notify_affinity_updated();
+    }
+    Ok(added)
+}
+
 pub fn toggle_favorite(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&app_id);
