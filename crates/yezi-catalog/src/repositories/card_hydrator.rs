@@ -1203,6 +1203,98 @@ pub async fn write_through(
     out
 }
 
+/// 公开趋势仓库的远端验证来源。304 仅验证本次请求携带的实体，不验证后来替换它的缓存。
+pub enum TrendRepoRevalidation {
+    Fetched {
+        etag_write: Option<(String, String, String)>,
+    },
+    NotModified {
+        url: String,
+        etag: String,
+        payload: String,
+    },
+}
+
+/// 公开趋势专用写透：与其他远端卡片共用水合，最后一个短锁内验证缓存、写入 ETag/富卡，
+/// 并只回传获准结果。304 验证与写入之间不能插入其他缓存写入。
+pub async fn write_public_trend_cards(
+    state: &dyn CatalogHost,
+    incoming: Vec<(AppSummary, TrendRepoRevalidation)>,
+    known: &ResolvedIcons,
+    revalidated_at: i64,
+) -> Vec<Option<HydratedRow>> {
+    let (rows, validations): (Vec<_>, Vec<_>) = incoming
+        .into_iter()
+        .map(|(summary, validation)| {
+            (
+                RemoteRow {
+                    summary,
+                    card: CardWrite::UpsertPublicTrend,
+                    project_curated: false,
+                },
+                validation,
+            )
+        })
+        .unzip();
+    let keys = keys_for_rows(state.catalog(), &rows);
+    let ctx = prefetch_backfill(state, &keys, Some(known), |_| {}).await;
+    let staged: Vec<_> = rows
+        .into_iter()
+        .map(|row| hydrate_rows(&ctx, state.catalog(), vec![row]))
+        .collect();
+    let Ok(db) = state.db() else {
+        return staged.into_iter().map(|_| None).collect();
+    };
+    let ids: Vec<_> = staged
+        .iter()
+        .flat_map(|(rows, _, _)| rows.iter().map(|row| row.summary.core.id.clone()))
+        .collect();
+    let cards_now = db.get_repo_card_snapshots_batch(&ids);
+    let details_now = db.get_app_detail_summaries_batch(&ids, false);
+    let (Ok(cards_now), Ok(details_now)) = (cards_now, details_now) else {
+        return staged.into_iter().map(|_| None).collect();
+    };
+    let mut all_cycles = Vec::new();
+    let mut all_cards = Vec::new();
+    let out = staged
+        .into_iter()
+        .zip(validations)
+        .map(|((mut rows, cycles, cards), validation)| {
+            let row = rows.pop()?;
+            let id = &row.summary.core.id;
+            if row.cached_private
+                || cards_now
+                    .get(id)
+                    .and_then(|s| s.card.as_ref())
+                    .is_some_and(|c| c.is_private)
+                || details_now.get(id).is_some_and(|d| d.is_private)
+            {
+                return None;
+            }
+            match validation {
+                TrendRepoRevalidation::Fetched { etag_write } => {
+                    if let Some((url, etag, text)) = etag_write {
+                        let _ = db.save_etag(&url, &etag, &text, revalidated_at);
+                    }
+                }
+                TrendRepoRevalidation::NotModified { url, etag, payload } => {
+                    if db.get_etag_and_payload(&url).ok().flatten().as_ref()
+                        != Some(&(etag, payload))
+                    {
+                        return None;
+                    }
+                    let _ = db.touch_etag(&url, revalidated_at);
+                }
+            }
+            all_cycles.extend(cycles);
+            all_cards.extend(cards);
+            Some(row)
+        })
+        .collect();
+    flush_staged(&db, &all_cycles, &all_cards);
+    out
+}
+
 /// 同步写透（图标磁盘阶段就地执行，测试入口）。
 #[cfg(test)]
 pub(crate) fn write_through_inline(
