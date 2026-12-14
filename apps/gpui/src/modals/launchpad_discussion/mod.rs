@@ -39,7 +39,7 @@ mod model;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use model::*;
 

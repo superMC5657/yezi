@@ -687,6 +687,7 @@ impl Render for LaunchpadDiscussionModal {
                             .when(self.app_id.is_some(), |r| {
                                 r.child(
                                     Button::new("lp-disc-open-detail")
+                                        .debug_selector(|| "lp-disc-open-detail".into())
                                         .secondary()
                                         .small()
                                         .h(px(28.0))
@@ -901,6 +902,7 @@ impl Render for LaunchpadDiscussionModal {
 
             let post_url = web_url.clone();
             v_flex()
+                .debug_selector(|| "lp-disc-post".into())
                 .w_full()
                 .p(px(20.0))
                 .gap(px(16.0))

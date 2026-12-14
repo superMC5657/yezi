@@ -14,6 +14,7 @@ use crate::modals::rules_manager::RulesManagerModal;
 use crate::modals::share_badge::ShareBadgeModal;
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::YeziTheme;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     actions, div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable as _, Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
@@ -546,6 +547,23 @@ impl Render for ModalHost {
             let layer_el = if is_top {
                 div()
                     .id(("yezi-modal-layer", ix))
+                    // 最前层独占命中；子滚动区优先处理，触底后的余量止于本层。
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Navigate(gpui::NavigationDirection::Back),
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.handle_escape(window, cx);
+                        }),
+                    )
+                    .on_back_gesture(cx.listener(
+                        |this, event: &gpui::BackGestureEvent, window, cx| {
+                            if event.phase == gpui::BackGesturePhase::Committed {
+                                this.handle_escape(window, cx);
+                            }
+                        },
+                    ))
                     .key_context("YeziModal")
                     .on_action(cx.listener(|this, _: &ModalEscape, window, cx| {
                         this.handle_escape(window, cx);
@@ -582,6 +600,8 @@ impl Render for ModalHost {
             } else {
                 div()
                     .id(("yezi-modal-layer", ix))
+                    // 仅显示首层和当前层；历史层保留布局以恢复控件焦点与滚动位置。
+                    .when(ix != 0, |layer| layer.invisible())
                     .absolute()
                     .inset_0()
                     .flex()
