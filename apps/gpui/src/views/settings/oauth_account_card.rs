@@ -9,6 +9,7 @@ use crate::components::{CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::utils::external::try_open_external_url;
 use crate::views::settings::{
     settings_col_row, settings_fill_button, settings_fill_button_ext, settings_row_label,
 };
@@ -108,7 +109,9 @@ pub struct OAuthAccountCard {
     flow: DeviceFlowState,
     poll_gen: u64,
     poll_task: Option<Task<()>>,
+    open_task: Option<Task<()>>,
     copied_code: bool,
+    open_failed: bool,
     logging_out: bool,
 }
 
@@ -126,7 +129,9 @@ impl OAuthAccountCard {
             flow: DeviceFlowState::Idle,
             poll_gen: 0,
             poll_task: None,
+            open_task: None,
             copied_code: false,
+            open_failed: false,
             logging_out: false,
         }
     }
@@ -151,49 +156,83 @@ impl OAuthAccountCard {
         };
         let core = Arc::clone(&global.core);
         self.cancel_polling();
+        let generation = self.poll_gen;
         self.flow = DeviceFlowState::Starting;
         cx.notify();
 
         spawn_core(
             cx,
             async move { core.oauth().oauth_device_start().await },
-            |this, res, cx| match res {
-                Ok(DeviceStartResult {
-                    device_code,
-                    user_code,
-                    verification_uri,
-                    interval,
-                    expires_in,
-                }) => {
-                    let interval_secs = interval.max(5);
-                    this.flow = DeviceFlowState::Authorizing {
-                        device_code: device_code.clone(),
-                        user_code,
-                        verification_uri,
-                        interval_secs,
-                        expires_at: (expires_in > 0)
-                            .then(|| Instant::now() + Duration::from_secs(expires_in)),
-                    };
-                    this.schedule_next_poll(device_code, interval_secs, 0, cx);
-                    cx.notify();
+            move |this, res, cx| {
+                if this.poll_gen != generation {
+                    return;
                 }
-                Err(err) => {
-                    let msg = err.to_string();
-                    this.flow = DeviceFlowState::Error {
-                        message: t_args(
-                            Locale::current(cx),
-                            "oauth.login_failed",
-                            &[("error", msg.as_str())],
-                        ),
-                    };
-                    cx.notify();
+                match res {
+                    Ok(session) => this.begin_authorization(session, try_open_external_url, cx),
+                    Err(err) => {
+                        let msg = err.to_string();
+                        this.flow = DeviceFlowState::Error {
+                            message: t_args(
+                                Locale::current(cx),
+                                "oauth.login_failed",
+                                &[("error", msg.as_str())],
+                            ),
+                        };
+                        cx.notify();
+                    }
                 }
             },
         )
         .detach();
     }
 
+    fn begin_authorization(
+        &mut self,
+        session: DeviceStartResult,
+        open: impl FnOnce(&str, &gpui::App) -> Task<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let interval_secs = session.interval.max(5);
+        self.flow = DeviceFlowState::Authorizing {
+            device_code: session.device_code.clone(),
+            user_code: session.user_code,
+            verification_uri: session.verification_uri,
+            interval_secs,
+            expires_at: (session.expires_in > 0)
+                .then(|| Instant::now() + Duration::from_secs(session.expires_in)),
+        };
+        self.schedule_next_poll(session.device_code, interval_secs, 0, cx);
+        self.open_authorization(open, cx);
+    }
+
+    fn open_authorization(
+        &mut self,
+        open: impl FnOnce(&str, &gpui::App) -> Task<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let DeviceFlowState::Authorizing {
+            verification_uri, ..
+        } = &self.flow
+        {
+            let result = open(verification_uri, cx);
+            self.open_failed = false;
+            self.open_task = Some(cx.spawn(async move |card, cx| {
+                if !result.await {
+                    let _ = card.update(cx, |card, cx| {
+                        if matches!(card.flow, DeviceFlowState::Authorizing { .. }) {
+                            card.open_failed = true;
+                            cx.notify();
+                        }
+                    });
+                }
+            }));
+            cx.notify();
+        }
+    }
+
     pub fn cancel_polling(&mut self) {
+        self.open_task = None;
+        self.open_failed = false;
         self.poll_gen = self.poll_gen.wrapping_add(1);
         self.poll_task = None;
         if !matches!(self.flow, DeviceFlowState::Idle) {
@@ -506,7 +545,6 @@ impl Render for OAuthAccountCard {
                 },
                 |this, (code, uri)| {
                     let code_copy = code.clone();
-                    let uri_open = uri.clone();
                     this.child(
                         v_flex()
                             .w_full()
@@ -582,11 +620,9 @@ impl Render for OAuthAccountCard {
                                         ),
                                         false,
                                         theme,
-                                        move |_, _, cx| {
-                                            crate::utils::external::open_external_url(
-                                                &uri_open, cx,
-                                            );
-                                        },
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_authorization(try_open_external_url, cx);
+                                        }),
                                     ))
                                     .child(settings_fill_button(
                                         "oauth-cancel-poll-btn",
@@ -600,6 +636,12 @@ impl Render for OAuthAccountCard {
                                         }),
                                     )),
                             )
+                            .when(self.open_failed, |el| {
+                                el.child(InlineNotice::new(
+                                    NoticeTone::Error,
+                                    t_args(locale, "oauth.open_failed", &[("url", uri.as_str())]),
+                                ))
+                            })
                             .child(
                                 div()
                                     .text_size(theme.typography.sm)
@@ -667,6 +709,62 @@ impl Render for OAuthAccountCard {
 mod tests {
     use super::*;
     use gpui::{AppContext as _, TestAppContext};
+
+    #[gpui::test]
+    fn oauth_auto_open_and_manual_retry_share_the_device_session(cx: &mut TestAppContext) {
+        let store = cx.new(|cx| AppStore::new(cx));
+        let card = cx.new(|cx| OAuthAccountCard::new(store, cx));
+        let uri = "https://github.com/login/device";
+        let mut opened = Vec::new();
+        card.update(cx, |card, cx| {
+            card.begin_authorization(
+                DeviceStartResult {
+                    device_code: "fixture".into(),
+                    user_code: "ABCD-1234".into(),
+                    verification_uri: uri.into(),
+                    expires_in: 900,
+                    interval: 5,
+                },
+                |url, _| {
+                    opened.push(url.to_owned());
+                    Task::ready(false)
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        card.update(cx, |card, cx| {
+            assert!(card.open_failed);
+            assert_eq!(opened, [uri]);
+            let session = card.flow.clone();
+            card.open_authorization(
+                |url, _| {
+                    opened.push(url.to_owned());
+                    Task::ready(true)
+                },
+                cx,
+            );
+            assert_eq!(opened, [uri, uri]);
+            assert!(!card.open_failed);
+            assert_eq!(card.flow, session);
+        });
+        cx.run_until_parked();
+        card.update(cx, |card, cx| {
+            assert!(!card.open_failed);
+            // 无运行时的测试窗口经公共入口返回失败，仍可继续使用原设备码。
+            card.open_authorization(try_open_external_url, cx);
+        });
+        cx.run_until_parked();
+        card.update(cx, |card, cx| {
+            assert!(card.open_failed);
+            assert!(matches!(card.flow, DeviceFlowState::Authorizing { .. }));
+            card.open_authorization(try_open_external_url, cx);
+            card.cancel_polling();
+            card.open_authorization(|_, _| panic!("cancelled session opened"), cx);
+        });
+        cx.run_until_parked();
+        assert!(!card.read_with(cx, |c, _| c.open_failed));
+    }
 
     #[gpui::test]
     fn oauth_cancel_and_drop_advance_generation_and_prevent_poll_leaks(cx: &mut TestAppContext) {
