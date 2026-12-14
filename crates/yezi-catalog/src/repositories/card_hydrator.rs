@@ -1000,8 +1000,7 @@ fn resolve_local_enrich_hit_in(
     }
     if use_repo_card {
         if let Some(card) = ctx.card(&coord.id).and_then(|s| s.card.as_ref()) {
-            let age = crate::now_secs().saturating_sub(card.updated_at);
-            if (0..crate::db::REPO_CARD_FRESH_TTL_SECS).contains(&age) {
+            if crate::models::repo_card_is_fresh(card.updated_at, crate::now_secs()) {
                 let mut summary = card.summary.clone();
                 if let Some(ci) = pre_icon {
                     summary.core.icon = ci.to_string();

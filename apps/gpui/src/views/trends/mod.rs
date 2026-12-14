@@ -22,10 +22,11 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
-use crate::stores::build_catalog_id_set;
 use crate::stores::navigation::ViewType;
 use crate::stores::platform_filter::PlatformCounts;
+use crate::stores::{build_catalog_id_set, AppEvent};
 use crate::theme::{NoticeTone, YeziTheme};
+use crate::utils::time::now_epoch_ms;
 
 use trend_card::build_trend_card;
 use trend_session::{
@@ -119,6 +120,20 @@ impl TrendsView {
                 cx.notify();
             }
         });
+        let account_sub = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
+            if matches!(event, AppEvent::OAuthChanged) {
+                // AppStore 已清理私有 L1；丢弃展示副本和上一账号的在途回调。
+                this.invalidate_pending();
+                this.session.enriched_by_id.clear();
+                this.session.confirmed_other_ids.clear();
+                if this.initial_load_started {
+                    this.hydrate_from_cache(cx);
+                    this.report_counts_if_needed(cx);
+                }
+                this.advance_icon_gate(cx);
+                cx.notify();
+            }
+        });
         let was_active = app_store.read(cx).current_view() == ViewType::Trends;
         Self {
             app_store,
@@ -126,7 +141,17 @@ impl TrendsView {
             initial_load_started: false,
             last_reported_counts: None,
             was_active,
-            _subscriptions: vec![store_sub],
+            _subscriptions: vec![store_sub, account_sub],
+        }
+    }
+
+    fn invalidate_pending(&mut self) {
+        self.session.board_gen = self.session.board_gen.saturating_add(1);
+        if self.session.loading || self.session.refreshing || self.session.enriching {
+            self.session.loading = false;
+            self.session.refreshing = false;
+            self.session.enriching = false;
+            self.initial_load_started = false;
         }
     }
 
@@ -136,6 +161,7 @@ impl TrendsView {
         let active = self.app_store.read(cx).current_view() == ViewType::Trends;
         if self.was_active && !active {
             self.last_reported_counts = None;
+            self.invalidate_pending();
             self.advance_icon_gate(cx);
         }
         self.was_active = active;
@@ -219,7 +245,7 @@ impl TrendsView {
         let board = self.session.opts.board;
 
         if !self.session.repos.is_empty() {
-            self.hydrating_from_caches(gen, cx);
+            self.hydrate_from_cache(cx);
         }
         self.report_counts_if_needed(cx);
         cx.notify();
@@ -243,7 +269,6 @@ impl TrendsView {
                 match res {
                     Ok(resp) => {
                         if this.session.apply_board_response(gen, &cache_key, resp) {
-                            this.hydrating_from_caches(gen, cx);
                             this.start_batch_and_online_enrich(gen, force_refresh, cx);
                             this.report_counts_if_needed(cx);
                         }
@@ -259,14 +284,13 @@ impl TrendsView {
         .detach();
     }
 
-    fn hydrating_from_caches(&mut self, gen: u64, cx: &mut Context<Self>) {
-        if gen != self.session.board_gen {
-            return;
-        }
+    fn hydrate_from_cache(&mut self, cx: &App) -> Vec<String> {
         let matching_base = self.matching_base(cx);
-        let _ = self
-            .session
-            .collect_uncached_ids(self.app_store.read(cx).enrich_cache(), &matching_base);
+        self.session.collect_uncached_ids(
+            self.app_store.read(cx).enrich_cache(),
+            &matching_base,
+            now_epoch_ms(),
+        )
     }
 
     fn start_batch_and_online_enrich(
@@ -279,42 +303,39 @@ impl TrendsView {
         else {
             return;
         };
-        let matching_base = self.matching_base(cx);
-        let uncached_ids = self
-            .session
-            .collect_uncached_ids(self.app_store.read(cx).enrich_cache(), &matching_base);
-        let requests = self.session.build_enrich_requests(&matching_base);
-
-        if uncached_ids.is_empty() && requests.is_empty() {
+        let uncached_ids = self.hydrate_from_cache(cx);
+        if uncached_ids.is_empty() {
             self.schedule_backfill_and_icons(cx);
             return;
         }
 
-        self.session.enriching = !requests.is_empty();
-        if !uncached_ids.is_empty() {
-            spawn_core(
-                cx,
-                async move { core_batch.detail().get_repo_cards_batch(uncached_ids).await },
-                move |this, res, cx| {
-                    if gen != this.session.board_gen {
-                        return;
-                    }
-                    if let Ok(cards) = res {
-                        let mut hydrated = Vec::new();
-                        for card in cards.into_iter().flatten() {
-                            hydrated.push((card.summary, card.confirmed_other));
-                        }
-                        if !hydrated.is_empty() {
-                            this.apply_enrich_batch(gen, hydrated, cx);
-                        }
-                    }
-                    this.start_online_enrich(gen, force_refresh, cx);
-                },
-            )
-            .detach();
-        } else {
-            self.start_online_enrich(gen, force_refresh, cx);
-        }
+        self.session.enriching = true;
+        spawn_core(
+            cx,
+            async move { core_batch.detail().get_repo_cards_batch(uncached_ids).await },
+            move |this, res, cx| {
+                if gen != this.session.board_gen {
+                    return;
+                }
+                if let Ok(cards) = res {
+                    this.app_store.update(cx, |s, _| {
+                        let confirmed = s.update_enrich_cache(|cache| {
+                            this.session.apply_hydrated_cards(
+                                gen,
+                                cards.into_iter().flatten(),
+                                cache,
+                                now_epoch_ms(),
+                            )
+                        });
+                        s.mark_platform_other_ids(&confirmed);
+                    });
+                    this.report_counts_if_needed(cx);
+                    cx.notify();
+                }
+                this.start_online_enrich(gen, force_refresh, cx);
+            },
+        )
+        .detach();
     }
 
     fn start_online_enrich(&mut self, gen: u64, force_refresh: bool, cx: &mut Context<Self>) {
@@ -322,7 +343,11 @@ impl TrendsView {
             return;
         }
         let matching_base = self.matching_base(cx);
-        let requests = self.session.build_enrich_requests(&matching_base);
+        let requests = self.session.build_enrich_requests(
+            self.app_store.read(cx).enrich_cache(),
+            &matching_base,
+            now_epoch_ms(),
+        );
         if requests.is_empty() {
             self.session.enriching = false;
             self.schedule_backfill_and_icons(cx);
@@ -351,14 +376,16 @@ impl TrendsView {
                 this.pin_icon_gate(lane_gen, cx);
                 this.session.enriching = false;
                 if let Ok(results) = res {
-                    let enriched: Vec<(AppSummary, bool)> = results
-                        .into_iter()
-                        .flatten()
-                        .map(|app| (app, false))
-                        .collect();
-                    if !enriched.is_empty() {
-                        this.apply_enrich_batch(gen, enriched, cx);
-                    }
+                    this.app_store.update(cx, |s, _| {
+                        s.update_enrich_cache(|cache| {
+                            this.session.apply_online_summaries(
+                                gen,
+                                results.into_iter().flatten(),
+                                cache,
+                                now_epoch_ms(),
+                            );
+                        });
+                    });
                 }
                 this.schedule_backfill_and_icons(cx);
                 this.report_counts_if_needed(cx);
@@ -366,31 +393,6 @@ impl TrendsView {
             },
         )
         .detach();
-    }
-
-    fn apply_enrich_batch(
-        &mut self,
-        gen: u64,
-        entries: Vec<(AppSummary, bool)>,
-        cx: &mut Context<Self>,
-    ) {
-        let confirmed_ids: Vec<String> = entries
-            .iter()
-            .filter(|(_, confirmed)| *confirmed)
-            .map(|(app, _)| app.core.id.clone())
-            .collect();
-        let session = &mut self.session;
-        let applied = self.app_store.update(cx, |s, _| {
-            let applied = s
-                .update_enrich_cache(|cache| session.apply_enriched_summaries(gen, entries, cache));
-            if applied {
-                s.mark_platform_other_ids(&confirmed_ids);
-            }
-            applied
-        });
-        if applied {
-            self.report_counts_if_needed(cx);
-        }
     }
 
     fn schedule_backfill_and_icons(&self, cx: &mut Context<Self>) {
@@ -786,6 +788,80 @@ mod tests {
             description: Some("trend repo".to_string()),
             url: Some(format!("https://github.com/{id}")),
         }
+    }
+
+    #[gpui::test]
+    fn trends_logout_after_leaving_rejects_late_private_results(cx: &mut gpui::TestAppContext) {
+        use yezi_core::models::HydratedRepoCard;
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| s.navigate(ViewType::Trends, cx));
+            store
+        });
+        let view = cx.new(|cx| TrendsView::new(store.clone(), cx));
+        let now = now_epoch_ms();
+        let (gen, cards) = view.update(cx, |v, cx| {
+            v.set_test_response(
+                TrendBoardResponse {
+                    repos: vec![
+                        sample_item("acme/private", None),
+                        sample_item("acme/public", None),
+                    ],
+                    status: TrendBoardStatus::Ok,
+                    error_kind: None,
+                    stale: false,
+                },
+                cx,
+            );
+            let gen = v.session.board_gen;
+            let cards: Vec<_> = v
+                .session
+                .build_display_items(&[])
+                .iter()
+                .map(|row| HydratedRepoCard {
+                    summary: trend_card::bare_trend_to_summary(row),
+                    confirmed_other: true,
+                    is_private: row.lower_id == "acme/private",
+                    updated_at: (now / 1000) as i64,
+                })
+                .collect();
+            store.update(cx, |s, _| {
+                s.update_enrich_cache(|cache| {
+                    v.session
+                        .apply_hydrated_cards(gen, cards.clone(), cache, now);
+                })
+            });
+            assert_eq!(v.session.enriched_by_id.len(), 2);
+            v.session.enriching = true;
+            (gen, cards)
+        });
+        store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert!(v.session.board_gen > gen);
+            assert!(!v.initial_load_started);
+        });
+        store.update(cx, |s, cx| s.trigger_app_event(AppEvent::OAuthChanged, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            store.update(cx, |s, _| {
+                s.update_enrich_cache(|cache| {
+                    v.session
+                        .apply_hydrated_cards(gen, cards.clone(), cache, now);
+                    v.session
+                        .apply_online_summaries(gen, [cards[0].summary.clone()], cache, now);
+                    assert!(cache.peek_card("acme/private").is_none());
+                    assert!(!cache.confirmed_other_fresh("acme/private", now));
+                    assert!(cache.peek_card("acme/public").is_some());
+                })
+            });
+            assert!(!v.session.enriched_by_id.contains_key("acme/private"));
+            assert!(!v.session.confirmed_other_ids.contains("acme/private"));
+        });
     }
 
     #[test]

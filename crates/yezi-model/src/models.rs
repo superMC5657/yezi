@@ -643,6 +643,14 @@ pub struct StarredPageResult {
     pub private_ids: Vec<String>,
 }
 
+/// 单仓富卡新鲜窗口：12 小时内的完整卡片可免除 enrich / 平台推导网络请求。
+pub const REPO_CARD_FRESH_TTL_SECS: i64 = 12 * 3600;
+
+/// 详情回退没有元数据时间（0），未来戳和恰好到期的卡片也只可展示，不可免刷新。
+pub fn repo_card_is_fresh(updated_at: i64, now_secs: i64) -> bool {
+    updated_at > 0 && (0..REPO_CARD_FRESH_TTL_SECS).contains(&now_secs.saturating_sub(updated_at))
+}
+
 /// 按 id 批量水合的单仓富卡（`get_repo_cards_batch`）：收录项投影目录元数据，
 /// 未收录项来自 `repo_card_cache`（叠加确认图标并盖收录章）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,3 +755,14 @@ pub struct ImportUserDataResult {
 }
 
 pub use crate::deeplink::DeepLinkAction;
+
+#[test]
+fn repo_card_age_requires_known_non_future_source_before_expiry() {
+    let now = 1_700_000_000;
+    assert!(!repo_card_is_fresh(0, 1));
+    assert!(!repo_card_is_fresh(-1, 1));
+    assert!(!repo_card_is_fresh(now + 1, now));
+    assert!(repo_card_is_fresh(now, now));
+    assert!(repo_card_is_fresh(now - 43_199, now));
+    assert!(!repo_card_is_fresh(now - 43_200, now));
+}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../../i18n';
 import { TrendsView } from '../../views/TrendsView';
 import {
@@ -13,6 +13,7 @@ import { clearTrendsCache } from './cache';
 import { __resetIconStoreForTests, getBufferedIcon } from '../iconStore';
 import {
   clearTrendEnrichCache,
+  peekFreshRepoCard,
   putTrendEnrichMemory,
   markTrendConfirmedOthers,
   snapshotTrendConfirmedOthers,
@@ -158,6 +159,59 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
       />,
     );
   }
+
+  it('L2 按原始时间直展：仅刷新恰好到期和无时间戳的行，未到期行不续期', async () => {
+    const now = 1_700_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    const response = trendBoardResponseFixture();
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(response);
+    const times = [now - 43_199, now - 43_200, 0];
+    const batch = vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue(
+      response.repos.map(({ id }, i) => ({
+        summary: makeEnrichedApp({ id, icon: 'https://x/r.png' }),
+        confirmed_other: false,
+        updated_at: times[i],
+      })),
+    );
+    const enrich = vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([null, null]);
+    const lite = vi.spyOn(tauriApi, 'getPlatformsLite');
+    const icons = vi.spyOn(tauriApi, 'getConfirmedIconsBatch');
+    renderBoard();
+
+    for (const { id } of response.repos) await screen.findByText(`${id} enriched desc`);
+    await waitFor(() => expect(enrich).toHaveBeenCalledTimes(1));
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(enrich.mock.calls[0]?.[0]).toEqual([
+      { owner: 'acme', repo: 'beacon' },
+      { owner: 'acme', repo: 'comet' },
+    ]);
+    expect(peekFreshRepoCard('acme/atlas', now * 1000 + 999)).toBeDefined();
+    expect(peekFreshRepoCard('acme/atlas', now * 1000 + 1000)).toBeUndefined();
+    expect(peekFreshRepoCard('acme/beacon')).toBeUndefined();
+    expect(peekFreshRepoCard('acme/comet')).toBeUndefined();
+    expect(lite).not.toHaveBeenCalled();
+    expect(icons).not.toHaveBeenCalled();
+  });
+
+  it('未充实行移入收录：保留仓库名展示，IPC 仅传真实简介，缺失时留空', async () => {
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(trendBoardResponseFixture());
+    vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    const invoke = vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd, args) => {
+      if (cmd === 'move_in_to_draft') return args?.app;
+      return undefined;
+    });
+    renderBoard();
+
+    await screen.findByText('acme/comet');
+    fireEvent.click(await screen.findByTestId('trend-move-in-acme/comet'));
+    fireEvent.click(await screen.findByTestId('trend-move-in-acme/atlas'));
+    await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === 'move_in_to_draft')).toEqual([
+      ['move_in_to_draft', { app: expect.objectContaining({ id: 'acme/comet', name: 'acme/comet', description: '' }) }],
+      ['move_in_to_draft', { app: expect.objectContaining({ id: 'acme/atlas', description: 'Atlas desc' }) }],
+    ]));
+    expect(tauriApi.openUrl).not.toHaveBeenCalled();
+  });
 
   it('L2全具平台零lite零enrich：11仓新鲜具平台直展富卡，后台零补验', async () => {
     const bulk: Record<string, ReturnType<typeof makeEnrichedApp>> = {};
