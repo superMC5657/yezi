@@ -96,6 +96,7 @@ pub fn run() {
             commands::save_setting,
             commands::get_favorites,
             commands::get_favorite_entries,
+            commands::add_favorite,
             commands::toggle_favorite,
             commands::test_proxy,
             commands::get_trend_board,

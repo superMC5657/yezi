@@ -23,7 +23,7 @@ interface CollectionPreviewModalProps {
   onOpenDetail?: (id: string) => void;
   onLoadUncatalogedDetail?: (id: string) => Promise<void> | void;
   onInstallApp: (id: string, signal?: AbortSignal) => Promise<BatchInstallOutcome | void>;
-  onToggleFavorite: (id: string) => Promise<boolean | void> | boolean | void;
+  onAddFavorite: (id: string) => Promise<boolean>;
   showToast?: ShowToast;
 }
 
@@ -41,7 +41,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
   onOpenDetail,
   onLoadUncatalogedDetail,
   onInstallApp,
-  onToggleFavorite,
+  onAddFavorite,
   showToast,
 }) => {
   const { t, i18n } = useTranslation();
@@ -177,12 +177,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
     try {
       for (const app of unFavoritedItems) {
         try {
-          const ok = await onToggleFavorite(app.id);
-          if (ok === false) {
-            failed += 1;
-          } else {
-            added += 1;
-          }
+          if (await onAddFavorite(app.id)) added += 1;
         } catch {
           failed += 1;
         }
@@ -194,6 +189,8 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
         showToast?.(t('collection.preview.favorite_all_partial', { added, failed }), 'warning');
       } else if (failed > 0) {
         showToast?.(t('collection.preview.favorite_all_failed', { failed }), 'error');
+      } else {
+        showToast?.(t('collection.preview.favorite_all_noop'), 'info');
       }
     } finally {
       if (mountedRef.current) setIsFavoritingAll(false);
