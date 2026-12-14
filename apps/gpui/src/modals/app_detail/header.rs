@@ -313,10 +313,10 @@ pub fn render_detail_header(
 
     h_flex()
         .w_full()
-        .px(px(20.0))
-        .py(px(16.0))
-        .gap(px(16.0))
-        .items_start()
+        .px(theme.space(20.0))
+        .py(theme.space(16.0))
+        .gap(theme.space(16.0))
+        .items_center()
         .child(icon_frame)
         .child(
             v_flex()

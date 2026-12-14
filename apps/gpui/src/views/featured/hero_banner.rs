@@ -231,7 +231,7 @@ impl RenderOnce for HeroBanner {
                             });
                         }
                     })
-                    .child(Icon::new(YeziIcon::Play).size(px(14.0)))
+                    .child(Icon::new(YeziIcon::Play).size(theme.space(18.0)))
                     .child(t(locale, "featured.ready_open").to_string())
                     .into_any_element()
             }

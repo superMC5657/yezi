@@ -12,8 +12,8 @@ use crate::stores::{
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{classify_asset_action, host_arch, host_os, AssetActionKind};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity, IntoElement,
-    ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -56,6 +56,7 @@ fn is_auth_expired_error(err: Option<&str>) -> bool {
 }
 
 fn render_cancel_download_button(
+    theme: &YeziTheme,
     locale: Locale,
     is_cancelling: bool,
     app_id: String,
@@ -69,8 +70,8 @@ fn render_cancel_download_button(
     Button::new("detail-cancel-download")
         .secondary()
         .small()
-        .h(px(28.0))
-        .min_w(px(56.0))
+        .h(theme.control(28.0))
+        .min_w(theme.control(56.0))
         .disabled(is_cancelling)
         .label(cancel_lbl)
         .tooltip(SharedString::from(t(
@@ -391,11 +392,11 @@ pub fn render_install_actions(
 
     h_flex()
         .w_full()
-        .px(px(16.0))
-        .py(px(12.0))
+        .px(theme.space(16.0))
+        .py(theme.space(12.0))
         .items_center()
         .justify_between()
-        .gap(px(16.0))
+        .gap(theme.space(16.0))
         .rounded(theme.radii.lg)
         .border_1()
         .border_color(palette.border_subtle)
@@ -442,8 +443,8 @@ pub fn render_install_actions(
                     let mut btn = Button::new("detail-toggle-all-assets")
                         .secondary()
                         .small()
-                        .h(px(28.0))
-                        .min_w(px(56.0))
+                        .h(theme.control(28.0))
+                        .min_w(theme.control(56.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_show_all_assets(cx);
                         }));
@@ -473,8 +474,8 @@ pub fn render_install_actions(
                         Button::new("detail-reveal-download")
                             .secondary()
                             .small()
-                            .h(px(28.0))
-                            .min_w(px(56.0))
+                            .h(theme.control(28.0))
+                            .min_w(theme.control(56.0))
                             .label(SharedString::from(t(
                                 locale,
                                 "detail.install.open_folder_btn",
@@ -496,8 +497,8 @@ pub fn render_install_actions(
                         Button::new("detail-reauth-btn")
                             .warning()
                             .small()
-                            .h(px(28.0))
-                            .min_w(px(56.0))
+                            .h(theme.control(28.0))
+                            .min_w(theme.control(56.0))
                             .label(SharedString::from(t(locale, "detail.install.reauth_btn")))
                             .tooltip(SharedString::from(t(locale, "detail.install.reauth_title")))
                             .on_click(move |_, _, cx| {
@@ -547,6 +548,7 @@ pub fn render_install_actions(
                     )
                     .when(is_task_downloading, |r| {
                         r.child(render_cancel_download_button(
+                            theme,
                             locale,
                             is_cancelling,
                             app_cancel,
@@ -557,10 +559,17 @@ pub fn render_install_actions(
                         Button::new("detail-launch-btn")
                             .primary()
                             .small()
-                            .h(px(28.0))
-                            .min_w(px(56.0))
+                            .h(theme.control(28.0))
+                            .min_w(theme.control(56.0))
                             .disabled(is_uninstalling)
-                            .label(SharedString::from(t(locale, "app.launch")))
+                            .accessibility_label(t(locale, "app.launch"))
+                            .child(
+                                div()
+                                    .debug_selector(|| "detail-play-glyph".into())
+                                    .size(theme.space(18.0))
+                                    .child(Icon::new(YeziIcon::Play).size(theme.space(18.0))),
+                            )
+                            .child(t(locale, "app.launch"))
                             .on_click(move |_, _, cx| {
                                 store_launch.update(cx, |s, cx| {
                                     s.launch_app(&app_id_launch, cx);
@@ -601,13 +610,22 @@ pub fn render_install_actions(
 
                     let mut primary_btn = Button::new("detail-primary-action-btn")
                         .small()
-                        .h(px(28.0))
-                        .min_w(px(56.0))
+                        .h(theme.control(28.0))
+                        .min_w(theme.control(56.0))
                         .disabled(is_busy || !has_asset)
                         .label(primary_label);
 
                     if is_loading && !has_asset {
                         primary_btn = primary_btn
+                            .secondary()
+                            .icon(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)));
+                    } else if is_unavailable {
+                        primary_btn = primary_btn.secondary().opacity(0.6);
+                    } else {
+                        primary_btn = primary_btn.primary();
+                    }
+
+                    primary_btn = primary_btn
                             .secondary()
                             .icon(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)));
                     } else if is_unavailable {
@@ -651,6 +669,7 @@ pub fn render_install_actions(
 
                     row.when(is_task_downloading, |r| {
                         r.child(render_cancel_download_button(
+                            theme,
                             locale,
                             is_cancelling,
                             app_cancel,

@@ -19,7 +19,7 @@ use crate::modals::app_detail::readme_section::{
 use crate::modals::app_detail::similar_apps::render_similar_apps;
 use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppEvent, AppStore, AssetImageCache};
-use crate::theme::NoticeTone;
+use crate::theme::{NoticeTone, YeziTheme};
 use gpui::{
     div, point, prelude::FluentBuilder as _, px, AnyElement, App, AsyncApp, Context, ElementId,
     Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -1006,11 +1006,15 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        let (target_w, target_h) = detail_modal_target_size(window.viewport_size());
+        // .app-window 的 zoom 作用于 Portal 内整个弹窗；GPUI 视口已是逻辑像素，
+        // 仅计入产品内的界面缩放，不重复乘操作系统 DPI 或独立字号倍率。
+        let zoom = YeziTheme::global(cx).ui_scale.factor();
+        let (target_w, target_h) = detail_modal_target_size(window.viewport_size(), zoom);
+        let padding = DETAIL_CONTENT_PADDING * zoom;
         let similar_section = render_similar_apps(
             &self.similar_items,
             &self.app_store,
-            px(target_w - 2.0 * DETAIL_CONTENT_PADDING),
+            px(target_w - 2.0 * padding - 2.0),
             cx,
         );
 
@@ -1028,11 +1032,11 @@ impl Render for AppDetailModal {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .p(px(DETAIL_CONTENT_PADDING))
+                    .p(px(padding))
                     .child(
                         v_flex()
                             .w_full()
-                            .gap(px(16.0))
+                            .gap(px(16.0 * zoom))
                             .child(install_bar)
                             .when(show_asset_drawer, |col| col.child(asset_section))
                             .child(readme_section)
@@ -1089,12 +1093,12 @@ const DETAIL_MODAL_VIEWPORT_PAD: f32 = 40.0;
 const DETAIL_MODAL_MIN_HEIGHT: f32 = 260.0;
 
 /// 按当前视口尺寸计算应用详情弹窗的目标最大宽/高（`ModalShell` 内部仍会按安全边距夹紧）。
-pub(crate) fn detail_modal_target_size(viewport: gpui::Size<gpui::Pixels>) -> (f32, f32) {
+pub(crate) fn detail_modal_target_size(viewport: gpui::Size<gpui::Pixels>, zoom: f32) -> (f32, f32) {
     let vw = f32::from(viewport.width);
     let vh = f32::from(viewport.height);
-    let avail_w = (vw - DETAIL_MODAL_VIEWPORT_PAD).max(320.0);
-    let avail_h = (vh - DETAIL_MODAL_VIEWPORT_PAD).max(DETAIL_MODAL_MIN_HEIGHT);
-    let target_w = DETAIL_MODAL_MAX_WIDTH.min(avail_w);
+    let avail_w = (vw - DETAIL_MODAL_VIEWPORT_PAD * zoom).max(320.0);
+    let avail_h = (vh - DETAIL_MODAL_VIEWPORT_PAD * zoom).max(DETAIL_MODAL_MIN_HEIGHT);
+    let target_w = (DETAIL_MODAL_MAX_WIDTH * zoom).min(avail_w);
     let target_h = (avail_h * DETAIL_MODAL_HEIGHT_RATIO).max(DETAIL_MODAL_MIN_HEIGHT);
     (target_w, target_h)
 }
@@ -1906,21 +1910,21 @@ mod tests {
             );
         };
 
-        let (w, h) = detail_modal_target_size(size(px(1280.0), px(860.0)));
+        let (w, h) = detail_modal_target_size(size(px(1280.0), px(860.0)), 1.0);
         approx(w, 800.0);
         approx(h, (860.0 - 40.0) * 0.88);
 
-        let (w, h) = detail_modal_target_size(size(px(1920.0), px(1080.0)));
+        let (w, h) = detail_modal_target_size(size(px(1920.0), px(1080.0)), 1.0);
         approx(w, 800.0);
         approx(h, (1080.0 - 40.0) * 0.88);
 
         // 窄窗口宽度夹紧到 vw - 40
-        let (w, h) = detail_modal_target_size(size(px(720.0), px(500.0)));
+        let (w, h) = detail_modal_target_size(size(px(720.0), px(500.0)), 1.0);
         approx(w, 680.0);
         approx(h, (500.0 - 40.0) * 0.88);
 
         // 极低高度下限夹紧
-        let (_, h) = detail_modal_target_size(size(px(900.0), px(280.0)));
+        let (_, h) = detail_modal_target_size(size(px(900.0), px(280.0)), 1.0);
         approx(h, DETAIL_MODAL_MIN_HEIGHT);
     }
 
@@ -1982,6 +1986,25 @@ mod tests {
             _ => panic!("expected AppDetail modal"),
         });
 
+        store.update(&mut vcx, |s, cx| {
+            s.library
+                .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                    app_id: "acme/proportioned".into(),
+                    app_name: "Tool".into(),
+                    version: "1.0".into(),
+                    version_source: yezi_core::models::VersionSource::Auto,
+                    installed_at: 100,
+                    install_method: "portable".into(),
+                    install_scope: None,
+                    install_path: "/opt/tool".into(),
+                    asset_name: "tool.zip".into(),
+                    asset_sha256: String::new(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                }]);
+            cx.notify();
+        });
         let mut detail = make_detail("acme/proportioned", false, None);
         detail.readme_markdown = (0..80)
             .map(|i| format!("Paragraph {i}: long README body line to fill modal max height."))
@@ -1993,12 +2016,33 @@ mod tests {
             assert!(m.apply_loaded_detail(seq, detail, cx));
         });
 
-        for (vw, vh) in [(1280.0_f32, 860.0_f32), (1920.0_f32, 1080.0_f32)] {
+        use theme::UiScale::*;
+        for (vw, vh, scale, target_w) in [
+            (1280., 860., Scale100, 800.),
+            (1920., 1080., Scale100, 800.),
+            (1280., 860., Scale110, 880.),
+            (1280., 860., Scale125, 1000.),
+            (1120., 820., Scale150, 1060.),
+            (1920., 1080., Scale150, 1200.),
+        ] {
+            vcx.update(|window, cx| theme::set_ui_scale(scale, Some(window), cx));
             vcx.simulate_resize(size(px(vw), px(vh)));
             draw(&mut vcx);
-
-            let (target_w, target_h) = detail_modal_target_size(size(px(vw), px(vh)));
+            let target_h = (vh - 40. * scale.factor()) * 0.88;
             let body_bounds = modal.read_with(&vcx, |m, _| m.scroll_handle().bounds());
+            #[cfg(debug_assertions)]
+            {
+                let launch = vcx
+                    .debug_bounds("detail-play-glyph")
+                    .expect("installed launch icon");
+                let close = vcx.debug_bounds("detail-action-close").unwrap();
+                assert!((f32::from(launch.size.width) - 18. * scale.factor()).abs() <= 1.);
+                assert!(body_bounds.contains(&launch.center()));
+                assert!(
+                    (f32::from(body_bounds.right() - close.right()) - 20. * scale.factor()).abs()
+                        <= 1.
+                );
+            }
             let actual_w = f32::from(body_bounds.size.width);
             let implied_modal_h = (f32::from(body_bounds.bottom()) - vh * 0.5) * 2.0;
 
