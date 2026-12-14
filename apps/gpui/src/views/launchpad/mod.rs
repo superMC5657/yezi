@@ -1154,6 +1154,119 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn icon_fallback_reaches_home_plaza_and_detail(cx: &mut gpui::TestAppContext) {
+        use crate::modals::AppDetailModal;
+        use crate::stores::AdmitIconHitArgs;
+        use crate::views::featured::ShelfCard;
+        use gpui_component::Root;
+
+        const ID: &str = "alice/tool";
+        struct Routes {
+            store: Entity<AppStore>,
+            detail: Entity<AppDetailModal>,
+            route: usize,
+        }
+        impl Render for Routes {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let entry = make_entry(ID, true, &["windows"]);
+                match self.route {
+                    0 => {
+                        ShelfCard::new("home", entry.summary, self.store.clone()).into_any_element()
+                    }
+                    1 => render_launchpad_card(
+                        LaunchpadCardProps {
+                            entry: &entry,
+                            section: "pinned",
+                            focused: false,
+                            star_busy: false,
+                            now_ms: 0.,
+                            locale: Locale::ZhCn,
+                        },
+                        &self.store,
+                        &LaunchpadCardHandlers {
+                            on_toggle_upvote: Rc::new(|_, _| {}),
+                            on_toggle_star: Rc::new(|_, _| {}),
+                            on_open_discussion: Rc::new(|_, _| {}),
+                            preview_disabled: false,
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                    _ => self.detail.clone().into_any_element(),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let corrupt = dir.path().join("corrupt.png");
+        std::fs::write(&corrupt, b"not a png").unwrap();
+        let readme = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/brand/icons/32x32.png");
+        let (icons, view, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, _| {
+                s.catalog
+                    .set_full_catalog_apps(vec![make_entry(ID, true, &[]).summary]);
+            });
+            let icons = store.read(cx).icon_store().unwrap();
+            let detail = cx.new(|cx| AppDetailModal::new(store.clone(), ID.into(), false, cx));
+            let view = cx.new(|_| Routes {
+                store,
+                detail,
+                route: 0,
+            });
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Root::new(view.clone(), window, cx))
+                })
+                .unwrap();
+            (icons, view, handle)
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        for (image, selector) in [
+            (true, "app-icon-image-alice/tool"),
+            (false, "app-icon-fallback-alice/tool"),
+        ] {
+            icons.update(cx, |s, cx| {
+                if image {
+                    s.admit_icon_hit(AdmitIconHitArgs::local(ID, readme.clone()).level(4), cx);
+                    s.admit_icon_hit(AdmitIconHitArgs::local(ID, corrupt.clone()).level(1), cx);
+                } else {
+                    s.admit_icon_hit(AdmitIconHitArgs::explicit_badge(ID).force(true), cx);
+                    assert!(
+                        !s.admit_icon_hit(AdmitIconHitArgs::local(ID, readme.clone()).level(1), cx)
+                            .accepted
+                    );
+                }
+            });
+            for route in 0..3 {
+                view.update(cx, |v, cx| {
+                    v.route = route;
+                    cx.notify();
+                });
+                for _ in 0..5 {
+                    vcx.update(|w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    });
+                    vcx.run_until_parked();
+                }
+                assert!(
+                    vcx.debug_bounds(selector).is_some(),
+                    "{selector} missing on route {route}"
+                );
+                icons.read_with(cx, |s, _| {
+                    assert_eq!(s.resolved_path(ID), image.then_some(&readme));
+                    assert_eq!(s.is_explicit_badge(ID), !image);
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn launchpad_view_never_writes_to_catalog_and_redirects_logged_out_star(
         cx: &mut gpui::TestAppContext,
     ) {

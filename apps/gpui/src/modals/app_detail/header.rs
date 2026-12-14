@@ -87,19 +87,20 @@ pub(crate) fn resolve_header_cataloged(
 }
 
 /// 顶栏图标来源：`(本地路径, 远程 URL, 是否强制字母徽标)`。
-/// 轮换到 L5 或回退级别（`is_fallback`）却没有任何可用图片时，直接显示字母徽标。
+/// 只有未收录应用能手动切到 L5；自动探测没有实图时保留目录快照与共享缓存。
 pub(crate) fn resolve_header_icon(
     snap_icon: &str,
     icon_cycle: Option<&IconCycleResult>,
 ) -> (Option<PathBuf>, Option<String>, bool) {
     match icon_cycle {
-        Some(c) if c.level == 5 => (None, None, true),
+        Some(c) if c.level == 5 && !c.is_cataloged => (None, None, true),
         Some(c) => {
             let local = c.path.clone().filter(|p| is_local_image_path(p));
-            let remote = (!c.remote_url.trim().is_empty() && is_remote_http_url(&c.remote_url))
-                .then(|| c.remote_url.clone());
-            let force = c.is_fallback && local.is_none() && remote.is_none();
-            (local, remote, force)
+            let remote = is_remote_http_url(&c.remote_url).then(|| c.remote_url.clone());
+            if local.is_none() && remote.is_none() {
+                return resolve_header_icon(snap_icon, None);
+            }
+            (local, remote, false)
         }
         None => {
             let trimmed = snap_icon.trim();
@@ -1017,14 +1018,18 @@ mod tests {
     }
 
     #[test]
-    fn header_icon_forces_badge_for_l5_and_empty_fallback_levels() {
+    fn header_icon_only_forces_badge_for_uncataloged_l5() {
         assert_eq!(
             resolve_header_icon("", Some(&cycle(5, None, "", false))),
             (None, None, true)
         );
         assert_eq!(
             resolve_header_icon("", Some(&cycle(3, None, "", false))),
-            (None, None, true)
+            (None, None, false)
+        );
+        assert_eq!(
+            resolve_header_icon("cached.png", Some(&cycle(5, None, "", true))),
+            (Some("cached.png".into()), None, false)
         );
         let (local, remote, force) = resolve_header_icon(
             "",
