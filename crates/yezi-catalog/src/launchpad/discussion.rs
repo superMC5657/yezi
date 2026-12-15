@@ -69,6 +69,15 @@ impl LaunchpadDiscussions<'_> {
         }
     }
 
+    fn current(&self, target: &DiscussionTarget) -> bool {
+        self.request
+            .current(&super::social::thread_key(&target.coord(), target.number))
+            && self
+                .db
+                .lock()
+                .is_ok_and(|db| self.request.check(&db).is_ok())
+    }
+
     fn publish(
         &self,
         target: &DiscussionTarget,
@@ -107,9 +116,10 @@ impl LaunchpadDiscussions<'_> {
                 .reserve_read(super::social::thread_key(&target.coord(), target.number));
         }
         if let Ok(ctx) = self.authed("") {
-            let detail = gd::fetch_discussion_authed(ctx, target.as_ref(), cursor)
-                .await
-                .map_err(gd::GqlError::into_message)?;
+            let detail =
+                gd::fetch_discussion_authed(ctx, target.as_ref(), cursor, || self.current(target))
+                    .await
+                    .map_err(gd::GqlError::into_message)?;
             if is_first_page {
                 self.publish(target, false, |db| {
                     let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
@@ -180,8 +190,15 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadDiscussionComment, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再发表评论")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        let comment =
-            gd::add_comment(ctx, target.as_ref(), discussion_id, body, reply_to_id).await?;
+        let comment = gd::add_comment(
+            ctx,
+            target.as_ref(),
+            discussion_id,
+            body,
+            reply_to_id,
+            || self.current(target),
+        )
+        .await?;
         self.publish(target, true, |db| {
             if let Some(total) = comment.comments_total {
                 let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {

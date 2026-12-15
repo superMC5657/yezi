@@ -946,3 +946,110 @@ async fn later_page_replies_survive_open_post_and_incomplete_revalidation() {
     let reopened = open().get("o/r", 7, None, true).await.unwrap();
     assert_eq!((reopened.comments_total, cached()), (None, 34));
 }
+
+#[tokio::test]
+async fn long_thread_tally_is_shared_by_feed_detail_and_post_without_recounting_scroll_pages() {
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let fail = Arc::new(AtomicBool::new(false));
+    let followup_fails = fail.clone();
+    let posted = AtomicBool::new(false);
+    let server = serve(move |req| {
+        if req.contains("addDiscussionComment") {
+            posted.store(true, Ordering::Relaxed);
+        }
+        let count = if posted.load(Ordering::Relaxed) { 102 } else { 101 };
+        let nodes = (1..=100).map(|i| json!({"id": format!("DC_{i}"),"replies":{"totalCount":0}})).collect::<Vec<_>>();
+        let first = json!({"totalCount":count, "nodes":nodes, "pageInfo":{"hasNextPage":true,"endCursor":"tally-100"}});
+        let data = if req.contains("LaunchpadTally") {
+            assert!(req.contains("tally-100"));
+            assert!(!req.contains("scroll-30"));
+            if followup_fails.load(Ordering::Relaxed) {
+                return Reply::status("429 Too Many Requests");
+            }
+            let last = (101..=count).map(|i| json!({"id":format!("DC_{i}"), "replies":{"totalCount":u64::from(i==101)}})).collect::<Vec<_>>();
+            json!({"node":{"id":"D_1","comments":{"totalCount":count,"nodes":last,
+                "pageInfo":{"hasNextPage":false,"endCursor":null}}}})
+        } else if req.contains("addDiscussionComment") {
+            json!({"addDiscussionComment":{"comment":{"id":"DC_102","body":"hi","discussion":{"id":"D_1","comments":first}}}})
+        } else if req.contains("d0: repository") {
+            json!({"d0":{"discussion":{"id":"D_1","upvoteCount":4,"viewerCanUpvote":true,
+                    "viewerHasUpvoted":true,"comments":first}}})
+        } else {
+            json!({"repository":{"discussion":{"id":"D_1","number":7,"viewerCanUpvote":true,
+                "upvoteCount":4,"viewerHasUpvoted":true,"tally":first,
+                "comments":{"totalCount":count, "nodes":&nodes[..30],
+                    "pageInfo":{"hasNextPage":true,"endCursor":"scroll-30"}}}}})
+        };
+        Reply::ok(json!({"data":data}).to_string())
+    }).await;
+    let source = "https://example.com/feed.json";
+    let manifest = r#"{"version":1,"items":[{"id":"o/app","name":"App","owner":"o","repo":"app","discussion_repo":"o/r","discussion_number":7,"discussion_comments_count":0}]}"#;
+    let db = mem_db();
+    db.lock()
+        .unwrap()
+        .save_launchpad_feed_cache(source, manifest)
+        .unwrap();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".to_string()));
+    let request =
+        |pulse| super::social::SocialRequest::begin(&tokens, &clock, Some("tok".to_owned()), pulse);
+    let open = || super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: request(false),
+    };
+    let catalog = crate::github::CatalogService::new_empty();
+    let pulse = sync_discussions(
+        &db,
+        &catalog,
+        &client(),
+        &server.base,
+        source,
+        request(true),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pulse[0].discussion_comments_count, Some(102));
+    let detail = open().get("o/r", 7, None, true).await.unwrap();
+    assert_eq!(detail.comments_total, pulse[0].discussion_comments_count);
+    assert_eq!(server.hits(), 4);
+    open()
+        .get("o/r", 7, Some("scroll-30"), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.hits(),
+        5,
+        "scrolling must not walk the whole tally again"
+    );
+    let comment = open()
+        .add_comment("o/r", 7, Some("D_1"), "hi", None)
+        .await
+        .unwrap();
+    assert_eq!(comment.comments_total, Some(103));
+    fail.store(true, Ordering::Relaxed);
+    let partial = open().get("o/r", 7, None, true).await.unwrap();
+    assert_eq!(partial.comments_total, None);
+    assert_eq!(partial.comments.len(), 30);
+    let pulse = sync_discussions(
+        &db,
+        &catalog,
+        &client(),
+        &server.base,
+        source,
+        request(true),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pulse[0].discussion_comments_count, Some(103));
+    let manifest = crate::launchpad::parse_manifest(manifest).unwrap();
+    let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&manifest, 0);
+    hydrate_entries(&db.lock().unwrap(), &catalog, &mut items, true, 0);
+    assert_eq!(items[0].discussion_comments_count, 103);
+    assert_eq!(server.hits(), 11);
+}

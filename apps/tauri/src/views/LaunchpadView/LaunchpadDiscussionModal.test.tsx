@@ -179,6 +179,20 @@ describe('LaunchpadDiscussionModal', () => {
     expect(api.getLaunchpadDiscussion).toHaveBeenCalledWith('superMC5657/yezi-launchpad', 7);
   });
 
+  it('跨页总数写回卡片；不完整结果不能把已确认的评论数覆盖成零', async () => {
+    api.getLaunchpadDiscussion.mockResolvedValueOnce(detail({ comments_total: 102 }));
+    const props = renderModal();
+    await screen.findByTestId('launchpad-comment-DC_1');
+    expect(document.querySelector('.launchpad-comments-title')?.textContent).toContain('102');
+    expect(props.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.objectContaining({ commentsCount: 102 }));
+    cleanup();
+    api.getLaunchpadDiscussion.mockResolvedValueOnce(detail({ comments_total: null }));
+    const partial = renderModal({ entry: { ...entry, discussion_comments_count: 0 } });
+    await screen.findByTestId('launchpad-comment-DC_1');
+    expect(document.querySelector('.launchpad-comments-title')?.textContent).not.toContain('0');
+    expect(partial.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.not.objectContaining({ commentsCount: 0 }));
+  });
+
   it('已登录顶帖经共享顶帖动作调用 toggleLaunchpadUpvote 并写回广场计数', async () => {
     api.getLaunchpadDiscussion.mockResolvedValue(detail());
     api.toggleLaunchpadUpvote.mockResolvedValue({ subject_id: 'D_7', upvote_count: 4, viewer_has_upvoted: true, mode: 'reaction' });

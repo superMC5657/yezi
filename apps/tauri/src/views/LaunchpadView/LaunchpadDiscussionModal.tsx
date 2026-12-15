@@ -78,6 +78,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
   const isStarring = actions.isStarring(app.id);
   const canWrite = loggedIn && detail !== null && !detail.auth_required_for_write;
   const webUrl = detail?.url || entry.discussion_url;
+  const commentsTotal = detail?.comments_total ?? (entry.discussion_comments_count || null);
   const isGithub = (app.forge || 'github') === 'github';
   const badgeVariant = resolveVerifiedBadgeVariant(app as { is_verified?: unknown; source?: unknown; status?: unknown });
   const note = makerNoteFor(entry, i18n.language);
@@ -511,7 +512,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
             </article>
             <h4 className="launchpad-comments-title">
               <span>{t('launchpad.comments_title')}</span>
-              <CountBadge value={detail.comments_total ?? entry.discussion_comments_count} />
+              {commentsTotal !== null && <CountBadge value={commentsTotal} />}
             </h4>
             {detail.comments.length === 0 ? (
               <div className="launchpad-comments-empty">
