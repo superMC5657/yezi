@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, relative, AnyElement, App, ElementId, Entity, MouseButton, SharedString};
+use gpui::{
+    div, prelude::*, px, relative, AnyElement, App, ElementId, Entity, MouseButton, SharedString,
+};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Icon;
 use yezi_core::launchpad::LaunchpadEntry;
@@ -56,14 +58,28 @@ pub fn resolve_maker_note(entry: &LaunchpadEntry, locale: Locale) -> String {
     entry.maker_note.trim().to_string()
 }
 
-fn format_launched_label(launched_at: &str, now_ms: f64, locale: Locale) -> String {
+// 自荐语和摘要有时仅大小写、空白、尾部标点不同，或其中一个是另一个的摘录。
+fn show_description(description: &str, note: &str) -> bool {
+    fn normalize(text: &str) -> String {
+        text.split_whitespace()
+            .collect::<String>()
+            .trim_end_matches(['.', '。', '…', '!', '！'])
+            .to_lowercase()
+    }
+    let description = normalize(description);
+    let note = normalize(note);
+    !description.is_empty()
+        && (note.is_empty() || !(note.contains(&description) || description.contains(&note)))
+}
+
+pub(crate) fn format_launched_label(launched_at: &str, now_ms: f64, locale: Locale) -> String {
     match days_since_launch(launched_at, now_ms) {
         Some(0) => t(locale, "launchpad.launched_today").to_string(),
         Some(days) => {
             let count = days.to_string();
             t_args(locale, "launchpad.launched_days_ago", &[("count", &count)])
         }
-        None => launched_at.chars().take(10).collect(),
+        None => String::new(),
     }
 }
 
@@ -143,7 +159,12 @@ pub fn render_launchpad_card(
 
     let maker_note = resolve_maker_note(entry, locale);
     let launched_label = format_launched_label(&entry.launched_at, now_ms, locale);
-    let maker_login = entry.maker.login.clone();
+    let maker_login = if entry.maker.login.trim().is_empty() {
+        entry.summary.core.owner.clone()
+    } else {
+        entry.maker.login.clone()
+    };
+    let profile_login = maker_login.clone();
     let maker_tooltip: SharedString = t_args(
         locale,
         "launchpad.maker_profile",
@@ -200,7 +221,8 @@ pub fn render_launchpad_card(
         locale,
     );
     let raw_desc = card_description(&entry.summary, locale, "");
-    let show_desc = !raw_desc.is_empty() && raw_desc != maker_note;
+    let show_desc = show_description(&raw_desc, &maker_note);
+    let note_tooltip = maker_note.clone();
     let version_label = {
         let v = entry.summary.core.latest_version.trim();
         (!v.is_empty() && !v.eq_ignore_ascii_case("latest")).then(|| v.to_string())
@@ -270,7 +292,7 @@ pub fn render_launchpad_card(
         })
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             if preview_disabled {
@@ -346,7 +368,9 @@ pub fn render_launchpad_card(
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
-                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .overflow_hidden()
                                         .cursor_pointer()
                                         .text_color(palette.text_secondary)
                                         .hover(|s| s.text_color(palette.text_primary).underline())
@@ -361,7 +385,7 @@ pub fn render_launchpad_card(
                                             if preview_disabled {
                                                 return;
                                             }
-                                            let login = maker_login.clone();
+                                            let login = profile_login.clone();
                                             store_maker.update(cx, |s, cx| {
                                                 s.open_modal(
                                                     OpenModal::DeveloperProfile { login },
@@ -370,23 +394,27 @@ pub fn render_launchpad_card(
                                             });
                                         })
                                         .child(
-                                            CachedAvatar::new(entry.maker.login.clone(), px(18.0))
+                                            CachedAvatar::new(maker_login.clone(), px(18.0))
                                                 .maybe_src_url(Some(&entry.maker.avatar_url))
                                                 .app_id(entry.summary.core.id.clone()),
                                         )
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(theme.typography.xs)
-                                                .child(format!("@{}", entry.maker.login)),
+                                                .child(format!("@{maker_login}")),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(theme.typography.xs)
-                                        .text_color(palette.text_tertiary)
-                                        .child(format!("· {launched_label}")),
-                                )
+                                .when(!launched_label.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(theme.typography.xs)
+                                            .text_color(palette.text_tertiary)
+                                            .child(format!("· {launched_label}")),
+                                    )
+                                })
                                 .when(!category_label.trim().is_empty(), |this| {
                                     this.child(
                                         div()
@@ -410,7 +438,10 @@ pub fn render_launchpad_card(
                     .text_size(theme.typography.sm)
                     .line_height(relative(1.45))
                     .line_clamp(2)
+                    .overflow_hidden()
                     .text_color(palette.text_primary)
+                    .id(SharedString::from(format!("lp-note-{section}-{lower_id}")))
+                    .tooltip(move |window, cx| Tooltip::new(note_tooltip.clone()).build(window, cx))
                     .child(maker_note),
             )
         })
@@ -442,6 +473,20 @@ pub fn render_launchpad_card(
                         .items_center()
                         .gap(px(4.0))
                         .flex_wrap()
+                        .when(entry.summary.core.platforms.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(theme.radii.xs)
+                                    .bg(palette.bg_fill_control)
+                                    .child(
+                                        Icon::new(YeziIcon::PlatformOther)
+                                            .size(px(11.0))
+                                            .text_color(palette.text_secondary),
+                                    ),
+                            )
+                        })
                         .when(!entry.summary.core.platforms.is_empty(), |this| {
                             this.child(
                                 div()
@@ -500,10 +545,12 @@ pub fn render_launchpad_card(
                     div()
                         .w_full()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(4.0))
                         .child(
                             div()
+                                .debug_selector(|| format!("lp-upvote-{section}-{lower_id}"))
                                 .id(ElementId::Name(
                                     format!("lp-upvote-{section}-{lower_id}").into(),
                                 ))
@@ -514,10 +561,18 @@ pub fn render_launchpad_card(
                                 .px(px(8.0))
                                 .rounded(theme.radii.sm)
                                 .border_1()
-                                .border_color(palette.btn_secondary_border)
-                                .bg(palette.btn_secondary_bg)
+                                .border_color(if entry.viewer_has_upvoted {
+                                    palette.border_nav_active
+                                } else {
+                                    palette.btn_secondary_border
+                                })
+                                .bg(if entry.viewer_has_upvoted {
+                                    palette.brand_subtle
+                                } else {
+                                    palette.btn_secondary_bg
+                                })
                                 .text_color(if entry.viewer_has_upvoted {
-                                    palette.text_primary
+                                    palette.brand_primary
                                 } else {
                                     palette.btn_secondary_text
                                 })
@@ -549,6 +604,7 @@ pub fn render_launchpad_card(
                         )
                         .child(
                             div()
+                                .debug_selector(|| format!("lp-disc-{section}-{lower_id}"))
                                 .id(ElementId::Name(
                                     format!("lp-disc-{section}-{lower_id}").into(),
                                 ))
@@ -591,6 +647,7 @@ pub fn render_launchpad_card(
                         .when(is_github, |this| {
                             this.child(
                                 div()
+                                    .debug_selector(|| format!("lp-star-{section}-{lower_id}"))
                                     .id(ElementId::Name(
                                         format!("lp-star-{section}-{lower_id}").into(),
                                     ))
@@ -741,9 +798,7 @@ pub fn render_launchpad_card(
                                 .size(theme.space(28.0))
                                 .rounded(theme.radii.sm)
                                 .text_color(palette.text_secondary)
-                                .hover(|s| {
-                                    s.bg(palette.bg_hover).text_color(palette.text_primary)
-                                })
+                                .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
@@ -765,51 +820,57 @@ pub fn render_launchpad_card(
                                 .child(Icon::new(YeziIcon::Share2).size(px(13.0))),
                         )
                         .child(
-                            div().ml_auto().flex_shrink_0().child(
-                                InstallActionButton::new(
-                                    ElementId::Name(
-                                        format!("lp-install-{section}-{lower_id}").into(),
+                            div()
+                                .debug_selector(|| format!("lp-primary-{section}-{lower_id}"))
+                                .ml_auto()
+                                .flex_shrink_0()
+                                .child(
+                                    InstallActionButton::new(
+                                        ElementId::Name(
+                                            format!("lp-install-{section}-{lower_id}").into(),
+                                        ),
+                                        entry.summary.core.id.clone(),
+                                        entry.summary.core.name.clone(),
+                                        entry.summary.core.platforms.clone(),
+                                        InstallStatus::new(is_installed, is_managed, is_installing),
+                                    )
+                                    .tab_stop(!preview_disabled)
+                                    .on_open_detail(move |_, _, cx| {
+                                        if preview_disabled {
+                                            return;
+                                        }
+                                        let id = summary_id_detail_btn.clone();
+                                        store_detail_btn.update(cx, |s, cx| {
+                                            s.open_modal(
+                                                OpenModal::AppDetail {
+                                                    app_id: id,
+                                                    force_refresh: false,
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .on_quick_install(move |_, _, cx| {
+                                        if preview_disabled {
+                                            return;
+                                        }
+                                        let id = summary_id_install.clone();
+                                        store_install.update(cx, |s, cx| {
+                                            s.quick_install(&id, cx);
+                                        });
+                                    })
+                                    .on_launch(
+                                        move |_, _, cx| {
+                                            if preview_disabled {
+                                                return;
+                                            }
+                                            let id = summary_id_launch.clone();
+                                            store_launch.update(cx, |s, cx| {
+                                                s.launch_app(&id, cx);
+                                            });
+                                        },
                                     ),
-                                    entry.summary.core.id.clone(),
-                                    entry.summary.core.name.clone(),
-                                    entry.summary.core.platforms.clone(),
-                                    InstallStatus::new(is_installed, is_managed, is_installing),
-                                )
-                                .tab_stop(!preview_disabled)
-                                .on_open_detail(move |_, _, cx| {
-                                    if preview_disabled {
-                                        return;
-                                    }
-                                    let id = summary_id_detail_btn.clone();
-                                    store_detail_btn.update(cx, |s, cx| {
-                                        s.open_modal(
-                                            OpenModal::AppDetail {
-                                                app_id: id,
-                                                force_refresh: false,
-                                            },
-                                            cx,
-                                        );
-                                    });
-                                })
-                                .on_quick_install(move |_, _, cx| {
-                                    if preview_disabled {
-                                        return;
-                                    }
-                                    let id = summary_id_install.clone();
-                                    store_install.update(cx, |s, cx| {
-                                        s.quick_install(&id, cx);
-                                    });
-                                })
-                                .on_launch(move |_, _, cx| {
-                                    if preview_disabled {
-                                        return;
-                                    }
-                                    let id = summary_id_launch.clone();
-                                    store_launch.update(cx, |s, cx| {
-                                        s.launch_app(&id, cx);
-                                    });
-                                }),
-                            ),
+                                ),
                         ),
                 ),
         )
@@ -824,6 +885,102 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
     use gpui_component::Root;
     use std::path::Path;
+
+    #[test]
+    fn description_does_not_repeat_the_maker_quote() {
+        assert!(!show_description("  Git UI… ", "git UI!"));
+        assert!(!show_description("工具。", "新一代工具！"));
+        assert!(!show_description("New Git UI", "Git UI"));
+        assert!(show_description("More details", "Git UI"));
+        assert!(show_description("More details", ""));
+        assert!(!show_description("", "Git UI"));
+    }
+
+    #[gpui::test]
+    fn three_column_plaza_keeps_large_counts_and_actions_inside_each_card(cx: &mut TestAppContext) {
+        use crate::views::launchpad::{adaptive_card_grid, tests::make_entry};
+        use gpui::size;
+
+        struct Grid(Entity<AppStore>);
+        impl Render for Grid {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let cards = (0..4)
+                    .map(|i| {
+                        let mut entry =
+                            make_entry(&format!("org/tool{i}"), true, &["linux", "windows"]);
+                        entry.maker.login = "long-author".repeat(6);
+                        entry.maker_note_en = Some("A note worth opening. ".repeat(5));
+                        entry.summary.core.description = "A distinct description".into();
+                        entry.summary.core.stars = 1_234_567;
+                        entry.discussion_comments_count = 12_345;
+                        entry.discussion_upvotes = 34_567;
+                        render_launchpad_card(
+                            LaunchpadCardProps {
+                                entry: &entry,
+                                section: "grid",
+                                focused: false,
+                                star_busy: false,
+                                now_ms: 0.,
+                                locale: Locale::EnUs,
+                            },
+                            &self.0,
+                            &LaunchpadCardHandlers {
+                                on_toggle_upvote: Rc::new(|_, _| {}),
+                                on_toggle_star: Rc::new(|_, _| {}),
+                                on_open_discussion: Rc::new(|_, _| {}),
+                                preview_disabled: false,
+                            },
+                            cx,
+                        )
+                    })
+                    .collect();
+                adaptive_card_grid("test-plaza-grid", cards, window, cx)
+            }
+        }
+
+        let handle = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let grid = cx.new(|_| Grid(store));
+                cx.new(|cx| Root::new(grid, window, cx))
+            })
+            .unwrap()
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1000.), px(950.)));
+        for scale in [
+            crate::theme::UiScale::Scale100,
+            crate::theme::UiScale::Scale150,
+        ] {
+            vcx.update(|w, cx| crate::theme::set_ui_scale(scale, Some(w), cx));
+            vcx.run_until_parked();
+            vcx.update(|w, cx| w.draw(cx).clear(cx));
+            let card = vcx.debug_bounds("lp-card-grid-org/tool0").unwrap();
+            let third = vcx.debug_bounds("lp-card-grid-org/tool2").unwrap();
+            let fourth = vcx.debug_bounds("lp-card-grid-org/tool3").unwrap();
+            assert_eq!(third.top(), card.top());
+            assert!(third.left() > card.right());
+            assert!(fourth.top() > card.bottom());
+            for id in [
+                "lp-upvote-grid-org/tool0",
+                "lp-disc-grid-org/tool0",
+                "lp-star-grid-org/tool0",
+                "lp-primary-grid-org/tool0",
+            ] {
+                let action = vcx.debug_bounds(id).unwrap();
+                assert!(
+                    action.left() >= card.left()
+                        && action.right() <= card.right()
+                        && action.bottom() <= card.bottom()
+                        && action.size.height > px(0.),
+                    "{id}: {action:?} outside {card:?}"
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn launchpad_submit_preview_icon_uses_its_url_without_changing_real_card(
