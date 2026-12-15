@@ -148,6 +148,13 @@ describe('ipc args naming (camelCase)', () => {
     ]);
   });
 
+  it('sends the one-shot binding independently of asset approval', async () => {
+    await installer.installApp('acme/tool', undefined, undefined, false, 'update', undefined, undefined, 'bind');
+    expect(captured[0]).toMatchObject({
+      cmd: 'install_app', args: { appId: 'acme/tool', bindingToken: 'bind', approval: null, allowUnverified: false },
+    });
+  });
+
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
     await installer.installApp('acme/a', undefined, '/target', false, 'update');
@@ -323,10 +330,12 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.uninstallApp('o/r', 'atlas', true));
     await swallow(installer.uninstallHistory(0, 20));
     await swallow(installer.rescanLeftovers('record'));
+    await swallow(installer.previewFileConsent('o/r', 'bind_file'));
     await swallow(installer.previewAction('backup', 'restore'));
     await swallow(installer.previewUninstall('o/r'));
     await swallow(installer.applyAction('ticket'));
     await swallow(installer.revokeReview('ticket'));
+    await swallow(installer.toolOptions('o/r'));
     await swallow(installer.launchTerminal('o/r', '/tmp'));
     await swallow(installer.previewSingleFile('/tmp', 'foo'));
     await swallow(installer.cleanLeftovers('token', [0]));

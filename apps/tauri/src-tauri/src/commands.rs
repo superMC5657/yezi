@@ -733,6 +733,15 @@ pub fn revoke_review(rt: Rt<'_>, token: String) -> bool {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn preview_file_consent(
+    rt: Rt<'_>,
+    app_id: String,
+    action: services::LifecycleAction,
+) -> AppResult<Option<services::ActionPreview>> {
+    services::preview_file_consent(&rt.state, app_id, action).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn preview_action(
     rt: Rt<'_>,
     id: String,
@@ -744,6 +753,11 @@ pub async fn preview_action(
 #[tauri::command(rename_all = "camelCase")]
 pub async fn apply_action(rt: Rt<'_>, token: String) -> AppResult<()> {
     services::apply_action(&rt.state, token).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn tool_options(rt: Rt<'_>, app_id: String) -> AppResult<services::ToolOptions> {
+    services::tool_options(&rt.state, app_id).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
