@@ -310,10 +310,10 @@ impl AppStore {
 
     pub fn uninstall_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
         let key = canonical_lookup_id(app_id);
-        if self.library.uninstall_reviews.iter().any(|r| r.id == key) {
+        if !self.can_install(&key) {
             return;
         }
-        self.run_uninstall(app_id, None, false, cx);
+        self.prepare_uninstall(key, cx);
     }
 
     pub fn change_purge(&mut self, old: &str, purge: bool, cx: &mut Context<Self>) {
@@ -324,7 +324,7 @@ impl AppStore {
             || review.token() != old
             || !matches!(&review.plan,ReviewPlan::Removal(UninstallOutcome::Confirm{package:Some(_),purge:previous,..}) if *previous!=purge)
         {
-            return;
+            return false;
         }
         let id = review.id.clone();
         self.respond_uninstall(false, cx);
@@ -334,6 +334,7 @@ impl AppStore {
     pub fn close_reviews(&mut self, cx: &mut Context<Self>) {
         self.library.review_epoch = self.library.review_epoch.wrapping_add(1);
         self.library.pending_actions.clear();
+        self.discard_file_updates();
         if let Some(global) = YeziGlobal::try_global(cx) {
             for row in &self.library.uninstall_reviews {
                 if !row.busy && !row.token().is_empty() {
@@ -352,8 +353,31 @@ impl AppStore {
         title: String,
         cx: &mut Context<Self>,
     ) {
+        self.preview_lifecycle_with(
+            id,
+            action,
+            title,
+            |store, error, cx| {
+                if let Some(message) = error {
+                    store.push_toast_internal(message, NoticeTone::Error, cx);
+                }
+                true
+            },
+            cx,
+        );
+    }
+
+    /// The initiating view may reject a late preview. Only accepted plans enter the queue.
+    pub fn preview_lifecycle_with(
+        &mut self,
+        id: String,
+        action: LifecycleAction,
+        title: String,
+        on_result: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
-            return;
+            return false;
         };
         if self.library.uninstall_reviews.iter().any(|r| r.id == id)
             || !self.library.pending_actions.insert(id.clone())
@@ -366,34 +390,35 @@ impl AppStore {
             cx,
             async move { core.installer().preview_action(source, action).await },
             move |this, res, cx| {
-                if this.library.review_epoch != epoch {
+                let current = this.library.review_epoch == epoch;
+                if current {
+                    this.library.pending_actions.remove(&id);
+                }
+                if !current || !on_result(this, res.as_ref().err().map(ToString::to_string), cx) {
                     if let (Ok(preview), Some(global)) = (res, YeziGlobal::try_global(cx)) {
                         global.core.installer().revoke_review(preview.token);
                     }
-                    return;
-                }
-                this.library.pending_actions.remove(&id);
-                match res {
-                    Ok(preview) => this
-                        .library
+                } else if let Ok(preview) = res {
+                    this.library
                         .uninstall_reviews
                         .push_back(UninstallReview::new(
                             id,
                             title,
                             ReviewPlan::Action {
                                 action,
+                                continue_after_consent: false,
                                 token: preview.token,
                                 target: preview.target,
                                 detail: preview.detail,
                             },
-                        )),
-                    Err(err) => this.push_toast_internal(err.to_string(), NoticeTone::Error, cx),
+                        ));
                 }
                 cx.notify()
             },
         )
         .detach();
-        cx.notify()
+        cx.notify();
+        true
     }
 
     pub fn respond_uninstall(&mut self, apply: bool, cx: &mut Context<Self>) {
@@ -404,13 +429,32 @@ impl AppStore {
             return;
         }
         let token = review.token().to_owned();
-        if !apply || review.report.is_some() {
+        if apply
+            && !review.finished()
+            && matches!(
+                review.plan,
+                ReviewPlan::Action {
+                    action: LifecycleAction::BindFile,
+                    continue_after_consent: true,
+                    ..
+                }
+            )
+        {
+            self.library.uninstall_reviews.pop_front();
+            self.resolve_file_update(&token, true, cx);
+            self.show_next_gate(cx);
+            cx.notify();
+            return;
+        }
+        if !apply || review.finished() {
             if !token.is_empty() {
                 if let Some(global) = YeziGlobal::try_global(cx) {
-                    global.core.installer().revoke_review(token);
+                    global.core.installer().revoke_review(token.clone());
                 }
             }
             self.library.uninstall_reviews.pop_front();
+            self.resolve_file_update(&token, false, cx);
+            self.show_next_gate(cx);
             cx.notify();
             return;
         }
@@ -462,41 +506,57 @@ impl AppStore {
                         let result = core.installer().apply_action(token.clone()).await;
                         (token, result)
                     },
-                    |this, (token, result), cx| {
-                        let Some(current) = this.library.uninstall_reviews.front_mut() else {
-                            return;
-                        };
-                        if current.token() != token || !current.busy {
-                            return;
-                        }
-                        match result {
-                            Ok(()) => {
-                                this.library.uninstall_reviews.pop_front();
-                                this.library.history_revision =
-                                    this.library.history_revision.wrapping_add(1);
-                                this.push_toast_internal(
-                                    t(Locale::current(cx), "uninstall_review.applied"),
-                                    NoticeTone::Success,
-                                    cx,
-                                );
-                                this.refresh_installed_apps(cx);
-                            }
-                            Err(e) => {
-                                current.busy = false;
-                                current.report = Some(CleanupReport {
-                                    failed: vec![e.to_string()],
-                                    ..Default::default()
-                                });
-                            }
-                        }
-                        cx.notify()
-                    },
+                    |this, (token, result), cx| this.finish_action(&token, result, cx),
                 )
                 .detach();
             }
             _ => (),
         }
         cx.notify()
+    }
+
+    fn finish_action(
+        &mut self,
+        token: &str,
+        result: yezi_core::AppResult<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.library.uninstall_reviews.front_mut() else {
+            return;
+        };
+        let ReviewPlan::Action {
+            action,
+            continue_after_consent,
+            ..
+        } = &current.plan
+        else {
+            return;
+        };
+        if current.token() != token || !current.busy {
+            return;
+        }
+        cx.notify();
+        if let Err(e) = result {
+            current.busy = false;
+            current.error = Some(e.to_string());
+            return;
+        }
+        let resume = (*continue_after_consent).then_some(*action);
+        let id = current.id.clone();
+        self.library.uninstall_reviews.pop_front();
+        self.show_next_gate(cx);
+        match resume {
+            Some(LifecycleAction::AllowRemoval) => self.run_uninstall(&id, None, false, cx),
+            _ => {
+                self.library.history_revision = self.library.history_revision.wrapping_add(1);
+                self.push_toast_internal(
+                    t(Locale::current(cx), "uninstall_review.applied"),
+                    NoticeTone::Success,
+                    cx,
+                );
+                self.refresh_installed_apps(cx);
+            }
+        }
     }
 
     fn finish_cleanup(
@@ -607,6 +667,7 @@ impl AppStore {
                     this.library.uninstall_reviews.pop_front();
                 }
                 this.finish_uninstall(key, name, res, cx);
+                this.show_next_gate(cx);
                 cx.notify();
             },
         )

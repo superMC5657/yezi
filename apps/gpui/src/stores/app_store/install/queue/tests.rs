@@ -7,19 +7,22 @@ use std::cell::RefCell;
 use yezi_core::AppError;
 
 #[derive(Default)]
-pub(super) struct Recorder(RefCell<Option<(InstallJob, Option<String>)>>);
+pub(super) struct Recorder {
+    attempt: RefCell<Option<(InstallJob, Option<String>)>>,
+    pub(super) next_consent: RefCell<Option<yezi_core::services::ActionPreview>>,
+}
 impl Global for Recorder {}
 
 impl Recorder {
     pub(super) fn record(&self, job: InstallJob, approval: Option<String>) {
         assert!(
-            self.0.replace(Some((job, approval))).is_none(),
+            self.attempt.replace(Some((job, approval))).is_none(),
             "overlapping attempts"
         );
     }
 
     fn take(cx: &App, id: &str, mode: InstallMode, approval: Option<&str>) -> InstallJob {
-        let (job, actual) = cx.global::<Recorder>().0.take().expect("one attempt");
+        let (job, actual) = cx.global::<Recorder>().attempt.take().expect("one attempt");
         assert_eq!(job.request.app_id, id);
         assert_eq!(job.request.mode, mode);
         assert_eq!(job.request.allow_unverified, approval.is_some());
@@ -32,7 +35,7 @@ impl Recorder {
     }
 
     fn idle(cx: &App) {
-        assert!(cx.global::<Recorder>().0.borrow().is_none());
+        assert!(cx.global::<Recorder>().attempt.borrow().is_none());
     }
 }
 
@@ -429,4 +432,236 @@ fn uninstall_review_single_file_keeps_exact_target_across_approval(cx: &mut Test
             );
         })
     });
+}
+
+fn offer_file(cx: &App, token: &str) {
+    cx.global::<Recorder>()
+        .next_consent
+        .replace(Some(yezi_core::services::ActionPreview {
+            token: token.into(),
+            target: "D:/bin/jg.exe".into(),
+            detail: "Tool".into(),
+        }));
+}
+
+#[gpui::test]
+fn file_binding_pauses_batch_and_keeps_checksum_approval_separate(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        offer_file(cx, "bind-a");
+        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx);
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| {
+        Recorder::idle(cx);
+        assert!(s.downloads.get("org/a").is_none());
+        assert!(matches!(
+            s.library.uninstall_reviews[0].plan,
+            ReviewPlan::Action {
+                action: LifecycleAction::BindFile,
+                continue_after_consent: true,
+                ..
+            }
+        ));
+        offer_file(cx, "bind-b");
+        s.respond_uninstall(false, cx);
+        assert!(!s.library.installing_app_ids.contains("org/a"));
+        assert_eq!(s.library.uninstall_reviews[0].token(), "bind-b");
+        s.finish_action("bind-a", Ok(()), cx);
+        Recorder::idle(cx);
+        s.respond_uninstall(true, cx);
+        let job = Recorder::take(cx, "org/b", InstallMode::Update, None);
+        assert_eq!(job.request.binding_token.as_deref(), Some("bind-b"));
+        let checksum = deny(s, job, "checksum", cx);
+        s.confirm_install_from_gate(&checksum, cx);
+        let job = Recorder::take(cx, "org/b", InstallMode::Update, Some("checksum"));
+        assert!(job.request.binding_token.is_none());
+        s.receive_install(job, Ok(make_installed("org/b", "portable_binary")), cx);
+        let last = Recorder::take(cx, "org/c", InstallMode::Update, None);
+        s.receive_install(last, Ok(make_installed("org/c", "zip")), cx);
+        assert!(!s.library.is_updating_all);
+        assert!(s.installs.file_updates.is_empty());
+        assert!(s.library.installing_app_ids.is_empty());
+    });
+}
+
+#[gpui::test]
+fn failed_or_abandoned_consent_never_resumes_a_transfer(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        offer_file(cx, "expired");
+        s.apply_update("org/tool", cx);
+        s.respond_uninstall(true, cx);
+        let job = Recorder::take(cx, "org/tool", InstallMode::Update, None);
+        assert_eq!(job.request.binding_token.as_deref(), Some("expired"));
+        s.receive_install(job, Err(AppError::new("file changed").into()), cx);
+        assert!(s.library.uninstall_reviews.is_empty());
+        assert!(s.library.installing_app_ids.is_empty());
+        offer_file(cx, "late");
+        s.apply_update("org/tool", cx);
+        s.close_reviews(cx);
+        s.finish_action("late", Ok(()), cx);
+        assert!(s.installs.file_updates.is_empty());
+        assert!(s.library.installing_app_ids.is_empty());
+        offer_file(cx, "allow");
+        s.uninstall_app("org/tool", cx);
+        assert!(matches!(
+            s.library.uninstall_reviews[0].plan,
+            ReviewPlan::Action {
+                action: LifecycleAction::AllowRemoval,
+                continue_after_consent: true,
+                ..
+            }
+        ));
+        s.respond_uninstall(false, cx);
+        assert!(s.library.uninstall_reviews.is_empty());
+        assert!(s.library.uninstalling_app_ids.is_empty());
+        Recorder::idle(cx);
+    });
+}
+
+#[gpui::test]
+async fn granting_permission_fetches_a_separate_preview_without_removing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, core) = make_test_core(dir.path());
+    let store = setup(cx);
+    let id = "org/tool";
+    let file = dir.path().join("fixture");
+    std::fs::write(&file, b"untouched").unwrap();
+    let mut app = make_installed(id, "portable_zip");
+    app.install_scope = Some(yezi_core::models::InstallScope::YeziPortable);
+    app.install_path = file.display().to_string();
+    core.state.db().unwrap().save_installed_app(&app).unwrap();
+    cx.update(|cx| YeziGlobal::init(cx, core.clone(), runtime.clone()));
+    store.update(cx, |s, cx| {
+        offer_file(cx, "grant");
+        s.uninstall_app(id, cx);
+        s.library.uninstall_reviews[0].busy = true;
+        s.finish_action("grant", Ok(()), cx);
+        assert!(s.library.uninstalling_app_ids.contains(id));
+    });
+    cx.condition(&store, |s, _| s.library.uninstalling_app_ids.is_empty())
+        .await;
+    store.update(cx, |s,cx| {
+        assert_eq!(s.library.uninstall_reviews.len(), 1);
+        let review = &s.library.uninstall_reviews[0];
+        assert!(matches!(&review.plan, ReviewPlan::Removal(UninstallOutcome::Confirm { token, target, .. })
+            if token != "grant" && target == &app.install_path));
+        s.respond_uninstall(false, cx);
+        assert!(s.library.uninstall_reviews.is_empty());
+    });
+    assert_eq!(std::fs::read(&file).unwrap(), b"untouched");
+}
+
+#[gpui::test]
+fn binding_failure_counts_as_failure_and_cancel_advances(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        offer_file(cx, "cancel");
+        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx);
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| {
+        offer_file(cx, "expired");
+        s.respond_uninstall(false, cx);
+        s.respond_uninstall(true, cx);
+        let job = Recorder::take(cx, "org/b", InstallMode::Update, None);
+        assert_eq!(job.request.binding_token.as_deref(), Some("expired"));
+        s.receive_install(job, Err(AppError::new("expired binding").into()), cx);
+        let job = Recorder::take(cx, "org/c", InstallMode::Update, None);
+        s.receive_install(job, Ok(make_installed("org/c", "zip")), cx);
+        assert!(!s.library.is_updating_all);
+        assert!(s.library.installing_app_ids.is_empty());
+        summary(
+            s,
+            cx,
+            NoticeTone::Warning,
+            "Batch update: 1 succeeded · 1 failed · 1 skipped or cancelled",
+        );
+    });
+}
+
+#[gpui::test]
+fn checksum_waits_for_another_apps_binding_and_closing_discards_gates(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        s.apply_update("org/a", cx);
+        let a = Recorder::take(cx, "org/a", InstallMode::Update, None);
+        offer_file(cx, "bind-b");
+        s.apply_update("org/b", cx);
+        s.receive_install(
+            a,
+            Err(InstallFailure {
+                error: AppError::unverified_checksum("org/a", "a.zip"),
+                approval: Some("lease".into()),
+            }),
+            cx,
+        );
+        assert!(!s.has_blocking_modal());
+        assert_eq!(s.library.uninstall_reviews[0].token(), "bind-b");
+        s.respond_uninstall(true, cx);
+        let b = Recorder::take(cx, "org/b", InstallMode::Update, None);
+        assert_eq!(b.request.binding_token.as_deref(), Some("bind-b"));
+        assert!(s.has_blocking_modal());
+        s.receive_install(b, Ok(make_installed("org/b", "zip")), cx);
+        s.close_reviews(cx);
+        assert!(s.library.installing_app_ids.is_empty());
+        assert!(!s.has_blocking_modal());
+        Recorder::idle(cx);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn rendered_file_review_cancels_then_binds_exactly_once(cx: &mut TestAppContext) {
+    use gpui::{px, size, Modifiers, MouseButton, VisualTestContext};
+    use gpui_component::Root;
+    let (store, handle) = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::shell::init_keybindings(cx);
+        Locale::init(cx, Locale::EnUs);
+        crate::theme::init(cx);
+        cx.set_global(Recorder::default());
+        let store = AppStore::init(cx);
+        let handle = cx
+            .open_window(Default::default(), |window, cx| {
+                let shell =
+                    cx.new(|cx| crate::shell::MainShellView::new(store.clone(), window, cx));
+                cx.new(|cx| Root::new(shell, window, cx))
+            })
+            .unwrap();
+        (store, handle)
+    });
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    window.simulate_resize(size(px(1240.), px(840.)));
+    for token in ["cancel", "bind"] {
+        store.update(&mut window, |s, cx| {
+            offer_file(cx, token);
+            s.apply_update("org/tool", cx);
+        });
+        window.run_until_parked();
+        window.update(|win, cx| {
+            win.refresh();
+            win.draw(cx).clear(cx);
+        });
+        let point = window.debug_bounds("review-confirm").unwrap().center();
+        if token == "cancel" {
+            window.simulate_keystrokes("escape");
+            window.run_until_parked();
+            store.read_with(&window, |s, cx| {
+                Recorder::idle(cx);
+                assert!(s.library.installing_app_ids.is_empty());
+            });
+        } else {
+            window.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
+            window.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
+            window.run_until_parked();
+            store.read_with(&window, |s, cx| {
+                let job = Recorder::take(cx, "org/tool", InstallMode::Update, None);
+                assert_eq!(job.request.binding_token.as_deref(), Some("bind"));
+                assert!(s.library.uninstall_reviews.is_empty());
+            });
+        }
+    }
 }

@@ -143,6 +143,7 @@ impl AppStore {
             self.downloads.remove_task(&request.app_id);
             self.resolve_install_gate(gate_id, false, cx);
         }
+        self.show_next_gate(cx);
     }
 
     pub fn confirm_install_from_gate(
@@ -159,6 +160,7 @@ impl AppStore {
                 self.resolve_install_gate(gate_id, true, cx);
             }
         }
+        self.show_next_gate(cx);
     }
 
     pub fn save_scroll_offset(&mut self, view: ViewType, offset: f32) {
