@@ -159,9 +159,6 @@ pub struct AppDetailModal {
     portable_dir: Option<PathBuf>,
     icon_cycle: Option<IconCycleResult>,
     is_cycling_icon: bool,
-    star_count: Option<u64>,
-    is_starred: bool,
-    is_starring: bool,
     readme: crate::components::markdown_view::MarkdownDocument,
     readme_variants: Vec<ReadmeVariant>,
     readme_lang: ReadmeLang,
@@ -206,9 +203,6 @@ impl AppDetailModal {
             AppEvent::OAuthChanged => {
                 this.readme_variants.clear();
                 this.variants_loading = false;
-                this.is_starred = false;
-                this.is_starring = false;
-                this.star_count = None;
                 if this.detail.as_ref().is_some_and(|d| d.is_private) {
                     this.detail = None;
                 }
@@ -233,9 +227,6 @@ impl AppDetailModal {
             portable_dir: None,
             icon_cycle: None,
             is_cycling_icon: false,
-            star_count: None,
-            is_starred: false,
-            is_starring: false,
             readme: Default::default(),
             readme_variants: Vec::new(),
             readme_lang: ReadmeLang::from_locale(Locale::current(cx)),
@@ -354,9 +345,6 @@ impl AppDetailModal {
         self.portable_dir = None;
         self.icon_cycle = None;
         self.is_cycling_icon = false;
-        self.star_count = None;
-        self.is_starred = false;
-        self.is_starring = false;
         self.readme_variants.clear();
         self.variants_loading = false;
         self.has_user_selected_readme_lang = false;
@@ -625,76 +613,13 @@ impl AppDetailModal {
     }
 
     pub fn toggle_github_star(&mut self, cx: &mut Context<Self>) {
-        if self.is_starring {
-            return;
-        }
-        self.request_repository_star(Some(!self.is_starred), cx);
-    }
-
-    fn request_repository_star(&mut self, desired: Option<bool>, cx: &mut Context<Self>) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        let state = self.app_store.read(cx).repository_star(&self.app_id);
+        let Some(starred) = state.starred else {
             return;
         };
-        let core = Arc::clone(&global.core);
-        let app_id = self.app_id.clone();
-        let target = app_id.clone();
-        let login = self
-            .app_store
-            .read(cx)
-            .library
-            .active_login()
-            .map(str::to_owned);
-        let weak = cx.weak_entity();
-        let seq = self.req_seq;
-        self.is_starring = true;
-        cx.notify();
-        crate::app_runtime::spawn_core_with(
-            cx,
-            self.app_store.downgrade(),
-            async move { core.oauth().repository_star(&target, desired).await },
-            move |store, res, cx| {
-                if login.as_deref() != store.library.active_login() {
-                    return;
-                }
-                if let Ok(state) = &res {
-                    cx.emit(AppEvent::RepositoryStar {
-                        app_id,
-                        starred: state.starred,
-                        stars: state.stars,
-                    });
-                }
-                let mut notice = None;
-                let _ = weak.update(cx, |this, cx| {
-                    if this.req_seq != seq {
-                        return;
-                    }
-                    this.is_starring = false;
-                    match res {
-                        Ok(state) => {
-                            this.is_starred = state.starred;
-                            this.star_count = state.stars.or(this.star_count);
-                            if let Some(warn) = state.warning {
-                                notice = Some((warn, NoticeTone::Warning));
-                            }
-                        }
-                        Err(err) if desired.is_some() => {
-                            let text = t_args(
-                                Locale::current(cx),
-                                "detail.star.failed",
-                                &[("error", err.to_string().as_str())],
-                            );
-                            notice = Some((text.to_string(), NoticeTone::Error));
-                        }
-                        Err(_) => {}
-                    }
-                    cx.notify();
-                });
-                if let Some((text, tone)) = notice {
-                    store.emit_toast(text, tone, cx);
-                }
-            },
-        )
-        .detach();
+        self.app_store.update(cx, |store, cx| {
+            store.request_repository_star(&self.app_id, Some(!starred), cx, |_| {});
+        });
     }
 
     fn sync_readme(&mut self) {
@@ -875,10 +800,9 @@ impl AppDetailModal {
         let core = Arc::clone(&global.core);
         let id_owned = self.app_id.clone();
         let seq = self.req_seq;
-        self.is_starring = false;
-        if self.app_store.read(cx).library.active_login().is_some() {
-            self.request_repository_star(None, cx);
-        }
+        self.app_store.update(cx, |store, cx| {
+            store.request_repository_star(&self.app_id, None, cx, |_| {});
+        });
 
         spawn_core(
             cx,
@@ -919,7 +843,8 @@ impl Render for AppDetailModal {
             self.detail.as_ref(),
             cx,
         );
-        if let Some(stars) = self.star_count {
+        let star = self.app_store.read(cx).repository_star(&self.app_id);
+        if let Some(stars) = star.stars {
             snap.stars = stars;
             snap.summary.core.stars = stars;
         }
@@ -941,8 +866,9 @@ impl Render for AppDetailModal {
                 primary_asset: sorted_assets.primary.as_ref(),
                 icon_cycle: self.icon_cycle.as_ref(),
                 is_cycling_icon: self.is_cycling_icon,
-                is_starred: self.is_starred,
-                is_starring: self.is_starring,
+                is_starred: star.starred.unwrap_or(false),
+                is_starring: star.pending,
+                star_unknown: star.starred.is_none(),
                 is_loading: self.is_loading,
                 is_refreshing: self.is_refreshing,
                 refresh_success_notice: self.refresh_success_notice,

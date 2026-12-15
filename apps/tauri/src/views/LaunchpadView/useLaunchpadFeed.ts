@@ -126,7 +126,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   const loggedInRef = useRef(loggedIn);
   loggedInRef.current = loggedIn;
   const starringRef = useRef(starring);
-  starringRef.current = starring;
   const upvotingRef = useRef(upvoting);
   upvotingRef.current = upvoting;
   const onRequireLoginRef = useRef(onRequireLogin);
@@ -210,11 +209,14 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
       const reset = (e: LaunchpadEntry) => ({ ...e, viewer_has_starred: false, viewer_has_upvoted: false });
       return { ...previous, spotlight: previous.spotlight.map(reset), items: previous.items.map(reset) };
     });
+    starringRef.current = new Set();
     setStarring(new Set());
     setUpvoting(new Set());
     mutationVerRef.current.clear();
-    const unsubscribe = subscribeRepositoryStar(({ id, authKey: viewer, snapshot }) => {
+    const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer, snapshot, pending, unavailable }) => {
       if (viewer !== authKey) return;
+      setStarring((ids) => withId(ids, id.toLowerCase(), pending || unavailable));
+      if (pending || !snapshot) return;
       writeEntry(id, (e) => ({
         ...e,
         viewer_has_starred: loggedInRef.current && snapshot.starred,
@@ -240,7 +242,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
       if (starringRef.current.has(id)) return;
       const viewer = account.current;
       starringRef.current = withId(starringRef.current, id, true);
-      setStarring(starringRef.current);
       try {
         const res = await repositoryStar(id, authKey, !entry.viewer_has_starred);
         if (viewer === account.current && res?.warning) notifyToast(res.warning, 'warning');
@@ -249,7 +250,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
       } finally {
         if (viewer === account.current) {
           starringRef.current = withId(starringRef.current, id, false);
-          setStarring(starringRef.current);
         }
       }
     },
@@ -287,7 +287,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   );
 
   const allEntries = useMemo(() => (feed ? [...feed.spotlight, ...feed.items] : []), [feed]);
-  const isStarring = useCallback((id: string) => starring.has(id), [starring]);
+  const isStarring = useCallback((id: string) => starring.has(id.toLowerCase()), [starring]);
   const isUpvoting = useCallback((id: string) => upvoting.has(id), [upvoting]);
 
   return {

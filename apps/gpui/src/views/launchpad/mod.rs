@@ -406,25 +406,13 @@ impl LaunchpadView {
         cx.notify();
     }
 
-    pub(crate) fn accept_star(
-        &mut self,
-        id: &str,
-        login: Option<&str>,
-        state: yezi_core::services::RepositoryStar,
-        cx: &mut Context<Self>,
-    ) {
-        if self.app_store.read(cx).library.active_login() == login && !self.state.star_pending(id) {
-            self.state.apply_star(id, state.starred, state.stars);
-            cx.notify();
-        }
-    }
-
     pub(crate) fn upvote_busy(&self, app_id: &str) -> bool {
         self.state.upvote_pending(app_id)
     }
 
-    pub(crate) fn star_busy(&self, app_id: &str) -> bool {
-        self.state.refreshing || self.state.star_pending(app_id)
+    pub(crate) fn star_busy(&self, app_id: &str, cx: &App) -> bool {
+        let star = self.app_store.read(cx).repository_star(app_id);
+        self.state.refreshing || self.state.star_pending(app_id) || star.pending || star.unavailable
     }
 
     fn open_discussion(&self, app_id: &str, cx: &mut Context<Self>) {
@@ -442,54 +430,26 @@ impl LaunchpadView {
     }
 
     pub(crate) fn handle_toggle_star(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        if !self.require_login_or_proceed(cx) || self.star_busy(app_id) {
+        if !self.require_login_or_proceed(cx) || self.star_busy(app_id, cx) {
             return;
         }
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
+        let Some((previous, version)) = self.state.begin_star(app_id) else {
             return;
         };
-        let Some((prev_starred, ver)) = self.state.begin_star(app_id) else {
-            return;
-        };
+        let id = app_id.to_owned();
+        let source = cx.weak_entity();
+        let started = self.app_store.update(cx, |store, cx| {
+            store.request_repository_star(app_id, Some(!previous), cx, move |cx| {
+                let _ = source.update(cx, |view, cx| {
+                    view.state.finish_star(&id, version);
+                    cx.notify();
+                });
+            })
+        });
+        if !started {
+            self.state.finish_star(app_id, version);
+        }
         cx.notify();
-        let target_id = app_id.to_string();
-        let target_async = target_id.clone();
-        let locale = self.app_store.read(cx).library.settings.language;
-        spawn_core(
-            cx,
-            async move {
-                core.oauth()
-                    .repository_star(&target_async, Some(!prev_starred))
-                    .await
-            },
-            move |this, res, cx| {
-                if !this.state.finish_star(&target_id, ver) {
-                    return;
-                }
-                match res {
-                    Ok(snapshot) => {
-                        this.state
-                            .apply_star(&target_id, snapshot.starred, snapshot.stars);
-                        if let Some(warning) = snapshot.warning {
-                            this.app_store
-                                .update(cx, |s, cx| s.emit_toast(warning, NoticeTone::Warning, cx));
-                        }
-                    }
-                    Err(err) => {
-                        let msg = t_args(
-                            locale,
-                            "launchpad.star_failed",
-                            &[("error", &err.to_string())],
-                        );
-                        this.app_store.update(cx, |s, cx| {
-                            s.emit_toast(msg, NoticeTone::Error, cx);
-                        });
-                    }
-                }
-                cx.notify();
-            },
-        )
-        .detach();
     }
 
     fn handle_toggle_upvote(&mut self, app_id: &str, cx: &mut Context<Self>) {
@@ -893,7 +853,7 @@ impl Render for LaunchpadView {
                             entry,
                             section: "spotlight",
                             focused,
-                            star_busy: self.star_busy(&entry.summary.core.id),
+                            star_busy: self.star_busy(&entry.summary.core.id, cx),
                             upvote_busy: self.upvote_busy(&entry.summary.core.id),
                             now_ms,
                             locale,
@@ -918,7 +878,7 @@ impl Render for LaunchpadView {
                             entry,
                             section: "recent",
                             focused,
-                            star_busy: self.star_busy(&entry.summary.core.id),
+                            star_busy: self.star_busy(&entry.summary.core.id, cx),
                             upvote_busy: self.upvote_busy(&entry.summary.core.id),
                             now_ms,
                             locale,
@@ -1357,15 +1317,15 @@ pub(crate) mod tests {
             panic!("expected a discussion with a shared feed");
         };
         let (previous, version) = view.update(cx, |v, _| v.state.begin_star(&id).unwrap());
-        source.upgrade().unwrap().read_with(cx, |v, _| {
+        source.upgrade().unwrap().read_with(cx, |v, cx| {
             let entry = v.discussion_entry(&id).unwrap();
             assert_eq!(entry.viewer_has_starred, previous);
-            assert!(v.star_busy(&id));
+            assert!(v.star_busy(&id, cx));
         });
         store.update(cx, |s, cx| s.close_top_modal(cx));
         view.update(cx, |v, cx| {
             assert!(v.state.finish_star(&id, version));
-            assert!(!v.star_busy(&id));
+            assert!(!v.star_busy(&id, cx));
             v.handle_toggle_star("alice/tool-one", cx);
         });
         assert_eq!(

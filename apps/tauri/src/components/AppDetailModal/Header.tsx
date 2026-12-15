@@ -277,13 +277,14 @@ export const Header: React.FC<HeaderProps> = ({
     stars: repositoryStars,
     isStarred,
     isStarring,
+    starDisabled,
     handleToggleStar,
   } = useDetailStarVerify({
     appId: app.id,
     owner: app.owner,
     repo: app.repo,
     oauthLogin: oauthUser?.is_expired ? null : oauthUser?.login,
-    onRefresh,
+    isRefreshing: isRefreshing || app.isRefreshing,
     isLoading: app.isLoading,
   });
 
@@ -404,7 +405,7 @@ export const Header: React.FC<HeaderProps> = ({
           type="button"
           className="modal-header-btn"
           onClick={handleToggleStar}
-          disabled={isStarring}
+          disabled={starDisabled}
           aria-label={isStarred ? t('detail.star_aria_active') : t('detail.star_aria_inactive')}
           style={{
             color: isStarred ? 'var(--accent-star)' : 'var(--text-secondary)',

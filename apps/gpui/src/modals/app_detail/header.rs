@@ -146,6 +146,7 @@ pub struct DetailHeaderState<'a> {
     pub is_cycling_icon: bool,
     pub is_starred: bool,
     pub is_starring: bool,
+    pub star_unknown: bool,
     pub is_loading: bool,
     pub is_refreshing: bool,
     pub refresh_success_notice: bool,
@@ -164,6 +165,7 @@ pub fn render_detail_header(
         is_cycling_icon,
         is_starred,
         is_starring,
+        star_unknown,
         is_loading,
         is_refreshing,
         refresh_success_notice,
@@ -377,11 +379,13 @@ pub fn render_detail_header(
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(refresh_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !is_refreshing {
-                                            this.force_refresh(cx);
-                                        }
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if !is_refreshing {
+                                                this.force_refresh(cx);
+                                            }
+                                        },
+                                    )),
                                 )
                                 .child(
                                     modal_icon_button(
@@ -402,11 +406,13 @@ pub fn render_detail_header(
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(watch_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        store_watch.update(cx, |s, cx| {
-                                            s.toggle_watch(&app_id_for_watch, cx);
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_watch.update(cx, |s, cx| {
+                                                s.toggle_watch(&app_id_for_watch, cx);
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     modal_icon_button(
@@ -427,11 +433,13 @@ pub fn render_detail_header(
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(fav_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        store_fav.update(cx, |s, cx| {
-                                            s.toggle_favorite(&app_id_for_fav, false, cx);
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_fav.update(cx, |s, cx| {
+                                                s.toggle_favorite(&app_id_for_fav, false, cx);
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     modal_icon_button(
@@ -448,37 +456,39 @@ pub fn render_detail_header(
                                         } else {
                                             palette.text_secondary
                                         },
-                                        is_starring,
+                                        is_starring || (is_logged_in && star_unknown),
                                         theme,
                                     )
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(star_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_starring {
-                                            return;
-                                        }
-                                        if !is_logged_in {
-                                            this.app_store().update(cx, |s, cx| {
-                                                s.close_top_modal(cx);
-                                                s.navigate_with_focus(
-                                                    ViewType::Settings,
-                                                    Some(ViewFocus::SettingsAccount),
-                                                    cx,
-                                                );
-                                                s.emit_toast(
-                                                    t(
-                                                        Locale::current(cx),
-                                                        "detail.star.login_required",
-                                                    ),
-                                                    NoticeTone::Info,
-                                                    cx,
-                                                );
-                                            });
-                                            return;
-                                        }
-                                        this.toggle_github_star(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if is_starring || (is_logged_in && star_unknown) {
+                                                return;
+                                            }
+                                            if !is_logged_in {
+                                                this.app_store().update(cx, |s, cx| {
+                                                    s.close_top_modal(cx);
+                                                    s.navigate_with_focus(
+                                                        ViewType::Settings,
+                                                        Some(ViewFocus::SettingsAccount),
+                                                        cx,
+                                                    );
+                                                    s.emit_toast(
+                                                        t(
+                                                            Locale::current(cx),
+                                                            "detail.star.login_required",
+                                                        ),
+                                                        NoticeTone::Info,
+                                                        cx,
+                                                    );
+                                                });
+                                                return;
+                                            }
+                                            this.toggle_github_star(cx);
+                                        },
+                                    )),
                                 )
                                 .when(show_move_in, |row| {
                                     let move_tip: SharedString = if is_moved_in {
@@ -508,14 +518,19 @@ pub fn render_detail_header(
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(move_tip.clone()).build(window, cx)
                                         })
-                                        .on_click(move |_, _, cx| {
-                                            if is_moved_in || is_moving_in {
-                                                return;
-                                            }
-                                            store_move.update(cx, |s, cx| {
-                                                s.move_in_to_draft(summary_for_move.clone(), cx);
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                if is_moved_in || is_moving_in {
+                                                    return;
+                                                }
+                                                store_move.update(cx, |s, cx| {
+                                                    s.move_in_to_draft(
+                                                        summary_for_move.clone(),
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
                                     )
                                 })
                                 .child(
@@ -538,16 +553,18 @@ pub fn render_detail_header(
                                         )))
                                         .build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        store_share.update(cx, |s, cx| {
-                                            s.open_modal(
-                                                OpenModal::ShareBadge {
-                                                    app_id: app_id_for_share.clone(),
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_share.update(cx, |s, cx| {
+                                                s.open_modal(
+                                                    OpenModal::ShareBadge {
+                                                        app_id: app_id_for_share.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     modal_icon_button(
@@ -565,11 +582,13 @@ pub fn render_detail_header(
                                         )))
                                         .build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        store_close.update(cx, |s, cx| {
-                                            s.close_top_modal(cx);
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_close.update(cx, |s, cx| {
+                                                s.close_top_modal(cx);
+                                            });
+                                        },
+                                    ),
                                 ),
                         ),
                 )
