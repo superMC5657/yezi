@@ -179,6 +179,7 @@ pub(crate) fn cleanup_portable_path_in(
 #[cfg(windows)]
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 struct Official {
+    registration: Option<super::paths::Registration>,
     executable: String,
     arguments: Vec<String>,
     exe_proof: String,
@@ -202,17 +203,24 @@ struct WindowsBinding {
 #[cfg(windows)]
 fn identify_official(
     resolve: super::UninstallerSource,
+    native: bool,
     app: &InstalledApp,
 ) -> Result<Official, String> {
-    let cmd = resolve(
-        &app.app_name,
-        &app.app_id,
-        &app.install_path,
-        app.uninstall_command.as_deref(),
-    )
-    .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
+    let registration = native
+        .then(|| super::paths::Registration::current(app))
+        .transpose()?;
+    let cmd = match &registration {
+        Some(row) => row.command().to_owned(),
+        None => resolve(
+            &app.app_name,
+            &app.app_id,
+            &app.install_path,
+            app.uninstall_command.as_deref(),
+        )
+        .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?,
+    };
     if cmd.chars().any(char::is_control)
-        || cmd.matches('"').count() % 2 != 0
+        || !cmd.matches('"').count().is_multiple_of(2)
         || app
             .uninstall_command
             .as_deref()
@@ -245,6 +253,7 @@ fn identify_official(
     let exe_proof =
         super::leftovers::file_proof(Path::new(&executable)).map_err(|e| e.to_string())?;
     Ok(Official {
+        registration,
         executable,
         arguments,
         exe_proof,
@@ -289,7 +298,8 @@ async fn windows_binding(
         ) {
         let resolve = state.uninstaller_source();
         let row = app.clone();
-        let plan = super::run_blocking(move || identify_official(resolve, &row)).await??;
+        let native = state.windows_discovery();
+        let plan = super::run_blocking(move || identify_official(resolve, native, &row)).await??;
         if let Some(product) = super::platform::windows::msi_product(&plan.arguments) {
             guard.lock_package(product)?;
         }
@@ -375,7 +385,7 @@ fn execute_uninstallation_inner(
     row: InstalledApp,
     plan: Official,
 ) -> Result<bool, String> {
-    if identify_official(resolve, &row)? != plan {
+    if identify_official(resolve, plan.registration.is_some(), &row)? != plan {
         return Err("卸载程序或安装对象已变化".into());
     }
     let main = Path::new(&row.install_path);
@@ -385,7 +395,14 @@ fn execute_uninstallation_inner(
         super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
             .map_err(|e| e.to_string())?,
     );
-    super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins)
+    let success =
+        super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins)?;
+    if success {
+        if let Some(registration) = plan.registration {
+            registration.confirm_absent()?;
+        }
+    }
+    Ok(success)
 }
 
 async fn run_official_uninstaller(
@@ -468,13 +485,9 @@ pub(super) async fn uninstall_app_by_scope(
         let app = db
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
-        let instance=db.installation(app_id)?;
-        super::tools::require_path_detached(&db,&instance)?;
-        (
-            app,
-            instance,
-            db.get_setting("portable_dir")?,
-        )
+        let instance = db.installation(app_id)?;
+        super::tools::require_path_detached(&db, &instance)?;
+        (app, instance, db.get_setting("portable_dir")?)
     };
     let owned_portable_dirs =
         resolve_owned_portable_dirs(&app.app_id, custom_portable_dir.as_deref());
@@ -618,7 +631,11 @@ pub(super) async fn uninstall_app_by_scope(
         return Ok((Outcome::done(), method));
     }
     #[cfg(windows)]
-    let outcome = super::leftovers::scan(state, app, operation.record, operation.receipt).await;
+    let outcome = if state.windows_discovery() {
+        super::leftovers::scan(state, app, operation.record, operation.receipt).await
+    } else {
+        Outcome::done()
+    };
     #[cfg(not(windows))]
     let outcome = Outcome::done();
     Ok((outcome, method))
@@ -641,8 +658,16 @@ mod tests {
             &source,
             r#"
             fn main() {
-                let status = std::env::args().nth(1).unwrap().parse::<i32>().unwrap();
-                if status != 0 { std::process::exit(status) }
+                let arg = std::env::args().nth(1).unwrap();
+                if arg != "child" {
+                    let status = arg.parse::<i32>().unwrap();
+                    if status == 7 { return; } // false success
+                    if status != 0 { std::process::exit(status) }
+                    std::process::Command::new(std::env::current_exe().unwrap())
+                        .arg("child").spawn().unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
                 let file=std::env::current_exe().unwrap().with_file_name("YeZiFixture.exe");
                 assert_eq!(std::fs::read(&file).unwrap(),b"disposable test program");
                 std::fs::remove_file(file).unwrap();
@@ -663,7 +688,13 @@ mod tests {
             yezi_db::Database::open(temp.path().join("fixture.db")).unwrap(),
         );
         state.uninstaller_source = |_, _, _, cmd| cmd.map(str::to_owned);
-        for code in [1223, 1602, 1603, 0] {
+        state.data_dir = Some(temp.path().to_owned());
+        let desktop = state.desktop_dir().unwrap();
+        fs::create_dir(&desktop).unwrap();
+        let (link, proof) =
+            crate::installer::paths::create_desktop_shortcut(&desktop, "YeZiFixture", &exe)
+                .unwrap();
+        for code in [1223, 1602, 1603, 7, 0] {
             let mut app: InstalledApp = serde_json::from_value(serde_json::json!({
                 "app_id":"test/fixture","app_name":"YeZiFixture","install_path":exe,
                 "version":"1","installed_at":100,"install_method":"system_import",
@@ -672,7 +703,13 @@ mod tests {
             }))
             .unwrap();
             app.install_scope = Some(InstallScope::ExternalInplace);
-            state.db().unwrap().save_installed_app(&app).unwrap();
+            {
+                let db = state.db().unwrap();
+                db.save_installed_app(&app).unwrap();
+                let instance = db.installation(&app.app_id).unwrap();
+                db.exec_write("INSERT OR IGNORE INTO desktop_shortcuts(installation_id,path,target,proof) VALUES(?1,?2,?3,?4)",
+                    rusqlite::params![instance.installation_id,link.to_str().unwrap(),app.install_path,proof]).unwrap();
+            }
             let result = crate::installer::InstallEngine::uninstall_reviewed(
                 &state,
                 &app.app_id,
@@ -694,9 +731,23 @@ mod tests {
             match code {
                 1602 | 1223 => assert!(matches!(result, Ok(Outcome::Cancelled))),
                 1603 => assert!(result.unwrap_err().to_string().contains("1603")),
+                7 => assert!(result.unwrap_err().to_string().contains("仍存在")),
                 _ => assert!(matches!(result, Ok(Outcome::Done { .. }))),
             }
             assert_eq!(exe.exists(), code != 0);
+            assert_eq!(link.exists(), code != 0);
+            let history: String = state.db().unwrap().conn().query_row(
+                "SELECT status FROM lifecycle_operations WHERE kind='uninstall' ORDER BY rowid DESC LIMIT 1",
+                [], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(
+                history,
+                match code {
+                    1602 | 1223 => "cancelled",
+                    0 => "removed",
+                    _ => "needs_review",
+                }
+            );
             assert_eq!(
                 state
                     .db()
@@ -740,7 +791,12 @@ mod tests {
         let state = crate::installer::TestInstallerHost::new(db);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
-            .block_on(uninstall_app_by_scope(&state, "owner/jbgit", None, false))
+            .block_on(crate::installer::InstallEngine::uninstall_reviewed(
+                &state,
+                "owner/jbgit",
+                None,
+                false,
+            ))
             .unwrap_err()
             .to_string();
         assert!(err.contains("从列表移除"), "err: {err}");

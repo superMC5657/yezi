@@ -175,6 +175,17 @@ fn digest(mut file: &File, remaining: &mut u64) -> io::Result<String> {
     ))?)
 }
 
+pub(in crate::installer) fn pin_program(path: &Path, expected: &str) -> io::Result<Vec<File>> {
+    let mut pins = parents(path)?;
+    let handle = open(path, false, 0, FILE_SHARE_READ)?;
+    let mut remaining = MAX_BYTES;
+    if digest(&handle, &mut remaining)? != expected {
+        return Err(unsafe_path());
+    }
+    pins.push(handle);
+    Ok(pins)
+}
+
 pub(in crate::installer) fn file_proof(path: &Path) -> io::Result<String> {
     let _pins = parents(path)?;
     let mut remaining = MAX_BYTES;

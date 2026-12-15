@@ -24,13 +24,13 @@ impl OwnedProcessHandle {
 impl Drop for OwnedProcessHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: 句柄由 ShellExecuteExW 返回且仅在此处关闭一次。
+            // SAFETY: 句柄由系统创建且仅在此处关闭一次。
             unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
         }
     }
 }
 
-/// 以 ShellExecuteExW("open") 调起 `.msix` / `.msixbundle` / `.lnk` 等系统外壳目标并等待进程退出。
+/// 以 ShellExecuteExW("open") 调起 `.msix` / `.msixbundle` 系统外壳目标并等待进程退出。
 #[cfg(target_os = "windows")]
 pub(crate) async fn shell_execute_open_wait(
     file: &str,
@@ -66,6 +66,9 @@ pub(crate) async fn shell_execute_open_wait(
         // SAFETY: info 已初始化，宽字符串缓冲存活到本次调用结束。
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
             let err = unsafe { GetLastError() };
+            if err == 1223 {
+                return Ok(std::process::ExitStatus::from_raw(err));
+            }
             return Err(format!(
                 "调起{}失败 (Windows 错误码 {}): {}",
                 action_label, err, file
@@ -75,7 +78,7 @@ pub(crate) async fn shell_execute_open_wait(
     };
 
     if launched.raw().is_null() {
-        return Ok(std::process::ExitStatus::from_raw(0));
+        return Err(format!("无法跟踪{action_label}进程，请核对结果"));
     }
 
     loop {
@@ -189,7 +192,7 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(InstallOutcome::Installed("安装程序已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if code == 1602 || code == 1 || code == 2 {
+        if matches!(code, 1602 | 1223 | 1 | 2) {
             Err(crate::AppError::cancelled(format!(
                 "用户取消了安装向导或安装已中止 (退出代码: {})",
                 code
@@ -220,7 +223,7 @@ pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutc
         Ok(InstallOutcome::Installed("MSIX 安装已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if code == 1602 || code == 1 || code == 2 {
+        if matches!(code, 1602 | 1223 | 1 | 2) {
             Err(crate::AppError::cancelled(format!(
                 "用户取消了 MSIX 安装或安装已中止 (退出代码: {})",
                 code
@@ -268,5 +271,218 @@ mod fallback_tests {
         let bad = dir.path().join("not-msix.exe");
         std::fs::write(&bad, b"MZ").unwrap();
         assert!(install_msix(&bad).await.is_err());
+    }
+}
+
+#[cfg(any(test, windows))]
+fn uninstall_result(code: Result<u32, u32>, finished: bool, present: bool) -> Result<bool, String> {
+    match code {
+        Err(1223) => Ok(false),
+        Err(error) => Err(format!("无法启动官方卸载程序（Windows 错误 {error}）")),
+        Ok(_) if !finished => Err("卸载子进程仍在运行，结果待核对".into()),
+        Ok(1602 | 1223) => Ok(false),
+        Ok(0) if present => Err("应用主程序仍存在，卸载尚未完成".into()),
+        Ok(0) => Ok(true),
+        Ok(status) => Err(format!("卸载程序异常退出（退出代码 {status}）")),
+    }
+}
+
+#[cfg(windows)]
+pub(in crate::installer) fn system_dir() -> Result<std::path::PathBuf, String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut result = [0u16; 32768];
+    // SAFETY: result is writable for the supplied count in UTF-16 units.
+    let n = unsafe { GetSystemDirectoryW(result.as_mut_ptr(), result.len() as u32) } as usize;
+    if n == 0 || n >= result.len() {
+        return Err("无法确认系统目录".into());
+    }
+    Ok(String::from_utf16(&result[..n])
+        .map_err(|e| e.to_string())?
+        .into())
+}
+
+/// Supply a private job *at creation*, not after spawn. An early-exiting
+/// bootstrapper cannot launch an untracked child in the intervening window.
+#[cfg(windows)]
+pub(in crate::installer) fn uninstall(
+    exe: &str,
+    args: &[String],
+    main: &Path,
+    pins: Vec<std::fs::File>,
+) -> Result<bool, String> {
+    use std::{
+        io,
+        mem::{size_of, zeroed},
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, HANDLE, WAIT_OBJECT_0},
+        System::{
+            JobObjects::{
+                CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            },
+            Threading::{
+                CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+                InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+                EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
+            },
+        },
+    };
+    if !Path::new(exe).is_absolute()
+        || exe.contains(['"', '\0'])
+        || args.iter().any(|s| s.contains(['"', '\0']))
+    {
+        return Err("卸载参数不安全".into());
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let program = wide(exe);
+    let mut command = format!("\"{exe}\"");
+    for arg in args {
+        command.push_str(" \"");
+        command.push_str(arg);
+        command.push_str(&"\\".repeat(arg.len() - arg.trim_end_matches('\\').len()));
+        command.push('"');
+    }
+    let mut command = wide(&command);
+    let error = || io::Error::last_os_error().to_string();
+    // SAFETY: unnamed job without inherited handles or kill-on-close.
+    let job = OwnedProcessHandle(unsafe { CreateJobObjectW(null(), null()) });
+    if job.raw().is_null() {
+        return Err(error());
+    }
+    // SAFETY: first call obtains required byte size. The backing allocation is
+    // pointer-aligned; both it and the job handle live through CreateProcessW.
+    let mut bytes = 0usize;
+    unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+    if bytes == 0 {
+        return Err(error());
+    }
+    let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let list = storage.as_mut_ptr().cast();
+    let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
+    let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.lpAttributeList = list;
+    let launched = unsafe {
+        if InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) == 0 {
+            return Err(error());
+        }
+        let status = if UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+            std::ptr::addr_of!(job.0).cast(),
+            size_of::<HANDLE>(),
+            null_mut(),
+            null(),
+        ) == 0
+            || CreateProcessW(
+                program.as_ptr(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT,
+                null(),
+                null(),
+                &startup.StartupInfo,
+                &mut process,
+            ) == 0
+        {
+            Err(GetLastError())
+        } else {
+            Ok(())
+        };
+        DeleteProcThreadAttributeList(list);
+        status
+    };
+    drop(pins);
+    if let Err(error) = launched {
+        return uninstall_result(Err(error), true, true);
+    }
+    let parent = OwnedProcessHandle(process.hProcess);
+    drop(OwnedProcessHandle(process.hThread));
+    let mut status = 0;
+    // SAFETY: parent and job remain live and output structures are correctly sized.
+    unsafe {
+        if WaitForSingleObject(parent.raw(), INFINITE) != WAIT_OBJECT_0
+            || GetExitCodeProcess(parent.raw(), &mut status) == 0
+        {
+            return Err(format!("卸载进程状态待核对：{}", error()));
+        }
+        loop {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
+            if QueryInformationJobObject(
+                job.raw(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::addr_of_mut!(info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                null_mut(),
+            ) == 0
+            {
+                return Err(format!("子进程状态待核对：{}", error()));
+            }
+            if info.ActiveProcesses == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let present = match std::fs::symlink_metadata(main) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("无法确认卸载结果：{e}")),
+    };
+    uninstall_result(Ok(status), true, present)
+}
+
+#[cfg(any(windows, test))]
+pub(in crate::installer) fn msi_product(args: &[String]) -> Option<&str> {
+    let product = match args {
+        [arg] if arg.get(..2)?.eq_ignore_ascii_case("/x") => &arg[2..],
+        [action, code] if action.eq_ignore_ascii_case("/x") => code.as_str(),
+        _ => return None,
+    };
+    let code = product.strip_prefix('{')?.strip_suffix('}')?;
+    (code.len() == 36
+        && code.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        }))
+    .then_some(product)
+}
+
+#[test]
+fn only_an_explicit_msi_uninstall_for_a_single_product_is_eligible() {
+    let guid = "{43267239-105f-4021-9006-273ac8272000}";
+    assert_eq!(msi_product(&[format!("/X{guid}")]), Some(guid));
+    assert_eq!(msi_product(&["/x".into(), guid.into()]), Some(guid));
+    for args in [
+        vec![format!("/I{guid}")],
+        vec!["/X{invalid}".into()],
+        vec![format!("/X{guid}"), "/q".into()],
+    ] {
+        assert!(msi_product(&args).is_none())
+    }
+}
+
+#[cfg(test)]
+mod uninstall_tests {
+    use super::*;
+    #[test]
+    fn only_a_finished_process_tree_and_an_absent_entry_are_success() {
+        assert_eq!(uninstall_result(Err(1223), true, true), Ok(false));
+        for status in [1602, 1223] {
+            assert_eq!(uninstall_result(Ok(status), true, true), Ok(false));
+        }
+        assert!(uninstall_result(Err(5), true, false).is_err());
+        assert!(uninstall_result(Ok(1603), true, false)
+            .unwrap_err()
+            .contains("1603"));
+        assert!(uninstall_result(Ok(0), true, true).is_err());
+        assert!(uninstall_result(Ok(0), false, false).is_err());
+        assert_eq!(uninstall_result(Ok(0), true, false), Ok(true));
     }
 }

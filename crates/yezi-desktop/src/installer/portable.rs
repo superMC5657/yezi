@@ -612,8 +612,6 @@ where
 
     // Do not consult PATH, other installations or files carried over from
     // the old tree. A bad archive must fail while the old tree is still live.
-    #[cfg(target_os = "windows")]
-    let is_archive = copied_binary.is_none();
     let staged_entry = match copied_binary {
         Some(file) if super::managed::executable_entry(&file, policy.os) => file,
         Some(_) => return Err("便携程序入口不适用于目标平台".to_string()),
@@ -642,27 +640,7 @@ where
         staging_guard.disarm();
     }
 
-    #[cfg(target_os = "windows")]
-    if is_archive
-        && main_exe
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        let exe = &main_exe;
-        match policy.shortcuts {
-            ShortcutPolicy::CreateIfMissing => {
-                crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
-            }
-            ShortcutPolicy::RefreshExistingOnly => {
-                if crate::installer::paths::find_desktop_shortcut(shortcut_label, app_id).is_some()
-                {
-                    crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
-                }
-            }
-            ShortcutPolicy::Never => {}
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
+    // Only the engine can bind a new shortcut to a committed installation.
     let _ = policy.shortcuts;
 
     Ok(main_exe)

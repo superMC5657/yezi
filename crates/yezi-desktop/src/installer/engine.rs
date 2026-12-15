@@ -731,7 +731,7 @@ impl InstallEngine {
             None
         };
         #[cfg(windows)]
-        let (before, previous) = {
+        let (before, previous) = if state.windows_discovery() {
             let name = detail.core.name.clone();
             let previous = if let Some(app) = existing {
                 let db = state.db()?;
@@ -743,6 +743,8 @@ impl InstallEngine {
                 super::run_blocking(move || super::leftovers::capture(&name)).await?,
                 previous,
             )
+        } else {
+            (Vec::new(), None)
         };
         let directory = if let InstallStrategy::YeziPortableDir {
             app_dir,
@@ -836,12 +838,23 @@ impl InstallEngine {
             None
         };
         #[cfg(windows)]
-        let receipt = {
+        let receipt = if state.windows_discovery() {
             let app = installed_app.clone();
             super::run_blocking(move || {
                 super::leftovers::attest(&before, &app, previous.as_deref())
             })
             .await?
+        } else {
+            "[]".to_owned()
+        };
+        let appimage_proof = if matches!(
+            &install_plan.strategy,
+            InstallStrategy::LinuxAppImagePlace { .. }
+        ) && final_scope == InstallScope::YeziPortable
+        {
+            Some(single_file::proof(Path::new(&installed_app.install_path))?)
+        } else {
+            None
         };
         let portable_proof = if let Some(root) = directory {
             let row = installed_app.clone();
@@ -864,6 +877,9 @@ impl InstallEngine {
                 } else {
                     managed::record_installed(&db, &installed_app)?;
                 }
+                if let Some(proof)=&appimage_proof {
+                    db.exec_write("UPDATE installation_instances SET layout='appimage',ownership='yezi',file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id])?;
+                }
                 if let Some(proof)=&portable_proof {
                     db.exec_write("UPDATE installation_instances SET layout='directory',ownership='yezi',file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id])?;
                 }
@@ -875,6 +891,39 @@ impl InstallEngine {
                 }
                 Ok(())
             })?;
+        }
+
+        #[cfg(windows)]
+        if existing.is_none()
+            && portable_proof.is_some()
+            && matches!(
+                install_plan.strategy,
+                InstallStrategy::YeziPortableDir {
+                    create_shortcut: true,
+                    ..
+                }
+            )
+        {
+            if let Some(desktop) = state.desktop_dir() {
+                let app = installed_app.clone();
+                let created = super::run_blocking(move || {
+                    paths::create_desktop_shortcut(
+                        &desktop,
+                        &app.app_name,
+                        Path::new(&app.install_path),
+                    )
+                })
+                .await?;
+                if let Some((link, proof)) = created {
+                    let db = state.db()?;
+                    if db.durable(||{
+                        if db.installation_revision(&installed_app.app_id)?!=revision+1{return Err(rusqlite::Error::InvalidQuery)}
+                        let instance=db.installation(&installed_app.app_id)?;
+                        db.exec_write("INSERT INTO desktop_shortcuts(installation_id,path,target,proof) VALUES(?1,?2,?3,?4)",
+                            rusqlite::params![instance.installation_id,link.to_string_lossy(),installed_app.install_path,proof])
+                    }).is_err(){log::warn!("快捷方式未登记，将保留该链接")}
+                }
+            }
         }
 
         Ok(installed_app)

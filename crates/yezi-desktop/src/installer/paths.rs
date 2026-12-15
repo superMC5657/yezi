@@ -157,7 +157,7 @@ pub fn sanitize_shortcut_name(app_name: &str) -> String {
 /// 等 PowerShell 字符串定界符，拼接即注入）。
 #[cfg(any(target_os = "windows", test))]
 const SHORTCUT_PS_SCRIPT: &str = "$ErrorActionPreference='Stop';\
-$d=[Environment]::GetFolderPath('Desktop');\
+$d=$env:YEZI_LNK_STAGE;\
 $s=(New-Object -COM WScript.Shell).CreateShortcut([IO.Path]::Combine($d, $env:YEZI_LNK_NAME + '.lnk'));\
 $s.TargetPath=$env:YEZI_LNK_TARGET;\
 $s.WorkingDirectory=$env:YEZI_LNK_WORKDIR;\
@@ -187,20 +187,49 @@ fn shortcut_powershell_invocation(
 }
 
 #[cfg(target_os = "windows")]
-pub fn create_desktop_shortcut(app_name: &str, exe_path: &Path) {
-    // 单元测试期间禁止在真实桌面创建任何快捷方式
-    if cfg!(test) {
-        return;
-    }
+pub(super) fn create_desktop_shortcut(
+    desktop: &Path,
+    app_name: &str,
+    exe_path: &Path,
+) -> Option<(PathBuf, String)> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
+    if !exe_path.extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    let name = format!("{}.lnk", sanitize_shortcut_name(app_name));
+    if !super::single_file::safe_component(&name) {
+        return None;
+    }
+    let link = desktop.join(&name);
+    if !std::fs::symlink_metadata(&link).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    let stage = tempfile::tempdir_in(desktop).ok()?;
     let (argv, envs) = shortcut_powershell_invocation(app_name, exe_path);
-    let _ = std::process::Command::new("powershell")
+    let shell = super::platform::windows::system_dir()
+        .ok()?
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let output = std::process::Command::new(shell)
         .args(argv)
         .envs(envs)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .env("YEZI_LNK_STAGE", stage.path())
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let generated = stage.path().join(name);
+    let proof = super::single_file::proof(&generated).ok()?;
+    if yezi_scanner::AppScanner::resolve_lnk_target(&generated)?
+        .canonicalize()
+        .ok()?
+        != exe_path.canonicalize().ok()?
+    {
+        return None;
+    }
+    super::leftovers::quarantine_file(&generated, &link, &proof).ok()?;
+    Some((link, proof))
 }
 
 /// UTF-8 安全的整词边界匹配：`needle` 在 `haystack` 中出现时，前后不能紧邻字母或数字。
@@ -332,7 +361,7 @@ fn uninstall_display_name_matches(display_name: &str, app_name: &str, app_id: &s
 }
 
 #[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RegUninstallCandidate {
     display_name: String,
     install_location: Option<String>,
@@ -476,6 +505,9 @@ fn candidate_matches_install_path(cand: &RegUninstallCandidate, install_path: &s
         return false;
     }
 
+    if is_windows_network_path(cand.uninstall_string.trim().trim_start_matches('"')) {
+        return false;
+    }
     let (exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
     let msi = exe.eq_ignore_ascii_case("msiexec.exe") || exe.eq_ignore_ascii_case("msiexec");
     let command_dir = normalize_win_path(&exe).and_then(|s| parent_dir_of_norm(&s));
@@ -526,53 +558,127 @@ fn select_uninstaller_from_candidates(
         .then(|| hit.uninstall_string.trim().to_string())
 }
 
-#[cfg(target_os = "windows")]
-fn collect_windows_uninstall_candidates() -> Vec<RegUninstallCandidate> {
-    use winreg::enums::*;
-    use winreg::RegKey;
+#[cfg(windows)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Registration {
+    machine: bool,
+    key: String,
+    candidate: RegUninstallCandidate,
+}
 
+#[cfg(windows)]
+impl Registration {
+    pub(super) fn current(app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
+        let entries = registrations().map_err(|e| format!("无法核实官方卸载注册信息：{e}"))?;
+        let candidates = entries
+            .iter()
+            .map(|r| r.candidate.clone())
+            .collect::<Vec<_>>();
+        let cmd = select_uninstaller_from_candidates(
+            &candidates,
+            &app.app_name,
+            &app.app_id,
+            &app.install_path,
+        )
+        .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
+        let mut matches = entries.into_iter().filter(|r| r.command() == cmd);
+        let hit = matches.next().ok_or("未找到当前注册项")?;
+        if matches.next().is_some() {
+            return Err("多个注册项指向相同命令，请手动卸载或选择「从列表移除」".into());
+        }
+        Ok(hit)
+    }
+
+    pub(super) fn command(&self) -> &str {
+        &self.candidate.uninstall_string
+    }
+
+    pub(super) fn confirm_absent(&self) -> Result<(), String> {
+        use winreg::{enums::*, RegKey};
+        let root = if self.machine {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
+        };
+        match RegKey::predef(root).open_subkey(&self.key) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("无法核对卸载注册项：{e}")),
+            Ok(_) => Err("原卸载注册项仍存在，请核对卸载结果".into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn registrations() -> std::io::Result<Vec<Registration>> {
+    use winreg::{enums::*, RegKey};
     let targets = [
+        (true, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
         (
-            HKEY_LOCAL_MACHINE,
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        ),
-        (
-            HKEY_LOCAL_MACHINE,
+            true,
             r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
         ),
         (
-            HKEY_CURRENT_USER,
+            false,
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
         ),
     ];
-
     let mut collected = Vec::new();
-    for (hive, subpath) in targets {
-        let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
-            continue;
+    for (machine, subpath) in targets {
+        let hive = if machine {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
         };
-        for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
-            let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
-                continue;
-            };
+        let uninstall_key = match RegKey::predef(hive).open_subkey(subpath) {
+            Ok(key) => key,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for key_name in uninstall_key.enum_keys() {
+            let key_name = key_name?;
+            let app_key = uninstall_key.open_subkey(&key_name)?;
             let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
                 continue;
             };
             let uninst = uninst.trim().to_string();
-            if uninst.is_empty() {
+            if uninst.is_empty() || is_windows_network_path(uninst.trim_start_matches('"')) {
                 continue;
             }
-            collected.push(RegUninstallCandidate {
-                display_name: app_key
-                    .get_value::<String, _>("DisplayName")
-                    .unwrap_or_default(),
-                install_location: app_key.get_value::<String, _>("InstallLocation").ok(),
-                display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
-                uninstall_string: uninst,
+            let (program, args) = super::uninstall::parse_uninstaller_command(&uninst);
+            if matches!(
+                program.to_ascii_lowercase().as_str(),
+                "msiexec" | "msiexec.exe"
+            ) && super::platform::windows::msi_product(&args)
+                .is_none_or(|product| !product.eq_ignore_ascii_case(&key_name))
+            {
+                continue;
+            }
+            collected.push(Registration {
+                machine,
+                key: format!(r"{subpath}\{key_name}"),
+                candidate: RegUninstallCandidate {
+                    display_name: app_key
+                        .get_value::<String, _>("DisplayName")
+                        .unwrap_or_default(),
+                    install_location: app_key.get_value::<String, _>("InstallLocation").ok(),
+                    display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
+                    uninstall_string: uninst,
+                },
             });
         }
     }
-    collected
+    Ok(collected)
+}
+
+#[cfg(windows)]
+fn collect_windows_uninstall_candidates() -> Option<Vec<RegUninstallCandidate>> {
+    Some(
+        registrations()
+            .ok()?
+            .into_iter()
+            .map(|r| r.candidate)
+            .collect(),
+    )
 }
 
 /// 探测 `system_import` 路径是否由系统安装包托管（Windows 卸载注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
@@ -584,7 +690,7 @@ pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super
 
     #[cfg(target_os = "windows")]
     {
-        let candidates = collect_windows_uninstall_candidates();
+        let candidates = collect_windows_uninstall_candidates()?;
         if let Some(hit) = candidates
             .into_iter()
             .find(|c| candidate_matches_install_path(c, clean))
@@ -651,7 +757,7 @@ pub fn resolve_uninstaller_command_in(
                     })
                 })
                 .collect(),
-            None => collect_windows_uninstall_candidates(),
+            None => collect_windows_uninstall_candidates()?,
         };
 
         let hit = select_uninstaller_from_candidates(&candidates, app_name, app_id, install_path)?;
