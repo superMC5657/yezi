@@ -11,11 +11,9 @@ use super::uninstall;
 use super::InstallerHost;
 use super::{AssetKind, InstallMode, InstallScope};
 use crate::AppResult;
-use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use yezi_assets::{DetectedOs, TargetHost};
 use yezi_model::models::{DownloadProgressPayload, DownloadState, InstalledApp, VersionSource};
 use yezi_net::events::DownloadProgressEventExt;
@@ -26,38 +24,9 @@ use yezi_net::events::EventHub;
 pub struct InstallLockRegistry {
     approvals: Approvals,
     pub(super) leftovers: super::leftovers::Sessions,
-    active: Arc<Mutex<HashSet<String>>>,
+    pub(super) coordinator: super::coordination::Coordinator,
 }
-
-pub struct InstallLockGuard {
-    key: String,
-    active: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Drop for InstallLockGuard {
-    fn drop(&mut self) {
-        let mut set = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        set.remove(&self.key);
-    }
-}
-
-impl InstallLockRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn try_acquire(&self, app_id: &str) -> Result<InstallLockGuard, String> {
-        let key = yezi_net::forge::coord::canonical_lookup_id(app_id);
-        let mut set = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        if !set.insert(key.clone()) {
-            return Err("该应用正在执行安装、更新或卸载操作，请稍后再试".to_string());
-        }
-        Ok(InstallLockGuard {
-            key,
-            active: Arc::clone(&self.active),
-        })
-    }
-}
+pub use super::coordination::InstallLockGuard;
 
 /// 统一安装/更新请求（`InstallerFacade::install_app` 的唯一入参）。
 ///
@@ -144,8 +113,9 @@ impl InstallEngine {
         match Self::uninstall_reviewed(state, app_id, None, false).await? {
             super::leftovers::Outcome::Done { .. } => Ok(true),
             super::leftovers::Outcome::Cancelled => Ok(false),
-            super::leftovers::Outcome::ConfirmDeb { package, .. } => {
-                Err(format!("请确认卸载软件包 {package}").into())
+            super::leftovers::Outcome::Confirm { token, .. } => {
+                super::leftovers::revoke(state, &token);
+                Err("请先预览并确认卸载".into())
             }
         }
     }
@@ -164,12 +134,11 @@ impl InstallEngine {
         start_ev.field("id", app_id).field("t", &trace);
         start_ev.info();
 
-        let request = match (token, purge) {
-            (None, false) => uninstall::Request::Preview,
-            (Some(token), purge) => uninstall::Request::Confirm { token, purge },
-            _ => return Err("请先确认卸载软件包".into()),
-        };
-        let res = uninstall::uninstall_app_by_scope(state, app_id, request).await;
+        let res = _lock
+            .scope(uninstall::uninstall_app_by_scope(
+                state, app_id, token, purge,
+            ))
+            .await;
         match &res {
             Ok((super::leftovers::Outcome::Done { .. }, method)) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall done")
@@ -179,7 +148,17 @@ impl InstallEngine {
                     .dev("method", method);
                 ev.info();
             }
-            Ok(_) => (),
+            Ok((outcome, _)) => {
+                let label = if matches!(outcome, super::leftovers::Outcome::Cancelled) {
+                    "uninstall cancelled"
+                } else {
+                    "uninstall preview"
+                };
+                let mut ev =
+                    yezi_net::z_log::WideEvent::new("installer", label).with_started(started);
+                ev.field("id", app_id).field("t", &trace);
+                ev.info();
+            }
             Err(e) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall failed")
                     .with_started(started);
@@ -241,7 +220,15 @@ impl InstallEngine {
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
-        let res = Self::install_or_update_inner(hub, state, &req, env, &mut attempt).await;
+        let res = _lock
+            .scope(Self::install_or_update_inner(
+                hub,
+                state,
+                &req,
+                env,
+                &mut attempt,
+            ))
+            .await;
         match &res {
             Ok(installed) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install done")
@@ -318,6 +305,12 @@ impl InstallEngine {
             (existing, portable_dir, scan_dirs)
         };
 
+        if let Some(guard) = super::coordination::current_guard() {
+            if let Some(app) = &existing {
+                guard.lock_installed(app)?;
+            }
+            guard.invalidate()?;
+        }
         let effective_mode = plan::resolve_effective_mode(
             req.mode,
             existing.is_some(),

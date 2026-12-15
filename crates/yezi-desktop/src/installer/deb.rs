@@ -57,10 +57,13 @@ fn check_plan(plan: &str, pkg: &str) -> Result<(), String> {
 
 const QUERY: &str = "/usr/bin/dpkg-query";
 
+#[cfg(test)]
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Tickets(Mutex<HashMap<String, (Instant, String, String)>>);
+#[cfg(test)]
 impl Tickets {
     fn issue(&self, id: &str, snapshot: String) -> Result<String, String> {
         let mut bytes = [0; 24];
@@ -141,14 +144,12 @@ fn verify_entry(package: &str, name: &str, path: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) async fn review(
+pub(super) async fn preview(
     state: &dyn super::InstallerHost,
     app: &yezi_model::models::InstalledApp,
-    request: super::uninstall::Request,
-) -> crate::AppResult<Option<super::leftovers::Outcome>> {
-    use super::{leftovers::Outcome, uninstall::Request};
+    purge: bool,
+) -> crate::AppResult<(String, String)> {
     use std::os::unix::fs::MetadataExt;
-    let purge = matches!(&request, Request::Confirm { purge: true, .. });
     let receipt = {
         let db = state.db()?;
         super::managed::receipt(&db, app)?
@@ -187,21 +188,21 @@ pub(super) async fn review(
     })
     .await??;
     let snapshot = serde_json::to_string(&(app, &pkg, identity)).map_err(|e| e.to_string())?;
-    let tickets = &state.install_locks().leftovers.deb;
-    if state.db()?.get_installed_app(&app.app_id)?.as_ref() != Some(app) {
-        return Err("应用列表已改变，请重新确认".into());
+    Ok((pkg, snapshot))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn execute(
+    state: &dyn super::InstallerHost,
+    app: &yezi_model::models::InstalledApp,
+    purge: bool,
+    expected: &str,
+) -> crate::AppResult<bool> {
+    let (pkg, snapshot) = preview(state, app, purge).await?;
+    if snapshot != expected {
+        return Err("软件包或安装记录已改变，确认已失效".into());
     }
-    match request {
-        Request::Preview => Ok(Some(Outcome::ConfirmDeb {
-            token: tickets.issue(&app.app_id, snapshot)?,
-            package: pkg,
-        })),
-        Request::Confirm { token, .. } => {
-            tickets.consume(&app.app_id, &token, &snapshot)?;
-            let done = super::run_blocking(move || remove(&pkg, purge)).await??;
-            Ok((!done).then_some(Outcome::Cancelled))
-        }
-    }
+    Ok(super::run_blocking(move || remove(&pkg, purge)).await??)
 }
 
 fn preview_with(
@@ -301,7 +302,7 @@ mod tests {
     use super::*;
     #[test]
     fn confirmations_bind_the_install_and_expire() {
-        let tickets = super::super::leftovers::Sessions::default().deb;
+        let tickets = Tickets::default();
         let token = tickets.issue("x", "v1".into()).unwrap();
         assert!(tickets.consume("x", &token, "v2").is_err());
         assert!(tickets.consume("x", &token, "v1").is_err());

@@ -417,6 +417,18 @@ impl InstallerFacade {
         super::uninstall_reviewed(&self.state, app_id.to_string(), token, purge).await
     }
 
+    pub fn revoke_review(&self, token: String) -> bool {
+        super::revoke_review(&self.state, token)
+    }
+
+    pub fn uninstall_history_page(
+        &self,
+        offset: u32,
+        count: u32,
+    ) -> AppResult<Vec<super::UninstallHistory>> {
+        super::uninstall_history_page(&self.state, offset, count)
+    }
+
     pub fn uninstall_history(&self) -> AppResult<Vec<super::UninstallHistory>> {
         super::uninstall_history(&self.state)
     }

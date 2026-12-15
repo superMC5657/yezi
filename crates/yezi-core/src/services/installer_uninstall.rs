@@ -6,6 +6,18 @@ pub async fn uninstall_app(state: &AppState, app_id: String) -> AppResult<bool> 
     InstallEngine::uninstall(state, &app_id).await
 }
 
+pub fn revoke_review(state: &AppState, token: String) -> bool {
+    crate::installer::leftovers::revoke(state, &token)
+}
+
+pub fn uninstall_history_page(
+    state: &AppState,
+    offset: u32,
+    count: u32,
+) -> AppResult<Vec<UninstallHistory>> {
+    crate::installer::leftovers::history_page(state, offset, count)
+}
+
 pub fn uninstall_history(state: &AppState) -> AppResult<Vec<UninstallHistory>> {
     crate::installer::leftovers::history(state)
 }
@@ -20,13 +32,18 @@ pub use crate::installer::leftovers::{
 };
 
 pub async fn uninstall_reviewed(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     app_id: String,
     token: Option<String>,
     purge: bool,
 ) -> AppResult<UninstallOutcome> {
     let id = super::require_app_id(&app_id)?;
-    InstallEngine::uninstall_reviewed(state, &id, token, purge).await
+    let state = state.clone();
+    tokio::spawn(async move {
+        InstallEngine::uninstall_reviewed(state.as_ref(), &id, token, purge).await
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))?
 }
 
 pub async fn clean_leftovers(
@@ -41,6 +58,10 @@ pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let _lock = state.install_locks.try_acquire(&app_id)?;
     let db = state.db()?;
+    if let Some(app) = db.get_managed_record(&app_id)? {
+        _lock.lock_installed(&app)?;
+        _lock.invalidate()?;
+    }
     Ok(crate::installer::managed::remove_managed(&db, &app_id)?)
 }
 

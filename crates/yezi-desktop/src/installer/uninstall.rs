@@ -532,116 +532,123 @@ fn cleanup_yezi_macos_app_bundle(install_path: &str, app_name: &str) -> Result<(
         .map_err(|e| format!("移除 macOS 应用包失败 ({}): {}", p.display(), e))
 }
 
-/// 依据 `InstallScope` 执行安全卸载（外部原地路径绝不自动删除）。
-pub enum Request {
-    Preview,
-    Confirm { token: String, purge: bool },
-}
-
-fn finish_removal(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
-    let db = state.db()?;
-    if let Some(current) = db.get_managed_record(&app.app_id)? {
-        if &current != app {
-            return Err("应用记录已改变，请刷新列表".into());
-        }
-        super::managed::remove_managed(&db, &app.app_id)?;
-    }
-    Ok(())
-}
-
-pub async fn uninstall_app_by_scope(
+pub(super) async fn uninstall_app_by_scope(
     state: &dyn InstallerHost,
     app_id: &str,
-    request: Request,
+    token: Option<String>,
+    purge: bool,
 ) -> AppResult<(Outcome, String)> {
-    let (app, custom_portable_dir) = {
+    let (app, instance, custom_portable_dir) = {
         let db = state.db()?;
-        // 旧窗口发来的卸载只能操作本次盘点仍可见的记录，不能再按同名目录猜测卸载器。
-        let installed = db
+        let app = db
             .get_installed_app(app_id)?
-            .ok_or_else(|| "应用已不在已安装列表，请刷新后重试".to_string())?;
-        let portable_dir = db.get_setting("portable_dir").ok().flatten().and_then(|s| {
-            let t = s.trim().to_string();
-            (!t.is_empty()).then_some(t)
-        });
-        (installed, portable_dir)
+            .ok_or("应用已不在已安装列表，请刷新后重试")?;
+        (
+            app,
+            db.installation(app_id)?,
+            db.get_setting("portable_dir")?,
+        )
     };
-
     let owned_portable_dirs =
         resolve_owned_portable_dirs(&app.app_id, custom_portable_dir.as_deref());
     let scope = app
         .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
-    let deb = cfg!(target_os = "linux")
-        && matches!(
-            scope,
-            InstallScope::ExternalInplace | InstallScope::SystemInstaller
-        )
-        && (app.install_method.eq_ignore_ascii_case("deb")
-            || (app.install_method.eq_ignore_ascii_case("system_import")
-                && app
-                    .uninstall_command
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .is_empty()));
-    if !deb && !matches!(request, Request::Preview) {
-        return Err("软件安装来源已改变，请重新确认".into());
+    #[cfg(not(target_os = "linux"))]
+    let (package, binding): (Option<String>, String) = (None, String::new());
+    #[cfg(target_os = "linux")]
+    let deb = matches!(
+        scope,
+        InstallScope::ExternalInplace | InstallScope::SystemInstaller
+    ) && (app.install_method.eq_ignore_ascii_case("deb")
+        || app.install_method.eq_ignore_ascii_case("system_import"));
+    #[cfg(target_os = "linux")]
+    let (package, binding) = if deb {
+        let (label, proof) = super::deb::preview(state, &app, purge).await?;
+        (Some(label), proof)
+    } else {
+        (None, String::new())
+    };
+    if package.is_none() && purge {
+        return Err("此来源不支持清除包配置".into());
     }
-    match scope {
-        InstallScope::NodePm => {
-            super::node_pm::uninstall_managed(&app).await?;
-            finish_removal(state, &app)?;
-            return Ok((Outcome::done(), app.install_method));
-        }
-        InstallScope::YeziPortable => {
-            let path = std::path::PathBuf::from(&app.install_path);
-            let owned = owned_portable_dirs.clone();
-            super::run_blocking(move || {
-                cleanup_portable_path_in(&path, &owned)?;
-                if path.try_exists().unwrap_or(true) {
-                    return Err("无法确认便携程序已移除，请核对安装路径".to_string());
-                }
-                Ok::<_, String>(())
-            })
-            .await??;
-        }
-        InstallScope::MacosApp => {
-            #[cfg(target_os = "macos")]
-            {
-                let install_path = app.install_path.clone();
-                let app_name = app.app_name.clone();
+    if matches!(scope, InstallScope::ExternalInplace) && app.install_method.starts_with("portable_")
+    {
+        return Err("没有该文件的移除授权，请选择「从列表移除」".into());
+    }
+    let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
+    guard.lock_installed(&app)?;
+    if let Some(label) = &package {
+        guard.lock_package(label)?;
+    }
+    let proof = serde_json::to_string(&(&binding, guard.revision()?)).map_err(|e| e.to_string())?;
+    let reviews = &state.install_locks().leftovers.reviews;
+    let Some(token) = token else {
+        let outcome = reviews.begin(state, &app, instance, purge, package, proof)?;
+        return Ok((outcome, app.install_method));
+    };
+    let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
+    guard.invalidate()?;
+    let result: AppResult<bool> = async {
+        match scope {
+            InstallScope::NodePm => {
+                super::node_pm::uninstall_managed(&app).await?;
+                return Ok(true);
+            }
+            InstallScope::YeziPortable => {
+                let path = std::path::PathBuf::from(&app.install_path);
+                let owned = owned_portable_dirs.clone();
                 super::run_blocking(move || {
-                    cleanup_yezi_macos_app_bundle(&install_path, &app_name)
+                    cleanup_portable_path_in(&path, &owned)?;
+                    if path.try_exists().unwrap_or(true) {
+                        return Err("无法确认便携程序已移除，请核对安装路径".to_string());
+                    }
+                    Ok::<_, String>(())
                 })
                 .await??;
             }
-            #[cfg(not(target_os = "macos"))]
-            {
-                return Err(format!(
-                    "非 macOS 环境无法自动移除 {}，请选择「从列表移除」",
-                    app.app_name
-                )
-                .into());
-            }
-        }
-        InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
-            #[cfg(target_os = "linux")]
-            if deb {
-                if let Some(result) = super::deb::review(state, &app, request).await? {
-                    return Ok((result, app.install_method));
+            InstallScope::MacosApp => {
+                #[cfg(target_os = "macos")]
+                {
+                    let install_path = app.install_path.clone();
+                    let app_name = app.app_name.clone();
+                    super::run_blocking(move || {
+                        cleanup_yezi_macos_app_bundle(&install_path, &app_name)
+                    })
+                    .await??;
                 }
-            } else if !run_official_uninstaller(state, &app).await? {
-                return Ok((Outcome::Cancelled, app.install_method));
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err(format!(
+                        "非 macOS 环境无法自动移除 {}，请选择「从列表移除」",
+                        app.app_name
+                    )
+                    .into());
+                }
             }
-            #[cfg(not(target_os = "linux"))]
-            if !run_official_uninstaller(state, &app).await? {
-                return Ok((Outcome::Cancelled, app.install_method));
+            InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
+                #[cfg(target_os = "linux")]
+                if deb {
+                    return super::deb::execute(state, &app, purge, &binding).await;
+                }
+                return Ok(run_official_uninstaller(state, &app).await?);
             }
         }
+        Ok(true)
     }
-
+    .await;
+    match result {
+        Ok(false) => {
+            operation.finish(state, "cancelled", false)?;
+            return Ok((Outcome::Cancelled, app.install_method));
+        }
+        Err(err) => {
+            let _ = operation.finish(state, "needs_review", false);
+            return Err(err);
+        }
+        Ok(true) => {}
+    }
     #[cfg(target_os = "windows")]
     if matches!(
         scope,
@@ -650,10 +657,12 @@ pub async fn uninstall_app_by_scope(
         cleanup_desktop_shortcuts(&app.app_name, &app.app_id, &app.install_path);
     }
 
-    finish_removal(state, &app)?;
+    if let Err(error) = operation.finish(state, "removed", true) {
+        return Err(format!("程序已移除，记录待核对：{error}").into());
+    }
     let method = app.install_method.clone();
     #[cfg(windows)]
-    let outcome = super::leftovers::scan(state, app).await;
+    let outcome = super::leftovers::scan(state, app, operation.record, operation.receipt).await;
     #[cfg(not(windows))]
     let outcome = Outcome::done();
     Ok((outcome, method))
@@ -763,11 +772,7 @@ mod tests {
         let state = crate::installer::TestInstallerHost::new(db);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
-            .block_on(uninstall_app_by_scope(
-                &state,
-                "owner/jbgit",
-                Request::Preview,
-            ))
+            .block_on(uninstall_app_by_scope(&state, "owner/jbgit", None, false))
             .unwrap_err()
             .to_string();
         assert!(err.contains("从列表移除"), "err: {err}");
@@ -906,5 +911,44 @@ mod tests {
         drop(worker_clone);
         assert_eq!(unsafe { GetExitCodeProcess(raw, &mut code) }, 0);
         assert_eq!(unsafe { GetLastError() }, ERROR_INVALID_HANDLE);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::installer::{InstallEngine, TestInstallerHost};
+
+    #[tokio::test]
+    async fn preview_cannot_delete_and_reinstall_invalidates_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = yezi_db::Database::open(dir.path().join("db")).unwrap();
+        let path = dir.path().join("test-cli/tool.exe");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"owned").unwrap();
+        db.set_setting("portable_dir", dir.path().to_str().unwrap())
+            .unwrap();
+        let app: InstalledApp = serde_json::from_value(serde_json::json!({
+            "app_id":"test/cli","app_name":"fixture","install_path":path,
+            "version":"1","installed_at":100,"install_method":"portable_zip",
+            "install_scope":"yezi_portable","asset_name":"","asset_sha256":""
+        }))
+        .unwrap();
+        super::super::managed::record_installed(&db, &app).unwrap();
+        let state = TestInstallerHost::new(db);
+        let preview = InstallEngine::uninstall_reviewed(&state, &app.app_id, None, false)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"owned");
+        let preview = serde_json::to_value(preview).unwrap();
+        assert_eq!(preview["kind"], "confirm");
+        let token = preview["token"].as_str().unwrap().to_string();
+        super::super::managed::record_installed(&state.db().unwrap(), &app).unwrap();
+        assert!(
+            InstallEngine::uninstall_reviewed(&state, &app.app_id, Some(token), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"owned");
     }
 }

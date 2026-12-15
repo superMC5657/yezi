@@ -9,9 +9,15 @@ pub(super) use windows::{attest, capture, scan};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
     Cancelled,
-    ConfirmDeb {
-        package: String,
+    Confirm {
+        app_id: String,
+        name: String,
+        version: String,
+        source: String,
+        target: String,
+        package: Option<String>,
         token: String,
+        purge: bool,
     },
     Done {
         token: String,
@@ -33,8 +39,7 @@ impl Outcome {
 
 #[derive(Default)]
 pub(super) struct Sessions {
-    #[cfg(any(target_os = "linux", test))]
-    pub(super) deb: super::deb::Tickets,
+    pub(super) reviews: super::review::Reviews,
     #[cfg(windows)]
     pending: std::sync::Mutex<std::collections::HashMap<String, windows::Plan>>,
 }
@@ -44,6 +49,21 @@ pub struct Report {
     pub cleaned: Vec<String>,
     pub failed: Vec<String>,
     pub backups: Vec<String>,
+}
+
+pub fn revoke(state: &dyn InstallerHost, token: &str) -> bool {
+    let sessions = &state.install_locks().leftovers;
+    #[cfg(windows)]
+    if sessions
+        .pending
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(token)
+        .is_some()
+    {
+        return true;
+    }
+    sessions.reviews.revoke(token)
 }
 
 pub async fn clean(
@@ -71,6 +91,12 @@ pub struct History {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    #[serde(default)]
+    pub installation_id: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
 }
 
 pub fn history(state: &dyn InstallerHost) -> crate::AppResult<Vec<History>> {
@@ -102,6 +128,9 @@ pub fn history_page(
                 backup: None,
                 status: "corrupt".into(),
                 digest: None,
+                installation_id: None,
+                version: None,
+                size_bytes: None,
             }
         })
         .collect())

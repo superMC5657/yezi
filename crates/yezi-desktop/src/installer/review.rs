@@ -1,0 +1,171 @@
+//! A preview is a session-only capability. SQLite holds a generation, never its secret.
+use super::{
+    leftovers::{History, Outcome},
+    InstallerHost,
+};
+use crate::AppResult;
+use rusqlite::params;
+use std::{collections::HashMap, sync::Mutex, time::Instant};
+use yezi_db::lifecycle::Installation;
+use yezi_model::models::InstalledApp;
+
+const STALE: &str = "安装记录或预览已改变，请重新确认";
+const TTL: u64 = 300;
+
+pub(super) fn random_id() -> Result<String, String> {
+    let mut bytes = [0; 24];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(hex::encode(bytes))
+}
+
+struct Preview {
+    issued: Instant,
+    app: InstalledApp,
+    instance: Installation,
+    purge: bool,
+    binding: String,
+}
+
+#[derive(Default)]
+pub(super) struct Reviews(Mutex<HashMap<String, Preview>>);
+
+impl Reviews {
+    pub(super) fn revoke(&self, token: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .is_some()
+    }
+
+    pub(super) fn begin(
+        &self,
+        state: &dyn InstallerHost,
+        app: &InstalledApp,
+        mut instance: Installation,
+        purge: bool,
+        package: Option<String>,
+        binding: String,
+    ) -> AppResult<Outcome> {
+        let token = random_id()?;
+        state.db()?.advance_preview(&instance)?;
+        instance.preview_epoch += 1;
+        let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|_, p| p.app.app_id != app.app_id && p.issued.elapsed().as_secs() < TTL);
+        if all.len() >= 128 {
+            return Err("未完成的确认过多，请先关闭其他窗口".into());
+        }
+        all.insert(
+            token.clone(),
+            Preview {
+                issued: Instant::now(),
+                app: app.clone(),
+                instance,
+                purge,
+                binding,
+            },
+        );
+        Ok(Outcome::Confirm {
+            token,
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            version: app.version.clone(),
+            source: app.install_method.clone(),
+            target: app.install_path.clone(),
+            package,
+            purge,
+        })
+    }
+
+    pub(super) fn claim(
+        &self,
+        state: &dyn InstallerHost,
+        token: &str,
+        app: &InstalledApp,
+        instance: &Installation,
+        purge: bool,
+        binding: &str,
+    ) -> AppResult<Operation> {
+        let p = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .ok_or(STALE)?;
+        if p.issued.elapsed().as_secs() >= TTL
+            || &p.app != app
+            || &p.instance != instance
+            || p.purge != purge
+            || p.binding != binding
+        {
+            return Err(STALE.into());
+        }
+        let id = random_id()?;
+        let db = state.db()?;
+        let receipt:Option<String>=db.query_scalar_opt("SELECT receipt FROM installer_evidence JOIN receipt_bindings USING(app_id) JOIN installation_instances USING(app_id,installation_id,generation) WHERE app_id=?1 AND installed_at=?2 AND path=?3",params![app.app_id,app.installed_at,app.install_path])?;
+        let snapshot = serde_json::to_string(&(app, &receipt, &instance.file_proof))
+            .map_err(|e| e.to_string())?;
+        let record = History {
+            id: id.clone(),
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            created: yezi_model::now_secs(),
+            target: app.install_path.clone(),
+            backup: None,
+            status: "pending".into(),
+            digest: None,
+            installation_id: Some(instance.installation_id.clone()),
+            version: Some(app.version.clone()),
+            size_bytes: None,
+        };
+        let detail = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        db.durable(||{
+            db.advance_preview(instance)?;
+            db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES(?1,?2,?3,?4,'uninstall',?5,'pending')",
+                params![id,app.app_id,instance.installation_id,instance.generation,snapshot])?;
+            db.save_uninstall_history(&id,"operation",&detail)
+        })?;
+        Ok(Operation {
+            record,
+            instance: instance.clone(),
+            receipt,
+        })
+    }
+}
+
+pub(super) struct Operation {
+    pub(super) record: History,
+    instance: Installation,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) receipt: Option<String>,
+}
+
+impl Operation {
+    pub(super) fn finish(
+        &mut self,
+        state: &dyn InstallerHost,
+        status: &str,
+        remove: bool,
+    ) -> AppResult<()> {
+        let db = state.db()?;
+        self.record.status = status.into();
+        let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
+        db.durable(|| {
+            if remove {
+                let current = db.installation(&self.record.app_id)?;
+                if current.installation_id != self.instance.installation_id
+                    || current.generation != self.instance.generation
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                db.remove_installed_app(&self.record.app_id)?;
+            }
+            db.exec_write(
+                "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
+                params![status, self.record.id],
+            )?;
+            db.save_uninstall_history(&self.record.id, "operation", &detail)
+        })?;
+        Ok(())
+    }
+}

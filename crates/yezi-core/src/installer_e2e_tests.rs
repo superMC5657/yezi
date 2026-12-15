@@ -226,7 +226,7 @@ fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     let portable_dir = temp.join("yezi-portable");
     std::fs::create_dir_all(&dl_dir).unwrap();
 
-    let db = Database::open_in_memory().unwrap();
+    let db = Database::open(temp.join("lifecycle.db")).unwrap();
     db.set_setting("download_dir", &dl_dir.to_string_lossy())
         .unwrap();
     db.set_setting("portable_dir", &portable_dir.to_string_lossy())
@@ -698,10 +698,18 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         b"user-db-payload"
     );
 
-    let removed = InstallEngine::uninstall(&state, app_id)
+    use crate::installer::leftovers::Outcome;
+    let preview = InstallEngine::uninstall_reviewed(&state, app_id, None, false)
         .await
-        .expect("yezi portable uninstall must succeed");
-    assert!(removed);
+        .unwrap();
+    let Outcome::Confirm { token, .. } = preview else {
+        panic!("preview required")
+    };
+    assert!(app_dir.exists());
+    let removed = InstallEngine::uninstall_reviewed(&state, app_id, Some(token), false)
+        .await
+        .unwrap();
+    assert!(matches!(removed, Outcome::Done { .. }));
     assert!(
         !app_dir.exists(),
         "managed directory must be completely removed"

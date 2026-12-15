@@ -1,4 +1,5 @@
 mod approval;
+pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
 pub mod download;
@@ -14,6 +15,7 @@ pub mod pe_sniff;
 pub mod plan;
 pub mod platform;
 pub mod portable;
+mod review;
 pub mod uninstall;
 pub mod version_probe;
 
@@ -147,9 +149,13 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| crate::AppError::new(e.to_string()))
+    let guard = coordination::current_guard();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        f()
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))
 }
 
 pub use yezi_model::models::{InstallMode, InstallScope};
