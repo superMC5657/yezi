@@ -1053,6 +1053,16 @@
       "reason_category": "同属「{{category}}」"
     }
   },
+  "uninstall_review": {
+    "deb": "请确认要卸载的 Ubuntu 软件包。系统将请求管理员授权。",
+    "purge": "同时清除软件包管理的配置（保留主目录数据）",
+    "remove": "卸载软件包",
+    "files": "卸载完成。请核对候选项，所选目录可能包含个人数据。文件将移入回收站，注册表项删除前会导出为 .reg 文件。",
+    "clean": "清理选中项",
+    "cleaned": "已清理",
+    "failed": "未清理",
+    "backups": "注册表备份（可双击导入恢复）"
+  },
   "toast": {
     "watch_update_released": "你关注的 {{name}} 发布了 {{version}}",
     "github_auth_expired": "GitHub 登录授权已失效 (401)，请重新登录",

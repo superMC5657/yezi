@@ -25,6 +25,7 @@ use yezi_net::events::EventHub;
 #[derive(Default)]
 pub struct InstallLockRegistry {
     approvals: Approvals,
+    pub(super) leftovers: super::leftovers::Sessions,
     active: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -140,6 +141,21 @@ impl InstallEngine {
     }
 
     pub async fn uninstall(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
+        match Self::uninstall_reviewed(state, app_id, None, false).await? {
+            super::leftovers::Outcome::Done { .. } => Ok(true),
+            super::leftovers::Outcome::Cancelled => Ok(false),
+            super::leftovers::Outcome::ConfirmDeb { package } => {
+                Err(format!("请确认卸载软件包 {package}").into())
+            }
+        }
+    }
+
+    pub async fn uninstall_reviewed(
+        state: &dyn InstallerHost,
+        app_id: &str,
+        package: Option<String>,
+        purge: bool,
+    ) -> AppResult<super::leftovers::Outcome> {
         let _lock = state.install_locks().try_acquire(app_id)?;
         state.install_locks().approvals.invalidate(app_id);
         let started = std::time::Instant::now();
@@ -148,9 +164,9 @@ impl InstallEngine {
         start_ev.field("id", app_id).field("t", &trace);
         start_ev.info();
 
-        let res = uninstall::uninstall_app_by_scope(state, app_id).await;
+        let res = uninstall::uninstall_app_by_scope(state, app_id, package, purge).await;
         match &res {
-            Ok((_, method)) => {
+            Ok((super::leftovers::Outcome::Done { .. }, method)) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall done")
                     .with_started(started);
                 ev.field("id", app_id)
@@ -158,6 +174,7 @@ impl InstallEngine {
                     .dev("method", method);
                 ev.info();
             }
+            Ok(_) => (),
             Err(e) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall failed")
                     .with_started(started);

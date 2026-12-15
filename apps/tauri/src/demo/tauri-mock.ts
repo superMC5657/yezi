@@ -340,7 +340,11 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'open_folder':
       return handleOpenFolder();
     case 'uninstall_app':
-      return handleUninstallApp(a);
+      return handleUninstallApp(a)
+        ? { kind: 'done', token: '', items: [], warning: null }
+        : { kind: 'cancelled' };
+    case 'clean_leftovers':
+      return { cleaned: [], failed: [], backups: [] };
     case 'unmanage_app':
       return handleUnmanageApp(a);
     case 'launch_app':

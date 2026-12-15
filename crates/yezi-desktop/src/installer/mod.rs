@@ -1,9 +1,12 @@
 mod approval;
+#[cfg(any(target_os = "linux", test))]
+mod deb;
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
 pub mod engine;
 pub mod inplace;
+pub mod leftovers;
 pub mod managed;
 pub mod node_pm;
 pub mod paths;

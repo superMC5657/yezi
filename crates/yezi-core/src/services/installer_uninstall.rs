@@ -6,6 +6,26 @@ pub async fn uninstall_app(state: &AppState, app_id: String) -> AppResult<bool> 
     InstallEngine::uninstall(state, &app_id).await
 }
 
+pub use crate::installer::leftovers::{Outcome as UninstallOutcome, Report as CleanupReport};
+
+pub async fn uninstall_reviewed(
+    state: &AppState,
+    app_id: String,
+    package: Option<String>,
+    purge: bool,
+) -> AppResult<UninstallOutcome> {
+    let id = super::require_app_id(&app_id)?;
+    InstallEngine::uninstall_reviewed(state, &id, package, purge).await
+}
+
+pub async fn clean_leftovers(
+    state: &AppState,
+    token: String,
+    selected: Vec<usize>,
+) -> AppResult<CleanupReport> {
+    crate::installer::leftovers::clean(state, token, selected).await
+}
+
 pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let db = state.db()?;

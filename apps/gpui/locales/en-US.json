@@ -1053,6 +1053,16 @@
       "reason_category": "In {{category}}"
     }
   },
+  "uninstall_review": {
+    "deb": "Confirm the Ubuntu package to remove. Administrator authorization will be requested.",
+    "purge": "Purge package configuration (keep home directory data)",
+    "remove": "Remove package",
+    "files": "Uninstalled. Review the paths carefully. Folders may contain personal data. Files go to the Recycle Bin and registry keys are exported before removal.",
+    "clean": "Clean selected",
+    "cleaned": "Cleaned",
+    "failed": "Skipped or failed",
+    "backups": "Registry backups (double-click to restore)"
+  },
   "toast": {
     "watch_update_released": "Watched app {{name}} released {{version}}",
     "github_auth_expired": "GitHub authorization expired (401), please log in again",

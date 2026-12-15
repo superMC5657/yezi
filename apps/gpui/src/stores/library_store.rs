@@ -199,6 +199,16 @@ impl AppSettings {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct UninstallReview {
+    pub id: String,
+    pub name: String,
+    pub outcome: yezi_core::services::UninstallOutcome,
+    pub selected: std::collections::BTreeSet<usize>,
+    pub busy: bool,
+    pub report: Option<yezi_core::services::CleanupReport>,
+}
+
 /// 跨视图共享库状态域。
 #[derive(Debug, Clone, Default)]
 pub struct LibraryStore {
@@ -211,6 +221,7 @@ pub struct LibraryStore {
     pub installed_loaded: bool,
     pub install_load_error: Option<String>,
     pub installing_app_ids: HashSet<String>,
+    pub uninstall_reviews: std::collections::VecDeque<UninstallReview>,
     pub uninstalling_app_ids: HashSet<String>,
     /// 不在全量目录内的已装应用水合缓存（含被隐藏目录项回退），key 为 `canonical_lookup_id`。
     pub installed_hydrated_by_id: HashMap<String, AppSummary>,

@@ -1,3 +1,4 @@
+use super::leftovers::Outcome;
 use super::paths::{
     is_owned_portable_dir, resolve_owned_portable_dirs, resolve_uninstaller_command,
 };
@@ -508,7 +509,9 @@ fn cleanup_yezi_macos_app_bundle(install_path: &str, app_name: &str) -> Result<(
 pub async fn uninstall_app_by_scope(
     state: &dyn InstallerHost,
     app_id: &str,
-) -> AppResult<(bool, String)> {
+    package: Option<String>,
+    purge: bool,
+) -> AppResult<(Outcome, String)> {
     let (app, custom_portable_dir) = {
         let db = state.db()?;
         // 旧窗口发来的卸载只能操作本次盘点仍可见的记录，不能再按同名目录猜测卸载器。
@@ -528,12 +531,28 @@ pub async fn uninstall_app_by_scope(
         .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
+    let deb = cfg!(target_os = "linux")
+        && matches!(
+            scope,
+            InstallScope::ExternalInplace | InstallScope::SystemInstaller
+        )
+        && (app.install_method.eq_ignore_ascii_case("deb")
+            || (app.install_method.eq_ignore_ascii_case("system_import")
+                && app
+                    .uninstall_command
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()));
+    if !deb && (package.is_some() || purge) {
+        return Err("软件安装来源已改变，请重新确认".into());
+    }
     match scope {
         InstallScope::NodePm => {
             super::node_pm::uninstall_managed(&app).await?;
             let db = state.db()?;
             let hit = super::managed::remove_managed(&db, app_id).map_err(|e| e.to_string())?;
-            return Ok((hit, app.install_method));
+            return Ok((Outcome::from_hit(hit), app.install_method));
         }
         InstallScope::YeziPortable => {
             let path = std::path::PathBuf::from(&app.install_path);
@@ -560,11 +579,27 @@ pub async fn uninstall_app_by_scope(
             }
         }
         InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
+            #[cfg(target_os = "linux")]
+            if deb {
+                let path = app.install_path.trim_matches('"').to_owned();
+                let pkg = super::run_blocking(move || super::deb::preview(&path, purge)).await??;
+                if package.as_ref() != Some(&pkg) {
+                    return Ok((Outcome::ConfirmDeb { package: pkg }, app.install_method));
+                }
+                if !super::run_blocking(move || super::deb::remove(&pkg, purge)).await?? {
+                    return Ok((Outcome::Cancelled, app.install_method));
+                }
+            } else {
+                run_official_uninstaller(&app).await?;
+            }
+            #[cfg(not(target_os = "linux"))]
             run_official_uninstaller(&app).await?;
         }
     }
 
-    let dirs_to_clean = if scope == InstallScope::YeziPortable {
+    let dirs_to_clean = if deb {
+        Vec::new()
+    } else if scope == InstallScope::YeziPortable {
         owned_portable_dirs
     } else {
         vec![super::dirs_or_fallback(&app.app_id)]
@@ -594,9 +629,17 @@ pub async fn uninstall_app_by_scope(
         cleanup_desktop_shortcuts(&app.app_name, &app.app_id);
     }
 
-    let db = state.db()?;
-    let hit = super::managed::remove_managed(&db, app_id).map_err(|e| e.to_string())?;
-    Ok((hit, app.install_method))
+    let hit = {
+        let db = state.db()?;
+        super::managed::remove_managed(&db, app_id).map_err(|e| e.to_string())?
+    };
+    #[cfg(windows)]
+    if hit {
+        let method = app.install_method.clone();
+        let review = super::leftovers::scan(state, app).await;
+        return Ok((review, method));
+    }
+    Ok((Outcome::from_hit(hit), app.install_method))
 }
 
 #[cfg(test)]
@@ -635,7 +678,7 @@ mod tests {
         let state = crate::installer::TestInstallerHost::new(db);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
-            .block_on(uninstall_app_by_scope(&state, "owner/jbgit"))
+            .block_on(uninstall_app_by_scope(&state, "owner/jbgit", None, false))
             .unwrap_err()
             .to_string();
         assert!(err.contains("从列表移除"), "err: {err}");
