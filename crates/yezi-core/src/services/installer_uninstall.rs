@@ -102,7 +102,7 @@ pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let _lock = state.install_locks.try_acquire(&app_id)?;
     let db = state.db()?;
     if let Some(app) = db.get_managed_record(&app_id)? {
-        crate::installer::tools::require_path_detached(&db,&db.installation(&app_id)?)?;
+        crate::installer::tools::require_path_detached(&db, &db.installation(&app_id)?)?;
         _lock.lock_installed(&app)?;
         _lock.invalidate()?;
     }

@@ -1909,6 +1909,37 @@ async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
                     0o755
                 );
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                use crate::services::{
+                    apply_action, preview_action, uninstall_reviewed, LifecycleAction,
+                    UninstallOutcome,
+                };
+                let state = Arc::new(state);
+                let adjacent = target.with_file_name("gitconfig");
+                std::fs::write(&adjacent, b"my configuration").unwrap();
+                let UninstallOutcome::Confirm { token, .. } =
+                    uninstall_reviewed(&state, "acme/toy".into(), None, false)
+                        .await
+                        .unwrap()
+                else {
+                    panic!()
+                };
+                assert!(target.is_file());
+                uninstall_reviewed(&state, "acme/toy".into(), Some(token), false)
+                    .await
+                    .unwrap();
+                assert!(!target.exists());
+                let row = crate::services::uninstall_history_page(&state, 0, 1)
+                    .unwrap()
+                    .remove(0);
+                let restore = preview_action(&state, row.id, LifecycleAction::Restore)
+                    .await
+                    .unwrap();
+                apply_action(&state, restore.token).await.unwrap();
+                assert_eq!(std::fs::read(&target).unwrap(), image);
+                assert_eq!(std::fs::read(&adjacent).unwrap(), b"my configuration");
+            }
         }
     }
 }

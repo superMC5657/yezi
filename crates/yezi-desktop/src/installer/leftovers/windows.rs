@@ -9,7 +9,7 @@ use crate::{
     },
     AppResult,
 };
-pub(in crate::installer) use files::{file_proof, quarantine_file};
+pub(in crate::installer) use files::{file_proof, pin_program, quarantine_file};
 #[path = "registry.rs"]
 mod registry;
 use policy::journal::{load, random_id, register, scan_info, transition, Evidence, Scan, STALE};
@@ -23,6 +23,26 @@ use winreg::{enums::*, RegKey};
 use yezi_db::Database;
 use yezi_model::models::InstalledApp;
 
+pub(super) fn is_local_path(path: &str) -> bool {
+    if matches!(path.as_bytes(), [drive,b':',b'\\'] if drive.is_ascii_alphabetic()) {
+        let root: Vec<_> = path.encode_utf16().chain([0]).collect();
+        // SAFETY: root is a zero-terminated drive name.
+        return unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) }
+            == 3;
+    }
+    files::validate(Path::new(path.trim_end_matches('\\'))).is_ok()
+}
+
+/// Pin and verify all ancestors. Only the user, administrators and SYSTEM may
+/// have access to an automatically published, application-owned directory.
+pub(in crate::installer) fn pin_private_command_dir(path: &Path) -> io::Result<Vec<fs::File>> {
+    let pins = files::pin_path(path, false)?;
+    files::private(
+        pins.last()
+            .ok_or_else(|| io::Error::other("缺少命令目录"))?,
+    )?;
+    Ok(pins)
+}
 const TTL: u64 = 600;
 #[derive(Clone)]
 pub(in crate::installer) struct Plan {

@@ -184,6 +184,10 @@ impl yezi_catalog::CatalogHost for AppState {
 
 impl yezi_desktop::installer::InstallerHost for AppState {
     #[cfg(all(windows, not(any(test, feature = "test-isolated-config"))))]
+    fn windows_discovery(&self) -> bool {
+        true
+    }
+    #[cfg(all(windows, not(any(test, feature = "test-isolated-config"))))]
     fn desktop_dir(&self) -> Option<PathBuf> {
         Some(crate::installer::paths::user_desktop_dir())
     }

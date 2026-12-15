@@ -19,12 +19,18 @@ const DENIED: &str = "没有该文件的移除授权，请核对程序或选择�
 fn current(
     state: &dyn InstallerHost,
     id: &str,
+    revoke: bool,
 ) -> AppResult<(InstallLockGuard, InstalledApp, Installation)> {
     let guard = state.install_locks().try_acquire(id)?;
     let (app, instance) = {
         let db = state.db()?;
         (
-            db.get_installed_app(id)?.ok_or("请刷新已安装列表")?,
+            (if revoke {
+                db.get_managed_record(id)?
+            } else {
+                db.get_installed_app(id)?
+            })
+            .ok_or("请刷新已安装列表")?,
             db.installation(id)?,
         )
     };
@@ -178,7 +184,11 @@ pub(super) fn preview(
     id: &str,
     action: LifecycleAction,
 ) -> AppResult<(String, String, String, String)> {
-    let (guard, app, instance) = current(state, id)?;
+    let (guard, app, instance) = current(
+        state,
+        id,
+        matches!(action, RevokeRemoval | LifecycleAction::PathRemove),
+    )?;
     let (target, detail, proof) = review_file(state, &app, &instance, action)?;
     Ok((
         format!("app:{}", app.app_id),
@@ -194,7 +204,11 @@ pub(super) fn apply(
     action: LifecycleAction,
     expected: &str,
 ) -> AppResult<()> {
-    let (guard, app, instance) = current(state, id)?;
+    let (guard, app, instance) = current(
+        state,
+        id,
+        matches!(action, RevokeRemoval | LifecycleAction::PathRemove),
+    )?;
     let (_, _, proof) = review_file(state, &app, &instance, action)?;
     if identity(&guard, &instance, &proof)? != expected {
         return Err("程序、权限或安装记录已变化，请重新确认".into());
@@ -257,7 +271,7 @@ pub fn launch_terminal(
     id: &str,
     work_dir: Option<String>,
 ) -> AppResult<()> {
-    let (_guard, app, instance) = current(state, id)?;
+    let (_guard, app, instance) = current(state, id, false)?;
     if yezi_scanner::NodePm::from_method(&app.install_method).is_none() {
         verify_entry(state, &app, &instance)?;
     }

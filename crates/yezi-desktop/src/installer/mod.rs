@@ -17,11 +17,16 @@ pub mod plan;
 pub mod platform;
 pub mod portable;
 mod protected;
+mod recovery;
 mod review;
 pub mod single_file;
+pub mod startup;
+mod terminal;
 pub mod tools;
 pub mod uninstall;
 pub mod version_probe;
+#[cfg(any(windows, test))]
+mod windows_path;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +48,13 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(windows)]
+    fn windows_discovery(&self) -> bool {
+        false
+    }
+    fn desktop_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     fn package_probe(&self) -> fn(&str) -> Option<Option<AssetKind>> {
         |_| None
     }
@@ -121,6 +133,10 @@ impl InstallerHost for TestInstallerHost {
     }
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         Some(self.db.clone())
+    }
+    #[cfg(windows)]
+    fn desktop_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir.as_ref().map(|p| p.join("Desktop"))
     }
     fn installer_data_dir(&self) -> Option<std::path::PathBuf> {
         self.data_dir.clone()

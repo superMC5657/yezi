@@ -545,6 +545,11 @@ pub fn locate_cli_shim(pkg_dir: &Path, pkg: &str, cli: &str) -> Option<PathBuf> 
 
 /// 在终端里启动纳管 Node 包的 CLI：优先运行包所属全局目录中的 shim 绝对路径，找不到时交给 PATH 解析命令名。
 pub fn launch_managed_cli(app: &InstalledApp) -> Result<(), String> {
+    let home = super::paths::user_home_dir().unwrap_or_else(std::env::temp_dir);
+    launch_managed_cli_in(app, &home)
+}
+
+pub(super) fn launch_managed_cli_in(app: &InstalledApp, work_dir: &Path) -> Result<(), String> {
     let pkg_dir = PathBuf::from(app.install_path.trim().trim_matches('"'));
     let meta = read_package_meta(&pkg_dir);
     if meta.is_none() && !pkg_dir.exists() {
@@ -560,7 +565,8 @@ pub fn launch_managed_cli(app: &InstalledApp) -> Result<(), String> {
     let target = locate_cli_shim(&pkg_dir, &app.asset_name, &cli)
         .map(CliLaunch::Script)
         .unwrap_or(CliLaunch::Command(cli));
-    launch_cli_in_terminal(&target)
+    target.validate()?;
+    spawn_terminal(work_dir, &target)
 }
 
 #[cfg(any(not(target_os = "windows"), test))]
@@ -626,9 +632,9 @@ fn spawn_terminal(home: &Path, target: &CliLaunch) -> Result<(), String> {
     }
 
     Command::new("cmd.exe")
-        .args(["/c", "start", "", "/D"])
-        .arg(home)
-        .args(["cmd", "/k"])
+        .current_dir(home)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .args(["/d", "/k"])
         .arg(&text)
         .spawn()
         .map_err(|e| format!("启动终端运行 CLI 失败: {e}"))?;
