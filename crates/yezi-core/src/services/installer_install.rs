@@ -38,6 +38,19 @@ pub async fn install_app_with_approval(
         .await
 }
 
+pub async fn install_app_attempt(
+    state: &AppState,
+    req: InstallRequest,
+    approval: Option<String>,
+    attempt_id: Option<u64>,
+) -> Result<InstalledApp, InstallFailure> {
+    crate::installer::with_download_attempt(
+        attempt_id,
+        install_app_with_approval(state, req, approval),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod unverified_gate_tests {
     #[tokio::test]
@@ -129,7 +142,7 @@ mod unverified_gate_tests {
 
         let denied = rt
             .installer()
-            .install_app_with_approval(request.clone(), None)
+            .install_app_attempt(request.clone(), None, Some(27))
             .await
             .unwrap_err();
         assert!(denied.error.is_unverified_checksum());
@@ -155,6 +168,30 @@ mod unverified_gate_tests {
             Err(crate::AppError::InvalidInput(_))
         ));
         assert!(rt.state.downloads.snapshot().is_empty());
+
+        // A new download-only command must own both the cached file verdict and
+        // its snapshot without inheriting the denied install's attempt.
+        let id = "acme/unverified";
+        detail.releases[0].sha256 =
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
+        std::fs::write(dir.path().join("acmeunverified_app-setup.exe"), b"abc").unwrap();
+        {
+            let db = rt.state.db().unwrap();
+            db.set_setting("download_dir", dir.path().to_str().unwrap())
+                .unwrap();
+            db.save_app_detail(id, &detail).unwrap();
+        }
+        let file = rt
+            .installer()
+            .download_asset_attempt(id, Some("app-setup.exe"), Some(28))
+            .await
+            .unwrap();
+        assert!(file.verified);
+        assert_eq!(rt.installer().downloads_snapshot()[0].attempt_id, Some(28));
+        assert!(!rt
+            .installer()
+            .cancel_download_attempt(id, Some(27))
+            .unwrap());
         assert!(rt
             .installer()
             .get_installed_apps()
