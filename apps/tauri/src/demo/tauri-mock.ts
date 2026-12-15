@@ -343,9 +343,11 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'uninstall_app':
       return handleUninstallApp(a);
     case 'uninstall_history_page':
+    case 'preview_file_consent':
     case 'preview_action':
     case 'apply_action':
     case 'revoke_review':
+    case 'tool_options':
     case 'launch_terminal':
     case 'preview_single_file':
     case 'rescan_leftovers':
