@@ -306,6 +306,44 @@ pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<b
     program_entry(path, name, id).map(|entry| entry.is_some())
 }
 
+/// 明确声明的程序名是按应用 ID 隔离的例外，不向安装器或更新器开放模糊匹配。
+pub(super) fn is_declared_entry(name: &str, id: &str, file_name: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+    // 盘点在阻塞线程执行，不持有目录服务。只保留离线清单的程序名索引。
+    static ENTRIES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
+        serde_json::from_str::<Vec<yezi_model::CatalogItem>>(
+            yezi_net::config::embedded_catalog_json(),
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|app| {
+            let mut entries = app.get_identifiers("windows");
+            if !cfg!(windows) {
+                entries
+                    .extend(app.get_identifiers(yezi_model::CatalogItem::current_platform_key()));
+            }
+            (app.id.to_ascii_lowercase(), entries)
+        })
+        .collect()
+    });
+    let repo = id.rsplit('/').next().unwrap_or(id);
+    ENTRIES
+        .get(&id.to_ascii_lowercase())
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|exe| exe.eq_ignore_ascii_case(file_name))
+                && !yezi_scanner::types::is_installer_asset_identifier(file_name, repo, name)
+        })
+}
+
+pub(super) fn is_program_candidate(name: &str, id: &str, file: &str) -> bool {
+    let helper = file.eq_ignore_ascii_case("helper.exe") || file.eq_ignore_ascii_case("helper");
+    (!helper && !yezi_scanner::AppScanner::is_auxiliary_executable_name(file))
+        || is_declared_entry(name, id, file)
+}
+
 pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Option<PathBuf>> {
     use yezi_scanner::{AppScanner, ScanConfig};
     let meta = match path.metadata() {
@@ -327,7 +365,7 @@ pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Opt
     let bundle = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("app"));
-    let manifest_exe = super::portable::single_manifest_exe(path)?;
+    let manifest_exe = super::portable::single_manifest_exe(path, name, id)?;
     let mut dirs = vec![path.to_owned()];
     if bundle {
         dirs = vec![path.join("Contents/MacOS")];
@@ -359,7 +397,7 @@ pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Opt
             let entry = entry?;
             let filename = entry.file_name();
             let file = filename.to_string_lossy();
-            if AppScanner::is_auxiliary_executable_name(&file) {
+            if !is_program_candidate(name, id, &file) {
                 continue;
             }
             let target = configs.iter().any(|cfg| {
@@ -368,7 +406,8 @@ pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Opt
                         || t.trim_end_matches(".exe").eq_ignore_ascii_case(&file)
                 })
             }) || file.eq_ignore_ascii_case(repo)
-                || file.eq_ignore_ascii_case(name);
+                || file.eq_ignore_ascii_case(name)
+                || is_declared_entry(name, id, &file);
             let tracked = dir == path
                 && manifest_exe
                     .as_ref()

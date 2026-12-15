@@ -110,6 +110,65 @@ fn create_dir_all_tracked_propagates_error() {
 }
 
 #[test]
+fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "BCUninstaller";
+    let id = "bcuninstaller/bulk-crap-uninstaller";
+    let main = "Bulk-Crap-Uninstaller.exe";
+    let archive = dir.path().join("package.zip");
+    let app = dir.path().join("portable");
+    assert!(yezi_scanner::AppScanner::is_auxiliary_executable_name(main));
+    assert!(super::super::managed::is_declared_entry(name, id, main));
+    assert!(!super::super::managed::is_declared_entry(
+        name,
+        "other/bulk-crap-uninstaller",
+        main
+    ));
+    write_zip(
+        &archive,
+        &[
+            (main, b"app"),
+            ("unins000.exe", b"remove"),
+            ("update.exe", b"update"),
+        ],
+    );
+    let entry = install_portable_archive_entry(
+        &archive,
+        &super::super::AssetKind::PortableZip,
+        name,
+        id,
+        &app,
+        DEFAULT_EXTRACT_LIMITS,
+        ShortcutPolicy::Never,
+    )
+    .unwrap();
+    assert_eq!(entry, app.join(main));
+    assert_eq!(
+        single_manifest_exe(&app, name, id).unwrap().as_deref(),
+        Some(main)
+    );
+    for auxiliary in [
+        "update.exe",
+        "setup.exe",
+        "helper.exe",
+        "uninstall.exe",
+        "BCUninstaller-setup.exe",
+    ] {
+        write_zip(&archive, &[(auxiliary, b"not the app")]);
+        assert!(install_portable_zip_into_with_policy(
+            &archive,
+            name,
+            id,
+            &app,
+            DEFAULT_EXTRACT_LIMITS,
+            ShortcutPolicy::Never
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&entry).unwrap(), b"app");
+    }
+}
+
+#[test]
 fn zip_install_extracts_entries_and_tracks_quota() {
     let dir = tempfile::tempdir().unwrap();
     let zip_path = dir.path().join("app.zip");

@@ -25,7 +25,11 @@ struct PortableManifest {
 
 /// 便携包主程序可能与仓库异名。仅认清单内唯一、非辅助的根目录 EXE；
 /// 清单路径不参与目录遍历，调用方还须核实文件存在。
-pub(super) fn single_manifest_exe(dir: &Path) -> io::Result<Option<String>> {
+pub(super) fn single_manifest_exe(
+    dir: &Path,
+    app_name: &str,
+    id: &str,
+) -> io::Result<Option<String>> {
     let path = dir.join(YEZI_MANIFEST_FILE);
     if !path.try_exists()? || !path.symlink_metadata()?.is_file() {
         return Ok(None);
@@ -38,7 +42,7 @@ pub(super) fn single_manifest_exe(dir: &Path) -> io::Result<Option<String>> {
     let mut names = manifest.files.into_iter().filter(|name| {
         !name.contains(['/', '\\', ':'])
             && name.to_ascii_lowercase().ends_with(".exe")
-            && !yezi_scanner::AppScanner::is_auxiliary_executable_name(name)
+            && super::managed::is_program_candidate(app_name, id, name)
     });
     let first = names.next();
     Ok(first.filter(|_| names.next().is_none()))
