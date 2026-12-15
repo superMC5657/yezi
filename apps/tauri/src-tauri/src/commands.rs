@@ -654,6 +654,7 @@ pub async fn install_app(
     allow_unverified: Option<bool>,
     mode: Option<String>,
     approval: Option<String>,
+    binding_token: Option<String>,
     attempt_id: Option<u64>,
 ) -> AppResult<InstalledApp> {
     let req = InstallRequest {
@@ -661,6 +662,7 @@ pub async fn install_app(
         asset_name,
         custom_install_dir,
         single_file_name,
+        binding_token,
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };

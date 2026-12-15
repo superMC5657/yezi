@@ -566,7 +566,7 @@ fn extract_mac_app_bundle(path: &Path) -> Option<(PathBuf, PathBuf)> {
     }
     let parts: Vec<&str> = norm.split('/').collect();
     for (idx, part) in parts.iter().enumerate() {
-        if part.len() > 4 && part[part.len() - 4..].eq_ignore_ascii_case(".app") {
+        if part.len() > 4 && part.to_ascii_lowercase().ends_with(".app") {
             let bundle_str = parts[..=idx].join("/");
             let bundle_path = PathBuf::from(if bundle_str.is_empty() {
                 "/"

@@ -557,7 +557,9 @@ pub(super) async fn uninstall_app_by_scope(
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
     let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
-    let single = if matches!(instance.layout.as_str(), "single_file" | "appimage") {
+    let single = if instance.removal_grant.is_some()
+        || matches!(instance.layout.as_str(), "single_file" | "appimage")
+    {
         Some(super::tools::removal_files(state, &app, &instance)?)
     } else {
         None

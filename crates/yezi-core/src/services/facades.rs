@@ -441,6 +441,14 @@ impl InstallerFacade {
     pub fn preview_single_file(&self, dir: String, file_name: String) -> AppResult<String> {
         super::preview_single_file(dir, file_name)
     }
+    pub async fn preview_file_consent(
+        &self,
+        app_id: &str,
+        action: super::LifecycleAction,
+    ) -> AppResult<Option<super::ActionPreview>> {
+        super::preview_file_consent(&self.state, app_id.into(), action).await
+    }
+
     pub async fn preview_action(
         &self,
         id: String,
@@ -450,6 +458,9 @@ impl InstallerFacade {
     }
     pub async fn apply_action(&self, token: String) -> AppResult<()> {
         super::apply_action(&self.state, token).await
+    }
+    pub async fn tool_options(&self, app_id: &str) -> AppResult<super::ToolOptions> {
+        super::tool_options(&self.state, app_id.into()).await
     }
     pub async fn launch_terminal(&self, app_id: &str, work_dir: Option<String>) -> AppResult<()> {
         super::launch_terminal(&self.state, app_id.into(), work_dir).await

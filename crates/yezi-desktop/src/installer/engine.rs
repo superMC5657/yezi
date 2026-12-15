@@ -40,6 +40,8 @@ pub struct InstallRequest {
     pub custom_install_dir: Option<String>,
     /// With custom_install_dir, request a single executable directly under that directory.
     pub single_file_name: Option<String>,
+    /// One-shot confirmation for binding the current external file and updating it.
+    pub binding_token: Option<String>,
     pub allow_unverified: bool,
     pub mode: InstallMode,
 }
@@ -237,6 +239,18 @@ impl InstallEngine {
         let _lock = locks
             .try_acquire(&req.app_id)
             .map_err(crate::AppError::from)?;
+        let mut req = req;
+        if let Some(token) = req.binding_token.take() {
+            if req.mode != InstallMode::Update
+                || req.allow_unverified
+                || approval.is_some()
+                || req.custom_install_dir.is_some()
+                || req.single_file_name.is_some()
+            {
+                return Err(stale_approval().into());
+            }
+            super::actions::bind_for_update(state, _lock.clone(), &req.app_id, &token)?;
+        }
         let mut attempt = locks.approvals.begin(&req, approval.as_deref())?;
         let started = std::time::Instant::now();
         let trace = yezi_net::z_log::new_trace_id();
@@ -392,8 +406,11 @@ impl InstallEngine {
                         super::protected::Files::checked(app, identity.file_proof.as_deref())?;
                     guard.lock_path(&files.root)?;
                 }
-                if let InstalledLayout::ExternalDedicatedDir { app_dir, .. } = &existing_layout {
-                    guard.lock_path(app_dir)?;
+                if identity.layout != "single_file" {
+                    if let InstalledLayout::ExternalDedicatedDir { app_dir, .. } = &existing_layout
+                    {
+                        guard.lock_path(app_dir)?;
+                    }
                 }
                 guard.lock_installed(app)?;
             }
@@ -402,7 +419,28 @@ impl InstallEngine {
         // Download format and placement are independent. A ZIP-derived binary
         // in a shared directory never becomes an owned directory during update.
         if let Some(app) = &existing {
+            // A removal-only grant must never route a single executable through a directory overlay.
+            if instance
+                .as_ref()
+                .is_some_and(|i| i.layout == "unknown" && i.removal_grant.is_some())
+                || (matches!(
+                    existing_layout,
+                    InstalledLayout::ExternalDedicatedDir { .. }
+                ) && instance
+                    .as_ref()
+                    .is_some_and(|i| i.layout == "unknown" && super::tools::external_file(app, i))
+                    && super::tools::standalone_candidate(state, app)?)
+            {
+                return Err("缺少单文件升级凭据，请先核对目标".into());
+            }
             if instance.as_ref().is_some_and(|i| i.layout == "single_file") {
+                if instance
+                    .as_ref()
+                    .is_some_and(|i| super::tools::external_file(app, i))
+                    && !super::tools::standalone_candidate(state, app)?
+                {
+                    return Err("单文件安装布局已变化，请重新核对".into());
+                }
                 super::tools::reject_package_entry(state, app)?;
                 if !matches!(
                     existing_layout,
@@ -483,6 +521,7 @@ impl InstallEngine {
             req,
             Selection {
                 revision,
+                instance: instance.as_ref(),
                 detail_id: &detail.core.id,
                 version: &detail.core.latest_version,
                 asset: &asset,

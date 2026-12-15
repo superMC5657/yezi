@@ -41,6 +41,19 @@ pub fn preview_single_file(dir: String, file_name: String) -> AppResult<String> 
     Ok(crate::installer::single_file::preview(&dir, &file_name)?)
 }
 
+pub async fn preview_file_consent(
+    state: &std::sync::Arc<AppState>,
+    app_id: String,
+    action: LifecycleAction,
+) -> AppResult<Option<ActionPreview>> {
+    let id = super::require_app_id(&app_id)?;
+    let state = state.clone();
+    crate::installer::run_blocking(move || {
+        crate::installer::tools::preview_file_consent(state.as_ref(), id, action)
+    })
+    .await?
+}
+
 pub async fn preview_action(
     state: &std::sync::Arc<AppState>,
     id: String,
@@ -58,6 +71,18 @@ pub async fn apply_action(state: &std::sync::Arc<AppState>, token: String) -> Ap
     tokio::spawn(async move { crate::installer::actions::apply(state.as_ref(), token).await })
         .await
         .map_err(|e| crate::AppError::new(e.to_string()))?
+}
+
+pub use crate::installer::tools::ToolOptions;
+
+pub async fn tool_options(
+    state: &std::sync::Arc<AppState>,
+    app_id: String,
+) -> AppResult<ToolOptions> {
+    let state = state.clone();
+    let id = super::require_app_id(&app_id)?;
+    crate::installer::run_blocking(move || crate::installer::tools::options(state.as_ref(), &id))
+        .await?
 }
 
 pub async fn launch_terminal(
@@ -143,6 +168,15 @@ mod id_guard_tests {
             crate::github::CatalogService::new_empty(),
             temp.path().into(),
         );
+        let options = crate::installer::tools::options(&state, "acme/tool").unwrap();
+        assert!(!options.terminal);
+        assert_eq!(options.actions, [super::LifecycleAction::PathRemove]);
+        assert!(crate::installer::tools::preview_file_consent(
+            &state,
+            "acme/tool".into(),
+            super::LifecycleAction::AllowRemoval,
+        )
+        .is_err());
         assert!(super::unmanage_app(&state, "acme/tool".into()).unwrap());
         assert!(state
             .db()

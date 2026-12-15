@@ -752,6 +752,25 @@ mod native {
         Ok(lease)
     }
 
+    pub(in crate::installer) fn installation_command_dir<'a>(
+        id: &str,
+        instance: &Installation,
+        path: &'a Path,
+    ) -> AppResult<&'a Path> {
+        if instance.ownership != "yezi" || instance.layout != "single_file" {
+            return Err("此布局需要受控命令入口；请暂用完整路径启动".into());
+        }
+        let dir = path.parent().ok_or(CONFLICT)?;
+        if dir != paths::dirs_or_fallback(id)
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            return Err("不会将自选或共享程序目录加入 PATH，请暂用完整路径启动".into());
+        }
+        Ok(dir)
+    }
+
     fn eligibility(
         state: &dyn InstallerHost,
         instance: &Installation,
@@ -775,17 +794,7 @@ mod native {
             }
             found
         };
-        if instance.ownership != "yezi" || instance.layout != "single_file" {
-            return Err("此布局需要受控命令入口；请暂用完整路径启动".into());
-        }
-        let dir = path.parent().ok_or(CONFLICT)?;
-        if dir != paths::dirs_or_fallback(&id)
-            || !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            return Err("不会将自选或共享程序目录加入 PATH，请暂用完整路径启动".into());
-        }
+        let dir = installation_command_dir(&id, instance, path)?;
         let mut pins = leftovers::pin_private_command_dir(dir)?;
         pins.extend(leftovers::pin_program(
             path,
@@ -1224,4 +1233,4 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::{apply, preview, reconcile};
+pub(super) use native::{apply, installation_command_dir, preview, reconcile};

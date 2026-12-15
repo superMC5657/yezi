@@ -30,6 +30,7 @@ struct Permit {
     action: LifecycleAction,
     resource: String,
     epoch: i64,
+    for_update: bool,
     proof: String,
 }
 
@@ -74,8 +75,7 @@ pub fn preview(
     id: String,
     action: LifecycleAction,
 ) -> AppResult<ActionPreview> {
-    let token = random_id()?;
-    let (resource, target, detail, proof) = match action {
+    let plan = match action {
         LifecycleAction::Restore if state.db()?.uninstall_detail(&id, "operation")?.is_some() => {
             super::recovery::preview(state, &id)?
         }
@@ -90,6 +90,17 @@ pub fn preview(
         }
         _ => super::tools::preview(state, &id, action)?,
     };
+    issue(state, id, action, plan, false)
+}
+
+pub(super) fn issue(
+    state: &dyn InstallerHost,
+    id: String,
+    action: LifecycleAction,
+    (resource, target, detail, proof): (String, String, String, String),
+    for_update: bool,
+) -> AppResult<ActionPreview> {
+    let token = random_id()?;
     let epoch = state.db()?.next_action_epoch(&resource)?;
     let tickets = &state.install_locks().leftovers.actions;
     let mut active = tickets.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -105,6 +116,7 @@ pub fn preview(
             id,
             resource,
             epoch,
+            for_update,
             proof,
         },
     );
@@ -115,7 +127,7 @@ pub fn preview(
     })
 }
 
-pub async fn apply(state: &dyn InstallerHost, token: String) -> AppResult<()> {
+fn claim(state: &dyn InstallerHost, token: &str) -> AppResult<Permit> {
     let p = state
         .install_locks()
         .leftovers
@@ -123,13 +135,33 @@ pub async fn apply(state: &dyn InstallerHost, token: String) -> AppResult<()> {
         .0
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .remove(&token)
+        .remove(token)
         .ok_or("请求已失效，请重新预览")?;
     if p.issued.elapsed().as_secs() >= 300
         || !state.db()?.claim_action_epoch(&p.resource, p.epoch)?
     {
         return Err("请求已失效，请重新预览".into());
     }
+    Ok(p)
+}
+
+/// A confirmed update consumes the file ticket under the installer lock.
+/// A manual binding, removal grant or checksum approval cannot resume a different operation.
+pub(super) fn bind_for_update(
+    state: &dyn InstallerHost,
+    guard: super::engine::InstallLockGuard,
+    id: &str,
+    token: &str,
+) -> AppResult<()> {
+    let permit = claim(state, token)?;
+    if permit.action != LifecycleAction::BindFile || permit.id != id || !permit.for_update {
+        return Err("升级确认与目标不符，请重新确认".into());
+    }
+    super::tools::apply_locked(state, id, permit.action, &permit.proof, guard)
+}
+
+pub async fn apply(state: &dyn InstallerHost, token: String) -> AppResult<()> {
+    let p = claim(state, &token)?;
     match p.action {
         LifecycleAction::Restore if state.db()?.uninstall_detail(&p.id, "operation")?.is_some() => {
             super::recovery::apply(state, &p.id, &p.proof)
