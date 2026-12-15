@@ -303,25 +303,40 @@ impl AppStore {
                 spawn_core(
                     cx,
                     async move {
-                        let result = core.installer().clean_leftovers(token.clone(), selected).await;
+                        let result = core
+                            .installer()
+                            .clean_leftovers(token.clone(), selected)
+                            .await;
                         (token, result)
                     },
-                    |this, (token, result), cx| {
-                        let Some(review) = this.library.uninstall_reviews.front_mut() else {return};
-                        if matches!(&review.outcome, UninstallOutcome::Done { token: current, .. } if *current == token) {
-                            review.busy = false;
-                            review.report = Some(result.unwrap_or_else(|error| CleanupReport {
-                                failed: vec![error.to_string()],
-                                ..Default::default()
-                            }));
-                            cx.notify();
-                        }
-                    },
-                ).detach();
+                    |this, (token, result), cx| this.finish_cleanup(&token, result, cx),
+                )
+                .detach();
             }
             _ => (),
         }
         cx.notify()
+    }
+
+    fn finish_cleanup(
+        &mut self,
+        token: &str,
+        result: yezi_core::AppResult<CleanupReport>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = self.library.uninstall_reviews.front_mut() else {
+            return;
+        };
+        if review.busy
+            && matches!(&review.outcome,UninstallOutcome::Done{token:current,..} if current==token)
+        {
+            review.busy = false;
+            review.report = Some(result.unwrap_or_else(|error| CleanupReport {
+                failed: vec![error.to_string()],
+                ..Default::default()
+            }));
+            cx.notify()
+        }
     }
 
     fn run_uninstall(
@@ -692,6 +707,24 @@ mod uninstall_tests {
                 assert!(s.library.uninstall_reviews[0].selected.is_empty());
                 s.respond_uninstall(true, cx);
                 assert!(!s.library.uninstall_reviews[0].busy);
+                s.library.uninstall_reviews[0].busy = true;
+                s.respond_uninstall(false, cx);
+                s.finish_cleanup("old", Ok(CleanupReport::default()), cx);
+                assert!(s.library.uninstall_reviews[0].busy);
+                s.finish_cleanup("t", Err("denied".into()), cx);
+                let review = &s.library.uninstall_reviews[0];
+                assert!(!review.busy);
+                assert!(review.report.as_ref().unwrap().failed[0].contains("denied"));
+                s.finish_cleanup("t", Ok(CleanupReport::default()), cx);
+                assert_eq!(
+                    s.library.uninstall_reviews[0]
+                        .report
+                        .as_ref()
+                        .unwrap()
+                        .failed
+                        .len(),
+                    1
+                );
             });
         });
     }
