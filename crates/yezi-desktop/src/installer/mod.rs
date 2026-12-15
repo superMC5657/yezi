@@ -63,6 +63,7 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    pub data_dir: Option<std::path::PathBuf>,
     pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
     pub mirror: std::sync::Mutex<yezi_net::mirror::MirrorManager>,
     pub downloads: DownloadRegistry,
@@ -74,6 +75,7 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            data_dir: None,
             db: std::sync::Arc::new(std::sync::Mutex::new(db)),
             mirror: std::sync::Mutex::new(yezi_net::mirror::MirrorManager::new()),
             downloads: DownloadRegistry::new(),
@@ -85,6 +87,12 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
+        Some(self.db.clone())
+    }
+    fn installer_data_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir.clone()
+    }
     fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String> {
         self.db.lock().map_err(|e| e.to_string())
     }

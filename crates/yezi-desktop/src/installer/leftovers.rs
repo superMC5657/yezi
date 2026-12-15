@@ -21,16 +21,12 @@ pub enum Outcome {
     },
 }
 impl Outcome {
-    pub(super) fn from_hit(hit: bool) -> Self {
-        if hit {
-            Self::Done {
-                token: String::new(),
-                items: vec![],
-                read_only: vec![],
-                warning: None,
-            }
-        } else {
-            Self::Cancelled
+    pub(super) fn done() -> Self {
+        Self::Done {
+            token: String::new(),
+            items: vec![],
+            read_only: vec![],
+            warning: None,
         }
     }
 }

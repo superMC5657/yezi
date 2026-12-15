@@ -539,11 +539,7 @@ pub enum Request {
 fn finish_removal(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
     let db = state.db()?;
     if let Some(current) = db.get_managed_record(&app.app_id)? {
-        if current.installed_at != app.installed_at
-            || current.install_path != app.install_path
-            || current.install_method != app.install_method
-            || current.version != app.version
-        {
+        if &current != app {
             return Err("应用记录已改变，请刷新列表".into());
         }
         super::managed::remove_managed(&db, &app.app_id)?;
@@ -595,12 +591,19 @@ pub async fn uninstall_app_by_scope(
         InstallScope::NodePm => {
             super::node_pm::uninstall_managed(&app).await?;
             finish_removal(state, &app)?;
-            return Ok((Outcome::from_hit(true), app.install_method));
+            return Ok((Outcome::done(), app.install_method));
         }
         InstallScope::YeziPortable => {
             let path = std::path::PathBuf::from(&app.install_path);
             let owned = owned_portable_dirs.clone();
-            super::run_blocking(move || cleanup_portable_path_in(&path, &owned)).await??;
+            super::run_blocking(move || {
+                cleanup_portable_path_in(&path, &owned)?;
+                if path.try_exists().unwrap_or(true) {
+                    return Err("无法确认便携程序已移除，请核对安装路径".to_string());
+                }
+                Ok::<_, String>(())
+            })
+            .await??;
         }
         InstallScope::MacosApp => {
             #[cfg(target_os = "macos")]
@@ -650,7 +653,7 @@ pub async fn uninstall_app_by_scope(
     #[cfg(windows)]
     let outcome = super::leftovers::scan(state, app).await;
     #[cfg(not(windows))]
-    let outcome = Outcome::from_hit(true);
+    let outcome = Outcome::done();
     Ok((outcome, method))
 }
 

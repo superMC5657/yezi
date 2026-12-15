@@ -19,6 +19,7 @@ pub(in crate::installer) struct Plan {
     name: String,
     exe: PathBuf,
     created: Instant,
+    generation: String,
     entries: Vec<(Target, [u8; 32])>,
 }
 
@@ -267,12 +268,19 @@ pub(in crate::installer) fn capture(name: &str) -> Vec<String> {
     missing
 }
 
-pub(in crate::installer) fn attest(before: &[String], app: &InstalledApp) -> String {
+pub(in crate::installer) fn attest(
+    before: &[String],
+    app: &InstalledApp,
+    previous: Option<&str>,
+) -> String {
+    let prior: Evidence = previous
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
     let exe = PathBuf::from(app.install_path.trim_matches('"'));
     let proof: Vec<_> = locations(&app.app_name, &exe)
         .into_iter()
-        .filter(|t| before.contains(&t.label()))
         .filter_map(|t| Some((t.label(), t.binding(&exe)?)))
+        .filter(|pair| before.contains(&pair.0) || prior.contains(pair))
         .collect();
     serde_json::to_string(&proof).unwrap_or_default()
 }
@@ -374,16 +382,16 @@ impl Target {
         if self.fingerprint()? != *expected || file_id(&dir)? != file_id(&open_node(path, 7)?)? {
             return Err(io::Error::other("目录已改变"));
         }
-        recycle(path)
+        recycle(path, &dir)
     }
 }
 
-fn recycle(path: &Path) -> io::Result<()> {
+fn recycle(path: &Path, dir: &fs::File) -> io::Result<()> {
     use ::windows::{
         core::HSTRING,
         Win32::{System::Com::*, UI::Shell::*},
     };
-    fn perform(path: &Path) -> ::windows::core::Result<bool> {
+    fn perform(path: &Path, dir: &fs::File) -> ::windows::core::Result<bool> {
         // The shell objects are used and dropped on the same STA thread.
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
@@ -397,6 +405,12 @@ fn recycle(path: &Path) -> io::Result<()> {
             let item: IShellItem =
                 SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
             op.DeleteItem(&item, None)?;
+            if file_id(dir)
+                .ok()
+                .is_none_or(|id| open_node(path, 7).and_then(|f| file_id(&f)).ok() != Some(id))
+            {
+                return Ok(false);
+            }
             op.PerformOperations()?;
             Ok(!op.GetAnyOperationsAborted()?.as_bool())
         }
@@ -406,7 +420,7 @@ fn recycle(path: &Path) -> io::Result<()> {
             .ok()
             .map_err(io::Error::other)?
     };
-    let result = perform(path);
+    let result = perform(path, dir);
     unsafe { CoUninitialize() };
     if !result.map_err(io::Error::other)? || path.try_exists()? {
         return Err(io::Error::other("未移入回收站"));
@@ -468,6 +482,7 @@ fn collect(
             name: record.name,
             exe,
             created: Instant::now(),
+            generation: String::new(),
             entries,
         },
         read_only,
@@ -556,7 +571,8 @@ async fn preview(
     let copy = r.clone();
     let evidence = proof.clone();
     let initial = prior.is_none();
-    let (plan, read_only, errors) = run_blocking(move || collect(copy, evidence, prior)).await?;
+    let (mut plan, read_only, errors) =
+        run_blocking(move || collect(copy, evidence, prior)).await?;
     let items: Vec<_> = plan.entries.iter().map(|(t, _)| t.label()).collect();
     if initial {
         let allowed: Evidence = plan
@@ -564,9 +580,12 @@ async fn preview(
             .iter()
             .map(|(t, h)| (t.label(), hex::encode(h)))
             .collect();
-        r.digest = Some(serde_json::to_string(&(proof, allowed)).map_err(|e| e.to_string())?);
+        let nonce = random_id().map_err(|e| e.to_string())?;
+        r.digest =
+            Some(serde_json::to_string(&(proof, allowed, nonce)).map_err(|e| e.to_string())?);
         persist(state, &r).map_err(|e| e.to_string())?;
     }
+    plan.generation = r.digest.clone().unwrap_or_default();
     let token = random_id().map_err(|e| e.to_string())?;
     let mut pending = state
         .install_locks()
@@ -595,7 +614,7 @@ pub(super) async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppR
     {
         return Err("主程序仍存在或无法核实".into());
     }
-    let (proof, allowed): (Evidence, Evidence) =
+    let (proof, allowed, _nonce): (Evidence, Evidence, String) =
         serde_json::from_str(r.digest.as_deref().ok_or("无扫描凭据")?)
             .map_err(|e| e.to_string())?;
     preview(state, r, proof, Some(allowed)).await
@@ -608,10 +627,31 @@ pub(super) async fn restore(state: &dyn InstallerHost, id: String) -> crate::App
         return Err("已恢复".into());
     }
     let dir = base(state)?;
+    let scan_id = format!("scan-{}", r.app_id);
+    if let Some(json) = state.db()?.uninstall_detail(&scan_id, "scan")? {
+        let scan: History = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if Path::new(scan.target.trim_matches('"'))
+            .try_exists()
+            .unwrap_or(true)
+        {
+            return Err("主程序已恢复或无法核实".into());
+        }
+    }
     let copy = r.clone();
     run_blocking(move || registry::restore(&dir, &copy))
         .await?
         .map_err(|e| e.to_string())?;
+    // A rescan must never offer a just-restored key for deletion again.
+    if let Ok(mut scan) = load(state, &scan_id, "scan") {
+        if let Ok((proof, mut allowed, nonce)) = serde_json::from_str::<(Evidence, Evidence, String)>(
+            scan.digest.as_deref().unwrap_or_default(),
+        ) {
+            allowed.retain(|(label, _)| !label.eq_ignore_ascii_case(&r.target));
+            scan.digest =
+                Some(serde_json::to_string(&(proof, allowed, nonce)).map_err(|e| e.to_string())?);
+            persist(state, &scan).map_err(|e| e.to_string())?;
+        }
+    }
     r.status = "restored".into();
     persist(state, &r).map_err(|e| e.to_string())?;
     Ok(())
@@ -638,6 +678,13 @@ pub(super) async fn clean(
         (plan.id.clone(), plan.name.clone())
     };
     let _guard = guard(state, &id, &name)?;
+    let current = load(state, &format!("scan-{id}"), "scan")?;
+    if !lock()
+        .get(&token)
+        .is_some_and(|p| current.digest.as_ref() == Some(&p.generation))
+    {
+        return Err("安装状态已改变，请重新扫描".into());
+    }
     let plan = lock().remove(&token).ok_or("清理请求已失效")?;
     let mut report = Report::default();
     for i in selected {
@@ -696,6 +743,69 @@ pub(super) async fn clean(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn same_name_is_read_only_and_restoration_invalidates_old_scans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state =
+            crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        state.data_dir = Some(tmp.path().to_path_buf());
+        let name = format!("YeZiFixture{}", random_id().unwrap());
+        let exe = tmp.path().join(format!("{name}.exe"));
+        let key_name = format!(r"Software\{name}");
+        let before = capture(&name);
+        let (key, created) = root(false).create_subkey(&key_name).unwrap();
+        assert_eq!(created, REG_CREATED_NEW_KEY);
+        struct Fixture(String);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = root(false).delete_subkey_all(&self.0);
+            }
+        }
+        let _cleanup = Fixture(key_name.clone());
+        key.set_value("ExecutablePath", &exe.to_str().unwrap())
+            .unwrap();
+        drop(key);
+        let app: InstalledApp = serde_json::from_value(serde_json::json!({
+            "app_id":"test/unique","app_name":name,"install_path":exe,
+            "version":"1","installed_at":100,"install_method":"setup_exe",
+            "asset_name":"","asset_sha256":""
+        }))
+        .unwrap();
+        let Outcome::Done {
+            items, read_only, ..
+        } = scan(&state, app.clone()).await
+        else {
+            panic!()
+        };
+        assert!(items.is_empty());
+        assert_eq!(read_only, vec![format!(r"HKCU\{key_name}")]);
+        managed::save_receipt(&state.db().unwrap(), &app, &attest(&before, &app, None)).unwrap();
+        let Outcome::Done { items, token, .. } = scan(&state, app.clone()).await else {
+            panic!()
+        };
+        assert_eq!(items, read_only);
+        let report = clean(&state, token, vec![0]).await.unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert_eq!(report.cleaned, items);
+        let backup = super::super::history(&state)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.status == "removed")
+            .unwrap();
+        assert!(Path::new(backup.backup.as_ref().unwrap()).starts_with(tmp.path()));
+        restore(&state, backup.id).await.unwrap();
+        let Outcome::Done {
+            items, read_only, ..
+        } = rescan(&state, "scan-test/unique".into()).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(items.is_empty());
+        assert_eq!(read_only.len(), 1);
+        managed::record_installed(&state.db().unwrap(), &app).unwrap();
+        assert!(rescan(&state, "scan-test/unique".into()).await.is_err());
+    }
+
     #[test]
     fn only_exact_app_identity_under_known_roots() {
         let dir = tempfile::tempdir().unwrap();
@@ -752,6 +862,9 @@ mod tests {
             .0
             .set_value("Test", &"IsolatedValue")
             .unwrap();
+        key.set_value("Number", &42u32).unwrap();
+        key.set_value("Long", &1234567890123456u64).unwrap();
+        key.set_value("", &"应用测试").unwrap();
         drop(key);
         let target = Target::Registry {
             machine: false,
@@ -772,6 +885,16 @@ mod tests {
         .unwrap();
         assert!(root(false).open_subkey(&name).is_err());
         let saved = saved.into_inner();
+        // The generated file contains only this test's random HKCU key.
+        let tool = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/reg.exe");
+        let status = std::process::Command::new(tool)
+            .arg("import")
+            .arg(saved.backup.as_ref().unwrap())
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert_eq!(target.fingerprint().unwrap(), snapshot);
+        root(false).delete_subkey_all(&name).unwrap();
         registry::restore(temp.path(), &saved).unwrap();
         assert_eq!(target.fingerprint().unwrap(), snapshot);
         assert!(registry::restore(temp.path(), &saved).is_err());
@@ -791,6 +914,7 @@ mod tests {
             name: "Test".into(),
             exe: dir.path().join("app.exe"),
             created: Instant::now(),
+            generation: String::new(),
             entries: vec![(tree, before)],
         };
         state
@@ -800,6 +924,9 @@ mod tests {
             .lock()
             .unwrap()
             .insert("ticket".into(), plan);
+        let mut rec = record("org/test".into(), "Test".into(), String::new());
+        rec.digest = Some(String::new());
+        persist(&state, &rec).unwrap();
         let busy = state.install_locks.try_acquire("org/test").unwrap();
         assert!(clean(&state, "ticket".into(), vec![0]).await.is_err());
         drop(busy);
