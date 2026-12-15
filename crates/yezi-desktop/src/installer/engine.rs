@@ -545,7 +545,6 @@ impl InstallEngine {
             detail,
             dest_path,
             &install_plan,
-            existing,
             before_static_ver.as_deref(),
             req.custom_install_dir.as_deref(),
         )
@@ -610,14 +609,12 @@ impl InstallEngine {
         Ok(installed_app)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn execute_plan(
         state: &dyn InstallerHost,
         env: EngineEnv,
         detail: &yezi_model::models::AppDetail,
         dest_path: &Path,
         install_plan: &InstallPlan,
-        existing: Option<&InstalledApp>,
         before_static_ver: Option<&str>,
         custom_install_dir: Option<&str>,
     ) -> AppResult<StrategyExecutionResult> {
@@ -864,68 +861,25 @@ impl InstallEngine {
                 existing_install_path,
                 verify_static_version,
             } => {
-                (env.run_external_installer)(dest_path, kind, &app_id).await?;
-
-                let mut probed = {
-                    let (id, name, repo_c) = (app_id.clone(), app_name.clone(), repo.clone());
-                    super::run_blocking(move || {
-                        yezi_scanner::AppScanner::resolve_installed_app_path(
-                            &name,
-                            &id,
-                            Some(&repo_c),
-                        )
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
+                // Global discovery may resolve a pre-existing PATH binary or another
+                // installation. Only a new or changed entry can prove a fresh install.
+                let probe = |packages| {
+                    external_candidates(state, &app_id, &app_name, &repo, kind, packages)
                 };
-                if probed.is_none() {
-                    for _ in 0..5 {
+                let before = probe(true).await?;
+                (env.run_external_installer)(dest_path, kind, &app_id).await?;
+                let mut probed = None;
+                for poll in 0..=5 {
+                    if poll > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                        let (id, name, repo_c) = (app_id.clone(), app_name.clone(), repo.clone());
-                        if let Some(p) = super::run_blocking(move || {
-                            yezi_scanner::AppScanner::resolve_installed_app_path(
-                                &name,
-                                &id,
-                                Some(&repo_c),
-                            )
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        {
-                            probed = Some(p);
-                            break;
-                        }
                     }
-                }
-
-                #[cfg(target_os = "linux")]
-                if probed.is_none() && matches!(kind, AssetKind::Deb | AssetKind::Rpm) {
-                    let catalog_ids = state
-                        .get_catalog_item(&app_id)
-                        .map(|cat| cat.get_native_identifiers())
-                        .unwrap_or_default();
-                    let (pkg_names, bin_names) = yezi_scanner::AppScanner::linux_candidate_names(
-                        &catalog_ids,
-                        &[repo.clone(), app_id.clone(), app_name.clone()],
-                    );
-                    let kind_clone = kind.clone();
-                    probed = super::run_blocking(move || {
-                        let sys = match kind_clone {
-                            AssetKind::Rpm => {
-                                platform::linux::resolve_rpm_installed_path(&pkg_names, &bin_names)
-                            }
-                            _ => {
-                                platform::linux::resolve_deb_installed_path(&pkg_names, &bin_names)
-                            }
-                        };
-                        sys.or_else(|| {
-                            paths::linux_binary_candidates(&bin_names)
-                                .into_iter()
-                                .next()
-                        })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    let candidates = probe(poll == 5).await?;
+                    if let Some(candidate) =
+                        candidates.into_iter().find(|c| c.changed_since(&before))
+                    {
+                        probed = Some(candidate.path);
+                        break;
+                    }
                 }
 
                 let resolved_path =
@@ -952,14 +906,8 @@ impl InstallEngine {
                     )?;
                 }
 
-                let final_path = if !resolved_path.is_empty() {
-                    resolved_path
-                } else {
-                    existing.map(|e| e.install_path.clone()).unwrap_or_default()
-                };
-
                 Ok(StrategyExecutionResult {
-                    install_path: final_path,
+                    install_path: resolved_path,
                     override_version: None,
                     override_scope: None,
                 })
@@ -988,6 +936,96 @@ struct StrategyExecutionResult {
     install_path: String,
     override_version: Option<String>,
     override_scope: Option<InstallScope>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ProgramStamp {
+    canonical: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+struct ExternalCandidate {
+    path: String,
+    stamp: std::io::Result<Option<ProgramStamp>>,
+}
+
+impl ExternalCandidate {
+    fn capture(path: String, name: &str, id: &str) -> Self {
+        // Compare the actual program, never a directory timestamp. An unknown
+        // baseline cannot prove a changed program at that same location.
+        let stamp = managed::program_entry(Path::new(&path), name, id).and_then(|entry| {
+            let Some(entry) = entry else {
+                return Ok(None);
+            };
+            let metadata = entry.metadata()?;
+            Ok(Some(ProgramStamp {
+                canonical: entry.canonicalize()?,
+                len: metadata.len(),
+                modified: metadata.modified()?,
+            }))
+        });
+        Self { path, stamp }
+    }
+
+    fn changed_since(&self, before: &[Self]) -> bool {
+        let Ok(Some(stamp)) = &self.stamp else {
+            return false;
+        };
+        stamp.len > 0
+            && before.iter().all(|old| match &old.stamp {
+                Ok(Some(previous)) => previous != stamp,
+                Ok(None) => true,
+                Err(_) => old.path != self.path,
+            })
+    }
+}
+
+async fn external_candidates(
+    state: &dyn InstallerHost,
+    id: &str,
+    name: &str,
+    repo: &str,
+    kind: &AssetKind,
+    packages: bool,
+) -> AppResult<Vec<ExternalCandidate>> {
+    let (id, name, repo) = (id.to_owned(), name.to_owned(), repo.to_owned());
+    #[cfg(target_os = "linux")]
+    let package_probe = (packages && matches!(kind, AssetKind::Deb | AssetKind::Rpm)).then(|| {
+        let identifiers = state
+            .get_catalog_item(&id)
+            .map(|cat| cat.get_native_identifiers())
+            .unwrap_or_default();
+        (kind.clone(), identifiers)
+    });
+    #[cfg(not(target_os = "linux"))]
+    let _ = (state, kind, packages);
+    super::run_blocking(move || {
+        let discovered =
+            yezi_scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo));
+        let candidates = discovered.into_iter();
+        #[cfg(target_os = "linux")]
+        let candidates =
+            candidates.chain(package_probe.into_iter().flat_map(|(kind, identifiers)| {
+                let (pkg_names, bin_names) = yezi_scanner::AppScanner::linux_candidate_names(
+                    &identifiers,
+                    &[repo.clone(), id.clone(), name.clone()],
+                );
+                let system = match kind {
+                    AssetKind::Rpm => {
+                        platform::linux::resolve_rpm_installed_path(&pkg_names, &bin_names)
+                    }
+                    _ => platform::linux::resolve_deb_installed_path(&pkg_names, &bin_names),
+                };
+                system
+                    .into_iter()
+                    .chain(paths::linux_binary_candidates(&bin_names))
+            }));
+        candidates
+            .map(|path| ExternalCandidate::capture(path, &name, &id))
+            .collect()
+    })
+    .await
 }
 
 fn linux_package_candidates(
@@ -1212,6 +1250,32 @@ async fn run_external_installer(
 #[cfg(test)]
 mod tests {
     use super::InstallLockRegistry;
+
+    #[test]
+    fn installer_evidence_uses_the_program_not_its_parent_directory() {
+        use super::ExternalCandidate;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool.exe");
+        let capture = || {
+            ExternalCandidate::capture(
+                dir.path().to_string_lossy().into_owned(),
+                "Tool",
+                "owner/tool",
+            )
+        };
+        let empty_dir = [capture()];
+        assert!(!empty_dir[0].changed_since(&[]));
+        std::fs::write(&file, b"v1").unwrap();
+        let before = [capture()];
+        assert!(before[0].changed_since(&empty_dir));
+        std::fs::write(dir.path().join("notes.txt"), b"unrelated change").unwrap();
+        assert!(!capture().changed_since(&before));
+        let same_file =
+            ExternalCandidate::capture(file.to_string_lossy().into_owned(), "Tool", "owner/tool");
+        assert!(!same_file.changed_since(&before));
+        std::fs::write(&file, b"version two").unwrap();
+        assert!(capture().changed_since(&before));
+    }
 
     #[test]
     fn msix_package_paths_are_detected_case_insensitively() {
