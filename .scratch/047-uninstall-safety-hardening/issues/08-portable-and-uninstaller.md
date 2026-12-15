@@ -32,7 +32,14 @@ Blocked by: 03, 09
 
 - 卸载确认绑定当前注册表 hive、子键、位置、图标、命令、主程序和卸载器文件证明；MSI 只认与产品键相同的单一 /X GUID。执行前复验并持有文件和祖先句柄，显式创建进程并在创建时关联独立 Job。等待本次进程树退出，再核实主程序和原注册项均消失；取消、失败、超时不清理。不能直接启动（包括需另行提升权限）、无法可靠定位或证明的入口保留，未用 Shell 回退。
 - 便携目录首次安装只登记实际新建且经正常解析器核验的链接，不覆盖桌面已有文件。确认时复核链接目标和文件证明，程序移除后只按原文件证明移入恢复目录；异物保留。临时桌面与宿主发现明确隔离。
-- Linux 实跑 `cargo test --offline --locked -p yezi-desktop --lib -- installer::platform::windows installer::paths:: installer::tests::test_uninstall_unix_path`：10/10，通过的是平台无关的退出分类、MSI 参数、候选冲突、命令解析与脚本边界。追加 `installer::uninstall::` 的一轮 16/17，旧 external_inplace 测试绕过操作锁，已改走公开引擎，等待集成复跑。
+- Linux 实跑 `cargo test --offline --locked -p yezi-desktop --lib -- installer::platform::windows installer::paths:: installer::tests::test_uninstall_unix_path`：10/10，通过的是平台无关的退出分类、MSI 参数、候选冲突、命令解析与脚本边界。追加 `installer::uninstall::` 的一轮 16/17，旧 external_inplace 测试绕过操作锁，已改走公开引擎。修正后 Linux 桌面库复跑 299/299 通过。
 - Windows 专属临时 .lnk、模拟卸载进程（含延迟子进程、取消、失败、零退出仍存在）、记录一致性测试已补，当前 Linux 环境没有 Windows 编译目标，未运行、未计通过。真实多应用 NSIS 并发、超时、UAC、注册表与双壳行为待隔离 Windows 环境验收。
 
 - 跨平台路径与独占：原先近似路径误命中、规范 ID 目录碰撞两个红灯，修复后 8/8；共享 Core 便携安装 → 升级 → 确认卸载 → 仅隔离清单文件的回归通过，保留配置与原目录。旧目录名只帮助发现，不授予删除资格。
+
+### 复审补充
+
+- Linux 临时目录测试 single_top_directory_does_not_broaden_user_content_access、linked_ancestor_cannot_create_missing_descendants 通过：单顶层目录提升后仍收紧原目录和子目录的有效访问权限；从链接祖先创建新目录会被拒绝。Unix 发布移动后同步父目录；停放旧目录前写入恢复日志。没有做物理断电、多用户或原生 ACL 验证。Windows 复制用户数据要求私有 DACL；macOS 尚不能证明扩展 ACL 的保护等价，有未归属内容时阻止目录迁移。
+- ambiguous_official_completion_requests_refresh_instead_of_replay 在 Linux 用模拟结果覆盖启动前拒绝、取消、超时、异常退出和后验失败。确认启动后结果不明时保留记录，返回待核对，而非重试或报告卸载成功。不等同于 Windows 卸载器集成验证。
+
+- 后续复核：只有启动前拒绝（1223）归为取消；启动后返回 1602/1223，即使原路径仍存在对象，也可能已变更文件或注册信息，一律保留记录并要求核对。模拟退出分类与待核对适配测试通过；Windows 进程夹具未运行。attested_existing_structure_needs_no_user_data_migration 证明已完整核实、且新包独立重建的父目录无需复制；这不授予移动未归属文件的资格。

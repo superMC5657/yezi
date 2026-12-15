@@ -31,7 +31,7 @@ Blocked by: 03
 
 ## Comments
 
-- P1-09、P1-10、P1-11、P1-12、P2-02、P2-11、P3-07：新装交叉核对归档、落盘包和程序身份；受管实例凭据失配不走导入路径。历史命令不是卸载授权。只接受唯一归属、可信普通文件和单包单动作计划，导入另查包内桌面项。链接、可疑宿主、冲突参数、其他包管理器或未知配置转人工。查询工具用固定路径、系统根、受限环境和输出；每次查询最长 20 秒。
+- P1-09、P1-10、P1-11、P1-12、P2-02、P2-11、P3-07：新装交叉核对归档、落盘包和程序身份仅模拟验证；自动安装和更新已停用，请选择「仅下载」后由系统包管理器安装。现有提权边界无法证明授权后重新打开的 deb 仍是原先核验的内容，此项未完成。受管实例凭据失配不走导入路径。历史命令不是卸载授权。只接受唯一归属、可信普通文件和单包单动作计划，导入另查包内桌面项。链接、可疑宿主、冲突参数、其他包管理器或未知配置转人工。查询工具用固定路径、系统根、受限环境和输出；每次查询最长 20 秒。
 - 稳定版和预览版 deb 分别附带非 setuid 的受控助手。授权后持 dpkg frontend 排他锁，按包清单找回程序并重算身份、保护、反向依赖、配置及本次模式模拟。仅执行对应的单包 dpkg remove/purge，维护脚本仍由 dpkg 执行。授权后超期拒绝开始变更；已运行的 dpkg 不会被强杀。助手与调用端均检查卸载后状态。未安装可信助手、授权拒绝、取消或后验不明时保留管理记录。
 - 红灯：旧计划解析器接受了附带 Upgrade 的交易（5 过 1 失败）。模拟执行路径初始不支持正常删除；多文件参数、nodejs 共享宿主、同名桌面项、配置覆盖在补保护前也分别触发失败。打包测试先复现预览通道缺失助手。
 - Dot Linux，临时 SQLite、合成系统输出与可暂停授权器。执行 `cargo test --locked -p yezi-desktop -- installer::deb test_unix_real_impl_argv_locked rpm_uses_upgrade_flag_and_query_argvs_match`，13/13 通过。含 `imported_command_cannot_override_the_package_or_reuse_a_confirmation`、`failed_repreview_makes_old_consent_unusable`、`uncertain_owner_entry_state_or_plan_never_reaches_authorization`、`paused_authorization_rechecks_identity_protection_dependencies_and_request`、`remove_and_purge_complete_only_after_authorized_revalidation_and_postcheck` 和 `cancellation_and_uncertain_results_retain_the_record_and_write_history`。覆盖 InstallEngine 到数据库；无系统授权、真实软件包或配置写入。
