@@ -81,6 +81,7 @@ impl Approvals {
 /// 元数据指纹不跨 IPC；同名替换、版本、目标目录或原布局变化均需重新确认。
 pub(super) struct Selection<'a> {
     pub revision: i64,
+    pub instance: Option<&'a yezi_db::lifecycle::Installation>,
     pub detail_id: &'a str,
     pub version: &'a str,
     pub asset: &'a ReleaseAsset,
@@ -106,6 +107,14 @@ impl Attempt {
             yezi_model::canonical_lookup_id(selection.detail_id),
             selection.version,
             selection.revision,
+            selection.instance.map(|i| {
+                (
+                    &i.installation_id,
+                    i.generation,
+                    i.preview_epoch,
+                    &i.file_proof,
+                )
+            }),
             &asset.name,
             &asset.download_url,
             asset.size_bytes,
@@ -167,6 +176,7 @@ mod tests {
     fn selected(asset: &ReleaseAsset) -> Selection<'_> {
         Selection {
             revision: 1,
+            instance: None,
             detail_id: "owner/a",
             version: "1.0",
             asset,

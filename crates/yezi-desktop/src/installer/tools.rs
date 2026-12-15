@@ -22,6 +22,15 @@ fn current(
     revoke: bool,
 ) -> AppResult<(InstallLockGuard, InstalledApp, Installation)> {
     let guard = state.install_locks().try_acquire(id)?;
+    locked_installation(state, id, revoke, guard)
+}
+
+fn locked_installation(
+    state: &dyn InstallerHost,
+    id: &str,
+    revoke: bool,
+    guard: InstallLockGuard,
+) -> AppResult<(InstallLockGuard, InstalledApp, Installation)> {
     let (app, instance) = {
         let db = state.db()?;
         (
@@ -111,6 +120,14 @@ pub(super) fn removal_files(
     instance: &Installation,
 ) -> AppResult<Files> {
     let path = Path::new(&app.install_path);
+    if external_file(app, instance) {
+        let expected = instance.removal_grant.as_deref().ok_or(DENIED)?;
+        let proof = standalone_proof(state, app)?;
+        if expected != proof {
+            return Err("程序身份已变化，请重新核对或选择「从列表移除」".into());
+        }
+        return Files::one(path, &proof);
+    }
     let expected = instance.file_proof.as_deref().ok_or(DENIED)?;
     let owned =
         instance.ownership == "yezi" && app.install_scope == Some(InstallScope::YeziPortable);
@@ -119,20 +136,207 @@ pub(super) fn removal_files(
             protected::owned(state, &app.app_id, path)?;
             single_file::proof(path)?
         }
-        "single_file"
-            if owned
-                || (instance.ownership == "external"
-                    && app.install_scope == Some(InstallScope::ExternalInplace)
-                    && instance.removal_grant.as_deref() == Some(expected)) =>
-        {
-            exact(state, app)?
-        }
+        "single_file" if owned => exact(state, app)?,
         _ => return Err(DENIED.into()),
     };
     if proof != expected {
         return Err("程序身份已变化，请重新核对或选择「从列表移除」".into());
     }
     Files::one(path, &proof)
+}
+
+pub(super) fn external_file(app: &InstalledApp, instance: &Installation) -> bool {
+    app.install_scope == Some(InstallScope::ExternalInplace)
+        && matches!(instance.layout.as_str(), "unknown" | "single_file")
+        && matches!(instance.ownership.as_str(), "unknown" | "external")
+}
+
+/// Display hints only. Opening the panel never issues a permit, reconciles
+/// PATH or re-hashes a portable directory. Launch and preview verify again.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ToolOptions {
+    pub terminal: bool,
+    pub actions: Vec<LifecycleAction>,
+}
+
+pub fn options(state: &dyn InstallerHost, id: &str) -> AppResult<ToolOptions> {
+    let (_guard, app, instance) = current(state, id, true)?;
+    let (installed, registered) = {
+        let db = state.db()?;
+        (
+            db.get_installed_app(id)?.is_some(),
+            has_command(&db, &instance)?,
+        )
+    };
+    let node = yezi_scanner::NodePm::from_method(&app.install_method).is_some();
+    let path = Path::new(&app.install_path);
+    let mut actions = Vec::new();
+    let entry = if external_file(&app, &instance) && !node {
+        let proof = (installed && path.is_absolute())
+            .then(|| standalone_proof(state, &app).ok())
+            .flatten();
+        let bound =
+            instance.layout == "single_file" && proof.is_some() && proof == instance.file_proof;
+        if proof.is_some() && !bound {
+            actions.push(BindFile);
+        }
+        if instance.removal_grant.is_some() {
+            actions.push(RevokeRemoval);
+        }
+        bound
+    } else {
+        installed
+            && !node
+            && instance.ownership == "yezi"
+            && matches!(instance.layout.as_str(), "directory" | "single_file")
+            && instance.file_proof.is_some()
+            && path.is_absolute()
+            && path.is_file()
+    };
+    #[cfg(windows)]
+    let entry = entry
+        && path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"));
+    #[cfg(windows)]
+    let can_add = entry && command_path::installation_command_dir(id, &instance, path).is_ok();
+    #[cfg(unix)]
+    let can_add = entry;
+    if registered {
+        actions.push(LifecycleAction::PathRemove);
+    } else if can_add {
+        actions.push(LifecycleAction::PathAdd);
+    }
+    Ok(ToolOptions {
+        terminal: (installed && node) || entry,
+        actions,
+    })
+}
+
+/// Recheck the surrounding layout even for a previously bound executable.
+fn standalone_proof(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
+    if !standalone_candidate(state, app)? {
+        return Err("此安装不是独立程序，请使用原安装方式管理".into());
+    }
+    exact(state, app)
+}
+
+pub(super) fn standalone_candidate(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+) -> AppResult<bool> {
+    let path = Path::new(&app.install_path);
+    if !path.is_absolute() || !path.is_file() {
+        return Ok(false);
+    }
+    let (portable, scan) = {
+        let db = state.db()?;
+        (
+            db.get_setting("portable_dir")?,
+            db.get_setting("custom_scan_dirs")?,
+        )
+    };
+    let dirs = yezi_scanner::scan_dirs::parse_stored(scan.as_deref())
+        .into_iter()
+        .map(|s| super::paths::expand_env_path(&s))
+        .collect();
+    let ctx = plan::LayoutProbeContext::from_settings(
+        &app.app_id,
+        &app.app_name,
+        app.app_id.rsplit('/').next().unwrap_or_default(),
+        portable.as_deref(),
+        dirs,
+    );
+    let layout = plan::inspect_existing_layout(app, &ctx);
+    if !matches!(
+        layout,
+        plan::InstalledLayout::ExternalSingleBinary { .. }
+            | plan::InstalledLayout::ExternalDedicatedDir { .. }
+    ) {
+        return Ok(false);
+    }
+    let Some(parent) = path.parent() else {
+        return Ok(false);
+    };
+    // A sibling helper executable alone cannot establish that a product directory is a shared bin.
+    let shared = parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            ["bin", "sbin", "tools", "scripts"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n))
+        })
+        || (matches!(layout, plan::InstalledLayout::ExternalSingleBinary { .. })
+            && ctx.custom_scan_dirs.iter().any(|root| root == parent));
+    Ok(shared
+        || std::fs::read_dir(parent).is_ok_and(|mut entries| {
+            matches!(entries.next(), Some(Ok(entry)) if entry.path() == path)
+                && entries.next().is_none()
+        }))
+}
+
+/// A removal grant still requires a separate uninstall preview and confirmation.
+pub fn preview_file_consent(
+    state: &dyn InstallerHost,
+    id: String,
+    action: LifecycleAction,
+) -> AppResult<Option<super::actions::ActionPreview>> {
+    if !matches!(action, BindFile | AllowRemoval) {
+        return Err("无效的文件授权请求".into());
+    }
+    let (guard, app, instance) = current(state, &id, false)?;
+    if !external_file(&app, &instance)
+        || yezi_scanner::NodePm::from_method(&app.install_method).is_some()
+    {
+        return Ok(None);
+    }
+    if action == AllowRemoval {
+        let db = state.db()?;
+        require_path_detached(&db, &instance)?;
+    }
+    if instance.layout == "unknown"
+        && instance.removal_grant.is_none()
+        && !standalone_candidate(state, &app)?
+    {
+        return Ok(None);
+    }
+    let (target, detail, proof) = match review_file(state, &app, &instance, action) {
+        // Package-owned imports stay with the system planner. A failed file
+        // check must not fall through to installer discovery by display name.
+        Err(_)
+            if instance.layout == "unknown"
+                && instance.removal_grant.is_none()
+                && app.install_method == "system_import"
+                && (state.package_probe())(&app.install_path).is_some() =>
+        {
+            return Ok(None)
+        }
+        result => result?,
+    };
+    let bound = instance.layout == "single_file" && instance.file_proof.as_ref() == Some(&proof);
+    if (action == BindFile && bound)
+        || (action == AllowRemoval && instance.removal_grant.as_ref() == Some(&proof))
+    {
+        return Ok(None);
+    }
+    let detail = if instance
+        .file_proof
+        .as_ref()
+        .or(instance.removal_grant.as_ref())
+        .is_some_and(|p| p != &proof)
+    {
+        format!("文件与上次核对时不同，请确认当前文件的来源。{detail}")
+    } else {
+        detail
+    };
+    let plan = (
+        format!("app:{}", app.app_id),
+        target,
+        detail,
+        identity(&guard, &app, &instance, &proof)?,
+    );
+    super::actions::issue(state, id, action, plan, action == BindFile).map(Some)
 }
 
 fn review_file(
@@ -151,10 +355,7 @@ fn review_file(
         }
         return command_path::preview(state, instance, Path::new(&app.install_path), remove);
     }
-    if app.install_scope != Some(InstallScope::ExternalInplace)
-        || !matches!(instance.layout.as_str(), "unknown" | "single_file")
-        || !matches!(instance.ownership.as_str(), "unknown" | "external")
-    {
+    if !external_file(app, instance) {
         return Err("仅可为纳管的外部独立程序设置权限".into());
     }
     let (detail, proof) = match action {
@@ -163,12 +364,18 @@ fn review_file(
         }
         BindFile => (
             "仅绑定此文件用于升级，不允许移除，并撤销旧授权。",
-            exact(state, app)?,
+            standalone_proof(state, app)?,
         ),
-        AllowRemoval => (
-            "授权在下次确认卸载后仅隔离此文件，不移除配置或目录。可在卸载前撤销授权。",
-            exact(state, app)?,
-        ),
+        AllowRemoval => {
+            {
+                let db = state.db()?;
+                require_path_detached(&db, instance)?;
+            }
+            (
+                "仅授权移除此文件，不绑定升级。取消卸载后可在工具选项中撤销授权。",
+                standalone_proof(state, app)?,
+            )
+        }
         _ => return Err("没有可撤销的授权".into()),
     };
     Ok((
@@ -181,8 +388,14 @@ fn review_file(
     ))
 }
 
-fn identity(guard: &InstallLockGuard, instance: &Installation, proof: &str) -> AppResult<String> {
+fn identity(
+    guard: &InstallLockGuard,
+    app: &InstalledApp,
+    instance: &Installation,
+    proof: &str,
+) -> AppResult<String> {
     Ok(serde_json::to_string(&(
+        &app.install_path,
         &instance.installation_id,
         instance.generation,
         instance.preview_epoch,
@@ -207,7 +420,7 @@ pub(super) fn preview(
         format!("app:{}", app.app_id),
         target,
         detail,
-        identity(&guard, &instance, &proof)?,
+        identity(&guard, &app, &instance, &proof)?,
     ))
 }
 
@@ -217,13 +430,30 @@ pub(super) fn apply(
     action: LifecycleAction,
     expected: &str,
 ) -> AppResult<()> {
-    let (guard, app, instance) = current(
+    apply_locked(
+        state,
+        id,
+        action,
+        expected,
+        state.install_locks().try_acquire(id)?,
+    )
+}
+
+pub(super) fn apply_locked(
+    state: &dyn InstallerHost,
+    id: &str,
+    action: LifecycleAction,
+    expected: &str,
+    guard: InstallLockGuard,
+) -> AppResult<()> {
+    let (guard, app, instance) = locked_installation(
         state,
         id,
         matches!(action, RevokeRemoval | LifecycleAction::PathRemove),
+        guard,
     )?;
     let (_, _, proof) = review_file(state, &app, &instance, action)?;
-    if identity(&guard, &instance, &proof)? != expected {
+    if identity(&guard, &app, &instance, &proof)? != expected {
         return Err("程序、权限或安装记录已变化，请重新确认".into());
     }
     guard.invalidate()?;
@@ -240,15 +470,27 @@ pub(super) fn apply(
         );
     }
     let db = state.db()?;
-    db.durable(||{
+    db.durable(|| {
         db.advance_preview(&instance)?;
-        let count=if action==RevokeRemoval{
-            db.exec_write("UPDATE installation_instances SET removal_grant=NULL WHERE installation_id=?1",[&instance.installation_id])?
-        }else{
-            db.exec_write("UPDATE installation_instances SET layout='single_file',ownership='external',file_proof=?1,removal_grant=?2 WHERE installation_id=?3",
-                params![proof,(action==AllowRemoval).then_some(&proof),instance.installation_id])?
+        // The grant carries its own proof. It never changes the upgrade target.
+        let count = if action == BindFile {
+            db.exec_write(
+                "UPDATE installation_instances SET layout='single_file',ownership='external',
+                 file_proof=?1,removal_grant=NULL WHERE installation_id=?2",
+                params![proof, instance.installation_id],
+            )?
+        } else {
+            db.exec_write(
+                "UPDATE installation_instances SET removal_grant=?1 WHERE installation_id=?2",
+                params![
+                    (action == AllowRemoval).then_some(&proof),
+                    instance.installation_id
+                ],
+            )?
         };
-        if count!=1 {return Err(rusqlite::Error::QueryReturnedNoRows);}
+        if count != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
         Ok(())
     })?;
     Ok(())
@@ -266,7 +508,18 @@ fn verify_entry(
 ) -> AppResult<()> {
     let target = Path::new(&app.install_path);
     match instance.layout.as_str() {
-        "single_file" if instance.file_proof.as_deref() == Some(&exact(state, app)?) => (),
+        "single_file" => {
+            let proof = if external_file(app, instance) {
+                standalone_proof(state, app)?
+            } else if instance.ownership == "yezi" {
+                exact(state, app)?
+            } else {
+                return Err(DENIED.into());
+            };
+            if instance.file_proof.as_ref() != Some(&proof) {
+                return Err("程序身份已变化，请重新核对".into());
+            }
+        }
         "directory" if instance.ownership == "yezi" => {
             let files = Files::checked(app, instance.file_proof.as_deref())?;
             protected::owned(state, &app.app_id, &files.root)?;
@@ -291,11 +544,15 @@ pub fn launch_terminal(
     super::terminal::launch(&app, work_dir)
 }
 
-pub fn require_path_detached(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {
-    if db.record_exists(
+fn has_command(db: &yezi_db::Database, instance: &Installation) -> AppResult<bool> {
+    Ok(db.record_exists(
         "SELECT 1 FROM cli_paths WHERE installation_id=?1",
         [&instance.installation_id],
-    )? {
+    )?)
+}
+
+pub fn require_path_detached(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {
+    if has_command(db, instance)? {
         return Err(
             "此程序有单独创建的命令入口，请先在程序操作中撤销用户 PATH，再移除程序。".into(),
         );
@@ -348,10 +605,29 @@ mod tests {
         let host = fixture(dir.path());
         let bin = dir.path().join("bin");
         let target = bin.join("jbgit");
-        choose(&host, BindFile).await;
+        let before = host.db().unwrap().installation(ID).unwrap();
+        let plan = preview_file_consent(&host, ID.into(), BindFile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(host.db().unwrap().installation(ID).unwrap(), before);
+        actions::apply(&host, plan.token).await.unwrap();
+        assert!(preview_file_consent(&host, ID.into(), BindFile)
+            .unwrap()
+            .is_none());
         assert!(remove(&host, None).await.is_err());
-        choose(&host, AllowRemoval).await;
-        let Outcome::Confirm { token, .. } = remove(&host, None).await.unwrap() else {
+        let plan = preview_file_consent(&host, ID.into(), AllowRemoval)
+            .unwrap()
+            .unwrap();
+        actions::apply(&host, plan.token).await.unwrap();
+        assert!(preview_file_consent(&host, ID.into(), AllowRemoval)
+            .unwrap()
+            .is_none());
+        let Outcome::Confirm {
+            token,
+            external_single_file: true,
+            ..
+        } = remove(&host, None).await.unwrap()
+        else {
             panic!()
         };
         choose(&host, RevokeRemoval).await;

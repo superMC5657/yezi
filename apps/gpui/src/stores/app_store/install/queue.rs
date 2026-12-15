@@ -130,6 +130,7 @@ impl AppStore {
                     custom_install_dir: directory
                         .as_deref()
                         .map(|p| p.to_string_lossy().into_owned()),
+                    binding_token: None,
                     allow_unverified: false,
                     mode: install_mode_for_update_flag(is_update),
                 },

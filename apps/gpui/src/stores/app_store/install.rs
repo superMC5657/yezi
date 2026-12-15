@@ -992,6 +992,7 @@ mod uninstall_tests {
                         name: "B".into(),
                         version: "1".into(),
                         source: "deb".into(),
+                        external_single_file: false,
                         package: Some("foo".into()),
                         target: "foo".into(),
                         purge: false,

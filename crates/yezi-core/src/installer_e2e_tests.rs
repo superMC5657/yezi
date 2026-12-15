@@ -367,6 +367,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         asset_name: None,
         custom_install_dir: None,
         single_file_name: None,
+        binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -411,6 +412,307 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
     assert!(rg_exe.is_file());
 }
 
+#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
+mod consent_regressions {
+    use super::*;
+    use crate::services::{
+        apply_action, preview_action, preview_file_consent, tool_options, uninstall_reviewed,
+        LifecycleAction::{AllowRemoval, BindFile, RevokeRemoval},
+        UninstallOutcome,
+    };
+    const ID: &str = "acme/tool";
+
+    fn external(root: &Path, dir: &str) -> (Arc<AppState>, PathBuf) {
+        let (state, _, _) = setup_state(root);
+        let folder = dir.split('/').fold(root.to_owned(), |p, part| p.join(part));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(if cfg!(windows) { "tool.exe" } else { "tool" });
+        #[cfg(windows)]
+        std::fs::write(&path, synthetic_cli_with_import("VCRUNTIME140.dll")).unwrap();
+        #[cfg(target_os = "linux")]
+        std::fs::copy("/usr/bin/true", &path).unwrap();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id":ID, "app_name":"Tool", "version":"1", "installed_at":1,
+            "install_method":"system_import", "install_scope":"external_inplace",
+            "install_path":path, "asset_name":"", "asset_sha256":""
+        }))
+        .unwrap();
+        seed_installed(&state, app);
+        (Arc::new(state), path)
+    }
+
+    #[tokio::test]
+    async fn removal_only_survives_cancel_without_creating_a_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "bin");
+        let grant = preview_file_consent(&state, ID.into(), AllowRemoval)
+            .await
+            .unwrap()
+            .unwrap();
+        apply_action(&state, grant.token).await.unwrap();
+        let UninstallOutcome::Confirm {
+            token,
+            external_single_file: true,
+            ..
+        } = uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(crate::services::revoke_review(&state, token));
+        let request = InstallRequest {
+            app_id: ID.into(),
+            mode: InstallMode::Update,
+            ..Default::default()
+        };
+        let err = crate::services::install_app(&state, request)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("升级凭据"), "{err}");
+        assert!(path.exists());
+        assert!(preview_file_consent(&state, ID.into(), AllowRemoval)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .is_some());
+        let revoke = preview_action(&state, ID.into(), RevokeRemoval)
+            .await
+            .unwrap();
+        apply_action(&state, revoke.token).await.unwrap();
+        let row = state.db().unwrap().installation(ID).unwrap();
+        assert!(row.file_proof.is_none() && row.removal_grant.is_none());
+        assert_eq!(
+            tool_options(&state, ID.into()).await.unwrap().actions,
+            [BindFile]
+        );
+        for action in [BindFile, AllowRemoval] {
+            assert!(preview_file_consent(&state, ID.into(), action)
+                .await
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn protected_layout_blocks_manual_automatic_and_previously_bound_paths() {
+        for dir in ["工具.app/Contents/MacOS", "Tool"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (state, path) = external(tmp.path(), dir);
+            std::fs::write(path.with_file_name("resources.dat"), b"required").unwrap();
+            std::fs::copy(&path, path.with_file_name("helper.exe")).unwrap();
+            assert!(tool_options(&state, ID.into())
+                .await
+                .unwrap()
+                .actions
+                .is_empty());
+            for action in [BindFile, AllowRemoval] {
+                assert!(preview_file_consent(&state, ID.into(), action)
+                    .await
+                    .unwrap()
+                    .is_none());
+                assert!(preview_action(&state, ID.into(), action).await.is_err());
+            }
+            let proof = crate::installer::single_file::proof(&path).unwrap();
+            state.db().unwrap().exec_write("UPDATE installation_instances SET layout='single_file',ownership='external',file_proof=?1,removal_grant=?1 WHERE app_id=?2",[&proof,ID]).unwrap();
+            assert!(preview_file_consent(&state, ID.into(), AllowRemoval)
+                .await
+                .is_err());
+            assert!(uninstall_reviewed(&state, ID.into(), None, false)
+                .await
+                .is_err());
+            assert_eq!(
+                tool_options(&state, ID.into()).await.unwrap().actions,
+                [RevokeRemoval]
+            );
+            assert!(path.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_grant_alone_can_only_isolate_the_reviewed_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "bin");
+        let sibling = path.with_file_name("other");
+        std::fs::write(&sibling, b"keep").unwrap();
+        let grant = preview_file_consent(&state, ID.into(), AllowRemoval)
+            .await
+            .unwrap()
+            .unwrap();
+        apply_action(&state, grant.token).await.unwrap();
+        let UninstallOutcome::Confirm {
+            token,
+            external_single_file: true,
+            ..
+        } = uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let outcome = uninstall_reviewed(&state, ID.into(), Some(token), false)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, UninstallOutcome::Done { .. }));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(sibling).unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn other_actions_or_manual_previews_cannot_start_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "bin");
+        for action in [BindFile, AllowRemoval] {
+            let plan = preview_action(&state, ID.into(), action).await.unwrap();
+            let req = InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                binding_token: Some(plan.token),
+                ..Default::default()
+            };
+            let err = crate::services::install_app(&state, req).await.unwrap_err();
+            assert!(err.to_string().contains("目标不符"), "{err}");
+        }
+        let row = state.db().unwrap().installation(ID).unwrap();
+        assert!(row.file_proof.is_none() && row.removal_grant.is_none());
+        assert!(path.exists());
+    }
+
+    #[tokio::test]
+    async fn layout_is_rechecked_when_consuming_a_file_ticket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "Tool");
+        for action in [BindFile, AllowRemoval] {
+            let plan = preview_action(&state, ID.into(), action).await.unwrap();
+            let data = path.with_file_name("resources.dat");
+            std::fs::write(&data, b"required").unwrap();
+            assert!(apply_action(&state, plan.token).await.is_err());
+            std::fs::remove_file(data).unwrap();
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[tokio::test]
+    async fn binding_and_update_share_one_lock_and_never_replay_the_ticket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "Tool");
+        let plan = preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .unwrap();
+        let (name, image) = if cfg!(windows) {
+            ("tool-windows-amd64.exe", synthetic_pe(3, b"tool-v2"))
+        } else {
+            ("tool-linux-amd64", synthetic_elf())
+        };
+        let server = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(name, 2_000_000, image.clone(), true)],
+        })
+        .await;
+        let sources = DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        };
+        let request = InstallRequest {
+            app_id: ID.into(),
+            mode: InstallMode::Update,
+            binding_token: Some(plan.token),
+            ..Default::default()
+        };
+        let app = install_or_update_with_sources(
+            None,
+            &state,
+            sources,
+            request.clone(),
+            TargetHost::current(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(Path::new(&app.install_path), path);
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+        assert!(install_or_update_with_sources(
+            None,
+            &state,
+            sources,
+            request,
+            TargetHost::current()
+        )
+        .await
+        .is_err());
+        let row = state.db().unwrap().installation(ID).unwrap();
+        assert!(row.file_proof.is_some() && row.removal_grant.is_none());
+    }
+
+    #[tokio::test]
+    async fn update_binding_rejects_replaced_instances_even_without_a_new_preview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "bin");
+        let (other, _, _) = setup_state(tmp.path());
+        let token = preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .unwrap()
+            .token;
+        let original = other.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        other.db().unwrap().remove_installed_app(ID).unwrap();
+        seed_installed(&other, original);
+        let req = InstallRequest {
+            app_id: ID.into(),
+            binding_token: Some(token),
+            mode: InstallMode::Update,
+            ..Default::default()
+        };
+        let err = crate::services::install_app(&state, req).await.unwrap_err();
+        assert!(err.to_string().contains("重新确认"), "{err}");
+        assert!(state
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .file_proof
+            .is_none());
+        assert!(path.exists());
+    }
+
+    #[tokio::test]
+    async fn another_runtime_reinstall_cannot_receive_a_delayed_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, path) = external(tmp.path(), "bin");
+        let (other, _, _) = setup_state(tmp.path());
+        let token = preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .unwrap()
+            .token;
+        let app = other.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        other.db().unwrap().remove_installed_app(ID).unwrap();
+        seed_installed(&other, app);
+        let other = Arc::new(other);
+        let fresh = preview_action(&other, ID.into(), BindFile).await.unwrap();
+        apply_action(&other, fresh.token).await.unwrap();
+        let before = other.db().unwrap().installation(ID).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let req = InstallRequest {
+            app_id: ID.into(),
+            binding_token: Some(token),
+            mode: InstallMode::Update,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let err = crate::services::install_app(&state, req.clone())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("失效"), "{err}");
+        }
+        assert_eq!(other.db().unwrap().installation(ID).unwrap(), before);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test]
 async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
@@ -446,9 +748,17 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
             icon_bg: None,
         },
     );
+    let options = || crate::services::tool_options(&state, id.into());
+    let initial = options().await.unwrap();
+    assert!(!initial.terminal);
+    assert_eq!(initial.actions, [LifecycleAction::BindFile]);
+    let consent = |action| crate::services::preview_file_consent(&state, id.into(), action);
+    assert!(consent(LifecycleAction::PathAdd).await.is_err());
     for action in [LifecycleAction::BindFile, LifecycleAction::AllowRemoval] {
         let before = state.db().unwrap().installation(id).unwrap();
-        let preview = preview_action(&state, id.into(), action).await.unwrap();
+        let preview = consent(action).await.unwrap().unwrap();
+        assert_eq!(Path::new(&preview.target), exe);
+        assert_eq!(state.db().unwrap().installation(id).unwrap(), before);
         std::fs::write(&runtime, b"app-local").unwrap();
         let err = apply_action(&state, preview.token).await.unwrap_err();
         assert!(
@@ -458,31 +768,62 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
             "{err}"
         );
         assert!(preview_action(&state, id.into(), action).await.is_err());
+        assert!(consent(action).await.is_err());
+        assert!(options().await.unwrap().actions.is_empty());
         assert_eq!(state.db().unwrap().installation(id).unwrap(), before);
         assert_eq!(std::fs::read(&exe).unwrap(), image);
         assert_eq!(std::fs::read(&runtime).unwrap(), b"app-local");
         std::fs::remove_file(&runtime).unwrap();
     }
-    let preview = preview_action(&state, id.into(), LifecycleAction::BindFile)
-        .await
-        .unwrap();
+    let preview = consent(LifecycleAction::BindFile).await.unwrap().unwrap();
     apply_action(&state, preview.token).await.unwrap();
     let bound = state.db().unwrap().installation(id).unwrap();
     assert_eq!(bound.layout, "single_file");
     assert!(bound.removal_grant.is_none());
 
-    let grant = preview_action(&state, id.into(), LifecycleAction::AllowRemoval)
+    let available = options().await.unwrap();
+    assert!(available.terminal);
+    assert!(available.actions.is_empty());
+    assert!(consent(LifecycleAction::BindFile).await.unwrap().is_none());
+    let cancelled = consent(LifecycleAction::AllowRemoval)
         .await
+        .unwrap()
+        .unwrap();
+    assert!(crate::services::revoke_review(
+        &state,
+        cancelled.token.clone()
+    ));
+    assert!(apply_action(&state, cancelled.token).await.is_err());
+    assert_eq!(state.db().unwrap().installation(id).unwrap(), bound);
+    let grant = consent(LifecycleAction::AllowRemoval)
+        .await
+        .unwrap()
         .unwrap();
     apply_action(&state, grant.token).await.unwrap();
-    let UninstallOutcome::Confirm { token, .. } =
-        uninstall_reviewed(&state, id.into(), None, false)
-            .await
-            .unwrap()
+    assert!(exe.exists());
+    assert!(consent(LifecycleAction::AllowRemoval)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(consent(LifecycleAction::BindFile).await.unwrap().is_none());
+    assert_eq!(
+        options().await.unwrap().actions,
+        [LifecycleAction::RevokeRemoval]
+    );
+    let UninstallOutcome::Confirm {
+        token,
+        external_single_file: true,
+        ..
+    } = uninstall_reviewed(&state, id.into(), None, false)
+        .await
+        .unwrap()
     else {
         panic!("external removal requires confirmation");
     };
     std::fs::write(&runtime, b"app-local").unwrap();
+    let changed = options().await.unwrap();
+    assert!(!changed.terminal);
+    assert_eq!(changed.actions, [LifecycleAction::RevokeRemoval]);
     assert!(uninstall_reviewed(&state, id.into(), Some(token), false)
         .await
         .is_err());
@@ -547,6 +888,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         asset_name: None,
         custom_install_dir: None,
         single_file_name: None,
+        binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -648,6 +990,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
         asset_name: None,
         custom_install_dir: None,
         single_file_name: None,
+        binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -702,6 +1045,7 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
         },
@@ -749,6 +1093,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
         },
@@ -798,6 +1143,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -849,6 +1195,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -954,6 +1301,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             asset_name: None,
             custom_install_dir: Some(alternate.to_string_lossy().into_owned()),
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
         },
@@ -1023,6 +1371,7 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -1417,6 +1766,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
                 asset_name: None,
                 custom_install_dir: None,
                 single_file_name: None,
+                binding_token: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
             },
@@ -1765,6 +2115,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
                 asset_name: None,
                 custom_install_dir: None,
                 single_file_name: None,
+                binding_token: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
             },
@@ -1787,6 +2138,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
             asset_name: None,
             custom_install_dir: None,
             single_file_name: None,
+            binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },

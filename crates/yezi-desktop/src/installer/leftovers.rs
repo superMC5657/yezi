@@ -53,6 +53,7 @@ pub enum Outcome {
         name: String,
         version: String,
         source: String,
+        external_single_file: bool,
         target: String,
         package: Option<String>,
         token: String,

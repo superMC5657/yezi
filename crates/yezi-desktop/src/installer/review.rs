@@ -61,6 +61,8 @@ impl Reviews {
         if all.len() >= 128 {
             return Err("未完成的确认过多，请先关闭其他窗口".into());
         }
+        let external_single_file =
+            super::tools::external_file(app, &instance) && instance.removal_grant.is_some();
         all.insert(
             token.clone(),
             Preview {
@@ -77,6 +79,7 @@ impl Reviews {
             name: app.app_name.clone(),
             version: app.version.clone(),
             source: app.install_method.clone(),
+            external_single_file,
             target: app.install_path.clone(),
             package,
             purge,
@@ -109,8 +112,15 @@ impl Reviews {
         let id = random_id()?;
         let db = state.db()?;
         let receipt:Option<String>=db.query_scalar_opt("SELECT receipt FROM installer_evidence JOIN receipt_bindings USING(app_id) JOIN installation_instances USING(app_id,installation_id,generation) WHERE app_id=?1 AND installed_at=?2 AND path=?3",params![app.app_id,app.installed_at,app.install_path])?;
-        let snapshot = serde_json::to_string(&(app, &receipt, &instance.file_proof))
-            .map_err(|e| e.to_string())?;
+        let snapshot = serde_json::to_string(&(
+            app,
+            &receipt,
+            instance
+                .removal_grant
+                .as_ref()
+                .or(instance.file_proof.as_ref()),
+        ))
+        .map_err(|e| e.to_string())?;
         let record = History {
             id: id.clone(),
             app_id: app.app_id.clone(),
