@@ -359,12 +359,6 @@ fn abort_message(reason: &str) -> String {
     format!("解压中止：{}，已回滚本次解压内容", reason)
 }
 
-fn note_main_exe(main_exe: &mut Option<PathBuf>, outpath: &Path) {
-    if main_exe.is_none() && outpath.extension().and_then(|ext| ext.to_str()) == Some("exe") {
-        *main_exe = Some(outpath.to_path_buf());
-    }
-}
-
 fn normalize_manifest_rel(rel: &Path) -> String {
     rel.components()
         .filter_map(|c| match c {
@@ -532,16 +526,14 @@ pub fn install_portable_zip_with_name(
     )
 }
 
-/// 便携安装统一暂存事务：创建父目录与 `StagingDirGuard`，调用 `populate(&staging_dir)` 写入内容并返回
-/// `(promote_dir, staged_main_exe)`，写入 `.yezi-manifest.json` 并保留已有用户数据，再原子提交至 `app_dir`。
+/// 仅单文件复制可直接指定入口。归档必须通过新清单和暂存目录独立确认主程序。
 fn commit_portable_staging<F>(
     app_dir: &Path,
     shortcut_label: &str,
     app_id: &str,
-    success_prefix: &str,
     shortcut_policy: ShortcutPolicy,
     populate: F,
-) -> Result<InstallOutcome, String>
+) -> Result<PathBuf, String>
 where
     F: FnOnce(&Path) -> Result<(PathBuf, Option<PathBuf>), String>,
 {
@@ -550,30 +542,46 @@ where
             .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
     }
     let staging_path = sibling_temp_dir(app_dir, "stage")?;
+    // Never validate or clean up a staging tree left by another process.
+    std::fs::create_dir(&staging_path)
+        .map_err(|err| format!("创建便携暂存目录失败 ({}): {err}", staging_path.display()))?;
     let mut staging_guard = StagingDirGuard::new(staging_path);
     let staging_dir = staging_guard.path().to_path_buf();
 
-    let (promote_dir, staged_main_exe) = populate(&staging_dir)?;
-
+    let (promote_dir, copied_binary) = populate(&staging_dir)?;
     let fresh_files = collect_relative_files(&promote_dir)?;
+    write_portable_manifest(&promote_dir, fresh_files)?;
+
+    // Do not consult PATH, other installations or files carried over from
+    // the old tree. A bad archive must fail while the old tree is still live.
+    #[cfg(target_os = "windows")]
+    let is_archive = copied_binary.is_none();
+    let staged_entry = match copied_binary {
+        Some(file) => file,
+        None => super::managed::program_entry(&promote_dir, shortcut_label, app_id)
+            .map_err(|err| format!("无法检查便携包主程序：{err}"))?
+            .ok_or("便携包中未找到可确认的主程序，未安装或替换现有应用")?,
+    };
+    let relative = staged_entry
+        .strip_prefix(&promote_dir)
+        .map_err(|_| "便携程序入口不在暂存目录内")?;
+    let main_exe = app_dir.join(relative);
+
     if app_dir.exists() {
         preserve_user_data_before_swap(app_dir, &promote_dir)?;
     }
-    write_portable_manifest(&promote_dir, fresh_files)?;
-
     atomic_swap_dir(&promote_dir, app_dir)?;
     if promote_dir == staging_dir {
         staging_guard.disarm();
     }
 
-    let main_exe = staged_main_exe.and_then(|p| {
-        p.strip_prefix(&promote_dir)
-            .ok()
-            .map(|rel| app_dir.join(rel))
-    });
-
     #[cfg(target_os = "windows")]
-    if let Some(ref exe) = main_exe {
+    if is_archive
+        && main_exe
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        let exe = &main_exe;
         match shortcut_policy {
             ShortcutPolicy::CreateIfMissing => {
                 crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
@@ -588,12 +596,24 @@ where
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (&main_exe, shortcut_label, app_id, shortcut_policy);
+    let _ = shortcut_policy;
 
-    Ok(InstallOutcome::Installed(format!(
-        "{}: {:?}",
-        success_prefix, app_dir
-    )))
+    Ok(main_exe)
+}
+
+pub(super) fn install_portable_archive_entry(
+    archive: &Path,
+    kind: &super::AssetKind,
+    shortcut_label: &str,
+    app_id: &str,
+    app_dir: &Path,
+    limits: ExtractLimits,
+    policy: ShortcutPolicy,
+) -> Result<PathBuf, String> {
+    commit_portable_staging(app_dir, shortcut_label, app_id, policy, |stage| {
+        let dir = unpack_archive_with_limits(archive, kind, stage, limits)?;
+        Ok((dir, None))
+    })
 }
 
 #[cfg(test)]
@@ -621,21 +641,25 @@ pub fn install_portable_zip_into_with_policy(
     limits: ExtractLimits,
     shortcut_policy: ShortcutPolicy,
 ) -> Result<InstallOutcome, String> {
-    commit_portable_staging(
-        app_dir,
+    install_portable_archive_entry(
+        installer_path,
+        &super::AssetKind::PortableZip,
         shortcut_label,
         app_id,
-        "已解压至便携目录",
+        app_dir,
+        limits,
         shortcut_policy,
-        |staging_dir| unpack_zip_to_staging(installer_path, staging_dir, limits),
-    )
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已解压至便携目录: {app_dir:?}"
+    )))
 }
 
 pub(crate) fn unpack_zip_to_staging(
     installer_path: &Path,
     staging_dir: &Path,
     limits: ExtractLimits,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<PathBuf, String> {
     let file = open_buffered(installer_path)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         format!(
@@ -645,14 +669,13 @@ pub(crate) fn unpack_zip_to_staging(
         )
     })?;
     let mut tracker = ExtractTracker::new(limits);
-    let main_exe =
-        unpack_zip_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
-            tracker.rollback();
-            abort_message(&reason)
-        })?;
+    unpack_zip_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
+        tracker.rollback();
+        abort_message(&reason)
+    })?;
     let promote_dir =
         single_top_level_dir(staging_dir).unwrap_or_else(|| staging_dir.to_path_buf());
-    Ok((promote_dir, main_exe))
+    Ok(promote_dir)
 }
 
 /// 统一归档解包入口（供 `inplace.rs` 与 `platform/macos.rs` 复用，避免重复解包代码）。
@@ -660,13 +683,25 @@ pub(crate) fn unpack_archive_to_staging(
     archive_path: &Path,
     archive_kind: &super::AssetKind,
     staging_dir: &Path,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<PathBuf, String> {
+    unpack_archive_with_limits(
+        archive_path,
+        archive_kind,
+        staging_dir,
+        DEFAULT_EXTRACT_LIMITS,
+    )
+}
+
+fn unpack_archive_with_limits(
+    archive_path: &Path,
+    archive_kind: &super::AssetKind,
+    staging_dir: &Path,
+    limits: ExtractLimits,
+) -> Result<PathBuf, String> {
     match archive_kind {
-        super::AssetKind::PortableZip => {
-            unpack_zip_to_staging(archive_path, staging_dir, DEFAULT_EXTRACT_LIMITS)
-        }
+        super::AssetKind::PortableZip => unpack_zip_to_staging(archive_path, staging_dir, limits),
         super::AssetKind::PortableTarball => {
-            unpack_tarball_to_staging(archive_path, staging_dir, DEFAULT_EXTRACT_LIMITS)
+            unpack_tarball_to_staging(archive_path, staging_dir, limits)
         }
         other => Err(format!("不支持的归档资产类型: {}", other.as_str())),
     }
@@ -676,9 +711,8 @@ fn unpack_zip_entries<R: Read + io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     app_dir: &Path,
     tracker: &mut ExtractTracker,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<(), String> {
     tracker.create_dir(app_dir)?;
-    let mut main_exe: Option<PathBuf> = None;
     for i in 0..archive.len() {
         tracker.count_entry()?;
         let mut file = archive
@@ -706,9 +740,8 @@ fn unpack_zip_entries<R: Read + io::Seek>(
             let perm_bits = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
             let _ = std::fs::set_permissions(&outpath, std::fs::Permissions::from_mode(perm_bits));
         }
-        note_main_exe(&mut main_exe, &outpath);
     }
-    Ok(main_exe)
+    Ok(())
 }
 
 fn is_unsafe_archive_path(entry_path: &Path) -> bool {
@@ -747,9 +780,8 @@ fn unpack_tar_entries<R: Read>(
     archive: &mut tar::Archive<R>,
     staging_dir: &Path,
     tracker: &mut ExtractTracker,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<(), String> {
     tracker.create_dir(staging_dir)?;
-    let mut main_exe: Option<PathBuf> = None;
     let entries = archive.entries().map_err(|e| e.to_string())?;
     for entry_res in entries {
         tracker.count_entry()?;
@@ -790,10 +822,8 @@ fn unpack_tar_entries<R: Read>(
             let perm_bits = if _mode & 0o111 != 0 { 0o755 } else { 0o644 };
             let _ = std::fs::set_permissions(&outpath, std::fs::Permissions::from_mode(perm_bits));
         }
-
-        note_main_exe(&mut main_exe, &outpath);
     }
-    Ok(main_exe)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -848,7 +878,7 @@ pub(crate) fn unpack_tarball_to_staging(
     installer_path: &Path,
     staging_dir: &Path,
     limits: ExtractLimits,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<PathBuf, String> {
     let lower = installer_path.as_os_str().to_string_lossy().to_lowercase();
 
     if lower.ends_with(".tar.bz2") {
@@ -877,20 +907,19 @@ pub(crate) fn unpack_tarball_to_staging(
 
     let mut archive = tar::Archive::new(reader);
     let mut tracker = ExtractTracker::new(limits);
-    let main_exe =
-        unpack_tar_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
-            tracker.rollback();
-            format!(
-                "解压 {} 归档失败 (文件: {}): {}",
-                kind,
-                installer_path.display(),
-                abort_message(&reason)
-            )
-        })?;
+    unpack_tar_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
+        tracker.rollback();
+        format!(
+            "解压 {} 归档失败 (文件: {}): {}",
+            kind,
+            installer_path.display(),
+            abort_message(&reason)
+        )
+    })?;
 
     let promote_dir =
         single_top_level_dir(staging_dir).unwrap_or_else(|| staging_dir.to_path_buf());
-    Ok((promote_dir, main_exe))
+    Ok(promote_dir)
 }
 
 pub fn install_portable_tarball_into_with_policy(
@@ -901,14 +930,18 @@ pub fn install_portable_tarball_into_with_policy(
     limits: ExtractLimits,
     shortcut_policy: ShortcutPolicy,
 ) -> Result<InstallOutcome, String> {
-    commit_portable_staging(
-        app_dir,
+    install_portable_archive_entry(
+        installer_path,
+        &super::AssetKind::PortableTarball,
         shortcut_label,
         app_id,
-        "已解压至便携目录",
+        app_dir,
+        limits,
         shortcut_policy,
-        |staging_dir| unpack_tarball_to_staging(installer_path, staging_dir, limits),
-    )
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已解压至便携目录: {app_dir:?}"
+    )))
 }
 
 pub use yezi_model::path_utils::clean_portable_binary_name;
@@ -951,6 +984,25 @@ pub fn install_portable_binary_into_with_policy(
     app_dir: &Path,
     shortcut_policy: ShortcutPolicy,
 ) -> Result<InstallOutcome, String> {
+    install_portable_binary_entry(
+        installer_path,
+        shortcut_label,
+        app_id,
+        app_dir,
+        shortcut_policy,
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已安装单文件便携程序至: {app_dir:?}"
+    )))
+}
+
+pub(super) fn install_portable_binary_entry(
+    installer_path: &Path,
+    shortcut_label: &str,
+    app_id: &str,
+    app_dir: &Path,
+    shortcut_policy: ShortcutPolicy,
+) -> Result<PathBuf, String> {
     if !installer_path.is_file() {
         return Err(format!(
             "便携二进制文件不存在: {}",
@@ -967,11 +1019,8 @@ pub fn install_portable_binary_into_with_policy(
         app_dir,
         shortcut_label,
         app_id,
-        "已安装单文件便携程序至",
         shortcut_policy,
         |staging_dir| {
-            std::fs::create_dir_all(staging_dir)
-                .map_err(|e| format!("创建暂存目录失败 ({}): {}", staging_dir.display(), e))?;
             let dest = staging_dir.join(&bin_name);
             std::fs::copy(installer_path, &dest).map_err(|e| {
                 format!(
@@ -987,7 +1036,7 @@ pub fn install_portable_binary_into_with_policy(
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
                     .map_err(|e| format!("设置可执行权限失败 ({}): {}", dest.display(), e))?;
             }
-            Ok((staging_dir.to_path_buf(), None))
+            Ok((staging_dir.to_path_buf(), Some(dest)))
         },
     )
 }

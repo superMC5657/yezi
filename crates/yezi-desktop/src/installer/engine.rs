@@ -6,7 +6,7 @@ use super::paths;
 use super::pe_sniff;
 use super::plan::{self, InstallPlan, InstallStrategy, InstalledLayout, LayoutProbeContext};
 use super::platform;
-use super::portable::{self, clean_portable_binary_name, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS};
+use super::portable::{self, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS};
 use super::uninstall;
 use super::InstallerHost;
 use super::{AssetKind, InstallMode, InstallScope};
@@ -543,7 +543,6 @@ impl InstallEngine {
             state,
             env,
             detail,
-            asset,
             dest_path,
             &install_plan,
             existing,
@@ -616,7 +615,6 @@ impl InstallEngine {
         state: &dyn InstallerHost,
         env: EngineEnv,
         detail: &yezi_model::models::AppDetail,
-        asset: &yezi_model::models::ReleaseAsset,
         dest_path: &Path,
         install_plan: &InstallPlan,
         existing: Option<&InstalledApp>,
@@ -694,7 +692,10 @@ impl InstallEngine {
                     if entry.is_file() {
                         Ok(entry.to_string_lossy().into_owned())
                     } else {
-                        Ok(resolve_dir_entry_path(&dir, &repo_clone))
+                        managed::program_entry(&dir, &name_clone, &repo_clone)
+                            .map_err(|err| err.to_string())?
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .ok_or_else(|| "无法在目标目录确认更新后的主程序".to_string())
                     }
                 })
                 .await
@@ -744,7 +745,6 @@ impl InstallEngine {
                 let kind = asset_kind.clone();
                 let id = app_id.clone();
                 let name = app_name.clone();
-                let repo_clone = repo.clone();
                 let policy = if *create_shortcut {
                     ShortcutPolicy::CreateIfMissing
                 } else if *is_upgrade && kind != AssetKind::PortableBinary {
@@ -752,53 +752,28 @@ impl InstallEngine {
                 } else {
                     ShortcutPolicy::Never
                 };
-                let binary_file_name = src
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| asset.name.clone());
-
                 let final_path = super::run_blocking(move || -> Result<String, String> {
                     let label = portable::portable_shortcut_label(Some(&name), &id);
-                    match kind {
-                        AssetKind::PortableZip => {
-                            portable::install_portable_zip_into_with_policy(
+                    let entry = match kind {
+                        AssetKind::PortableZip | AssetKind::PortableTarball => {
+                            portable::install_portable_archive_entry(
                                 &src,
+                                &kind,
                                 label,
                                 &id,
                                 &dir,
                                 DEFAULT_EXTRACT_LIMITS,
                                 policy,
                             )?
-                            .into_result()?;
-                            Ok(resolve_dir_entry_path(&dir, &repo_clone))
-                        }
-                        AssetKind::PortableTarball => {
-                            portable::install_portable_tarball_into_with_policy(
-                                &src,
-                                label,
-                                &id,
-                                &dir,
-                                DEFAULT_EXTRACT_LIMITS,
-                                policy,
-                            )?
-                            .into_result()?;
-                            Ok(resolve_dir_entry_path(&dir, &repo_clone))
                         }
                         AssetKind::PortableBinary => {
-                            portable::install_portable_binary_into_with_policy(
-                                &src, label, &id, &dir, policy,
-                            )?
-                            .into_result()?;
-                            let bin_name = clean_portable_binary_name(&binary_file_name);
-                            let target = dir.join(bin_name);
-                            if target.is_file() {
-                                Ok(target.to_string_lossy().into_owned())
-                            } else {
-                                Ok(resolve_dir_entry_path(&dir, &repo_clone))
-                            }
+                            portable::install_portable_binary_entry(&src, label, &id, &dir, policy)?
                         }
-                        other => Err(format!("便携目录策略不支持资产类型: {}", other.as_str())),
-                    }
+                        other => {
+                            return Err(format!("便携目录策略不支持资产类型: {}", other.as_str()))
+                        }
+                    };
+                    Ok(entry.to_string_lossy().into_owned())
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1009,11 +984,6 @@ struct StrategyExecutionResult {
     install_path: String,
     override_version: Option<String>,
     override_scope: Option<InstallScope>,
-}
-
-fn resolve_dir_entry_path(dir: &Path, repo: &str) -> String {
-    yezi_scanner::AppScanner::resolve_executable_path(Some(&dir.to_string_lossy()), None, repo)
-        .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
 fn linux_package_candidates(

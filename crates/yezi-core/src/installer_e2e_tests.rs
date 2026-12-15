@@ -492,6 +492,55 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
     assert!(!portable_dir.exists());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, portable) = setup_state(tmp.path());
+    let app_id = "e2eowner/bash";
+    // The general-purpose resolver can legitimately discover this shell via
+    // PATH, but it cannot be a receipt for anything in our portable root.
+    let system = yezi_scanner::AppScanner::resolve_executable_path(None, None, "bash").unwrap();
+    assert!(!Path::new(&system).starts_with(&portable));
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(
+            "bash-1.0.0-win64.zip",
+            2_000_000,
+            make_zip_bytes(&[("README.md", b"docs")]),
+            true,
+        )],
+    })
+    .await;
+    let err = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.into(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: false,
+            mode: InstallMode::Install,
+        },
+        win_host(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("主程序"), "{err}");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app(app_id)
+        .unwrap()
+        .is_none());
+    assert_eq!(registry_state(&state, app_id), Some(DownloadState::Error));
+    assert!(!portable.join("e2eowner-bash").exists());
+}
+
 #[tokio::test]
 async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstalls() {
     let tmp = tempfile::tempdir().unwrap();
@@ -528,6 +577,10 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
 
     let app_dir = portable_dir.join("e2eowner-e2eportabletool");
     assert_eq!(installed_v1.install_scope, Some(InstallScope::YeziPortable));
+    assert_eq!(
+        Path::new(&installed_v1.install_path),
+        app_dir.join("app.exe")
+    );
     assert!(app_dir.join("app.exe").is_file());
     assert!(app_dir.join("old-plugin.dll").is_file());
     assert!(app_dir.join(".yezi-manifest.json").is_file());
@@ -536,6 +589,61 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     std::fs::create_dir_all(app_dir.join("data")).unwrap();
     std::fs::write(app_dir.join("config.json"), b"{\"port\":8080}").unwrap();
     std::fs::write(app_dir.join("data/state.db"), b"user-db-payload").unwrap();
+
+    // Even a user-created executable with the expected name cannot make a
+    // documentation-only archive valid. Do not replace v1, its manifest or data.
+    std::fs::write(app_dir.join("e2eportabletool.exe"), b"user-file").unwrap();
+    let manifest = std::fs::read(app_dir.join(".yezi-manifest.json")).unwrap();
+    let bad = start_mock_github(MockReleaseSpec {
+        tag_name: "1.1.0",
+        assets: vec![(
+            "e2eportabletool-1.1.0-win64.zip",
+            2_000_000,
+            make_zip_bytes(&[("README.md", b"docs")]),
+            true,
+        )],
+    })
+    .await;
+    let err = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&bad.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.into(),
+            asset_name: None,
+            custom_install_dir: None,
+            allow_unverified: false,
+            mode: InstallMode::Update,
+        },
+        win_host(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("主程序"), "{err}");
+    assert_eq!(registry_state(&state, app_id), Some(DownloadState::Error));
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(app_id)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.0.0"
+    );
+    assert_eq!(
+        std::fs::read(app_dir.join(".yezi-manifest.json")).unwrap(),
+        manifest
+    );
+    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v1_exe);
+    assert_eq!(
+        std::fs::read(app_dir.join("data/state.db")).unwrap(),
+        b"user-db-payload"
+    );
+    assert!(!app_dir.join("README.md").exists());
 
     // Serve v2 release and clear detail cache timestamp? Auto update uses revalidated endpoint.
     let v2_exe = synthetic_pe(3, b"app-v2");
@@ -567,6 +675,11 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
 
     assert_eq!(updated_v2.version, "2.0.0");
     assert_eq!(updated_v2.install_scope, Some(InstallScope::YeziPortable));
+    assert_eq!(Path::new(&updated_v2.install_path), app_dir.join("app.exe"));
+    assert_eq!(
+        std::fs::read(app_dir.join("e2eportabletool.exe")).unwrap(),
+        b"user-file"
+    );
     assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v2_exe);
     assert!(
         !app_dir.join("old-plugin.dll").exists(),

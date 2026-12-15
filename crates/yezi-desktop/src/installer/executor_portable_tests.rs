@@ -194,6 +194,9 @@ fn zip_symlink_entries_are_skipped() {
         zip::write::SimpleFileOptions::default(),
     )
     .unwrap();
+    zw.start_file("myapp/repo.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zw.write_all(b"app").unwrap();
     zw.start_file("myapp/a.txt", zip::write::SimpleFileOptions::default())
         .unwrap();
     zw.write_all(b"a").unwrap();
@@ -261,12 +264,12 @@ fn tar_install_extracts_entries_within_quota() {
     let base = tempfile::tempdir().unwrap();
     let res = super::install_portable_tarball(
         &tar_path,
-        "owner/repo",
+        "owner/run",
         Some(base.path().to_str().unwrap()),
     );
     assert!(res.is_ok(), "normal tar must extract: {:?}", res.err());
     let app_dir = crate::installer::paths::dirs_or_fallback_with_base(
-        "owner/repo",
+        "owner/run",
         Some(base.path().to_str().unwrap()),
     );
     // tar 通道剥顶层目录（与 zip 归一）：myapp/* 落在 app_dir 根。
@@ -408,6 +411,7 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
             (r"C:\evil_escape.txt", b"pwn4"),
             (r"..\win_escape.txt", b"pwn5"),
             ("myapp/safe.txt", b"safe"),
+            ("myapp/repo.exe", b"app"),
         ],
     );
 
@@ -488,6 +492,13 @@ fn tar_traversal_absolute_windows_prefix_and_hardlink_are_rejected() {
             None,
             b"ok",
         );
+        write_raw_tar_entry(
+            &mut f,
+            b"myapp/repo.exe",
+            tar::EntryType::Regular,
+            None,
+            b"app",
+        );
         // tar 结束双 512 零块
         f.write_all(&[0u8; 1024]).unwrap();
     }
@@ -524,7 +535,7 @@ fn tar_multi_root_preserves_top_level_dirs_without_collision() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("multi-app");
-    install_portable_tarball_into(&tar_path, "owner/multi", &app_dir, DEFAULT_EXTRACT_LIMITS)
+    install_portable_tarball_into(&tar_path, "owner/app", &app_dir, DEFAULT_EXTRACT_LIMITS)
         .unwrap();
 
     assert_eq!(
@@ -559,7 +570,7 @@ fn tar_top_level_file_alongside_dir_does_not_strip_dir() {
 
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("mixed-app");
-    install_portable_tarball_into(&tar_path, "owner/mixed", &app_dir, DEFAULT_EXTRACT_LIMITS)
+    install_portable_tarball_into(&tar_path, "owner/tool", &app_dir, DEFAULT_EXTRACT_LIMITS)
         .unwrap();
 
     assert_eq!(std::fs::read(app_dir.join("README.md")).unwrap(), b"readme");
@@ -626,6 +637,7 @@ fn portable_tar_mid_upgrade_failure_preserves_existing_v1_and_valid_upgrade_repl
     {
         let f = std::fs::File::create(&v1_tar).unwrap();
         let mut tb = tar::Builder::new(f);
+        append_tar_file(&mut tb, "myapp/MyApp.exe", b"v1", 0o755);
         append_tar_file(&mut tb, "myapp/data.txt", b"v1-data", 0o644);
         append_tar_file(&mut tb, "myapp/old.txt", b"v1-only", 0o644);
         tb.finish().unwrap();
@@ -654,6 +666,7 @@ fn portable_tar_mid_upgrade_failure_preserves_existing_v1_and_valid_upgrade_repl
     {
         let f = std::fs::File::create(&v2_good_tar).unwrap();
         let mut tb = tar::Builder::new(f);
+        append_tar_file(&mut tb, "myapp/MyApp.exe", b"v2", 0o755);
         append_tar_file(&mut tb, "myapp/data.txt", b"v2-data", 0o644);
         tb.finish().unwrap();
     }

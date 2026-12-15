@@ -284,7 +284,7 @@ pub async fn try_install_app_archive_into(
     let kind_owned = archive_kind.clone();
     let unpack_path = unpack_guard.path().to_path_buf();
 
-    let (promote_dir, _) = tokio::task::spawn_blocking(move || {
+    let promote_dir = tokio::task::spawn_blocking(move || {
         unpack_archive_to_staging(&archive_owned, &kind_owned, &unpack_path)
     })
     .await
