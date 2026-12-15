@@ -59,17 +59,21 @@ fn realign_update_result(db: &Database, app_id: &str) {
 
 /// 记录安装或纳管导入：新版本即当前，旧判定行过期删除（下次检查重建）。
 pub fn record_installed(db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
-    db.exec_write(
-        "DELETE FROM uninstall_history WHERE kind='scan' AND id=?1",
-        [format!("scan-{}", app.app_id)],
-    )?;
-    db.exec_write(
-        "DELETE FROM installer_evidence WHERE app_id=?1",
-        [&app.app_id],
-    )?;
-    db.save_installed_app(app)?;
-    let _ = db.remove_update_result(&app.app_id);
-    Ok(())
+    db.in_write_scope(|| {
+        db.remove_installed_app(&app.app_id)?;
+        db.save_installed_app(app)?;
+        db.remove_update_result(&app.app_id)?;
+        Ok(())
+    })
+}
+
+pub(super) fn record_upgrade(db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
+    db.in_write_scope(|| {
+        db.installation(&app.app_id)?;
+        db.save_installed_app(app)?;
+        db.remove_update_result(&app.app_id)?;
+        Ok(())
+    })
 }
 
 /// 卸载或取消纳管：删除安装记录，命中时同步删除判定行；返回是否命中。
@@ -947,12 +951,33 @@ pub(super) fn save_receipt(
         "INSERT OR REPLACE INTO installer_evidence VALUES (?1,?2,?3,?4)",
         rusqlite::params![app.app_id, app.installed_at, app.install_path, receipt],
     )?;
+    if db.exec_write("INSERT OR REPLACE INTO receipt_bindings SELECT app_id,installation_id,generation FROM installation_instances WHERE app_id=?1", [&app.app_id])? != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
     Ok(())
 }
 #[cfg(any(windows, target_os = "linux"))]
 pub(super) fn receipt(db: &Database, app: &InstalledApp) -> rusqlite::Result<Option<String>> {
-    db.query_scalar_opt(
-        "SELECT receipt FROM installer_evidence WHERE app_id=?1 AND installed_at=?2 AND path=?3",
+    let raw: Option<String> = db.query_scalar_opt(
+        "SELECT receipt FROM installer_evidence WHERE app_id=?1",
+        [&app.app_id],
+    )?;
+    let Some(receipt) = raw else {
+        if db.record_exists(
+            "SELECT 1 FROM receipt_bindings WHERE app_id=?1",
+            [&app.app_id],
+        )? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        return Ok(None);
+    };
+    if !db.record_exists(
+        "SELECT 1 FROM installer_evidence JOIN receipt_bindings USING(app_id)
+         JOIN installation_instances USING(app_id,installation_id,generation)
+         WHERE app_id=?1 AND installed_at=?2 AND path=?3",
         rusqlite::params![app.app_id, app.installed_at, app.install_path],
-    )
+    )? {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(Some(receipt))
 }

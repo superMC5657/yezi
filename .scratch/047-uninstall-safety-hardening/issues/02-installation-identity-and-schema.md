@@ -1,6 +1,6 @@
 # Issue 02 · 安装实例、证据、历史持久化与 Schema 迁移
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 01
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -28,3 +28,6 @@ Blocked by: 01
 - [ ] 两个默认通道及两个显式数据目录互不污染。检验自定义同目录、路径迁移、内存降级和用户数据导出白名单。
 
 ## Comments
+
+- P2-13/P2-15：v12 事务、独立实例和世代、活动证据、稳定历史排序与坏行隔离。备份处置与用户交互由 10/12 接入，旧材料不自动获得新授权。
+- Dot Linux：`cargo test --locked -p yezi-db -p yezi-desktop --lib -- schema_migration_tests installation_identity damaged_history` 14+2 通过，包括两种 v11、失败回滚和同时间重装；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge` 5 通过。未实测断电。

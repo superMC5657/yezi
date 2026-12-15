@@ -74,19 +74,37 @@ pub struct History {
 }
 
 pub fn history(state: &dyn InstallerHost) -> crate::AppResult<Vec<History>> {
-    state
+    history_page(state, 0, 100)
+}
+
+pub fn history_page(
+    state: &dyn InstallerHost,
+    offset: u32,
+    count: u32,
+) -> crate::AppResult<Vec<History>> {
+    Ok(state
         .db()?
-        .uninstall_history()?
-        .iter()
-        .map(|s| {
-            serde_json::from_str::<History>(s)
-                .map(|mut r| {
-                    r.digest = None;
-                    r
-                })
-                .map_err(|e| e.to_string().into())
+        .installation_history_page(offset, count)?
+        .into_iter()
+        .map(|(id, json)| {
+            if let Ok(mut row) = serde_json::from_str::<History>(&json) {
+                if row.id == id {
+                    row.digest = None;
+                    return row;
+                }
+            }
+            History {
+                id,
+                app_id: String::new(),
+                name: String::new(),
+                created: 0,
+                target: String::new(),
+                backup: None,
+                status: "corrupt".into(),
+                digest: None,
+            }
         })
-        .collect()
+        .collect())
 }
 
 pub async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppResult<Outcome> {
@@ -105,5 +123,27 @@ pub async fn restore(state: &dyn InstallerHost, id: String) -> crate::AppResult<
     {
         let _ = (state, id);
         Err("仅 Windows 支持注册表恢复".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::installer::TestInstallerHost;
+
+    #[test]
+    fn damaged_history_does_not_hide_other_backups() {
+        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        let db = host.db().unwrap();
+        db.save_uninstall_history("good", "backup", r#"{"id":"good","app_id":"demo/tool","name":"Tool","created":1,"target":"key","backup":"001.reg","status":"available","digest":"private"}"#).unwrap();
+        db.save_uninstall_history("bad", "backup", "{").unwrap();
+        drop(db);
+        let rows = history(&host).unwrap();
+        assert!(rows
+            .iter()
+            .any(|r| r.id == "good" && r.backup.is_some() && r.digest.is_none()));
+        assert!(rows
+            .iter()
+            .any(|r| r.id == "bad" && r.status == "corrupt" && r.backup.is_none()));
     }
 }

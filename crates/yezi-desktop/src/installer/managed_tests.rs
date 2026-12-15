@@ -483,3 +483,32 @@ fn missing_system_entry_cannot_heal_to_a_sole_unrelated_program() {
     app.app_id = "bcuninstaller/bulk-crap-uninstaller".into();
     assert!(replacement_present(&app, &alias).unwrap());
 }
+
+#[test]
+fn installation_identity_distinguishes_reinstall_upgrade_and_rollback() {
+    let db = Database::open_in_memory().unwrap();
+    let app = sample_app("fixture/cli", "1");
+    let id = &app.app_id;
+    record_installed(&db, &app).unwrap();
+    let first = db.installation(id).unwrap();
+    record_upgrade(&db, &app).unwrap();
+    let updated = db.installation(id).unwrap();
+    assert_eq!(updated.installation_id, first.installation_id);
+    assert_eq!(updated.generation, 2);
+    assert!(db.advance_preview(&first).is_err());
+    record_installed(&db, &app).unwrap();
+    let fresh = db.installation(id).unwrap();
+    assert_ne!(fresh.installation_id, first.installation_id);
+    db.publish_inventory(std::slice::from_ref(id), &[]);
+    let revision = db.inventory_revision();
+    let rollback = db.with_immediate_transaction(|| {
+        record_installed(&db, &app)?;
+        Err::<(), _>(rusqlite::Error::InvalidQuery)
+    });
+    assert!(rollback.is_err());
+    assert_eq!(db.inventory_revision(), revision);
+    assert!(db.get_installed_app(id).unwrap().is_none());
+    assert_eq!(db.installation(id).unwrap(), fresh);
+    remove_managed(&db, id).unwrap();
+    assert!(db.installation(id).is_err());
+}

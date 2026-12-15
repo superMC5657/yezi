@@ -376,7 +376,7 @@ impl InstallEngine {
                 let mut updated = super::node_pm::upgrade_managed(ex).await?;
                 updated.install_scope = Some(early_plan.target_scope);
                 let db = state.db()?;
-                managed::record_installed(&db, &updated).map_err(|e| e.to_string())?;
+                managed::record_upgrade(&db, &updated).map_err(|e| e.to_string())?;
                 return Ok(updated);
             }
         }
@@ -653,7 +653,11 @@ impl InstallEngine {
         {
             let db = state.db()?;
             db.with_immediate_transaction(|| {
-                managed::record_installed(&db, &installed_app)?;
+                if existing.is_some() {
+                    managed::record_upgrade(&db, &installed_app)?;
+                } else {
+                    managed::record_installed(&db, &installed_app)?;
+                }
                 #[cfg(windows)]
                 managed::save_receipt(&db, &installed_app, &receipt)?;
                 #[cfg(target_os = "linux")]

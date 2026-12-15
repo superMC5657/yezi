@@ -6,7 +6,7 @@ use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
 /// Tauri v0.2.4 (`3ce119d`) schema version; unified v11 converges v9, v10-main (`install_scope`), and v10-gpui (`ui_prefs`).
 const TAURI_V0_2_4_USER_VERSION: i64 = 9;
-const GPUI_USER_VERSION: i64 = 11;
+const GPUI_USER_VERSION: i64 = 12;
 
 fn fixture_db() -> PathBuf {
     let path =
@@ -97,6 +97,7 @@ fn bootstrap(data_dir: &Path) -> Arc<CoreRuntime> {
 
 async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     assert!(table_exists(db, "installer_evidence"));
+    assert!(table_exists(db, "installation_instances"));
     assert!(table_exists(db, "uninstall_history"));
     assert!(rt.installer().uninstall_history().unwrap().is_empty());
     // 1. Installed apps
