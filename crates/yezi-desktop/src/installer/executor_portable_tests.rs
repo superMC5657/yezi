@@ -956,8 +956,8 @@ fn install_portable_binary_into_copies_cleans_name_and_upgrades_atomically() {
     );
 }
 
-// Inert, structurally valid AMD64 PE32+ with an optional private import.
-fn media_tool_pe(private_import: bool) -> Vec<u8> {
+// Inert AMD64 PE32+ with a single DLL import.
+fn media_tool_pe(import: &str) -> Vec<u8> {
     let mut image = vec![0; 0x400];
     image[..2].copy_from_slice(b"MZ");
     image[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -990,19 +990,51 @@ fn media_tool_pe(private_import: bool) -> Vec<u8> {
     ] {
         image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
-    if private_import {
-        for (offset, value) in [
-            (0x98 + 120, 0x1080u32),
-            (0x98 + 124, 40),
-            (0x280, 0x10d0),
-            (0x28c, 0x10b0),
-            (0x290, 0x10d0),
-        ] {
-            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        image[0x2b0..0x2bc].copy_from_slice(b"private.dll\0");
+    for (offset, value) in [
+        (0x98 + 120, 0x1080u32),
+        (0x98 + 124, 40),
+        (0x280, 0x10d0),
+        (0x28c, 0x10b0),
+        (0x290, 0x10d0),
+    ] {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
+    assert!(import.len() < 0x20);
+    image[0x2b0..0x2b0 + import.len()].copy_from_slice(import.as_bytes());
     image
+}
+
+#[test]
+fn single_file_pe_accepts_vc_redist_but_rejects_debug_and_lookalike_imports() {
+    use super::super::single_file::validate_binary;
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tool.exe");
+    let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    for import in [
+        "VCRUNTIME140.dll",
+        "vcruntime140_1.dll",
+        "MSVCP140.DLL",
+        "msvcp140_atomic_wait.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+    ] {
+        std::fs::write(&exe, media_tool_pe(import)).unwrap();
+        validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
+    }
+    for import in [
+        "vcruntime140d.dll",
+        "msvcp140_private.dll",
+        r"subdir\vcruntime140.dll",
+    ] {
+        std::fs::write(&exe, media_tool_pe(import)).unwrap();
+        assert!(
+            validate_binary(&exe, windows)
+                .unwrap_err()
+                .contains("非系统"),
+            "{import}"
+        );
+    }
 }
 
 #[test]
@@ -1012,7 +1044,7 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     let target = dir.path().join("media");
     let archive = dir.path().join("fixture.zip");
     let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
-    let plain = media_tool_pe(true);
+    let plain = media_tool_pe("private.dll");
     let mut installer = plain.clone();
     installer.extend_from_slice(b"NullsoftInst");
     let mut incorrect_machine = plain.clone();

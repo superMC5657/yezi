@@ -150,6 +150,25 @@ fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
     buf
 }
 
+// PE32+ import directory with one DLL descriptor and a null terminator in .text.
+fn synthetic_cli_with_import(dll: &str) -> Vec<u8> {
+    let mut image = synthetic_pe(3, &[0; 0x200]);
+    let optional = 0x80 + 24;
+    for (offset, value) in [
+        (optional + 108, 16u32),
+        (optional + 120, 0x1080),
+        (optional + 124, 40),
+        (0x280, 0x10d0),
+        (0x28c, 0x10b0),
+        (0x290, 0x10d0),
+    ] {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    assert!(dll.len() < 0x20);
+    image[0x2b0..0x2b0 + dll.len()].copy_from_slice(dll.as_bytes());
+    image
+}
+
 fn make_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
@@ -392,6 +411,86 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
     assert!(rg_exe.is_file());
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
+    use crate::services::{
+        apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, _) = setup_state(tmp.path());
+    let state = Arc::new(state);
+    let id = "acme/tool";
+    let dir = tmp.path().join("tools");
+    std::fs::create_dir(&dir).unwrap();
+    let exe = dir.join("tool.exe");
+    let image = synthetic_cli_with_import("VCRUNTIME140.dll");
+    std::fs::write(&exe, &image).unwrap();
+    let runtime = dir.join("vcruntime140.DLL");
+    std::fs::write(dir.join("msvcp140.dll"), b"not imported").unwrap();
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: id.into(),
+            app_name: "Tool".into(),
+            version: "1".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 1,
+            install_method: "system_import".into(),
+            install_scope: Some(InstallScope::ExternalInplace),
+            install_path: exe.to_string_lossy().into_owned(),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+    for action in [LifecycleAction::BindFile, LifecycleAction::AllowRemoval] {
+        let before = state.db().unwrap().installation(id).unwrap();
+        let preview = preview_action(&state, id.into(), action).await.unwrap();
+        std::fs::write(&runtime, b"app-local").unwrap();
+        let err = apply_action(&state, preview.token).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .to_ascii_lowercase()
+                .contains("vcruntime140.dll"),
+            "{err}"
+        );
+        assert!(preview_action(&state, id.into(), action).await.is_err());
+        assert_eq!(state.db().unwrap().installation(id).unwrap(), before);
+        assert_eq!(std::fs::read(&exe).unwrap(), image);
+        assert_eq!(std::fs::read(&runtime).unwrap(), b"app-local");
+        std::fs::remove_file(&runtime).unwrap();
+    }
+    let preview = preview_action(&state, id.into(), LifecycleAction::BindFile)
+        .await
+        .unwrap();
+    apply_action(&state, preview.token).await.unwrap();
+    let bound = state.db().unwrap().installation(id).unwrap();
+    assert_eq!(bound.layout, "single_file");
+    assert!(bound.removal_grant.is_none());
+
+    let grant = preview_action(&state, id.into(), LifecycleAction::AllowRemoval)
+        .await
+        .unwrap();
+    apply_action(&state, grant.token).await.unwrap();
+    let UninstallOutcome::Confirm { token, .. } =
+        uninstall_reviewed(&state, id.into(), None, false)
+            .await
+            .unwrap()
+    else {
+        panic!("external removal requires confirmation");
+    };
+    std::fs::write(&runtime, b"app-local").unwrap();
+    assert!(uninstall_reviewed(&state, id.into(), Some(token), false)
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&exe).unwrap(), image);
+    assert_eq!(std::fs::read(&runtime).unwrap(), b"app-local");
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_some());
+}
+
 #[tokio::test]
 async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
     let tmp = tempfile::tempdir().unwrap();
@@ -401,7 +500,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
     std::fs::create_dir_all(&shared_bin).unwrap();
     let jbgit_exe = shared_bin.join("jbgit.exe");
     let rg_exe = shared_bin.join("rg.exe");
-    let v1_bytes = synthetic_pe(3, b"jbgit-v1");
+    let v1_bytes = synthetic_cli_with_import("MSVCP140.dll");
     let rg_bytes = synthetic_pe(3, b"rg-sibling");
     std::fs::write(&jbgit_exe, &v1_bytes).unwrap();
     std::fs::write(&rg_exe, &rg_bytes).unwrap();
@@ -426,10 +525,11 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
     );
 
     bind_external_fixture(&state, &jbgit_exe);
-    let v2_cli = synthetic_pe(3, b"jbgit-v2-from-zip");
+    let v2_cli = synthetic_cli_with_import("VCRUNTIME140.dll");
     let zip_bytes = make_zip_bytes(&[
         ("jbgit-2.0.0/jbgit.exe", &v2_cli),
         ("jbgit-2.0.0/README.md", b"# readme"),
+        ("jbgit-2.0.0/LICENSE", b"license"),
     ]);
 
     let srv = start_mock_github(MockReleaseSpec {
@@ -451,11 +551,38 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         mode: InstallMode::Update,
     };
 
+    let original = state.db().unwrap().installation("acme/jbgit").unwrap();
+    for dll in ["msvcp140.DLL", "vcruntime140.dll"] {
+        let local = shared_bin.join(dll);
+        std::fs::write(&local, b"local runtime").unwrap();
+        let err = install_or_update_with_sources(None, &state, sources, req.clone(), win_host())
+            .await
+            .expect_err("an app-local runtime of either version precludes file-only updates");
+        assert!(
+            err.to_string()
+                .to_ascii_lowercase()
+                .contains(&dll.to_ascii_lowercase()),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v1_bytes);
+        assert_eq!(std::fs::read(&local).unwrap(), b"local runtime");
+        assert_eq!(
+            state.db().unwrap().installation("acme/jbgit").unwrap(),
+            original
+        );
+        std::fs::remove_file(local).unwrap();
+    }
     let updated = install_or_update_with_sources(None, &state, sources, req, win_host())
         .await
         .expect("single-binary extraction from ZIP into shared bin must succeed");
 
     assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2_cli);
+    assert_eq!(std::fs::read_dir(&shared_bin).unwrap().count(), 2);
+    let db = Database::open(tmp.path().join("lifecycle.db")).unwrap();
+    let current = db.installation("acme/jbgit").unwrap();
+    assert_eq!(current.generation, original.generation + 1);
+    assert_eq!(current.ownership, "external");
+    assert!(current.file_proof.unwrap().contains(&sha256_hex(&v2_cli)));
     assert!(
         !shared_bin.join("README.md").exists(),
         "README.md from ZIP must not pollute shared bin directory"
@@ -1848,7 +1975,7 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
     let shared = tmp.path().join("bin");
     std::fs::create_dir(&shared).unwrap();
     std::fs::write(shared.join("rg.exe"), b"sibling").unwrap();
-    let image = synthetic_pe(3, b"tool-v1");
+    let image = synthetic_cli_with_import("VCRUNTIME140.dll");
     let zip = make_zip_bytes(&[
         ("tools/tool.exe", &image),
         ("tools/README.md", b"readme"),

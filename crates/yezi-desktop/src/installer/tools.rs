@@ -95,7 +95,10 @@ fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
         }
     }
     protected::owned(state, &app.app_id, path)?;
-    single_file::validate_binary(path, yezi_assets::TargetHost::current())?;
+    let inspection = single_file::validate_binary(path, yezi_assets::TargetHost::current())?;
+    if app.install_scope == Some(InstallScope::ExternalInplace) {
+        inspection.reject_local_runtime(path)?;
+    }
     if single_file::proof(path)? != proof {
         return Err("文件已变化".into());
     }
