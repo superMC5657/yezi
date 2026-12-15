@@ -136,6 +136,7 @@ pub(super) fn make_test_core(
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = bootstrap_core(&tokio, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
     (tokio, core)
 }
 

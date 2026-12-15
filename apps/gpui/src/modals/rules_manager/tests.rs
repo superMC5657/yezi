@@ -87,6 +87,7 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
             register_protocol: false,
         })
         .unwrap();
+        crate::test_support::use_offline_catalog_fixture(&rt);
         // 先保证内置回退目录已水合进 SQLite，再标记隐藏
         let _ = rt.catalog().search_apps("", None, None).await;
         rt.updates().set_app_hidden(seed_app, true).unwrap();

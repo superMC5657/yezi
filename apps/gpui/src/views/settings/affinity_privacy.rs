@@ -808,6 +808,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
         core.social()
             .save_interest_seeds(vec!["dev".to_string(), "games".to_string()])
             .unwrap();

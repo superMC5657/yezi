@@ -1177,6 +1177,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let core = bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
 
         let (store, titlebar, handle) = cx.update(|cx| {
             gpui_component::init(cx);
@@ -1400,6 +1401,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let core = bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
 
         let (store, titlebar, handle) = cx.update(|cx| {
             gpui_component::init(cx);

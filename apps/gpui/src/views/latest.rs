@@ -712,6 +712,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
 
         // Populate core catalog with items dated in the 7d/30d window
         let now_ymd = yezi_core::date_utils::format_epoch_secs_ymd(
