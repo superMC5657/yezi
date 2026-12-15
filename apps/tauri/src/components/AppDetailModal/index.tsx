@@ -127,7 +127,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         downloaded_bytes: activeDownloadTask.downloadedBytes,
         total_bytes: activeDownloadTask.totalBytes,
         speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
-        state: activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
+        state: activeDownloadTask.isTampered ? 'tampered'
+          : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
         message: activeDownloadTask.message,
         file_name: activeDownloadTask.assetName,
       };

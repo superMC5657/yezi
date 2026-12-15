@@ -308,10 +308,14 @@ impl DownloadStore {
             return;
         };
         let item = &mut self.tasks[idx];
-        item.status = DownloadTaskStatus::Cancelled;
+        if item.last_core_state == Some(DownloadState::Tampered) {
+            item.status = DownloadTaskStatus::Error;
+        } else {
+            item.status = DownloadTaskStatus::Cancelled;
+            item.message = None;
+        }
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
-        item.message = None;
         item.finished_at_ms = Some(now_millis());
         item.command_finished = true;
     }
@@ -334,7 +338,9 @@ impl DownloadStore {
         item.status = DownloadTaskStatus::Error;
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
-        item.message = Some(message.into());
+        if item.last_core_state != Some(DownloadState::Tampered) || item.message.is_none() {
+            item.message = Some(message.into());
+        }
         item.finished_at_ms = Some(now_millis());
         item.command_finished = true;
         TaskFailureOutcome::Error
@@ -398,6 +404,9 @@ impl DownloadStore {
         };
         let item = &mut self.tasks[idx];
 
+        if item.last_core_state == Some(DownloadState::Tampered) {
+            return None;
+        }
         if covered || item.command_finished {
             return item
                 .merge_late_metadata(payload)
@@ -415,6 +424,10 @@ impl DownloadStore {
         // Direct transfer errors can be followed by a mirror attempt. Do
         // not enable retry/dismiss before the owning command has settled.
         if item.attempt_id.is_some() && payload.state.is_terminal() {
+            if payload.state == DownloadState::Tampered {
+                item.is_cancelling = false;
+                item.message.clone_from(&payload.message);
+            }
             if payload.state.is_completed() {
                 item.verified = Some(payload.state == DownloadState::Verified);
                 item.downloaded_bytes = payload.downloaded_bytes;
@@ -661,6 +674,29 @@ mod lifecycle_tests {
         p.attempt_id = Some(second);
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert!(ds.get(id).is_none());
+    }
+
+    #[test]
+    fn tampered_download_keeps_security_message_across_cancel_and_receipt() {
+        let id = "acme/tool";
+        let mut ds = DownloadStore::new();
+        for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
+            let attempt = ds.begin_command(id, mode, None, None, DownloadTaskMeta::default());
+            ds.set_cancelling(id, true);
+            let mut p = progress(id, DownloadState::Tampered);
+            p.attempt_id = Some(attempt);
+            p.message = Some("SHA-256 mismatch".into());
+            ds.apply_progress(&p, DownloadTaskMeta::default());
+            p.state = DownloadState::Cancelled;
+            ds.apply_progress(&p, DownloadTaskMeta::default());
+            assert_eq!(ds.active_count(), 1);
+            ds.mark_error(id, "failed");
+            let task = ds.get(id).unwrap();
+            assert_eq!(task.status, DownloadTaskStatus::Error);
+            assert_eq!(task.last_core_state, Some(DownloadState::Tampered));
+            assert_eq!(task.message.as_deref(), Some("SHA-256 mismatch"));
+            assert!(!task.is_cancelling);
+        }
     }
 
     #[test]

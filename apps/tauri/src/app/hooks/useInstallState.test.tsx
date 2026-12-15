@@ -569,6 +569,34 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.installedApps).toHaveLength(1);
   });
 
+  it('校验失败优先于取消，校验值中的 1602 不是系统安装取消码', async () => {
+    const { rendered, deps } = renderInstall();
+    let reject!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    mocks.cancelDownload.mockResolvedValueOnce(true);
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.handleInstallApp('acme/tool'); });
+    await act(async () => { await rendered.result.current.handleCancelDownload('acme/tool'); });
+    const message = 'SHA-256 mismatch: a1602b';
+    const frame: DownloadProgressPayload = {
+      task_id: 'acme/tool', downloaded_bytes: 100, total_bytes: 100,
+      speed_bytes_per_sec: 0, state: 'tampered', message,
+    };
+    act(() => {
+      mocks.progressCb?.(frame);
+      mocks.progressCb?.({ ...frame, state: 'cancelled', message: undefined });
+    });
+    await act(async () => {
+      reject(message);
+      await expect(pending).rejects.toBe(message);
+    });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+      status: 'error', isTampered: true, isCancelling: false, message,
+    });
+    expect(rendered.result.current.installedApps).toEqual([]);
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_failed'), 'error');
+  });
+
   it('download_only 完成后保留 completed 状态与文件路径', async () => {
     const { rendered } = renderInstall();
     const res: DownloadAssetResult = {

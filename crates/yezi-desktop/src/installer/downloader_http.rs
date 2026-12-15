@@ -301,13 +301,36 @@ pub struct DownloadRequest<'a> {
     pub custom_download_dir: Option<&'a Path>,
 }
 
+/// Only a transfer failure can enter the mirror retry path. Keep the
+/// verdict typed until cancellation and fallback have been resolved.
+#[derive(Debug)]
+pub(crate) enum DownloadFailure {
+    Failed(String),
+    Cancelled(String),
+    Tampered(String),
+}
+
+impl DownloadFailure {
+    pub(super) fn message(self) -> String {
+        match self {
+            Self::Failed(msg) | Self::Cancelled(msg) | Self::Tampered(msg) => msg,
+        }
+    }
+}
+
+impl From<String> for DownloadFailure {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 async fn download_with_event_hub(
     hub: Option<&yezi_net::events::EventHub>,
     registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     install_after_download: bool,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, String), DownloadFailure> {
     let task_id = req.task_id;
     let asset_name = req.asset_name;
     download_with_progress_inner(
@@ -358,7 +381,9 @@ pub async fn download_with_progress(
     hub: &yezi_net::events::EventHub,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, None, false).await
+    download_with_event_hub(Some(hub), None, req, None, false)
+        .await
+        .map_err(DownloadFailure::message)
 }
 
 /// 支持协同取消的下载通道（供服务层登记句柄后调用）。
@@ -367,7 +392,9 @@ pub async fn download_with_progress_cancellable(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, Some(cancel_rx), false).await
+    download_with_event_hub(Some(hub), None, req, Some(cancel_rx), false)
+        .await
+        .map_err(DownloadFailure::message)
 }
 
 /// 支持协同取消与 [`DownloadRegistry::snapshot`] 同步追踪的下载通道。
@@ -377,7 +404,9 @@ pub async fn download_with_progress_tracked(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx), false).await
+    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx), false)
+        .await
+        .map_err(DownloadFailure::message)
 }
 
 /// 支持可选 [`EventHub`] 与 [`DownloadRegistry`] 的下载入口（供 `InstallEngine` 与无事件测试共用）。
@@ -387,7 +416,7 @@ pub(crate) async fn download_with_progress_opt(
     req: DownloadRequest<'_>,
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     install_after_download: bool,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, String), DownloadFailure> {
     download_with_event_hub(hub, registry, req, cancel_rx, install_after_download).await
 }
 
@@ -396,7 +425,9 @@ async fn download_with_progress_core(
     req: DownloadRequest<'_>,
     emit: impl FnMut(u64, u64, u64, yezi_model::models::DownloadState, Option<String>),
 ) -> Result<(PathBuf, String), String> {
-    download_with_progress_inner(req, None, emit).await
+    download_with_progress_inner(req, None, emit)
+        .await
+        .map_err(DownloadFailure::message)
 }
 
 fn cancelled_download_err(
@@ -404,7 +435,7 @@ fn cancelled_download_err(
     downloaded: u64,
     total_bytes: u64,
     emit: &mut impl FnMut(u64, u64, u64, yezi_model::models::DownloadState, Option<String>),
-) -> String {
+) -> DownloadFailure {
     let msg = "下载已取消".to_string();
     let mut ev = meta.wide_event("cancelled", true);
     ev.field("host", meta.dl_host)
@@ -418,14 +449,14 @@ fn cancelled_download_err(
         yezi_model::models::DownloadState::Cancelled,
         Some(msg.clone()),
     );
-    format!("{DOWNLOAD_CANCELLED_MARKER} {msg}")
+    DownloadFailure::Cancelled(format!("{DOWNLOAD_CANCELLED_MARKER} {msg}"))
 }
 
 async fn download_with_progress_inner(
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
     mut emit: impl FnMut(u64, u64, u64, yezi_model::models::DownloadState, Option<String>),
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, String), DownloadFailure> {
     let DownloadRequest {
         task_id,
         download_url,
@@ -513,7 +544,8 @@ async fn download_with_progress_inner(
                             size: local_len,
                             expected: expected_sha256,
                         }
-                        .finish_with(&mut emit);
+                        .finish_with(&mut emit)
+                        .map_err(DownloadFailure::Failed);
                     }
                 }
             }
@@ -547,7 +579,7 @@ async fn download_with_progress_inner(
                     yezi_model::models::DownloadState::Error,
                     Some(err_msg.clone()),
                 );
-                return Err(err_msg);
+                return Err(err_msg.into());
             }
             r
         }
@@ -563,7 +595,7 @@ async fn download_with_progress_inner(
                 yezi_model::models::DownloadState::Error,
                 Some(err_msg.clone()),
             );
-            return Err(err_msg);
+            return Err(err_msg.into());
         }
     };
 
@@ -638,7 +670,7 @@ async fn download_with_progress_inner(
                 yezi_model::models::DownloadState::Error,
                 Some(err_msg.clone()),
             );
-            return Err(err_msg);
+            return Err(err_msg.into());
         }
         Err(PersistError::Stream { downloaded, source }) => {
             let reason = http_err_reason(&source);
@@ -651,7 +683,7 @@ async fn download_with_progress_inner(
                 yezi_model::models::DownloadState::Error,
                 Some(err_msg.clone()),
             );
-            return Err(err_msg);
+            return Err(err_msg.into());
         }
         Err(PersistError::Timeout { downloaded }) => {
             let err_msg = format!(
@@ -666,7 +698,7 @@ async fn download_with_progress_inner(
                 yezi_model::models::DownloadState::Error,
                 Some(err_msg.clone()),
             );
-            return Err(err_msg);
+            return Err(err_msg.into());
         }
         Err(PersistError::Write {
             downloaded,
@@ -681,27 +713,28 @@ async fn download_with_progress_inner(
                 yezi_model::models::DownloadState::Error,
                 Some(err_msg.clone()),
             );
-            return Err(err_msg);
+            return Err(err_msg.into());
         }
         Err(PersistError::Tampered {
             downloaded,
             expected,
             actual,
         }) => {
+            let message = format!(
+                "安全拦截：SHA-256 完整性校验不符！官方校验值: {}，实际下载文件: {}。已阻止潜在篡改软件的安装执行。",
+                expected, actual
+            );
             emit(
                 downloaded,
                 downloaded,
                 0,
                 yezi_model::models::DownloadState::Tampered,
-                Some(format!("哈希不符！期望: {}, 实际: {}", expected, actual)),
+                Some(message.clone()),
             );
             let mut ev = trace_meta.wide_event("verify failed", true);
             ev.dev("host", &dl_host);
             ev.error();
-            return Err(format!(
-                "安全拦截：SHA-256 完整性校验不符！官方校验值: {}，实际下载文件: {}。已阻止潜在篡改软件的安装执行。",
-                expected, actual
-            ));
+            return Err(DownloadFailure::Tampered(message));
         }
     };
 
@@ -738,7 +771,7 @@ async fn download_with_progress_inner(
             yezi_model::models::DownloadState::Error,
             Some(err_msg.clone()),
         );
-        return Err(err_msg);
+        return Err(err_msg.into());
     }
 
     let (verified_state, verified_msg) = verify_terminal_state(expected_sha256, &actual_hash);
@@ -1142,7 +1175,10 @@ mod tests {
         .await
         .expect_err("cancelled download must return Err");
 
-        assert!(err.starts_with(super::DOWNLOAD_CANCELLED_MARKER), "{err}");
+        assert!(
+            matches!(err, super::DownloadFailure::Cancelled(ref msg) if msg.starts_with(super::DOWNLOAD_CANCELLED_MARKER)),
+            "{err:?}"
+        );
         assert_eq!(statuses.last().map(String::as_str), Some("cancelled"));
         let remaining: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert!(remaining.is_empty(), "cancelled download must delete .tmp");

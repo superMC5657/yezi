@@ -123,7 +123,7 @@ export function isCancelledDownloadError(err: unknown): boolean {
     errStr.includes(DOWNLOAD_CANCELLED_MARKER) ||
     errStr.includes('取消') ||
     errStr.includes('中止') ||
-    errStr.includes('1602')
+    /\b1602\b/.test(errStr)
   );
 }
 

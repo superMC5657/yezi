@@ -133,11 +133,11 @@ export function useDownloadTasks({
         cur
           ? {
               ...cur,
-              status: 'cancelled',
+              status: cur.isTampered ? 'error' : 'cancelled',
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
-              message: undefined,
+              message: cur.isTampered ? cur.message : undefined,
               finishedAt: Date.now(),
             }
           : null,
@@ -156,7 +156,7 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
-              message,
+              message: cur.isTampered ? cur.message || message : message,
               finishedAt: Date.now(),
             }
           : null,
@@ -175,8 +175,20 @@ export function useDownloadTasks({
       upsertTask(key, (cur) => {
         // Only beginDownloadTask may open a task. A mirror attempt may fail
         // before fallback, and native events can outlive their invoke result.
-        if (!cur || cur.finishedAt !== undefined) return cur ?? null;
+        if (!cur || cur.finishedAt !== undefined || cur.isTampered) return cur ?? null;
         const assetName = payload.file_name || cur.assetName;
+        if (payload.state === 'tampered') {
+          // Retain the security verdict without enabling retry before invoke settles.
+          return {
+            ...cur,
+            assetName,
+            isTampered: true,
+            isCancelling: false,
+            isVerifying: false,
+            speedBytesPerSec: 0,
+            message: payload.message,
+          };
+        }
         if (payload.state === 'installing') {
           return {
             ...cur,
@@ -231,7 +243,7 @@ export function useDownloadTasks({
       const key = normalizeId(id);
       if (!key) return;
       const cur = downloadTasksRef.current.find((item) => item.appId === key);
-      if (!cur || cur.status !== 'downloading' || cur.isCancelling) return;
+      if (!cur || cur.status !== 'downloading' || cur.isCancelling || cur.isTampered) return;
       upsertTask(key, (item) => (item ? { ...item, isCancelling: true } : null));
       const resetCancelling = () => {
         upsertTask(key, (item) =>
