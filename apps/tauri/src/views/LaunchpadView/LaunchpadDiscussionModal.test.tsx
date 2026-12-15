@@ -121,6 +121,11 @@ function makeActions() {
   return {
     isStarring: () => false,
     isUpvoting: () => false,
+    pendingDiscussion: () => undefined,
+    beginDiscussionWrite: (e: LaunchpadEntry) => (patch?: DiscussionStatePatch) => {
+      if (patch) patchDiscussionState(e.summary.id, patch);
+      return true;
+    },
     toggleStar: vi.fn(async (_e: LaunchpadEntry) => {}),
     upvote: vi.fn(async (e: LaunchpadEntry, opts?: UpvoteOptions) => {
       const res = await api.toggleLaunchpadUpvote({
@@ -240,6 +245,7 @@ describe('LaunchpadDiscussionModal', () => {
 
     fireEvent.click(screen.getByTestId('launchpad-discussion-upvote'));
     expect(api.toggleLaunchpadUpvote).not.toHaveBeenCalled();
+    expect(bar.classList.contains('nudged')).toBe(true);
 
     fireEvent.click(within(bar).getByRole('button', { name: '前往登录' }));
     expect(props.onClose).toHaveBeenCalled();

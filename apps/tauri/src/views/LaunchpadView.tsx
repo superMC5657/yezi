@@ -372,6 +372,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       {discussionEntry && (
         <React.Suspense fallback={null}>
           <LaunchpadDiscussionModal
+            key={`${authKey}:${discussionEntry.summary.id}:${discussionEntry.discussion_repo}#${discussionEntry.discussion_number}`}
             entry={discussionEntry}
             oauthUser={oauthUser}
             actions={launchpad}

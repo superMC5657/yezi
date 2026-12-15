@@ -237,3 +237,28 @@ describe('useLaunchpadFeed', () => {
     expect(applyDiscussionPatch(a, { viewerHasUpvoted: true }, false).viewer_has_upvoted).toBe(false);
   });
 });
+
+it('同应用改绑讨论后旧回执、重复完成都不能污染新主题；失败也解除等待', async () => {
+  const first = entry('acme/a');
+  const next = entry('acme/a', { discussion_number: 9, discussion_node_id: 'D_9' });
+  api.getLaunchpadFeed.mockResolvedValueOnce(feedOf([first])).mockResolvedValueOnce(feedOf([next]));
+  api.syncLaunchpadDiscussions.mockResolvedValue([]);
+  const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey: '1:me', onRequireLogin: vi.fn() }));
+  await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+  const old = result.current.beginDiscussionWrite(first, 'post')!;
+  const wait = result.current.pendingDiscussion(first);
+  expect(wait).toBeDefined();
+  expect(result.current.pendingDiscussion(next)).toBeUndefined();
+  act(() => result.current.load(true));
+  await waitFor(() => expect(result.current.allEntries[0].discussion_number).toBe(9));
+  await act(async () => {
+    old({ commentsCount: 93 });
+    expect(old({ commentsCount: 94 })).toBe(false);
+    await wait;
+  });
+  expect(result.current.allEntries[0].discussion_comments_count).toBe(2);
+  api.toggleLaunchpadUpvote.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => { await result.current.upvote(next); });
+  expect(result.current.pendingDiscussion(next)).toBeUndefined();
+  expect(result.current.isUpvoting(next.summary.id)).toBe(false);
+});

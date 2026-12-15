@@ -107,7 +107,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
 
   const nudgeLogin = () => {
     setLoginNudge(true);
-    notifyToast(t('launchpad.login_required'), 'info');
+    if (detail?.locked) notifyToast(t('launchpad.login_required'), 'info');
   };
 
   const handleUpvote = () => {
@@ -182,7 +182,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
   const renderReactions = (subjectId: string, groups: LaunchpadReactionGroup[] | undefined) => {
     const visible = (groups ?? []).filter((g) => g.count > 0);
     const pickerOpen = openReactionFor === subjectId;
-    const busy = reactingSubjects.has(subjectId);
+    const busy = reactingSubjects.has(subjectId) || (detail?.id === subjectId && upvoting);
     const locked = Boolean(detail?.locked);
     if (locked && visible.length === 0) return null;
     return (
@@ -455,7 +455,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
             className={`launchpad-vote-box${upvoted ? ' active' : ''}`}
             data-testid="launchpad-discussion-upvote"
             aria-pressed={upvoted}
-            disabled={upvoting}
+            disabled={loading || refreshing || upvoting}
             title={upvoteLabel}
             aria-label={upvoteLabel}
             onClick={handleUpvote}
@@ -538,7 +538,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
       <footer className="launchpad-dm-footer">
         {detail?.locked ? (
           <p className="launchpad-modal-muted">{t('launchpad.locked_notice')}</p>
-        ) : canWrite ? (
+        ) : loading && loggedIn ? null : canWrite ? (
           <DiscussionComposer
             draft={draft}
             onDraftChange={setDraft}
