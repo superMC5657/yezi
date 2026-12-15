@@ -752,6 +752,10 @@ impl InstallEngine {
                 } else {
                     ShortcutPolicy::Never
                 };
+                let policy = portable::StagingPolicy {
+                    os: env.host.os,
+                    shortcuts: policy,
+                };
                 let final_path = super::run_blocking(move || -> Result<String, String> {
                     let label = portable::portable_shortcut_label(Some(&name), &id);
                     let entry = match kind {

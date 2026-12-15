@@ -345,7 +345,38 @@ pub(super) fn is_program_candidate(name: &str, id: &str, file: &str) -> bool {
 }
 
 pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Option<PathBuf>> {
-    use yezi_scanner::{AppScanner, ScanConfig};
+    program_entry_for(path, name, id, yezi_assets::TargetHost::current().os)
+}
+
+/// Only executable entries are eligible for a directory match. On Windows,
+/// a same-stem marker without an executable suffix is not a program.
+pub(super) fn executable_entry(path: &Path, os: yezi_assets::DetectedOs) -> bool {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return true;
+    }
+    if os == yezi_assets::DetectedOs::Windows {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        yezi_scanner::AppScanner::has_exec_permission(path)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+pub(super) fn program_entry_for(
+    path: &Path,
+    name: &str,
+    id: &str,
+    os: yezi_assets::DetectedOs,
+) -> io::Result<Option<PathBuf>> {
+    use yezi_scanner::ScanConfig;
     let meta = match path.metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -417,10 +448,7 @@ pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Opt
             }
             let p = entry.path();
             if p.try_exists()? {
-                #[cfg(unix)]
-                if !AppScanner::has_exec_permission(&p)
-                    && !file.to_ascii_lowercase().ends_with(".exe")
-                {
+                if !executable_entry(&p, os) {
                     continue;
                 }
                 if target || tracked {

@@ -530,12 +530,27 @@ pub fn install_portable_zip_with_name(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StagingPolicy {
+    pub os: yezi_assets::DetectedOs,
+    pub shortcuts: ShortcutPolicy,
+}
+
+impl From<ShortcutPolicy> for StagingPolicy {
+    fn from(shortcuts: ShortcutPolicy) -> Self {
+        Self {
+            os: yezi_assets::TargetHost::current().os,
+            shortcuts,
+        }
+    }
+}
+
 /// 仅单文件复制可直接指定入口。归档必须通过新清单和暂存目录独立确认主程序。
 fn commit_portable_staging<F>(
     app_dir: &Path,
     shortcut_label: &str,
     app_id: &str,
-    shortcut_policy: ShortcutPolicy,
+    policy: StagingPolicy,
     populate: F,
 ) -> Result<PathBuf, String>
 where
@@ -561,11 +576,20 @@ where
     #[cfg(target_os = "windows")]
     let is_archive = copied_binary.is_none();
     let staged_entry = match copied_binary {
-        Some(file) => file,
-        None => super::managed::program_entry(&promote_dir, shortcut_label, app_id)
+        Some(file) if super::managed::executable_entry(&file, policy.os) => file,
+        Some(_) => return Err("便携程序入口不适用于目标平台".to_string()),
+        None => super::managed::program_entry_for(&promote_dir, shortcut_label, app_id, policy.os)
             .map_err(|err| format!("无法检查便携包主程序：{err}"))?
             .ok_or("便携包中未找到可确认的主程序，未安装或替换现有应用")?,
     };
+    if staged_entry
+        .metadata()
+        .map_err(|err| err.to_string())?
+        .len()
+        == 0
+    {
+        return Err("便携包主程序为空，未安装或替换现有应用".to_string());
+    }
     let relative = staged_entry
         .strip_prefix(&promote_dir)
         .map_err(|_| "便携程序入口不在暂存目录内")?;
@@ -586,7 +610,7 @@ where
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     {
         let exe = &main_exe;
-        match shortcut_policy {
+        match policy.shortcuts {
             ShortcutPolicy::CreateIfMissing => {
                 crate::installer::paths::create_desktop_shortcut(shortcut_label, exe);
             }
@@ -600,7 +624,7 @@ where
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = shortcut_policy;
+    let _ = policy.shortcuts;
 
     Ok(main_exe)
 }
@@ -612,7 +636,7 @@ pub(super) fn install_portable_archive_entry(
     app_id: &str,
     app_dir: &Path,
     limits: ExtractLimits,
-    policy: ShortcutPolicy,
+    policy: StagingPolicy,
 ) -> Result<PathBuf, String> {
     commit_portable_staging(app_dir, shortcut_label, app_id, policy, |stage| {
         let dir = unpack_archive_with_limits(archive, kind, stage, limits)?;
@@ -652,7 +676,7 @@ pub fn install_portable_zip_into_with_policy(
         app_id,
         app_dir,
         limits,
-        shortcut_policy,
+        shortcut_policy.into(),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已解压至便携目录: {app_dir:?}"
@@ -941,7 +965,7 @@ pub fn install_portable_tarball_into_with_policy(
         app_id,
         app_dir,
         limits,
-        shortcut_policy,
+        shortcut_policy.into(),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已解压至便携目录: {app_dir:?}"
@@ -993,7 +1017,7 @@ pub fn install_portable_binary_into_with_policy(
         shortcut_label,
         app_id,
         app_dir,
-        shortcut_policy,
+        shortcut_policy.into(),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已安装单文件便携程序至: {app_dir:?}"
@@ -1005,7 +1029,7 @@ pub(super) fn install_portable_binary_entry(
     shortcut_label: &str,
     app_id: &str,
     app_dir: &Path,
-    shortcut_policy: ShortcutPolicy,
+    shortcut_policy: StagingPolicy,
 ) -> Result<PathBuf, String> {
     if !installer_path.is_file() {
         return Err(format!(
