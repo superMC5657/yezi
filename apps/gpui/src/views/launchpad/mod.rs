@@ -157,6 +157,15 @@ impl LaunchpadView {
         });
         // 登录态变化后 viewer 的 Star/顶帖状态随之改变，需强刷清单与讨论脉冲。
         let event_sub = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
+            if let AppEvent::RepositoryStar {
+                app_id,
+                starred,
+                stars,
+            } = event
+            {
+                this.state.apply_star(app_id, *starred, *stars);
+                cx.notify();
+            }
             if matches!(event, AppEvent::OAuthChanged) && this.initial_load_started {
                 this.state.reset_viewer();
                 this.load_feed(true, cx);
@@ -385,6 +394,35 @@ impl LaunchpadView {
         self.state.entry(app_id)
     }
 
+    pub(crate) fn update_discussion(
+        &mut self,
+        repo: &str,
+        number: u64,
+        votes: Option<(bool, u64)>,
+        comments: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.apply_discussion(repo, number, votes, comments);
+        cx.notify();
+    }
+
+    pub(crate) fn accept_star(
+        &mut self,
+        id: &str,
+        login: Option<&str>,
+        state: yezi_core::services::RepositoryStar,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_store.read(cx).library.active_login() == login && !self.state.star_pending(id) {
+            self.state.apply_star(id, state.starred, state.stars);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn upvote_busy(&self, app_id: &str) -> bool {
+        self.state.upvote_pending(app_id)
+    }
+
     pub(crate) fn star_busy(&self, app_id: &str) -> bool {
         self.state.refreshing || self.state.star_pending(app_id)
     }
@@ -410,8 +448,7 @@ impl LaunchpadView {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
             return;
         };
-        let Some((prev_starred, prev_stars, ver)) = self.state.optimistic_toggle_star(app_id)
-        else {
+        let Some((prev_starred, ver)) = self.state.begin_star(app_id) else {
             return;
         };
         cx.notify();
@@ -421,36 +458,24 @@ impl LaunchpadView {
         spawn_core(
             cx,
             async move {
-                if prev_starred {
-                    core.oauth()
-                        .unstar_app(&target_async)
-                        .await
-                        .map(|_| None::<String>)
-                } else {
-                    core.oauth()
-                        .star_app(&target_async)
-                        .await
-                        .map(|outcome| outcome.warning)
-                }
+                core.oauth()
+                    .repository_star(&target_async, Some(!prev_starred))
+                    .await
             },
             move |this, res, cx| {
-                if res.is_ok() && !this.state.finish_star(&target_id, ver) {
+                if !this.state.finish_star(&target_id, ver) {
                     return;
                 }
                 match res {
-                    Ok(Some(warning)) => {
-                        this.app_store.update(cx, |s, cx| {
-                            s.emit_toast(warning, NoticeTone::Warning, cx);
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        if !this
-                            .state
-                            .rollback_star(&target_id, ver, prev_starred, prev_stars)
-                        {
-                            return;
+                    Ok(snapshot) => {
+                        this.state
+                            .apply_star(&target_id, snapshot.starred, snapshot.stars);
+                        if let Some(warning) = snapshot.warning {
+                            this.app_store
+                                .update(cx, |s, cx| s.emit_toast(warning, NoticeTone::Warning, cx));
                         }
+                    }
+                    Err(err) => {
                         let msg = t_args(
                             locale,
                             "launchpad.star_failed",
@@ -477,15 +502,15 @@ impl LaunchpadView {
         let repo = entry.discussion_repo.clone();
         let number = entry.discussion_number;
         let node_id = entry.discussion_node_id.clone();
-        let Some((prev_upvoted, prev_upvotes, ver)) = self.state.optimistic_toggle_upvote(app_id)
-        else {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
+            return;
+        };
+        let Some((prev_upvoted, ver)) = self.state.begin_vote(app_id) else {
             return;
         };
         cx.notify();
 
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
-            return;
-        };
+        let coord = (repo.clone(), number);
         let target_id = app_id.to_string();
         let locale = self.app_store.read(cx).library.settings.language;
         spawn_core(
@@ -496,18 +521,19 @@ impl LaunchpadView {
                     .await
             },
             move |this, res, cx| {
+                if !this.state.finish_vote(&target_id, ver) {
+                    return;
+                }
                 match res {
                     Ok(result) => {
-                        this.state.commit_upvote_result(
-                            &target_id,
-                            ver,
-                            result.viewer_has_upvoted,
-                            result.upvote_count,
+                        this.state.apply_discussion(
+                            &coord.0,
+                            coord.1,
+                            Some((result.viewer_has_upvoted, result.upvote_count)),
+                            None,
                         );
                     }
                     Err(err) => {
-                        this.state
-                            .rollback_upvote(&target_id, ver, prev_upvoted, prev_upvotes);
                         let msg = t_args(
                             locale,
                             "launchpad.upvote_failed",
@@ -1326,16 +1352,15 @@ pub(crate) mod tests {
         else {
             panic!("expected a discussion with a shared feed");
         };
-        let (previous, stars, version) =
-            view.update(cx, |v, _| v.state.optimistic_toggle_star(&id).unwrap());
+        let (previous, version) = view.update(cx, |v, _| v.state.begin_star(&id).unwrap());
         source.upgrade().unwrap().read_with(cx, |v, _| {
             let entry = v.discussion_entry(&id).unwrap();
-            assert!(entry.viewer_has_starred && v.star_busy(&id));
-            assert_eq!(entry.summary.core.stars, stars + 1);
+            assert_eq!(entry.viewer_has_starred, previous);
+            assert!(v.star_busy(&id));
         });
         store.update(cx, |s, cx| s.close_top_modal(cx));
         view.update(cx, |v, cx| {
-            assert!(v.state.rollback_star(&id, version, previous, stars));
+            assert!(v.state.finish_star(&id, version));
             assert!(!v.star_busy(&id));
             v.handle_toggle_star("alice/tool-one", cx);
         });

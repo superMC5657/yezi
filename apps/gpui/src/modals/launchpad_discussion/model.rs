@@ -80,12 +80,14 @@ pub(super) fn insert_created_comment(
     parent_id: Option<&str>,
     created: LaunchpadDiscussionComment,
 ) {
+    detail.comments_total = created
+        .comments_total
+        .unwrap_or_else(|| detail.comments_total.saturating_add(1));
     let parent = parent_id.and_then(|pid| detail.comments.iter_mut().find(|c| c.id == pid));
     match parent {
         Some(p) => p.replies.push(created),
         None => detail.comments.push(created),
     }
-    detail.comments_total += 1;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

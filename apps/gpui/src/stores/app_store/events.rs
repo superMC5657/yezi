@@ -217,7 +217,7 @@ impl AppStore {
             AppEvent::CatalogSynced => {
                 self.reload_catalog_and_custom(cx);
             }
-            AppEvent::AffinityUpdated => {}
+            AppEvent::AffinityUpdated | AppEvent::RepositoryStar { .. } => {}
             AppEvent::ViewNearBottom { .. } => {}
         }
         let notify = !matches!(
