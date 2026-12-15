@@ -235,11 +235,14 @@ pub async fn sync_discussions(
         let fetched = fetched
             .into_iter()
             .filter(|f| {
-                request.current(&f.target.id)
-                    && request.current(&super::social::thread_key(
+                request.accept_pulse(
+                    &f.target.id,
+                    &super::social::thread_key(
                         &f.target.discussion_repo,
                         f.target.discussion_number,
-                    ))
+                    ),
+                    f.viewer_has_starred,
+                )
             })
             .collect::<Vec<_>>();
         persist_pulse(db, catalog, &fetched, &raw_by_id, logged_in, now);

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { discussionKey, useDiscussionWrites } from './useDiscussionWrites';
-import { acceptRepositoryStarPulse, repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
+import { beginRepositoryStarPulse, repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
 import { zlogWarn } from '../../lib/z-log';
@@ -181,6 +181,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
           return { ...res, spotlight: res.spotlight.map(preserve), items: res.items.map(preserve) };
         });
         if (res.spotlight.length + res.items.length === 0) return;
+        const acceptStar = beginRepositoryStarPulse(authKey);
         void tauriApi
           .syncLaunchpadDiscussions(forceRefresh)
           .then((pulses) => {
@@ -192,7 +193,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
             for (const p of pulses) {
               const key = p.id.toLowerCase();
               if (!ids.has(key) || mutationVerRef.current.get(key) !== snapVer.get(key)) continue;
-              byId.set(key, acceptRepositoryStarPulse(authKey, p)
+              byId.set(key, acceptStar(p)
                 ? p : { ...p, stars: null, viewer_has_starred: null });
             }
             const merge = (list: LaunchpadEntry[]) =>

@@ -288,6 +288,7 @@ impl LaunchpadView {
             return;
         };
         let captured_versions = self.state.capture_mutation_versions();
+        let watermark = self.app_store.read(cx).repository_star_watermark();
         spawn_core(
             cx,
             async move {
@@ -297,7 +298,7 @@ impl LaunchpadView {
             },
             move |this, res, cx| {
                 if let Ok(pulses) = res {
-                    this.apply_discussion_pulse(gen, &pulses, &captured_versions, cx);
+                    this.apply_discussion_pulse(gen, &pulses, &captured_versions, watermark, cx);
                 }
             },
         )
@@ -309,12 +310,13 @@ impl LaunchpadView {
         gen: u64,
         pulses: &[yezi_core::launchpad::LaunchpadPulseItem],
         versions: &HashMap<String, u64>,
+        watermark: u64,
         cx: &mut Context<Self>,
     ) {
         let changed = self.app_store.update(cx, |store, cx| {
             self.state
                 .apply_pulse_items(gen, pulses, versions, |pulse| {
-                    store.accept_repository_star_pulse(pulse, cx)
+                    store.accept_repository_star_pulse(pulse, watermark, cx)
                 })
         });
         if changed {
