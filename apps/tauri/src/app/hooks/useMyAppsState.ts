@@ -183,7 +183,7 @@ export function useMyAppsState({
     [countInputsRef],
   );
 
-  // 先发布本地列表，再按本次盘点结果联网；旧扫描、失败或卸载打断时不发请求。
+  // 先发布本地列表，再按本次盘点结果联网；以最近一次有效盘点为准。
   const { handleCheckUpdates } = updatesDomain;
   const checkingRef = useRef(false);
   const [checkingLocal, setCheckingLocal] = useState(false);

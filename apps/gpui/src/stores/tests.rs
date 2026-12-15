@@ -2035,3 +2035,56 @@ async fn inventory_entry_rechecks_local_files_without_network(cx: &mut TestAppCo
         assert!(!s.library.is_checking_updates);
     });
 }
+
+#[gpui::test]
+async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    for name in ["alpha", "beta"] {
+        let mut app = make_installed(&format!("acme/{name}"), "npm");
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(
+            path.join("package.json"),
+            format!(r#"{{"name":"{name}","version":"1.0.0"}}"#),
+        )
+        .unwrap();
+        app.install_path = path.to_string_lossy().into_owned();
+        app.asset_name = name.into();
+        core.state.db().unwrap().save_installed_app(&app).unwrap();
+    }
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+    let mut events = core.events.subscribe();
+    std::fs::remove_file(dir.path().join("beta/package.json")).unwrap();
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            assert_eq!(s.library.installed_apps.len(), 2);
+            s.library.upsert_update_item(make_update("acme/beta"));
+            s.check_for_updates_and_refresh(cx);
+            // 同一 UI 回调内先移除 A，阻止盘点任务在单项回执之前发布。
+            s.unmanage_app("acme/alpha", cx);
+            assert_eq!(s.library.installed_apps.len(), 1);
+            assert!(s.library.is_checking_updates);
+        })
+    });
+    cx.condition(&store, |s, _| !s.library.is_checking_updates)
+        .await;
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert!(s.library.installed_apps.is_empty());
+        assert!(s.library.updates.is_empty());
+        assert_eq!(s.sidebar_updates_count(), 0);
+    });
+    let finishes = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|ev| matches!(ev, CoreEvent::UpdateCheckFinished(done) if done.total_checked == 0))
+        .count();
+    assert_eq!(finishes, 1);
+}

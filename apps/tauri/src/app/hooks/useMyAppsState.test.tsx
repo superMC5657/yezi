@@ -355,6 +355,7 @@ describe('本地盘点优先', () => {
     let pending!: Promise<boolean>;
     act(() => { pending = result.current.loadInstalledApps(); });
     await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
     await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
     expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
     mocks.getInstalledApps.mockResolvedValueOnce([]);
@@ -363,4 +364,25 @@ describe('本地盘点优先', () => {
     expect(result.current.installedApps).toEqual([]);
     expect(result.current.isCheckingUpdates).toBe(false);
   });
+  it('A 卸载回执先于慢盘点：重读后同时去掉外部移除的 B，手动检查仅执行一次', async () => {
+    mocks.getCachedUpdates.mockResolvedValue([stale, { ...stale, app_id: 'acme/mac' }]);
+    const { result } = renderMyApps('installed');
+    await waitFor(() => expect(result.current.updates).toHaveLength(2));
+    let finish!: (apps: InstalledApp[]) => void;
+    mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.checkUpdatesAndRefresh(); });
+    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    mocks.getInstalledApps.mockResolvedValueOnce([]);
+    await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
+    expect(mocks.getInstalledApps).toHaveBeenCalledTimes(3);
+    expect(result.current.installedApps).toEqual([]);
+    expect(result.current.updates).toEqual([]);
+    expect(result.current.updatableInstalledCount).toBe(0);
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith(true, true);
+  });
+
 });
