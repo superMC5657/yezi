@@ -6,7 +6,18 @@ pub async fn uninstall_app(state: &AppState, app_id: String) -> AppResult<bool> 
     InstallEngine::uninstall(state, &app_id).await
 }
 
-pub use crate::installer::leftovers::{Outcome as UninstallOutcome, Report as CleanupReport};
+pub fn uninstall_history(state: &AppState) -> AppResult<Vec<UninstallHistory>> {
+    crate::installer::leftovers::history(state)
+}
+pub async fn rescan_leftovers(state: &AppState, id: String) -> AppResult<UninstallOutcome> {
+    crate::installer::leftovers::rescan(state, id).await
+}
+pub async fn restore_registry_backup(state: &AppState, id: String) -> AppResult<()> {
+    crate::installer::leftovers::restore(state, id).await
+}
+pub use crate::installer::leftovers::{
+    History as UninstallHistory, Outcome as UninstallOutcome, Report as CleanupReport,
+};
 
 pub async fn uninstall_reviewed(
     state: &AppState,

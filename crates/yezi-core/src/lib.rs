@@ -183,6 +183,9 @@ impl yezi_catalog::CatalogHost for AppState {
 }
 
 impl yezi_desktop::installer::InstallerHost for AppState {
+    fn history_db(&self) -> Option<Arc<Mutex<Database>>> {
+        Some(self.db.clone())
+    }
     fn installer_data_dir(&self) -> Option<PathBuf> {
         Some(self.data_dir.clone())
     }

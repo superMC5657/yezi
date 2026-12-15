@@ -371,8 +371,8 @@ impl AppStore {
         if let Ok(outcome) = &res {
             let show = match outcome {
                 UninstallOutcome::ConfirmDeb { .. } => true,
-                UninstallOutcome::Done { items, warning, .. } => {
-                    !items.is_empty() || warning.is_some()
+                UninstallOutcome::Done { items, warning, read_only,.. } => {
+                    !items.is_empty() || !read_only.is_empty() || warning.is_some()
                 }
                 UninstallOutcome::Cancelled => false,
             };
@@ -675,7 +675,7 @@ mod uninstall_tests {
                     "A".into(),
                     Ok(UninstallOutcome::Done {
                         token: "t".into(),
-                        items: vec!["data".into()],
+                        items: vec!["data".into()],read_only:vec![],
                         warning: None,
                     }),
                     cx,
