@@ -27,8 +27,10 @@ pub fn is_verifying_phase(task: &DownloadTaskItem) -> bool {
     task.status == DownloadTaskStatus::Downloading
         && !task.is_cancelling
         && (task.last_core_state == Some(yezi_core::models::DownloadState::Verifying)
-            || (task.attempt_id.is_none() && task.total_bytes > 0
-                && task.downloaded_bytes >= task.total_bytes && task.verified.is_none()))
+            || (task.attempt_id.is_none()
+                && task.total_bytes > 0
+                && task.downloaded_bytes >= task.total_bytes
+                && task.verified.is_none()))
 }
 
 pub fn render_download_task_row(

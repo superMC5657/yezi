@@ -276,7 +276,7 @@ export function useInstallState({
   const handleDownloadAsset = useCallback(
     async (id: string, assetName?: string): Promise<DownloadAssetResult | undefined> => {
       const key = normalizeId(id);
-      if (!key || installingRef.current.has(key)) return undefined;
+      if (!key || installingRef.current.has(key) || unverifiedWaiterRef.current) return undefined;
       addInstallingId(key);
       beginDownloadTask(key, id, 'download_only', assetName);
       try {

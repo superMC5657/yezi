@@ -765,15 +765,23 @@ async fn e2e_successful_external_exit_without_an_installed_program_is_not_a_rece
             synthetic_pe(2, b"NullsoftInst"),
             true,
         )],
-    }).await;
+    })
+    .await;
     let env = recording_env(win_host(), |_, _, _| Box::pin(async { Ok(()) }));
     let result = install_or_update_with_sources(
         None,
         &state,
-        DetailSources { github_api_base: Some(&srv.base), forge: None },
-        InstallRequest { app_id: id.to_string(), ..Default::default() },
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: id.to_string(),
+            ..Default::default()
+        },
         env,
-    ).await;
+    )
+    .await;
     assert!(result.unwrap_err().to_string().contains("无法确认安装成功"));
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
     assert_eq!(registry_state(&state, id), Some(DownloadState::Error));

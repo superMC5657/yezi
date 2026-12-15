@@ -28,7 +28,11 @@ pub fn cancel_download(state: &AppState, app_id: String) -> AppResult<bool> {
     cancel_download_attempt(state, app_id, None)
 }
 
-pub fn cancel_download_attempt(state: &AppState, app_id: String, attempt_id: Option<u64>) -> AppResult<bool> {
+pub fn cancel_download_attempt(
+    state: &AppState,
+    app_id: String,
+    attempt_id: Option<u64>,
+) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     Ok(state.downloads.cancel_attempt(&app_id, attempt_id))
 }

@@ -23,7 +23,7 @@ const activeAttempts = new Map<string, number>();
 
 async function withAttempt<T>(appId: string, run: (attemptId: number) => Promise<T>): Promise<T> {
   const key = normalizeId(appId);
-  if (activeAttempts.has(key)) throw new Error("A transfer is already in progress for this app.");
+  if (activeAttempts.has(key)) throw new Error('A transfer is already in progress for this app.');
   const attemptId = ++nextAttempt;
   activeAttempts.set(key, attemptId);
   try {
@@ -215,7 +215,7 @@ export async function onDownloadProgress(
   if (!isTauri) return () => {};
   return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
     const { task_id, attempt_id } = e.payload;
-    if (attempt_id !== undefined && activeAttempts.get(normalizeId(task_id)) !== attempt_id) return;
+    if (activeAttempts.get(normalizeId(task_id)) !== attempt_id) return;
     callback(e.payload);
   });
 }

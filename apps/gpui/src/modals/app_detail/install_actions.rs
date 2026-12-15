@@ -85,21 +85,21 @@ fn render_cancel_download_button(
         })
 }
 
-fn render_progress_block(
-    task: &DownloadTaskItem,
-    locale: Locale,
-    theme: &YeziTheme,
-) -> AnyElement {
+fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
     // Command receipts take precedence over any last progress frame.
     let core_state = match task.status {
-        DownloadTaskStatus::Downloading if task.last_core_state == Some(DownloadState::Verifying) =>
-            DownloadState::Verifying,
+        DownloadTaskStatus::Downloading
+            if task.last_core_state == Some(DownloadState::Verifying) =>
+        {
+            DownloadState::Verifying
+        }
         DownloadTaskStatus::Downloading => DownloadState::Downloading,
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
-        DownloadTaskStatus::Error if task.last_core_state == Some(DownloadState::Tampered) =>
-            DownloadState::Tampered,
+        DownloadTaskStatus::Error if task.last_core_state == Some(DownloadState::Tampered) => {
+            DownloadState::Tampered
+        }
         DownloadTaskStatus::Error => DownloadState::Error,
         DownloadTaskStatus::Completed if task.verified == Some(true) => DownloadState::Verified,
         DownloadTaskStatus::Completed => DownloadState::CompletedUnverified,
@@ -110,14 +110,15 @@ fn render_progress_block(
 
     let (icon_opt, msg_text, right_text, fg_color) = match core_state {
         DownloadState::Downloading | DownloadState::Verifying => {
-            let speed_mbps = if core_state == DownloadState::Downloading && task.speed_bytes_per_sec > 0 {
-                format!(
-                    "{:.1} MB/s",
-                    task.speed_bytes_per_sec as f64 / (1024.0 * 1024.0)
-                )
-            } else {
-                String::new()
-            };
+            let speed_mbps =
+                if core_state == DownloadState::Downloading && task.speed_bytes_per_sec > 0 {
+                    format!(
+                        "{:.1} MB/s",
+                        task.speed_bytes_per_sec as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    String::new()
+                };
             let label = if task.is_cancelling {
                 t(locale, "detail.install.cancelling_download").to_string()
             } else if core_state == DownloadState::Verifying {
@@ -310,7 +311,8 @@ pub fn render_install_actions(
     let completed_download_path: Option<PathBuf> = active_task
         .as_ref()
         .filter(|t| {
-            t.mode == DownloadTaskMode::DownloadOnly && t.status == DownloadTaskStatus::Completed
+            t.mode == DownloadTaskMode::DownloadOnly
+                && t.status == DownloadTaskStatus::Completed
                 && selected_asset_name.is_none_or(|name| t.requested_asset.as_deref() == Some(name))
         })
         .and_then(|t| t.file_path.clone());

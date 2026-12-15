@@ -95,6 +95,39 @@ fn busy(s: &AppStore, cx: &App) {
 }
 
 #[gpui::test]
+fn cancel_download_tracks_only_a_live_transfer_and_waits_for_the_receipt(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let store = setup(cx);
+    let id = "acme/tool";
+    cx.update(|cx| {
+        YeziGlobal::init(cx, core.clone(), tokio.clone());
+        store.update(cx, |s, cx| {
+            s.quick_install(id, cx);
+            let job = Recorder::take(cx, id, InstallMode::Install, None);
+            let attempt = s.downloads.get(id).unwrap().attempt_id;
+            s.cancel_download(id, cx);
+            assert!(!s.downloads.get(id).unwrap().is_cancelling);
+            let (guard, rx) = tokio.block_on(yezi_core::installer::with_download_attempt(
+                attempt,
+                async { core.state.downloads.register(id) },
+            ));
+            s.cancel_download(id, cx);
+            assert!(*rx.borrow());
+            assert!(s.downloads.get(id).unwrap().is_cancelling);
+            assert!(!s.library.is_installed(id));
+            drop(guard);
+            s.receive_install(job, Err(AppError::cancelled("cancelled").into()), cx);
+            assert_eq!(
+                s.downloads.get(id).unwrap().status,
+                DownloadTaskStatus::Cancelled
+            );
+            assert!(!s.library.is_installed(id));
+        });
+    });
+}
+
+#[gpui::test]
 fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext) {
     let store = setup(cx);
     cx.update(|cx| {
