@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { discussionKey, useDiscussionWrites } from './useDiscussionWrites';
 import { repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
@@ -31,7 +32,7 @@ export interface UpvoteOptions {
 }
 
 /** 卡片与讨论弹窗共用的广场写动作。 */
-export interface LaunchpadFeedActions {
+export interface LaunchpadFeedActions extends Pick<ReturnType<typeof useDiscussionWrites>, 'beginDiscussionWrite' | 'pendingDiscussion'> {
   isStarring(id: string): boolean;
   isUpvoting(id: string): boolean;
   toggleStar(entry: LaunchpadEntry): Promise<void>;
@@ -118,7 +119,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [starring, setStarring] = useState<ReadonlySet<string>>(() => new Set());
-  const [upvoting, setUpvoting] = useState<ReadonlySet<string>>(() => new Set());
   const reqRef = useRef(0);
   const account = useRef(0);
   /** 每条目本地写入版本：后台脉冲只覆盖其发起后未被本地改写的条目。 */
@@ -126,8 +126,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   const loggedInRef = useRef(loggedIn);
   loggedInRef.current = loggedIn;
   const starringRef = useRef(starring);
-  const upvotingRef = useRef(upvoting);
-  upvotingRef.current = upvoting;
   const onRequireLoginRef = useRef(onRequireLogin);
   onRequireLoginRef.current = onRequireLogin;
 
@@ -143,6 +141,13 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
     },
     [writeEntry],
   );
+
+  const publishDiscussionWrite = useCallback((entry: LaunchpadEntry, patch: DiscussionStatePatch) => {
+    writeEntry(entry.summary.id, (current) => discussionKey(current) === discussionKey(entry)
+      ? applyDiscussionPatch(current, patch, loggedInRef.current)
+      : current);
+  }, [writeEntry]);
+  const { beginDiscussionWrite, pendingDiscussion, busyTopics } = useDiscussionWrites(authKey, publishDiscussionWrite);
 
   const load = useCallback((forceRefresh: boolean) => {
     const req = ++reqRef.current;
@@ -211,7 +216,6 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
     });
     starringRef.current = new Set();
     setStarring(new Set());
-    setUpvoting(new Set());
     mutationVerRef.current.clear();
     const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer, snapshot, pending, unavailable }) => {
       if (viewer !== authKey) return;
@@ -258,11 +262,8 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
 
   const upvote = useCallback(
     async (entry: LaunchpadEntry, opts?: UpvoteOptions): Promise<LaunchpadUpvoteResult | null> => {
-      const id = entry.summary.id;
-      if (upvotingRef.current.has(id)) return null;
-      const viewer = account.current;
-      upvotingRef.current = withId(upvotingRef.current, id, true);
-      setUpvoting(upvotingRef.current);
+      const finish = beginDiscussionWrite(entry, 'topic');
+      if (!finish) return null;
       try {
         const res = await tauriApi.toggleLaunchpadUpvote({
           discussionRepo: entry.discussion_repo,
@@ -270,24 +271,20 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
           subjectId: opts?.subjectId || entry.discussion_node_id,
           currentlyUpvoted: opts?.currentlyUpvoted ?? Boolean(entry.viewer_has_upvoted),
         });
-        if (viewer !== account.current) return null;
-        patchDiscussionState(id, { upvotes: res.upvote_count, viewerHasUpvoted: res.viewer_has_upvoted });
-        return res;
+        return finish({ upvotes: res.upvote_count, viewerHasUpvoted: res.viewer_has_upvoted }) ? res : null;
       } catch (e) {
-        if (viewer === account.current) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
+        if (finish()) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
         return null;
-      } finally {
-        if (viewer === account.current) {
-          upvotingRef.current = withId(upvotingRef.current, id, false);
-          setUpvoting(upvotingRef.current);
-        }
       }
     },
-    [patchDiscussionState, t],
+    [beginDiscussionWrite, t],
   );
 
   const allEntries = useMemo(() => (feed ? [...feed.spotlight, ...feed.items] : []), [feed]);
   const isStarring = useCallback((id: string) => starring.has(id.toLowerCase()), [starring]);
+  const upvoting = useMemo(() => new Set(allEntries
+    .filter((e) => busyTopics.has(discussionKey(e)))
+    .map((e) => e.summary.id)), [allEntries, busyTopics]);
   const isUpvoting = useCallback((id: string) => upvoting.has(id), [upvoting]);
 
   return {
@@ -300,6 +297,8 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
     isUpvoting,
     toggleStar,
     upvote,
+    beginDiscussionWrite,
+    pendingDiscussion,
     patchDiscussionState,
   };
 }

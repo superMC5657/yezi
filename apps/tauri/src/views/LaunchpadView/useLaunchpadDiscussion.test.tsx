@@ -1,5 +1,6 @@
 /** `useLaunchpadDiscussion`：THUMBS_UP 降级、匿名 REST 顶帖数保留与评论树合并。 */
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { useDiscussionWrites } from './useDiscussionWrites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   LaunchpadDiscussionComment,
@@ -123,12 +124,18 @@ describe('讨论树纯函数', () => {
   });
 });
 
+function useTestDiscussion(authKey: string, patchDiscussionState: ReturnType<typeof vi.fn>) {
+  const writes = useDiscussionWrites(authKey, (e, patch) => patchDiscussionState(e.summary.id, patch));
+  const actions = { ...writes, upvote: vi.fn(), isUpvoting: () => false, patchDiscussionState };
+  return useLaunchpadDiscussion({ entry, loggedIn: authKey !== '0', authKey, actions });
+}
+
 describe('useLaunchpadDiscussion', () => {
   it('不把分页小计写回卡片；仅按主帖回执决定表情是否同步顶帖', async () => {
     api.getLaunchpadDiscussion.mockResolvedValue(detail({ comments_total: null }));
-    const actions = { upvote: vi.fn(), isUpvoting: () => false, patchDiscussionState: vi.fn() };
+    const actions = { patchDiscussionState: vi.fn() };
     const { result } = renderHook(() =>
-      useLaunchpadDiscussion({ entry, loggedIn: true, authKey: '1:alice', actions }),
+      useTestDiscussion('1:alice', actions.patchDiscussionState),
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(actions.patchDiscussionState.mock.calls[0][1]).not.toHaveProperty('commentsCount');
@@ -160,8 +167,8 @@ describe('useLaunchpadDiscussion', () => {
     let reactionDone!: (result: unknown) => void;
     api.addLaunchpadComment.mockImplementationOnce(() => new Promise((resolve) => { commentDone = resolve; }));
     api.toggleLaunchpadReaction.mockImplementationOnce(() => new Promise((resolve) => { reactionDone = resolve; }));
-    const actions = { upvote: vi.fn(), isUpvoting: () => false, patchDiscussionState: vi.fn() };
-    const { result, rerender } = renderHook(({ authKey }) => useLaunchpadDiscussion({ entry, loggedIn: true, authKey, actions }),
+    const actions = { patchDiscussionState: vi.fn() };
+    const { result, rerender } = renderHook(({ authKey }) => useTestDiscussion(authKey, actions.patchDiscussionState),
       { initialProps: { authKey: '1:first' } });
     await waitFor(() => expect(result.current.loading).toBe(false));
     act(() => {
@@ -192,13 +199,9 @@ describe('useLaunchpadDiscussion', () => {
     api.getLaunchpadDiscussion.mockResolvedValue(
       detail({ auth_required_for_write: true, upvote_count: 0, comments_total: 4 }),
     );
-    const actions = {
-      upvote: vi.fn(),
-      isUpvoting: () => false,
-      patchDiscussionState: vi.fn(),
-    };
+    const actions = { patchDiscussionState: vi.fn() };
     const { result } = renderHook(() =>
-      useLaunchpadDiscussion({ entry, loggedIn: false, authKey: '0', actions }),
+      useTestDiscussion('0', actions.patchDiscussionState),
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.upvoteCount).toBe(5);

@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   openUrl: vi.fn(async () => undefined),
   toggleLaunchpadUpvote: vi.fn(),
   getLaunchpadDiscussion: vi.fn(),
+  addLaunchpadComment: vi.fn(),
+  toggleLaunchpadReaction: vi.fn(),
 }));
 
 vi.mock('../services/api', async (importOriginal) => {
@@ -679,4 +681,54 @@ describe('sortLaunchpadItems', () => {
     const out = sortLaunchpadItems([old, twinA, fresh], 'recommended', NOW).map((e) => e.summary.id);
     expect(out).toEqual(['b/fresh', 'c/twin', 'a/old']);
   });
+});
+
+it('发评论和主帖 👍 后立即关闭重开：回执更新原卡片，等两项结束才拉取新详情', async () => {
+  const original = {
+    id: 'D_1', number: 1, title: 'Hyper', body: 'hello', created_at: '', locked: false, closed: false,
+    upvote_count: 7, viewer_has_upvoted: false, viewer_can_upvote: false, viewer_can_comment: true,
+    auth_required_for_write: false, comments_total: 33, has_next_page: false, comments: [],
+    reaction_groups: [{ content: 'THUMBS_UP', count: 7, viewer_has_reacted: false }],
+  };
+  api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper')]));
+  api.getLaunchpadDiscussion.mockResolvedValueOnce(original)
+    .mockResolvedValueOnce({ ...original, upvote_count: 16, viewer_has_upvoted: true, comments_total: 34 });
+  let finishVote!: (result: unknown) => void;
+  let finishPost!: (result: unknown) => void;
+  api.toggleLaunchpadReaction.mockImplementationOnce(() => new Promise((resolve) => { finishVote = resolve; }));
+  api.addLaunchpadComment.mockImplementationOnce(() => new Promise((resolve) => { finishPost = resolve; }));
+  renderView();
+  const open = await screen.findByTestId('launchpad-discussion-acme/hyper');
+  const cardVote = screen.getByTestId('launchpad-upvote-acme/hyper') as HTMLButtonElement;
+  fireEvent.click(open);
+  fireEvent.change(await screen.findByTestId('launchpad-comment-input'), { target: { value: 'hi' } });
+  fireEvent.click(screen.getByTestId('launchpad-comment-send'));
+  fireEvent.click(screen.getByTestId('launchpad-reaction-D_1-THUMBS_UP'));
+  expect(api.addLaunchpadComment).toHaveBeenCalledTimes(1);
+  expect(api.toggleLaunchpadReaction).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(cardVote.disabled).toBe(true);
+  fireEvent.click(cardVote);
+  expect(api.toggleLaunchpadUpvote).not.toHaveBeenCalled();
+
+  fireEvent.click(open);
+  expect((await screen.findByTestId('launchpad-discussion-upvote') as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId('launchpad-comment-input')).toBeNull();
+  expect(screen.queryByTestId('launchpad-login-bar')).toBeNull();
+  await act(async () => { finishPost({ id: 'DC_new', body: 'hi' }); });
+  expect(open.textContent).toBe('34');
+  expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    finishVote({ reaction_groups: [], topic_vote: {
+      subject_id: 'D_1', upvote_count: 16, viewer_has_upvoted: true, mode: 'reaction',
+    } });
+  });
+  await screen.findByTestId('launchpad-comment-input');
+  expect(api.getLaunchpadDiscussion).toHaveBeenLastCalledWith('superMC5657/yezi-launchpad', 1, undefined, true);
+  expect(cardVote.disabled).toBe(false);
+  expect(cardVote.textContent).toBe('16');
+  expect(cardVote.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByTestId('launchpad-discussion-upvote').textContent).toBe('16');
+  expect(open.textContent).toBe('34');
 });

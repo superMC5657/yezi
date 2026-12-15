@@ -114,7 +114,7 @@ interface UseLaunchpadDiscussionParams {
   loggedIn: boolean;
   /** 登录身份键：变化即重拉讨论。 */
   authKey: string;
-  actions: Pick<LaunchpadFeedActions, 'upvote' | 'isUpvoting' | 'patchDiscussionState'>;
+  actions: Pick<LaunchpadFeedActions, 'upvote' | 'isUpvoting' | 'patchDiscussionState' | 'beginDiscussionWrite' | 'pendingDiscussion'>;
 }
 
 export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: UseLaunchpadDiscussionParams) {
@@ -182,17 +182,27 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     setLoading(true);
     setRefreshing(false);
     setError(null);
-    tauriApi
-      .getLaunchpadDiscussion(repo, number)
-      .then((d) => {
+    const open = async () => {
+      const { entry: current, actions: feed } = ctxRef.current;
+      let pending = feed.pendingDiscussion(current);
+      const revalidate = Boolean(pending);
+      while (pending) {
+        await pending;
+        if (fetchSeqRef.current !== seq) return;
+        pending = feed.pendingDiscussion(current);
+      }
+      try {
+        const d = revalidate
+          ? await tauriApi.getLaunchpadDiscussion(repo, number, undefined, true)
+          : await tauriApi.getLaunchpadDiscussion(repo, number);
         if (fetchSeqRef.current === seq) applyDetail(d);
-      })
-      .catch((e) => {
+      } catch (e) {
         if (fetchSeqRef.current === seq) setError(String(e));
-      })
-      .finally(() => {
+      } finally {
         if (fetchSeqRef.current === seq) setLoading(false);
-      });
+      }
+    };
+    void open();
     return () => {
       fetchSeqRef.current += 1;
     };
@@ -254,7 +264,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
 
   const toggleUpvote = useCallback(async () => {
     const { entry: e, actions: a } = ctxRef.current;
-    if (refreshing || reactingSubjects.has(detailRef.current?.id ?? '')) return;
+    if (loading || refreshing || reactingSubjects.has(detailRef.current?.id ?? '')) return;
     const seq = fetchSeqRef.current;
     const res = await a.upvote(e, {
       subjectId: detailRef.current?.id || e.discussion_node_id,
@@ -264,12 +274,15 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     setUpvoteCount(res.upvote_count);
     setUpvoted(res.viewer_has_upvoted);
     setDetail((prev) => (prev ? applyThumbsUpFallback({ ...prev, viewer_has_upvoted: res.viewer_has_upvoted, upvote_count: res.upvote_count }, res) : prev));
-  }, [upvoted, refreshing, reactingSubjects]);
+  }, [upvoted, loading, refreshing, reactingSubjects]);
 
   const toggleReaction = useCallback(
     async (subjectId: string, content: LaunchpadReactionContent, currentlyReacted: boolean) => {
       if (refreshing || reactingSubjects.has(subjectId) || (detailRef.current?.id === subjectId && actions.isUpvoting(appId))) return;
       const seq = fetchSeqRef.current;
+      const finish = actions.beginDiscussionWrite(ctxRef.current.entry,
+        detailRef.current?.id === subjectId ? 'topic' : `reaction:${subjectId}`);
+      if (!finish) return;
       setReactingSubjects((s) => new Set(s).add(subjectId));
       try {
         const receipt = await tauriApi.toggleLaunchpadReaction({
@@ -279,16 +292,16 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           content,
           currentlyReacted,
         });
-        if (fetchSeqRef.current !== seq) return;
         const vote = receipt.topic_vote;
+        const accepted = finish(vote ? { upvotes: vote.upvote_count, viewerHasUpvoted: vote.viewer_has_upvoted } : undefined);
+        if (!accepted || fetchSeqRef.current !== seq) return;
         if (vote) {
           setUpvoteCount(vote.upvote_count);
           setUpvoted(vote.viewer_has_upvoted);
-          writeBack({ upvotes: vote.upvote_count, viewerHasUpvoted: vote.viewer_has_upvoted });
         }
         setDetail((prev) => (prev ? applyReactionResult(prev, subjectId, receipt) : prev));
       } catch (e) {
-        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.reaction_failed', { error: String(e) }), 'error');
+        if (finish() && fetchSeqRef.current === seq) notifyToast(t('launchpad.reaction_failed', { error: String(e) }), 'error');
       } finally {
         if (fetchSeqRef.current === seq) setReactingSubjects((s) => {
           const next = new Set(s);
@@ -297,13 +310,15 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
         });
       }
     },
-    [reactingSubjects, refreshing, actions, appId, repo, number, writeBack, t],
+    [reactingSubjects, refreshing, actions, appId, repo, number, t],
   );
 
   const toggleCommentUpvote = useCallback(
     async (c: LaunchpadDiscussionComment) => {
       if (refreshing || votingComments.has(c.id)) return;
       const seq = fetchSeqRef.current;
+      const finish = actions.beginDiscussionWrite(ctxRef.current.entry, `vote:${c.id}`);
+      if (!finish) return;
       setVotingComments((s) => new Set(s).add(c.id));
       try {
         const res = await tauriApi.toggleLaunchpadCommentUpvote({
@@ -312,7 +327,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           commentId: c.id,
           currentlyUpvoted: c.viewer_has_upvoted,
         });
-        if (fetchSeqRef.current !== seq) return;
+        if (!finish() || fetchSeqRef.current !== seq) return;
         setDetail((prev) =>
           prev
             ? {
@@ -326,7 +341,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
             : prev,
         );
       } catch (e) {
-        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
+        if (finish() && fetchSeqRef.current === seq) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
       } finally {
         if (fetchSeqRef.current === seq) setVotingComments((s) => {
           const next = new Set(s);
@@ -335,7 +350,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
         });
       }
     },
-    [votingComments, refreshing, repo, number, t],
+    [votingComments, refreshing, repo, number, actions, t],
   );
 
   /** 发表评论或回复；成功上屏、写回评论数并返回新评论，失败提示并返回 `null`。 */
@@ -344,6 +359,8 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
       const cur = detailRef.current;
       if (!body || sending || !cur || refreshing) return null;
       const seq = fetchSeqRef.current;
+      const finish = actions.beginDiscussionWrite(ctxRef.current.entry, 'post');
+      if (!finish) return null;
       setSending(true);
       try {
         const created = await tauriApi.addLaunchpadComment({
@@ -353,18 +370,18 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           body,
           replyToId: threadId,
         });
-        if (fetchSeqRef.current !== seq) return null;
+        const accepted = finish(created.comments_total == null ? { commentsDelta: 1 } : { commentsCount: created.comments_total });
+        if (!accepted || fetchSeqRef.current !== seq) return null;
         setDetail((prev) => (prev ? appendComment(prev, created, threadId) : prev));
-        writeBack(created.comments_total == null ? { commentsDelta: 1 } : { commentsCount: created.comments_total });
         return created;
       } catch (e) {
-        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.comment_failed', { error: String(e) }), 'error');
+        if (finish() && fetchSeqRef.current === seq) notifyToast(t('launchpad.comment_failed', { error: String(e) }), 'error');
         return null;
       } finally {
         if (fetchSeqRef.current === seq) setSending(false);
       }
     },
-    [sending, refreshing, repo, number, writeBack, t],
+    [sending, refreshing, repo, number, actions, t],
   );
 
   return {
