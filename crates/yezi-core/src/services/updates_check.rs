@@ -40,7 +40,8 @@ async fn latest_version_for_app(
     rule_opt: Option<&UpdateRule>,
     force_refresh: bool,
 ) -> Result<(String, String), String> {
-    if crate::scanner::NodePm::from_method(&app.install_method).is_some()
+    if force_refresh
+        && crate::scanner::NodePm::from_method(&app.install_method).is_some()
         && crate::installer::node_pm::validate_npm_package_name(&app.asset_name).is_ok()
     {
         match crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
@@ -246,6 +247,9 @@ async fn check_for_updates_inner(
         .dev("persisted", if is_force { write_rows.len() } else { 0 });
     ev.info();
 
+    if is_force && total > 0 && failed_count.load(Ordering::SeqCst) == total {
+        return Err("未能取得任何远端版本，已保留本地更新记录".into());
+    }
     Ok(updates)
 }
 
@@ -257,7 +261,6 @@ fn reconcile_update_results(
     persist: bool,
 ) -> crate::AppResult<()> {
     let current = db.get_installed_apps()?;
-    let ids: Vec<_> = current.iter().map(|app| app.app_id.clone()).collect();
     let unchanged: std::collections::HashSet<_> = current
         .iter()
         .filter(|app| observed.get(&app.app_id) == Some(*app))
@@ -286,7 +289,13 @@ fn reconcile_update_results(
             );
         }
         db.save_update_checks_batch(rows)?;
-        db.prune_update_results_not_in(&ids)?;
+        // 外部卸载仅从本地视图隐藏；恢复后仍应能离线使用原快照。
+        let managed: Vec<_> = db
+            .get_managed_records()?
+            .into_iter()
+            .map(|app| app.app_id)
+            .collect();
+        db.prune_update_results_not_in(&managed)?;
     }
     Ok(())
 }
@@ -606,6 +615,9 @@ mod inventory_tests {
         rt.state.db().unwrap().save_update_check(&row).unwrap();
         let observed = rt.installer().get_installed_apps().await.unwrap();
         assert_eq!(observed.len(), 1);
+        // 有效 npm 包的非强制检查只读本地版本，不进入 registry 查询。
+        let cached = rt.updates().check_for_updates(false).await.unwrap();
+        assert_eq!(cached[0].latest_version, "2.0.0");
         let mut late = rt.updates().get_cached_updates().unwrap();
         assert_eq!(late.len(), 1);
         std::fs::remove_file(&path).unwrap();
@@ -616,6 +628,54 @@ mod inventory_tests {
             .unwrap()
             .is_empty());
         assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        for method in ["npm", "winget"] {
+            let mut old = app.clone();
+            old.install_method = method.into();
+            {
+                let db = rt.state.db().unwrap();
+                db.save_installed_app(&old).unwrap();
+                db.publish_inventory(std::slice::from_ref(&old.app_id), &[]);
+                assert!(db.get_managed_record(&old.app_id).unwrap().is_some());
+                assert!(db.get_installed_app(&old.app_id).unwrap().is_none());
+            }
+            let stale_update = crate::installer::InstallRequest {
+                app_id: old.app_id.clone(),
+                mode: crate::models::InstallMode::Update,
+                ..Default::default()
+            };
+            let err = rt.installer().install_app(stale_update).await.unwrap_err();
+            assert!(err.to_string().contains("已不在已安装列表"));
+            let err = rt.installer().uninstall_app(&old.app_id).await.unwrap_err();
+            assert!(err.to_string().contains("已不在已安装列表"));
+            assert!(rt.state.downloads.snapshot().is_empty());
+        }
+        let mut failed = app.clone();
+        failed.app_id = "not a valid id !!!".into();
+        failed.install_method = "portable_zip".into();
+        {
+            let db = rt.state.db().unwrap();
+            db.save_installed_app(&app).unwrap();
+            db.publish_inventory(std::slice::from_ref(&app.app_id), &[]);
+            db.save_installed_app(&failed).unwrap();
+        }
+        // 无效坐标在网络调用前失败，覆盖全失败结果及有其他可见项时的快照清理。
+        let error = rt
+            .updates()
+            .check_inventory_updates(true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("未能取得任何远端版本"));
+        {
+            let db = rt.state.db().unwrap();
+            assert_eq!(
+                db.get_cached_update_version(&app.app_id)
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                "2.0.0"
+            );
+            db.remove_installed_app(&failed.app_id).unwrap();
+        }
         let mut rows = vec![row];
         let observed = HashMap::from([(app.app_id.clone(), observed[0].clone())]);
         reconcile_update_results(
