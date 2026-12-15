@@ -59,6 +59,10 @@ fn realign_update_result(db: &Database, app_id: &str) {
 
 /// 记录安装或纳管导入：新版本即当前，旧判定行过期删除（下次检查重建）。
 pub fn record_installed(db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
+    db.exec_write(
+        "DELETE FROM installer_evidence WHERE app_id=?1",
+        [&app.app_id],
+    )?;
     db.save_installed_app(app)?;
     let _ = db.remove_update_result(&app.app_id);
     Ok(())
@@ -928,3 +932,23 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
 #[cfg(test)]
 #[path = "managed_tests.rs"]
 mod tests;
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn save_receipt(
+    db: &Database,
+    app: &InstalledApp,
+    receipt: &str,
+) -> rusqlite::Result<()> {
+    db.exec_write(
+        "INSERT OR REPLACE INTO installer_evidence VALUES (?1,?2,?3,?4)",
+        rusqlite::params![app.app_id, app.installed_at, app.install_path, receipt],
+    )?;
+    Ok(())
+}
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn receipt(db: &Database, app: &InstalledApp) -> rusqlite::Result<Option<String>> {
+    db.query_scalar_opt(
+        "SELECT receipt FROM installer_evidence WHERE app_id=?1 AND installed_at=?2 AND path=?3",
+        rusqlite::params![app.app_id, app.installed_at, app.install_path],
+    )
+}

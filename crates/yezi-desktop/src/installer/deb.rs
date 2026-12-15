@@ -57,15 +57,152 @@ fn check_plan(plan: &str, pkg: &str) -> Result<(), String> {
 
 const QUERY: &str = "/usr/bin/dpkg-query";
 
-#[cfg(target_os = "linux")]
-pub(super) fn preview(path: &str, purge: bool) -> Result<String, String> {
-    if !path.starts_with('/')
-        || path.contains(['*', '?', '[', '\\', '\n'])
-        || !std::path::Path::new(path).is_file()
-    {
-        return Err("需要有效的 deb 主程序路径".into());
+use std::{collections::HashMap, sync::Mutex, time::Instant};
+
+#[derive(Default)]
+pub(super) struct Tickets(Mutex<HashMap<String, (Instant, String, String)>>);
+impl Tickets {
+    fn issue(&self, id: &str, snapshot: String) -> Result<String, String> {
+        let mut bytes = [0; 24];
+        getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+        let token = hex::encode(bytes);
+        let mut pending = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        pending.retain(|_, (time, app, _)| time.elapsed().as_secs() < 300 && app != id);
+        pending.insert(token.clone(), (Instant::now(), id.into(), snapshot));
+        Ok(token)
     }
-    preview_with(path, purge, query)
+    fn consume(&self, id: &str, token: &str, snapshot: &str) -> Result<(), String> {
+        if self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .is_some_and(|(time, app, expected)| {
+                time.elapsed().as_secs() < 300 && app == id && expected == snapshot
+            })
+        {
+            Ok(())
+        } else {
+            Err("软件包或安装记录已改变，确认已失效".into())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn archive_identity(path: &std::path::Path) -> Result<String, String> {
+    let file = path
+        .to_str()
+        .filter(|_| path.is_absolute())
+        .ok_or("无效的 deb 路径")?;
+    ["Package", "Architecture", "Version"]
+        .map(|field| query("/usr/bin/dpkg-deb", &["-f", file, field]).map(|s| s.trim().to_string()))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|v| v.join("|"))
+}
+
+fn matches_entry(app: &str, path: &str, name: &str, exec: &str) -> bool {
+    let bin = path.rsplit('/').next().unwrap_or_default();
+    let shared = [
+        "wine", "wine64", "java", "env", "mono", "sh", "bash", "node", "electron", "perl", "ruby",
+        "php", "snap", "flatpak", "xdg-open", "gio",
+    ];
+    !bin.is_empty()
+        && !shared.contains(&bin)
+        && !bin.starts_with("python")
+        && name.eq_ignore_ascii_case(app)
+        && (exec == path || (exec == bin && path == format!("/usr/bin/{bin}")))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_entry(package: &str, name: &str, path: &str) -> Result<(), String> {
+    let list = query(QUERY, &["-L", package])?;
+    for file in list
+        .lines()
+        .filter(|s| s.starts_with("/usr/share/applications/") && s.ends_with(".desktop"))
+    {
+        let Ok(data) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let Some(entry) = yezi_scanner::linux::parse_desktop_entry_content("", &data) else {
+            continue;
+        };
+        if matches_entry(
+            name,
+            path,
+            &entry.name,
+            entry.exec_bin.as_deref().unwrap_or(""),
+        ) && owner(&query(QUERY, &["-S", "--", file])?, file)? == package
+        {
+            return Ok(());
+        }
+    }
+    Err("无法通过桌面入口确认软件包归属，请使用系统包管理器".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn review(
+    state: &dyn super::InstallerHost,
+    app: &yezi_model::models::InstalledApp,
+    request: super::uninstall::Request,
+) -> crate::AppResult<Option<super::leftovers::Outcome>> {
+    use super::{leftovers::Outcome, uninstall::Request};
+    use std::os::unix::fs::MetadataExt;
+    let purge = matches!(&request, Request::Confirm { purge: true, .. });
+    let (receipt, revision) = {
+        let db = state.db()?;
+        (super::managed::receipt(&db, app)?, db.inventory_revision())
+    };
+    let path = app.install_path.trim_matches('"').to_owned();
+    let name = app.app_name.clone();
+    let imported = app.install_method.eq_ignore_ascii_case("system_import");
+    let (pkg, identity) = super::run_blocking(move || -> Result<_, String> {
+        if !path.starts_with('/')
+            || path.contains(['*', '?', '[', '\\', '\n', '\r'])
+            || !std::path::Path::new(&path).is_file()
+        {
+            return Err("需要有效的 deb 主程序路径".into());
+        }
+        let pkg = preview_with(&path, purge, query)?;
+        let installed = query(
+            QUERY,
+            &["-W", "-f=${Package}|${Architecture}|${Version}", &pkg],
+        )?;
+        if imported || receipt.is_none() {
+            verify_entry(&pkg, &name, &path)?
+        } else if receipt.as_deref() != Some(installed.as_str()) {
+            return Err("安装凭据不匹配，请使用系统包管理器".into());
+        }
+        let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+        Ok((
+            pkg,
+            (
+                installed,
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            ),
+        ))
+    })
+    .await??;
+    let snapshot =
+        serde_json::to_string(&(app, revision, &pkg, identity)).map_err(|e| e.to_string())?;
+    let tickets = &state.install_locks().leftovers.deb;
+    if state.db()?.inventory_revision() != revision {
+        return Err("应用列表已改变，请重新确认".into());
+    }
+    match request {
+        Request::Preview => Ok(Some(Outcome::ConfirmDeb {
+            token: tickets.issue(&app.app_id, snapshot)?,
+            package: pkg,
+        })),
+        Request::Confirm { token, .. } => {
+            tickets.consume(&app.app_id, &token, &snapshot)?;
+            let done = super::run_blocking(move || remove(&pkg, purge)).await??;
+            Ok((!done).then_some(Outcome::Cancelled))
+        }
+    }
 }
 
 fn preview_with(
@@ -163,6 +300,19 @@ fn remove_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmations_bind_the_install_and_expire() {
+        let tickets = super::super::leftovers::Sessions::default().deb;
+        let token = tickets.issue("x", "v1".into()).unwrap();
+        assert!(tickets.consume("x", &token, "v2").is_err());
+        assert!(tickets.consume("x", &token, "v1").is_err());
+        let token = tickets.issue("x", "v2".into()).unwrap();
+        tickets.0.lock().unwrap().get_mut(&token).unwrap().0 -= std::time::Duration::from_secs(301);
+        assert!(tickets.consume("x", &token, "v2").is_err());
+        assert!(!matches_entry("Foo", "/usr/bin/wine", "Foo", "wine"));
+        assert!(!matches_entry("Foo", "/usr/bin/bar", "Bar", "bar"));
+        assert!(matches_entry("Foo", "/usr/bin/foo", "Foo", "foo"));
+    }
     #[test]
     fn exact_owner_only() {
         assert_eq!(

@@ -23,8 +23,8 @@ it('only submits explicitly checked indexes and displays cleanup errors', async 
 it('keeps package config by default', () => {
   const uninstall = vi.fn();
   render(<UninstallReviewDialog dismiss={vi.fn()} uninstall={uninstall} review={{
-    id: 'x/app', name: 'App', outcome: { kind: 'confirm_deb', package: 'foo:amd64' },
+    id: 'x/app', name: 'App', outcome: { kind: 'confirm_deb', token: 'ticket', package: 'foo:amd64' },
   }} />);
   fireEvent.click(screen.getByText('uninstall_review.remove'));
-  expect(uninstall).toHaveBeenCalledWith('x/app', 'foo:amd64', false);
+  expect(uninstall).toHaveBeenCalledWith('x/app', 'ticket', false);
 });

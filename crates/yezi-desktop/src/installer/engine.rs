@@ -144,7 +144,7 @@ impl InstallEngine {
         match Self::uninstall_reviewed(state, app_id, None, false).await? {
             super::leftovers::Outcome::Done { .. } => Ok(true),
             super::leftovers::Outcome::Cancelled => Ok(false),
-            super::leftovers::Outcome::ConfirmDeb { package } => {
+            super::leftovers::Outcome::ConfirmDeb { package, .. } => {
                 Err(format!("请确认卸载软件包 {package}").into())
             }
         }
@@ -153,7 +153,7 @@ impl InstallEngine {
     pub async fn uninstall_reviewed(
         state: &dyn InstallerHost,
         app_id: &str,
-        package: Option<String>,
+        token: Option<String>,
         purge: bool,
     ) -> AppResult<super::leftovers::Outcome> {
         let _lock = state.install_locks().try_acquire(app_id)?;
@@ -164,7 +164,12 @@ impl InstallEngine {
         start_ev.field("id", app_id).field("t", &trace);
         start_ev.info();
 
-        let res = uninstall::uninstall_app_by_scope(state, app_id, package, purge).await;
+        let request = match (token, purge) {
+            (None, false) => uninstall::Request::Preview,
+            (Some(token), purge) => uninstall::Request::Confirm { token, purge },
+            _ => return Err("请先确认卸载软件包".into()),
+        };
+        let res = uninstall::uninstall_app_by_scope(state, app_id, request).await;
         match &res {
             Ok((super::leftovers::Outcome::Done { .. }, method)) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall done")
@@ -556,6 +561,13 @@ impl InstallEngine {
             _ => None,
         };
 
+        #[cfg(target_os = "linux")]
+        let receipt = if install_plan.target_method.eq_ignore_ascii_case("deb") {
+            let archive = dest_path.to_owned();
+            Some(super::run_blocking(move || super::deb::archive_identity(&archive)).await??)
+        } else {
+            None
+        };
         let exec_res = Self::execute_plan(
             state,
             env,
@@ -621,6 +633,10 @@ impl InstallEngine {
         {
             let db = state.db()?;
             managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;
+            #[cfg(target_os = "linux")]
+            if let Some(receipt) = receipt {
+                super::managed::save_receipt(&db, &installed_app, &receipt)?;
+            }
         }
 
         Ok(installed_app)

@@ -411,10 +411,10 @@ impl InstallerFacade {
     pub async fn uninstall_reviewed(
         &self,
         app_id: &str,
-        package: Option<String>,
+        token: Option<String>,
         purge: bool,
     ) -> AppResult<super::UninstallOutcome> {
-        super::uninstall_reviewed(&self.state, app_id.to_string(), package, purge).await
+        super::uninstall_reviewed(&self.state, app_id.to_string(), token, purge).await
     }
 
     pub async fn clean_leftovers(

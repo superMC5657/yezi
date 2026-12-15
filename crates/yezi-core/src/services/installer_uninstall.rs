@@ -11,11 +11,11 @@ pub use crate::installer::leftovers::{Outcome as UninstallOutcome, Report as Cle
 pub async fn uninstall_reviewed(
     state: &AppState,
     app_id: String,
-    package: Option<String>,
+    token: Option<String>,
     purge: bool,
 ) -> AppResult<UninstallOutcome> {
     let id = super::require_app_id(&app_id)?;
-    InstallEngine::uninstall_reviewed(state, &id, package, purge).await
+    InstallEngine::uninstall_reviewed(state, &id, token, purge).await
 }
 
 pub async fn clean_leftovers(
@@ -28,6 +28,7 @@ pub async fn clean_leftovers(
 
 pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
+    let _lock = state.install_locks.try_acquire(&app_id)?;
     let db = state.db()?;
     Ok(crate::installer::managed::remove_managed(&db, &app_id)?)
 }

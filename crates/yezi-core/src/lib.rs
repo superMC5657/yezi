@@ -183,6 +183,9 @@ impl yezi_catalog::CatalogHost for AppState {
 }
 
 impl yezi_desktop::installer::InstallerHost for AppState {
+    fn installer_data_dir(&self) -> Option<PathBuf> {
+        Some(self.data_dir.clone())
+    }
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Database>, String> {
         AppState::db(self)
     }

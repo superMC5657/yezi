@@ -284,10 +284,10 @@ impl AppStore {
             return;
         }
         match &review.outcome {
-            UninstallOutcome::ConfirmDeb { package } => {
+            UninstallOutcome::ConfirmDeb { token, .. } => {
                 let args = (
                     review.id.clone(),
-                    package.clone(),
+                    token.clone(),
                     review.selected.contains(&0),
                 );
                 self.library.uninstall_reviews.pop_front();
@@ -327,7 +327,7 @@ impl AppStore {
     fn run_uninstall(
         &mut self,
         app_id: &str,
-        package: Option<String>,
+        token: Option<String>,
         purge: bool,
         cx: &mut Context<Self>,
     ) {
@@ -347,7 +347,7 @@ impl AppStore {
             async move {
                 let res = core
                     .installer()
-                    .uninstall_reviewed(&id_owned, package, purge)
+                    .uninstall_reviewed(&id_owned, token, purge)
                     .await;
                 (key, app_name, res)
             },
@@ -664,6 +664,7 @@ mod uninstall_tests {
                     "B".into(),
                     Ok(UninstallOutcome::ConfirmDeb {
                         package: "foo".into(),
+                        token: "token".into(),
                     }),
                     cx,
                 );

@@ -799,7 +799,7 @@ export const App: React.FC = () => {
 
       {myApps.uninstallReview && (
         <UninstallReviewDialog
-          key={myApps.uninstallReview.outcome.kind === 'done' ? myApps.uninstallReview.outcome.token : myApps.uninstallReview.id}
+          key={myApps.uninstallReview.outcome.token || myApps.uninstallReview.id}
           review={myApps.uninstallReview}
           dismiss={myApps.dismissReview}
           uninstall={myApps.handleUninstallApp}

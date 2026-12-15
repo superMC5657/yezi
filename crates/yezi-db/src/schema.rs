@@ -70,6 +70,13 @@ impl Database {
                 uninstall_command TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS installer_evidence (
+                app_id TEXT PRIMARY KEY,
+                installed_at INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                receipt TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS api_etag_cache (
                 endpoint_url TEXT PRIMARY KEY,
                 etag TEXT NOT NULL,

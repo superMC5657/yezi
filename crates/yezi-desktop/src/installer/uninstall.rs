@@ -5,7 +5,7 @@ use super::paths::{
 use super::plan;
 #[cfg(target_os = "windows")]
 use super::platform::windows::shell_execute_open_wait;
-use super::platform::InstallOutcome;
+
 use super::InstallScope;
 use super::InstallerHost;
 use crate::AppResult;
@@ -211,14 +211,20 @@ pub async fn execute_uninstallation(
 ) -> Result<(), String> {
     execute_uninstallation_inner(uninstaller_cmd, main_install_path, app_name)
         .await
-        .and_then(|outcome| outcome.into_result().map(|_| ()))
+        .and_then(|done| {
+            if done {
+                Ok(())
+            } else {
+                Err("用户取消卸载".into())
+            }
+        })
 }
 
 async fn execute_uninstallation_inner(
     uninstaller_cmd: &str,
     main_install_path: &str,
     app_name: &str,
-) -> Result<InstallOutcome, String> {
+) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
         use std::time::Duration;
@@ -273,6 +279,9 @@ async fn execute_uninstallation_inner(
             exit_status
         };
 
+        if matches!(status.code(), Some(1602 | 1223)) {
+            return Ok(false);
+        }
         tokio::time::sleep(Duration::from_millis(800)).await;
 
         let exe_path = std::path::Path::new(main_install_path.trim_matches('"'));
@@ -302,10 +311,10 @@ async fn execute_uninstallation_inner(
         }
         if !status.success() {
             let code = status.code().unwrap_or(-1);
-            return Err(format!("卸载向导异常退出或被用户取消 (退出代码: {})", code));
+            return Err(format!("卸载向导异常退出 (退出代码: {})", code));
         }
 
-        Ok(InstallOutcome::Installed("卸载已完成".to_string()))
+        Ok(true)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -324,7 +333,7 @@ async fn execute_uninstallation_inner(
             .await
             .map_err(|e| format!("卸载进程异常: {}", e))?;
         if status.success() {
-            Ok(InstallOutcome::Installed("卸载已完成".to_string()))
+            Ok(true)
         } else {
             Err(format!("卸载未能成功完成 (退出代码: {:?})", status.code()))
         }
@@ -436,7 +445,7 @@ fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str) {
     cleanup_desktop_shortcuts_in(&desktop, app_name, app_id);
 }
 
-async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
+async fn run_official_uninstaller(app: &InstalledApp) -> Result<bool, String> {
     let resolved_uninst = {
         let (name, id, path, cmd) = (
             app.app_name.clone(),
@@ -450,9 +459,9 @@ async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
     };
 
     if let Some(cmd_str) = resolved_uninst {
-        execute_uninstallation(&cmd_str, &app.install_path, &app.app_name)
-            .await
-            .map_err(|e| e.to_string())?;
+        if !execute_uninstallation_inner(&cmd_str, &app.install_path, &app.app_name).await? {
+            return Ok(false);
+        }
         let record = app.clone();
         let present = super::run_blocking(move || super::managed::installed_path_present(&record))
             .await
@@ -461,7 +470,7 @@ async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
         if present {
             return Err("应用主程序仍存在，卸载尚未完成或已取消".into());
         }
-        Ok(())
+        Ok(true)
     } else {
         Err(format!(
             "未在系统中检测到 {} 的官方卸载程序。如需从 YeZi 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
@@ -506,11 +515,30 @@ fn cleanup_yezi_macos_app_bundle(install_path: &str, app_name: &str) -> Result<(
 }
 
 /// 依据 `InstallScope` 执行安全卸载（外部原地路径绝不自动删除）。
+pub enum Request {
+    Preview,
+    Confirm { token: String, purge: bool },
+}
+
+fn finish_removal(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
+    let db = state.db()?;
+    if let Some(current) = db.get_managed_record(&app.app_id)? {
+        if current.installed_at != app.installed_at
+            || current.install_path != app.install_path
+            || current.install_method != app.install_method
+            || current.version != app.version
+        {
+            return Err("应用记录已改变，请刷新列表".into());
+        }
+        super::managed::remove_managed(&db, &app.app_id)?;
+    }
+    Ok(())
+}
+
 pub async fn uninstall_app_by_scope(
     state: &dyn InstallerHost,
     app_id: &str,
-    package: Option<String>,
-    purge: bool,
+    request: Request,
 ) -> AppResult<(Outcome, String)> {
     let (app, custom_portable_dir) = {
         let db = state.db()?;
@@ -544,15 +572,14 @@ pub async fn uninstall_app_by_scope(
                     .unwrap_or("")
                     .trim()
                     .is_empty()));
-    if !deb && (package.is_some() || purge) {
+    if !deb && !matches!(request, Request::Preview) {
         return Err("软件安装来源已改变，请重新确认".into());
     }
     match scope {
         InstallScope::NodePm => {
             super::node_pm::uninstall_managed(&app).await?;
-            let db = state.db()?;
-            let hit = super::managed::remove_managed(&db, app_id).map_err(|e| e.to_string())?;
-            return Ok((Outcome::from_hit(hit), app.install_method));
+            finish_removal(state, &app)?;
+            return Ok((Outcome::from_hit(true), app.install_method));
         }
         InstallScope::YeziPortable => {
             let path = std::path::PathBuf::from(&app.install_path);
@@ -581,19 +608,16 @@ pub async fn uninstall_app_by_scope(
         InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
             #[cfg(target_os = "linux")]
             if deb {
-                let path = app.install_path.trim_matches('"').to_owned();
-                let pkg = super::run_blocking(move || super::deb::preview(&path, purge)).await??;
-                if package.as_ref() != Some(&pkg) {
-                    return Ok((Outcome::ConfirmDeb { package: pkg }, app.install_method));
+                if let Some(result) = super::deb::review(state, &app, request).await? {
+                    return Ok((result, app.install_method));
                 }
-                if !super::run_blocking(move || super::deb::remove(&pkg, purge)).await?? {
-                    return Ok((Outcome::Cancelled, app.install_method));
-                }
-            } else {
-                run_official_uninstaller(&app).await?;
+            } else if !run_official_uninstaller(&app).await? {
+                return Ok((Outcome::Cancelled, app.install_method));
             }
             #[cfg(not(target_os = "linux"))]
-            run_official_uninstaller(&app).await?;
+            if !run_official_uninstaller(&app).await? {
+                return Ok((Outcome::Cancelled, app.install_method));
+            }
         }
     }
 
@@ -629,17 +653,13 @@ pub async fn uninstall_app_by_scope(
         cleanup_desktop_shortcuts(&app.app_name, &app.app_id);
     }
 
-    let hit = {
-        let db = state.db()?;
-        super::managed::remove_managed(&db, app_id).map_err(|e| e.to_string())?
-    };
+    finish_removal(state, &app)?;
+    let method = app.install_method.clone();
     #[cfg(windows)]
-    if hit {
-        let method = app.install_method.clone();
-        let review = super::leftovers::scan(state, app).await;
-        return Ok((review, method));
-    }
-    Ok((Outcome::from_hit(hit), app.install_method))
+    let outcome = super::leftovers::scan(state, app).await;
+    #[cfg(not(windows))]
+    let outcome = Outcome::from_hit(true);
+    Ok((outcome, method))
 }
 
 #[cfg(test)]
@@ -678,7 +698,11 @@ mod tests {
         let state = crate::installer::TestInstallerHost::new(db);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
-            .block_on(uninstall_app_by_scope(&state, "owner/jbgit", None, false))
+            .block_on(uninstall_app_by_scope(
+                &state,
+                "owner/jbgit",
+                Request::Preview,
+            ))
             .unwrap_err()
             .to_string();
         assert!(err.contains("从列表移除"), "err: {err}");

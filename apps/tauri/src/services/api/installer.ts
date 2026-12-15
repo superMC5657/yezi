@@ -154,7 +154,7 @@ export async function openFolder(path: string): Promise<boolean> {
 
 export type UninstallOutcome =
   | { kind: 'cancelled' }
-  | { kind: 'confirm_deb'; package: string }
+  | { kind: 'confirm_deb'; package: string; token: string }
   | { kind: 'done'; token: string; items: string[]; warning: string | null };
 
 export interface CleanupReport {
@@ -163,8 +163,8 @@ export interface CleanupReport {
   backups: string[];
 }
 
-export async function uninstallApp(appId: string, packageName?: string, purge = false): Promise<UninstallOutcome> {
-  return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, package: packageName, purge });
+export async function uninstallApp(appId: string, token?: string, purge = false): Promise<UninstallOutcome> {
+  return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, token, purge });
 }
 
 export async function cleanLeftovers(token: string, selected: number[]): Promise<CleanupReport> {

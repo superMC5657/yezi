@@ -11,6 +11,7 @@ pub enum Outcome {
     Cancelled,
     ConfirmDeb {
         package: String,
+        token: String,
     },
     Done {
         token: String,
@@ -34,6 +35,8 @@ impl Outcome {
 
 #[derive(Default)]
 pub(super) struct Sessions {
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) deb: super::deb::Tickets,
     #[cfg(windows)]
     pending: std::sync::Mutex<std::collections::HashMap<String, windows::Plan>>,
 }
