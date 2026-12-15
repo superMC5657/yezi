@@ -417,6 +417,16 @@ impl InstallerFacade {
         super::uninstall_reviewed(&self.state, app_id.to_string(), token, purge).await
     }
 
+    pub fn uninstall_history(&self) -> AppResult<Vec<super::UninstallHistory>> {
+        super::uninstall_history(&self.state)
+    }
+    pub async fn rescan_leftovers(&self, id: String) -> AppResult<super::UninstallOutcome> {
+        super::rescan_leftovers(&self.state, id).await
+    }
+    pub async fn restore_registry_backup(&self, id: String) -> AppResult<()> {
+        super::restore_registry_backup(&self.state, id).await
+    }
+
     pub async fn clean_leftovers(
         &self,
         token: String,

@@ -147,3 +147,26 @@ impl Database {
         Ok(rows > 0)
     }
 }
+
+impl Database {
+    pub fn save_uninstall_history(&self, id: &str, kind: &str, detail: &str) -> Result<()> {
+        self.exec_write(
+            "INSERT OR REPLACE INTO uninstall_history VALUES (?1,?2,?3,unixepoch())",
+            params![id, kind, detail],
+        )?;
+        Ok(())
+    }
+    pub fn uninstall_history(&self) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT detail FROM uninstall_history ORDER BY created DESC,rowid DESC",
+            [],
+            |r| r.get(0),
+        )
+    }
+    pub fn uninstall_detail(&self, id: &str, kind: &str) -> Result<Option<String>> {
+        self.query_scalar_opt(
+            "SELECT detail FROM uninstall_history WHERE id=?1 AND kind=?2",
+            params![id, kind],
+        )
+    }
+}

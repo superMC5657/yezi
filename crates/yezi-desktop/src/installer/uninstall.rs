@@ -344,6 +344,14 @@ pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool
     let Ok(meta) = std::fs::symlink_metadata(owned_dir) else {
         return false;
     };
+    #[cfg(windows)]
+    if owned_dir.ancestors().any(|p| {
+        std::fs::symlink_metadata(p).map_or(true, |m| {
+            std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0
+        })
+    }) {
+        return false;
+    }
     if !meta.file_type().is_dir() {
         return false;
     }
@@ -410,7 +418,12 @@ fn deletable_desktop_lnk(desktop: &std::path::Path, app_name: &str) -> Option<st
 }
 
 #[cfg(target_os = "windows")]
-fn cleanup_desktop_shortcuts_in(desktop: &std::path::Path, app_name: &str, app_id: &str) {
+fn cleanup_desktop_shortcuts_in(
+    desktop: &std::path::Path,
+    app_name: &str,
+    app_id: &str,
+    owns: impl Fn(&std::path::Path) -> bool,
+) {
     let mut seen: Vec<String> = Vec::new();
     for raw in [app_name, app_id] {
         if raw.trim().is_empty() {
@@ -421,7 +434,7 @@ fn cleanup_desktop_shortcuts_in(desktop: &std::path::Path, app_name: &str, app_i
             continue;
         }
         seen.push(key);
-        if let Some(lnk) = deletable_desktop_lnk(desktop, raw) {
+        if let Some(lnk) = deletable_desktop_lnk(desktop, raw).filter(|p| owns(p)) {
             if let Err(e) = std::fs::remove_file(&lnk) {
                 let mut ev =
                     yezi_net::z_log::WideEvent::new("installer", "shortcut cleanup failed");
@@ -440,9 +453,12 @@ fn cleanup_desktop_shortcuts_in(desktop: &std::path::Path, app_name: &str, app_i
 }
 
 #[cfg(target_os = "windows")]
-fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str) {
+fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str, path: &str) {
     let desktop = super::paths::user_desktop_dir();
-    cleanup_desktop_shortcuts_in(&desktop, app_name, app_id);
+    cleanup_desktop_shortcuts_in(&desktop, app_name, app_id, |p| {
+        yezi_scanner::AppScanner::resolve_lnk_target(p)
+            .is_some_and(|target| target == std::path::Path::new(path.trim_matches('"')))
+    });
 }
 
 async fn run_official_uninstaller(app: &InstalledApp) -> Result<bool, String> {
@@ -621,36 +637,12 @@ pub async fn uninstall_app_by_scope(
         }
     }
 
-    let dirs_to_clean = if deb {
-        Vec::new()
-    } else if scope == InstallScope::YeziPortable {
-        owned_portable_dirs
-    } else {
-        vec![super::dirs_or_fallback(&app.app_id)]
-    };
-    super::run_blocking(move || -> Result<(), String> {
-        for app_dir in dirs_to_clean {
-            if app_dir.exists() {
-                if !is_safe_owned_dir_for_removal(&app_dir) {
-                    return Err(format!(
-                        "拒绝清理不安全的便携目录路径: {}",
-                        app_dir.display()
-                    ));
-                }
-                std::fs::remove_dir_all(&app_dir)
-                    .map_err(|e| format!("清理便携缓存目录失败 ({}): {}", app_dir.display(), e))?;
-            }
-        }
-        Ok(())
-    })
-    .await??;
-
     #[cfg(target_os = "windows")]
     if matches!(
         scope,
         InstallScope::YeziPortable | InstallScope::SystemInstaller
     ) {
-        cleanup_desktop_shortcuts(&app.app_name, &app.app_id);
+        cleanup_desktop_shortcuts(&app.app_name, &app.app_id, &app.install_path);
     }
 
     finish_removal(state, &app)?;
@@ -804,7 +796,9 @@ mod tests {
         fs::write(&id_lnk, b"lnk").unwrap();
         fs::write(&outside_lnk, b"lnk").unwrap();
 
-        cleanup_desktop_shortcuts_in(&desktop, "PicGo", "molunerfinn/picgo");
+        cleanup_desktop_shortcuts_in(&desktop, "PicGo", "molunerfinn/picgo", |_| false);
+        assert!(name_lnk.exists() && id_lnk.exists());
+        cleanup_desktop_shortcuts_in(&desktop, "PicGo", "molunerfinn/picgo", |_| true);
         assert!(!name_lnk.exists());
         assert!(!id_lnk.exists());
         assert!(outside_lnk.exists());

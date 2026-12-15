@@ -710,6 +710,21 @@ pub async fn uninstall_app(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn uninstall_history(rt: Rt<'_>) -> AppResult<Vec<services::UninstallHistory>> {
+    services::uninstall_history(&rt.state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn rescan_leftovers(rt: Rt<'_>, id: String) -> AppResult<services::UninstallOutcome> {
+    services::rescan_leftovers(&rt.state, id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn restore_registry_backup(rt: Rt<'_>, id: String) -> AppResult<()> {
+    services::restore_registry_backup(&rt.state, id).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn clean_leftovers(
     rt: Rt<'_>,
     token: String,

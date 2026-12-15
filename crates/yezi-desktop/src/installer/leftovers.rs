@@ -3,7 +3,7 @@ use serde::Serialize;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::scan;
+pub(super) use windows::{attest, capture, scan};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -16,6 +16,7 @@ pub enum Outcome {
     Done {
         token: String,
         items: Vec<String>,
+        read_only: Vec<String>,
         warning: Option<String>,
     },
 }
@@ -25,6 +26,7 @@ impl Outcome {
             Self::Done {
                 token: String::new(),
                 items: vec![],
+                read_only: vec![],
                 warning: None,
             }
         } else {
@@ -59,5 +61,53 @@ pub async fn clean(
     {
         let _ = (&state.install_locks().leftovers, token, selected);
         Err("仅 Windows 支持残留清理".into())
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
+pub struct History {
+    pub id: String,
+    pub app_id: String,
+    pub name: String,
+    pub created: i64,
+    pub target: String,
+    pub backup: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+pub fn history(state: &dyn InstallerHost) -> crate::AppResult<Vec<History>> {
+    state
+        .db()?
+        .uninstall_history()?
+        .iter()
+        .map(|s| {
+            serde_json::from_str::<History>(s)
+                .map(|mut r| {
+                    r.digest = None;
+                    r
+                })
+                .map_err(|e| e.to_string().into())
+        })
+        .collect()
+}
+
+pub async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppResult<Outcome> {
+    #[cfg(windows)]
+    return windows::rescan(state, id).await;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, id);
+        Err("仅 Windows 支持残留扫描".into())
+    }
+}
+pub async fn restore(state: &dyn InstallerHost, id: String) -> crate::AppResult<()> {
+    #[cfg(windows)]
+    return windows::restore(state, id).await;
+    #[cfg(not(windows))]
+    {
+        let _ = (state, id);
+        Err("仅 Windows 支持注册表恢复".into())
     }
 }

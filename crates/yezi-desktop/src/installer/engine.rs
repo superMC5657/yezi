@@ -568,6 +568,8 @@ impl InstallEngine {
         } else {
             None
         };
+        #[cfg(windows)]
+        let before = super::leftovers::capture(&detail.core.name);
         let exec_res = Self::execute_plan(
             state,
             env,
@@ -630,9 +632,13 @@ impl InstallEngine {
                 },
             )
             .await??;
+        #[cfg(windows)]
+        let before = super::leftovers::attest(&before, &installed_app);
         {
             let db = state.db()?;
             managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            super::managed::save_receipt(&db, &installed_app, &before)?;
             #[cfg(target_os = "linux")]
             if let Some(receipt) = receipt {
                 super::managed::save_receipt(&db, &installed_app, &receipt)?;

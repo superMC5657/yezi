@@ -70,6 +70,12 @@ impl Database {
                 uninstall_command TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS uninstall_history (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                created INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS installer_evidence (
                 app_id TEXT PRIMARY KEY,
                 installed_at INTEGER NOT NULL,
