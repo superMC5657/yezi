@@ -137,7 +137,7 @@ pub fn build_preview_launchpad_entry(
         discussion_number: 0,
         discussion_node_id: None,
         discussion_url: String::new(),
-        discussion_comments_count: 0,
+        discussion_comments_count: None,
         discussion_upvotes: 0,
         is_pinned: pinned,
         pin_until: None,

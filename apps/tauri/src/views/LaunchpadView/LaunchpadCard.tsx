@@ -282,7 +282,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
             onClick={() => onOpenDiscussion(entry)}
           >
             <MessageSquare size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span>{entry.discussion_comments_count}</span>
+            <span>{entry.discussion_comments_count ?? '–'}</span>
           </button>
           {isGithub ? (
             <LaunchpadStarButton

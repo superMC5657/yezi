@@ -87,15 +87,13 @@ pub(super) fn apply_reaction_groups(
     });
 }
 
-/// 新评论：回复挂到父楼（找不到父楼时退化为顶层评论），并递增总数。
+/// 新评论：回复挂到父楼（找不到父楼时退化为顶层评论），仅使用共享层返回的总数。
 pub(super) fn insert_created_comment(
     detail: &mut LaunchpadDiscussionDetail,
     parent_id: Option<&str>,
     created: LaunchpadDiscussionComment,
 ) {
-    detail.comments_total = created
-        .comments_total
-        .or_else(|| detail.comments_total.map(|n| n.saturating_add(1)));
+    detail.comments_total = created.comments_total;
     let parent = parent_id.and_then(|pid| detail.comments.iter_mut().find(|c| c.id == pid));
     let list = match parent {
         Some(p) => &mut p.replies,

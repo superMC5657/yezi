@@ -350,6 +350,25 @@ async fn graphql_post(
     map_graphql_response(&body).cloned()
 }
 
+/// Lower bound from this connection: all observed top-level comments and
+/// replies on this page. Never use it as an exact count.
+fn comment_minimum(comments: &Value) -> u64 {
+    let nodes = comments
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let top = u64_field(comments, "totalCount").max(nodes.len() as u64);
+    nodes.iter().fold(top, |n, node| {
+        let replies = &node["replies"];
+        let shown = replies
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map_or(0, |rows| rows.len() as u64);
+        n.saturating_add(u64_field(replies, "totalCount").max(shown))
+    })
+}
+
 fn complete_comment_count(comments: &Value) -> Option<u64> {
     let count = comments.get("totalCount")?.as_u64()?;
     let nodes = comments.get("nodes")?.as_array()?;
@@ -524,6 +543,7 @@ fn gql_comment(node: &Value) -> LaunchpadDiscussionComment {
         .unwrap_or_default();
     LaunchpadDiscussionComment {
         comments_total: None,
+        comments_minimum: 0,
         id: str_field(node, "id"),
         body: str_field(node, "body"),
         created_at: str_field(node, "createdAt"),
@@ -606,6 +626,7 @@ pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetai
         viewer_can_comment: !locked,
         auth_required_for_write: false,
         comments_total,
+        comments_minimum: comment_minimum(comments).max(comment_minimum(&d["tally"])),
         has_next_page: bool_field(page, "hasNextPage"),
         end_cursor: page
             .get("endCursor")
@@ -632,6 +653,10 @@ pub fn parse_added_comment(data: &Value) -> Result<LaunchpadDiscussionComment, S
         })
         .map(|c| {
             let mut created = gql_comment(c);
+            created.comments_minimum = c
+                .pointer("/discussion/comments")
+                .map_or(1, comment_minimum)
+                .max(1);
             created.comments_total = c
                 .pointer("/discussion/comments")
                 .and_then(complete_comment_count);
@@ -721,6 +746,7 @@ pub fn parse_rest_discussion(
     let raw_count = raw_comments.len() as u64;
     let to_comment = |c: &Value| LaunchpadDiscussionComment {
         comments_total: None,
+        comments_minimum: 0,
         id: str_field(c, "node_id"),
         body: str_field(c, "body"),
         created_at: str_field(c, "created_at"),
@@ -784,6 +810,7 @@ pub fn parse_rest_discussion(
             viewer_can_comment: false,
             auth_required_for_write: true,
             comments_total: total,
+            comments_minimum: raw_count,
             has_next_page: total.is_some_and(|n| n > raw_count),
             end_cursor: None,
             reaction_groups: rest_reaction_groups(&d),
@@ -1214,6 +1241,7 @@ pub struct PulseFetched {
     pub upvote_count: u64,
     pub authoritative_upvotes: bool,
     pub comments_count: Option<u64>,
+    pub comments_minimum: u64,
     pub viewer_has_upvoted: Option<bool>,
     pub stars: Option<u64>,
     pub forks: Option<u64>,
@@ -1377,6 +1405,7 @@ pub(crate) async fn fetch_pulse_while_current(
                 upvote_count,
                 authoritative_upvotes: viewer_has_upvoted.is_some(),
                 comments_count,
+                comments_minimum: disc_val.map_or(0, |d| comment_minimum(&d["comments"])),
                 viewer_has_upvoted,
                 stars,
                 forks,
@@ -1447,6 +1476,7 @@ pub async fn fetch_pulse_anonymous(
                 upvote_count: detail.upvote_count,
                 authoritative_upvotes,
                 comments_count: detail.comments_total,
+                comments_minimum: detail.comments_minimum,
                 viewer_has_upvoted: None,
                 stars: None,
                 forks: None,

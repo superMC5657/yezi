@@ -82,7 +82,7 @@ pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
     let age_days = ((now_ms - launched_ms(entry)) / DAY_MS).max(0.0);
     let numerator = 10.0
         + 3.0 * (entry.discussion_upvotes as f64).ln_1p()
-        + 2.5 * (entry.discussion_comments_count as f64).ln_1p()
+        + 2.5 * (entry.discussion_comments_count.unwrap_or_default() as f64).ln_1p()
         + 2.0 * (entry.stars_7d_delta.max(0) as f64).ln_1p()
         + 0.5 * (entry.summary.core.stars as f64).ln_1p();
     numerator / (1.0 + age_days / 7.0).powf(1.2)
@@ -91,6 +91,7 @@ pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
 fn discussion_heat(entry: &LaunchpadEntry) -> u64 {
     entry
         .discussion_comments_count
+        .unwrap_or_default()
         .saturating_mul(2)
         .saturating_add(entry.discussion_upvotes)
 }
@@ -197,7 +198,7 @@ mod tests {
             discussion_number: 1,
             discussion_node_id: None,
             discussion_url: String::new(),
-            discussion_comments_count: comments,
+            discussion_comments_count: Some(comments),
             discussion_upvotes: upvotes,
             is_pinned: false,
             pin_until: None,

@@ -246,6 +246,7 @@ mod tests {
             discussion_node_id: None,
             discussion_upvotes: None,
             discussion_comments_count: None,
+            comments_unavailable: false,
             viewer_has_upvoted: None,
             stars: Some(count),
             forks: None,

@@ -270,6 +270,21 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
     let manifest_ts =
         crate::launchpad::parse_rfc3339_secs(manifest.generated_at.as_deref().unwrap()).unwrap();
 
+    // Only a confirmed empty discussion is a safe zero baseline.
+    db.upsert_launchpad_discussion_state(&crate::db::LaunchpadDiscussionUpsert {
+        discussion_repo: "superMC5657/yezi-launchpad".into(),
+        discussion_number: 3,
+        node_id: None,
+        upvote_count: 0,
+        authoritative_upvotes: true,
+        comments_count: Some(0),
+        viewer_has_upvoted: Some(false),
+        stars: None,
+        forks: None,
+        latest_version: None,
+        synced_at: manifest_ts,
+    })
+    .unwrap();
     // 用户会话内：顶帖 + 评论 2 条 + Star，写入本地 SQLite
     db.record_launchpad_upvote(
         "superMC5657/yezi-launchpad",
@@ -295,7 +310,7 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
     hydrate_entries(&db, &catalog, &mut restarted, true, manifest_ts);
     let zv = &restarted[0];
     assert_eq!(zv.discussion_upvotes, 1);
-    assert_eq!(zv.discussion_comments_count, 2);
+    assert_eq!(zv.discussion_comments_count, Some(2));
     assert!(zv.viewer_has_upvoted);
     assert!(zv.viewer_has_starred);
     assert_eq!(zv.summary.core.stars, 1);
@@ -312,7 +327,7 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
         crate::launchpad::partition_spotlight_and_recent(&manifest, manifest_ts + 120);
     hydrate_entries(&db, &catalog, &mut logged_out, false, manifest_ts);
     assert_eq!(logged_out[0].discussion_upvotes, 1);
-    assert_eq!(logged_out[0].discussion_comments_count, 2);
+    assert_eq!(logged_out[0].discussion_comments_count, Some(2));
     assert!(!logged_out[0].viewer_has_upvoted);
     assert!(!logged_out[0].viewer_has_starred);
 }
@@ -396,7 +411,7 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
         hydrate_entries(&guard, &catalog, &mut items, true, 0);
     }
     assert_eq!(items[0].discussion_upvotes, 6);
-    assert_eq!(items[0].discussion_comments_count, 3);
+    assert_eq!(items[0].discussion_comments_count, Some(3));
     assert!(items[0].viewer_has_upvoted);
     assert!(items[0].viewer_has_starred);
     assert_eq!(items[0].summary.core.stars, 15);
@@ -519,7 +534,7 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
         hydrate_entries(&guard, &catalog, &mut items, true, v2_ts);
     }
     assert_eq!(items[0].discussion_upvotes, 5);
-    assert_eq!(items[0].discussion_comments_count, 7);
+    assert_eq!(items[0].discussion_comments_count, Some(7));
     assert_eq!(items[0].summary.core.stars, 88);
     assert_eq!(items[0].summary.core.forks, 9);
     assert_eq!(items[0].summary.core.latest_version, "v0.9.0");
@@ -743,7 +758,7 @@ async fn comment_writes_through_and_invalidates_discussion_and_comment_caches() 
     assert_eq!(c.id, "DC_9");
     let g = db.lock().unwrap();
     let st = g.get_launchpad_discussion_state("o/r", 7).unwrap().unwrap();
-    assert_eq!(st.comments_count, 12);
+    assert_eq!(st.comments_count, Some(12));
     assert_eq!(c.comments_total, Some(12));
     assert_eq!(g.get_etag(&rest_discussion_key(7)).unwrap(), None);
     assert_eq!(g.get_etag(&rest_comments_key(7)).unwrap(), None);
@@ -932,19 +947,19 @@ async fn later_page_replies_survive_open_post_and_incomplete_revalidation() {
     };
     let first = open().get("o/r", 7, None, false).await.unwrap();
     assert_eq!(first.comments.len(), 30);
-    assert_eq!((first.comments_total, cached()), (Some(33), 33));
+    assert_eq!((first.comments_total, cached()), (Some(33), Some(33)));
     let created = open()
         .add_comment("o/r", 7, Some("D_1"), "hi", None)
         .await
         .unwrap();
-    assert_eq!((created.comments_total, cached()), (None, 34));
+    assert_eq!((created.comments_total, cached()), (Some(34), Some(34)));
     let page = open()
         .get("o/r", 7, Some("after-post"), false)
         .await
         .unwrap();
-    assert_eq!((page.comments_total, cached()), (None, 34));
+    assert_eq!((page.comments_total, cached()), (None, Some(34)));
     let reopened = open().get("o/r", 7, None, true).await.unwrap();
-    assert_eq!((reopened.comments_total, cached()), (None, 34));
+    assert_eq!((reopened.comments_total, cached()), (Some(34), Some(34)));
 }
 
 #[tokio::test]
@@ -1033,7 +1048,7 @@ async fn long_thread_tally_is_shared_by_feed_detail_and_post_without_recounting_
     assert_eq!(comment.comments_total, Some(103));
     fail.store(true, Ordering::Relaxed);
     let partial = open().get("o/r", 7, None, true).await.unwrap();
-    assert_eq!(partial.comments_total, None);
+    assert_eq!(partial.comments_total, Some(103));
     assert_eq!(partial.comments.len(), 30);
     let pulse = sync_discussions(
         &db,
@@ -1050,6 +1065,81 @@ async fn long_thread_tally_is_shared_by_feed_detail_and_post_without_recounting_
     let manifest = crate::launchpad::parse_manifest(manifest).unwrap();
     let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&manifest, 0);
     hydrate_entries(&db.lock().unwrap(), &catalog, &mut items, true, 0);
-    assert_eq!(items[0].discussion_comments_count, 103);
+    assert_eq!(items[0].discussion_comments_count, Some(103));
     assert_eq!(server.hits(), 11);
+}
+
+#[tokio::test]
+async fn incomplete_tally_clears_impossible_history_and_post_cannot_create_a_count() {
+    use serde_json::json;
+    let server = serve(|req| {
+        let rows = (1..=100).map(|i| json!({"id":format!("DC_{i}"),"replies":{"totalCount":0}})).collect::<Vec<_>>();
+        let tally = json!({"totalCount":101,"nodes":rows,"pageInfo":{"hasNextPage":true,"endCursor":"after-100"}});
+        let data = if req.contains("LaunchpadTally") {
+            return Reply::status("429 Too Many Requests");
+        } else if req.contains("addDiscussionComment") {
+            json!({"addDiscussionComment":{"comment":{"id":"DC_102","body":"hi","discussion":{"id":"D_1","comments":tally}}}})
+        } else if req.contains("d0: repository") {
+            json!({"d0":{"discussion":{"id":"D_1","upvoteCount":4,"viewerCanUpvote":true,"viewerHasUpvoted":true,"comments":tally}}})
+        } else {
+            json!({"repository":{"discussion":{"id":"D_1","number":7,"viewerCanUpvote":true,
+                "upvoteCount":4,"viewerHasUpvoted":true,"tally":tally,
+                "comments":{"totalCount":101, "nodes":&rows[..30],"pageInfo":{"hasNextPage":true,"endCursor":"scroll"}}}}})
+        };
+        Reply::ok(json!({"data":data}).to_string())
+    }).await;
+    let source = "https://example.com/feed.json";
+    for old in [0, 7] {
+        let manifest = json!({"version":1,"items":[{"id":"o/app","name":"App","owner":"o","repo":"app","discussion_repo":"o/r","discussion_number":7,"discussion_comments_count":old}]}).to_string();
+        let db = mem_db();
+        db.lock()
+            .unwrap()
+            .save_launchpad_feed_cache(source, &manifest)
+            .unwrap();
+        let clock = Default::default();
+        let tokens = Mutex::new(Some("tok".to_string()));
+        let request = |pulse| {
+            super::social::SocialRequest::begin(&tokens, &clock, Some("tok".to_owned()), pulse)
+        };
+        let open = || super::discussion::LaunchpadDiscussions {
+            db: &db,
+            client: client(),
+            api_base: &server.base,
+            request: request(false),
+        };
+        let catalog = crate::github::CatalogService::new_empty();
+        let pulse = sync_discussions(
+            &db,
+            &catalog,
+            &client(),
+            &server.base,
+            source,
+            request(true),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(pulse[0].comments_unavailable);
+        assert_eq!(pulse[0].discussion_comments_count, None);
+        let first = open().get("o/r", 7, None, true).await.unwrap();
+        assert_eq!((first.comments.len(), first.comments_total), (30, None));
+        let created = open()
+            .add_comment("o/r", 7, Some("D_1"), "hi", None)
+            .await
+            .unwrap();
+        assert_eq!(created.comments_total, None);
+        let guard = db.lock().unwrap();
+        assert_eq!(
+            guard
+                .get_launchpad_discussion_state("o/r", 7)
+                .unwrap()
+                .unwrap()
+                .comments_count,
+            None
+        );
+        let manifest = crate::launchpad::parse_manifest(&manifest).unwrap();
+        let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&manifest, 0);
+        hydrate_entries(&guard, &catalog, &mut items, true, 0);
+        assert_eq!(items[0].discussion_comments_count, None);
+    }
 }

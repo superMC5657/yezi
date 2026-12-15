@@ -1,5 +1,6 @@
 /** `useLaunchpadDiscussion`：THUMBS_UP 降级、匿名 REST 顶帖数保留与评论树合并。 */
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { applyDiscussionPatch } from './useLaunchpadFeed';
 import { useDiscussionWrites } from './useDiscussionWrites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -109,9 +110,24 @@ describe('讨论树纯函数', () => {
     expect(resolveDiscussionVotes(authed, { upvotes: 5, upvoted: false }, true)).toEqual({ upvotes: 2, upvoted: true });
   });
 
+  it('30 行加新帖仍无总数时，详情和卡片都不从历史 0 猜 1；已证实的 0 照常显示', () => {
+    const page = detail({
+      comments_total: null,
+      comments: Array.from({ length: 30 }, (_, i) => comment('DC_' + i)),
+    });
+    const updated = appendComment(page, comment('DC_new'));
+    expect(updated.comments).toHaveLength(31);
+    expect(updated.comments_total).toBeNull();
+    const previous = { ...entry, discussion_comments_count: 0 };
+    const card = applyDiscussionPatch(previous, { commentsCount: updated.comments_total }, true);
+    expect(card.discussion_comments_count).toBeNull();
+    expect(applyDiscussionPatch(card, { commentsCount: 0 }, true).discussion_comments_count).toBe(0);
+    expect(applyDiscussionPatch(entry, { upvotes: 8 }, true).discussion_comments_count).toBe(1);
+  });
+
   it('二级回复挂到所属线程，一级评论追加，续页按 id 去重', () => {
     const base = detail();
-    const withReply = appendComment(base, comment('DC_2'), 'DC_1');
+    const withReply = appendComment(base, { ...comment('DC_2'), comments_total: 2 }, 'DC_1');
     expect(withReply.comments[0].replies.map((c) => c.id)).toEqual(['DC_2']);
     expect(withReply.comments_total).toBe(2);
     const withTop = appendComment(withReply, comment('DC_3'));
@@ -138,10 +154,10 @@ describe('useLaunchpadDiscussion', () => {
       useTestDiscussion('1:alice', actions.patchDiscussionState),
     );
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(actions.patchDiscussionState.mock.calls[0][1]).not.toHaveProperty('commentsCount');
+    expect(actions.patchDiscussionState.mock.calls[0][1]).toHaveProperty('commentsCount', null);
     api.addLaunchpadComment.mockResolvedValueOnce(comment('DC_32'));
     await act(async () => { await result.current.sendComment('hi'); });
-    expect(actions.patchDiscussionState).toHaveBeenLastCalledWith('acme/hyper', { commentsDelta: 1 });
+    expect(actions.patchDiscussionState).toHaveBeenLastCalledWith('acme/hyper', { commentsCount: null });
 
     api.toggleLaunchpadReaction.mockResolvedValueOnce({
       reaction_groups: [{ content: 'THUMBS_UP', count: 19, viewer_has_reacted: true }],

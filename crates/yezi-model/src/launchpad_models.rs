@@ -121,7 +121,7 @@ pub struct LaunchpadEntry {
     #[serde(default)]
     pub discussion_node_id: Option<String>,
     pub discussion_url: String,
-    pub discussion_comments_count: u64,
+    pub discussion_comments_count: Option<u64>,
     pub discussion_upvotes: u64,
     pub is_pinned: bool,
     #[serde(default)]
@@ -145,6 +145,9 @@ pub struct LaunchpadPulseItem {
     pub discussion_upvotes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion_comments_count: Option<u64>,
+    /// 本轮可见行已推翻旧数；区别于未刷新此字段。
+    #[serde(default)]
+    pub comments_unavailable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_has_upvoted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +232,11 @@ pub fn non_empty(s: &Option<String>) -> Option<String> {
 }
 
 impl RawLaunchpadItem {
+    /// 旧清单缺少计数或尚未同步时均为 0；只有实时回执可以确认空讨论。
+    pub fn snapshot_comments_count(&self) -> Option<u64> {
+        (self.discussion_comments_count > 0).then_some(self.discussion_comments_count)
+    }
+
     /// 投影为全站卡片摘要（`canonical_id` 须为已归一的规范标识；图标剥离 `data:`）。
     pub fn to_summary(&self, canonical_id: &str) -> AppSummary {
         let forge = self.forge.trim().to_lowercase();
@@ -298,9 +306,12 @@ pub struct LaunchpadReactionGroup {
 /// 讨论评论（一级评论含二级 `replies`，二级回复的 `replies` 恒为空）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LaunchpadDiscussionComment {
-    /// Present on a creation receipt when the server supplied all reply counts.
+    /// Core-resolved total on a creation receipt. Missing means unknown, not a delta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments_total: Option<u64>,
+    /// Internal lower bound from the visible page, never an exact UI count.
+    #[serde(skip)]
+    pub comments_minimum: u64,
     pub id: String,
     pub body: String,
     pub created_at: String,
@@ -331,8 +342,11 @@ pub struct LaunchpadDiscussionDetail {
     pub viewer_can_upvote: bool,
     pub viewer_can_comment: bool,
     pub auth_required_for_write: bool,
-    /// 含所有二级回复；响应不完整时保留已有卡片数，不用当前页合计覆盖。
+    /// 含所有二级回复；无可信总数时为 None，不能用当前页合计覆盖。
     pub comments_total: Option<u64>,
+    /// Internal lower bound from the visible page, never an exact UI count.
+    #[serde(skip)]
+    pub comments_minimum: u64,
     pub has_next_page: bool,
     pub end_cursor: Option<String>,
     #[serde(default)]

@@ -116,25 +116,31 @@ impl LaunchpadDiscussions<'_> {
                 .reserve_read(super::social::thread_key(&target.coord(), target.number));
         }
         if let Ok(ctx) = self.authed("") {
-            let detail =
+            let mut detail =
                 gd::fetch_discussion_authed(ctx, target.as_ref(), cursor, || self.current(target))
                     .await
                     .map_err(gd::GqlError::into_message)?;
             if is_first_page {
                 self.publish(target, false, |db| {
-                    let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
-                        discussion_repo: target.coord(),
-                        discussion_number: target.number,
-                        node_id: (!detail.id.is_empty()).then(|| detail.id.clone()),
-                        upvote_count: detail.upvote_count,
-                        authoritative_upvotes: true,
-                        comments_count: detail.comments_total,
-                        viewer_has_upvoted: Some(detail.viewer_has_upvoted),
-                        stars: None,
-                        forks: None,
-                        latest_version: None,
-                        synced_at: crate::now_secs(),
-                    });
+                    let resolved = db.merge_launchpad_discussion_state(
+                        &LaunchpadDiscussionUpsert {
+                            discussion_repo: target.coord(),
+                            discussion_number: target.number,
+                            node_id: (!detail.id.is_empty()).then(|| detail.id.clone()),
+                            upvote_count: detail.upvote_count,
+                            authoritative_upvotes: true,
+                            comments_count: detail.comments_total,
+                            viewer_has_upvoted: Some(detail.viewer_has_upvoted),
+                            stars: None,
+                            forks: None,
+                            latest_version: None,
+                            synced_at: crate::now_secs(),
+                        },
+                        detail.comments_minimum,
+                    );
+                    if let Ok(total) = resolved {
+                        detail.comments_total = total;
+                    }
                 })?;
             }
             return Ok(detail);
@@ -156,19 +162,25 @@ impl LaunchpadDiscussions<'_> {
         .await;
         if !detail.is_stale && !detail.id.is_empty() {
             self.publish(target, false, |db| {
-                let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
-                    discussion_repo: target.coord(),
-                    discussion_number: target.number,
-                    node_id: Some(detail.id.clone()),
-                    upvote_count: detail.upvote_count,
-                    authoritative_upvotes,
-                    comments_count: detail.comments_total,
-                    viewer_has_upvoted: None,
-                    stars: None,
-                    forks: None,
-                    latest_version: None,
-                    synced_at: crate::now_secs(),
-                });
+                let resolved = db.merge_launchpad_discussion_state(
+                    &LaunchpadDiscussionUpsert {
+                        discussion_repo: target.coord(),
+                        discussion_number: target.number,
+                        node_id: Some(detail.id.clone()),
+                        upvote_count: detail.upvote_count,
+                        authoritative_upvotes,
+                        comments_count: detail.comments_total,
+                        viewer_has_upvoted: None,
+                        stars: None,
+                        forks: None,
+                        latest_version: None,
+                        synced_at: crate::now_secs(),
+                    },
+                    detail.comments_minimum,
+                );
+                if let Ok(total) = resolved {
+                    detail.comments_total = total;
+                }
                 if let Ok(Some(st)) =
                     db.get_launchpad_discussion_state(&target.coord(), target.number)
                 {
@@ -190,7 +202,7 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadDiscussionComment, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再发表评论")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        let comment = gd::add_comment(
+        let mut comment = gd::add_comment(
             ctx,
             target.as_ref(),
             discussion_id,
@@ -200,6 +212,9 @@ impl LaunchpadDiscussions<'_> {
         )
         .await?;
         self.publish(target, true, |db| {
+            comment.comments_total = comment
+                .comments_total
+                .filter(|&n| n >= comment.comments_minimum);
             if let Some(total) = comment.comments_total {
                 let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
                     discussion_repo: target.coord(),
@@ -215,12 +230,16 @@ impl LaunchpadDiscussions<'_> {
                     synced_at: crate::now_secs(),
                 });
             } else {
-                let _ = db.record_launchpad_comment_added(
-                    &target.coord(),
-                    target.number,
-                    discussion_id,
-                    crate::now_secs(),
-                );
+                comment.comments_total = db
+                    .record_launchpad_comment_with_minimum(
+                        &target.coord(),
+                        target.number,
+                        discussion_id,
+                        comment.comments_minimum,
+                        crate::now_secs(),
+                    )
+                    .ok()
+                    .flatten();
             }
         })?;
         self.invalidate(target, AnonCacheScope::All);

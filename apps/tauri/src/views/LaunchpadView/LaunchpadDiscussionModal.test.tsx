@@ -214,7 +214,7 @@ describe('LaunchpadDiscussionModal', () => {
   it('发表一级评论与二级回复（带 replyToId）并就地上屏', async () => {
     api.getLaunchpadDiscussion.mockResolvedValue(detail());
     api.addLaunchpadComment
-      .mockResolvedValueOnce(comment('DC_9', 'me', 'top level'))
+      .mockResolvedValueOnce({ ...comment('DC_9', 'me', 'top level'), comments_total: 3 })
       .mockResolvedValueOnce(comment('DC_10', 'me', 'a reply'));
     const props = renderModal();
     await screen.findByTestId('launchpad-comment-DC_1');
@@ -232,7 +232,7 @@ describe('LaunchpadDiscussionModal', () => {
       replyToId: undefined,
     });
     expect(await screen.findByTestId('launchpad-comment-DC_9')).toBeTruthy();
-    expect(props.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', { commentsDelta: 1 });
+    expect(props.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', { commentsCount: 3 });
 
     fireEvent.click(within(screen.getByTestId('launchpad-comment-DC_1')).getByRole('button', { name: '回复 @bob' }));
     fireEvent.change(screen.getByTestId('launchpad-comment-input'), { target: { value: 'a reply' } });

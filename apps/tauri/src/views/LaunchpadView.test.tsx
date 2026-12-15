@@ -303,6 +303,36 @@ describe('LaunchpadView', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('分页统计不可用时，30 行和发帖回执都不把历史占位 0 变成总数 1', async () => {
+    const comment = (id: string) => ({
+      id, body: id, created_at: '', author_association: 'NONE', upvote_count: 0,
+      viewer_has_upvoted: false, replies: [],
+    });
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper', { discussion_comments_count: 0 })]));
+    api.syncLaunchpadDiscussions.mockResolvedValueOnce([{
+      id: 'acme/hyper', discussion_repo: 'superMC5657/yezi-launchpad', discussion_number: 1,
+      comments_unavailable: true,
+    }]);
+    api.getLaunchpadDiscussion.mockResolvedValueOnce({
+      id: 'D_1', number: 1, title: 'Hyper', body: '', created_at: '', locked: false, closed: false,
+      upvote_count: 7, viewer_has_upvoted: false, viewer_can_upvote: true, viewer_can_comment: true,
+      auth_required_for_write: false, comments_total: null, has_next_page: true, end_cursor: 'after-30',
+      comments: Array.from({ length: 30 }, (_, i) => comment('DC_' + i)),
+    });
+    api.addLaunchpadComment.mockResolvedValueOnce(comment('DC_new'));
+    renderView();
+    const open = await screen.findByTestId('launchpad-discussion-acme/hyper');
+    await waitFor(() => expect(open.textContent).toBe('–'));
+    fireEvent.click(open);
+    await screen.findByTestId('launchpad-comment-DC_29');
+    fireEvent.change(screen.getByTestId('launchpad-comment-input'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByTestId('launchpad-comment-send'));
+    await screen.findByTestId('launchpad-comment-DC_new');
+    expect(document.querySelector('.launchpad-comments-title')?.textContent).not.toMatch(/[0-9]/);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('launchpad-discussion-acme/hyper').textContent).toBe('–');
+  });
+
   it('打开讨论弹窗拿到最新 discussions 数据后同步更新卡片顶帖数、已顶态与评论数', async () => {
     api.getLaunchpadFeed.mockResolvedValue(
       feed([], [entry('acme/hyper', { discussion_upvotes: 0, discussion_comments_count: 0 })]),
@@ -716,7 +746,7 @@ it('发评论和主帖 👍 后立即关闭重开：回执更新原卡片，等�
   expect((await screen.findByTestId('launchpad-discussion-upvote') as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByTestId('launchpad-comment-input')).toBeNull();
   expect(screen.queryByTestId('launchpad-login-bar')).toBeNull();
-  await act(async () => { finishPost({ id: 'DC_new', body: 'hi' }); });
+  await act(async () => { finishPost({ id: 'DC_new', body: 'hi', comments_total: 34 }); });
   expect(open.textContent).toBe('34');
   expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(1);
   await act(async () => {

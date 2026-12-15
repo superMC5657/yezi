@@ -424,7 +424,7 @@ impl LaunchpadView {
         repo: &str,
         number: u64,
         votes: Option<(bool, u64)>,
-        comments: Option<u64>,
+        comments: Option<Option<u64>>,
         cx: &mut Context<Self>,
     ) {
         self.state.apply_discussion(repo, number, votes, comments);
@@ -1109,7 +1109,7 @@ pub(crate) mod tests {
             discussion_number: 5,
             discussion_node_id: None,
             discussion_url: String::new(),
-            discussion_comments_count: 3,
+            discussion_comments_count: Some(3),
             discussion_upvotes: 7,
             is_pinned: pinned,
             pin_until: None,
@@ -1440,6 +1440,7 @@ pub(crate) mod tests {
             discussion_node_id: Some("D_node".to_string()),
             discussion_upvotes: Some(9),
             discussion_comments_count: None,
+            comments_unavailable: false,
             viewer_has_upvoted: None,
             stars: None,
             forks: None,

@@ -423,21 +423,9 @@ impl LaunchpadDiscussionModal {
                 cur.end_cursor = page.end_cursor;
             }
             DiscussionUpdate::Created(parent, comment) => {
-                let known = self.source.upgrade().and_then(|view| {
-                    view.read(cx)
-                        .discussion_entry(self.app_id.as_deref()?)
-                        .filter(|entry| {
-                            entry.discussion_number == self.discussion_number
-                                && entry
-                                    .discussion_repo
-                                    .eq_ignore_ascii_case(&self.discussion_repo)
-                        })
-                        .map(|entry| entry.discussion_comments_count)
-                });
                 let Some(cur) = self.detail.as_mut() else {
                     return;
                 };
-                cur.comments_total = cur.comments_total.or(known);
                 visit(std::slice::from_ref(&comment), &mut add);
                 insert_created_comment(cur, parent.as_deref(), comment);
             }
@@ -454,7 +442,7 @@ impl LaunchpadDiscussionModal {
     fn publish_summary(
         &self,
         vote: Option<(bool, u64)>,
-        comments: Option<u64>,
+        comments: Option<Option<u64>>,
         cx: &mut Context<Self>,
     ) {
         let _ = self.source.update(cx, |view, cx| {
@@ -481,7 +469,7 @@ impl LaunchpadDiscussionModal {
                     detail.viewer_has_upvoted = entry.viewer_has_upvoted
                         && self.app_store.read(cx).library.active_login().is_some();
                     if detail.is_stale || detail.id.is_empty() {
-                        detail.comments_total = Some(entry.discussion_comments_count);
+                        detail.comments_total = entry.discussion_comments_count;
                     }
                 }
             }
@@ -489,7 +477,7 @@ impl LaunchpadDiscussionModal {
         if !detail.id.is_empty() && !detail.is_stale {
             self.publish_summary(
                 Some((detail.viewer_has_upvoted, detail.upvote_count)),
-                detail.comments_total,
+                Some(detail.comments_total),
                 cx,
             );
         }
@@ -818,8 +806,8 @@ impl LaunchpadDiscussionModal {
                             DiscussionUpdate::Created(reply_target_clone, created),
                             cx,
                         );
-                        if let Some(total) = this.detail.as_ref().and_then(|d| d.comments_total) {
-                            this.publish_summary(None, Some(total), cx);
+                        if let Some(d) = this.detail.as_ref() {
+                            this.publish_summary(None, Some(d.comments_total), cx);
                         }
                         this.draft_text.clear();
                         this.reply_to = None;
