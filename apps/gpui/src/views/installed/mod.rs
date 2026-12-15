@@ -1022,7 +1022,10 @@ impl InstalledView {
                                     .as_ref()
                                     .filter(|_| expanded.as_deref() == Some(&app.app_id)),
                                 is_copied: copied.as_deref() == Some(&app.app_id),
-                                is_updating_row: library.installing_app_ids.contains(&key),
+                                is_updating_row: library.installing_app_ids.contains(&key)
+                                    || s.downloads
+                                        .get(&key)
+                                        .is_some_and(|task| task.status.is_active()),
                                 is_uninstalling: library.uninstalling_app_ids.contains(&key),
                                 is_checking_or_updating_all: library.is_checking_updates
                                     || library.is_updating_all,
@@ -1265,7 +1268,7 @@ mod tests {
     use yezi_core::events::{CoreEvent, UpdateCheckProgress};
     use yezi_core::models::{DownloadProgressPayload, InstalledApp, VersionSource};
 
-    fn sample_installed(id: &str, name: &str) -> InstalledApp {
+    pub(super) fn sample_installed(id: &str, name: &str) -> InstalledApp {
         InstalledApp {
             app_id: id.to_string(),
             app_name: name.to_string(),

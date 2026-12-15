@@ -2,7 +2,7 @@
  * InstalledView 交互与契约测试。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../i18n';
 import { tauriApi } from '../services/api';
 import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collection';
@@ -294,6 +294,7 @@ describe('InstalledView redesigned workbench', () => {
   });
 
   it('launches with an explicit working folder and reviews PATH independently before applying', async () => {
+    const options = vi.spyOn(tauriApi, 'toolOptions').mockResolvedValue({ terminal: true, actions: ['path_add'] });
     const launch = vi.spyOn(tauriApi, 'launchTerminal').mockResolvedValue(undefined);
     const preview = vi.spyOn(tauriApi, 'previewAction').mockResolvedValue({
       target: 'D:/bin/jg.exe', detail: 'command priority', token: 'once',
@@ -314,13 +315,16 @@ describe('InstalledView redesigned workbench', () => {
         fireEvent.click(screen.getByText('终端与工具选项'));
       };
       open();
-      fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: 'D:/仓 库 & git' } });
+      fireEvent.change(await screen.findByLabelText(/工作目录/), { target: { value: 'D:/仓 库 & git' } });
       fireEvent.click(screen.getByText('在终端启动'));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(launch).toHaveBeenCalledWith('neovim/neovim', 'D:/仓 库 & git');
       expect(preview).not.toHaveBeenCalled();
       open();
-      fireEvent.click(screen.getByText('添加命令'));
+      const add = await screen.findByText('添加命令');
+      expect(screen.queryByText('移除命令')).toBeNull();
+      expect(screen.queryByText('单文件管理')).toBeNull();
+      fireEvent.click(add);
       expect(await screen.findByText('command priority')).toBeTruthy();
       expect(preview).toHaveBeenCalledWith('neovim/neovim', 'path_add');
       expect(screen.getByText('D:/bin/jg.exe')).toBeTruthy();
@@ -329,9 +333,58 @@ describe('InstalledView redesigned workbench', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(apply).toHaveBeenCalledWith('once');
     } finally {
+      options.mockRestore();
       launch.mockRestore();
       preview.mockRestore();
       apply.mockRestore();
+    }
+  });
+
+  it('disables conflicting menu actions during an update', () => {
+    render(<InstalledView installedApps={[INSTALLED_LIST[0]]}
+      installingIds={new Set([INSTALLED_LIST[0].app_id])} onLaunch={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    for (const label of ['终端与工具选项', '卸载', '取消管理']) {
+      expect(screen.getByText(label).closest('button')?.disabled).toBe(true);
+    }
+  });
+
+  it('ignores a late tool lookup after closing and exposes only applicable actions on reopen', async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof tauriApi.toolOptions>>) => void;
+    const lookup = vi.spyOn(tauriApi, 'toolOptions')
+      .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce({ terminal: false, actions: ['revoke_removal'] })
+      .mockRejectedValueOnce(new Error('lookup failed'));
+    const preview = vi.spyOn(tauriApi, 'previewAction').mockRejectedValue(new Error('file changed'));
+    try {
+      render(<ReviewContext.Provider value={vi.fn()}>
+        <InstalledView installedApps={[INSTALLED_LIST[0]]} onLaunch={() => {}} />
+      </ReviewContext.Provider>);
+      const open = () => {
+        fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+        expect(screen.queryByText('在终端启动')).toBeNull();
+        expect(screen.queryByText('允许卸载此文件')).toBeNull();
+        fireEvent.click(screen.getByText('终端与工具选项'));
+      };
+      open();
+      expect(screen.getByText('正在检查可用操作…')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+      open();
+      const revoke = await screen.findByText('撤销卸载授权');
+      await act(async () => resolve({ terminal: true, actions: ['allow_removal'] }));
+      expect(screen.queryByLabelText(/工作目录/)).toBeNull();
+      expect(screen.queryByText('允许卸载此文件')).toBeNull();
+      expect(preview).not.toHaveBeenCalled();
+      fireEvent.click(revoke);
+      expect(await screen.findByText(/file changed/)).toBeTruthy();
+      expect(preview).toHaveBeenCalledWith('neovim/neovim', 'revoke_removal');
+      fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+      open();
+      expect(await screen.findByText(/lookup failed/)).toBeTruthy();
+      expect(screen.queryByText('撤销卸载授权')).toBeNull();
+    } finally {
+      lookup.mockRestore();
+      preview.mockRestore();
     }
   });
 

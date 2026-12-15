@@ -370,6 +370,11 @@ pub fn render_install_actions(
         )
     });
 
+    let tools = crate::stores::OpenModal::ToolOptions {
+        app_id: snap.id.clone(),
+        name: snap.name.clone(),
+    };
+    let store_tools = snap.app_store.clone();
     let app_id_launch = snap.id.clone();
     let app_id_uninstall = snap.id.clone();
     let app_id_install = snap.id.clone();
@@ -525,13 +530,25 @@ pub fn render_install_actions(
                                     "detail.install.uninstall_btn"
                                 },
                             ))
-                            .disabled(is_uninstalling)
+                            .disabled(is_uninstalling || is_busy)
                             .on_click(move |_, _, cx| {
                                 store_uninstall
                                     .update(cx, |s, cx| s.uninstall_app(&app_id_uninstall, cx))
                             }),
                     )
-                    // 卸载与主操作「启动」之间留 6px 竖向分隔，避免误触相邻危险按钮
+                    .child(
+                        Button::new("detail-tools-btn")
+                            .debug_selector(|| "detail-tools-btn".into())
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(YeziIcon::Terminal).size(theme.space(14.0)))
+                            .accessibility_label(t(locale, "uninstall_review.tools"))
+                            .tooltip(t(locale, "uninstall_review.tools"))
+                            .disabled(is_uninstalling || is_busy)
+                            .on_click(move |_, _, cx| {
+                                store_tools.update(cx, |s, cx| s.open_modal(tools.clone(), cx));
+                            }),
+                    )
                     .child(
                         div()
                             .w(px(1.0))

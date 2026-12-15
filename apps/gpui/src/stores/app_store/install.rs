@@ -87,45 +87,6 @@ impl AppStore {
     }
 
     /// 启动已纳管应用，失败时弹出 Toast。
-    pub fn launch_terminal(&mut self, id: String, choose_dir: bool, cx: &mut Context<Self>) {
-        if choose_dir {
-            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: None,
-            });
-            cx.spawn(async move |this, cx: &mut gpui::AsyncApp| {
-                if let Ok(Ok(Some(paths))) = rx.await {
-                    if let Some(dir) = paths.into_iter().next() {
-                        let _ = this.update(cx, |s, cx| {
-                            s.launch_terminal_in(id, Some(dir.display().to_string()), cx)
-                        });
-                    }
-                }
-            })
-            .detach();
-        } else {
-            self.launch_terminal_in(id, None, cx);
-        }
-    }
-
-    fn launch_terminal_in(&mut self, id: String, dir: Option<String>, cx: &mut Context<Self>) {
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
-            return;
-        };
-        spawn_core(
-            cx,
-            async move { core.installer().launch_terminal(&id, dir).await },
-            |this, res, cx| {
-                if let Err(error) = res {
-                    this.push_toast_internal(error.to_string(), NoticeTone::Error, cx);
-                }
-            },
-        )
-        .detach();
-    }
-
     pub fn launch_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
@@ -324,7 +285,7 @@ impl AppStore {
             || review.token() != old
             || !matches!(&review.plan,ReviewPlan::Removal(UninstallOutcome::Confirm{package:Some(_),purge:previous,..}) if *previous!=purge)
         {
-            return false;
+            return;
         }
         let id = review.id.clone();
         self.respond_uninstall(false, cx);
@@ -382,7 +343,7 @@ impl AppStore {
         if self.library.uninstall_reviews.iter().any(|r| r.id == id)
             || !self.library.pending_actions.insert(id.clone())
         {
-            return;
+            return false;
         }
         let epoch = self.library.review_epoch;
         let source = id.clone();

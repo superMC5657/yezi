@@ -34,6 +34,7 @@ interface InstalledItemActionsProps {
   isHidden: boolean;
   isMenuOpen: boolean;
   isUninstallingLoading?: boolean;
+  busy?: boolean;
   confirmingKind?: ConfirmActionKind | null;
   /** 该应用正在探测版本：菜单项置灰。 */
   isProbingVersion?: boolean;
@@ -85,6 +86,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   isHidden,
   isMenuOpen,
   isUninstallingLoading = false,
+  busy = false,
   confirmingKind = null,
   isProbingVersion = false,
   isEditingVersion = false,
@@ -160,8 +162,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   // 仅无静态版本源且不由包管理器托管的应用，开放手动设置/修改与探测（含重探）入口。
   const canEditVersion = Boolean(onEditVersion) && versionEditable;
   const canProbeVersion = Boolean(onTriggerProbeVersion) && versionEditable;
-  const hasNavItems =
-    Boolean(u) || Boolean(onOpenDetail) || Boolean(app.install_path && onCopyPath) || canEditVersion || canProbeVersion;
   const hasRuleItems = Boolean(onToggleRuleFrozen) || Boolean(onToggleRuleHidden) || Boolean(u?.onSkip);
 
   return (
@@ -235,6 +235,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
           <ManageMenuItem
             icon={<Terminal size={13} strokeWidth={1.5} />}
             label={t('uninstall_review.tools')}
+            disabled={busy}
             onClick={() => {
               menuTrigger.current?.focus();
               onCloseMenu();
@@ -296,7 +297,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             />
           )}
 
-          {hasNavItems && hasRuleItems && <div className="flyout-divider" />}
+          {hasRuleItems && <div className="flyout-divider" />}
 
           {u?.onSkip && (
             <ManageMenuItem
@@ -341,6 +342,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
           <ManageMenuItem
             icon={<Trash2 size={13} strokeWidth={1.5} />}
             label={t('installed.uninstall')}
+            disabled={busy}
             danger
             title={t('installed.uninstall_tooltip')}
             onClick={() => {
@@ -353,6 +355,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
           <ManageMenuItem
             icon={<MinusCircle size={13} strokeWidth={1.5} />}
             label={t('installed.unmanage')}
+            disabled={busy}
             danger
             title={t('installed.unmanage_tooltip')}
             onClick={() => {
@@ -361,7 +364,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             }}
           />
         </FlyoutMenu>
-        {tools && <ToolOptions id={app.app_id} name={app.app_name} close={() => setTools(false)} />}
+        {tools && <ToolOptions key={app.app_id} id={app.app_id} name={app.app_name} close={() => setTools(false)} />}
       </div>
     </div>
   );
