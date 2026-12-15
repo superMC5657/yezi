@@ -1,9 +1,11 @@
 /**
  * InstalledView 交互与契约测试。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../i18n';
+import { tauriApi } from '../services/api';
+import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collection';
 import { InstalledView } from './InstalledView';
 // 预热懒加载的分享弹窗模块：全量并行跑时首次动态 import 的转换耗时可能超过 findBy 默认 1s。
 import '../components/CollectionShareModal';
@@ -608,6 +610,37 @@ describe('manageModel installed counting rules', () => {
 });
 
 describe('InstalledView share collection entry', () => {
+  beforeEach(() => {
+    vi.spyOn(tauriApi, 'buildCollectionDeepLink').mockImplementation(async (input) => build(input));
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function copyReadyMarkdown() {
+    const copy = screen.getByTestId('collection-copy-markdown') as HTMLButtonElement;
+    await waitFor(() => expect(copy.disabled).toBe(false));
+    fireEvent.click(copy);
+  }
+
+  it('盘点删除已选项后分享候选、预览和导出的清单都使用新列表', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const props = { updateRules: RULES, onLaunch: () => {}, onUninstall: () => {} };
+    const { rerender } = render(<InstalledView {...props} installedApps={INSTALLED_LIST} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    fireEvent.click(screen.getByRole('button', { name: '分享清单' }));
+    expect(await screen.findByRole('checkbox', { name: 'scrcpy' })).toBeTruthy();
+    rerender(<InstalledView {...props} installedApps={[INSTALLED_LIST[0]]} />);
+    expect(screen.queryByRole('checkbox', { name: 'scrcpy' })).toBeNull();
+    await copyReadyMarkdown();
+    expect(tauriApi.buildCollectionDeepLink).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appIds: ['neovim/neovim'] }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain('https://github.com/neovim/neovim');
+    expect(writeText.mock.calls[0][0]).not.toContain('scrcpy');
+  });
+
   it('opens CollectionShareModal with non-hidden installed apps when clicking Share List', async () => {
     await i18n.changeLanguage('zh-CN');
     render(
@@ -649,7 +682,7 @@ describe('InstalledView share collection entry', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent.click(screen.getByRole('button', { name: '分享清单' }));
     expect(await screen.findByRole('heading', { name: '分享应用合集' })).toBeTruthy();
-    fireEvent.click(screen.getByTestId('collection-copy-markdown'));
+    await copyReadyMarkdown();
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledTimes(1);
