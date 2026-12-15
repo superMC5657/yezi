@@ -9,7 +9,9 @@ use yezi_core::models::InstallMode;
 #[derive(Default)]
 pub(in crate::stores::app_store) struct InstallQueue {
     next_gate_id: u64,
+    waiting_gates: std::collections::VecDeque<InstallConfirmRequest>,
     pending: HashMap<u64, (InstallJob, String)>,
+    file_updates: HashMap<String, InstallJob>,
     batch: Option<Batch>,
 }
 
@@ -121,7 +123,7 @@ impl AppStore {
         {
             return;
         }
-        self.dispatch_install(
+        self.start_install_job(
             InstallJob {
                 request: InstallRequest {
                     app_id: app_id.to_string(),
@@ -137,7 +139,6 @@ impl AppStore {
                 directory,
                 in_batch: false,
             },
-            None,
             cx,
         );
     }
@@ -146,6 +147,12 @@ impl AppStore {
         !key.is_empty()
             && !self.library.installing_app_ids.contains(key)
             && !self.library.uninstalling_app_ids.contains(key)
+            && !self.library.pending_actions.contains(key)
+            && !self
+                .library
+                .uninstall_reviews
+                .iter()
+                .any(|row| row.id == key)
             && !self
                 .downloads
                 .get(key)
@@ -221,7 +228,7 @@ impl AppStore {
             }
             let mode = install_mode_for_update_flag(batch.collection.is_none());
             self.installs.batch = Some(batch);
-            self.dispatch_install(
+            self.start_install_job(
                 InstallJob {
                     request: InstallRequest {
                         app_id,
@@ -231,7 +238,6 @@ impl AppStore {
                     directory: None,
                     in_batch: true,
                 },
-                None,
                 cx,
             );
             return;
@@ -249,6 +255,170 @@ impl AppStore {
         self.emit_toast(text, tone, cx);
     }
 
+    fn start_install_job(&mut self, job: InstallJob, cx: &mut Context<Self>) {
+        if job.request.mode != InstallMode::Update {
+            return self.dispatch_install(job, None, cx);
+        }
+        let key = canonical_lookup_id(&job.request.app_id);
+        self.library.installing_app_ids.insert(key.clone());
+        self.prepare_file_consent(key, Some(job), cx);
+    }
+
+    pub(super) fn prepare_uninstall(&mut self, key: String, cx: &mut Context<Self>) {
+        if !installer_available(cx) {
+            return;
+        }
+        self.library.uninstalling_app_ids.insert(key.clone());
+        self.prepare_file_consent(key, None, cx);
+    }
+
+    fn prepare_file_consent(
+        &mut self,
+        key: String,
+        update: Option<InstallJob>,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.library.review_epoch;
+        #[cfg(test)]
+        if let Some(recorder) = cx.try_global::<tests::Recorder>() {
+            return self.receive_file_consent(
+                key,
+                update,
+                epoch,
+                Ok(recorder.next_consent.take()),
+                cx,
+            );
+        }
+        let action = if update.is_some() {
+            LifecycleAction::BindFile
+        } else {
+            LifecycleAction::AllowRemoval
+        };
+        let core = YeziGlobal::global(cx).core.clone();
+        let id = key.clone();
+        spawn_core(
+            cx,
+            async move { core.installer().preview_file_consent(&id, action).await },
+            move |store, result, cx| store.receive_file_consent(key, update, epoch, result, cx),
+        )
+        .detach();
+        cx.notify();
+    }
+
+    fn receive_file_consent(
+        &mut self,
+        key: String,
+        update: Option<InstallJob>,
+        epoch: u64,
+        result: yezi_core::AppResult<Option<yezi_core::services::ActionPreview>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if update.is_none() {
+            self.library.uninstalling_app_ids.remove(&key);
+        }
+        if self.library.review_epoch != epoch {
+            if let (Ok(Some(plan)), Some(global)) = (result, YeziGlobal::try_global(cx)) {
+                global.core.installer().revoke_review(plan.token);
+            }
+            if let Some(job) = update {
+                self.abandon_file_update(job);
+            }
+            return;
+        }
+        match result {
+            Ok(None) => match update {
+                Some(job) => self.dispatch_install(job, None, cx),
+                None => self.run_uninstall(&key, None, false, cx),
+            },
+            Ok(Some(plan)) => {
+                let name = self.installed_display_name(&key);
+                let action = if let Some(job) = update {
+                    self.installs.file_updates.insert(plan.token.clone(), job);
+                    LifecycleAction::BindFile
+                } else {
+                    LifecycleAction::AllowRemoval
+                };
+                self.library
+                    .uninstall_reviews
+                    .push_back(UninstallReview::new(
+                        key,
+                        name,
+                        ReviewPlan::Action {
+                            action,
+                            token: plan.token,
+                            target: plan.target,
+                            detail: plan.detail,
+                            continue_after_consent: true,
+                        },
+                    ));
+            }
+            Err(error) => {
+                if !update.as_ref().is_some_and(|job| job.in_batch) {
+                    let label = if update.is_some() {
+                        "toast.update_failed"
+                    } else {
+                        "toast.uninstall_failed"
+                    };
+                    self.emit_toast(
+                        t_args(Locale::current(cx), label, &[("error", &error.to_string())]),
+                        NoticeTone::Error,
+                        cx,
+                    );
+                }
+                if let Some(job) = update {
+                    self.finish_install(job, Outcome::Failed, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolve_file_update(
+        &mut self,
+        token: &str,
+        accepted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut job) = self.installs.file_updates.remove(token) else {
+            return;
+        };
+        if accepted {
+            job.request.binding_token = Some(token.to_owned());
+            self.dispatch_install(job, None, cx);
+        } else {
+            self.finish_install(job, Outcome::Skipped, cx);
+        }
+    }
+
+    fn abandon_file_update(&mut self, job: InstallJob) {
+        self.library
+            .installing_app_ids
+            .remove(&canonical_lookup_id(&job.request.app_id));
+        if job.in_batch {
+            self.installs.batch = None;
+            self.library.is_updating_all = false;
+        }
+    }
+
+    pub(super) fn discard_file_updates(&mut self) {
+        self.installs.waiting_gates.clear();
+        self.navigation.modal_stack.retain(|modal| {
+            !matches!(
+                modal,
+                OpenModal::InstallConfirm(InstallConfirmRequest {
+                    kind: InstallConfirmKind::UnverifiedAsset { .. },
+                    ..
+                })
+            )
+        });
+        for (job, _) in std::mem::take(&mut self.installs.pending).into_values() {
+            self.abandon_file_update(job);
+        }
+        for job in std::mem::take(&mut self.installs.file_updates).into_values() {
+            self.abandon_file_update(job);
+        }
+    }
+
     fn dispatch_install(
         &mut self,
         mut job: InstallJob,
@@ -256,6 +426,10 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         job.request.allow_unverified = approval.is_some();
+        if approval.is_some() {
+            // The first attempt already consumed the binding under the installer lock.
+            job.request.binding_token = None;
+        }
         let request = &job.request;
         let key = canonical_lookup_id(&request.app_id);
         let mode = if request.mode == InstallMode::Update {
@@ -350,7 +524,8 @@ impl AppStore {
                     },
                 };
                 self.installs.pending.insert(gate_id, (job, approval));
-                self.open_modal(OpenModal::InstallConfirm(gate), cx);
+                self.installs.waiting_gates.push_back(gate);
+                self.show_next_gate(cx);
                 return;
             }
             Err(err) if err.error.is_cancelled() => {
@@ -379,6 +554,14 @@ impl AppStore {
             }
         };
         self.finish_install(job, outcome, cx);
+    }
+
+    pub(in crate::stores::app_store) fn show_next_gate(&mut self, cx: &mut Context<Self>) {
+        if self.library.uninstall_reviews.is_empty() && !self.has_blocking_modal() {
+            if let Some(gate) = self.installs.waiting_gates.pop_front() {
+                self.open_modal(OpenModal::InstallConfirm(gate), cx);
+            }
+        }
     }
 
     pub(in crate::stores::app_store) fn resolve_install_gate(

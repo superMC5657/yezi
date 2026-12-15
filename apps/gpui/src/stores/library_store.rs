@@ -207,6 +207,7 @@ pub enum ReviewPlan {
         target: String,
         detail: String,
         action: yezi_core::services::LifecycleAction,
+        continue_after_consent: bool,
     },
 }
 
@@ -241,6 +242,11 @@ impl UninstallReview {
             | ReviewPlan::Action { token, .. } => token,
             ReviewPlan::Removal(NeedsReview { .. } | Cancelled) => "",
         }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.report.is_some()
+            || (matches!(self.plan, ReviewPlan::Action { .. }) && self.error.is_some())
     }
 
     pub fn presentation_key(&self) -> &str {

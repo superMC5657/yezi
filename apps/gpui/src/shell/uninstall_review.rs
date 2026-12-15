@@ -31,6 +31,7 @@ impl ReviewLayer {
                 .library
                 .uninstall_reviews
                 .front()
+                .filter(|_| !store.read(cx).has_blocking_modal())
                 .map(|r| r.presentation_key().to_owned());
             if front.is_none() && this.current.is_none() {
                 return;
@@ -67,10 +68,11 @@ impl ReviewLayer {
 
     fn respond(&self, token: &str, apply: bool, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| {
-            if s.library
-                .uninstall_reviews
-                .front()
-                .is_some_and(|r| r.presentation_key() == token)
+            if !s.has_blocking_modal()
+                && s.library
+                    .uninstall_reviews
+                    .front()
+                    .is_some_and(|r| r.presentation_key() == token)
             {
                 s.respond_uninstall(apply, cx)
             }
@@ -80,7 +82,13 @@ impl ReviewLayer {
 
 impl Render for ReviewLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(review) = self.store.read(cx).library.uninstall_reviews.front() else {
+        let store = self.store.read(cx);
+        let Some(review) = store
+            .library
+            .uninstall_reviews
+            .front()
+            .filter(|_| !store.has_blocking_modal())
+        else {
             return div().absolute().into_any_element();
         };
         let locale = Locale::current(cx);
@@ -125,30 +133,76 @@ impl Render for ReviewLayer {
                     target,
                     detail,
                     action,
+                    continue_after_consent,
                     ..
                 } => {
-                    body = body.child(target.clone()).child(detail.clone());
-                    if matches!(
-                        action,
-                        LifecycleAction::Restore | LifecycleAction::DeleteBackup
-                    ) {
-                        body = body.child(t(locale, "uninstall_review.help"));
-                    }
-                    submit = Some("uninstall_review.apply");
+                    let (impact, confirm) = match action {
+                        LifecycleAction::BindFile if *continue_after_consent => (
+                            "uninstall_review.before_update",
+                            "uninstall_review.continue_update",
+                        ),
+                        LifecycleAction::AllowRemoval if *continue_after_consent => (
+                            "uninstall_review.before_uninstall",
+                            "uninstall_review.continue_uninstall",
+                        ),
+                        LifecycleAction::BindFile => (
+                            "uninstall_review.impact_bind_file",
+                            "uninstall_review.confirm_bind_file",
+                        ),
+                        LifecycleAction::AllowRemoval => (
+                            "uninstall_review.impact_allow_removal",
+                            "uninstall_review.confirm_allow_removal",
+                        ),
+                        LifecycleAction::RevokeRemoval => (
+                            "uninstall_review.impact_revoke_removal",
+                            "uninstall_review.confirm_revoke_removal",
+                        ),
+                        LifecycleAction::PathAdd => (
+                            "uninstall_review.impact_path_add",
+                            "uninstall_review.confirm_path_add",
+                        ),
+                        LifecycleAction::PathRemove => (
+                            "uninstall_review.impact_path_remove",
+                            "uninstall_review.confirm_path_remove",
+                        ),
+                        LifecycleAction::Restore | LifecycleAction::DeleteBackup => {
+                            ("uninstall_review.help", "uninstall_review.apply")
+                        }
+                    };
+                    body = body
+                        .child(t(locale, impact))
+                        .child(target.clone())
+                        .child(detail.clone());
+                    submit = (!review.finished()).then_some(confirm);
                 }
                 ReviewPlan::Removal(UninstallOutcome::Confirm {
                     app_id,
                     source,
+                    external_single_file,
                     target,
                     package,
                     purge,
                     token,
                     ..
                 }) => {
+                    if package.is_none() {
+                        body = body.child(t(
+                            locale,
+                            if *external_single_file {
+                                "uninstall_review.external_file_impact"
+                            } else {
+                                "uninstall_review.impact"
+                            },
+                        ));
+                    }
                     body = body
                         .child(format!("{app_id} · {source}"))
                         .child(target.clone());
-                    submit = Some("installed.uninstall");
+                    submit = Some(if package.is_some() {
+                        "uninstall_review.remove"
+                    } else {
+                        "installed.confirm_uninstall"
+                    });
                     if let Some(pkg) = package {
                         let old = token.clone();
                         body = body
@@ -297,7 +351,7 @@ impl Render for ReviewLayer {
             Button::new("review-cancel")
                 .label(t(
                     locale,
-                    if review.report.is_some()
+                    if review.finished()
                         || matches!(
                             review.plan,
                             ReviewPlan::Removal(
