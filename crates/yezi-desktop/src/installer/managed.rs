@@ -431,14 +431,7 @@ pub(super) fn program_entry_for(
             if !is_program_candidate(name, id, &file) {
                 continue;
             }
-            let target = configs.iter().any(|cfg| {
-                cfg.target_executables.iter().any(|t| {
-                    t.eq_ignore_ascii_case(&file)
-                        || t.trim_end_matches(".exe").eq_ignore_ascii_case(&file)
-                })
-            }) || file.eq_ignore_ascii_case(repo)
-                || file.eq_ignore_ascii_case(name)
-                || is_declared_entry(name, id, &file);
+            let target = matches_program_identity(name, id, &file, &configs);
             let tracked = dir == path
                 && manifest_exe
                     .as_ref()
@@ -461,8 +454,62 @@ pub(super) fn program_entry_for(
     Ok(bundle_entry.filter(|_| !bundle_ambiguous))
 }
 
+fn matches_program_identity(
+    name: &str,
+    id: &str,
+    file: &str,
+    configs: &[yezi_scanner::ScanConfig],
+) -> bool {
+    let repo = id.rsplit('/').next().unwrap_or(id);
+    configs.iter().any(|cfg| {
+        cfg.target_executables.iter().any(|t| {
+            t.eq_ignore_ascii_case(file) || t.trim_end_matches(".exe").eq_ignore_ascii_case(file)
+        })
+    }) || file.eq_ignore_ascii_case(repo)
+        || file.eq_ignore_ascii_case(name)
+        || is_declared_entry(name, id, file)
+}
+
+/// 系统发现可能只命中安装目录中的孤立 EXE；与已登记的精确路径不同，
+/// 替换入口必须另有原主程序名、应用标识或目录声明作证。
+fn replacement_present(app: &InstalledApp, candidate: &Path) -> io::Result<bool> {
+    let name = &app.app_name;
+    let id = &app.app_id;
+    let Some(entry) = program_entry(candidate, name, id)? else {
+        return Ok(false);
+    };
+    let Some(file) = entry.file_name().and_then(|n| n.to_str()) else {
+        return Ok(false);
+    };
+    if !is_program_candidate(name, id, file) {
+        return Ok(false);
+    }
+    let previous = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+    if previous
+        .file_name()
+        .is_some_and(|old| old.eq_ignore_ascii_case(file))
+    {
+        return Ok(true);
+    }
+    let repo = id.rsplit('/').next().unwrap_or(id);
+    let configs = [
+        yezi_scanner::ScanConfig::from(repo),
+        yezi_scanner::ScanConfig::from(name),
+    ];
+    Ok(matches_program_identity(name, id, file, &configs))
+}
+
 /// 路径自愈、导入版本与安装时间更正（零 DB；注册表只在有导入应用时枚举一次）。
-fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
+fn refresh_installed_apps(apps: Vec<InstalledApp>) -> InstalledRefresh {
+    refresh_installed_apps_with(apps, |app| {
+        yezi_scanner::AppScanner::resolve_installed_app_path(&app.app_name, &app.app_id, None)
+    })
+}
+
+fn refresh_installed_apps_with(
+    mut apps: Vec<InstalledApp>,
+    resolve: impl Fn(&InstalledApp) -> Option<String>,
+) -> InstalledRefresh {
     let mut updated = Vec::new();
     let mut corrected_versions: Vec<(String, String)> = Vec::new();
     let mut ghost_app_ids = Vec::new();
@@ -514,12 +561,8 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
             }
-            if let Some(repaired_path) = yezi_scanner::AppScanner::resolve_installed_app_path(
-                &app.app_name,
-                &app.app_id,
-                None,
-            ) {
-                match program_present(Path::new(&repaired_path), &app.app_name, &app.app_id) {
+            if let Some(repaired_path) = resolve(app) {
+                match replacement_present(app, Path::new(&repaired_path)) {
                     Ok(true) => {}
                     Ok(false) => {
                         ghost_app_ids.push(app.app_id.clone());

@@ -142,9 +142,12 @@ fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_w
     db.publish_inventory(&[], std::slice::from_ref(&app.app_id));
     assert!(db.get_installed_apps().unwrap().is_empty());
     assert!(db.get_installed_app(&app.app_id).unwrap().is_none());
-    assert_eq!(db.get_managed_records().unwrap(), [app.clone()]);
+    assert_eq!(
+        db.get_managed_records().unwrap(),
+        std::slice::from_ref(&app)
+    );
     db.publish_inventory(&[], &[]);
-    assert_eq!(db.get_installed_apps().unwrap(), [app.clone()]);
+    assert_eq!(db.get_installed_apps().unwrap(), std::slice::from_ref(&app));
     let rev = db.inventory_revision();
     let old = InstalledRefresh {
         uncertain: Vec::new(),
@@ -436,4 +439,47 @@ fn inventory_rejects_a_sole_unrelated_helper_outside_temp_path_filters() {
         ["owner/widget"]
     );
     assert!(path.join("helper.exe").exists());
+}
+
+#[test]
+fn missing_system_entry_cannot_heal_to_a_sole_unrelated_program() {
+    let fixture = tempfile::Builder::new()
+        .prefix("inventory-")
+        .tempdir_in(".")
+        .unwrap();
+    let path = Path::new(fixture.path().file_name().unwrap()).join("Widget");
+    std::fs::create_dir(&path).unwrap();
+    let exe = path.join("widget.exe");
+    std::fs::write(&exe, b"widget").unwrap();
+    let mut app = sample_app("owner/widget", "1");
+    app.app_name = "Widget".into();
+    app.install_scope = Some(yezi_model::models::InstallScope::SystemInstaller);
+    app.install_path = exe.to_string_lossy().into_owned();
+    assert!(installed_path_present(&app).unwrap());
+    std::fs::remove_file(&exe).unwrap();
+    let config = yezi_scanner::ScanConfig::from("widget");
+    for unrelated in ["helper.exe", "random.exe"] {
+        let leftover = path.join(unrelated);
+        std::fs::write(&leftover, b"user file").unwrap();
+        let found = yezi_scanner::AppScanner::find_exe_in_directory(&path, &config).unwrap();
+        assert_eq!(Path::new(&found), leftover);
+        for method in ["system_import", "setup_exe"] {
+            app.install_method = method.into();
+            let scan = refresh_installed_apps_with(vec![app.clone()], |_| Some(found.clone()));
+            assert_eq!(scan.ghost_app_ids, ["owner/widget"]);
+            assert!(scan.updated.is_empty());
+            assert!(leftover.exists());
+        }
+        std::fs::remove_file(&leftover).unwrap();
+    }
+
+    let candidate = path.join("widget-x64.exe");
+    std::fs::write(&candidate, b"widget").unwrap();
+    assert!(replacement_present(&app, &candidate).unwrap());
+    let alias = path.join("Bulk-Crap-Uninstaller.exe");
+    std::fs::write(&alias, b"declared").unwrap();
+    assert!(!replacement_present(&app, &alias).unwrap());
+    app.app_name = "BCUninstaller".into();
+    app.app_id = "bcuninstaller/bulk-crap-uninstaller".into();
+    assert!(replacement_present(&app, &alias).unwrap());
 }
