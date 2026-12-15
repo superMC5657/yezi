@@ -40,6 +40,8 @@ pub struct LightweightRelease {
     pub tag: String,
     pub body: String,
     pub published_at: Option<i64>,
+    /// 仅本次远端返回的版本或经 304 重验的同一份 ETag 载荷可作为更新判定依据。
+    pub remote_confirmed: bool,
 }
 
 /// 详情缓存 TTL（秒）；`0` 表示每次实时校验。
@@ -1154,6 +1156,7 @@ pub async fn resolve_latest_release_lightweight(
             tag: info.tag_name,
             body: info.body.unwrap_or_default(),
             published_at: info.published_at.as_deref().and_then(parse_rfc3339_unix),
+            remote_confirmed: true,
         });
     }
     github_latest_release_lightweight(state, sources, clean_id).await
@@ -1164,6 +1167,7 @@ fn local_latest_release(state: &dyn CatalogHost, clean_id: &str) -> Option<Light
         tag,
         body,
         published_at: None,
+        remote_confirmed: false,
     };
     if let Ok(db) = state.db() {
         if let Ok(Some((latest, changelog))) = db.get_cached_update_version(clean_id) {
@@ -1212,6 +1216,7 @@ async fn github_latest_release_lightweight(
                     tag: fallback.core.latest_version,
                     body: fallback.changelog,
                     published_at: None,
+                    remote_confirmed: false,
                 }),
                 None => Err(format!("未识别的应用坐标: {}", clean_id)),
             };
@@ -1254,11 +1259,9 @@ async fn github_latest_release_lightweight(
     }
     match resolution {
         Ok(rel) => {
+            let remote_confirmed = rel.remote_confirmed();
             if let Ok(db) = state.db() {
-                let resolved_tag =
-                    matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
-                        .then_some(rel.tag.as_str())
-                        .filter(|_| rel.stale != Some(true));
+                let resolved_tag = remote_confirmed.then_some(rel.tag.as_str());
                 apply_release_cache_effects(
                     &db,
                     &probe.endpoint,
@@ -1276,6 +1279,7 @@ async fn github_latest_release_lightweight(
                 tag: rel.tag,
                 body: rel.body,
                 published_at,
+                remote_confirmed,
             })
         }
         Err(ShallowError::Parse(e)) => Err(e),

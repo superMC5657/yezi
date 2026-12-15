@@ -684,6 +684,7 @@ async fn lightweight_release_force_saves_etag_then_304_touches_detail() {
         .unwrap();
     assert_eq!(fresh.tag, "v2.0.0");
     assert_eq!(fresh.published_at, Some(1_794_528_000));
+    assert!(fresh.remote_confirmed);
 
     {
         let db = state.db().unwrap();
@@ -697,6 +698,7 @@ async fn lightweight_release_force_saves_etag_then_304_touches_detail() {
         .await
         .unwrap();
     assert_eq!(cached.tag, "v2.0.0", "304 restores the cached payload");
+    assert!(cached.remote_confirmed);
     let reqs = srv.requests().join("\n").to_ascii_lowercase();
     assert!(reqs.contains("if-none-match: \"r2\""), "{reqs}");
     let db = state.db().unwrap();
@@ -1070,6 +1072,7 @@ async fn corrupt_304_payload_never_renews_stale_app_detail_ttl() {
         .await
         .expect("lightweight update check falls back to stale_row on corrupt 304");
     assert_eq!(light.tag, "v0.2.1");
+    assert!(!light.remote_confirmed);
 
     let stored = state
         .db()
