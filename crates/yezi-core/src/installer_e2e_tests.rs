@@ -1015,6 +1015,16 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
     let env = recording_env(win_host(), |path, kind, _app_id| {
+        // Isolated downloads are retired after the runner returns. Check the
+        // actual input while the installer owns it, not a stale cache path.
+        assert!(
+            path.is_file(),
+            "installer must be the downloaded file: {path:?}"
+        );
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            synthetic_pe(2, b"NullsoftInst")
+        );
         EXTERNAL_INSTALLER_CALLS
             .lock()
             .unwrap()
@@ -1042,11 +1052,7 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
     let calls = EXTERNAL_INSTALLER_CALLS.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "external installer must run exactly once");
     assert_eq!(calls[0].1, AssetKind::SetupExe);
-    assert!(
-        calls[0].0.is_file(),
-        "installer must be the downloaded file: {:?}",
-        calls[0].0
-    );
+    assert!(!calls[0].0.exists(), "must retire isolated staging files");
 
     assert_eq!(PathBuf::from(&updated.install_path), main_exe);
     assert_eq!(updated.install_scope, Some(InstallScope::SystemInstaller));

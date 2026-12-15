@@ -231,14 +231,16 @@ impl InstallEngine {
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
+        // Keep the large download / installation future off nested shell,
+        // event and task-local frames on the default Tokio worker stack.
         let res = _lock
-            .scope(Self::install_or_update_inner(
+            .scope(Box::pin(Self::install_or_update_inner(
                 hub,
                 state,
                 &req,
                 env,
                 &mut attempt,
-            ))
+            )))
             .await;
         match &res {
             Ok(installed) => {
@@ -504,7 +506,7 @@ impl InstallEngine {
 
         // 下载完成后的每一步（嗅探、规划、执行、落库）失败都必须把注册表快照写成终态 `error`，
         // 否则快照会停留在下载器写下的 `verified` / `completed_unverified`。
-        let outcome = Self::install_downloaded(
+        let outcome = Box::pin(Self::install_downloaded(
             hub,
             state,
             req,
@@ -523,7 +525,7 @@ impl InstallEngine {
                 existing_layout: &existing_layout,
                 portable_dir: custom_portable_dir.as_deref(),
             },
-        )
+        ))
         .await;
         record_install_outcome(state, &req.app_id, &asset.name, checksum_verified, &outcome);
         outcome
