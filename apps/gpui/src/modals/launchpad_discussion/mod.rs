@@ -521,16 +521,19 @@ impl LaunchpadDiscussionModal {
         .detach();
     }
 
+    fn card_vote_pending(&self, cx: &App) -> bool {
+        self.source
+            .upgrade()
+            .zip(self.app_id.as_deref())
+            .is_some_and(|(source, id)| source.read(cx).upvote_busy(id))
+    }
+
     pub fn toggle_topic_upvote(&mut self, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             self.nudge_login(cx);
             return;
         }
-        if self.source.upgrade().is_some_and(|source| {
-            self.app_id
-                .as_deref()
-                .is_some_and(|id| source.read(cx).upvote_busy(id))
-        }) {
+        if self.card_vote_pending(cx) {
             return;
         }
         if self.upvoting_topic
@@ -670,7 +673,8 @@ impl LaunchpadDiscussionModal {
             return;
         };
         if self.reacting_subjects.contains(&subject_id)
-            || (self.upvoting_topic && self.detail.as_ref().is_some_and(|d| d.id == subject_id))
+            || (self.detail.as_ref().is_some_and(|d| d.id == subject_id)
+                && (self.upvoting_topic || self.card_vote_pending(cx)))
         {
             return;
         }
