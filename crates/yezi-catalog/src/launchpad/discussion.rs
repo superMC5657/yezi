@@ -46,12 +46,13 @@ pub struct LaunchpadDiscussions<'a> {
     pub db: &'a Mutex<Database>,
     pub client: reqwest::Client,
     pub api_base: &'a str,
-    pub token: Option<String>,
+    pub request: super::social::SocialRequest<'a>,
 }
 
 impl LaunchpadDiscussions<'_> {
     fn authed(&self, login_hint: &str) -> Result<gd::DiscussionClient<'_>, String> {
         let token = self
+            .request
             .token
             .as_deref()
             .ok_or_else(|| login_hint.to_string())?;
@@ -66,6 +67,23 @@ impl LaunchpadDiscussions<'_> {
         if let Ok(db) = self.db.lock() {
             f(&db);
         }
+    }
+
+    fn publish(
+        &self,
+        target: &DiscussionTarget,
+        written: bool,
+        update: impl FnOnce(&Database),
+    ) -> Result<(), String> {
+        let db = self.db.lock().map_err(|e| e.to_string())?;
+        self.request.check(&db)?;
+        let key = super::social::thread_key(&target.coord(), target.number);
+        if !written && !self.request.current(&key) {
+            return Err("Discussion changed".into());
+        }
+        self.request.publish(key);
+        update(&db);
+        Ok(())
     }
 
     fn invalidate(&self, target: &DiscussionTarget, scope: AnonCacheScope) {
@@ -84,12 +102,16 @@ impl LaunchpadDiscussions<'_> {
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let cursor = cursor.filter(|c| !c.trim().is_empty());
         let is_first_page = cursor.is_none();
+        if is_first_page {
+            self.request
+                .reserve_read(super::social::thread_key(&target.coord(), target.number));
+        }
         if let Ok(ctx) = self.authed("") {
             let detail = gd::fetch_discussion_authed(ctx, target.as_ref(), cursor)
                 .await
                 .map_err(gd::GqlError::into_message)?;
             if is_first_page {
-                self.with_db(|db| {
+                self.publish(target, false, |db| {
                     let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
                         discussion_repo: target.coord(),
                         discussion_number: target.number,
@@ -103,7 +125,7 @@ impl LaunchpadDiscussions<'_> {
                         latest_version: None,
                         synced_at: crate::now_secs(),
                     });
-                });
+                })?;
             }
             return Ok(detail);
         }
@@ -123,7 +145,7 @@ impl LaunchpadDiscussions<'_> {
         )
         .await;
         if !detail.is_stale && !detail.id.is_empty() {
-            self.with_db(|db| {
+            self.publish(target, false, |db| {
                 let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
                     discussion_repo: target.coord(),
                     discussion_number: target.number,
@@ -142,7 +164,7 @@ impl LaunchpadDiscussions<'_> {
                 {
                     detail.upvote_count = st.upvote_count;
                 }
-            });
+            })?;
         }
         Ok(detail)
     }
@@ -160,14 +182,30 @@ impl LaunchpadDiscussions<'_> {
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let comment =
             gd::add_comment(ctx, target.as_ref(), discussion_id, body, reply_to_id).await?;
-        self.with_db(|db| {
-            let _ = db.record_launchpad_comment_added(
-                &target.coord(),
-                target.number,
-                discussion_id,
-                crate::now_secs(),
-            );
-        });
+        self.publish(target, true, |db| {
+            if let Some(total) = comment.comments_total {
+                let _ = db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
+                    discussion_repo: target.coord(),
+                    discussion_number: target.number,
+                    node_id: discussion_id.map(str::to_string),
+                    upvote_count: 0,
+                    authoritative_upvotes: false,
+                    comments_count: Some(total),
+                    viewer_has_upvoted: None,
+                    stars: None,
+                    forks: None,
+                    latest_version: None,
+                    synced_at: crate::now_secs(),
+                });
+            } else {
+                let _ = db.record_launchpad_comment_added(
+                    &target.coord(),
+                    target.number,
+                    discussion_id,
+                    crate::now_secs(),
+                );
+            }
+        })?;
         self.invalidate(target, AnonCacheScope::All);
         Ok(comment)
     }
@@ -183,7 +221,7 @@ impl LaunchpadDiscussions<'_> {
         let ctx = self.authed("请先登录 GitHub 账号后再顶帖")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let result = gd::toggle_upvote(ctx, target.as_ref(), subject_id, currently_upvoted).await?;
-        self.with_db(|db| {
+        self.publish(target, true, |db| {
             let _ = db.record_launchpad_upvote(
                 &target.coord(),
                 target.number,
@@ -192,7 +230,7 @@ impl LaunchpadDiscussions<'_> {
                 result.viewer_has_upvoted,
                 crate::now_secs(),
             );
-        });
+        })?;
         self.invalidate(target, AnonCacheScope::Discussion);
         Ok(result)
     }
@@ -208,6 +246,7 @@ impl LaunchpadDiscussions<'_> {
         let ctx = self.authed("请先登录 GitHub 账号后再顶帖")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let result = gd::toggle_comment_upvote(ctx, comment_id, currently_upvoted).await?;
+        self.publish(target, true, |_| {})?;
         self.invalidate(target, AnonCacheScope::Comments);
         Ok(result)
     }
@@ -224,6 +263,7 @@ impl LaunchpadDiscussions<'_> {
         let ctx = self.authed("请先登录 GitHub 账号后再添加表情回应")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let groups = gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
+        self.publish(target, true, |_| {})?;
         self.invalidate(target, AnonCacheScope::All);
         Ok(groups)
     }

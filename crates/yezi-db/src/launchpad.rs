@@ -430,6 +430,22 @@ impl Database {
         if delta == 0 {
             return Ok(());
         }
+        self.update_launchpad_repo_stars(owner, repo, |base| {
+            (base as i128 + delta as i128).max(0) as u64
+        })
+    }
+
+    /// Cache a GitHub count as-is, including zero, without changing the vote timestamp.
+    pub fn set_launchpad_repo_stars(&self, owner: &str, repo: &str, stars: u64) -> Result<()> {
+        self.update_launchpad_repo_stars(owner, repo, |_| stars)
+    }
+
+    fn update_launchpad_repo_stars(
+        &self,
+        owner: &str,
+        repo: &str,
+        update: impl FnOnce(u64) -> u64,
+    ) -> Result<()> {
         let target_id = format!(
             "{}/{}",
             clean(owner).to_ascii_lowercase(),
@@ -465,7 +481,7 @@ impl Database {
                     self.get_launchpad_discussion_state(&repo_key, item.discussion_number)?;
                 let prev_ref = prev.as_ref();
                 let base_stars = prev_ref.and_then(|p| p.stars).unwrap_or(item.stars);
-                let next_stars = (base_stars as i128 + delta as i128).max(0) as u64;
+                let next_stars = update(base_stars);
                 let st = LaunchpadDiscussionState {
                     discussion_repo: repo_key,
                     discussion_number: num as u64,

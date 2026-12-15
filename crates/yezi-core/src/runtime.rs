@@ -301,6 +301,7 @@ impl CoreRuntime {
             db: Arc::clone(&db_arc),
             catalog,
             mirror: Mutex::new(mirror),
+            social_clock: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
@@ -376,6 +377,11 @@ impl CoreRuntime {
                         break;
                     };
                     if let Ok(db) = state.db.lock() {
+                        state
+                            .social_clock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .reset();
                         let _ = crate::oauth::revoke_oauth_session(
                             &db,
                             &state.github_token,

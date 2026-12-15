@@ -31,6 +31,7 @@ pub struct AppState {
     pub db: Arc<Mutex<Database>>,
     pub catalog: CatalogService,
     pub mirror: Mutex<MirrorManager>,
+    pub(crate) social_clock: Mutex<crate::launchpad::social::SocialClock>,
     pub github_token: Mutex<Option<String>>,
     /// 清单同步串行互斥锁：防止启动后台增量同步与设置页手动同步并发交叉写库。
     pub sync_lock: tokio::sync::Mutex<()>,
@@ -69,6 +70,7 @@ impl AppState {
             db: Arc::new(Mutex::new(db)),
             catalog,
             mirror: Mutex::new(MirrorManager::new()),
+            social_clock: Mutex::default(),
             github_token: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
@@ -125,6 +127,18 @@ impl AppState {
     }
 
     /// 获取当前生效的 GitHub API 访问令牌（OAuth 登录令牌优先，其次主机令牌）。
+    pub(crate) fn social_request(
+        &self,
+        pulse: bool,
+    ) -> crate::launchpad::social::SocialRequest<'_> {
+        crate::launchpad::social::SocialRequest::begin(
+            &self.github_token,
+            &self.social_clock,
+            self.active_github_token(),
+            pulse,
+        )
+    }
+
     pub(crate) fn active_github_token(&self) -> Option<String> {
         // 内存命中不取库锁：调用方可能已持有 `db` 锁。
         if let Some(tok) = self

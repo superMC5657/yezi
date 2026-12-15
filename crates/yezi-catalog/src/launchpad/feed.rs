@@ -230,9 +230,6 @@ pub(crate) fn hydrate_entries_deferred(
         let is_github = core.forge.as_deref().unwrap_or("github") == "github";
         entry.viewer_has_starred =
             logged_in && is_github && db.is_starred(&core.owner, &core.repo).unwrap_or(false);
-        if entry.viewer_has_starred && core.stars == 0 {
-            core.stars = 1;
-        }
     }
     crate::repositories::card_hydrator::plan_blank_icons(
         db,
