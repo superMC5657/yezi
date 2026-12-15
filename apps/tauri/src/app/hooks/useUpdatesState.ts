@@ -85,6 +85,8 @@ export function useUpdatesState({
   useEffect(() => {
     mounted.current = true;
     const ctx = newMountCtx();
+    const close = () => { mounted.current = false; };
+    window.addEventListener('pagehide', close);
     tauriApi
       .getUpdateRules()
       .then((rules) => {
@@ -130,7 +132,8 @@ export function useUpdatesState({
     listenWindowEvent(ctx, 'yezi:oauth-changed', refreshUpdatesSnapshotFromDb);
 
     return () => {
-      mounted.current = false;
+      window.removeEventListener('pagehide', close);
+      close();
       snapshotSeq.current += 1;
       releaseMountCtx(ctx);
     };
@@ -266,6 +269,7 @@ export function useUpdatesState({
     try {
       let successCount = 0;
       let failCount = 0;
+      let skipped = 0;
       const updatedIds = new Set<string>();
       const executor = installExecutorRef.current;
 
@@ -278,7 +282,7 @@ export function useUpdatesState({
               updatedIds.add(normalizeId(u.app_id));
               successCount++;
             } else {
-              failCount++;
+              skipped++;
             }
           } else {
             const updatedApp = await tauriApi.installApp(
@@ -300,11 +304,11 @@ export function useUpdatesState({
 
       if (!mounted.current) return;
       setUpdates((prev) => prev.filter((u) => !updatedIds.has(normalizeId(u.app_id))));
-      if (failCount === 0) {
+      if (failCount === 0 && skipped === 0) {
         showToastRef.current(tRef.current('toast.batch_update_success', { count: successCount }), 'success');
       } else {
         showToastRef.current(
-          tRef.current('toast.batch_update_partial', { success: successCount, fail: failCount }),
+          tRef.current('toast.batch_update_partial', { success: successCount, failed: failCount, skipped }),
           'warning',
         );
       }

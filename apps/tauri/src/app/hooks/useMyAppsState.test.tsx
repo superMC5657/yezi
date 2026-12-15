@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(async () => []),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   installApp: vi.fn(),
+  previewFileConsent: vi.fn(async (): Promise<import('../../services/api/installer').ActionPreview | null> => null),
   uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' })),
   checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   listen: vi.fn(async () => () => {}),
@@ -28,6 +29,8 @@ vi.mock('../../services/api', async () => {
     getUpdateRules: mocks.getUpdateRules,
     getCachedUpdates: mocks.getCachedUpdates,
     installApp: mocks.installApp,
+    previewFileConsent: mocks.previewFileConsent,
+    revokeReview: async () => true,
     previewUninstall: async (id: string) => ({
       kind: 'confirm', token: 'ticket', name: 'win', version: '1', source: 'installer',
       target: 'win.exe', package: null, purge: false, app_id: id,
@@ -298,7 +301,31 @@ describe('批量更新逐项授权', () => {
     ]);
     expect(result.current.updates).toEqual([targets[1]]);
     expect(result.current.isUpdatingAll).toBe(false);
-    expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 2, fail: 1 }], 'warning']]);
+    expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 2, failed: 0, skipped: 1 }], 'warning']]);
+  });
+
+  it('取消绑定、过期凭据和成功更新分别计数，失败不重放', async () => {
+    const plan = { token: 'expired', detail: 'tool', target: 'D:/bin/tool.exe' };
+    mocks.previewFileConsent.mockResolvedValueOnce({ ...plan, token: 'cancel' }).mockResolvedValueOnce(plan);
+    mocks.installApp.mockRejectedValueOnce(new Error('expired binding')).mockResolvedValueOnce(makeInstalled('acme/c'));
+    mocks.getInstalledApps.mockResolvedValue(targets.map(row => ({ ...makeInstalled(row.app_id), version: '1' })));
+    mocks.getCachedUpdates.mockResolvedValue(targets);
+    const { result } = renderMyApps();
+    await waitFor(() => expect(result.current.updates).toHaveLength(3));
+    let batch!: Promise<void>;
+    act(() => { batch = result.current.handleBatchUpdateAll(targets); });
+    await waitFor(() => expect(result.current.uninstallReview?.id).toBe('acme/a'));
+    await act(async () => result.current.dismissReview());
+    await waitFor(() => expect(result.current.uninstallReview?.id).toBe('acme/b'));
+    await act(async () => {
+      expect(result.current.claimReview(result.current.uninstallReview!)).toBe(true);
+      result.current.dismissReview(true);
+      await batch;
+    });
+    expect(mocks.installApp.mock.calls.map(args => args[0])).toEqual(['acme/b', 'acme/c']);
+    expect(result.current.updates).toEqual(targets.slice(0, 2));
+    expect(result.current.isUpdatingAll).toBe(false);
+    expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 1, failed: 1, skipped: 1 }], 'warning']]);
   });
 
   it('卸载时解除等待，停止其余队列且不发完成提示', async () => {

@@ -17,7 +17,7 @@ interface Props {
 }
 
 export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge, claim }: Props) {
-  const { name, outcome } = review;
+  const { name, outcome, continueWith } = review;
   const titleId = useId();
   const { t } = useTranslation();
   const [selected, setSelected] = useState<number[]>([]);
@@ -46,7 +46,8 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
     if (outcome.kind === 'confirm') return uninstall();
     if (outcome.kind === 'needs_review' || !claim(review)) return;
     if (outcome.kind === 'action') {
-      await tauriApi.applyAction(outcome.token);
+      // The update command consumes the binding ticket under its installation lock.
+      if (continueWith !== 'update') await tauriApi.applyAction(outcome.token);
       dismiss(true);
     } else {
       setReport(await tauriApi.cleanLeftovers(outcome.token, selected));
@@ -63,7 +64,7 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
     }
   };
   const submit = outcome.kind === 'action'
-    ? t(`uninstall_review.confirm_${outcome.action}`)
+    ? t(continueWith ? `uninstall_review.continue_${continueWith}` : `uninstall_review.confirm_${outcome.action}`)
     : outcome.kind === 'confirm'
       ? t(outcome.package ? 'uninstall_review.remove' : 'installed.confirm_uninstall')
       : outcome.kind === 'done' && outcome.candidates.some(item => item.can_clean) && t('uninstall_review.clean');
@@ -96,7 +97,8 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
           </>
         ) : outcome.kind === 'confirm' ? (
           <>
-            <p className="modal-lead">{t(outcome.package ? 'uninstall_review.deb' : 'uninstall_review.impact')}</p>
+            <p className="modal-lead">{t(outcome.package ? 'uninstall_review.deb'
+              : outcome.external_single_file ? 'uninstall_review.external_file_impact' : 'uninstall_review.impact')}</p>
             <p><bdi>{outcome.app_id}</bdi> · <bdi>{outcome.version}</bdi> · <bdi>{outcome.source}</bdi></p>
             <p className="text-mono"><bdi>{outcome.target}</bdi></p>
             {outcome.package && <>
@@ -110,7 +112,9 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
           </>
         ) : outcome.kind === 'action' ? (
           <>
-            <p className="modal-lead">{t(`uninstall_review.impact_${outcome.action}`)}</p>
+            <p className="modal-lead">{t(continueWith
+              ? `uninstall_review.before_${continueWith}`
+              : `uninstall_review.impact_${outcome.action}`)}</p>
             <p className="text-mono"><bdi>{outcome.target}</bdi></p>
             <p><bdi>{outcome.detail}</bdi></p>
           </>

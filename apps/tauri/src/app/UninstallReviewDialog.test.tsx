@@ -3,13 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ModalShell } from '../components/ModalShell';
 import { UninstallReviewDialog } from './UninstallReviewDialog';
 
-const { clean, open, openFolder } = vi.hoisted(() => ({
+const { clean, open, openFolder, applyAction } = vi.hoisted(() => ({
+  applyAction: vi.fn(),
   clean: vi.fn(),
   open: vi.fn(),
   openFolder: vi.fn(async () => true),
 }));
 vi.mock('../services/api', () => ({
-  tauriApi: { cleanLeftovers: clean, openLeftoverDirectory: open, openFolder },
+  tauriApi: { applyAction, cleanLeftovers: clean, openLeftoverDirectory: open, openFolder },
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(cleanup);
@@ -157,4 +158,56 @@ it('keeps a partial uninstall warning even while showing the optional cleanup re
   const alert = screen.getByRole('alert');
   expect(alert.textContent).toBe('Shortcut cleanup pending');
   expect(alert.className).toContain('is-warning');
+});
+
+it('applies only the file ticket and leaves removal for the next confirmation', async () => {
+  const dismiss = vi.fn();
+  const uninstall = vi.fn();
+  render(<UninstallReviewDialog {...defaults} dismiss={dismiss} uninstall={uninstall} review={{
+    id: 'org/jg', name: 'Tool', continueWith: 'uninstall',
+    outcome: { kind: 'action', action: 'allow_removal', token: 'grant', target: 'D:/bin/jg.exe', detail: 'Tool 1' },
+  }} />);
+  expect(screen.getByText('D:/bin/jg.exe')).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByText('uninstall_review.continue_uninstall')));
+  expect(applyAction).toHaveBeenCalledWith('grant');
+  expect(dismiss).toHaveBeenCalledWith(true);
+  expect(uninstall).not.toHaveBeenCalled();
+});
+
+it('hands off the update ticket without a separate apply operation', async () => {
+  const dismiss = vi.fn();
+  applyAction.mockClear();
+  render(<UninstallReviewDialog {...defaults} dismiss={dismiss} review={{
+    id: 'org/jg', name: 'Tool', continueWith: 'update',
+    outcome: { kind: 'action', action: 'bind_file', token: 'bind', target: 'D:/bin/jg.exe', detail: 'Tool 1' },
+  }} />);
+  await act(async () => fireEvent.click(screen.getByText('uninstall_review.continue_update')));
+  expect(dismiss).toHaveBeenCalledWith(true);
+  expect(applyAction).not.toHaveBeenCalled();
+});
+
+it('a failed manual binding cannot continue the update or replay the ticket', async () => {
+  const dismiss = vi.fn();
+  applyAction.mockRejectedValueOnce(new Error('expired permission'));
+  render(<UninstallReviewDialog {...defaults} dismiss={dismiss} review={{
+    id: 'org/jg', name: 'Tool',
+    outcome: { kind: 'action', action: 'bind_file', token: 'bind', target: 'D:/bin/jg.exe', detail: 'Tool 1' },
+  }} />);
+  fireEvent.click(screen.getByText('uninstall_review.confirm_bind_file'));
+  expect(await screen.findByText(/expired permission/)).toBeTruthy();
+  expect(screen.queryByText('uninstall_review.confirm_bind_file')).toBeNull();
+  fireEvent.click(screen.getByText('install_confirm.close'));
+  expect(dismiss).toHaveBeenCalledWith(false);
+});
+
+it('explains exactly what an authorized external-file uninstall will move', () => {
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'org/jg', name: 'Tool', outcome: {
+      ...deb, app_id: 'org/jg', target: 'D:/bin/jg.exe', source: 'system_import',
+      external_single_file: true, package: null,
+    },
+  }} />);
+  expect(screen.getByText('uninstall_review.external_file_impact')).toBeTruthy();
+  expect(screen.getByText('installed.confirm_uninstall')).toBeTruthy();
+  expect(screen.queryByText('uninstall_review.impact')).toBeNull();
 });

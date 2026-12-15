@@ -8,21 +8,11 @@ import type {
   ViewType,
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
-import { useReviewQueue, reviewToken, revokeUnused } from './useReviewQueue';
+import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
 import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
-
-/** 无校验资产待确认状态：后端拒绝后挂起，待用户在警示弹窗确认后重试。 */
-interface UnverifiedInstallPrompt {
-  id: string;
-  assetFileName: string;
-  assetName?: string;
-  customInstallDir?: string;
-  singleFileName?: string;
-  mode?: 'update';
-}
 
 export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
 
@@ -90,21 +80,16 @@ export function useInstallState({
     publishInstalled(action);
   }, [publishInstalled]);
   const [installingAppIds, setInstallingAppIds] = useState<Set<string>>(new Set());
-  const { head, queue, claim, replace, dismissReview, enqueueReview } = useReviewQueue();
+  const {
+    head, queue, claim, replace, dismissReview, enqueueReview,
+    unverifiedInstallPrompt, waitForUnverifiedConfirm, settleUnverifiedInstall, active: mounted,
+  } = useReviewQueue();
   const pendingPreviews = useRef(new Set<string>());
   const latestApps = useRef(installedApps);
   latestApps.current = installedApps;
   const [uninstallingAppIds, setUninstallingAppIds] = useState<Set<string>>(new Set());
   // 已装列表初始加载错误（null = 无错误/未加载）：与空列表区分呈现，供 InstalledView 出重试
   const [installLoadError, setInstallLoadError] = useState<string | null>(null);
-  // 无校验资产待用户确认状态（null = 无待确认安装）
-  const [unverifiedInstallPrompt, setUnverifiedInstallPrompt] = useState<UnverifiedInstallPrompt | null>(null);
-  const mounted = useRef(true);
-  const unverifiedWaiterRef = useRef<{
-    prompt: UnverifiedInstallPrompt;
-    resolve: (confirmed: boolean) => void;
-  } | null>(null);
-
   const {
     downloadTasks,
     downloadTasksById,
@@ -118,14 +103,6 @@ export function useInstallState({
     handleClearFinishedDownloads,
     handleRevealDownloadFile,
   } = useDownloadTasks({ apps, appsById, installedApps, showToast, t });
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      unverifiedWaiterRef.current?.resolve(false);
-    };
-  }, []);
 
   // 安装集合经 ref 同步维护，回调引用稳定且同 tick 连续重试不读到陈旧集合
   const installingRef = useRef<Set<string>>(new Set());
@@ -165,18 +142,45 @@ export function useInstallState({
   const executeInstallOrUpdate = useCallback(
     async (id: string, opts: InstallRunOptions): Promise<InstallRunResult> => {
       const key = normalizeId(id);
-      if (!mounted.current || !key || installingRef.current.has(key) || unverifiedWaiterRef.current) {
+      if (!mounted.current || !key || installingRef.current.has(key)
+        || (!opts.approval && queue.current[0] && 'prompt' in queue.current[0])) {
+        return { status: 'skipped' };
+      }
+      if (pendingPreviews.current.has(key) || queue.current.some(item => normalizeId(item.id) === key)) {
         return { status: 'skipped' };
       }
       addInstallingId(key);
-      beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+      let started = false;
+      let bindingToken: string | undefined;
       try {
+        if (opts.mode === 'update' && !opts.approval) {
+          const plan = await tauriApi.previewFileConsent(id, 'bind_file');
+          if (plan) {
+            const name = latestApps.current.find(app => normalizeId(app.app_id) === key)?.app_name || id;
+            const accepted = await new Promise<boolean>(resolve => enqueueReview({
+              id, name, continueWith: 'update', onFinish: resolve,
+              outcome: { kind: 'action', action: 'bind_file', ...plan },
+            }));
+            if (!accepted) return { status: 'cancelled' };
+            bindingToken = plan.token;
+          }
+          if (!mounted.current) {
+            if (bindingToken) revokeUnused(bindingToken);
+            return { status: 'cancelled' };
+          }
+        }
+        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+        started = true;
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
         ];
-        if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
-        if (opts.singleFileName != null) args.push(opts.singleFileName);
+        if (bindingToken) args.push(undefined, undefined, bindingToken);
+        else {
+          if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
+          if (opts.singleFileName != null) args.push(opts.singleFileName);
+        }
         const installed = await tauriApi.installApp(...args);
+        if (!mounted.current) return { status: 'installed', app: installed };
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
@@ -184,6 +188,13 @@ export function useInstallState({
         opts.onSuccessToast?.(installed);
         return { status: 'installed', app: installed };
       } catch (err) {
+        if (bindingToken) revokeUnused(bindingToken);
+        if (!mounted.current) return { status: 'cancelled' };
+        if (!started) {
+          opts.onError?.(String(err));
+          if (opts.rethrowOnFailure) throw err;
+          return { status: 'failed' };
+        }
         const gate = readInstallApproval(err);
         if (!opts.approval && gate) {
           removeDownloadTask(key);
@@ -209,6 +220,8 @@ export function useInstallState({
     },
     [
       addInstallingId,
+      enqueueReview,
+      queue,
       beginDownloadTask,
       markTaskCancelled,
       markTaskError,
@@ -218,27 +231,6 @@ export function useInstallState({
       setInstalledApps,
       t,
     ],
-  );
-
-  // 弹窗回调与其呈现时的单项请求绑定；旧回调、重复确认均不能放行下一项。
-  const waitForUnverifiedConfirm = useCallback(
-    (prompt: UnverifiedInstallPrompt, signal?: AbortSignal): Promise<boolean> => {
-      if (!mounted.current || signal?.aborted || unverifiedWaiterRef.current) return Promise.resolve(false);
-      return new Promise<boolean>((resolve) => {
-        const cancel = () => finish(false);
-        const finish = (confirmed: boolean) => {
-          if (unverifiedWaiterRef.current?.prompt !== prompt) return;
-          signal?.removeEventListener('abort', cancel);
-          unverifiedWaiterRef.current = null;
-          if (mounted.current) setUnverifiedInstallPrompt(null);
-          resolve(confirmed);
-        };
-        unverifiedWaiterRef.current = { prompt, resolve: finish };
-        signal?.addEventListener('abort', cancel);
-        setUnverifiedInstallPrompt(prompt);
-      });
-    },
-    [],
   );
 
   // 单项入口首次拒绝时立即返回；后续决定沿用原请求，不把自动选包改成显式指定。
@@ -288,7 +280,8 @@ export function useInstallState({
   const handleDownloadAsset = useCallback(
     async (id: string, assetName?: string): Promise<DownloadAssetResult | undefined> => {
       const key = normalizeId(id);
-      if (!key || installingRef.current.has(key) || unverifiedWaiterRef.current) return undefined;
+      if (!mounted.current || !key || installingRef.current.has(key) || pendingPreviews.current.has(key)
+        || queue.current.some(item => 'prompt' in item || normalizeId(item.id) === key)) return undefined;
       addInstallingId(key);
       beginDownloadTask(key, id, 'download_only', assetName);
       try {
@@ -337,6 +330,7 @@ export function useInstallState({
           if (!confirmed || signal?.aborted || !mounted.current) return 'cancelled';
           result = await run(result.approval);
         }
+        if (result.status === 'cancelled') return 'cancelled';
         return result.status === 'installed' ? 'installed' : 'skipped';
       } catch (err) {
         if (isCancelledDownloadError(err)) return 'cancelled';
@@ -355,11 +349,6 @@ export function useInstallState({
     (id: string) => runBatchItem(id, 'update'),
     [runBatchItem],
   );
-
-  const settleUnverifiedInstall = useCallback((confirmed: boolean) => {
-    const waiter = unverifiedWaiterRef.current;
-    if (waiter?.prompt === unverifiedInstallPrompt) waiter.resolve(confirmed);
-  }, [unverifiedInstallPrompt]);
 
   const dismissUnverifiedInstall = useCallback(() => settleUnverifiedInstall(false), [settleUnverifiedInstall]);
   const confirmUnverifiedInstall = useCallback(() => settleUnverifiedInstall(true), [settleUnverifiedInstall]);
@@ -489,18 +478,39 @@ export function useInstallState({
   }, [currentView, loadInstalledApps]);
 
   // List and detail entry points may only request a read-only plan.
-  const requestUninstallPreview = async (id: string) => {
+  const requestUninstallPreview = (id: string) => prepareUninstall(id, true);
+
+  const prepareUninstall = async (id: string, checkConsent: boolean) => {
     const key = normalizeId(id);
-    if (!key || pendingPreviews.current.has(key)
+    if (!mounted.current || !key || installingRef.current.has(key) || pendingPreviews.current.has(key)
       || queue.current.some(item => normalizeId(item.id) === key)) return;
     pendingPreviews.current.add(key);
+    setUninstallingAppIds(prev => new Set(prev).add(key));
     try {
+      if (checkConsent) {
+        const plan = await tauriApi.previewFileConsent(id, 'allow_removal');
+        if (plan) {
+          const name = latestApps.current.find(app => normalizeId(app.app_id) === key)?.app_name || id;
+          enqueueReview({
+            id, name, continueWith: 'uninstall',
+            outcome: { kind: 'action', action: 'allow_removal', ...plan },
+            onFinish: applied => { if (applied) void prepareUninstall(id, false); },
+          });
+          return;
+        }
+      }
+      if (!mounted.current) return;
       const outcome = await tauriApi.previewUninstall(id);
       enqueueReview({ id, name: outcome.name, outcome });
     } catch (error) {
       if (mounted.current) showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
     } finally {
       pendingPreviews.current.delete(key);
+      if (mounted.current) setUninstallingAppIds(prev => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
