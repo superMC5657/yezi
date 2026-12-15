@@ -597,7 +597,7 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
 
 #[tokio::test]
 async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstalls() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let app_id = "e2eowner/e2eportabletool";

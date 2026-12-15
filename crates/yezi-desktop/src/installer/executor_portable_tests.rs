@@ -787,7 +787,7 @@ fn portable_tar_mid_upgrade_failure_preserves_existing_v1_and_valid_upgrade_repl
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("owner-repo");
     install_portable_tarball_into(&v1_tar, "MyApp", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
 
@@ -930,7 +930,7 @@ fn clean_portable_binary_name_handles_non_ascii_names_without_panic() {
 #[test]
 fn install_portable_binary_into_copies_cleans_name_and_upgrades_atomically() {
     let dir = tempfile::tempdir().unwrap();
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("owner-herdr");
 
     let (v1_name, v2_name, installed) = if cfg!(windows) {

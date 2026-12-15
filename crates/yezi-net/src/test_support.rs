@@ -1,8 +1,17 @@
-//! 单测共享夹具：本地 HTTP/1.1 测试服务与代理快照样例（仅 `cfg(test)` 编译）。
+//! 单测共享夹具，包括本地 HTTP 服务、代理快照和临时目录。
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// Windows 的系统临时目录可能向其他用户授权。备份测试需要继承用户配置目录的 ACL。
+pub fn private_tempdir() -> tempfile::TempDir {
+    #[cfg(windows)]
+    let dir = tempfile::tempdir_in(std::env::home_dir().expect("missing Windows user profile"));
+    #[cfg(not(windows))]
+    let dir = tempfile::tempdir();
+    dir.expect("create private test directory")
+}
 
 /// 测试服务的一次回复。
 pub struct Reply {

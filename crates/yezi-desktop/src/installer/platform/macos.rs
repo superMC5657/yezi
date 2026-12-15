@@ -187,6 +187,7 @@ impl Drop for DmgMountGuard {
 #[derive(Default)]
 pub(in crate::installer) struct Placement {
     pub app_id: String,
+    #[cfg(unix)]
     pub journal: crate::installer::review::Previous,
     pub old: Option<(yezi_model::models::InstalledApp, String)>,
 }

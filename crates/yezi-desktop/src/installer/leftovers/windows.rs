@@ -1128,7 +1128,7 @@ mod tests {
 
     #[tokio::test]
     async fn same_name_is_read_only_and_restoration_invalidates_old_scans() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = yezi_net::test_support::private_tempdir();
         let name = format!("YeZiFixture{}", random_id().unwrap());
         let key = format!(r"Software\{name}");
         let exe = temp.path().join(format!("{name}.exe"));

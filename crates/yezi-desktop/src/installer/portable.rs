@@ -20,9 +20,16 @@ pub enum ShortcutPolicy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct PortableManifest {
-    schema: u32,
-    files: Vec<String>,
+pub(super) struct PortableManifest {
+    pub(super) schema: u32,
+    pub(super) files: Vec<String>,
+}
+
+/// 清单统一使用 /，Windows 的文件身份校验要求本机路径分隔符。
+pub(super) fn manifest_path(entry: &str) -> PathBuf {
+    #[cfg(windows)]
+    let entry = entry.replace('/', "\\");
+    PathBuf::from(entry)
 }
 
 /// 便携包主程序可能与仓库异名。仅认清单内唯一、非辅助的根目录 EXE；
@@ -890,7 +897,7 @@ fn fixture_destination(target: &Path) -> Result<DirectoryDestination, String> {
         entries: BTreeMap::new(),
     };
     for rel in std::iter::once(YEZI_MANIFEST_FILE.to_string()).chain(manifest.files) {
-        let rel = PathBuf::from(rel);
+        let rel = manifest_path(&rel);
         files
             .entries
             .insert(rel.clone(), super::single_file::proof(&target.join(rel))?);
@@ -958,10 +965,9 @@ where
         .map(String::as_str)
         .chain([YEZI_MANIFEST_FILE])
     {
-        staged.entries.insert(
-            PathBuf::from(entry),
-            super::single_file::proof(&promote_dir.join(entry))?,
-        );
+        let rel = manifest_path(entry);
+        let proof = super::single_file::proof(&promote_dir.join(&rel))?;
+        staged.entries.insert(rel, proof);
     }
     if !staged.entries.contains_key(relative) {
         return Err("未在暂存清单确认主程序".into());
@@ -1580,17 +1586,19 @@ mod destination_tests {
 
     #[test]
     fn replaced_program_or_manifest_cannot_acquire_the_staged_receipt() {
-        for changed in ["fixture.exe", YEZI_MANIFEST_FILE] {
+        for changed in ["fixture.exe", "lib/plugin.dll", YEZI_MANIFEST_FILE] {
             let workspace = tempfile::tempdir().unwrap();
             let id = "test/fixture";
-            let app = workspace
-                .path()
-                .canonicalize()
-                .unwrap()
-                .join(super::super::sanitize_dir_name(id));
-            let entry =
-                commit_portable_staging(&app, "fixture", id, policy(), |dir| stage(dir, false))
-                    .unwrap();
+            let root = workspace.path();
+            #[cfg(unix)]
+            let root = root.canonicalize().unwrap();
+            let app = root.join(super::super::sanitize_dir_name(id));
+            let entry = commit_portable_staging(&app, "fixture", id, policy(), |dir| {
+                fs::create_dir(dir.join("lib")).unwrap();
+                fs::write(dir.join("lib/plugin.dll"), b"plugin").unwrap();
+                stage(dir, false)
+            })
+            .unwrap();
             let row:yezi_model::models::InstalledApp=serde_json::from_value(serde_json::json!({
                 "app_id":id,"app_name":"fixture","install_path":entry.main,"version":"1","installed_at":1,
                 "install_method":"portable_zip","install_scope":"yezi_portable","asset_name":"","asset_sha256":""
@@ -1644,7 +1652,7 @@ mod destination_tests {
 
     #[test]
     fn upgrade_carries_nonconflicting_content_and_keeps_original_backup() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = yezi_net::test_support::private_tempdir();
         let app = workspace.path().join("fixture");
         commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
             stage(dir, false)

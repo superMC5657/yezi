@@ -96,13 +96,7 @@ fn open_lock(root: &Path, key: &str) -> io::Result<File> {
     if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(root) {
+    match super::protected::create_installer_dir(root) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),

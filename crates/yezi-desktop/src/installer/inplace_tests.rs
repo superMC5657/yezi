@@ -334,7 +334,7 @@ fn symlink_to_user_file_updates_real_target_while_preserving_symlink() {
 
 #[test]
 fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let v1_zip = dir.path().join("v1.zip");
     write_zip(
         &v1_zip,
