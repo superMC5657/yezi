@@ -474,8 +474,18 @@ fn official_completion(
 fn ambiguous_official_completion_requests_refresh_instead_of_replay() {
     let mut review = None;
     assert!(official_completion(false, Err("启动被拒绝".into()), &mut review).is_err());
-    assert!(!official_completion(true, Ok(false), &mut review).unwrap());
+    use super::platform::windows::uninstall_result;
+    let denied = uninstall_result(Err(1223), true, true);
+    assert!(!official_completion(false, denied, &mut review).unwrap());
     assert!(review.is_none());
+    for code in [1602, 1223] {
+        for present in [true, false] {
+            let mut review = None;
+            let status = uninstall_result(Ok(code), true, present);
+            assert!(!official_completion(true, status, &mut review).unwrap());
+            assert!(review.unwrap().contains(&code.to_string()));
+        }
+    }
     for msg in ["超时", "1603", "主程序仍存在", "注册项未移除"] {
         let mut review = None;
         assert!(!official_completion(true, Err(msg.into()), &mut review).unwrap());
@@ -804,11 +814,13 @@ mod tests {
                 false,
             )
             .await;
-            match code {
-                1602 | 1223 => assert!(matches!(result, Ok(Outcome::Cancelled))),
-                1603 => assert!(result.unwrap_err().to_string().contains("1603")),
-                7 => assert!(result.unwrap_err().to_string().contains("仍存在")),
-                _ => assert!(matches!(result, Ok(Outcome::Done { .. }))),
+            match (code, result.unwrap()) {
+                (0, Outcome::Done { .. }) => (),
+                (7, Outcome::NeedsReview { message }) => assert!(message.contains("仍存在")),
+                (1602 | 1223 | 1603, Outcome::NeedsReview { message }) => {
+                    assert!(message.contains(&code.to_string()))
+                }
+                _ => panic!("unexpected uninstaller outcome for {code}"),
             }
             assert_eq!(exe.exists(), code != 0);
             assert_eq!(link.exists(), code != 0);
@@ -819,7 +831,6 @@ mod tests {
             assert_eq!(
                 history,
                 match code {
-                    1602 | 1223 => "cancelled",
                     0 => "removed",
                     _ => "needs_review",
                 }

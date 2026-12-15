@@ -275,12 +275,20 @@ mod fallback_tests {
 }
 
 #[cfg(any(test, windows))]
-fn uninstall_result(code: Result<u32, u32>, finished: bool, present: bool) -> Result<bool, String> {
+pub(in crate::installer) fn uninstall_result(
+    code: Result<u32, u32>,
+    finished: bool,
+    present: bool,
+) -> Result<bool, String> {
     match code {
         Err(1223) => Ok(false),
         Err(error) => Err(format!("无法启动官方卸载程序（Windows 错误 {error}）")),
         Ok(_) if !finished => Err("卸载子进程仍在运行，结果待核对".into()),
-        Ok(1602 | 1223) if present => Ok(false),
+        // A launched installer may have already removed a registration or
+        // changed files even when some object remains at the original path.
+        Ok(code @ (1602 | 1223)) => Err(format!(
+            "卸载程序报告取消，无法排除部分变更（退出代码 {code}）"
+        )),
         Ok(0) if present => Err("应用主程序仍存在，卸载尚未完成".into()),
         Ok(0) => Ok(true),
         Ok(status) => Err(format!("卸载程序异常退出（退出代码 {status}）")),
@@ -477,7 +485,7 @@ mod uninstall_tests {
     fn only_a_finished_process_tree_and_an_absent_entry_are_success() {
         assert_eq!(uninstall_result(Err(1223), true, true), Ok(false));
         for status in [1602, 1223] {
-            assert_eq!(uninstall_result(Ok(status), true, true), Ok(false));
+            assert!(uninstall_result(Ok(status), true, true).is_err());
             assert!(uninstall_result(Ok(status), true, false).is_err());
         }
         assert!(uninstall_result(Err(5), true, false).is_err());

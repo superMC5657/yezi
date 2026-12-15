@@ -532,6 +532,32 @@ fn protect_migration_dir(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Directories are not file manifest entries. A parent of an attested old
+// file that already exists independently in the new payload needs no copying.
+// This never authorizes deletion: the original is retained in recovery.
+fn structural_only(
+    promote: &Path,
+    authorized: &super::protected::Files,
+    snapshot: &Snapshot,
+) -> bool {
+    use std::collections::BTreeSet;
+    let parents: BTreeSet<_> = authorized
+        .entries
+        .keys()
+        .flat_map(|p| p.ancestors().skip(1))
+        .collect();
+    snapshot.iter().all(|(rel, entry)| match entry {
+        Some(proof) => authorized.entries.get(rel) == Some(proof),
+        None => {
+            parents.contains(rel.as_path())
+                && promote
+                    .join(rel)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+        }
+    })
+}
+
 fn copy_unowned(
     root: &Path,
     promote: &Path,
@@ -545,6 +571,9 @@ fn copy_unowned(
         // macOS extended ACLs may grant access independently of mode bits.
         // Do not move private data until we can verify their effective grants.
         if cfg!(target_os = "macos") {
+            if structural_only(promote, authorized, snapshot) {
+                return Ok(());
+            }
             return Err("无法核实 macOS 扩展 ACL，用户内容仍在原目录；请手动处理".into());
         }
         protect_migration_dir(root, promote)?;
@@ -1643,6 +1672,32 @@ mod destination_tests {
         let backup = entry.backup.unwrap();
         assert_eq!(fs::read(backup.join("user.bin")).unwrap(), b"user");
         assert!(!backup.join("config.yaml").exists());
+    }
+
+    #[test]
+    fn attested_existing_structure_needs_no_user_data_migration() {
+        let workspace = tempfile::tempdir().unwrap();
+        let promote = workspace.path().join("new");
+        fs::create_dir_all(promote.join("lib/bin")).unwrap();
+        let old = super::super::protected::Files {
+            root: workspace.path().join("old"),
+            entries: BTreeMap::from([(PathBuf::from("lib/bin/program"), "owned".into())]),
+        };
+        let mut snapshot = Snapshot::from([
+            (PathBuf::from("lib"), None),
+            (PathBuf::from("lib/bin"), None),
+            (PathBuf::from("lib/bin/program"), Some("owned".into())),
+        ]);
+        assert!(structural_only(&promote, &old, &snapshot));
+        snapshot.insert("lib/config".into(), Some("user".into()));
+        assert!(!structural_only(&promote, &old, &snapshot));
+        snapshot.remove(Path::new("lib/config"));
+        fs::create_dir(promote.join("other")).unwrap();
+        snapshot.insert("other".into(), None);
+        assert!(!structural_only(&promote, &old, &snapshot));
+        snapshot.remove(Path::new("other"));
+        fs::remove_dir(promote.join("lib/bin")).unwrap();
+        assert!(!structural_only(&promote, &old, &snapshot));
     }
 
     #[cfg(unix)]

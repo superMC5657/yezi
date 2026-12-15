@@ -727,8 +727,23 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         },
         win_host(),
     )
-    .await
-    .expect("portable dir upgrade must succeed");
+    .await;
+    if cfg!(target_os = "macos") {
+        // A user file needs a verified ACL-preserving migration. Refusing it
+        // must leave the previous application and user bytes intact.
+        assert!(updated_v2.unwrap_err().to_string().contains("ACL"));
+        assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v1_exe);
+        assert_eq!(
+            std::fs::read(app_dir.join("data/state.db")).unwrap(),
+            b"user-db-payload"
+        );
+        assert_eq!(
+            std::fs::read(app_dir.join(".yezi-manifest.json")).unwrap(),
+            manifest
+        );
+        return;
+    }
+    let updated_v2 = updated_v2.expect("portable dir upgrade must succeed");
 
     assert_eq!(updated_v2.version, "2.0.0");
     assert_eq!(updated_v2.install_scope, Some(InstallScope::YeziPortable));
