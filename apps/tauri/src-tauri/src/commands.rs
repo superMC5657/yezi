@@ -9,7 +9,7 @@ use tauri::State;
 use yezi_core::db::{CustomAppEntry, FeedbackScope};
 use yezi_core::deeplink::DeepLinkAction;
 use yezi_core::github::CatalogItem;
-use yezi_core::installer::{DownloadAssetResult, InstallMode, InstallRequest};
+use yezi_core::installer::{with_download_attempt, DownloadAssetResult, InstallMode, InstallRequest};
 use yezi_core::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
     LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
@@ -623,13 +623,14 @@ pub async fn download_asset(
     rt: Rt<'_>,
     app_id: String,
     asset_name: Option<String>,
+    attempt_id: Option<u64>,
 ) -> AppResult<DownloadAssetResult> {
-    services::download_asset(&rt.state, app_id, asset_name).await
+    with_download_attempt(attempt_id, services::download_asset(&rt.state, app_id, asset_name)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn cancel_download(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
-    services::cancel_download(&rt.state, app_id)
+pub fn cancel_download(rt: Rt<'_>, app_id: String, attempt_id: Option<u64>) -> AppResult<bool> {
+    services::cancel_download_attempt(&rt.state, app_id, attempt_id)
 }
 
 #[tauri::command]
@@ -643,6 +644,7 @@ pub fn open_folder(path: String) -> AppResult<bool> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+#[allow(clippy::too_many_arguments)]
 pub async fn install_app(
     rt: Rt<'_>,
     app_id: String,
@@ -651,6 +653,7 @@ pub async fn install_app(
     allow_unverified: Option<bool>,
     mode: Option<String>,
     approval: Option<String>,
+    attempt_id: Option<u64>,
 ) -> AppResult<InstalledApp> {
     let req = InstallRequest {
         app_id,
@@ -659,7 +662,7 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
-    services::install_app_with_approval(&rt.state, req, approval)
+    with_download_attempt(attempt_id, services::install_app_with_approval(&rt.state, req, approval))
         .await
         .map_err(|failure| {
             if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =

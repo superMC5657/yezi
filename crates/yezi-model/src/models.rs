@@ -358,6 +358,7 @@ pub struct UpdateItem {
 #[serde(rename_all = "snake_case")]
 pub enum DownloadState {
     Downloading,
+    Verifying,
     Installing,
     Verified,
     CompletedUnverified,
@@ -370,6 +371,7 @@ impl DownloadState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Downloading => "downloading",
+            Self::Verifying => "verifying",
             Self::Installing => "installing",
             Self::Verified => "verified",
             Self::CompletedUnverified => "completed_unverified",
@@ -381,7 +383,7 @@ impl DownloadState {
 
     /// 是否为终态（`verified` / `completed_unverified` / `cancelled` / `error` / `tampered`）。
     pub const fn is_terminal(self) -> bool {
-        !matches!(self, Self::Downloading | Self::Installing)
+        !matches!(self, Self::Downloading | Self::Verifying | Self::Installing)
     }
 
     /// 是否为成功完成态（`verified` / `completed_unverified`）。
@@ -415,6 +417,7 @@ mod download_state_tests {
     fn download_state_serializes_as_legacy_snake_case_strings() {
         for (state, wire) in [
             (DownloadState::Downloading, "downloading"),
+            (DownloadState::Verifying, "verifying"),
             (DownloadState::Installing, "installing"),
             (DownloadState::Verified, "verified"),
             (DownloadState::CompletedUnverified, "completed_unverified"),
@@ -428,7 +431,7 @@ mod download_state_tests {
             assert_eq!(state.as_str(), wire);
             assert_eq!(
                 state.is_terminal(),
-                !matches!(wire, "downloading" | "installing")
+                !matches!(wire, "downloading" | "verifying" | "installing")
             );
         }
     }
@@ -436,6 +439,9 @@ mod download_state_tests {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadProgressPayload {
+    /// Opaque shell correlation only. Never used to authorize an install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<u64>,
     pub task_id: String,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
@@ -491,6 +497,7 @@ mod download_task_wire_tests {
     fn download_task_serializes_flat_and_roundtrips_wire_json() {
         let task = DownloadTask::from_progress(
             DownloadProgressPayload {
+                attempt_id: None,
                 task_id: "acme/tool".to_string(),
                 downloaded_bytes: 512,
                 total_bytes: 1024,

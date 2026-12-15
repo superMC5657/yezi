@@ -150,12 +150,13 @@ export interface UpdateCheckProgressPayload {
 }
 
 export interface DownloadProgressPayload {
+  attempt_id?: number;
   task_id: string;
   downloaded_bytes: number;
   total_bytes: number;
   speed_bytes_per_sec: number;
   // 后端实际 emit 的终态为 verified / completed_unverified / cancelled；installing 表示进入原生安装或解压阶段
-  state: 'downloading' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered';
+  state: 'downloading' | 'verifying' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered';
   message?: string;
   file_name?: string;
 }
@@ -169,6 +170,9 @@ export interface DownloadTaskItem {
   appName: string;
   icon?: string;
   assetName: string;
+  /** Requested selector, not the resolved or renamed local file. */
+  requestedAsset?: string;
+  isVerifying?: boolean;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;
   downloadedBytes: number;

@@ -128,7 +128,7 @@ impl AppStore {
         );
     }
 
-    fn can_install(&self, key: &str) -> bool {
+    pub(super) fn can_install(&self, key: &str) -> bool {
         !key.is_empty()
             && !self.library.installing_app_ids.contains(key)
             && !self.library.uninstalling_app_ids.contains(key)
@@ -250,7 +250,7 @@ impl AppStore {
             DownloadTaskMode::Install
         };
         let meta = self.resolve_download_meta(&key, &request.app_id);
-        self.downloads.begin_task(
+        let attempt_id = self.downloads.begin_command(
             &request.app_id,
             mode,
             request.asset_name.as_deref(),
@@ -271,9 +271,10 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                core.installer()
-                    .install_app_with_approval(request, approval)
-                    .await
+                yezi_core::installer::with_download_attempt(
+                    Some(attempt_id),
+                    core.installer().install_app_with_approval(request, approval),
+                ).await
             },
             move |store, result, cx| store.receive_install(job, result, cx),
         )

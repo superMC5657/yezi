@@ -105,12 +105,13 @@ pub(crate) fn into_app_error(err: String) -> AppError {
 }
 
 /// 安装与仅下载共用的下载通道：经用户配置镜像加速、流式 SHA-256 校验与镜像兜底重试。
-pub async fn download_asset_with_fallback(
+pub(super) async fn download_asset_with_fallback(
     hub: Option<&EventHub>,
     state: &dyn InstallerHost,
     app_id: &str,
     asset: &ReleaseAsset,
     custom_download_dir: Option<&std::path::Path>,
+    install_after_download: bool,
 ) -> Result<(std::path::PathBuf, String), String> {
     let resolved = {
         let mirror = state.mirror().lock().map_err(|e| e.to_string())?;
@@ -124,6 +125,7 @@ pub async fn download_asset_with_fallback(
         asset,
         |msg| {
             let payload = DownloadProgressPayload {
+                attempt_id: super::downloader_http::attempt_id(),
                 task_id: app_id.to_string(),
                 downloaded_bytes: 0,
                 total_bytes: 0,
@@ -152,13 +154,33 @@ pub async fn download_asset_with_fallback(
                         custom_download_dir,
                     },
                     Some(cancel_rx),
+                    install_after_download,
                 )
                 .await
             }
         },
     )
     .await;
+    // Close the cancel window before checking its final value. This also
+    // covers a cache hit or cancellation during the final flush/rename.
     drop(guard);
+    if *cancel_rx.borrow() {
+        let payload = DownloadProgressPayload {
+            attempt_id: super::downloader_http::attempt_id(),
+            task_id: app_id.to_string(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::Cancelled,
+            message: None,
+            file_name: Some(asset.name.clone()),
+        };
+        state.downloads().record_progress(&payload);
+        if let Some(hub) = hub {
+            payload.emit(hub);
+        }
+        return Err(format!("{} 下载已取消", super::DOWNLOAD_CANCELLED_MARKER));
+    }
     res
 }
 
@@ -249,8 +271,8 @@ pub(crate) async fn prepare_and_download_asset(
     let custom_download_dir = resolve_download_dir(state);
 
     let (dest_path, actual_sha256) =
-        download_asset_with_fallback(hub, state, app_id, &asset, custom_download_dir.as_deref())
-            .await?;
+        download_asset_with_fallback(hub, state, app_id, &asset, custom_download_dir.as_deref(), false)
+            .await.map_err(into_app_error)?;
 
     Ok(PreparedDownload {
         asset,
@@ -266,6 +288,7 @@ pub async fn download_only(
     app_id: &str,
     asset_name: Option<&str>,
 ) -> AppResult<DownloadAssetResult> {
+    let _lock = state.install_locks().try_acquire(app_id)?;
     let prep = prepare_and_download_asset(
         Some(hub),
         state,
@@ -323,6 +346,7 @@ mod tests {
     }
 
     struct SelectionHost {
+        locks: crate::installer::InstallLockRegistry,
         releases: Vec<ReleaseAsset>,
         revalidations: Mutex<Vec<bool>>,
     }
@@ -338,7 +362,7 @@ mod tests {
             panic!("unexpected download registration")
         }
         fn install_locks(&self) -> &crate::installer::InstallLockRegistry {
-            panic!("unexpected install")
+            &self.locks
         }
         fn get_catalog_item(&self, _: &str) -> Option<yezi_model::CatalogItem> {
             panic!("unexpected catalog lookup")
@@ -365,6 +389,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cached_verification_cancellation_blocks_install_handoff() {
+        use crate::installer::TestInstallerHost;
+        use sha2::{Digest, Sha256};
+        use yezi_model::models::DownloadState;
+        use yezi_net::events::CoreEvent;
+
+        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"local cached file";
+        let hash = hex::encode(Sha256::digest(bytes));
+        let asset = mk_asset("https://example.invalid/tools.zip", Some(&hash));
+        std::fs::write(dir.path().join("ownerapp_app-win64.zip"), bytes).unwrap();
+        let hub = super::EventHub::new(16);
+        let mut events = hub.subscribe();
+        let attempt = crate::installer::with_download_attempt(
+            Some(12),
+            super::download_asset_with_fallback(
+                Some(&hub), &host, "owner/app", &asset, Some(dir.path()), true,
+            ),
+        );
+        let cancel = async {
+            let CoreEvent::DownloadProgress(event) = events.recv().await.unwrap() else {
+                panic!("expected progress");
+            };
+            assert_eq!(event.state, DownloadState::Verifying);
+            assert_eq!(event.attempt_id, Some(12));
+            assert!(host.downloads.cancel_attempt("owner/app", Some(12)));
+        };
+        let (result, ()) = tokio::join!(attempt, cancel);
+        assert!(super::into_app_error(result.unwrap_err()).is_cancelled());
+        assert_eq!(host.downloads.snapshot()[0].state, DownloadState::Cancelled);
+        assert!(host.db.lock().unwrap().get_installed_app("owner/app").unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn download_only_honors_exact_choice_and_never_substitutes_after_removal() {
         let mut local = mk_asset("mock:local", None);
         local.os = yezi_assets::current_target_os().into();
@@ -380,6 +439,7 @@ mod tests {
         other.name = "App.zip".into();
 
         let mut host = SelectionHost {
+            locks: Default::default(),
             releases: vec![local.clone(), other.clone()],
             revalidations: Mutex::default(),
         };

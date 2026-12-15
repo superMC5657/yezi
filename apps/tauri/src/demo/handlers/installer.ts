@@ -9,7 +9,7 @@ import {
 } from '../../types';
 import { buildDemoUpdates, summaryToInstalled } from '../fixtures';
 import { demoStore, emitDemoEvent, persistDemo, resolveAnyAppSummary } from '../demoState';
-import { argStr, delay, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
+import { argNum, argStr, delay, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
 function setInstalled(list: InstalledApp[]): void {
   demoStore().installed = list;
@@ -22,6 +22,7 @@ function withoutApp(appId: string): InstalledApp[] {
 }
 
 interface ActiveDemoDownload {
+  attemptId?: number;
   cancelled: boolean;
   phase: 'downloading' | 'installing';
 }
@@ -32,15 +33,17 @@ async function simulateDemoDownload(
   taskId: string,
   assetName: string,
   enterInstallingPhase: boolean,
+  attemptId?: number,
 ): Promise<void> {
   const key = taskId.trim().toLowerCase();
-  const entry: ActiveDemoDownload = { cancelled: false, phase: 'downloading' };
+  const entry: ActiveDemoDownload = { attemptId, cancelled: false, phase: 'downloading' };
   activeDemoDownloads.set(key, entry);
   const total = 20 * 1024 * 1024;
   try {
     for (let step = 1; step <= 5; step += 1) {
       if (entry.cancelled) {
         emitDemoEvent('yezi://download-progress', {
+          attempt_id: attemptId,
           task_id: taskId,
           downloaded_bytes: Math.floor((total * (step - 1)) / 5),
           total_bytes: total,
@@ -52,6 +55,7 @@ async function simulateDemoDownload(
         throw new Error('download-cancelled: 下载已取消');
       }
       const payload: DownloadProgressPayload = {
+        attempt_id: attemptId,
         task_id: taskId,
         downloaded_bytes: Math.floor((total * step) / 5),
         total_bytes: total,
@@ -63,6 +67,7 @@ async function simulateDemoDownload(
       await delay(220);
       if (entry.cancelled) {
         emitDemoEvent('yezi://download-progress', {
+          attempt_id: attemptId,
           task_id: taskId,
           downloaded_bytes: Math.floor((total * step) / 5),
           total_bytes: total,
@@ -75,6 +80,7 @@ async function simulateDemoDownload(
       }
     }
     emitDemoEvent('yezi://download-progress', {
+      attempt_id: attemptId,
       task_id: taskId,
       downloaded_bytes: total,
       total_bytes: total,
@@ -85,6 +91,7 @@ async function simulateDemoDownload(
     if (enterInstallingPhase) {
       entry.phase = 'installing';
       emitDemoEvent('yezi://download-progress', {
+        attempt_id: attemptId,
         task_id: taskId,
         downloaded_bytes: total,
         total_bytes: total,
@@ -112,7 +119,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
   const assetName =
     assetArg || (isUpdate && existing ? existing.asset_name : `${hit.repo}-${hit.latest_version}-windows-x64.msi`);
-  await simulateDemoDownload(hit.id, assetName, true);
+  await simulateDemoDownload(hit.id, assetName, true, argNum(a, 'attemptId'));
   const now = Math.floor(Date.now() / 1000);
   const base = summaryToInstalled(hit);
   const installed: InstalledApp =
@@ -140,7 +147,7 @@ export function handleCancelDownload(a: InvokeArgs): boolean {
   const key = argStr(a, 'appId').trim().toLowerCase();
   if (!key) return false;
   const entry = activeDemoDownloads.get(key);
-  if (!entry || entry.phase !== 'downloading') return false;
+  if (!entry || entry.phase !== 'downloading' || entry.attemptId !== argNum(a, 'attemptId')) return false;
   entry.cancelled = true;
   return true;
 }
@@ -149,7 +156,7 @@ export async function handleDownloadAsset(a: InvokeArgs): Promise<DownloadAssetR
   const appId = argStr(a, 'appId');
   if (!appId.trim()) throw new Error('demo: appId is required');
   const assetName = argStr(a, 'assetName') || `${appId}-demo.msi`;
-  await simulateDemoDownload(appId, assetName, false);
+  await simulateDemoDownload(appId, assetName, false, argNum(a, 'attemptId'));
   return {
     file_path: `C:\\Users\\Demo\\Downloads\\${assetName}`,
     file_name: assetName,

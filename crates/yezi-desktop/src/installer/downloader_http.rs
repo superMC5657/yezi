@@ -15,6 +15,20 @@ pub const DOWNLOAD_CANCELLED_MARKER: &str = "download-cancelled:";
 
 const MAX_TERMINAL_SNAPSHOTS: usize = 128;
 
+tokio::task_local! {
+    static ATTEMPT_ID: Option<u64>;
+}
+
+/// Correlate progress and cancellation with this command, including mirror retries.
+/// Legacy callers without an ID keep the original wire format.
+pub async fn with_download_attempt<F: std::future::Future>(id: Option<u64>, command: F) -> F::Output {
+    ATTEMPT_ID.scope(id, command).await
+}
+
+pub(super) fn attempt_id() -> Option<u64> {
+    ATTEMPT_ID.try_with(|value| *value).ok().flatten()
+}
+
 #[derive(Default)]
 struct DownloadRegistryInner {
     seq: u64,
@@ -68,6 +82,7 @@ impl DownloadRegistry {
                 key.clone(),
                 DownloadTask::from_progress(
                     DownloadProgressPayload {
+                        attempt_id: attempt_id(),
                         task_id: key.clone(),
                         downloaded_bytes: 0,
                         total_bytes: 0,
@@ -132,17 +147,18 @@ impl DownloadRegistry {
 
     /// 向指定 `app_id` 的在途下载发送取消信号；不存在或已结束返回 `false`。
     pub fn cancel(&self, app_id: &str) -> bool {
+        self.cancel_attempt(app_id, None)
+    }
+
+    /// Send under the same mutex as guard removal: an acknowledged cancellation
+    /// is observable before an installer can take ownership of the file.
+    pub fn cancel_attempt(&self, app_id: &str, expected: Option<u64>) -> bool {
         let key = yezi_net::forge::coord::canonical_lookup_id(app_id);
-        let tx = {
-            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            guard.tasks.get(&key).map(|(_, tx)| tx.clone())
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(true);
-            true
-        } else {
-            false
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if expected.is_some() && guard.snapshots.get(&key).and_then(|t| t.attempt_id) != expected {
+            return false;
         }
+        guard.tasks.get(&key).is_some_and(|(_, tx)| tx.send(true).is_ok())
     }
 }
 
@@ -284,6 +300,7 @@ async fn download_with_event_hub(
     registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    install_after_download: bool,
 ) -> Result<(PathBuf, String), String> {
     let task_id = req.task_id;
     let asset_name = req.asset_name;
@@ -291,7 +308,16 @@ async fn download_with_event_hub(
         req,
         cancel_rx.as_mut(),
         |downloaded, total, speed, status, msg| {
+            // A verified archive is a terminal download, never a terminal installation.
+            let (status, msg) = if install_after_download && status.is_completed() {
+                (yezi_model::models::DownloadState::Installing, None)
+            } else if status == yezi_model::models::DownloadState::Downloading && total > 0 && downloaded >= total {
+                (yezi_model::models::DownloadState::Verifying, None)
+            } else {
+                (status, msg)
+            };
             let payload = DownloadProgressPayload {
+                attempt_id: attempt_id(),
                 task_id: task_id.to_string(),
                 downloaded_bytes: downloaded,
                 total_bytes: total,
@@ -316,7 +342,7 @@ pub async fn download_with_progress(
     hub: &yezi_net::events::EventHub,
     req: DownloadRequest<'_>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, None).await
+    download_with_event_hub(Some(hub), None, req, None, false).await
 }
 
 /// 支持协同取消的下载通道（供服务层登记句柄后调用）。
@@ -325,7 +351,7 @@ pub async fn download_with_progress_cancellable(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, Some(cancel_rx)).await
+    download_with_event_hub(Some(hub), None, req, Some(cancel_rx), false).await
 }
 
 /// 支持协同取消与 [`DownloadRegistry::snapshot`] 同步追踪的下载通道。
@@ -335,7 +361,7 @@ pub async fn download_with_progress_tracked(
     req: DownloadRequest<'_>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx)).await
+    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx), false).await
 }
 
 /// 支持可选 [`EventHub`] 与 [`DownloadRegistry`] 的下载入口（供 `InstallEngine` 与无事件测试共用）。
@@ -344,8 +370,9 @@ pub(crate) async fn download_with_progress_opt(
     registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    install_after_download: bool,
 ) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(hub, registry, req, cancel_rx).await
+    download_with_event_hub(hub, registry, req, cancel_rx, install_after_download).await
 }
 
 #[cfg(test)]
@@ -449,7 +476,11 @@ async fn download_with_progress_inner(
                 .map(|m| m.len())
                 .unwrap_or(0);
             if local_len > 0 {
+                emit(local_len, local_len, 0, yezi_model::models::DownloadState::Verifying, None);
                 if let Ok((_, actual)) = sha256_of_file(&final_path).await {
+                    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                        return Err(cancelled_download_err(trace_meta, local_len, local_len, &mut emit));
+                    }
                     if should_skip_download(local_len, &actual, expected) {
                         return SkipDone {
                             meta: trace_meta,
@@ -881,7 +912,7 @@ mod tests {
         .unwrap();
         assert_eq!(path2, path);
         assert_eq!(hash2, expected);
-        assert_eq!(skip_statuses, vec!["verified"]);
+        assert_eq!(skip_statuses, vec!["verifying", "verified"]);
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -969,6 +1000,21 @@ mod tests {
         assert_eq!(err_statuses.last().map(String::as_str), Some("error"));
     }
 
+    #[tokio::test]
+    async fn cancellation_is_scoped_to_the_command_that_was_clicked() {
+        let reg = super::DownloadRegistry::new();
+        super::with_download_attempt(Some(42), async {
+            let (guard, rx) = reg.register("X/Tool");
+            assert_eq!(reg.snapshot()[0].attempt_id, Some(42));
+            assert!(!reg.cancel_attempt("x/tool", Some(41)));
+            assert!(!*rx.borrow());
+            assert!(reg.cancel_attempt("x/tool", Some(42)));
+            drop(guard);
+            assert!(*rx.borrow());
+            assert!(!reg.cancel_attempt("x/tool", Some(42)));
+        }).await;
+    }
+
     #[test]
     fn download_registry_cancel_and_aba_guard() {
         let reg = super::DownloadRegistry::new();
@@ -994,6 +1040,7 @@ mod tests {
         let reg = super::DownloadRegistry::new();
         let (_g_live, _rx_live) = reg.register("acme/inflight");
         reg.record_progress(&yezi_model::models::DownloadProgressPayload {
+            attempt_id: None,
             task_id: "acme/inflight".to_string(),
             downloaded_bytes: 256,
             total_bytes: 1024,
@@ -1005,6 +1052,7 @@ mod tests {
 
         let (g_done, _rx_done) = reg.register("acme/finished");
         reg.record_progress(&yezi_model::models::DownloadProgressPayload {
+            attempt_id: None,
             task_id: "acme/finished".to_string(),
             downloaded_bytes: 512,
             total_bytes: 512,

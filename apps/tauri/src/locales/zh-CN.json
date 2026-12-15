@@ -483,6 +483,7 @@
     "download_mode_update": "更新",
     "download_mode_only": "仅下载",
     "download_status_preparing": "正在连接下载服务器...",
+    "download_status_verifying": "正在进行 SHA-256 校验...",
     "download_status_installing": "正在安装...",
     "download_status_completed": "下载完成，已保存",
     "download_status_cancelled": "已取消下载",

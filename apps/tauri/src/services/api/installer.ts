@@ -9,10 +9,28 @@ import type {
   UpdateRule,
 } from '../../types';
 import { CMD } from '../api';
+import { normalizeId } from '../normalizeId';
 import { isTauri, tauriInvoke } from './client';
 
 export async function getInstalledApps(): Promise<InstalledApp[]> {
   return tauriInvoke<InstalledApp[]>(CMD.getInstalledApps);
+}
+
+// Scope IPC events to their originating invocation, not just the application.
+// This also covers the standalone detail view and legacy update entry points.
+let nextAttempt = Date.now();
+const activeAttempts = new Map<string, number>();
+
+async function withAttempt<T>(appId: string, run: (attemptId: number) => Promise<T>): Promise<T> {
+  const key = normalizeId(appId);
+  if (activeAttempts.has(key)) throw new Error("A transfer is already in progress for this app.");
+  const attemptId = ++nextAttempt;
+  activeAttempts.set(key, attemptId);
+  try {
+    return await run(attemptId);
+  } finally {
+    if (activeAttempts.get(key) === attemptId) activeAttempts.delete(key);
+  }
 }
 
 export async function installApp(
@@ -25,14 +43,15 @@ export async function installApp(
   approval?: string,
 ): Promise<InstalledApp> {
   try {
-    return await tauriInvoke<InstalledApp>(CMD.installApp, {
+    return await withAttempt(appId, (attemptId) => tauriInvoke<InstalledApp>(CMD.installApp, {
+      attemptId,
       appId,
       assetName: assetName || null,
       customInstallDir: customInstallDir || null,
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
-    });
+    }));
   } catch (error) {
     throw normalizeInstallError(error);
   }
@@ -112,14 +131,17 @@ export async function downloadAsset(
   appId: string,
   assetName?: string,
 ): Promise<DownloadAssetResult> {
-  return tauriInvoke<DownloadAssetResult>(CMD.downloadAsset, {
+  return withAttempt(appId, (attemptId) => tauriInvoke<DownloadAssetResult>(CMD.downloadAsset, {
     appId,
+    attemptId,
     assetName: assetName || null,
-  });
+  }));
 }
 
 export async function cancelDownload(appId: string): Promise<boolean> {
-  return tauriInvoke<boolean>(CMD.cancelDownload, { appId });
+  const attemptId = activeAttempts.get(normalizeId(appId));
+  if (attemptId === undefined) return false;
+  return tauriInvoke<boolean>(CMD.cancelDownload, { appId, attemptId });
 }
 
 export async function showFileInFolder(path: string): Promise<boolean> {
@@ -192,6 +214,8 @@ export async function onDownloadProgress(
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
+    const { task_id, attempt_id } = e.payload;
+    if (attempt_id !== undefined && activeAttempts.get(normalizeId(task_id)) !== attempt_id) return;
     callback(e.payload);
   });
 }

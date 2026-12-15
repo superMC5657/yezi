@@ -623,6 +623,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
     }));
     core.events
         .emit(CoreEvent::DownloadProgress(DownloadProgressPayload {
+            attempt_id: None,
             task_id: "acme/dl-app".to_string(),
             downloaded_bytes: 512,
             total_bytes: 1024,
@@ -753,6 +754,7 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
     let (tokio, core) = make_test_core(dir.path());
     let progress = |id: &str, state, bytes| {
         CoreEvent::DownloadProgress(DownloadProgressPayload {
+            attempt_id: None,
             task_id: id.into(),
             downloaded_bytes: bytes,
             total_bytes: 100,
@@ -877,6 +879,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
     core.state
         .downloads
         .record_progress(&DownloadProgressPayload {
+            attempt_id: None,
             task_id: "acme/live".to_string(),
             downloaded_bytes: 300,
             total_bytes: 1000,
@@ -890,6 +893,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
     core.state
         .downloads
         .record_progress(&DownloadProgressPayload {
+            attempt_id: None,
             task_id: "acme/done".to_string(),
             downloaded_bytes: 2048,
             total_bytes: 2048,
@@ -1243,6 +1247,7 @@ fn download_store_terminal_states_and_active_protection() {
         &[
             yezi_core::models::DownloadTask::from_progress(
                 yezi_core::models::DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/unverified".to_string(),
                     downloaded_bytes: 100,
                     total_bytes: 100,
@@ -1255,6 +1260,7 @@ fn download_store_terminal_states_and_active_protection() {
             ),
             yezi_core::models::DownloadTask::from_progress(
                 yezi_core::models::DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/tampered".to_string(),
                     downloaded_bytes: 100,
                     total_bytes: 100,
@@ -1267,6 +1273,7 @@ fn download_store_terminal_states_and_active_protection() {
             ),
             yezi_core::models::DownloadTask::from_progress(
                 yezi_core::models::DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/cancelled".to_string(),
                     downloaded_bytes: 50,
                     total_bytes: 100,
@@ -1463,6 +1470,7 @@ fn requested_asset_survives_progress_updates() {
     ] {
         ds.apply_progress(
             &DownloadProgressPayload {
+                attempt_id: None,
                 task_id: id.to_string(),
                 downloaded_bytes: 1,
                 total_bytes: 2,
@@ -1782,6 +1790,7 @@ fn installed_queries_reuse_catalog_and_platforms_during_progress(cx: &mut TestAp
                 .patch_icon_batch(&HashMap::from([("acme/a".into(), "icon.png".into())]));
             s.handle_core_event(
                 &CoreEvent::DownloadProgress(DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/a".into(),
                     downloaded_bytes: 1,
                     total_bytes: 2,

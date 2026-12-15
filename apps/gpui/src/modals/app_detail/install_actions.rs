@@ -1,5 +1,5 @@
 //! `AppDetailModal` 安装/便携/仅下载/启动/卸载控制条：实时双向绑定 `DownloadStore` 进度与取消，
-//! 承载「资产 N」抽屉切换按钮与 7 态进度展示（对齐 Tauri `InstallActions.tsx`）。
+//! 承载「资产 N」抽屉切换按钮与 任务进度展示（对齐 Tauri `InstallActions.tsx`）。
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
@@ -91,26 +91,26 @@ fn render_progress_block(
     theme: &YeziTheme,
 ) -> AnyElement {
     let palette = &theme.palette;
-    let core_state = task.last_core_state.unwrap_or(match task.status {
+    // Command receipts take precedence over any last progress frame.
+    let core_state = match task.status {
+        DownloadTaskStatus::Downloading if task.last_core_state == Some(DownloadState::Verifying) =>
+            DownloadState::Verifying,
         DownloadTaskStatus::Downloading => DownloadState::Downloading,
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
+        DownloadTaskStatus::Error if task.last_core_state == Some(DownloadState::Tampered) =>
+            DownloadState::Tampered,
         DownloadTaskStatus::Error => DownloadState::Error,
-        DownloadTaskStatus::Completed => {
-            if task.verified == Some(true) {
-                DownloadState::Verified
-            } else {
-                DownloadState::CompletedUnverified
-            }
-        }
-    });
+        DownloadTaskStatus::Completed if task.verified == Some(true) => DownloadState::Verified,
+        DownloadTaskStatus::Completed => DownloadState::CompletedUnverified,
+    };
 
     let is_download_only = task.mode == DownloadTaskMode::DownloadOnly;
     let is_error_like = matches!(core_state, DownloadState::Error | DownloadState::Tampered);
 
     let (icon_opt, msg_text, right_text, fg_color) = match core_state {
-        DownloadState::Downloading => {
-            let speed_mbps = if task.speed_bytes_per_sec > 0 {
+        DownloadState::Downloading | DownloadState::Verifying => {
+            let speed_mbps = if core_state == DownloadState::Downloading && task.speed_bytes_per_sec > 0 {
                 format!(
                     "{:.1} MB/s",
                     task.speed_bytes_per_sec as f64 / (1024.0 * 1024.0)
@@ -120,6 +120,8 @@ fn render_progress_block(
             };
             let label = if task.is_cancelling {
                 t(locale, "detail.install.cancelling_download").to_string()
+            } else if core_state == DownloadState::Verifying {
+                t(locale, "installed.download_status_verifying").to_string()
             } else {
                 t(locale, "detail.install.downloading").to_string()
             };
@@ -195,7 +197,7 @@ fn render_progress_block(
 
     let fill_ratio: f32 = match core_state {
         DownloadState::Verified | DownloadState::CompletedUnverified => 1.0,
-        DownloadState::Downloading | DownloadState::Installing => {
+        DownloadState::Downloading | DownloadState::Verifying | DownloadState::Installing => {
             if task.total_bytes > 0 {
                 (task.downloaded_bytes as f64 / task.total_bytes as f64).clamp(0.0, 1.0) as f32
             } else {
@@ -309,6 +311,7 @@ pub fn render_install_actions(
         .as_ref()
         .filter(|t| {
             t.mode == DownloadTaskMode::DownloadOnly && t.status == DownloadTaskStatus::Completed
+                && selected_asset_name.is_none_or(|name| t.requested_asset.as_deref() == Some(name))
         })
         .and_then(|t| t.file_path.clone());
 
@@ -380,14 +383,10 @@ pub fn render_install_actions(
     let store_cancel = snap.app_store.clone();
     let store_reauth = snap.app_store.clone();
 
-    let show_progress = active_task.as_ref().filter(|t| {
-        t.status.is_active()
-            || matches!(
-                t.status,
-                DownloadTaskStatus::Completed
-                    | DownloadTaskStatus::Cancelled
-                    | DownloadTaskStatus::Error
-            )
+    // A successful installation is represented by the live installed state,
+    // not by a historical download hint (which could survive removal).
+    let show_progress = active_task.as_ref().filter(|task| {
+        task.status != DownloadTaskStatus::Completed || task.mode == DownloadTaskMode::DownloadOnly
     });
 
     h_flex()

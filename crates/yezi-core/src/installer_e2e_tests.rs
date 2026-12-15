@@ -752,6 +752,33 @@ fn recording_env(
     }
 }
 
+#[tokio::test]
+async fn e2e_successful_external_exit_without_an_installed_program_is_not_a_receipt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, _) = setup_state(tmp.path());
+    let id = "e2eowner/e2enoopsetup";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(
+            "E2eNoopSetup-1.0.0-Setup.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    }).await;
+    let env = recording_env(win_host(), |_, _, _| Box::pin(async { Ok(()) }));
+    let result = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources { github_api_base: Some(&srv.base), forge: None },
+        InstallRequest { app_id: id.to_string(), ..Default::default() },
+        env,
+    ).await;
+    assert!(result.unwrap_err().to_string().contains("无法确认安装成功"));
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+    assert_eq!(registry_state(&state, id), Some(DownloadState::Error));
+}
+
 /// 外部安装器（SetupExe）更新：安装器原地升级既有系统安装，记录保留原 `install_path` 与卸载命令，
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
@@ -855,7 +882,7 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
 }
 
 /// 外部安装向导被用户关闭：错误以 [`crate::AppError::Cancelled`] 结构化返回，记录保持不变，
-/// 注册表快照终态为 `error`。
+/// 注册表快照终态为 `cancelled`。
 #[tokio::test]
 async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     let tmp = tempfile::tempdir().unwrap();
@@ -930,7 +957,7 @@ async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     assert_eq!(persisted.install_path, original.install_path);
     assert_eq!(
         registry_state(&state, "e2eowner/e2ecanceltool"),
-        Some(DownloadState::Error)
+        Some(DownloadState::Cancelled)
     );
 }
 

@@ -84,6 +84,7 @@ export function useDownloadTasks({
         appName: meta.appName,
         icon: meta.icon,
         assetName: assetName || '',
+        requestedAsset: assetName,
         mode,
         status: 'downloading',
         downloadedBytes: 0,
@@ -115,6 +116,7 @@ export function useDownloadTasks({
               status: 'completed',
               speedBytesPerSec: 0,
               isCancelling: false,
+              isVerifying: false,
               filePath: res.file_path,
               downloadResult: res,
               finishedAt: Date.now(),
@@ -134,6 +136,7 @@ export function useDownloadTasks({
               status: 'cancelled',
               speedBytesPerSec: 0,
               isCancelling: false,
+              isVerifying: false,
               message: undefined,
               finishedAt: Date.now(),
             }
@@ -152,6 +155,7 @@ export function useDownloadTasks({
               status: 'error',
               speedBytesPerSec: 0,
               isCancelling: false,
+              isVerifying: false,
               message,
               finishedAt: Date.now(),
             }
@@ -169,71 +173,38 @@ export function useDownloadTasks({
       const key = normalizeId(payload.task_id);
       if (!key) return;
       upsertTask(key, (cur) => {
-        const meta = cur ?? {
-          ...resolveTaskMeta(payload.task_id, key),
-          appId: key,
-          rawAppId: payload.task_id,
-          assetName: payload.file_name || '',
-          mode: 'install' as const,
-          status: 'downloading' as const,
-          downloadedBytes: 0,
-          totalBytes: 0,
-          speedBytesPerSec: 0,
-          startedAt: Date.now(),
-        };
-        const assetName = payload.file_name || meta.assetName;
-        if (payload.state === 'downloading') {
+        // Only beginDownloadTask may open a task. A mirror attempt may fail
+        // before fallback, and native events can outlive their invoke result.
+        if (!cur || cur.finishedAt !== undefined) return cur ?? null;
+        const assetName = payload.file_name || cur.assetName;
+        if (payload.state === 'installing') {
           return {
-            ...meta,
+            ...cur,
             assetName,
-            status: 'downloading',
+            status: 'installing',
+            isVerifying: false,
+            isCancelling: false,
+            speedBytesPerSec: 0,
+            downloadedBytes: payload.downloaded_bytes || cur.downloadedBytes,
+            totalBytes: payload.total_bytes || cur.totalBytes,
+            message: payload.message,
+          };
+        }
+        if (cur.status === 'installing') return cur;
+        if (payload.state === 'downloading' || payload.state === 'verifying') {
+          return {
+            ...cur,
+            assetName,
+            isVerifying: payload.state === 'verifying',
             downloadedBytes: payload.downloaded_bytes,
             totalBytes: payload.total_bytes,
             speedBytesPerSec: payload.speed_bytes_per_sec,
-            message: payload.message ?? meta.message,
-          };
-        }
-        if (payload.state === 'installing') {
-          return {
-            ...meta,
-            assetName,
-            status: 'installing',
-            isCancelling: false,
-            speedBytesPerSec: 0,
             message: payload.message,
           };
         }
-        if (payload.state === 'cancelled') {
-          return {
-            ...meta,
-            assetName,
-            status: 'cancelled',
-            isCancelling: false,
-            speedBytesPerSec: 0,
-            message: payload.message,
-            finishedAt: Date.now(),
-          };
-        }
-        if (payload.state === 'error' || payload.state === 'tampered') {
-          return {
-            ...meta,
-            assetName,
-            status: 'error',
-            isCancelling: false,
-            speedBytesPerSec: 0,
-            message: payload.message,
-            finishedAt: Date.now(),
-          };
-        }
-        // verified / completed_unverified：保持在途直到底层 invoke Promise 收尾写入终态或移除。
-        return {
-          ...meta,
-          assetName,
-          downloadedBytes: payload.downloaded_bytes || meta.downloadedBytes,
-          totalBytes: payload.total_bytes || meta.totalBytes,
-          speedBytesPerSec: 0,
-          message: payload.message ?? meta.message,
-        };
+        // File-level results are not command receipts. In particular, a
+        // verified file does not imply that the installer has succeeded.
+        return { ...cur, assetName, speedBytesPerSec: 0 };
       });
     };
 
@@ -253,7 +224,7 @@ export function useDownloadTasks({
       active = false;
       cleanup?.();
     };
-  }, [resolveTaskMeta, upsertTask]);
+  }, [upsertTask]);
 
   const handleCancelDownload = useCallback(
     async (id: string): Promise<void> => {
@@ -264,7 +235,7 @@ export function useDownloadTasks({
       upsertTask(key, (item) => (item ? { ...item, isCancelling: true } : null));
       const resetCancelling = () => {
         upsertTask(key, (item) =>
-          item && item.status === 'downloading' ? { ...item, isCancelling: false } : item ?? null,
+          item && item.status === 'downloading' && item.startedAt === cur.startedAt ? { ...item, isCancelling: false } : item ?? null,
         );
       };
       try {
