@@ -386,16 +386,8 @@ impl LaunchpadDiscussionModal {
                                         .items_center()
                                         .rounded_full()
                                         .border_1()
-                                        .border_color(if upvoted {
-                                            palette.border_nav_active
-                                        } else {
-                                            palette.border_subtle
-                                        })
-                                        .bg(if upvoted {
-                                            palette.brand_subtle
-                                        } else {
-                                            transparent_black()
-                                        })
+                                        .border_color(palette.border_subtle)
+                                        .bg(transparent_black())
                                         .text_size(theme.typography.xs)
                                         .font_weight(FONT_WEIGHT_MEDIUM)
                                         .text_color(if upvoted {
@@ -421,7 +413,7 @@ impl LaunchpadDiscussionModal {
                                                     );
                                                 }))
                                         })
-                                        .child(Icon::new(YeziIcon::ArrowBigUp).size(px(14.0)))
+                                        .child(Icon::new(YeziIcon::upvote(upvoted)).size(px(14.0)))
                                         .child(comment.upvote_count.to_string()),
                                 )
                             })
@@ -938,16 +930,8 @@ impl Render for LaunchpadDiscussionModal {
                             .gap(px(2.0))
                             .rounded(theme.radii.md)
                             .border_1()
-                            .border_color(if topic_upvoted {
-                                palette.border_nav_active
-                            } else {
-                                palette.border_subtle
-                            })
-                            .bg(if topic_upvoted {
-                                palette.brand_subtle
-                            } else {
-                                palette.bg_card
-                            })
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_card)
                             .text_color(if topic_upvoted {
                                 palette.brand_primary
                             } else {
@@ -957,24 +941,13 @@ impl Render for LaunchpadDiscussionModal {
                             .when(!vote_disabled, |d| {
                                 d.cursor_pointer()
                                     .hover(|h| {
-                                        h.bg(if topic_upvoted {
-                                            palette.brand_subtle
-                                        } else {
-                                            palette.bg_hover
-                                        })
-                                        .border_color(
-                                            if topic_upvoted {
-                                                palette.border_nav_active
-                                            } else {
-                                                palette.border_default
-                                            },
-                                        )
+                                        h.bg(palette.bg_hover).border_color(palette.border_default)
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_topic_upvote(cx);
                                     }))
                             })
-                            .child(Icon::new(YeziIcon::ArrowBigUp).size(px(20.0)))
+                            .child(Icon::new(YeziIcon::upvote(topic_upvoted)).size(px(20.0)))
                             .child(
                                 div()
                                     .text_size(theme.typography.md)

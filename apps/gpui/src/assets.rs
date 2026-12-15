@@ -52,6 +52,16 @@ macro_rules! define_yezi_icons {
     };
 }
 
+impl YeziIcon {
+    pub fn upvote(upvoted: bool) -> Self {
+        if upvoted {
+            Self::ArrowBigUpFill
+        } else {
+            Self::ArrowBigUp
+        }
+    }
+}
+
 define_yezi_icons! {
     yezi: {
         // 品牌图标（ADR-0032：单一配色白底绿色新芽）
@@ -76,6 +86,7 @@ define_yezi_icons! {
         AppWindow => "app-window.svg",
         Archive => "archive.svg",
         ArrowBigUp => "arrow-big-up.svg",
+        ArrowBigUpFill => "arrow-big-up-fill.svg",
         ArrowLeft => "arrow-left.svg",
         ArrowRight => "arrow-right.svg",
         ArrowUpDown => "arrow-up-down.svg",
@@ -339,6 +350,16 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    #[test]
+    fn upvote_arrow_is_filled_only_after_voting() {
+        for (voted, fill) in [(false, "none"), (true, "currentColor")] {
+            let svg = lookup_embedded(YeziIcon::upvote(voted).asset_path()).unwrap();
+            assert!(std::str::from_utf8(svg)
+                .unwrap()
+                .contains(&format!("fill=\"{fill}\"")));
+        }
+    }
 
     fn collect_svg_paths(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in fs::read_dir(dir).expect("read icons dir").flatten() {
