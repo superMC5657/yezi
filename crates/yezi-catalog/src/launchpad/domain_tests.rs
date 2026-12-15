@@ -360,7 +360,12 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
         &client(),
         &gql_server.base,
         source_url,
-        Some("gho_test"),
+        super::social::SocialRequest::begin(
+            &std::sync::Mutex::new(Some("gho_test").map(str::to_string)),
+            &Default::default(),
+            Some("gho_test").map(str::to_string),
+            true,
+        ),
         false,
     )
     .await
@@ -411,7 +416,12 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
         &client(),
         &rest_server.base,
         source_url,
-        None,
+        super::social::SocialRequest::begin(
+            &std::sync::Mutex::new(None.map(str::to_string)),
+            &Default::default(),
+            None.map(str::to_string),
+            true,
+        ),
         true,
     )
     .await
@@ -480,7 +490,12 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
         &client(),
         &partial_gql.base,
         source_url,
-        Some("gho_test"),
+        super::social::SocialRequest::begin(
+            &std::sync::Mutex::new(Some("gho_test").map(str::to_string)),
+            &Default::default(),
+            Some("gho_test").map(str::to_string),
+            true,
+        ),
         false,
     )
     .await
@@ -674,11 +689,18 @@ async fn upvote_writes_through_and_invalidates_only_discussion_cache() {
     .await;
     let db = mem_db();
     seed_anonymous_cache(&db, 7);
+    let clock = Default::default();
+    let tokens = std::sync::Mutex::new(Some("tok".to_string()));
     let lp = super::discussion::LaunchpadDiscussions {
         db: &db,
         client: client(),
         api_base: &server.base,
-        token: Some("tok".to_string()),
+        request: super::social::SocialRequest::begin(
+            &tokens,
+            &clock,
+            Some("tok".to_string()),
+            false,
+        ),
     };
     let r = lp
         .toggle_upvote("o/r", 7, Some("D_1"), false)
@@ -696,16 +718,23 @@ async fn upvote_writes_through_and_invalidates_only_discussion_cache() {
 #[tokio::test]
 async fn comment_writes_through_and_invalidates_discussion_and_comment_caches() {
     let server = serve(|_| {
-        Reply::ok(r#"{"data":{"addDiscussionComment":{"comment":{"id":"DC_9","body":"hi"}}}}"#)
+        Reply::ok(r#"{"data":{"addDiscussionComment":{"comment":{"id":"DC_9","body":"hi","discussion":{"comments":{"totalCount":1,"nodes":[{"replies":{"totalCount":11}}]}}}}}}"#)
     })
     .await;
     let db = mem_db();
     seed_anonymous_cache(&db, 7);
+    let clock = Default::default();
+    let tokens = std::sync::Mutex::new(Some("tok".to_string()));
     let lp = super::discussion::LaunchpadDiscussions {
         db: &db,
         client: client(),
         api_base: &server.base,
-        token: Some("tok".to_string()),
+        request: super::social::SocialRequest::begin(
+            &tokens,
+            &clock,
+            Some("tok".to_string()),
+            false,
+        ),
     };
     let c = lp
         .add_comment("o/r", 7, Some("D_1"), "hi", None)
@@ -714,9 +743,41 @@ async fn comment_writes_through_and_invalidates_discussion_and_comment_caches() 
     assert_eq!(c.id, "DC_9");
     let g = db.lock().unwrap();
     let st = g.get_launchpad_discussion_state("o/r", 7).unwrap().unwrap();
-    assert_eq!(st.comments_count, 1);
+    assert_eq!(st.comments_count, 12);
+    assert_eq!(c.comments_total, Some(12));
     assert_eq!(g.get_etag(&rest_discussion_key(7)).unwrap(), None);
     assert_eq!(g.get_etag(&rest_comments_key(7)).unwrap(), None);
+}
+
+#[tokio::test]
+async fn late_vote_from_previous_viewer_cannot_repopulate_the_cache() {
+    let server = serve(|_| Reply::ok(r#"{"data":{"addUpvote":{"subject":{"id":"D_1","upvoteCount":37,"viewerHasUpvoted":true}}}}"#)).await;
+    let db = mem_db();
+    let clock = Default::default();
+    let tokens = std::sync::Mutex::new(Some("first".to_owned()));
+    let lp = super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(
+            &tokens,
+            &clock,
+            Some("first".to_owned()),
+            false,
+        ),
+    };
+    *tokens.lock().unwrap() = Some("second".to_owned());
+    assert!(lp
+        .toggle_upvote("o/r", 7, Some("D_1"), false)
+        .await
+        .unwrap_err()
+        .contains("session"));
+    assert!(db
+        .lock()
+        .unwrap()
+        .get_launchpad_discussion_state("o/r", 7)
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -724,11 +785,13 @@ async fn writes_require_login_before_touching_network_or_cache() {
     let server = serve(|_| Reply::status("500 Internal Server Error")).await;
     let db = mem_db();
     seed_anonymous_cache(&db, 7);
+    let clock = Default::default();
+    let tokens = std::sync::Mutex::new(Some("tok".to_string()));
     let lp = super::discussion::LaunchpadDiscussions {
         db: &db,
         client: client(),
         api_base: &server.base,
-        token: None,
+        request: super::social::SocialRequest::begin(&tokens, &clock, None, false),
     };
     let err = lp
         .toggle_upvote("not a repo", 7, None, false)

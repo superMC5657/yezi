@@ -12,7 +12,7 @@ fn discussions(state: &AppState) -> LaunchpadDiscussions<'_> {
         db: &state.db,
         client: crate::shared_http_client(),
         api_base: crate::github::GITHUB_API_BASE,
-        token: state.active_github_token(),
+        request: state.social_request(false),
     }
 }
 
@@ -74,7 +74,7 @@ pub async fn sync_launchpad_discussions(
     force_refresh: bool,
 ) -> crate::AppResult<Vec<LaunchpadPulseItem>> {
     let cfg = &crate::config::get_project_config().launchpad;
-    let token = state.active_github_token();
+    let request = state.social_request(true);
     let items = state
         .scope(crate::launchpad::pulse::sync_discussions(
             &state.db,
@@ -82,7 +82,7 @@ pub async fn sync_launchpad_discussions(
             &crate::shared_http_client(),
             crate::github::GITHUB_API_BASE,
             cfg.default_source_url.trim(),
-            token.as_deref(),
+            request,
             force_refresh,
         ))
         .await

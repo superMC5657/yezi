@@ -72,6 +72,7 @@ const ADD_COMMENT_MUTATION: &str = r#"
 mutation($discussionId: ID!, $body: String!, $replyToId: ID) {
   addDiscussionComment(input: { discussionId: $discussionId, body: $body, replyToId: $replyToId }) {
     comment {
+      discussion { comments(first: 100) { totalCount nodes { replies { totalCount } } } }
       id body createdAt authorAssociation
       author { login avatarUrl url }
       upvoteCount viewerHasUpvoted
@@ -320,6 +321,17 @@ async fn graphql_post(
     map_graphql_response(&body).cloned()
 }
 
+fn complete_comment_count(comments: &Value) -> Option<u64> {
+    let count = comments.get("totalCount")?.as_u64()?;
+    let nodes = comments.get("nodes")?.as_array()?;
+    if nodes.len() as u64 != count {
+        return None;
+    }
+    nodes.iter().try_fold(count, |total, node| {
+        total.checked_add(node.pointer("/replies/totalCount")?.as_u64()?)
+    })
+}
+
 fn sum_reply_totals(comments: &Value) -> u64 {
     comments
         .get("nodes")
@@ -419,6 +431,7 @@ fn gql_comment(node: &Value) -> LaunchpadDiscussionComment {
         .map(|arr| arr.iter().map(gql_comment).collect())
         .unwrap_or_default();
     LaunchpadDiscussionComment {
+        comments_total: None,
         id: str_field(node, "id"),
         body: str_field(node, "body"),
         created_at: str_field(node, "createdAt"),
@@ -511,8 +524,18 @@ pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetai
 pub fn parse_added_comment(data: &Value) -> Result<LaunchpadDiscussionComment, String> {
     data.get("addDiscussionComment")
         .and_then(|r| r.get("comment"))
-        .filter(|c| c.is_object())
-        .map(gql_comment)
+        .filter(|c| {
+            c.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
+        })
+        .map(|c| {
+            let mut created = gql_comment(c);
+            created.comments_total = c
+                .pointer("/discussion/comments")
+                .and_then(complete_comment_count);
+            created
+        })
         .ok_or_else(|| "发表评论失败：响应缺少评论实体".to_string())
 }
 
@@ -594,6 +617,7 @@ pub fn parse_rest_discussion(
         .unwrap_or_default();
     let raw_count = raw_comments.len() as u64;
     let to_comment = |c: &Value| LaunchpadDiscussionComment {
+        comments_total: None,
         id: str_field(c, "node_id"),
         body: str_field(c, "body"),
         created_at: str_field(c, "created_at"),
@@ -1156,20 +1180,21 @@ pub async fn fetch_pulse_batch_authed(
                         thumbs_up(d)
                     };
                     let comments = d.get("comments").unwrap_or(&Value::Null);
-                    let replies_sum = sum_reply_totals(comments);
+                    let total = complete_comment_count(comments);
                     let id = str_field(d, "id");
-                    (
-                        (!id.is_empty()).then_some(id),
-                        up,
-                        Some(u64_field(comments, "totalCount").saturating_add(replies_sum)),
-                        Some(mine),
-                    )
+                    ((!id.is_empty()).then_some(id), up, total, Some(mine))
                 }
                 None => (None, 0, None, None),
             };
-            let stars = repo_val.map(|r| u64_field(r, "stargazerCount"));
-            let forks = repo_val.map(|r| u64_field(r, "forkCount"));
-            let viewer_has_starred = repo_val.map(|r| bool_field(r, "viewerHasStarred"));
+            let stars = repo_val
+                .and_then(|r| r.get("stargazerCount"))
+                .and_then(Value::as_u64);
+            let forks = repo_val
+                .and_then(|r| r.get("forkCount"))
+                .and_then(Value::as_u64);
+            let viewer_has_starred = repo_val
+                .and_then(|r| r.get("viewerHasStarred"))
+                .and_then(Value::as_bool);
             let latest_version = repo_val
                 .and_then(|r| r.get("latestRelease"))
                 .filter(|rel| rel.is_object())

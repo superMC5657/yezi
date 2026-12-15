@@ -156,9 +156,10 @@ pub async fn sync_discussions(
     client: &reqwest::Client,
     api_base: &str,
     source_url: &str,
-    token: Option<&str>,
+    request: super::social::SocialRequest<'_>,
     force_refresh: bool,
 ) -> Result<Vec<LaunchpadPulseItem>, String> {
+    let token = request.token.as_deref();
     let (manifest, existing_states) = with_db(db, |db| {
         let manifest = snapshot_manifest(db, source_url);
         let states = manifest
@@ -215,7 +216,21 @@ pub async fn sync_discussions(
     }
     let logged_in = token.is_some();
     with_db(db, |db| {
+        request.check(db)?;
+        if !request.current_pulse() {
+            return Ok(Vec::new());
+        }
+        let fetched = fetched
+            .into_iter()
+            .filter(|f| {
+                request.current(&f.target.id)
+                    && request.current(&super::social::thread_key(
+                        &f.target.discussion_repo,
+                        f.target.discussion_number,
+                    ))
+            })
+            .collect::<Vec<_>>();
         persist_pulse(db, catalog, &fetched, &raw_by_id, logged_in, now);
-        project_pulse(db, fetched, logged_in)
-    })
+        Ok(project_pulse(db, fetched, logged_in))
+    })?
 }

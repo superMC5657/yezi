@@ -298,6 +298,9 @@ pub struct LaunchpadReactionGroup {
 /// 讨论评论（一级评论含二级 `replies`，二级回复的 `replies` 恒为空）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LaunchpadDiscussionComment {
+    /// Present on a creation receipt when the server supplied all reply counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments_total: Option<u64>,
     pub id: String,
     pub body: String,
     pub created_at: String,

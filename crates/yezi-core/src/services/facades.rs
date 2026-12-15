@@ -795,6 +795,14 @@ impl OAuthFacade {
         super::oauth::oauth_logout(&self.state).await
     }
 
+    pub async fn repository_star(
+        &self,
+        app_id: &str,
+        desired: Option<bool>,
+    ) -> AppResult<super::RepositoryStar> {
+        super::oauth::repository_star(&self.state, app_id.to_owned(), desired).await
+    }
+
     pub async fn star_app(&self, app_id: &str) -> AppResult<StarRepoOutcome> {
         super::oauth::star_app(&self.state, app_id.to_string()).await
     }
