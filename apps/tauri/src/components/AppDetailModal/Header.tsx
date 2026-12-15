@@ -274,6 +274,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   // GitHub 标星（见 useDetailStarVerify）；已认证蓝标由 catalog 驱动展示（is_verified + VerifiedBadge）
   const {
+    stars: repositoryStars,
     isStarred,
     isStarring,
     handleToggleStar,
@@ -281,7 +282,7 @@ export const Header: React.FC<HeaderProps> = ({
     appId: app.id,
     owner: app.owner,
     repo: app.repo,
-    oauthLogin: oauthUser?.login,
+    oauthLogin: oauthUser?.is_expired ? null : oauthUser?.login,
     onRefresh,
     isLoading: app.isLoading,
   });
@@ -568,7 +569,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="modal-tags">
           <span className="modal-tag modal-tag-star">
             <StarGlyph size={11} />
-            <span>{formatStars(app.stars || 0)}</span>
+            <span>{formatStars(repositoryStars ?? app.stars ?? 0)}</span>
           </span>
           <span className="modal-tag">{app.license}</span>
           <span className="modal-tag">{displayCategory}</span>

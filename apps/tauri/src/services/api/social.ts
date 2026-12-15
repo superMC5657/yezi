@@ -208,6 +208,12 @@ export async function oauthLogout(): Promise<boolean> {
   }
 }
 
+export type RepositoryStar = StarAppResult & { stars: number | null };
+
+export function repositoryStar(appId: string, desired?: boolean): Promise<RepositoryStar> {
+  return tauriInvoke<RepositoryStar>(CMD.repositoryStar, { appId, desired });
+}
+
 export async function starApp(appId: string): Promise<StarAppResult> {
   return tauriInvoke<StarAppResult>(CMD.starApp, { appId });
 }

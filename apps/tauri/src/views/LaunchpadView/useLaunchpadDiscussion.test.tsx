@@ -1,5 +1,5 @@
 /** `useLaunchpadDiscussion`：THUMBS_UP 降级、匿名 REST 顶帖数保留与评论树合并。 */
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   LaunchpadDiscussionComment,
@@ -9,6 +9,9 @@ import type {
 
 const api = vi.hoisted(() => ({
   getLaunchpadDiscussion: vi.fn(),
+  repositoryStar: vi.fn(),
+  addLaunchpadComment: vi.fn(),
+  toggleLaunchpadReaction: vi.fn(),
 }));
 
 vi.mock('../../services/api', async (importOriginal) => {
@@ -121,6 +124,37 @@ describe('讨论树纯函数', () => {
 });
 
 describe('useLaunchpadDiscussion', () => {
+  it('账号切换后旧评论和点赞不得写入新会话', async () => {
+    api.getLaunchpadDiscussion.mockResolvedValue(detail({ viewer_can_upvote: false }));
+    let commentDone!: (result: unknown) => void;
+    let reactionDone!: (result: unknown) => void;
+    api.addLaunchpadComment.mockImplementationOnce(() => new Promise((resolve) => { commentDone = resolve; }));
+    api.toggleLaunchpadReaction.mockImplementationOnce(() => new Promise((resolve) => { reactionDone = resolve; }));
+    const actions = { upvote: vi.fn(), isUpvoting: () => false, patchDiscussionState: vi.fn() };
+    const { result, rerender } = renderHook(({ authKey }) => useLaunchpadDiscussion({ entry, loggedIn: true, authKey, actions }),
+      { initialProps: { authKey: '1:first' } });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => {
+      void result.current.sendComment('first');
+      void result.current.toggleReaction('D_7', 'THUMBS_UP', false);
+    });
+    rerender({ authKey: '1:second' });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    actions.patchDiscussionState.mockClear();
+    await act(async () => {
+      commentDone({ ...comment('DC_late'), comments_total: 54 });
+      reactionDone([{ content: 'THUMBS_UP', count: 51, viewer_has_reacted: true }]);
+    });
+    expect(actions.patchDiscussionState).not.toHaveBeenCalled();
+    expect(result.current.detail?.comments_total).toBe(1);
+    expect(result.current.sending).toBe(false);
+    expect(result.current.reactingSubjects.size).toBe(0);
+    api.addLaunchpadComment.mockResolvedValueOnce({ ...comment('DC_new'), comments_total: 39 });
+    await act(async () => { await result.current.sendComment('second'); });
+    expect(result.current.detail?.comments_total).toBe(39);
+    expect(actions.patchDiscussionState).toHaveBeenLastCalledWith('acme/hyper', { commentsCount: 39 });
+  });
+
   it('匿名讨论载入保留卡片顶帖数并写回广场', async () => {
     api.getLaunchpadDiscussion.mockResolvedValue(
       detail({ auth_required_for_write: true, upvote_count: 0, comments_total: 4 }),

@@ -12,6 +12,7 @@ import { sortLaunchpadItems } from './LaunchpadView/sortLaunchpad';
 const api = vi.hoisted(() => ({
   getLaunchpadFeed: vi.fn(),
   syncLaunchpadDiscussions: vi.fn(async (): Promise<LaunchpadPulseItem[]> => []),
+  repositoryStar: vi.fn(),
   starApp: vi.fn(),
   unstarApp: vi.fn(),
   openUrl: vi.fn(async () => undefined),
@@ -169,20 +170,19 @@ describe('LaunchpadView', () => {
     api.getLaunchpadFeed.mockResolvedValue(
       feed([], [entry('acme/hyper', { stars: 10 }), entry('codeberg:pix/palette', { forge: 'codeberg', stars: 5 })]),
     );
-    api.starApp.mockResolvedValue({ starred: true, in_list: true });
-    api.unstarApp.mockResolvedValue(true);
+    api.repositoryStar.mockResolvedValueOnce({ starred: true, stars: 173 }).mockResolvedValueOnce({ starred: false, stars: 67 });
     renderView();
     const star = await screen.findByTestId('launchpad-star-acme/hyper');
     await act(async () => {
       fireEvent.click(star);
     });
-    expect(api.starApp).toHaveBeenCalledWith('acme/hyper');
-    await waitFor(() => expect(screen.getByTestId('launchpad-star-acme/hyper').textContent).toContain('11'));
+    expect(api.repositoryStar).toHaveBeenCalledWith('acme/hyper', true);
+    await waitFor(() => expect(screen.getByTestId('launchpad-star-acme/hyper').textContent).toContain('173'));
     await act(async () => {
       fireEvent.click(screen.getByTestId('launchpad-star-acme/hyper'));
     });
-    expect(api.unstarApp).toHaveBeenCalledWith('acme/hyper');
-    await waitFor(() => expect(screen.getByTestId('launchpad-star-acme/hyper').textContent).toContain('10'));
+    expect(api.repositoryStar).toHaveBeenCalledWith('acme/hyper', false);
+    await waitFor(() => expect(screen.getByTestId('launchpad-star-acme/hyper').textContent).toContain('67'));
 
     expect(screen.queryByTestId('launchpad-star-codeberg:pix/palette')).toBeNull();
     fireEvent.click(screen.getByTestId('launchpad-source-codeberg:pix/palette'));
@@ -193,7 +193,7 @@ describe('LaunchpadView', () => {
     api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper')]));
     const { props } = renderView({ oauthUser: null });
     fireEvent.click(await screen.findByTestId('launchpad-star-acme/hyper'));
-    expect(api.starApp).not.toHaveBeenCalled();
+    expect(api.repositoryStar).not.toHaveBeenCalled();
     expect(props.onOpenAccount).toHaveBeenCalled();
   });
 

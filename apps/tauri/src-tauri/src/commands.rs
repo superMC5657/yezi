@@ -881,6 +881,15 @@ pub async fn oauth_logout(rt: Rt<'_>) -> AppResult<bool> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn repository_star(
+    rt: Rt<'_>,
+    app_id: String,
+    desired: Option<bool>,
+) -> AppResult<services::RepositoryStar> {
+    services::repository_star(&rt.state, app_id, desired).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn star_app(rt: Rt<'_>, app_id: String) -> AppResult<StarRepoOutcome> {
     services::star_app(&rt.state, app_id).await
 }

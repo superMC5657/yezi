@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { repositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
 import type {
@@ -46,7 +47,7 @@ export function appendComment(
   const comments = threadId
     ? detail.comments.map((c) => (c.id === threadId ? { ...c, replies: [...c.replies, created] } : c))
     : [...detail.comments, created];
-  return { ...detail, comments, comments_total: detail.comments_total + 1 };
+  return { ...detail, comments, comments_total: created.comments_total ?? detail.comments_total + 1 };
 }
 
 /** 顶帖降级为 👍 Reaction 时，以返回计数改写主帖的 `THUMBS_UP` 表情组。 */
@@ -61,7 +62,7 @@ export function applyThumbsUpFallback(
     count: res.upvote_count,
     viewer_has_reacted: res.viewer_has_upvoted,
   };
-  return { ...detail, reaction_groups: res.upvote_count > 0 ? [thumbs, ...rest] : rest };
+  return { ...detail, viewer_can_upvote: false, reaction_groups: res.upvote_count > 0 ? [thumbs, ...rest] : rest };
 }
 
 /** 表情回应结果写回主帖或评论树。 */
@@ -130,7 +131,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     (d: LaunchpadDiscussionDetail) => {
       setDetail(d);
       // 匿名空壳无计数口径：保留卡片展示值。
-      if (!d.id) return;
+      if (!d.id || d.is_stale) return;
       const { entry: e, loggedIn: li } = ctxRef.current;
       const votes = resolveDiscussionVotes(
         d,
@@ -153,6 +154,17 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
 
   useEffect(() => {
     const seq = ++fetchSeqRef.current;
+    detailRef.current = null;
+    setDetail(null);
+    setSending(false);
+    setLoadingMore(false);
+    setVotingComments(new Set());
+    setReactingSubjects(new Set());
+    setUpvoteCount(ctxRef.current.entry.discussion_upvotes);
+    setUpvoted(Boolean(ctxRef.current.loggedIn && ctxRef.current.entry.viewer_has_upvoted));
+    if (loggedIn && (ctxRef.current.entry.summary.forge ?? 'github') === 'github') {
+      void repositoryStar(appId, authKey).catch(() => {});
+    }
     setLoading(true);
     setRefreshing(false);
     setError(null);
@@ -170,12 +182,18 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     return () => {
       fetchSeqRef.current += 1;
     };
-  }, [repo, number, authKey, applyDetail]);
+  }, [repo, number, authKey, appId, loggedIn, applyDetail]);
+
+  useEffect(() => {
+    setUpvoteCount(entry.discussion_upvotes);
+    setUpvoted(loggedIn && Boolean(entry.viewer_has_upvoted));
+  }, [entry.discussion_upvotes, entry.viewer_has_upvoted, loggedIn]);
 
   const refresh = useCallback(async () => {
-    if (loading || refreshing) return;
+    if (loading || refreshing || sending || votingComments.size || reactingSubjects.size || actions.isUpvoting(appId)) return;
     const seq = ++fetchSeqRef.current;
     const hadDetail = detailRef.current !== null;
+    setLoadingMore(false);
     setRefreshing(true);
     if (!hadDetail) setError(null);
     try {
@@ -190,11 +208,11 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     } finally {
       if (fetchSeqRef.current === seq) setRefreshing(false);
     }
-  }, [loading, refreshing, repo, number, applyDetail, t]);
+  }, [loading, refreshing, sending, votingComments, reactingSubjects, actions, appId, repo, number, applyDetail, t]);
 
   const loadMore = useCallback(async () => {
     const cur = detailRef.current;
-    if (!cur?.has_next_page || !cur.end_cursor || loadingMore) return;
+    if (!cur?.has_next_page || !cur.end_cursor || loadingMore || refreshing) return;
     const seq = fetchSeqRef.current;
     setLoadingMore(true);
     try {
@@ -213,25 +231,28 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     } catch (e) {
       if (fetchSeqRef.current === seq) notifyToast(t('launchpad.load_failed', { error: String(e) }), 'error');
     } finally {
-      setLoadingMore(false);
+      if (fetchSeqRef.current === seq) setLoadingMore(false);
     }
-  }, [loadingMore, repo, number, t]);
+  }, [loadingMore, refreshing, repo, number, t]);
 
   const toggleUpvote = useCallback(async () => {
     const { entry: e, actions: a } = ctxRef.current;
+    if (refreshing || reactingSubjects.has(detailRef.current?.id ?? '')) return;
+    const seq = fetchSeqRef.current;
     const res = await a.upvote(e, {
       subjectId: detailRef.current?.id || e.discussion_node_id,
       currentlyUpvoted: upvoted,
     });
-    if (!res) return;
+    if (!res || fetchSeqRef.current !== seq) return;
     setUpvoteCount(res.upvote_count);
     setUpvoted(res.viewer_has_upvoted);
-    setDetail((prev) => (prev ? applyThumbsUpFallback(prev, res) : prev));
-  }, [upvoted]);
+    setDetail((prev) => (prev ? applyThumbsUpFallback({ ...prev, viewer_has_upvoted: res.viewer_has_upvoted, upvote_count: res.upvote_count }, res) : prev));
+  }, [upvoted, refreshing, reactingSubjects]);
 
   const toggleReaction = useCallback(
     async (subjectId: string, content: LaunchpadReactionContent, currentlyReacted: boolean) => {
-      if (reactingSubjects.has(subjectId)) return;
+      if (refreshing || reactingSubjects.has(subjectId) || (detailRef.current?.id === subjectId && actions.isUpvoting(appId))) return;
+      const seq = fetchSeqRef.current;
       setReactingSubjects((s) => new Set(s).add(subjectId));
       try {
         const groups = await tauriApi.toggleLaunchpadReaction({
@@ -241,6 +262,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           content,
           currentlyReacted,
         });
+        if (fetchSeqRef.current !== seq) return;
         const cur = detailRef.current;
         // 主帖分类不支持原生顶帖时，👍 即顶帖口径。
         if (cur && cur.id === subjectId && !cur.viewer_can_upvote && content === 'THUMBS_UP') {
@@ -253,21 +275,22 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
         }
         setDetail((prev) => (prev ? applyReactionGroups(prev, subjectId, groups) : prev));
       } catch (e) {
-        notifyToast(t('launchpad.reaction_failed', { error: String(e) }), 'error');
+        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.reaction_failed', { error: String(e) }), 'error');
       } finally {
-        setReactingSubjects((s) => {
+        if (fetchSeqRef.current === seq) setReactingSubjects((s) => {
           const next = new Set(s);
           next.delete(subjectId);
           return next;
         });
       }
     },
-    [reactingSubjects, repo, number, writeBack, t],
+    [reactingSubjects, refreshing, actions, appId, repo, number, writeBack, t],
   );
 
   const toggleCommentUpvote = useCallback(
     async (c: LaunchpadDiscussionComment) => {
-      if (votingComments.has(c.id)) return;
+      if (refreshing || votingComments.has(c.id)) return;
+      const seq = fetchSeqRef.current;
       setVotingComments((s) => new Set(s).add(c.id));
       try {
         const res = await tauriApi.toggleLaunchpadCommentUpvote({
@@ -276,6 +299,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           commentId: c.id,
           currentlyUpvoted: c.viewer_has_upvoted,
         });
+        if (fetchSeqRef.current !== seq) return;
         setDetail((prev) =>
           prev
             ? {
@@ -289,23 +313,24 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
             : prev,
         );
       } catch (e) {
-        notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
+        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
       } finally {
-        setVotingComments((s) => {
+        if (fetchSeqRef.current === seq) setVotingComments((s) => {
           const next = new Set(s);
           next.delete(c.id);
           return next;
         });
       }
     },
-    [votingComments, repo, number, t],
+    [votingComments, refreshing, repo, number, t],
   );
 
   /** 发表评论或回复；成功上屏、写回评论数并返回新评论，失败提示并返回 `null`。 */
   const sendComment = useCallback(
     async (body: string, threadId?: string): Promise<LaunchpadDiscussionComment | null> => {
       const cur = detailRef.current;
-      if (!body || sending || !cur) return null;
+      if (!body || sending || !cur || refreshing) return null;
+      const seq = fetchSeqRef.current;
       setSending(true);
       try {
         const created = await tauriApi.addLaunchpadComment({
@@ -315,17 +340,18 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           body,
           replyToId: threadId,
         });
+        if (fetchSeqRef.current !== seq) return null;
         setDetail((prev) => (prev ? appendComment(prev, created, threadId) : prev));
-        writeBack({ commentsDelta: 1 });
+        writeBack(created.comments_total == null ? { commentsDelta: 1 } : { commentsCount: created.comments_total });
         return created;
       } catch (e) {
-        notifyToast(t('launchpad.comment_failed', { error: String(e) }), 'error');
+        if (fetchSeqRef.current === seq) notifyToast(t('launchpad.comment_failed', { error: String(e) }), 'error');
         return null;
       } finally {
-        setSending(false);
+        if (fetchSeqRef.current === seq) setSending(false);
       }
     },
-    [sending, repo, number, writeBack, t],
+    [sending, refreshing, repo, number, writeBack, t],
   );
 
   return {

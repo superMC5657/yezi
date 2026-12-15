@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { tauriApi } from '../../services/api';
+import { repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { normalizeId } from '../../services/normalizeId';
 import { notifyToast } from '../../useToasts';
 
@@ -16,64 +16,42 @@ export function useDetailStarVerify(opts: {
   const { appId, owner, repo, oauthLogin, isLoading } = opts;
   const { t } = useTranslation();
 
-  // GitHub 标星态（仅登录可见；后端未就绪时一律按未标星降级）
   const [isStarred, setIsStarred] = useState(false);
+  const [stars, setStars] = useState<number | null>(null);
   const [isStarring, setIsStarring] = useState(false);
-  const currentAppIdRef = useRef(normalizeId(appId));
-  currentAppIdRef.current = normalizeId(appId);
-  const isMountedRef = useRef(true);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
+  const generation = useRef(0);
   const isTargetReady = !isLoading && Boolean(owner && repo);
+  const authKey = oauthLogin ? `1:${oauthLogin}` : '0';
 
   useEffect(() => {
-    let cancelled = false;
-    const reqAppId = normalizeId(appId);
+    const seq = ++generation.current;
     setIsStarred(false);
-    setIsStarring(false);
-    if (!isTargetReady) {
-      return;
-    }
-    tauriApi.fetchStarredStatus(appId).then((v) => {
-      if (!cancelled && isMountedRef.current && currentAppIdRef.current === reqAppId) {
-        setIsStarred(v);
-      }
-    }).catch(() => {
-      if (!cancelled && isMountedRef.current && currentAppIdRef.current === reqAppId) {
-        setIsStarred(false);
-      }
+    setStars(null);
+    setIsStarring(isTargetReady);
+    if (!isTargetReady) return;
+    const unsubscribe = subscribeRepositoryStar(({ id, authKey: viewer, snapshot }) => {
+      if (viewer !== authKey || normalizeId(id) !== normalizeId(appId)) return;
+      setIsStarred(snapshot.starred);
+      if (snapshot.stars != null) setStars(snapshot.stars);
     });
+    void repositoryStar(appId, authKey)
+      .catch(() => { /* Keep the last public count when GitHub is unavailable. */ })
+      .finally(() => { if (seq === generation.current) setIsStarring(false); });
     return () => {
-      cancelled = true;
+      generation.current += 1;
+      unsubscribe();
     };
-  }, [appId, owner, repo, isTargetReady, oauthLogin]);
+  }, [appId, owner, repo, isTargetReady, authKey]);
 
   const handleToggleStar = async () => {
-    if (!isTargetReady) return;
-    if (isStarring) return;
-    const reqAppId = normalizeId(appId);
-    const rawAppId = appId;
-    const wasStarred = isStarred;
+    if (!isTargetReady || isStarring) return;
+    const seq = generation.current;
     setIsStarring(true);
     try {
-      if (wasStarred) {
-        await tauriApi.unstarApp(rawAppId);
-        if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-        setIsStarred(false);
-      } else {
-        const res = await tauriApi.starApp(rawAppId);
-        if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-        setIsStarred(true);
-        if (res.warning) notifyToast(res.warning, 'warning');
-      }
+      const res = await repositoryStar(appId, authKey, !isStarred);
+      if (generation.current === seq && res?.warning) notifyToast(res.warning, 'warning');
     } catch (e) {
-      if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
+      if (generation.current !== seq) return;
       const errStr = String(e);
       if (/(?:请先完成 GitHub 登录|未配置|401)/i.test(errStr)) {
         notifyToast(t('detail.star.login_required'), 'info');
@@ -81,13 +59,12 @@ export function useDetailStarVerify(opts: {
         notifyToast(t('detail.star.failed', { error: errStr }), 'error');
       }
     } finally {
-      if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
-        setIsStarring(false);
-      }
+      if (generation.current === seq) setIsStarring(false);
     }
   };
 
   return {
+    stars,
     isStarred,
     isStarring,
     handleToggleStar,

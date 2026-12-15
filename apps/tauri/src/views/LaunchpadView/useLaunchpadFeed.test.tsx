@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   getLaunchpadFeed: vi.fn(),
   syncLaunchpadDiscussions: vi.fn(),
   toggleLaunchpadUpvote: vi.fn(),
+  repositoryStar: vi.fn(),
   starApp: vi.fn(async () => ({})),
   unstarApp: vi.fn(async () => undefined),
 }));
@@ -98,6 +99,50 @@ beforeEach(() => {
 });
 
 describe('useLaunchpadFeed', () => {
+  it('换号后丢弃旧 Star/顶帖回包，不能重新点亮新用户按钮', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a')]));
+    api.syncLaunchpadDiscussions.mockResolvedValue([]);
+    let star!: (s: unknown) => void;
+    let vote!: (s: unknown) => void;
+    api.repositoryStar.mockImplementationOnce(() => new Promise((resolve) => { star = resolve; }));
+    api.toggleLaunchpadUpvote.mockImplementationOnce(() => new Promise((resolve) => { vote = resolve; }));
+    const { result, rerender } = renderHook(({ authKey }) =>
+      useLaunchpadFeed({ loggedIn: true, authKey, onRequireLogin: vi.fn() }), { initialProps: { authKey: '1:first' } });
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    act(() => {
+      void result.current.toggleStar(result.current.allEntries[0]);
+      void result.current.upvote(result.current.allEntries[0]);
+    });
+    rerender({ authKey: '1:second' });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      star({ starred: true, stars: 41 });
+      vote({ viewer_has_upvoted: true, upvote_count: 77, mode: 'upvote' });
+    });
+    expect(result.current.allEntries[0]).toMatchObject({
+      viewer_has_starred: false, viewer_has_upvoted: false, discussion_upvotes: 3, summary: { stars: 1 },
+    });
+  });
+
+  it('详情写入不被迟到的整页清单覆盖，计数缺失时保持上次确认数', async () => {
+    const { repositoryStar } = await import('../../services/repositoryStar');
+    const original = feedOf([entry('acme/a')]);
+    api.getLaunchpadFeed.mockResolvedValueOnce(original);
+    api.syncLaunchpadDiscussions.mockResolvedValue([]);
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey: '1:me', onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    let load!: (r: LaunchpadFeedResponse) => void;
+    api.getLaunchpadFeed.mockImplementationOnce(() => new Promise((resolve) => { load = resolve; }));
+    act(() => result.current.load(true));
+    api.repositoryStar.mockResolvedValueOnce({ starred: true, stars: 195 }).mockResolvedValueOnce({ starred: false, stars: null });
+    await act(async () => {
+      await repositoryStar('ACME/a', '1:me', true);
+      await repositoryStar('acme/a', '1:me', false);
+      load(original);
+    });
+    expect(result.current.allEntries[0]).toMatchObject({ viewer_has_starred: false, summary: { stars: 195 } });
+  });
+
   it('后台脉冲不覆盖其发起后本地写入的 Star 与顶帖，未改写条目照常合并', async () => {
     api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a'), entry('acme/b')]));
     let resolvePulse!: (v: LaunchpadPulseItem[]) => void;
@@ -106,6 +151,7 @@ describe('useLaunchpadFeed', () => {
         resolvePulse = r;
       }),
     );
+    api.repositoryStar.mockResolvedValue({ starred: true, stars: 78 });
     api.toggleLaunchpadUpvote.mockResolvedValue({
       subject_id: 'D_7',
       upvote_count: 10,
@@ -135,7 +181,7 @@ describe('useLaunchpadFeed', () => {
     expect(nextA.discussion_upvotes).toBe(10);
     expect(nextA.viewer_has_upvoted).toBe(true);
     expect(nextA.viewer_has_starred).toBe(true);
-    expect(nextA.summary.stars).toBe(2);
+    expect(nextA.summary.stars).toBe(78);
     const nextB = find(result.current.feed, 'acme/b')!;
     expect(nextB.discussion_upvotes).toBe(42);
     expect(nextB.discussion_comments_count).toBe(5);
@@ -152,7 +198,7 @@ describe('useLaunchpadFeed', () => {
       await result.current.toggleStar(find(result.current.feed, 'acme/a')!);
     });
     expect(onRequireLogin).toHaveBeenCalled();
-    expect(api.starApp).not.toHaveBeenCalled();
+    expect(api.repositoryStar).not.toHaveBeenCalled();
   });
 
   it('patchDiscussionState 累加评论数、未登录恒不标记已顶', async () => {

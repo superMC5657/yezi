@@ -461,6 +461,10 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetOAuthUser();
     case 'oauth_logout':
       return handleOAuthLogout();
+    case 'repository_star':
+      if (a.desired === true) handleStarApp(a);
+      if (a.desired === false) handleUnstarApp(a);
+      return { starred: handleFetchStarredStatus(a), stars: null, in_list: false };
     case 'star_app':
       return handleStarApp(a);
     case 'unstar_app':

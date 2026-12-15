@@ -20,7 +20,7 @@ vi.mock('../services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
-        if (prop === 'fetchStarredStatus') return (id: string) => hooks.fetchStarredStatus(id);
+        if (prop === 'repositoryStar') return async (id: string, desired?: boolean) => desired === undefined ? { starred: await hooks.fetchStarredStatus(id), stars: null } : hooks.starApp(id);
         if (prop === 'starApp') return (id: string) => hooks.starApp(id);
         if (prop === 'openUrl') return async () => undefined;
         if (prop.startsWith('on')) return async () => () => {};

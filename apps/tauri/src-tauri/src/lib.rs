@@ -157,6 +157,7 @@ pub fn run() {
             commands::oauth_device_poll,
             commands::get_oauth_user,
             commands::oauth_logout,
+            commands::repository_star,
             commands::star_app,
             commands::unstar_app,
             commands::fetch_starred_status,
