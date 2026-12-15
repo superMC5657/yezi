@@ -23,6 +23,8 @@ vi.mock('../../services/api', async (importOriginal) => {
   };
 });
 
+import { useDetailStarVerify } from '../../components/AppDetailModal/useDetailStarVerify';
+import { repositoryStarStatus } from '../../services/repositoryStar';
 import { applyDiscussionPatch, useLaunchpadFeed } from './useLaunchpadFeed';
 
 function entry(id: string, overrides: Partial<LaunchpadEntry> = {}): LaunchpadEntry {
@@ -99,6 +101,72 @@ beforeEach(() => {
 });
 
 describe('useLaunchpadFeed', () => {
+  it('网络恢复后广场强刷重启未知 Star；后续详情失败不回写旧值', async () => {
+    const id = 'acme/recover';
+    const authKey = '1:recovered';
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry(id)]));
+    api.syncLaunchpadDiscussions.mockResolvedValue([]);
+    api.repositoryStar.mockRejectedValueOnce('offline');
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey, onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    await act(async () => { await result.current.toggleStar(result.current.allEntries[0]); });
+    expect(result.current.isStarring(id)).toBe(true);
+
+    const refresh = async (starred: boolean | null, stars: number) => {
+      api.syncLaunchpadDiscussions.mockResolvedValueOnce([
+        pulse('ACME/Recover', { viewer_has_starred: starred, stars }),
+      ]);
+      await act(async () => result.current.load(true));
+      expect(result.current.allEntries[0].summary.stars).toBe(stars);
+    };
+    await refresh(null, 9);
+    expect(result.current.isStarring(id)).toBe(true);
+    await refresh(false, 10);
+    expect(result.current.isStarring(id)).toBe(false);
+    api.repositoryStar.mockResolvedValueOnce({ starred: false, stars: 10 });
+    const detail = renderHook(({ isRefreshing }) => useDetailStarVerify({
+      appId: id, owner: 'acme', repo: 'recover', oauthLogin: 'recovered', isRefreshing,
+    }), { initialProps: { isRefreshing: false } });
+    await waitFor(() => expect(detail.result.current.starDisabled).toBe(false));
+    await refresh(true, 11);
+    expect(detail.result.current).toMatchObject({ isStarred: true, stars: 11, starDisabled: false });
+    api.repositoryStar.mockRejectedValueOnce('offline');
+    await act(async () => detail.rerender({ isRefreshing: true }));
+    expect(result.current.allEntries[0]).toMatchObject({ viewer_has_starred: true, summary: { stars: 11 } });
+    expect(detail.result.current).toMatchObject({ isStarred: true, stars: 11, starDisabled: false });
+    api.repositoryStar.mockResolvedValueOnce({ starred: false, stars: 10 });
+    await act(async () => detail.result.current.handleToggleStar());
+    expect(api.repositoryStar).toHaveBeenLastCalledWith(id, false);
+  });
+
+  it('新账号及在途 Star 写入不会接受旧脉冲', async () => {
+    const id = 'acme/late';
+    const authKey = '1:incoming';
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry(id)]));
+    let old!: (v: LaunchpadPulseItem[]) => void;
+    let pending!: (v: LaunchpadPulseItem[]) => void;
+    api.syncLaunchpadDiscussions
+      .mockImplementationOnce(() => new Promise((resolve) => { old = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { pending = resolve; }));
+    const { result, rerender } = renderHook(({ viewer }) =>
+      useLaunchpadFeed({ loggedIn: true, authKey: viewer, onRequireLogin: vi.fn() }),
+    { initialProps: { viewer: '1:outgoing' } });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    rerender({ viewer: authKey });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => old([pulse(id, { viewer_has_starred: true, stars: 77 })]));
+    expect(repositoryStarStatus(id, authKey)).toBeUndefined();
+    let finish!: (v: unknown) => void;
+    api.repositoryStar.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    act(() => { void result.current.toggleStar(result.current.allEntries[0]); });
+    await act(async () => pending([pulse(id, { viewer_has_starred: true, stars: 78 })]));
+    expect(result.current.isStarring(id)).toBe(true);
+    expect(result.current.allEntries[0].summary.stars).toBe(1);
+    expect(repositoryStarStatus(id, authKey)?.snapshot).toBeUndefined();
+    await act(async () => finish({ starred: true, stars: 79 }));
+    expect(result.current.allEntries[0].summary.stars).toBe(79);
+  });
+
   it('迟到的详情只读请求不覆盖较新的写入回执', async () => {
     const { repositoryStar } = await import('../../services/repositoryStar');
     api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a')]));
@@ -200,6 +268,7 @@ describe('useLaunchpadFeed', () => {
     expect(nextA.viewer_has_upvoted).toBe(true);
     expect(nextA.viewer_has_starred).toBe(true);
     expect(nextA.summary.stars).toBe(78);
+    expect(repositoryStarStatus('acme/a', '1:me')?.snapshot?.stars).toBe(78);
     const nextB = find(result.current.feed, 'acme/b')!;
     expect(nextB.discussion_upvotes).toBe(42);
     expect(nextB.discussion_comments_count).toBe(5);

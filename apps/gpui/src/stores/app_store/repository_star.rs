@@ -59,6 +59,32 @@ impl AppStore {
             .unwrap_or_default()
     }
 
+    /// Core has checked the session and the feed has checked its generation and entry
+    /// revision. Only an explicit viewer bit can restore a previously unknown action.
+    pub(crate) fn accept_repository_star_pulse(
+        &mut self,
+        pulse: &yezi_core::launchpad::LaunchpadPulseItem,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = canonical_lookup_id(&pulse.id);
+        if self.repository_stars.requests.contains_key(&key) {
+            return false;
+        }
+        if self.library.active_login().is_none() {
+            return pulse.viewer_has_starred.is_none();
+        }
+        if pulse.viewer_has_starred.is_some() || pulse.stars.is_some() {
+            let status = self.repository_stars.statuses.entry(key).or_default();
+            if let Some(starred) = pulse.viewer_has_starred {
+                status.starred = Some(starred);
+                status.unavailable = false;
+            }
+            status.stars = pulse.stars.or(status.stars);
+            cx.notify();
+        }
+        true
+    }
+
     pub(crate) fn request_repository_star(
         &mut self,
         id: &str,
@@ -149,6 +175,99 @@ mod tests {
         assert!(stars.finish(key, new, None));
         assert!(stars.statuses[key].unavailable);
         assert_eq!(stars.statuses[key].starred, None);
+    }
+
+    #[gpui::test]
+    fn plaza_refresh_recovers_unknown_star_and_supersedes_earlier_detail_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::views::launchpad::{tests::make_entry, LaunchpadView};
+        use yezi_core::launchpad::{LaunchpadFeedResponse, LaunchpadPulseItem};
+        use yezi_core::oauth::OAuthUser;
+
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        let view = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+        let id = "acme/demo";
+        let key = canonical_lookup_id(id);
+        let feed = LaunchpadFeedResponse {
+            spotlight: vec![make_entry(id, true, &[])],
+            items: vec![],
+            discussions_repo: String::new(),
+            submit_issue_url: String::new(),
+            submit_web_url: String::new(),
+            generated_at: None,
+            cached_at: None,
+            is_stale: false,
+        };
+        view.update(cx, |v, cx| v.set_test_feed(feed.clone(), cx));
+        store.update(cx, |s, _| {
+            s.library.oauth_user = Some(OAuthUser {
+                login: "tester".into(),
+                avatar_url: String::new(),
+                has_list_scope: false,
+                has_org_scope: true,
+                is_expired: false,
+            });
+            let ticket = s.repository_stars.begin(&key).unwrap();
+            assert!(s.repository_stars.finish(&key, ticket, None));
+        });
+        assert!(view.read_with(cx, |v, cx| v.star_busy(id, cx)));
+        let pulse = |starred, count| LaunchpadPulseItem {
+            id: "ACME/Demo".into(),
+            discussion_repo: "yezi/discussions".into(),
+            discussion_number: 5,
+            discussion_node_id: None,
+            discussion_upvotes: None,
+            discussion_comments_count: None,
+            viewer_has_upvoted: None,
+            stars: Some(count),
+            forks: None,
+            latest_version: None,
+            viewer_has_starred: starred,
+        };
+        let apply = |cx: &mut gpui::TestAppContext, gen, p| {
+            view.update(cx, |v, cx| {
+                v.apply_discussion_pulse(gen, &[p], &HashMap::new(), cx)
+            });
+        };
+        apply(cx, 1, pulse(None, 9));
+        assert!(view.read_with(cx, |v, cx| v.star_busy(id, cx)));
+        apply(cx, 1, pulse(Some(false), 10));
+        assert!(!view.read_with(cx, |v, cx| v.star_busy(id, cx)));
+        view.update(cx, |v, cx| v.set_test_feed(feed, cx));
+        apply(cx, 2, pulse(Some(true), 11));
+        apply(cx, 1, pulse(Some(false), 6));
+        store.update(cx, |s, _| {
+            let ticket = s.repository_stars.begin(&key).unwrap();
+            assert!(s.repository_stars.finish(&key, ticket, None));
+            let status = s.repository_star(id);
+            assert_eq!((status.starred, status.stars), (Some(true), Some(11)));
+            assert!(!status.unavailable);
+        });
+        let ticket = store.update(cx, |s, _| s.repository_stars.begin(&key).unwrap());
+        apply(cx, 2, pulse(Some(false), 5));
+        view.read_with(cx, |v, cx| {
+            let entry = v.discussion_entry(id).unwrap();
+            assert!(entry.viewer_has_starred);
+            assert_eq!(entry.summary.core.stars, 11);
+            assert!(v.star_busy(id, cx));
+        });
+        store.update(cx, |s, cx| {
+            assert!(s.repository_stars.finish(&key, ticket, None));
+            s.library.oauth_user.as_mut().unwrap().login = "other".into();
+            s.trigger_app_event(AppEvent::OAuthChanged, cx);
+        });
+        cx.run_until_parked();
+        apply(cx, 2, pulse(Some(true), 14));
+        assert_eq!(
+            store.read_with(cx, |s, _| s.repository_star(id).starred),
+            None
+        );
     }
 
     #[cfg(debug_assertions)]
