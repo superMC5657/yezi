@@ -1682,6 +1682,32 @@ mod tests {
             });
             draw(vcx);
         };
+        let painted_layers = |vcx: &mut VisualTestContext| {
+            vcx.update(|w, cx| {
+                let overlay = theme::YeziTheme::global(cx).palette.overlay_bg;
+                w.painted_quads()
+                    .into_iter()
+                    .filter(|q| {
+                        q.background == gpui::Background::from(overlay)
+                            || q.background == gpui::Background::from(overlay.alpha(0.32))
+                    })
+                    .count()
+            })
+        };
+        for (vw, scale, target_width) in [
+            (1280., theme::UiScale::Scale125, 1000.),
+            (1120., theme::UiScale::Scale150, 1060.),
+            (1280., theme::UiScale::Scale100, 800.),
+        ] {
+            vcx.update(|window, cx| theme::set_ui_scale(scale, Some(window), cx));
+            vcx.simulate_resize(size(px(vw), px(820.)));
+            draw(&mut vcx);
+            let width = vcx.debug_bounds("lp-disc-post").unwrap().size.width;
+            assert!(
+                (f32::from(width) - target_width + 2.).abs() <= 3.,
+                "{vw}: {width:?}"
+            );
+        }
         let post_y = |v: &mut VisualTestContext| v.debug_bounds("lp-disc-post").unwrap().top();
         let initial = post_y(&mut vcx);
         scroll(&mut vcx, point(px(610.), px(412.)));
@@ -1691,7 +1717,12 @@ mod tests {
             assert!(p.scroll_handle().max_offset().y > px(0.));
             p.current_scroll_y()
         });
-        click(&mut vcx, "lp-disc-open-detail");
+        let open = vcx.debug_bounds("lp-disc-open-detail").unwrap().center();
+        vcx.simulate_mouse_down(open, MouseButton::Left, Modifiers::none());
+        let discussion_trigger = vcx.update(|w, cx| w.focused(cx).unwrap());
+        vcx.simulate_mouse_up(open, MouseButton::Left, Modifiers::none());
+        draw(&mut vcx);
+        assert_eq!(painted_layers(&mut vcx), 1, "detail replaces discussion");
         let modal = detail(&vcx);
         modal.update(&mut vcx, |m, cx| {
             assert_eq!(m.current_app_id(), id);
@@ -1703,17 +1734,12 @@ mod tests {
         let body = modal.read_with(&vcx, |m, _| m.scroll_handle().clone());
         scroll(&mut vcx, body.bounds().center());
         assert!(body.offset().y < px(0.), "detail must consume wheel");
-        assert_eq!(post_y(&mut vcx), saved, "parent discussion must not scroll");
         body.scroll_to_bottom();
         modal.update(&mut vcx, |_, cx| cx.notify());
         draw(&mut vcx);
         scroll(&mut vcx, body.bounds().center());
         scroll(&mut vcx, point(px(55.), px(500.)));
-        assert_eq!(
-            post_y(&mut vcx),
-            saved,
-            "wheel at the lower bound must not leak to discussion"
-        );
+        assert_eq!(painted_layers(&mut vcx), 1);
         assert_eq!(page.read_with(&vcx, |p, _| p.current_scroll_y()), page_y);
         let before = body.offset().y;
         let owner = vcx.debug_bounds("detail-owner-link").unwrap().center();
@@ -1722,21 +1748,7 @@ mod tests {
         vcx.simulate_mouse_up(owner, MouseButton::Left, Modifiers::none());
         draw(&mut vcx);
         assert_eq!(host.read_with(&vcx, |h, _| h.stack().len()), 3);
-        vcx.update(|w, cx| {
-            let overlay = theme::YeziTheme::global(cx).palette.overlay_bg;
-            let layers = w
-                .painted_quads()
-                .into_iter()
-                .filter(|q| {
-                    q.background == gpui::Background::from(overlay)
-                        || q.background == gpui::Background::from(overlay.alpha(0.32))
-                })
-                .count();
-            assert_eq!(
-                layers, 2,
-                "only the root and the current layer should paint"
-            );
-        });
+        assert_eq!(painted_layers(&mut vcx), 2, "only detail and author");
         vcx.simulate_mouse_down(
             point(px(530.), px(321.)),
             MouseButton::Navigate(NavigationDirection::Back),
@@ -1753,6 +1765,22 @@ mod tests {
         assert_eq!(body.offset().y, before);
         vcx.update(|w, _| assert!(trigger.is_focused(w), "Esc must restore the owner link"));
         click(&mut vcx, "detail-action-close");
+        assert_eq!(painted_layers(&mut vcx), 1);
+        assert_eq!(
+            post_y(&mut vcx),
+            saved,
+            "wheel must not leak into discussion"
+        );
+        vcx.update(|w, _| assert!(discussion_trigger.is_focused(w)));
+        host.read_with(&vcx, |h, _| {
+            assert!(matches!(
+                &h.stack().top().unwrap().view,
+                ModalViewInstance::LaunchpadDiscussion(m) if m == &discussion
+            ));
+        });
+        click(&mut vcx, "lp-disc-open-detail");
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
         assert_eq!(post_y(&mut vcx), saved);
         vcx.simulate_keystrokes("escape");
         draw(&mut vcx);
