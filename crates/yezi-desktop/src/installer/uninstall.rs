@@ -662,6 +662,73 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_uninstaller_exit_and_inventory_are_consistent() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("test app");
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("fixture.rs");
+        let helper = dir.join("fixture.exe");
+        fs::write(
+            &source,
+            r#"
+            fn main() {
+                let status = std::env::args().nth(1).unwrap().parse::<i32>().unwrap();
+                if status != 0 { std::process::exit(status) }
+                let file=std::env::current_exe().unwrap().with_file_name("YeZiFixture.exe");
+                assert_eq!(std::fs::read(&file).unwrap(),b"disposable test program");
+                std::fs::remove_file(file).unwrap();
+            }
+        "#,
+        )
+        .unwrap();
+        assert!(std::process::Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&helper)
+            .status()
+            .unwrap()
+            .success());
+        let exe = dir.join("YeZiFixture.exe");
+        fs::write(&exe, b"disposable test program").unwrap();
+        let state =
+            crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        for code in [1602, 1603, 0] {
+            let mut app: InstalledApp = serde_json::from_value(serde_json::json!({
+                "app_id":"test/fixture","app_name":"YeZiFixture","install_path":exe,
+                "version":"1","installed_at":100,"install_method":"system_import",
+                "asset_name":"","asset_sha256":"",
+                "uninstall_command":format!("\"{}\" {code}",helper.display())
+            }))
+            .unwrap();
+            app.install_scope = Some(InstallScope::ExternalInplace);
+            state.db().unwrap().save_installed_app(&app).unwrap();
+            let result = crate::installer::InstallEngine::uninstall_reviewed(
+                &state,
+                &app.app_id,
+                None,
+                false,
+            )
+            .await;
+            match code {
+                1602 => assert!(matches!(result, Ok(Outcome::Cancelled))),
+                1603 => assert!(result.unwrap_err().to_string().contains("1603")),
+                _ => assert!(matches!(result, Ok(Outcome::Done { .. }))),
+            }
+            assert_eq!(exe.exists(), code != 0);
+            assert_eq!(
+                state
+                    .db()
+                    .unwrap()
+                    .get_managed_record(&app.app_id)
+                    .unwrap()
+                    .is_some(),
+                code != 0
+            );
+        }
+    }
+
     #[test]
     fn external_inplace_never_deletes_external_files_even_with_portable_method() {
         let temp = tempfile::tempdir().unwrap();
