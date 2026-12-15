@@ -9,6 +9,7 @@ pub mod etag;
 pub mod history;
 pub mod icon_cycle;
 pub mod launchpad;
+pub mod lifecycle;
 pub mod repo_cards;
 pub mod rules;
 pub mod schema;
@@ -164,18 +165,22 @@ impl Database {
     /// 以 `BEGIN IMMEDIATE` 包裹一组写操作，失败时回滚并返回错误。
     pub fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let inventory = self.inventory.clone();
+        let restore = || self.inventory.restore(&inventory);
         let res = f();
         match res {
             Ok(v) => {
                 // COMMIT 失败（如延迟约束/IO 错误）时事务仍处于打开态：
                 // 先尽力 ROLLBACK，避免后续写落在隐式事务里。
                 if let Err(e) = self.conn.execute_batch("COMMIT") {
+                    restore();
                     let _ = self.conn.execute_batch("ROLLBACK");
                     return Err(e);
                 }
                 Ok(v)
             }
             Err(e) => {
+                restore();
                 let _ = self.conn.execute_batch("ROLLBACK");
                 Err(e)
             }

@@ -879,6 +879,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
 
         let page1 = ["acme/zeta", "acme/alpha", "acme/mid"];
         seed_l2_page(&core, "paint", 1, &page1, true);

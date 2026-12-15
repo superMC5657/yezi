@@ -200,13 +200,65 @@ impl AppSettings {
 }
 
 #[derive(Debug, Clone)]
+pub enum ReviewPlan {
+    Removal(yezi_core::services::UninstallOutcome),
+    Action {
+        token: String,
+        target: String,
+        detail: String,
+        action: yezi_core::services::LifecycleAction,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct UninstallReview {
     pub id: String,
     pub name: String,
-    pub outcome: yezi_core::services::UninstallOutcome,
+    pub plan: ReviewPlan,
     pub selected: std::collections::BTreeSet<usize>,
     pub busy: bool,
     pub report: Option<yezi_core::services::CleanupReport>,
+    pub error: Option<String>,
+}
+
+impl UninstallReview {
+    pub fn new(id: String, name: String, plan: ReviewPlan) -> Self {
+        Self {
+            id,
+            name,
+            plan,
+            selected: Default::default(),
+            busy: false,
+            report: None,
+            error: None,
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        use yezi_core::services::UninstallOutcome::*;
+        match &self.plan {
+            ReviewPlan::Removal(Confirm { token, .. } | Done { token, .. })
+            | ReviewPlan::Action { token, .. } => token,
+            ReviewPlan::Removal(NeedsReview { .. } | Cancelled) => "",
+        }
+    }
+
+    pub fn presentation_key(&self) -> &str {
+        if self.token().is_empty() {
+            &self.id
+        } else {
+            self.token()
+        }
+    }
+
+    pub fn removal_notice(&self) -> Option<&str> {
+        use yezi_core::services::UninstallOutcome::*;
+        match &self.plan {
+            ReviewPlan::Removal(Done { warning, .. }) => warning.as_deref(),
+            ReviewPlan::Removal(NeedsReview { message }) => Some(message),
+            _ => None,
+        }
+    }
 }
 
 /// 跨视图共享库状态域。
@@ -223,6 +275,9 @@ pub struct LibraryStore {
     pub installing_app_ids: HashSet<String>,
     pub uninstall_reviews: std::collections::VecDeque<UninstallReview>,
     pub uninstalling_app_ids: HashSet<String>,
+    pub review_epoch: u64,
+    pub history_revision: u64,
+    pub pending_actions: HashSet<String>,
     /// 不在全量目录内的已装应用水合缓存（含被隐藏目录项回退），key 为 `canonical_lookup_id`。
     pub installed_hydrated_by_id: HashMap<String, AppSummary>,
 

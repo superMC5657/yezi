@@ -1,396 +1,566 @@
-//! dpkg only removes the confirmed package and refuses reverse dependencies.
-//! apt-get is used for a read-only preview.
-#[cfg(target_os = "linux")]
-use std::process::Command;
+//! Package consent is bound by the shared review engine, not by a package-name ticket.
+#![cfg(target_os = "linux")]
+#[cfg(test)]
+pub(super) mod consent;
+mod policy;
+mod system;
+#[cfg(test)]
+mod transaction;
 
-#[cfg(target_os = "linux")]
-fn query(tool: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(tool)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| format!("{tool}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{tool}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
-}
+use super::InstallerHost;
+use policy::{identify, inspect, valid, Plan, System, MANUAL};
+use std::sync::Arc;
+use system::Native;
+use yezi_model::models::InstalledApp;
 
-fn owner(output: &str, path: &str) -> Result<String, String> {
-    let invalid = "无法唯一确认 deb 软件包归属";
-    let (pkg, file) = output.trim_end().split_once(": ").ok_or(invalid)?;
-    let (name, arch) = pkg.split_once(':').unwrap_or((pkg, "all"));
-    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    if file != path
-        || name.len() < 2
-        || !alnum(name.as_bytes()[0])
-        || !name.bytes().all(|b| alnum(b) || b"+.-".contains(&b))
-        || arch.is_empty()
-        || !arch.bytes().all(|b| alnum(b) || b == b'-')
-    {
-        return Err(invalid.into());
-    }
-    Ok(pkg.into())
-}
-
-fn check_plan(plan: &str, pkg: &str) -> Result<(), String> {
-    let mut removed = Vec::new();
-    for line in plan.lines() {
-        let mut words = line.split_whitespace();
-        match words.next() {
-            Some("Remv" | "Purg") => removed.push(words.next().unwrap_or("")),
-            Some("Inst" | "Conf") => return Err("APT 计划涉及其他变更，请使用系统包管理器".into()),
-            _ => {}
-        }
-    }
-    if removed != [pkg] && removed != [pkg.split(':').next().unwrap()] {
-        return Err(format!(
-            "无法安全地单独卸载 {pkg}，APT 计划移除: {}",
-            removed.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-const QUERY: &str = "/usr/bin/dpkg-query";
-
-use std::{collections::HashMap, sync::Mutex, time::Instant};
-
-#[derive(Default)]
-pub(super) struct Tickets(Mutex<HashMap<String, (Instant, String, String)>>);
-impl Tickets {
-    fn issue(&self, id: &str, snapshot: String) -> Result<String, String> {
-        let mut bytes = [0; 24];
-        getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-        let token = hex::encode(bytes);
-        let mut pending = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        pending.retain(|_, (time, app, _)| time.elapsed().as_secs() < 300 && app != id);
-        pending.insert(token.clone(), (Instant::now(), id.into(), snapshot));
-        Ok(token)
-    }
-    fn consume(&self, id: &str, token: &str, snapshot: &str) -> Result<(), String> {
-        if self
-            .0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(token)
-            .is_some_and(|(time, app, expected)| {
-                time.elapsed().as_secs() < 300 && app == id && expected == snapshot
-            })
-        {
-            Ok(())
-        } else {
-            Err("软件包或安装记录已改变，确认已失效".into())
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
 pub(super) fn archive_identity(path: &std::path::Path) -> Result<String, String> {
     let file = path
         .to_str()
         .filter(|_| path.is_absolute())
         .ok_or("无效的 deb 路径")?;
-    ["Package", "Architecture", "Version"]
-        .map(|field| query("/usr/bin/dpkg-deb", &["-f", file, field]).map(|s| s.trim().to_string()))
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .map(|v| v.join("|"))
-}
-
-fn matches_entry(app: &str, path: &str, name: &str, exec: &str) -> bool {
-    let bin = path.rsplit('/').next().unwrap_or_default();
-    let shared = [
-        "wine", "wine64", "java", "env", "mono", "sh", "bash", "node", "electron", "perl", "ruby",
-        "php", "snap", "flatpak", "xdg-open", "gio",
-    ];
-    !bin.is_empty()
-        && !shared.contains(&bin)
-        && !bin.starts_with("python")
-        && name.eq_ignore_ascii_case(app)
-        && (exec == path || (exec == bin && path == format!("/usr/bin/{bin}")))
-}
-
-#[cfg(target_os = "linux")]
-fn verify_entry(package: &str, name: &str, path: &str) -> Result<(), String> {
-    let list = query(QUERY, &["-L", package])?;
-    for file in list
-        .lines()
-        .filter(|s| s.starts_with("/usr/share/applications/") && s.ends_with(".desktop"))
-    {
-        let Ok(data) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let Some(entry) = yezi_scanner::linux::parse_desktop_entry_content("", &data) else {
-            continue;
-        };
-        if matches_entry(
-            name,
-            path,
-            &entry.name,
-            entry.exec_bin.as_deref().unwrap_or(""),
-        ) && owner(&query(QUERY, &["-S", "--", file])?, file)? == package
-        {
-            return Ok(());
-        }
-    }
-    Err("无法通过桌面入口确认软件包归属，请使用系统包管理器".into())
-}
-
-#[cfg(target_os = "linux")]
-pub(super) async fn review(
-    state: &dyn super::InstallerHost,
-    app: &yezi_model::models::InstalledApp,
-    request: super::uninstall::Request,
-) -> crate::AppResult<Option<super::leftovers::Outcome>> {
-    use super::{leftovers::Outcome, uninstall::Request};
-    use std::os::unix::fs::MetadataExt;
-    let purge = matches!(&request, Request::Confirm { purge: true, .. });
-    let receipt = {
-        let db = state.db()?;
-        super::managed::receipt(&db, app)?
+    let field = |key| {
+        Native
+            .query("/usr/bin/dpkg-deb", &["-f", file, key])
+            .map(|s| s.trim_end().to_string())
     };
-    let path = app.install_path.trim_matches('"').to_owned();
-    let name = app.app_name.clone();
-    let imported = app.install_method.eq_ignore_ascii_case("system_import");
-    let (pkg, identity) = super::run_blocking(move || -> Result<_, String> {
-        if !path.starts_with('/')
-            || path.contains(['*', '?', '[', '\\', '\n', '\r'])
-            || !std::path::Path::new(&path).is_file()
-        {
-            return Err("需要有效的 deb 主程序路径".into());
-        }
-        let pkg = preview_with(&path, purge, query)?;
-        let installed = query(
-            QUERY,
-            &["-W", "-f=${Package}|${Architecture}|${Version}", &pkg],
-        )?;
-        if imported || receipt.is_none() {
-            verify_entry(&pkg, &name, &path)?
-        } else if receipt.as_deref() != Some(installed.as_str()) {
-            return Err("安装凭据不匹配，请使用系统包管理器".into());
-        }
-        let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-        Ok((
-            pkg,
-            (
-                installed,
-                meta.dev(),
-                meta.ino(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-            ),
-        ))
-    })
-    .await??;
-    let snapshot = serde_json::to_string(&(app, &pkg, identity)).map_err(|e| e.to_string())?;
-    let tickets = &state.install_locks().leftovers.deb;
-    if state.db()?.get_installed_app(&app.app_id)?.as_ref() != Some(app) {
-        return Err("应用列表已改变，请重新确认".into());
+    let (name, architecture, version) =
+        (field("Package")?, field("Architecture")?, field("Version")?);
+    if !valid(&format!("{name}:{architecture}"), &version) {
+        return Err("无效的 deb 归档身份".into());
     }
-    match request {
-        Request::Preview => Ok(Some(Outcome::ConfirmDeb {
-            token: tickets.issue(&app.app_id, snapshot)?,
-            package: pkg,
-        })),
-        Request::Confirm { token, .. } => {
-            tickets.consume(&app.app_id, &token, &snapshot)?;
-            let done = super::run_blocking(move || remove(&pkg, purge)).await??;
-            Ok((!done).then_some(Outcome::Cancelled))
-        }
-    }
+    Ok(format!("{name}|{architecture}|{version}"))
 }
 
-fn preview_with(
-    path: &str,
-    purge: bool,
-    query: impl Fn(&str, &[&str]) -> Result<String, String>,
-) -> Result<String, String> {
-    let pkg = owner(&query(QUERY, &["-S", "--", path])?, path)?;
-    let state = query(
-        QUERY,
-        &[
-            "-W",
-            "-f=${Status}|${Essential}|${Protected}|${Priority}",
-            &pkg,
-        ],
-    )?;
-    let fields: Vec<_> = state.split('|').collect();
-    if !matches!(
-        fields.as_slice(),
-        [
-            "install ok installed",
-            "" | "no",
-            "" | "no",
-            "optional" | "extra" | "standard" | ""
-        ]
-    ) {
-        return Err(format!("拒绝卸载受保护或状态异常的软件包 {pkg} ({state})"));
+pub(super) fn lock_archive(
+    guard: &super::coordination::InstallLockGuard,
+    archive: &str,
+) -> Result<(), String> {
+    let parts: Vec<_> = archive.split('|').collect();
+    let [name, arch, version] = parts.as_slice() else {
+        return Err(MANUAL.into());
+    };
+    let identity = format!("{name}:{arch}");
+    if !valid(&identity, version) {
+        return Err(MANUAL.into());
     }
-    let op = if purge { "purge" } else { "remove" };
-    check_plan(&query("/usr/bin/apt-get", &["-s", op, "--", &pkg])?, &pkg)?;
-    Ok(pkg)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn remove(pkg: &str, purge: bool) -> Result<bool, String> {
-    remove_with(
-        pkg,
-        purge,
-        |args| {
-            let out = Command::new("/usr/bin/pkexec")
-                .args(args)
-                .output()
-                .map_err(|e| format!("pkexec: {e}"))?;
-            if out.status.code() == Some(126) {
-                return Ok(false);
-            }
-            if !out.status.success() {
-                return Err(format!(
-                    "dpkg: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            Ok(true)
-        },
-        query,
-    )
-}
-
-fn remove_with(
-    pkg: &str,
-    purge: bool,
-    authorize: impl FnOnce(&[&str]) -> Result<bool, String>,
-    query: impl Fn(&str, &[&str]) -> Result<String, String>,
-) -> Result<bool, String> {
-    let op = if purge { "--purge" } else { "--remove" };
-    if !authorize(&["/usr/bin/dpkg", op, "--", pkg])? {
-        return Ok(false);
-    }
-    // A failed query must not masquerade as an absent package.
-    let list = query(
-        QUERY,
-        &[
-            "-W",
-            "-f=${Package}\t${Architecture}\t${db:Status-Status}\n",
-        ],
-    )?;
-    if list.is_empty() {
-        return Err("dpkg 数据库为空，无法验证卸载".into());
-    }
-    for row in list.lines() {
-        let mut cols = row.split('\t');
-        let (Some(name), Some(arch), Some(status)) = (cols.next(), cols.next(), cols.next()) else {
-            return Err("无法验证 dpkg 状态".into());
-        };
-        if (pkg == name || pkg == format!("{name}:{arch}"))
-            && status != "not-installed"
-            && (purge || status != "config-files")
-        {
-            return Err(format!("{pkg}: {status}"));
-        }
-    }
-    Ok(true)
+    guard.lock_package(&identity)?;
+    guard.invalidate()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn confirmations_bind_the_install_and_expire() {
-        let tickets = super::super::leftovers::Sessions::default().deb;
-        let token = tickets.issue("x", "v1".into()).unwrap();
-        assert!(tickets.consume("x", &token, "v2").is_err());
-        assert!(tickets.consume("x", &token, "v1").is_err());
-        let token = tickets.issue("x", "v2".into()).unwrap();
-        tickets.0.lock().unwrap().get_mut(&token).unwrap().0 -= std::time::Duration::from_secs(301);
-        assert!(tickets.consume("x", &token, "v2").is_err());
-        assert!(!matches_entry("Foo", "/usr/bin/wine", "Foo", "wine"));
-        assert!(!matches_entry("Foo", "/usr/bin/bar", "Bar", "bar"));
-        assert!(matches_entry("Foo", "/usr/bin/foo", "Foo", "foo"));
+#[test]
+fn archive_and_remove_compete_across_application_ids() {
+    let locks = super::InstallLockRegistry::new();
+    let install = locks.try_acquire("first/product").unwrap();
+    let remove = locks.try_acquire("second/product").unwrap();
+    lock_archive(&install, "fixture|amd64|1.0").unwrap();
+    assert!(remove.lock_package("fixture:amd64").is_err());
+    drop(install);
+    remove.lock_package("fixture:amd64").unwrap();
+}
+
+fn installed(sys: &dyn System, app: &InstalledApp, raw: &str) -> Result<String, String> {
+    let p = identify(sys, &app.install_path)?;
+    if p.receipt != raw {
+        return Err("deb 归档与已安装软件包不匹配，请核对安装结果".into());
     }
-    #[test]
-    fn exact_owner_only() {
-        assert_eq!(
-            owner("foo:amd64: /opt/foo\n", "/opt/foo").unwrap(),
-            "foo:amd64"
-        );
-        for bad in [
-            "-x: /opt/foo",
-            "foo, bar: /opt/foo",
-            "foo: /bin/foo",
-            "foo: /opt/foo\nbar: /opt/foo",
-            "foo*: /opt/foo",
-        ] {
-            assert!(owner(bad, "/opt/foo").is_err())
+    Ok(format!("{}|{}", p.receipt, p.file))
+}
+
+pub(super) fn attest(app: &InstalledApp, raw: &str) -> Result<String, String> {
+    installed(&Native, app, raw)
+}
+
+trait Host: System {
+    fn authorize(&self, args: &[String]) -> Result<i32, String>;
+}
+impl Host for Native {
+    fn authorize(&self, args: &[String]) -> Result<i32, String> {
+        const PKEXEC: &str = "/usr/bin/pkexec";
+        let guard = match yezi_net::config::active_process_app_config().channel {
+            yezi_model::ReleaseChannel::Stable => "/usr/libexec/yezi-deb-guard",
+            yezi_model::ReleaseChannel::Preview => "/usr/libexec/yezi-deb-guard-preview",
+        };
+        system::trusted(PKEXEC, true).map_err(|_| "缺少可信 pkexec，请使用系统包管理器")?;
+        let helper =
+            system::trusted(guard, true).map_err(|_| "未安装可信卸载助手，请使用系统包管理器")?;
+        use std::os::unix::fs::MetadataExt;
+        if helper.mode() & 0o6000 != 0 {
+            return Err(MANUAL.into());
+        }
+        let mut child = system::command(PKEXEC)
+            .arg("--disable-internal-agent")
+            .arg(guard)
+            .args(args)
+            .spawn()
+            .map_err(|_| "无法启动系统授权")?;
+        Ok(child
+            .wait()
+            .ok()
+            .and_then(|status| status.code())
+            .unwrap_or(policy::PARTIAL))
+    }
+}
+
+fn authorized(
+    sys: &dyn Host,
+    plan: &Plan,
+    path: &str,
+    purge: bool,
+) -> Result<Option<bool>, String> {
+    use policy::*;
+    let args = [
+        if purge { "purge" } else { "remove" }.into(),
+        plan.package.id.clone(),
+        plan.package.version.clone(),
+        hash(path),
+        plan.proof.clone(),
+        (now() + EXPIRY).to_string(),
+    ];
+    match sys.authorize(&args)? {
+        0 => Ok(verify(sys, &plan.package.id, purge).ok().map(|_| true)),
+        126 => Ok(Some(false)),
+        127 => Err("系统未授予卸载权限".into()),
+        STALE => Err("软件包已变化、无法复验或授权已过期，请重新确认".into()),
+        BUSY => Err("无法锁定系统包管理器，请稍后重试".into()),
+        NOT_STARTED => Err("无法启动 dpkg 卸载，请使用系统包管理器".into()),
+        status => {
+            // Older helpers could report failure after touching dpkg state. Also
+            // check the live database if a helper exits unexpectedly, but never
+            // infer success from the state alone after an unsuccessful exit.
+            if !matches!(status, LEGACY_FAILED | PARTIAL) {
+                log::warn!("unexpected deb guard exit status: {status}");
+            }
+            let _ = verify(sys, &plan.package.id, purge);
+            Ok(None)
         }
     }
-    #[test]
-    fn preview_stops_on_protected_packages_or_unexpected_owner() {
-        for (status, ok) in [
-            ("install ok installed|||optional", true),
-            ("install ok installed|yes||optional", false),
-            ("install ok installed||yes|optional", false),
-            ("install ok installed|||required", false),
-        ] {
-            let result = preview_with("/bin/foo", false, |tool, args| match args[0] {
-                "-S" => Ok("foo:amd64: /bin/foo\n".into()),
-                "-W" => Ok(status.into()),
-                _ => {
-                    assert!(ok);
-                    assert_eq!(tool, "/usr/bin/apt-get");
-                    assert_eq!(args, ["-s", "remove", "--", "foo:amd64"]);
-                    Ok("Remv foo [1.0]".into())
+}
+
+fn host(_state: &dyn InstallerHost) -> Result<Arc<dyn Host>, String> {
+    #[cfg(test)]
+    return _state
+        .deb_fixture()
+        .map(|sys| sys as Arc<dyn Host>)
+        .ok_or_else(|| MANUAL.into());
+    #[cfg(not(test))]
+    Ok(Arc::new(Native))
+}
+
+async fn prepare(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    purge: bool,
+) -> crate::AppResult<Plan> {
+    let path = app.install_path.trim_matches('"').to_owned();
+    if super::plan::detect_external_pm(std::path::Path::new(&path), None).is_some() {
+        return Err(MANUAL.into());
+    }
+    let receipt = {
+        let db = state.db()?;
+        super::managed::receipt(&db, app)
+            .map_err(|_| "安装凭据已失配或不可读，请使用系统包管理器")?
+    };
+    let sys = host(state)?;
+    let (plan, direct) = super::run_blocking(move || inspect(&*sys, &path, purge)).await??;
+    let p = &plan.package;
+    if let Some(proof) = &receipt {
+        if proof != &p.receipt && proof != &format!("{}|{}", p.receipt, p.file) {
+            return Err("安装凭据不匹配，请使用系统包管理器".into());
+        }
+    }
+    if (receipt.is_none() || app.install_method.eq_ignore_ascii_case("system_import"))
+        && direct
+            .iter()
+            .filter(|v| v.eq_ignore_ascii_case(&app.app_name))
+            .count()
+            != 1
+    {
+        return Err("无法通过桌面入口确认归属，请使用原包管理器或「取消纳管」".into());
+    }
+    Ok(plan)
+}
+
+pub(super) async fn preview(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    purge: bool,
+) -> crate::AppResult<(String, String)> {
+    let plan = prepare(state, app, purge).await?;
+    Ok((plan.label, plan.proof))
+}
+pub(super) async fn execute(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    purge: bool,
+    expected: &str,
+) -> crate::AppResult<Option<bool>> {
+    let plan = prepare(state, app, purge).await?;
+    if expected != plan.proof {
+        return Err("软件包或安装记录已改变，确认已失效".into());
+    }
+    let path = app.install_path.trim_matches('"').to_owned();
+    let sys = host(state)?;
+    Ok(super::run_blocking(move || authorized(&*sys, &plan, &path, purge)).await??)
+}
+
+/// Used for discovery hints only. The consent path always rechecks ownership.
+pub(super) fn package_query(tool: &str, args: &[&str]) -> Option<String> {
+    if cfg!(test) || !matches!(tool, policy::QUERY | "/usr/bin/rpm") {
+        return None;
+    }
+    Native.query(tool, args).ok()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Ownership {
+    Owned(String),
+    Unowned,
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Manager {
+    Deb,
+    Rpm,
+}
+
+fn classify_ownership(
+    manager: Manager,
+    path: &str,
+    result: Result<system::QueryOutput, String>,
+) -> Ownership {
+    use Ownership::*;
+    let Ok(result) = result else { return Unknown };
+    let stdout = result.stdout.strip_suffix('\n').unwrap_or(&result.stdout);
+    let stderr = result.stderr.strip_suffix('\n').unwrap_or(&result.stderr);
+    match (manager, result.code) {
+        (Manager::Deb, Some(1))
+            if stdout.is_empty()
+                && stderr == format!("dpkg-query: no path found matching pattern {path}") =>
+        {
+            Unowned
+        }
+        (Manager::Rpm, Some(1))
+            if {
+                let absent = format!("file {path} is not owned by any package");
+                (stdout == absent && stderr.is_empty()) || (stderr == absent && stdout.is_empty())
+            } =>
+        {
+            Unowned
+        }
+        (Manager::Deb, Some(0)) if result.stderr.is_empty() => {
+            let Some((owner, exact)) = stdout.split_once(": ") else {
+                return Unknown;
+            };
+            let qualified = if owner.contains(':') {
+                owner.to_owned()
+            } else {
+                format!("{owner}:all")
+            };
+            if exact == path && policy::valid(&qualified, "0") {
+                Owned(owner.to_owned())
+            } else {
+                Unknown
+            }
+        }
+        (Manager::Rpm, Some(0))
+            if result.stderr.is_empty()
+                && !stdout.is_empty()
+                && stdout
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+_~^-".contains(&b)) =>
+        {
+            Owned(stdout.to_owned())
+        }
+        _ => Unknown,
+    }
+}
+
+fn stable_path(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() <= 4096
+        && !p.chars().any(char::is_control)
+        && !p.contains(['*', '?', '[', ']', '\\'])
+        && !p.split('/').skip(1).any(|s| matches!(s, "" | "." | ".."))
+}
+
+fn ownership_paths(raw: &str, resolved: &str, mgr: Manager) -> Vec<String> {
+    let mut paths = vec![raw.to_owned(), resolved.to_owned()];
+    if let Manager::Deb = mgr {
+        // On merged /usr, the database can still record a pre-merge path.
+        for path in [raw, resolved] {
+            for stem in ["bin", "sbin", "lib", "lib32", "lib64", "libx32"] {
+                let short = format!("/{stem}/");
+                let long = format!("/usr{short}");
+                if let Some(tail) = path.strip_prefix(&short) {
+                    paths.push(format!("{long}{tail}"));
                 }
-            });
-            assert_eq!(result.is_ok(), ok)
+                if let Some(tail) = path.strip_prefix(&long) {
+                    paths.push(format!("{short}{tail}"));
+                }
+            }
         }
     }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn combine_paths(paths: &[String], probe: impl Fn(&str) -> Ownership) -> Ownership {
+    use Ownership::*;
+    let mut found = None;
+    for path in paths {
+        match probe(path) {
+            Unowned => (),
+            Owned(owner) if found.as_ref().is_none_or(|previous| previous == &owner) => {
+                found = Some(owner)
+            }
+            _ => return Unknown,
+        }
+    }
+    found.map_or(Unowned, Owned)
+}
+
+pub(super) fn package_ownership(path: &str, mgr: Manager) -> Ownership {
+    if cfg!(test) || !stable_path(path) {
+        return Ownership::Unknown;
+    }
+    inspect_ownership(path, mgr).unwrap_or(Ownership::Unknown)
+}
+
+fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
+    use std::os::unix::fs::MetadataExt;
+    use std::{fs, io::ErrorKind, path::Path};
+    use Ownership::*;
+    fn absent(path: &str) -> bool {
+        matches!(fs::symlink_metadata(path),Err(err) if err.kind()==ErrorKind::NotFound)
+    }
+    fn database_stamp(path: &str) -> Option<(u64, u64, i64, i64, u64)> {
+        let m = system::trusted(path, false).ok()?;
+        (m.len() > 0).then(|| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len()))
+    }
+    // A manager with neither a system executable nor a known database is not
+    // applicable. A partial/unreadable installation is not proof of absence.
+    let (tool, db_root, db_file) = match mgr {
+        Manager::Deb => {
+            if absent(policy::QUERY) && absent("/var/lib/dpkg") {
+                return Some(Unowned);
+            }
+            (
+                policy::QUERY,
+                "/var/lib/dpkg".to_owned(),
+                policy::STATUS.to_owned(),
+            )
+        }
+        Manager::Rpm => {
+            const ROOTS: [&str; 2] = ["/usr/lib/sysimage/rpm", "/var/lib/rpm"];
+            const RPM: &str = "/usr/bin/rpm";
+            if absent(RPM) && ROOTS.iter().all(|p| absent(p)) {
+                return Some(Unowned);
+            }
+            let mut roots = ROOTS
+                .iter()
+                .filter(|p| !absent(p))
+                .map(fs::canonicalize)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            roots.sort();
+            roots.dedup();
+            let [root] = roots.as_slice() else {
+                return None;
+            };
+            if !ROOTS.contains(&root.to_str()?) {
+                return None;
+            }
+            // If RPM is configured to use an alternate database, a negative
+            // result from a stale default database cannot authorize removal.
+            let configured = system::query_output(RPM, &["--eval", "%{_dbpath}"]).ok()?;
+            let default = configured.stdout.strip_suffix('\n')?;
+            if configured.code != Some(0)
+                || !configured.stderr.is_empty()
+                || !ROOTS.contains(&default)
+                || fs::canonicalize(default).ok()?.as_path() != root
+            {
+                return None;
+            }
+            let mut databases = ["rpmdb.sqlite", "Packages", "Packages.db"]
+                .into_iter()
+                .map(|name| root.join(name))
+                .filter(|p| !absent(p.to_str().unwrap_or("")))
+                .collect::<Vec<_>>();
+            if databases.len() != 1 {
+                return None;
+            }
+            (
+                RPM,
+                root.to_str()?.to_owned(),
+                databases.pop()?.into_os_string().into_string().ok()?,
+            )
+        }
+    };
+    let resolved = fs::canonicalize(path).ok()?;
+    let resolved = resolved.to_str()?;
+    if !stable_path(resolved) {
+        return None;
+    }
+    let paths = ownership_paths(path, resolved, mgr);
+    let before = database_stamp(&db_file)?;
+    let owned = combine_paths(&paths, |candidate| {
+        let result = match mgr {
+            Manager::Deb => system::query_output(tool, &["-S", "--", candidate]),
+            Manager::Rpm => system::query_output(
+                tool,
+                &[
+                    "--root",
+                    "/",
+                    "--dbpath",
+                    &db_root,
+                    "-qf",
+                    "--qf",
+                    "%{VERSION}\n",
+                    "--",
+                    candidate,
+                ],
+            ),
+        };
+        classify_ownership(mgr, candidate, result)
+    });
+    (database_stamp(&db_file)? == before
+        && fs::canonicalize(path).ok()?.as_path() == Path::new(resolved))
+    .then_some(owned)
+}
+
+pub(super) const INSTALL_UNAVAILABLE: &str =
+    "暂不支持自动安装或更新 deb。请先选择「仅下载」，再使用系统包管理器安装。";
+
+pub(super) fn install_status(_argv: &[String]) -> Result<std::process::ExitStatus, String> {
+    // A user-owned path cannot prove that dpkg will reopen the SHA-verified
+    // archive after elevation. Install-mode temporary downloads do not survive.
+    Err(INSTALL_UNAVAILABLE.into())
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::{
+        classify_ownership, combine_paths, ownership_paths, system::QueryOutput, Manager,
+        Ownership::*,
+    };
+
     #[test]
-    fn authorization_and_postconditions() {
-        assert!(!remove_with("foo", false, |_| Ok(false), |_, _| panic!()).unwrap());
-        assert!(remove_with("foo", false, |_| Err("denied".into()), |_, _| panic!()).is_err());
-        for (purge, status, ok) in [
-            (false, "config-files", true),
-            (true, "config-files", false),
-            (false, "installed", false),
-            (true, "not-installed", true),
+    fn only_exact_no_owner_replies_count_as_negative_searches() {
+        let path = "/opt/yezi-test/program";
+        let inspect = |mgr, code, stdout: &str, stderr: &str| {
+            classify_ownership(
+                mgr,
+                path,
+                Ok(QueryOutput {
+                    code,
+                    stdout: stdout.to_owned(),
+                    stderr: stderr.to_owned(),
+                }),
+            )
+        };
+        let deb_absent = "dpkg-query: no path found matching pattern /opt/yezi-test/program\n";
+        assert_eq!(inspect(Manager::Deb, Some(1), "", deb_absent), Unowned);
+        assert_eq!(
+            inspect(
+                Manager::Rpm,
+                Some(1),
+                "file /opt/yezi-test/program is not owned by any package\n",
+                ""
+            ),
+            Unowned
+        );
+        assert_eq!(
+            inspect(
+                Manager::Deb,
+                Some(0),
+                "demo:amd64: /opt/yezi-test/program\n",
+                ""
+            ),
+            Owned("demo:amd64".into())
+        );
+        for (mgr, code, stdout, stderr) in [
+            (Manager::Deb, Some(0), "", ""),
+            (Manager::Deb, Some(2), "", deb_absent),
+            (Manager::Deb, None, "", deb_absent),
+            (
+                Manager::Deb,
+                Some(1),
+                "",
+                "dpkg-query: failed to open package info file",
+            ),
+            (
+                Manager::Deb,
+                Some(1),
+                "",
+                "dpkg-query: no path found matching pattern /different",
+            ),
+            (
+                Manager::Deb,
+                Some(1),
+                "demo: /opt/yezi-test/program\n",
+                deb_absent,
+            ),
+            (
+                Manager::Deb,
+                Some(0),
+                "demo, other: /opt/yezi-test/program\n",
+                "",
+            ),
+            (
+                Manager::Deb,
+                Some(0),
+                "demo: /opt/yezi-test/program\n",
+                "warning",
+            ),
+            (
+                Manager::Rpm,
+                Some(1),
+                "",
+                "error: cannot open Packages database",
+            ),
+            (
+                Manager::Rpm,
+                Some(1),
+                "file /other is not owned by any package",
+                "",
+            ),
+            (Manager::Rpm, Some(0), "1.0\n2.0\n", ""),
         ] {
-            let result = remove_with(
-                "foo:amd64",
-                purge,
-                |args| {
-                    assert_eq!(
-                        args,
-                        [
-                            "/usr/bin/dpkg",
-                            if purge { "--purge" } else { "--remove" },
-                            "--",
-                            "foo:amd64"
-                        ]
-                    );
-                    Ok(true)
-                },
-                |_, _| Ok(format!("foo\tamd64\t{status}\n")),
+            assert_eq!(inspect(mgr, code, stdout, stderr), Unknown);
+        }
+        for error in [
+            "tool missing",
+            "permission denied",
+            "timeout",
+            "output limit",
+        ] {
+            assert_eq!(
+                classify_ownership(Manager::Deb, path, Err(error.into())),
+                Unknown
             );
-            assert_eq!(result.is_ok(), ok)
         }
     }
+
     #[test]
-    fn no_cascade() {
-        assert!(check_plan("Remv foo [1.0]", "foo:amd64").is_ok());
-        assert!(check_plan("Purg foo [1.0]", "foo").is_ok());
-        for bad in [
-            "",
-            "Remv foo\nRemv desktop",
-            "Inst foo",
-            "Remv other",
-            "Remv foo\nConf bar",
-        ] {
-            assert!(check_plan(bad, "foo").is_err())
-        }
+    fn unresolved_alias_or_conflicting_owner_blocks_external_ownership() {
+        let paths = ownership_paths("/opt/fixture/tool", "/usr/bin/tool", Manager::Deb);
+        assert_eq!(paths, ["/bin/tool", "/opt/fixture/tool", "/usr/bin/tool"]);
+        assert_eq!(combine_paths(&paths, |_| Unowned), Unowned);
+        assert_eq!(
+            combine_paths(&paths, |p| if p == "/bin/tool" {
+                Owned("before-merge".into())
+            } else {
+                Unowned
+            }),
+            Owned("before-merge".into())
+        );
+        assert_eq!(
+            combine_paths(&paths, |p| if p == "/bin/tool" { Unknown } else { Unowned }),
+            Unknown
+        );
+        assert_eq!(combine_paths(&paths, |p| Owned(p.into())), Unknown);
     }
 }

@@ -115,7 +115,7 @@ interface InstalledViewProps extends AppContextProps {
   onBatchUpdateAll?: (targets: UpdateItem[]) => Promise<void>;
   onSkipVersion?: (id: string, version: string) => Promise<boolean | void>;
   onLaunch?: (id: string) => void;
-  onUninstall?: (id: string) => void;
+  onPreviewUninstall?: (id: string) => void;
   onUnmanage?: (id: string) => void;
   /** 手动探测单个无静态版本源应用的版本（运行其主程序 `--version`）；返回是否成功。 */
   onProbeVersion?: (id: string) => Promise<boolean>;
@@ -164,7 +164,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     onSkipVersion: rawOnSkipVersion,
     onOpenDetail,
     onLaunch: rawOnLaunch,
-    onUninstall: rawOnUninstall,
+    onPreviewUninstall: rawOnPreviewUninstall,
     onUnmanage: rawOnUnmanage,
     onProbeVersion: rawOnProbeVersion,
     onSetVersion: rawOnSetVersion,
@@ -200,7 +200,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const onBatchUpdateAll = rawOnBatchUpdateAll ?? myApps?.handleBatchUpdateAll;
   const onSkipVersion = rawOnSkipVersion ?? myApps?.handleSkipVersion;
   const onLaunch = rawOnLaunch ?? myApps?.handleLaunchApp ?? NOOP;
-  const onUninstall = rawOnUninstall ?? myApps?.handleUninstallApp ?? NOOP;
+  const onPreviewUninstall = rawOnPreviewUninstall ?? myApps?.requestUninstallPreview ?? NOOP;
   const onUnmanage = rawOnUnmanage ?? myApps?.handleUnmanageApp;
   const onProbeVersion = rawOnProbeVersion ?? myApps?.handleProbeVersion;
   const onSetVersion = rawOnSetVersion ?? myApps?.handleSetVersion;
@@ -403,16 +403,13 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
 
   const handleTriggerUninstall = (id: string) => {
     if (uninstallingAppIds?.has(normalizeId(id))) return;
-    confirmOrRun('uninstall', id, () => onUninstall(id));
+    // Confirmation requires the core-bound plan shown by UninstallReviewDialog.
+    onPreviewUninstall(id);
   };
 
   const handleTriggerUnmanage = (id: string) => {
     confirmOrRun('unmanage', id, () => {
-      if (onUnmanage) {
-        onUnmanage(id);
-      } else {
-        onUninstall(id);
-      }
+      onUnmanage?.(id);
     });
   };
 

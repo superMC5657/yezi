@@ -46,10 +46,10 @@ pub fn matches_storage_search(query: &str, locale: Locale) -> bool {
     hay.contains(&q)
 }
 
-#[path="uninstall_history.rs"]
+#[path = "uninstall_history.rs"]
 mod uninstall_history;
 pub struct StorageSection {
-    history:uninstall_history::Panel,
+    history: uninstall_history::Panel,
     app_store: Entity<AppStore>,
     download_dir_input: Entity<InputState>,
     portable_dir_input: Entity<InputState>,
@@ -89,25 +89,22 @@ impl StorageSection {
 
         let notice = cx.new(|_| FeedbackState::new());
         let subs = vec![
+            cx.observe(&app_store, |this, store, cx| {
+                this.refresh_history(store.read(cx).library.history_revision, cx)
+            }),
             cx.observe(&notice, |_, _, cx| cx.notify()),
-            cx.subscribe(
-                &download_dir_input,
-                |this, state, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        let val = state.read(cx).value().trim().to_string();
-                        this.save_dir_setting("download_dir", &val, cx);
-                    }
-                },
-            ),
-            cx.subscribe(
-                &portable_dir_input,
-                |this, state, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        let val = state.read(cx).value().trim().to_string();
-                        this.save_dir_setting("portable_dir", &val, cx);
-                    }
-                },
-            ),
+            cx.subscribe(&download_dir_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let val = state.read(cx).value().trim().to_string();
+                    this.save_dir_setting("download_dir", &val, cx);
+                }
+            }),
+            cx.subscribe(&portable_dir_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let val = state.read(cx).value().trim().to_string();
+                    this.save_dir_setting("portable_dir", &val, cx);
+                }
+            }),
             cx.subscribe_in(
                 &app_store,
                 window,
@@ -320,7 +317,7 @@ impl Render for StorageSection {
         let dirs_count = self.scan_dirs.len();
         let card_body = v_flex()
             .w_full()
-            .when(cfg!(windows), |body| body.child(self.history_panel(cx)))
+            .child(self.history_panel(cx))
             .child(dir_row(
                 "dl-dir",
                 "settings.download_dir",

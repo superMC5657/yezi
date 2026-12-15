@@ -120,7 +120,8 @@ fn refresh_writes_persist_rows_and_rebase_corrected_versions() {
             corrected_versions: vec![("o/a".to_string(), "1.2.0".to_string())],
             ghost_app_ids: Vec::new(),
         },
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         db.get_installed_app("o/a").unwrap().unwrap().version,
@@ -149,6 +150,10 @@ fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_w
     db.publish_inventory(&[], &[]);
     assert_eq!(db.get_installed_apps().unwrap(), std::slice::from_ref(&app));
     let rev = db.inventory_revision();
+    let expected = BTreeMap::from([(
+        app.app_id.clone(),
+        db.installation_revision(&app.app_id).unwrap(),
+    )]);
     let old = InstalledRefresh {
         uncertain: Vec::new(),
         updated: vec![app.clone()],
@@ -156,10 +161,10 @@ fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_w
         ghost_app_ids: vec![],
     };
     remove_managed(&db, &app.app_id).unwrap();
-    assert!(!commit_inventory(&db, rev, &old));
+    assert!(!commit_inventory(&db, rev, &expected, &old).unwrap());
     assert!(db.get_managed_records().unwrap().is_empty());
     record_installed(&db, &sample_app("owner/ghost", "2")).unwrap();
-    assert!(!commit_inventory(&db, rev, &old));
+    assert!(!commit_inventory(&db, rev, &expected, &old).unwrap());
     assert_eq!(db.get_installed_apps().unwrap()[0].version, "2");
 }
 
@@ -482,4 +487,98 @@ fn missing_system_entry_cannot_heal_to_a_sole_unrelated_program() {
     app.app_name = "BCUninstaller".into();
     app.app_id = "bcuninstaller/bulk-crap-uninstaller".into();
     assert!(replacement_present(&app, &alias).unwrap());
+}
+
+#[test]
+fn installation_identity_distinguishes_reinstall_upgrade_and_rollback() {
+    let db = Database::open_in_memory().unwrap();
+    let app = sample_app("fixture/cli", "1");
+    let id = &app.app_id;
+    record_installed(&db, &app).unwrap();
+    let first = db.installation(id).unwrap();
+    record_upgrade(&db, &app).unwrap();
+    let updated = db.installation(id).unwrap();
+    assert_eq!(updated.installation_id, first.installation_id);
+    assert_eq!(updated.generation, 2);
+    assert!(db.advance_preview(&first).is_err());
+    record_installed(&db, &app).unwrap();
+    let fresh = db.installation(id).unwrap();
+    assert_ne!(fresh.installation_id, first.installation_id);
+    db.publish_inventory(std::slice::from_ref(id), &[]);
+    let revision = db.inventory_revision();
+    let rollback = db.with_immediate_transaction(|| {
+        record_installed(&db, &app)?;
+        Err::<(), _>(rusqlite::Error::InvalidQuery)
+    });
+    assert!(rollback.is_err());
+    assert_eq!(db.inventory_revision(), revision);
+    assert!(db.get_installed_app(id).unwrap().is_none());
+    assert_eq!(db.installation(id).unwrap(), fresh);
+    remove_managed(&db, id).unwrap();
+    assert!(db.installation(id).is_err());
+}
+
+#[tokio::test]
+async fn inventory_skips_an_active_install_while_the_program_is_missing() {
+    let state = crate::installer::TestInstallerHost::new(Database::open_in_memory().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let app = InstalledApp {
+        app_id: "org/active".into(),
+        app_name: "active".into(),
+        version: "1".into(),
+        version_source: VersionSource::Auto,
+        installed_at: 1,
+        install_method: "portable_zip".into(),
+        install_scope: Some(crate::installer::InstallScope::YeziPortable),
+        install_path: dir.path().join("not-yet-present").display().to_string(),
+        asset_name: String::new(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    record_installed(&state.db().unwrap(), &app).unwrap();
+    let busy = state.install_locks.try_acquire(&app.app_id).unwrap();
+    assert_eq!(load_installed_apps(&state).await.unwrap(), vec![app]);
+    drop(busy);
+    assert!(load_installed_apps(&state).await.unwrap().is_empty());
+}
+
+#[test]
+fn delayed_launch_cannot_backfill_an_identical_reinstall() {
+    let state = crate::installer::TestInstallerHost::new(Database::open_in_memory().unwrap());
+    let app = sample_app("org/tool", "1");
+    record_installed(&state.db().unwrap(), &app).unwrap();
+    let revision = state
+        .db()
+        .unwrap()
+        .installation_revision(&app.app_id)
+        .unwrap();
+    record_installed(&state.db().unwrap(), &app).unwrap();
+    assert_ne!(
+        revision,
+        state
+            .db()
+            .unwrap()
+            .installation_revision(&app.app_id)
+            .unwrap()
+    );
+    let guard = state.install_locks.try_acquire(&app.app_id).unwrap();
+    backfill_install_path(&state, &Some(app.clone()), revision, &guard, "", "old");
+    assert_eq!(
+        state.db().unwrap().get_installed_app(&app.app_id).unwrap(),
+        Some(app)
+    );
+}
+
+#[tokio::test]
+async fn probe_cannot_touch_an_active_install() {
+    let state = crate::installer::TestInstallerHost::new(Database::open_in_memory().unwrap());
+    let app = sample_app("org/tool", "");
+    record_installed(&state.db().unwrap(), &app).unwrap();
+    let _lease = state.install_locks.try_acquire(&app.app_id).unwrap();
+    let err = crate::installer::version_probe::probe_installed_version(&state, &app.app_id)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("使用"), "{err}");
 }

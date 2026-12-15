@@ -229,9 +229,16 @@ async fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Result<Cap
     let out_task = tokio::spawn(read_capped(child.stdout.take(), Arc::clone(&out_buf)));
     let err_task = tokio::spawn(read_capped(child.stderr.take(), Arc::clone(&err_buf)));
 
-    let timed_out = tokio::time::timeout(timeout, child.wait()).await.is_err();
-    // 无论是否退出都终止进程，避免忽略 `--version` 的图形程序留在后台。
-    let _ = child.start_kill();
+    let timed_out = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => {
+            status.map_err(|e| e.to_string())?;
+            false
+        }
+        Err(_) => {
+            child.kill().await.map_err(|e| e.to_string())?;
+            true
+        }
+    };
 
     let out = finish_read(out_task, out_buf, Duration::from_secs(1)).await;
     let err = finish_read(err_task, err_buf, Duration::from_secs(1)).await;
@@ -262,25 +269,51 @@ async fn probe_exe_version(exe: &Path, timeout: Duration) -> Result<String, Stri
 /// 手动探测单个已纳管应用的版本并写回记录，随后按新版本对齐更新判定行。
 /// 返回探测到的版本号。
 pub async fn probe_installed_version(state: &dyn InstallerHost, app_id: &str) -> AppResult<String> {
-    let app = {
+    let guard = state.install_locks().try_acquire(app_id)?;
+    let (app, revision) = {
         let db = state.db()?;
-        db.get_installed_app(app_id).map_err(|e| e.to_string())?
-    }
-    .ok_or_else(|| format!("未找到已安装或管理的应用: {app_id}"))?;
-
+        db.in_write_scope(|| {
+            Ok((
+                db.get_installed_app(app_id)?,
+                db.installation_revision(app_id)?,
+            ))
+        })?
+    };
+    let app = app.ok_or_else(|| format!("未找到已安装或管理的应用: {app_id}"))?;
+    guard.lock_installed(&app)?;
     let target_app = app.clone();
-    let exe = super::run_blocking(move || resolve_probe_target(&target_app)).await??;
-    let version = probe_exe_version(&exe, PROBE_TIMEOUT).await?;
-
+    let exe = guard
+        .scope(super::run_blocking(move || {
+            resolve_probe_target(&target_app)
+        }))
+        .await??;
+    guard.lock_path(&exe)?;
+    // Keep the lease through process termination even when the caller goes away.
+    let process_guard = guard.clone();
+    let version = tokio::spawn(async move {
+        let _lease = process_guard;
+        probe_exe_version(&exe, PROBE_TIMEOUT).await
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    guard.invalidate()?;
     let mut updated = app.clone();
     updated.version = version.clone();
     updated.version_source = VersionSource::Probed;
     let db = state.db()?;
-    if db.get_installed_app(app_id)?.as_ref() != Some(&app) {
+    let saved = db.in_write_scope(|| {
+        if db.installation_revision(app_id)? != revision
+            || db.get_installed_app(app_id)?.as_ref() != Some(&app)
+        {
+            return Ok(false);
+        }
+        db.save_installed_app(&updated)?;
+        super::managed::rebase_cached_update(&db, &updated.app_id, &version);
+        Ok(true)
+    })?;
+    if !saved {
         return Err("应用安装状态已变更，请重试".into());
     }
-    db.save_installed_app(&updated).map_err(|e| e.to_string())?;
-    super::managed::rebase_cached_update(&db, &updated.app_id, &version);
     Ok(version)
 }
 

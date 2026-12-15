@@ -229,7 +229,18 @@ impl AppScanner {
 
     /// 版本缺失且主程序位于系统目录的条目，按所属 dpkg（或 rpm）包反查上游版本。
     fn fill_linux_package_versions(apps: &mut [super::ScannedRawApp]) {
-        use std::process::Command;
+        // Only discovery hints. Do not load a caller-selected database or tool.
+        let query = |tool: &str| {
+            let mut command = std::process::Command::new(tool);
+            command
+                .current_dir("/")
+                .env_clear()
+                .env("LC_ALL", "C")
+                .env("HOME", "/nonexistent")
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .stdin(std::process::Stdio::null());
+            command
+        };
         const MAX_BATCH: usize = 256;
         let pending: Vec<usize> = apps
             .iter()
@@ -251,15 +262,20 @@ impl AppScanner {
             .filter_map(|&i| apps[i].install_location.clone())
             .collect();
 
-        if let Ok(search) = Command::new("dpkg-query").arg("-S").args(&paths).output() {
+        if let Ok(search) = query("/usr/bin/dpkg-query")
+            .args(["--admindir=/var/lib/dpkg", "-S", "--"])
+            .args(&paths)
+            .output()
+        {
             let owners = parse_dpkg_search_output(&String::from_utf8_lossy(&search.stdout));
             let mut pkgs: Vec<String> = owners.values().cloned().collect();
             pkgs.sort();
             pkgs.dedup();
             if !pkgs.is_empty() {
-                if let Ok(listed) = Command::new("dpkg-query")
-                    .arg("-W")
+                if let Ok(listed) = query("/usr/bin/dpkg-query")
+                    .args(["--admindir=/var/lib/dpkg", "-W"])
                     .arg("-f=${Package}\t${Version}\n")
+                    .arg("--")
                     .args(&pkgs)
                     .output()
                 {
@@ -283,8 +299,8 @@ impl AppScanner {
             let Some(path) = apps[i].install_location.clone() else {
                 continue;
             };
-            if let Ok(o) = Command::new("rpm")
-                .args(["-qf", "--qf", "%{VERSION}\n"])
+            if let Ok(o) = query("/usr/bin/rpm")
+                .args(["-qf", "--qf", "%{VERSION}\n", "--"])
                 .arg(&path)
                 .output()
             {

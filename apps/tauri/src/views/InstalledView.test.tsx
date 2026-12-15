@@ -6,6 +6,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import i18n from '../i18n';
 import { tauriApi } from '../services/api';
 import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collection';
+import { ReviewContext, useReviewQueue } from '../app/hooks/useReviewQueue';
+import { UninstallReviewDialog } from '../app/UninstallReviewDialog';
 import { InstalledView } from './InstalledView';
 // 预热懒加载的分享弹窗模块：全量并行跑时首次动态 import 的转换耗时可能超过 findBy 默认 1s。
 import '../components/CollectionShareModal';
@@ -85,7 +87,7 @@ describe('InstalledView redesigned workbench', () => {
         installedApps={INSTALLED_LIST}
         updateRules={RULES}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
         onOpenRules={() => {}}
         onScanSystemApps={() => {}}
         onCheckUpdates={async () => {}}
@@ -130,7 +132,7 @@ describe('InstalledView redesigned workbench', () => {
         installedApps={INSTALLED_LIST}
         updateRules={RULES}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -177,7 +179,7 @@ describe('InstalledView redesigned workbench', () => {
         installedApps={[INSTALLED_LIST[0]]}
         onOpenDetail={onOpenDetail}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -205,7 +207,7 @@ describe('InstalledView redesigned workbench', () => {
         onBatchUpdateAll={onBatchUpdateAll}
         onCheckUpdates={async () => {}}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -251,7 +253,7 @@ describe('InstalledView redesigned workbench', () => {
         onApplyUpdate={async () => {}}
         onSkipVersion={onSkipVersion}
         onLaunch={onLaunch}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -271,7 +273,7 @@ describe('InstalledView redesigned workbench', () => {
 
   it('shows the up-to-date state on the Updates tab and the streaming progress banner while checking', () => {
     const { container, rerender } = render(
-      <InstalledView installedApps={INSTALLED_LIST} updates={[]} onLaunch={() => {}} onUninstall={() => {}} />,
+      <InstalledView installedApps={INSTALLED_LIST} updates={[]} onLaunch={() => {}} onPreviewUninstall={() => {}} />,
     );
     fireEvent.click(screen.getByRole('tab', { name: '更新 0' }));
     expect(screen.getByText('已是最新版本')).toBeTruthy();
@@ -283,7 +285,7 @@ describe('InstalledView redesigned workbench', () => {
         isChecking={true}
         checkProgress={{ checked: 3, total: 6, app_id: 'neovim/neovim', app_name: 'Neovim' }}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
     expect(screen.getByText('50%')).toBeTruthy();
@@ -291,10 +293,52 @@ describe('InstalledView redesigned workbench', () => {
     expect(fill.style.width).toBe('50%');
   });
 
-  it('uninstalls from the more menu with an inline confirm and keeps the file name of long paths', async () => {
-    const onUninstall = vi.fn();
+  it('launches with an explicit working folder and reviews PATH independently before applying', async () => {
+    const launch = vi.spyOn(tauriApi, 'launchTerminal').mockResolvedValue(undefined);
+    const preview = vi.spyOn(tauriApi, 'previewAction').mockResolvedValue({
+      target: 'D:/bin/jg.exe', detail: 'command priority', token: 'once',
+    });
+    const apply = vi.spyOn(tauriApi, 'applyAction').mockResolvedValue(undefined);
+    function List() {
+      const { head, enqueueReview, claim, dismissReview } = useReviewQueue();
+      return <ReviewContext.Provider value={enqueueReview}>
+        <InstalledView installedApps={[INSTALLED_LIST[0]]} onLaunch={() => {}} />
+        {head && <UninstallReviewDialog review={head} dismiss={dismissReview} claim={claim}
+          uninstall={vi.fn()} changePurge={vi.fn()} />}
+      </ReviewContext.Provider>;
+    }
+    try {
+      render(<List />);
+      const open = () => {
+        fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+        fireEvent.click(screen.getByText('终端与工具选项'));
+      };
+      open();
+      fireEvent.change(screen.getByLabelText(/工作目录/), { target: { value: 'D:/仓 库 & git' } });
+      fireEvent.click(screen.getByText('在终端启动'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(launch).toHaveBeenCalledWith('neovim/neovim', 'D:/仓 库 & git');
+      expect(preview).not.toHaveBeenCalled();
+      open();
+      fireEvent.click(screen.getByText('添加命令'));
+      expect(await screen.findByText('command priority')).toBeTruthy();
+      expect(preview).toHaveBeenCalledWith('neovim/neovim', 'path_add');
+      expect(screen.getByText('D:/bin/jg.exe')).toBeTruthy();
+      expect(apply).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('添加至用户 PATH'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(apply).toHaveBeenCalledWith('once');
+    } finally {
+      launch.mockRestore();
+      preview.mockRestore();
+      apply.mockRestore();
+    }
+  });
+
+  it('requests a bound uninstall preview on first click and keeps the file name of long paths', async () => {
+    const onPreviewUninstall = vi.fn();
     const { container } = render(
-      <InstalledView installedApps={[INSTALLED_LIST[0]]} onLaunch={() => {}} onUninstall={onUninstall} />,
+      <InstalledView installedApps={[INSTALLED_LIST[0]]} onLaunch={() => {}} onPreviewUninstall={onPreviewUninstall} />,
     );
 
     // 路径拆成可截断的目录段与完整保留的文件名段
@@ -306,10 +350,9 @@ describe('InstalledView redesigned workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('卸载'));
 
-    // 动作簇就地换成确认 + 取消
-    expect(screen.queryByRole('button', { name: '启动' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
-    expect(onUninstall).toHaveBeenCalledWith('neovim/neovim');
+    expect(screen.queryByRole('button', { name: '确认卸载' })).toBeNull();
+    expect(onPreviewUninstall).toHaveBeenCalledTimes(1);
+    expect(onPreviewUninstall).toHaveBeenCalledWith('neovim/neovim');
     expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
   });
 
@@ -439,7 +482,7 @@ describe('InstalledView redesigned workbench', () => {
         installedApps={INSTALLED_LIST}
         updates={UPDATES}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
     expect(screen.getByRole('tab', { name: '更新 1' }).getAttribute('aria-selected')).toBe('true');
@@ -472,7 +515,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
         updateRules={LIST_RULES}
         updates={LIST_UPDATES}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
     const rowCount = () => container.querySelectorAll('.installed-list-row').length;
@@ -500,7 +543,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
         onResetPlatformFilter={onReset}
         onScanSystemApps={() => {}}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
     expect(screen.queryByText('暂未安装任何应用')).toBeNull();
@@ -523,7 +566,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
         updateRules={RULES}
         onDisplayPlatformCounts={onCounts}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
     expect(onCounts).toHaveBeenLastCalledWith({ windows: 2, macos: 0, linux: 1, ios: 0, android: 0, other: 0 });
@@ -625,7 +668,7 @@ describe('InstalledView share collection entry', () => {
     await i18n.changeLanguage('zh-CN');
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    const props = { updateRules: RULES, onLaunch: () => {}, onUninstall: () => {} };
+    const props = { updateRules: RULES, onLaunch: () => {}, onPreviewUninstall: () => {} };
     const { rerender } = render(<InstalledView {...props} installedApps={INSTALLED_LIST} />);
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent.click(screen.getByRole('button', { name: '分享清单' }));
@@ -648,7 +691,7 @@ describe('InstalledView share collection entry', () => {
         installedApps={INSTALLED_LIST}
         updateRules={RULES}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -675,7 +718,7 @@ describe('InstalledView share collection entry', () => {
       <InstalledView
         installedApps={nonGithubInstalled}
         onLaunch={() => {}}
-        onUninstall={() => {}}
+        onPreviewUninstall={() => {}}
       />,
     );
 
@@ -713,7 +756,7 @@ describe('InstalledView myApps domain prop contract', () => {
       handleBatchUpdateAll: vi.fn(async () => {}),
       handleSkipVersion: vi.fn(async () => {}),
       handleLaunchApp,
-      handleUninstallApp: vi.fn(async () => {}),
+      requestUninstallPreview: vi.fn(async () => {}),
       handleUnmanageApp: vi.fn(async () => {}),
       updateRules: RULES,
       handleToggleRuleFrozen: vi.fn(async () => {}),
@@ -767,7 +810,7 @@ describe('InstalledView myApps domain prop contract', () => {
       handleBatchUpdateAll,
       handleSkipVersion: vi.fn(async () => {}),
       handleLaunchApp: vi.fn(),
-      handleUninstallApp: vi.fn(async () => {}),
+      requestUninstallPreview: vi.fn(async () => {}),
       handleUnmanageApp: vi.fn(async () => {}),
       updateRules: [],
       handleToggleRuleFrozen: vi.fn(async () => {}),

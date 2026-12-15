@@ -27,6 +27,24 @@ struct SourcesHost<'a> {
 }
 
 impl InstallerHost for SourcesHost<'_> {
+    fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
+        // This simulated installation reports its own uninstaller. Never scan
+        // the machine or fall back to an unrelated product.
+        |_, id, _, command| {
+            if id == "e2eowner/e2eexttool" {
+                command.map(str::to_owned)
+            } else {
+                None
+            }
+        }
+    }
+    fn history_db(&self) -> Option<Arc<std::sync::Mutex<Database>>> {
+        self.state.history_db()
+    }
+    fn installer_data_dir(&self) -> Option<PathBuf> {
+        self.state.installer_data_dir()
+    }
+
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Database>, String> {
         self.state.db()
     }
@@ -97,15 +115,36 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
     let e_lfanew = 0x80usize;
     let opt_offset = e_lfanew + 24;
-    let header_end = opt_offset + 96;
-    let mut buf = vec![0u8; header_end.max(256) + extra.len()];
+    let header_end = 0x200usize;
+    let raw_size = extra.len().max(1).next_multiple_of(0x200);
+    let mut buf = vec![0u8; header_end + raw_size];
     buf[0..2].copy_from_slice(b"MZ");
     buf[0x3c..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
     buf[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
+    buf[e_lfanew + 4..e_lfanew + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    buf[e_lfanew + 6..e_lfanew + 8].copy_from_slice(&1u16.to_le_bytes());
+    buf[e_lfanew + 20..e_lfanew + 22].copy_from_slice(&240u16.to_le_bytes());
+    buf[e_lfanew + 22..e_lfanew + 24].copy_from_slice(&0x22u16.to_le_bytes());
+    buf[opt_offset + 16..opt_offset + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+    buf[opt_offset + 24..opt_offset + 32].copy_from_slice(&0x140000000u64.to_le_bytes());
+    for (offset, value) in [(32, 0x1000u32), (36, 0x200), (56, 0x2000), (60, 0x200)] {
+        buf[opt_offset + offset..opt_offset + offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let section = opt_offset + 240;
+    buf[section..section + 5].copy_from_slice(b".text");
+    for (offset, value) in [
+        (8, extra.len() as u32),
+        (12, 0x1000),
+        (16, raw_size as u32),
+        (20, header_end as u32),
+        (36, 0x60000020),
+    ] {
+        buf[section + offset..section + offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
     buf[opt_offset..opt_offset + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
     buf[opt_offset + 68..opt_offset + 70].copy_from_slice(&subsystem.to_le_bytes());
     if !extra.is_empty() {
-        let start = header_end.max(256);
+        let start = header_end;
         buf[start..start + extra.len()].copy_from_slice(extra);
     }
     buf
@@ -226,13 +265,13 @@ fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     let portable_dir = temp.join("yezi-portable");
     std::fs::create_dir_all(&dl_dir).unwrap();
 
-    let db = Database::open_in_memory().unwrap();
+    let db = Database::open(temp.join("lifecycle.db")).unwrap();
     db.set_setting("download_dir", &dl_dir.to_string_lossy())
         .unwrap();
     db.set_setting("portable_dir", &portable_dir.to_string_lossy())
         .unwrap();
 
-    let state = AppState::test_with(db, CatalogService::new_empty());
+    let state = AppState::test_with_dir(db, CatalogService::new_empty(), temp.to_owned());
     (state, dl_dir, portable_dir)
 }
 
@@ -245,6 +284,13 @@ fn win_host() -> TargetHost {
 
 fn seed_installed(state: &AppState, app: InstalledApp) {
     state.db().unwrap().save_installed_app(&app).unwrap();
+}
+
+// Model a previous explicit file binding, never infer ownership from the asset checksum.
+fn bind_external_fixture(state: &AppState, path: &Path) {
+    let proof = crate::installer::single_file::proof(path).unwrap();
+    let db = state.db().unwrap();
+    assert_eq!(db.exec_write("UPDATE installation_instances SET layout='single_file',ownership='external',file_proof=?1 WHERE app_id='acme/jbgit'",[proof]).unwrap(),1);
 }
 
 #[tokio::test]
@@ -280,6 +326,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         },
     );
 
+    bind_external_fixture(&state, &jbgit_exe);
     let v2_cli = synthetic_pe(3, b"jbgit-v2.0.0-cli");
     let v2_setup = synthetic_pe(2, b"NullsoftInst");
     let srv = start_mock_github(MockReleaseSpec {
@@ -300,6 +347,7 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
+        single_file_name: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -377,6 +425,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         },
     );
 
+    bind_external_fixture(&state, &jbgit_exe);
     let v2_cli = synthetic_pe(3, b"jbgit-v2-from-zip");
     let zip_bytes = make_zip_bytes(&[
         ("jbgit-2.0.0/jbgit.exe", &v2_cli),
@@ -397,6 +446,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
+        single_file_name: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -470,6 +520,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
+        single_file_name: None,
         allow_unverified: false,
         mode: InstallMode::Update,
     };
@@ -523,6 +574,7 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
             app_id: app_id.into(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Install,
         },
@@ -538,7 +590,9 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
         .unwrap()
         .is_none());
     assert_eq!(registry_state(&state, app_id), Some(DownloadState::Error));
-    assert!(!portable.join("e2eowner-bash").exists());
+    assert!(!portable
+        .join(crate::installer::sanitize_dir_name(app_id))
+        .exists());
 }
 
 #[tokio::test]
@@ -567,6 +621,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Install,
         },
@@ -575,7 +630,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     .await
     .expect("fresh portable install must succeed");
 
-    let app_dir = portable_dir.join("e2eowner-e2eportabletool");
+    let app_dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
     assert_eq!(installed_v1.install_scope, Some(InstallScope::YeziPortable));
     assert_eq!(
         Path::new(&installed_v1.install_path),
@@ -615,6 +670,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.into(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -665,13 +721,29 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
         win_host(),
     )
-    .await
-    .expect("portable dir upgrade must succeed");
+    .await;
+    if cfg!(target_os = "macos") {
+        // A user file needs a verified ACL-preserving migration. Refusing it
+        // must leave the previous application and user bytes intact.
+        assert!(updated_v2.unwrap_err().to_string().contains("ACL"));
+        assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), v1_exe);
+        assert_eq!(
+            std::fs::read(app_dir.join("data/state.db")).unwrap(),
+            b"user-db-payload"
+        );
+        assert_eq!(
+            std::fs::read(app_dir.join(".yezi-manifest.json")).unwrap(),
+            manifest
+        );
+        return;
+    }
+    let updated_v2 = updated_v2.expect("portable dir upgrade must succeed");
 
     assert_eq!(updated_v2.version, "2.0.0");
     assert_eq!(updated_v2.install_scope, Some(InstallScope::YeziPortable));
@@ -698,14 +770,81 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         b"user-db-payload"
     );
 
-    let removed = InstallEngine::uninstall(&state, app_id)
+    use crate::installer::leftovers::Outcome;
+    let preview = InstallEngine::uninstall_reviewed(&state, app_id, None, false)
         .await
-        .expect("yezi portable uninstall must succeed");
-    assert!(removed);
-    assert!(
-        !app_dir.exists(),
-        "managed directory must be completely removed"
+        .unwrap();
+    let Outcome::Confirm { token, .. } = preview else {
+        panic!("preview required")
+    };
+    assert!(app_dir.exists());
+    let removed = InstallEngine::uninstall_reviewed(&state, app_id, Some(token), false)
+        .await
+        .unwrap();
+    assert!(matches!(removed, Outcome::Done { .. }));
+    assert!(!app_dir.join("app.exe").exists());
+    assert!(!app_dir.join("new-plugin.dll").exists());
+    assert!(!app_dir.join(".yezi-manifest.json").exists());
+    assert_eq!(
+        std::fs::read(app_dir.join("config.json")).unwrap(),
+        br#"{"port":8080}"#
     );
+    assert_eq!(
+        std::fs::read(app_dir.join("data/state.db")).unwrap(),
+        b"user-db-payload"
+    );
+    let history = crate::installer::leftovers::history(&state).unwrap();
+    let backup = |status| {
+        Path::new(
+            history
+                .iter()
+                .find(|row| row.status == status)
+                .unwrap()
+                .backup
+                .as_ref()
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        std::fs::read(backup("removed").join("app.exe")).unwrap(),
+        v2_exe
+    );
+    assert_eq!(
+        std::fs::read(backup("available").join("app.exe")).unwrap(),
+        v1_exe
+    );
+    // Explicit fresh parent is the only safe reinstall when the old directory survives.
+    let alternate = tmp.path().join("alternate");
+    let reinstalled = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv_v2.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.into(),
+            asset_name: None,
+            custom_install_dir: Some(alternate.to_string_lossy().into_owned()),
+            single_file_name: None,
+            allow_unverified: false,
+            mode: InstallMode::Install,
+        },
+        win_host(),
+    )
+    .await
+    .unwrap();
+    let fresh = state.db().unwrap().installation(app_id).unwrap();
+    assert!(history
+        .iter()
+        .all(|r| r.installation_id.as_ref() != Some(&fresh.installation_id)));
+    assert!(Path::new(&reinstalled.install_path).starts_with(&alternate));
+    assert_eq!(std::fs::read(reinstalled.install_path).unwrap(), v2_exe);
+    assert_eq!(
+        std::fs::read(app_dir.join("config.json")).unwrap(),
+        br#"{"port":8080}"#
+    );
+    assert!(!app_dir.join("app.exe").exists());
 }
 
 #[tokio::test]
@@ -756,6 +895,7 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
             app_id: "acme/jbgit".to_string(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -955,6 +1095,16 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
     let env = recording_env(win_host(), |path, kind, _app_id| {
+        // Isolated downloads are retired after the runner returns. Check the
+        // actual input while the installer owns it, not a stale cache path.
+        assert!(
+            path.is_file(),
+            "installer must be the downloaded file: {path:?}"
+        );
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            synthetic_pe(2, b"NullsoftInst")
+        );
         EXTERNAL_INSTALLER_CALLS
             .lock()
             .unwrap()
@@ -982,11 +1132,7 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
     let calls = EXTERNAL_INSTALLER_CALLS.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "external installer must run exactly once");
     assert_eq!(calls[0].1, AssetKind::SetupExe);
-    assert!(
-        calls[0].0.is_file(),
-        "installer must be the downloaded file: {:?}",
-        calls[0].0
-    );
+    assert!(!calls[0].0.exists(), "must retire isolated staging files");
 
     assert_eq!(PathBuf::from(&updated.install_path), main_exe);
     assert_eq!(updated.install_scope, Some(InstallScope::SystemInstaller));
@@ -1143,6 +1289,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
+                single_file_name: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
             },
@@ -1398,6 +1545,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
         },
     );
 
+    bind_external_fixture(&shared, &jbgit_exe);
     let v2 = synthetic_pe(3, b"v2");
     let v2_sum = sha256_hex(&v2);
     let gate_entered = Arc::new(tokio::sync::Notify::new());
@@ -1489,6 +1637,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
+                single_file_name: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
             },
@@ -1510,6 +1659,7 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
             app_id: "ACME/JBGIT".to_string(),
             asset_name: None,
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: InstallMode::Update,
         },
@@ -1689,4 +1839,387 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
         .expect_err("stale fallback behind known update_results must be rejected");
     assert!(err.contains("v0.2.3"), "{err}");
     assert!(err.contains("v0.2.1"), "{err}");
+}
+
+#[tokio::test]
+async fn e2e_single_file_fresh_zip_in_shared_bin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, portable_dir) = setup_state(tmp.path());
+    let shared = tmp.path().join("bin");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("rg.exe"), b"sibling").unwrap();
+    let image = synthetic_pe(3, b"tool-v1");
+    let zip = make_zip_bytes(&[
+        ("tools/tool.exe", &image),
+        ("tools/README.md", b"readme"),
+        ("tools/LICENSE", b"license"),
+    ]);
+    let sum = sha256_hex(&zip);
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![("tool-windows-amd64.zip", 2_000_000, zip, true)],
+    })
+    .await;
+    let installed = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "acme/tool".into(),
+            custom_install_dir: Some(shared.to_string_lossy().into()),
+            single_file_name: Some("jg.exe".into()),
+            mode: InstallMode::Install,
+            ..Default::default()
+        },
+        win_host(),
+    )
+    .await
+    .unwrap();
+    let target = shared.join("jg.exe");
+    assert_eq!(Path::new(&installed.install_path), target);
+    assert_eq!(std::fs::read(&target).unwrap(), image);
+    assert_eq!(std::fs::read(shared.join("rg.exe")).unwrap(), b"sibling");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 2);
+    assert!(!portable_dir.exists());
+    let db = Database::open(tmp.path().join("lifecycle.db")).unwrap();
+    let saved = db.get_installed_app("acme/tool").unwrap().unwrap();
+    assert_eq!(saved.install_path, installed.install_path);
+    assert_eq!(saved.asset_sha256, sum);
+    let instance = db.installation("acme/tool").unwrap();
+    assert_eq!(instance.layout, "single_file");
+    assert_eq!(instance.ownership, "yezi");
+    assert!(instance.file_proof.unwrap().contains(&sha256_hex(&image)));
+}
+
+// A static x86_64 ELF with an executable section. Never executed.
+fn synthetic_elf() -> Vec<u8> {
+    let mut b = vec![0; 340];
+    b[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    for (i, n) in [
+        (16, 2u16),
+        (18, 62),
+        (52, 64),
+        (54, 56),
+        (56, 1),
+        (58, 64),
+        (60, 3),
+        (62, 2),
+    ] {
+        b[i..i + 2].copy_from_slice(&n.to_le_bytes())
+    }
+    for (i, n) in [
+        (20, 1u32),
+        (64, 1),
+        (68, 5),
+        (192, 1),
+        (196, 1),
+        (256, 7),
+        (260, 3),
+    ] {
+        b[i..i + 4].copy_from_slice(&n.to_le_bytes())
+    }
+    for (i, n) in [
+        (24, 0x400140u64),
+        (32, 64),
+        (40, 128),
+        (80, 0x400000),
+        (88, 0x400000),
+        (96, 321),
+        (104, 321),
+        (112, 4096),
+        (200, 6),
+        (208, 0x400140),
+        (216, 320),
+        (224, 1),
+        (240, 1),
+        (280, 321),
+        (288, 17),
+        (304, 1),
+    ] {
+        b[i..i + 8].copy_from_slice(&n.to_le_bytes())
+    }
+    b[321..338].copy_from_slice(b"\0.text\0.shstrtab\0");
+    b
+}
+
+#[tokio::test]
+async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = TargetHost {
+        os: DetectedOs::Linux,
+        arch: DetectedArch::X86_64,
+    };
+    for wrong_arch in [false, true] {
+        let dir = tempfile::tempdir_in(tmp.path()).unwrap();
+        let (state, _, portable) = setup_state(dir.path());
+        let mut image = synthetic_elf();
+        if wrong_arch {
+            image[18] = 183
+        }
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0.0",
+            assets: vec![("toy-linux-amd64", 2_000_000, image.clone(), true)],
+        })
+        .await;
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "acme/toy".into(),
+                mode: InstallMode::Install,
+                ..Default::default()
+            },
+            host,
+        )
+        .await;
+        if wrong_arch {
+            assert!(result.unwrap_err().to_string().contains("架构"));
+            assert!(!portable.exists());
+        } else {
+            let target = PathBuf::from(result.unwrap().install_path);
+            assert!(target.starts_with(portable));
+            assert_eq!(target.file_name().unwrap(), "toy");
+            assert_eq!(std::fs::read(&target).unwrap(), image);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    target.metadata().unwrap().permissions().mode() & 0o777,
+                    0o755
+                );
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                use crate::services::{
+                    apply_action, preview_action, uninstall_reviewed, LifecycleAction,
+                    UninstallOutcome,
+                };
+                let state = Arc::new(state);
+                let adjacent = target.with_file_name("gitconfig");
+                std::fs::write(&adjacent, b"my configuration").unwrap();
+                let UninstallOutcome::Confirm { token, .. } =
+                    uninstall_reviewed(&state, "acme/toy".into(), None, false)
+                        .await
+                        .unwrap()
+                else {
+                    panic!()
+                };
+                assert!(target.is_file());
+                uninstall_reviewed(&state, "acme/toy".into(), Some(token), false)
+                    .await
+                    .unwrap();
+                assert!(!target.exists());
+                let row = crate::services::uninstall_history_page(&state, 0, 1)
+                    .unwrap()
+                    .remove(0);
+                let restore = preview_action(&state, row.id, LifecycleAction::Restore)
+                    .await
+                    .unwrap();
+                apply_action(&state, restore.token).await.unwrap();
+                assert_eq!(std::fs::read(&target).unwrap(), image);
+                assert_eq!(std::fs::read(&adjacent).unwrap(), b"my configuration");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, portable) = setup_state(tmp.path());
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("rg.exe"), b"sibling").unwrap();
+    let target = bin.join("jg.exe");
+    let v1 = synthetic_pe(3, b"original");
+    let v2 = synthetic_pe(3, b"new version");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![("tool-windows-amd64.exe", 2_000_000, v1.clone(), true)],
+    })
+    .await;
+    let install = InstallRequest {
+        app_id: "acme/tool".into(),
+        custom_install_dir: Some(bin.to_string_lossy().into()),
+        single_file_name: Some("jg.exe".into()),
+        mode: InstallMode::Install,
+        ..Default::default()
+    };
+    install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        install,
+        win_host(),
+    )
+    .await
+    .unwrap();
+    let original = state.db().unwrap().installation("acme/tool").unwrap();
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "tool-windows-amd64.zip",
+            2_000_000,
+            make_zip_bytes(&[("tool.exe", &v2), ("LICENSE", b"license")]),
+            true,
+        )],
+    })
+    .await;
+    let sources = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let update = InstallRequest {
+        app_id: "acme/tool".into(),
+        mode: InstallMode::Update,
+        ..Default::default()
+    };
+    state.db().unwrap().conn().execute_batch("CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON installed_apps BEGIN SELECT RAISE(ABORT,'injected SQL failure'); END;").unwrap();
+    let err = install_or_update_with_sources(None, &state, sources, update.clone(), win_host())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("injected SQL failure"), "{err}");
+    assert_eq!(std::fs::read(&target).unwrap(), v1);
+    assert_eq!(std::fs::read(bin.join("rg.exe")).unwrap(), b"sibling");
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .installation("acme/tool")
+            .unwrap()
+            .generation,
+        original.generation
+    );
+    state
+        .db()
+        .unwrap()
+        .conn()
+        .execute_batch("DROP TRIGGER fail_update")
+        .unwrap();
+    let updated = install_or_update_with_sources(None, &state, sources, update, win_host())
+        .await
+        .unwrap();
+    let current = state.db().unwrap().installation("acme/tool").unwrap();
+    assert_eq!(current.installation_id, original.installation_id);
+    assert_eq!(current.generation, original.generation + 1);
+    assert_eq!(current.layout, "single_file");
+    assert_eq!(current.ownership, "yezi");
+    assert_ne!(current.file_proof, original.file_proof);
+    assert_eq!(Path::new(&updated.install_path), target);
+    assert_eq!(std::fs::read(&target).unwrap(), v2);
+    assert_eq!(std::fs::read(bin.join("rg.exe")).unwrap(), b"sibling");
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
+    assert!(!portable.exists());
+}
+
+#[tokio::test]
+async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_object() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, _, portable) = setup_state(tmp.path());
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let target = bin.join("jg.exe");
+    let original = synthetic_pe(3, b"original");
+    let replacement = synthetic_pe(3, b"upgrade");
+    std::fs::write(&target, &original).unwrap();
+    std::fs::write(bin.join("config.json"), b"user").unwrap();
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: "acme/jbgit".into(),
+            app_name: "jbgit".into(),
+            version: "1.0.0".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 1_700_000_000,
+            install_method: "system_import".into(),
+            install_scope: Some(InstallScope::ExternalInplace),
+            install_path: target.to_string_lossy().into_owned(),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+    let assets = [
+        (
+            "tool-deps-win64.zip",
+            make_zip_bytes(&[("tool.exe", &replacement), ("conpty.dll", b"required")]),
+        ),
+        (
+            "tool-ambiguous-win64.zip",
+            make_zip_bytes(&[("a/tool.exe", &replacement), ("b/tool.exe", &replacement)]),
+        ),
+        (
+            "tool-hidden-win64.zip",
+            make_zip_bytes(&[("tool.exe", &replacement), (".launch.json", b"required")]),
+        ),
+        (
+            "tool-case-win64.zip",
+            make_zip_bytes(&[("tool.exe", &replacement), ("TOOL.EXE", &replacement)]),
+        ),
+        (
+            "tool-setup-win64.zip",
+            make_zip_bytes(&[("setup.exe", &synthetic_pe(2, b"NullsoftInst"))]),
+        ),
+        (
+            "tool-win64.zip",
+            make_zip_bytes(&[("tool.exe", &replacement)]),
+        ),
+    ];
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: assets
+            .iter()
+            .map(|(name, data)| (*name, 2_000_000, data.clone(), true))
+            .collect(),
+    })
+    .await;
+    let request = |name: &str| {
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "acme/jbgit".into(),
+                mode: InstallMode::Update,
+                asset_name: Some(name.into()),
+                ..Default::default()
+            },
+            win_host(),
+        )
+    };
+    let good = assets.last().unwrap().0;
+    let unbound = request(good).await.unwrap_err();
+    assert!(unbound.to_string().contains("凭据"), "{unbound}");
+    bind_external_fixture(&state, &target);
+    for (name, _) in &assets[..assets.len() - 1] {
+        let err = request(name).await.unwrap_err();
+        assert!(
+            registry_state(&state, "acme/jbgit") == Some(DownloadState::Error),
+            "{name}: {err}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+    }
+    std::fs::rename(&target, tmp.path().join("old.exe")).unwrap();
+    std::fs::write(&target, &original).unwrap();
+    let changed = request(good).await.unwrap_err();
+    assert!(changed.to_string().contains("身份"), "{changed}");
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert_eq!(std::fs::read(bin.join("config.json")).unwrap(), b"user");
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
+    assert!(!portable.exists());
 }

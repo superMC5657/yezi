@@ -635,6 +635,16 @@ fn build_row_menu_items(
             .icon(YeziIcon::ExternalLink),
         );
     }
+    for (key, choose) in [
+        ("uninstall_review.terminal", false),
+        ("uninstall_review.terminal_dir", true),
+    ] {
+        let id = app.app_id.clone();
+        let store = app_store.clone();
+        menu_items.push(FlyoutMenuItem::action(t(locale, key), move |_, _, cx| {
+            store.update(cx, |s, cx| s.launch_terminal(id.clone(), choose, cx))
+        }));
+    }
     if !app.install_path.trim().is_empty() {
         let id = app.app_id.clone();
         let path = app.install_path.clone();
@@ -748,6 +758,24 @@ fn build_row_menu_items(
         menu_items.push(item);
     }
 
+    use yezi_core::services::LifecycleAction;
+    menu_items.push(FlyoutMenuItem::separator());
+    for (key, action) in [
+        ("uninstall_review.bind", LifecycleAction::BindFile),
+        ("uninstall_review.allow", LifecycleAction::AllowRemoval),
+        ("uninstall_review.revoke", LifecycleAction::RevokeRemoval),
+        ("uninstall_review.path_add", LifecycleAction::PathAdd),
+        ("uninstall_review.path_remove", LifecycleAction::PathRemove),
+    ] {
+        let id = app.app_id.clone();
+        let store = app_store.clone();
+        let title = t(locale, key);
+        menu_items.push(FlyoutMenuItem::action(title, move |_, _, cx| {
+            store.update(cx, |s, cx| {
+                s.preview_lifecycle(id.clone(), action, title.to_string(), cx)
+            })
+        }));
+    }
     menu_items.push(FlyoutMenuItem::separator());
     {
         let id = app.app_id.clone();

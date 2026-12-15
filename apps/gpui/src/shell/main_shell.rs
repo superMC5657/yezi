@@ -60,7 +60,8 @@ impl MainShellView {
         });
         let modal_host = cx.new(|cx| ModalHost::new(app_store.clone(), window, cx));
 
-        let review = cx.new(|cx| super::uninstall_review::ReviewLayer::new(app_store.clone(), cx));
+        let review =
+            cx.new(|cx| super::uninstall_review::ReviewLayer::new(app_store.clone(), window, cx));
         let toast_layer = app_store
             .read(cx)
             .toast_store()

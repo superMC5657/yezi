@@ -1,6 +1,6 @@
 # Issue 07 · 终端启动、工作目录与用户级 PATH 管理
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 04, 06
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -26,3 +26,6 @@ Blocked by: 04, 06
 - [ ] 安装成功但 PATH 设置失败时仍显示已安装并允许单独重试。卸载一款工具不破坏其他命令或用户目录。保留 Node 包终端启动回归。
 
 ## Comments
+
+- Dot Linux：`cargo test --offline --locked -p yezi-desktop --lib -- installer::terminal::tests cli_launch_rejects locate_cli_shim` 4/4，覆盖模拟终端参数、特殊字符工作目录、无终端、Node shim、多个工具、改序与替换。`cargo test --locked -p yezi-desktop --lib installer::windows_path::tests` 6/6，初始缺失 CAS 的夹具 1 项失败，修复后保留原始类型、文本、空值、顺序并拒绝并发修改。仅临时目录与内存模型，没有实际改写 PATH 或启动终端。
+- Windows 自动加入仅自管默认专属单 EXE 目录，多文件、外部或自选目录不自动追加；不同数据库后续修改导致撤销冲突时保留原状，须人工核对。原生 Windows/macOS、真实系统事务和双端交互仍待验证。

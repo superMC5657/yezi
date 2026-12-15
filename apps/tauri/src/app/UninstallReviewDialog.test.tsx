@@ -1,16 +1,31 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ModalShell } from '../components/ModalShell';
 import { UninstallReviewDialog } from './UninstallReviewDialog';
 
-const clean = vi.hoisted(() => vi.fn());
-vi.mock('../services/api', () => ({ tauriApi: { cleanLeftovers: clean } }));
+const { clean, open, openFolder } = vi.hoisted(() => ({
+  clean: vi.fn(),
+  open: vi.fn(),
+  openFolder: vi.fn(async () => true),
+}));
+vi.mock('../services/api', () => ({
+  tauriApi: { cleanLeftovers: clean, openLeftoverDirectory: open, openFolder },
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(cleanup);
 
+const defaults = { claim: () => true, changePurge: vi.fn(), uninstall: vi.fn() };
+const candidate = (target: string, id: number, can_clean = true, can_open = false) => ({
+  target, id, can_clean, can_open, evidence: can_clean ? 'verified' as const : 'possible' as const,
+  kind: 'directory' as const, reason: 'fixture', size_bytes: null,
+});
+const deb = { kind: 'confirm' as const, token: 'ticket', package: 'foo:amd64', purge: false,
+  name: 'App', version: '1.0', source: 'deb', target: '/usr/bin/foo', app_id: 'x/app' };
+
 it('only submits explicitly checked indexes and displays cleanup errors', async () => {
   clean.mockRejectedValueOnce(new Error('stale token'));
-  render(<UninstallReviewDialog dismiss={vi.fn()} uninstall={vi.fn()} review={{
-    id: 'x/app', name: 'App', outcome: { kind: 'done', items: ['data', 'cache'], token: 'review', warning: null },
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} uninstall={vi.fn()} review={{
+    id: 'x/app', name: 'App', outcome: { kind: 'done', items: ['data', 'cache'], candidates: [candidate('cache', 1), candidate('data', 0)], token: 'review', warning: null },
   }} />);
   const submit = screen.getByText('uninstall_review.clean') as HTMLButtonElement;
   expect(submit.disabled).toBe(true);
@@ -22,28 +37,44 @@ it('only submits explicitly checked indexes and displays cleanup errors', async 
 
 it('keeps package config by default', () => {
   const uninstall = vi.fn();
-  render(<UninstallReviewDialog dismiss={vi.fn()} uninstall={uninstall} review={{
-    id: 'x/app', name: 'App', outcome: { kind: 'confirm_deb', token: 'ticket', package: 'foo:amd64' },
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} uninstall={uninstall} review={{
+    id: 'x/app', name: 'App', outcome: deb,
   }} />);
   fireEvent.click(screen.getByText('uninstall_review.remove'));
-  expect(uninstall).toHaveBeenCalledWith('x/app', 'ticket', false);
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(uninstall).toHaveBeenCalledTimes(1);
 });
 
 it('does not turn unverified folders or machine keys into selectable entries', () => {
-  render(<UninstallReviewDialog dismiss={vi.fn()} review={{
-    id: 'x/app', name: 'App', outcome: { kind: 'done', items: [], read_only: ['HKLM\\Software\\App', 'C:\\App'], token: 'view', warning: null },
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'x/app', name: 'App', outcome: { kind: 'done', items: [], candidates: [candidate('ambiguous', 4, false), candidate('safe', 5, false, true)], read_only: ['HKLM\\Software\\App', 'C:\\App'], token: 'view', warning: null },
   }} />);
+  expect(screen.getByText('ambiguous')).toBeTruthy();
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByText('uninstall_review.clean')).toBeNull();
   expect(screen.getAllByText('uninstall_review.open')).toHaveLength(1);
+});
+
+it('opens only a permitted candidate by scan token and id, even when a path is displayed', async () => {
+  open.mockRejectedValueOnce(new Error('expired scan'));
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'x/app', name: 'App', outcome: {
+      kind: 'done', items: [], token: 'scan-ticket', warning: null,
+      candidates: [candidate('blocked', 0, false), candidate('C:/visible/path', 7, false, true)],
+    },
+  }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'uninstall_review.open' }));
+  expect(open).toHaveBeenCalledExactlyOnceWith('scan-ticket', 7);
+  expect(openFolder).not.toHaveBeenCalled();
+  expect(await screen.findByText(/expired scan/)).toBeTruthy();
 });
 
 it('keeps a pending cleanup single-use and does not dismiss early', async () => {
   let reject!: (e: Error) => void;
   clean.mockClear().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   const dismiss = vi.fn();
-  render(<UninstallReviewDialog dismiss={dismiss} review={{
-    id: 'x/app', name: 'App', outcome: { kind: 'done', items: ['cache'], token: 'one', warning: null },
+  render(<UninstallReviewDialog {...defaults} dismiss={dismiss} review={{
+    id: 'x/app', name: 'App', outcome: { kind: 'done', items: ['cache'], candidates: [candidate('cache', 0)], token: 'one', warning: null },
   }} />);
   fireEvent.click(screen.getByLabelText('cache'));
   const submit = screen.getByText('uninstall_review.clean');
@@ -54,5 +85,76 @@ it('keeps a pending cleanup single-use and does not dismiss early', async () => 
   expect(clean).toHaveBeenCalledTimes(1);
   reject(new Error('locked'));
   expect(await screen.findByText('locked', {exact:false})).toBeTruthy();
-  expect(screen.getByText('uninstall_review.retry')).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toContain('uninstall_review.retry');
+});
+
+it('traps Tab and Shift+Tab above the detail view, allows Esc during recalculation and restores focus', async () => {
+  const under = vi.fn();
+  const dismiss = vi.fn();
+  let release!: () => void;
+  const changePurge = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+  const view = render(<ModalShell onClose={under}><button>detail</button></ModalShell>);
+  const button = screen.getByText('detail');
+  button.focus();
+  const overlay = render(<UninstallReviewDialog {...defaults} changePurge={changePurge}
+    dismiss={dismiss} review={{ id: 'x/app', name: 'App', outcome: deb }} />);
+  expect(document.activeElement).toBe(screen.getByRole('dialog', { name: 'App' }));
+  const submit = screen.getByText('uninstall_review.remove') as HTMLButtonElement;
+  fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(submit);
+  fireEvent.keyDown(window, { key: 'Tab' });
+  expect(document.activeElement).toBe(screen.getByLabelText('install_confirm.close'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  expect(changePurge).toHaveBeenCalledWith(true);
+  expect(submit.disabled).toBe(true);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(under).not.toHaveBeenCalled();
+  overlay.unmount();
+  expect(document.activeElement).toBe(button);
+  await act(async () => release());
+  view.unmount();
+});
+
+it('keeps partial cleanup results and recovery paths across unrelated re-renders', async () => {
+  clean.mockResolvedValueOnce({ cleaned: ['dir1'], failed: ['dir2 busy'], backups: ['backup1'] });
+  const review = { id: 'x/app', name: 'App', outcome: { kind: 'done' as const,
+    items: ['dir1', 'dir2'], token: 'scan', candidates: [candidate('dir1', 0), candidate('dir2', 1)], warning: null } };
+  const overlay = render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={review} />);
+  fireEvent.click(screen.getByLabelText('dir1'));
+  fireEvent.click(screen.getByLabelText('dir2'));
+  fireEvent.click(screen.getByText('uninstall_review.clean'));
+  expect(await screen.findByText('dir2 busy')).toBeTruthy();
+  overlay.rerender(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{ ...review }} />);
+  expect(screen.getByRole('alert').className).toContain('is-warning');
+  expect(screen.getByText('backup1')).toBeTruthy();
+  expect(screen.queryByText('uninstall_review.clean')).toBeNull();
+});
+
+it('shows verification and separate inventory refresh warnings without offering another submission', () => {
+  const review = {
+    id: 'x/app', name: 'App', inventoryRefreshFailed: true,
+    outcome: { kind: 'needs_review' as const, message: 'Package state changed' },
+  };
+  const view = render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={review} />);
+  expect(screen.getByText('Package state changed')).toBeTruthy();
+  expect(screen.getByText('uninstall_review.uninstall_needs_review')).toBeTruthy();
+  expect(screen.getByText('uninstall_review.inventory_refresh_failed')).toBeTruthy();
+  expect(screen.getAllByRole('alert').map(e => e.className).every(c => c.includes('is-warning'))).toBe(true);
+  expect(screen.getAllByRole('button')).toHaveLength(2); // Header and footer close controls
+  view.rerender(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{ ...review }} />);
+  expect(screen.getByText('Package state changed')).toBeTruthy();
+});
+
+it('keeps a partial uninstall warning even while showing the optional cleanup receipt', async () => {
+  clean.mockResolvedValueOnce({ cleaned: ['cache'], failed: [], backups: [] });
+  const review = { id: 'x/app', name: 'App', outcome: { kind: 'done' as const,
+    items: ['cache'], token: 'scan', candidates: [candidate('cache', 0)], warning: 'Shortcut cleanup pending' } };
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={review} />);
+  fireEvent.click(screen.getByLabelText('cache'));
+  fireEvent.click(screen.getByText('uninstall_review.clean'));
+  expect(await screen.findByText('uninstall_review.cleaned')).toBeTruthy();
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toBe('Shortcut cleanup pending');
+  expect(alert.className).toContain('is-warning');
 });

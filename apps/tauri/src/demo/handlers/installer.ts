@@ -7,6 +7,7 @@ import {
   type UpdateItem,
   type UpdateRule,
 } from '../../types';
+import type { UninstallOutcome } from '../../services/api/installer';
 import { buildDemoUpdates, summaryToInstalled } from '../fixtures';
 import { demoStore, emitDemoEvent, persistDemo, resolveAnyAppSummary } from '../demoState';
 import { argNum, argStr, delay, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
@@ -115,6 +116,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const mode = argStr(a, 'mode');
   const assetArg = argStr(a, 'assetName');
   const customInstallDir = argStr(a, 'customInstallDir');
+  const single = argStr(a, 'singleFileName');
   const existing = demoStore().installed.find((i) => i.app_id.toLowerCase() === hit.id.toLowerCase());
   const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
   const assetName =
@@ -136,7 +138,9 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
       : {
           ...base,
           installed_at: now,
-          ...(customInstallDir ? { install_path: customInstallDir } : {}),
+          ...(customInstallDir ? {
+            install_path: single ? demoSingleFile(customInstallDir, single) : customInstallDir,
+          } : {}),
           asset_name: assetName,
         };
   setInstalled([...withoutApp(hit.id), installed]);
@@ -166,9 +170,98 @@ export async function handleDownloadAsset(a: InvokeArgs): Promise<DownloadAssetR
   };
 }
 
-export function handleUninstallApp(a: InvokeArgs): boolean {
-  setInstalled(withoutApp(argStr(a, 'appId')));
-  return true;
+function demoSingleFile(dir: string, name: string): string {
+  if (!dir || !name || /[\\/]/.test(name) || name === '.' || name === '..') throw new Error('Invalid target');
+  const target = dir.replace(/[\\/]$/, '') + (dir.includes('\\') ? '\\' : '/') + name;
+  if (demoStore().installed.some(app => app.install_path === target)) throw new Error('Target already exists');
+  return target;
+}
+
+function issue(app: InstalledApp, action: string, resource: string) {
+  const { reviews } = demoStore();
+  for (const [token, plan] of reviews) if (plan.resource === resource) reviews.delete(token);
+  const token = crypto.randomUUID();
+  reviews.set(token, { app, action, resource });
+  return token;
+}
+
+function consume(token: string) {
+  const { reviews } = demoStore();
+  const plan = reviews.get(token);
+  if (!plan || !reviews.delete(token)) throw new Error('Expired review');
+  return plan;
+}
+
+export function handleUninstallApp(a: InvokeArgs): UninstallOutcome {
+  const store = demoStore();
+  const id = argStr(a, 'appId').toLowerCase();
+  const app = store.installed.find(row => row.app_id.toLowerCase() === id);
+  if (!app || a.purge) throw new Error('Invalid target');
+  const token = argStr(a, 'token');
+  if (!token) return {
+    kind: 'confirm', token: issue(app, 'uninstall', id), purge: false, app_id: app.app_id,
+    name: app.app_name, version: app.version, source: app.install_method, target: app.install_path, package: null,
+  };
+  const plan = consume(token);
+  if (plan.action !== 'uninstall' || plan.app !== app) throw new Error('Expired review');
+  const backup = crypto.randomUUID();
+  store.backups.set(backup, app);
+  store.history.unshift({
+    id: backup, installation_id: crypto.randomUUID(), name: app.app_name, app_id: id,
+    created: nowSecs(), version: app.version, status: 'removed', target: app.install_path,
+    size_bytes: null, backup: '/demo/backups/' + backup, can_restore: true, can_delete: true, can_rescan: false,
+  });
+  setInstalled(withoutApp(id));
+  return { kind: 'done', token: '', items: [], candidates: [], warning: null };
+}
+
+export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
+  const { history, installed, backups, reviews } = demoStore();
+  const id = argStr(a, 'id');
+  switch (cmd) {
+    case 'preview_single_file':
+      return demoSingleFile(argStr(a, 'dir'), argStr(a, 'fileName'));
+    case 'uninstall_history_page': {
+      const offset = argNum(a, 'offset') ?? 0;
+      return history.slice(offset, offset + (argNum(a, 'count') ?? 20));
+    }
+    case 'preview_action': {
+      const action = argStr(a, 'action');
+      const app = action === 'restore' || action === 'delete_backup'
+        ? backups.get(id) : installed.find(row => row.app_id === id);
+      if (!app || !['restore', 'delete_backup', 'bind_file', 'revoke_removal', 'allow_removal',
+        'path_add', 'path_remove'].includes(action)) throw new Error('Invalid action');
+      return { token: issue(app, action, id), target: app.install_path, detail: 'Demo · ' + id };
+    }
+    case 'apply_action': {
+      const { app, resource, action } = consume(argStr(a, 'token'));
+      if (action === 'uninstall') throw new Error('Invalid action');
+      if (action === 'restore' || action === 'delete_backup') {
+        const record = history.find(row => row.id === resource);
+        if (!record || backups.get(resource) !== app) throw new Error('Expired backup');
+        if (action === 'restore') {
+          if (installed.some(row => row.app_id === app.app_id || row.install_path === app.install_path)) {
+            throw new Error('Target already exists');
+          }
+          setInstalled([...installed, { ...app }]);
+        }
+        backups.delete(resource);
+        record.status = action === 'restore' ? 'restored' : 'deleted';
+        record.can_restore = record.can_delete = false;
+      } else if (!installed.includes(app)) throw new Error('Expired review');
+      return;
+    }
+    case 'launch_terminal':
+      if (!installed.some(row => row.app_id === argStr(a, 'appId'))) throw new Error('Invalid app');
+      return;
+    case 'revoke_review':
+      return reviews.delete(argStr(a, 'token'));
+    case 'open_leftover_directory':
+      // Demo never issues a leftover scan ticket. Never open a local path here.
+      throw new Error('No demo leftover scan');
+    default:
+      throw new Error('No demo cleanup available');
+  }
 }
 
 export function handleUnmanageApp(a: InvokeArgs): boolean {
@@ -306,6 +399,6 @@ export function handleSetAppHidden(a: InvokeArgs): boolean {
   return true;
 }
 
-export function handleSelectFolder(): null {
-  return null;
+export function handleSelectFolder(): string {
+  return '/demo/bin';
 }

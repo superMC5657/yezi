@@ -4,13 +4,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Inventory {
     revision: Cell<u64>,
     missing: RefCell<HashSet<String>>,
 }
 
 impl Inventory {
+    pub(super) fn restore(&self, snapshot: &Self) {
+        self.revision.set(snapshot.revision.get());
+        self.missing.replace(snapshot.missing.borrow().clone());
+    }
+
     fn changed(&self, id: &str) {
         self.missing.borrow_mut().remove(id);
         self.revision.set(self.revision.get().wrapping_add(1));

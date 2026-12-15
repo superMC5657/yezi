@@ -6,46 +6,155 @@ pub async fn uninstall_app(state: &AppState, app_id: String) -> AppResult<bool> 
     InstallEngine::uninstall(state, &app_id).await
 }
 
+pub fn revoke_review(state: &AppState, token: String) -> bool {
+    crate::installer::leftovers::revoke(state, &token)
+}
+
+pub fn uninstall_history_page(
+    state: &AppState,
+    offset: u32,
+    count: u32,
+) -> AppResult<Vec<UninstallHistory>> {
+    crate::installer::leftovers::history_page(state, offset, count)
+}
+
 pub fn uninstall_history(state: &AppState) -> AppResult<Vec<UninstallHistory>> {
     crate::installer::leftovers::history(state)
+}
+pub fn open_leftover_directory(state: &AppState, token: String, id: usize) -> AppResult<bool> {
+    crate::installer::leftovers::open_directory(
+        state,
+        &token,
+        id,
+        super::installer_download::open_folder,
+    )
 }
 pub async fn rescan_leftovers(state: &AppState, id: String) -> AppResult<UninstallOutcome> {
     crate::installer::leftovers::rescan(state, id).await
 }
-pub async fn restore_registry_backup(state: &AppState, id: String) -> AppResult<()> {
-    crate::installer::leftovers::restore(state, id).await
+pub use crate::installer::actions::{ActionPreview, LifecycleAction};
+pub use crate::installer::leftovers::{
+    Candidate as UninstallCandidate, CandidateKind, EvidenceState,
+};
+
+pub fn preview_single_file(dir: String, file_name: String) -> AppResult<String> {
+    Ok(crate::installer::single_file::preview(&dir, &file_name)?)
 }
+
+pub async fn preview_action(
+    state: &std::sync::Arc<AppState>,
+    id: String,
+    action: LifecycleAction,
+) -> AppResult<ActionPreview> {
+    let state = state.clone();
+    crate::installer::run_blocking(move || {
+        crate::installer::actions::preview(state.as_ref(), id, action)
+    })
+    .await?
+}
+
+pub async fn apply_action(state: &std::sync::Arc<AppState>, token: String) -> AppResult<()> {
+    let state = state.clone();
+    tokio::spawn(async move { crate::installer::actions::apply(state.as_ref(), token).await })
+        .await
+        .map_err(|e| crate::AppError::new(e.to_string()))?
+}
+
+pub async fn launch_terminal(
+    state: &std::sync::Arc<AppState>,
+    app_id: String,
+    work_dir: Option<String>,
+) -> AppResult<()> {
+    let state = state.clone();
+    let id = super::require_app_id(&app_id)?;
+    crate::installer::run_blocking(move || {
+        crate::installer::tools::launch_terminal(state.as_ref(), &id, work_dir)
+    })
+    .await?
+}
+
 pub use crate::installer::leftovers::{
     History as UninstallHistory, Outcome as UninstallOutcome, Report as CleanupReport,
 };
 
 pub async fn uninstall_reviewed(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     app_id: String,
     token: Option<String>,
     purge: bool,
 ) -> AppResult<UninstallOutcome> {
     let id = super::require_app_id(&app_id)?;
-    InstallEngine::uninstall_reviewed(state, &id, token, purge).await
+    let state = state.clone();
+    tokio::spawn(async move {
+        InstallEngine::uninstall_reviewed(state.as_ref(), &id, token, purge).await
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))?
 }
 
 pub async fn clean_leftovers(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     token: String,
     selected: Vec<usize>,
 ) -> AppResult<CleanupReport> {
-    crate::installer::leftovers::clean(state, token, selected).await
+    let state = state.clone();
+    tokio::spawn(async move {
+        crate::installer::leftovers::clean(state.as_ref(), token, selected).await
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))?
 }
 
 pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
     let _lock = state.install_locks.try_acquire(&app_id)?;
     let db = state.db()?;
+    if let Some(app) = db.get_managed_record(&app_id)? {
+        // Forgetting is a database-only action, even when an independently
+        // registered command was moved or replaced. Keep its recovery row.
+        _lock.lock_installed(&app)?;
+        _lock.invalidate()?;
+    }
     Ok(crate::installer::managed::remove_managed(&db, &app_id)?)
 }
 
 #[cfg(test)]
 mod id_guard_tests {
+    #[test]
+    fn unmanage_leaves_stale_command_and_pending_journal_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("missing");
+        let entry = temp.path().join("user-command");
+        std::fs::write(&entry, b"changed").unwrap();
+        let db = crate::db::Database::open(temp.path().join("db")).unwrap();
+        let app=serde_json::from_value(serde_json::json!({
+            "app_id":"acme/tool","app_name":"Tool","install_path":target,"version":"1","installed_at":1,
+            "install_method":"system_import","install_scope":"external_inplace","asset_name":"","asset_sha256":""
+        })).unwrap();
+        db.save_installed_app(&app).unwrap();
+        let instance = db.installation("acme/tool").unwrap();
+        db.exec_write(
+            "INSERT INTO cli_paths VALUES(?1,?2,?3,'pending')",
+            rusqlite::params![instance.installation_id, entry.to_str(), target.to_str()],
+        )
+        .unwrap();
+        let state = crate::AppState::test_with_dir(
+            db,
+            crate::github::CatalogService::new_empty(),
+            temp.path().into(),
+        );
+        assert!(super::unmanage_app(&state, "acme/tool".into()).unwrap());
+        assert!(state
+            .db()
+            .unwrap()
+            .record_exists(
+                "SELECT 1 FROM cli_paths WHERE installation_id=?1 AND proof='pending'",
+                [instance.installation_id]
+            )
+            .unwrap());
+        assert_eq!(std::fs::read(entry).unwrap(), b"changed");
+        assert!(!target.exists());
+    }
     #[test]
     fn unmanage_rejects_unparseable_id() {
         assert!(crate::services::require_app_id("").is_err());

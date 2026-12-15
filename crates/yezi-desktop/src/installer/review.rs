@@ -1,0 +1,369 @@
+//! A preview is a session-only capability. SQLite holds a generation, never its secret.
+use super::{
+    leftovers::{History, Outcome},
+    InstallerHost,
+};
+use crate::AppResult;
+use rusqlite::params;
+use std::{collections::HashMap, sync::Mutex, time::Instant};
+use yezi_db::lifecycle::Installation;
+use yezi_model::models::InstalledApp;
+
+const STALE: &str = "安装记录或预览已改变，请重新确认";
+const TTL: u64 = 300;
+
+pub(super) fn random_id() -> Result<String, String> {
+    let mut bytes = [0; 24];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(hex::encode(bytes))
+}
+
+struct Preview {
+    issued: Instant,
+    app: InstalledApp,
+    instance: Installation,
+    purge: bool,
+    binding: String,
+}
+
+#[derive(Default)]
+pub(super) struct Reviews(Mutex<HashMap<String, Preview>>);
+
+impl Reviews {
+    pub(super) fn revoke_app(&self, id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, p| p.app.app_id != id);
+    }
+    pub(super) fn revoke(&self, token: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .is_some()
+    }
+
+    pub(super) fn begin(
+        &self,
+        state: &dyn InstallerHost,
+        app: &InstalledApp,
+        mut instance: Installation,
+        purge: bool,
+        package: Option<String>,
+        binding: String,
+    ) -> AppResult<Outcome> {
+        let token = random_id()?;
+        state.db()?.advance_preview(&instance)?;
+        instance.preview_epoch += 1;
+        let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|_, p| p.app.app_id != app.app_id && p.issued.elapsed().as_secs() < TTL);
+        if all.len() >= 128 {
+            return Err("未完成的确认过多，请先关闭其他窗口".into());
+        }
+        all.insert(
+            token.clone(),
+            Preview {
+                issued: Instant::now(),
+                app: app.clone(),
+                instance,
+                purge,
+                binding,
+            },
+        );
+        Ok(Outcome::Confirm {
+            token,
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            version: app.version.clone(),
+            source: app.install_method.clone(),
+            target: app.install_path.clone(),
+            package,
+            purge,
+        })
+    }
+
+    pub(super) fn claim(
+        &self,
+        state: &dyn InstallerHost,
+        token: &str,
+        app: &InstalledApp,
+        instance: &Installation,
+        purge: bool,
+        binding: &str,
+    ) -> AppResult<Operation> {
+        let p = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(token)
+            .ok_or(STALE)?;
+        if p.issued.elapsed().as_secs() >= TTL
+            || &p.app != app
+            || &p.instance != instance
+            || p.purge != purge
+            || p.binding != binding
+        {
+            return Err(STALE.into());
+        }
+        let id = random_id()?;
+        let db = state.db()?;
+        let receipt:Option<String>=db.query_scalar_opt("SELECT receipt FROM installer_evidence JOIN receipt_bindings USING(app_id) JOIN installation_instances USING(app_id,installation_id,generation) WHERE app_id=?1 AND installed_at=?2 AND path=?3",params![app.app_id,app.installed_at,app.install_path])?;
+        let snapshot = serde_json::to_string(&(app, &receipt, &instance.file_proof))
+            .map_err(|e| e.to_string())?;
+        let record = History {
+            id: id.clone(),
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            created: yezi_model::now_secs(),
+            target: app.install_path.clone(),
+            backup: None,
+            status: "pending".into(),
+            digest: None,
+            installation_id: Some(instance.installation_id.clone()),
+            version: Some(app.version.clone()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
+        };
+        let detail = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        db.durable(||{
+            db.advance_preview(instance)?;
+            db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES(?1,?2,?3,?4,'uninstall',?5,'pending')",
+                params![id,app.app_id,instance.installation_id,instance.generation,snapshot])?;
+            db.save_uninstall_history(&id,"operation",&detail)
+        })?;
+        Ok(Operation {
+            record,
+            instance: instance.clone(),
+            receipt,
+        })
+    }
+}
+
+pub(super) struct Operation {
+    pub(super) record: History,
+    instance: Installation,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) receipt: Option<String>,
+}
+
+impl Operation {
+    #[cfg(target_os = "macos")]
+    pub(super) async fn isolate_bundle(
+        &mut self,
+        state: &dyn InstallerHost,
+        app: &InstalledApp,
+    ) -> AppResult<()> {
+        let expected = self.instance.file_proof.clone().ok_or("缺少原始包证明")?;
+        let dest = super::protected::private_root(
+            &state.installer_data_dir().ok_or("无恢复目录")?,
+            &self.record.id,
+        )?
+        .join("Application.app");
+        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
+        let detail = serde_json::to_string(&self.record)?;
+        {
+            let db = state.db()?;
+            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
+        }
+        let app = app.clone();
+        super::run_blocking(move || super::bundle::isolate(&app, &expected, &dest)).await?
+    }
+
+    pub(super) async fn isolate(
+        &mut self,
+        state: &dyn InstallerHost,
+        files: super::protected::Files,
+    ) -> AppResult<()> {
+        let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
+        let dest = super::protected::private_root(&root, &self.record.id)?;
+        self.record.size_bytes = files.entries.keys().try_fold(0u64, |total, rel| {
+            total.checked_add(files.root.join(rel).metadata().ok()?.len())
+        });
+        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
+        self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
+        let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
+        {
+            let db = state.db()?;
+            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
+        }
+        super::run_blocking(move || files.move_to(&dest)).await?
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        state: &dyn InstallerHost,
+        status: &str,
+        remove: bool,
+    ) -> AppResult<()> {
+        #[cfg(any(windows, test))]
+        let stamp = super::coordination::current_guard()
+            .ok_or("缺少卸载锁")?
+            .app_revision(&self.record.app_id)?;
+        let db = state.db()?;
+        self.record.status = status.into();
+        let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
+        db.durable(|| {
+            if remove {
+                let current = db.installation(&self.record.app_id)?;
+                if current.installation_id != self.instance.installation_id
+                    || current.generation != self.instance.generation
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                db.remove_installed_app(&self.record.app_id)?;
+                #[cfg(any(windows,test))]
+                if db.exec_write("UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
+                    params![db.installation_revision(&self.record.app_id)?,stamp,self.record.id])?!=1{
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            }
+            db.exec_write(
+                "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
+                params![status, self.record.id],
+            )?;
+            db.save_uninstall_history(&self.record.id, "operation", &detail)
+        })?;
+        Ok(())
+    }
+}
+
+/// A crash after uninstall and before the first scan must not replace the
+/// original receipt with discovery of a later installation of the same name.
+#[cfg(any(windows, all(test, target_os = "linux")))]
+pub(super) fn removed_evidence(
+    state: &dyn InstallerHost,
+    row: &History,
+    stamp: &str,
+) -> AppResult<Vec<(String, String)>> {
+    let db = state.db()?;
+    let raw: String = db
+        .query_scalar_opt(
+            "SELECT snapshot FROM lifecycle_operations
+        WHERE id=?1 AND app_id=?2 AND installation_id=?3 AND kind='uninstall'
+          AND status='removed' AND removed_revision=?4 AND resource_stamp=?5",
+            params![
+                row.id,
+                row.app_id,
+                row.installation_id,
+                db.installation_revision(&row.app_id)?,
+                stamp
+            ],
+        )?
+        .ok_or("安装记录已变化，无法恢复扫描")?;
+    let (app, receipt, _): (InstalledApp, Option<String>, Option<String>) =
+        serde_json::from_str(&raw)?;
+    if app.app_id != row.app_id
+        || app.install_path != row.target
+        || app.app_name != row.name
+        || row.version.as_ref() != Some(&app.version)
+        || db.get_managed_record(&row.app_id)?.is_some()
+    {
+        return Err("卸载快照不一致，无法恢复扫描".into());
+    }
+    Ok(receipt
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// A parked program is data, not disposable staging. Persist its destination
+/// before moving the old object, and make the receipt final only together
+/// with the installation it belongs to. Uncertain entries stay read-only.
+#[derive(Clone, Default)]
+pub(super) struct Previous(Option<std::sync::Arc<PreviousIntent>>, #[cfg(test)] bool);
+struct PreviousIntent {
+    db: std::sync::Arc<Mutex<yezi_db::Database>>,
+    row: History,
+    instance: Installation,
+}
+impl Previous {
+    pub(super) fn new(
+        state: &dyn InstallerHost,
+        existing: Option<&InstalledApp>,
+    ) -> AppResult<Self> {
+        let Some(app) = existing else {
+            return Ok(Self::default());
+        };
+        let instance = state.db()?.installation(&app.app_id)?;
+        let row = History {
+            id: random_id()?,
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            created: yezi_model::now_secs(),
+            target: app.install_path.clone(),
+            backup: None,
+            status: "needs_review".into(),
+            digest: None,
+            installation_id: Some(instance.installation_id.clone()),
+            version: Some(app.version.clone()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
+        };
+        Ok(Self(
+            Some(std::sync::Arc::new(PreviousIntent {
+                db: state.history_db().ok_or("缺少恢复数据库")?,
+                row,
+                instance,
+            })),
+            #[cfg(test)]
+            false,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self(None, true)
+    }
+
+    pub(super) fn prepare(&self, path: &std::path::Path) -> Result<(), String> {
+        let Some(intent) = &self.0 else {
+            #[cfg(test)]
+            if self.1 {
+                return Ok(());
+            }
+            return Err("缺少原安装及恢复凭据".into());
+        };
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or("恢复路径不可记录")?.into());
+        let raw = serde_json::to_string(&row).map_err(|e| e.to_string())?;
+        let db = intent.db.lock().map_err(|_| "恢复数据库不可用")?;
+        db.durable(|| {
+            if db.installation(&row.app_id)? != intent.instance {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            db.exec_write(
+                "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
+                params![row.id, raw],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+    }
+    pub(super) fn finish(
+        &self,
+        db: &yezi_db::Database,
+        path: &std::path::Path,
+    ) -> rusqlite::Result<()> {
+        let intent = self.0.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
+        let json =
+            |r: &History| serde_json::to_string(r).map_err(|_| rusqlite::Error::InvalidQuery);
+        let pending = json(&row)?;
+        row.status = "available".into();
+        if db.exec_write(
+            "UPDATE uninstall_history SET detail=?1 WHERE id=?2 AND kind='previous' AND detail=?3",
+            params![json(&row)?, row.id, pending],
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+}

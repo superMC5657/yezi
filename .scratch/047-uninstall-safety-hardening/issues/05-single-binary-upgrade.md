@@ -1,6 +1,6 @@
 # Issue 05 · 原位升级单文件，保留命令名并在失败时回滚
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 04
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -27,3 +27,6 @@ Blocked by: 04
 - [ ] 保留 `e2e_jbgit_single_exe_update_from_zip_in_shared_bin` 对精确路径、相邻文件、文档和重复副本的断言，并补同路径改名与双端升级结果。
 
 ## Comments
+
+- Linux Dot，`e2e_single_file_renamed_upgrade_rollback_and_retry` 在持久化处注入 SQLite 失败，修复前重读共享目录中的 `jg.exe` 得到 NotFound；修复后原对象可恢复，重试成功并保留实例、递增世代。另测已单独绑定的外部原位 EXE、ZIP 更新，拒绝未绑定、同内容换对象、依赖新增、重名、大小写碰撞和安装器。命令及结果见 04 同批 10 项。
+- 执行前记录旧凭据及恢复位置；同卷暂存和无覆盖分步重命名，两步之间崩溃需查日志核对，未声明无间隙的原子交换。未实测真实占用、断电、原生 Windows/macOS 及所有清理故障点；仍需按平台矩阵补验。

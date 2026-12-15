@@ -32,9 +32,18 @@ futures-util.workspace = true
 thiserror.workspace = true
 minisign-verify = "0.2"
 
+object = { version = "0.40.0", default-features = false, features = ["read", "std"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+[[bin]]
+name = "yezi-deb-guard"
+path = "src/installer/deb/guard.rs"
+
 [dev-dependencies]
 yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
-tempfile.workspace = true
 tokio = { version = "1", features = ["net"] }
 # 测试内生成 minisign 密钥对与签名（0.10.1 在 patch 版改动了 generate_unencrypted_keypair 签名）。
 minisign = "=0.10.0"
@@ -43,4 +52,4 @@ base64 = "0.22"
 [target."cfg(windows)".dependencies]
 winreg = { workspace = true, features = ["transactions"] }
 windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }

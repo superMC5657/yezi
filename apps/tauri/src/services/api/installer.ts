@@ -41,6 +41,7 @@ export async function installApp(
   allowUnverified?: boolean,
   mode?: InstallMode,
   approval?: string,
+  singleFileName?: string,
 ): Promise<InstalledApp> {
   try {
     return await withAttempt(appId, (attemptId) => tauriInvoke<InstalledApp>(CMD.installApp, {
@@ -48,6 +49,7 @@ export async function installApp(
       appId,
       assetName: assetName || null,
       customInstallDir: customInstallDir || null,
+      ...(singleFileName !== undefined ? { singleFileName } : {}),
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
@@ -152,26 +154,69 @@ export async function openFolder(path: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.openFolder, { path });
 }
 
+export interface UninstallCandidate {
+  id: number;
+  kind: 'file' | 'directory' | 'registry';
+  evidence: 'verified' | 'possible' | 'conflict' | 'blocked';
+  target: string;
+  reason: string;
+  size_bytes: number | null;
+  can_clean: boolean;
+  can_open: boolean;
+}
+
 export type UninstallOutcome =
   | { kind: 'cancelled' }
-  | { kind: 'confirm_deb'; package: string; token: string }
-  | { kind: 'done'; token: string; items: string[]; read_only?: string[]; warning: string | null };
+  | { kind: 'needs_review'; message: string }
+  | { kind: 'confirm'; app_id: string; name: string; version: string; source: string; target: string;
+      package: string | null; token: string; purge: boolean }
+  | { kind: 'done'; token: string; items: string[]; candidates: UninstallCandidate[];
+      read_only?: string[]; warning: string | null };
 
 export interface UninstallHistory {
   id: string;
   app_id: string;
+  installation_id: string | null;
+  can_restore: boolean;
+  can_delete: boolean;
+  can_rescan: boolean;
   name: string;
+  version: string | null;
   target: string;
   created: number;
-  status: 'scan' | 'exported' | 'removed' | 'restored';
+  status: 'scan' | 'exported' | 'removed' | 'restored' | 'corrupt' | 'quarantined'
+    | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
   backup: string | null;
+  size_bytes: number | null;
 }
-export async function uninstallHistory(): Promise<UninstallHistory[]> {
-  return tauriInvoke<UninstallHistory[]>(CMD.uninstallHistory);
+export async function uninstallHistory(offset: number, count: number): Promise<UninstallHistory[]> {
+  return tauriInvoke<UninstallHistory[]>(CMD.uninstallHistory, { offset, count });
 }
-export async function restoreRegistryBackup(id: string): Promise<void> {
-  return tauriInvoke<void>(CMD.restoreRegistryBackup, { id });
+
+export type LifecycleAction = 'restore' | 'delete_backup' | 'bind_file' | 'allow_removal'
+  | 'revoke_removal' | 'path_add' | 'path_remove';
+export interface ActionPreview {
+  token: string;
+  target: string;
+  detail: string;
 }
+
+export async function previewAction(id: string, action: LifecycleAction): Promise<ActionPreview> {
+  return tauriInvoke<ActionPreview>(CMD.previewAction, { id, action });
+}
+export async function applyAction(token: string): Promise<void> {
+  return tauriInvoke<void>(CMD.applyAction, { token });
+}
+export async function launchTerminal(appId: string, workDir?: string): Promise<void> {
+  return tauriInvoke<void>(CMD.launchTerminal, { appId, workDir });
+}
+export async function previewSingleFile(dir: string, fileName: string): Promise<string> {
+  return tauriInvoke<string>(CMD.previewSingleFile, { dir, fileName });
+}
+export async function revokeReview(token: string): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.revokeReview, { token });
+}
+
 export async function rescanLeftovers(id: string): Promise<Extract<UninstallOutcome, { kind: 'done' }>> {
   return tauriInvoke<Extract<UninstallOutcome, { kind: 'done' }>>(CMD.rescanLeftovers, { id });
 }
@@ -182,8 +227,21 @@ export interface CleanupReport {
   backups: string[];
 }
 
-export async function uninstallApp(appId: string, token?: string, purge = false): Promise<UninstallOutcome> {
+export async function previewUninstall(appId: string, purge = false): Promise<Extract<UninstallOutcome, { kind: 'confirm' }>> {
+  const plan = await tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, purge });
+  if (plan.kind !== 'confirm' || !plan.token || plan.purge !== purge || normalizeId(plan.app_id) !== normalizeId(appId)) {
+    if ((plan.kind === 'confirm' || plan.kind === 'done') && plan.token) await revokeReview(plan.token);
+    throw new Error('Invalid uninstall preview');
+  }
+  return plan;
+}
+
+export async function uninstallApp(appId: string, token: string, purge: boolean): Promise<UninstallOutcome> {
   return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, token, purge });
+}
+
+export async function openLeftoverDirectory(token: string, id: number): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.openLeftoverDirectory, { token, id });
 }
 
 export async function cleanLeftovers(token: string, selected: number[]): Promise<CleanupReport> {

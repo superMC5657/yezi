@@ -201,6 +201,7 @@ describe('SettingsView custom catalog source confirm', () => {
     expect(screen.getByText('外观')).toBeTruthy();
     expect(screen.getByText('更新与规则')).toBeTruthy();
     expect(screen.getByText('存储与安装')).toBeTruthy();
+    expect(screen.getByText('卸载记录与备份')).toBeTruthy();
     expect(screen.getByText('网络')).toBeTruthy();
     expect(screen.getByText('用户画像')).toBeTruthy();
     expect(screen.getByText('数据与备份')).toBeTruthy();

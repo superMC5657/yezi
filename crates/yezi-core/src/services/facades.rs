@@ -417,16 +417,43 @@ impl InstallerFacade {
         super::uninstall_reviewed(&self.state, app_id.to_string(), token, purge).await
     }
 
+    pub fn revoke_review(&self, token: String) -> bool {
+        super::revoke_review(&self.state, token)
+    }
+
+    pub fn uninstall_history_page(
+        &self,
+        offset: u32,
+        count: u32,
+    ) -> AppResult<Vec<super::UninstallHistory>> {
+        super::uninstall_history_page(&self.state, offset, count)
+    }
+
     pub fn uninstall_history(&self) -> AppResult<Vec<super::UninstallHistory>> {
         super::uninstall_history(&self.state)
+    }
+    pub fn open_leftover_directory(&self, token: &str, id: usize) -> AppResult<bool> {
+        super::open_leftover_directory(&self.state, token.into(), id)
     }
     pub async fn rescan_leftovers(&self, id: String) -> AppResult<super::UninstallOutcome> {
         super::rescan_leftovers(&self.state, id).await
     }
-    pub async fn restore_registry_backup(&self, id: String) -> AppResult<()> {
-        super::restore_registry_backup(&self.state, id).await
+    pub fn preview_single_file(&self, dir: String, file_name: String) -> AppResult<String> {
+        super::preview_single_file(dir, file_name)
     }
-
+    pub async fn preview_action(
+        &self,
+        id: String,
+        action: super::LifecycleAction,
+    ) -> AppResult<super::ActionPreview> {
+        super::preview_action(&self.state, id, action).await
+    }
+    pub async fn apply_action(&self, token: String) -> AppResult<()> {
+        super::apply_action(&self.state, token).await
+    }
+    pub async fn launch_terminal(&self, app_id: &str, work_dir: Option<String>) -> AppResult<()> {
+        super::launch_terminal(&self.state, app_id.into(), work_dir).await
+    }
     pub async fn clean_leftovers(
         &self,
         token: String,

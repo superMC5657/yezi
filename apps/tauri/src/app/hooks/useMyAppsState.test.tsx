@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(async () => []),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   installApp: vi.fn(),
-  uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, items: [], warning: null, token: '' })),
+  uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' })),
   checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   listen: vi.fn(async () => () => {}),
   hydrateCardsByIds: vi.fn(async () => ({ byId: new Map() })),
@@ -28,6 +28,10 @@ vi.mock('../../services/api', async () => {
     getUpdateRules: mocks.getUpdateRules,
     getCachedUpdates: mocks.getCachedUpdates,
     installApp: mocks.installApp,
+    previewUninstall: async (id: string) => ({
+      kind: 'confirm', token: 'ticket', name: 'win', version: '1', source: 'installer',
+      target: 'win.exe', package: null, purge: false, app_id: id,
+    }),
     uninstallApp: mocks.uninstallApp,
     checkForUpdates: mocks.checkForUpdates,
     onUpdateItemFound: mocks.listen,
@@ -154,9 +158,11 @@ describe('useMyAppsState：卸载与更新项同域', () => {
     await waitFor(() => expect(result.current.updates).toHaveLength(2));
     await waitFor(() => expect(result.current.installedApps).toHaveLength(2));
 
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
     await act(async () => {
-      await result.current.handleUninstallApp('ACME/Win');
+      await result.current.requestUninstallPreview('ACME/Win');
     });
+    await act(async () => result.current.confirmUninstall());
     expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
     expect(result.current.updates.map((u) => u.app_id)).toEqual(['acme/mac']);
     expect(result.current.updatableInstalledCount).toBe(1);
@@ -348,14 +354,16 @@ describe('本地盘点优先', () => {
     const { result } = renderMyApps('installed');
     await waitFor(() => expect(result.current.installedApps).toHaveLength(2));
     mocks.uninstallApp.mockResolvedValueOnce({ kind: 'cancelled' });
-    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    await act(async () => { await result.current.requestUninstallPreview('acme/win'); });
+    await act(async () => result.current.confirmUninstall());
     expect(result.current.installedApps).toHaveLength(2);
     let finish!: (apps: InstalledApp[]) => void;
     mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     let pending!: Promise<boolean>;
     act(() => { pending = result.current.loadInstalledApps(); });
-    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    await act(async () => { await result.current.requestUninstallPreview('acme/win'); });
     mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
+    await act(async () => result.current.confirmUninstall());
     await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
     expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
     mocks.getInstalledApps.mockResolvedValueOnce([]);
@@ -372,10 +380,12 @@ describe('本地盘点优先', () => {
     mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     let pending!: Promise<void>;
     act(() => { pending = result.current.checkUpdatesAndRefresh(); });
-    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
-    expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
-    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    // The post-operation read sees both removals while the earlier scan still waits.
     mocks.getInstalledApps.mockResolvedValueOnce([]);
+    await act(async () => { await result.current.requestUninstallPreview('acme/win'); });
+    await act(async () => result.current.confirmUninstall());
+    expect(result.current.installedApps).toEqual([]);
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
     await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
     expect(mocks.getInstalledApps).toHaveBeenCalledTimes(3);
     expect(result.current.installedApps).toEqual([]);

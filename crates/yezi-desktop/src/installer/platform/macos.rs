@@ -3,9 +3,7 @@
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
 use crate::installer::inplace::preflight_parent_writable;
-use crate::installer::portable::{
-    atomic_swap_dir_with, sibling_temp_dir, unpack_archive_to_staging, StagingDirGuard,
-};
+use crate::installer::portable::unpack_archive_to_staging;
 use crate::installer::AssetKind;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct InstalledBundleResult {
     pub bundle_path: PathBuf,
     pub detected_version: Option<String>,
+    pub backup: Option<PathBuf>,
+    pub proof: Option<String>,
 }
 
 /// 选择 macOS 首次安装应用目录：`/Applications` 可写优先，否则自动降级并创建 `~/Applications`。
@@ -21,7 +21,7 @@ pub fn choose_fresh_macos_apps_dir(sys_apps: &Path, user_apps: &Path) -> PathBuf
     if preflight_parent_writable(sys_apps).is_ok() {
         return sys_apps.to_path_buf();
     }
-    let _ = std::fs::create_dir_all(user_apps);
+    let _ = crate::installer::single_file::ensure_dir(user_apps);
     user_apps.to_path_buf()
 }
 
@@ -183,42 +183,78 @@ impl Drop for DmgMountGuard {
     }
 }
 
+/// Only the install engine can supply the original DB-bound bundle identity.
+#[derive(Default)]
+pub(in crate::installer) struct Placement {
+    pub app_id: String,
+    pub journal: crate::installer::review::Previous,
+    pub old: Option<(yezi_model::models::InstalledApp, String)>,
+}
+
 async fn stage_and_swap_app_bundle<F, Fut>(
     src_app: &Path,
     apps_dir: &Path,
     app_name: &std::ffi::OsStr,
+    placement: Placement,
     copy_fn: F,
-) -> Result<(), String>
+) -> Result<(Option<PathBuf>, Option<String>), String>
 where
     F: FnOnce(PathBuf, PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
     let dest_app = apps_dir.join(app_name);
-    let staging_app = sibling_temp_dir(&dest_app, "stage")?;
-
-    if let Err(copy_err) = copy_fn(src_app.to_path_buf(), staging_app.clone()).await {
-        let cleanup_path = staging_app.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if cleanup_path.exists() {
-                let _ = std::fs::remove_dir_all(&cleanup_path);
-            }
-        })
-        .await;
-        return Err(copy_err);
+    if dest_app.parent() != Some(apps_dir)
+        || !dest_app
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        return Err("无效应用包目标".into());
     }
-
-    let staging_for_swap = staging_app.clone();
-    tokio::task::spawn_blocking(move || {
-        let res = atomic_swap_dir_with(&staging_for_swap, &dest_app, |from, to| {
-            std::fs::rename(from, to)
-        });
-        if res.is_err() && staging_for_swap.exists() {
-            let _ = std::fs::remove_dir_all(&staging_for_swap);
+    if let Some((app, _)) = &placement.old {
+        if app.app_id != placement.app_id || Path::new(&app.install_path) != dest_app {
+            return Err("升级包的原安装位置或名称不同，未替换原应用".into());
         }
-        res
+    }
+    let guard = crate::installer::coordination::current_guard();
+    if let Some(guard) = guard.as_ref() {
+        guard.lock_path(&dest_app)?;
+        guard.invalidate()?;
+    } else if !placement.app_id.is_empty() {
+        return Err("缺少应用安装锁".into());
+    }
+    let stage = crate::installer::protected::private_builder()
+        .prefix(".yezi-stage-")
+        .tempdir_in(apps_dir)
+        .map_err(|e| e.to_string())?;
+    let staged = stage.path().join(app_name);
+    copy_fn(src_app.to_owned(), staged.clone()).await?;
+    tokio::task::spawn_blocking(move || {
+        let _hold = (guard, stage);
+        #[cfg(unix)]
+        {
+            let update = placement
+                .old
+                .as_ref()
+                .map(|(app, proof)| (app, proof.as_str()));
+            crate::installer::bundle::publish(
+                &staged,
+                &dest_app,
+                update,
+                &placement.app_id,
+                &placement.journal,
+            )
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            // Only compiled for cross-platform fixture tests, never for a native macOS installation.
+            crate::installer::portable::move_directory_without_replacement(&staged, &dest_app)
+                .map_err(|e| e.to_string())?;
+            Ok((None, None))
+        }
     })
     .await
-    .map_err(|e| format!("原子替换应用线程异常: {}", e))?
+    .map_err(|e| e.to_string())?
 }
 
 fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
@@ -255,31 +291,14 @@ fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cleanup_renamed_old_bundle(dest_bundle: &Path, existing_bundle: Option<&Path>) {
-    let Some(old) = existing_bundle else {
-        return;
-    };
-    if old != dest_bundle
-        && old.parent() == dest_bundle.parent()
-        && old
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-        && old.is_dir()
-    {
-        let _ = std::fs::remove_dir_all(old);
-    }
-}
-
 /// 若归档顶层包含 `.app` 包，则解包并原子安装/替换到指定父目录；未包含 `.app` 时返回 `Ok(None)` 以便调用方回退便携目录安装。
-pub async fn try_install_app_archive_into(
+pub(in crate::installer) async fn try_install_app_archive_into(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_parent_dir: &Path,
-    existing_bundle: Option<&Path>,
+    placement: Placement,
 ) -> Result<Option<InstalledBundleResult>, String> {
-    let unpack_dir = sibling_temp_dir(&std::env::temp_dir().join("yezi-mac-archive"), "stage")?;
-    let unpack_guard = StagingDirGuard::new(unpack_dir);
+    let unpack_guard = tempfile::tempdir().map_err(|e| e.to_string())?;
     let archive_owned = archive_path.to_path_buf();
     let kind_owned = archive_kind.clone();
     let unpack_path = unpack_guard.path().to_path_buf();
@@ -298,19 +317,14 @@ pub async fn try_install_app_archive_into(
         .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
         .to_os_string();
 
-    std::fs::create_dir_all(target_parent_dir).map_err(|e| {
-        format!(
-            "创建 macOS 应用目录失败 ({}): {}",
-            target_parent_dir.display(),
-            e
-        )
-    })?;
+    crate::installer::single_file::ensure_dir(target_parent_dir)?;
     preflight_parent_writable(target_parent_dir)?;
 
-    stage_and_swap_app_bundle(
+    let (backup, proof) = stage_and_swap_app_bundle(
         &src_app,
         target_parent_dir,
         &app_name,
+        placement,
         |src, dst| async move {
             tokio::task::spawn_blocking(move || copy_dir_recursive_sync(&src, &dst))
                 .await
@@ -320,36 +334,32 @@ pub async fn try_install_app_archive_into(
     .await?;
 
     let dest_bundle = target_parent_dir.join(&app_name);
-    cleanup_renamed_old_bundle(&dest_bundle, existing_bundle);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(Some(InstalledBundleResult {
         bundle_path: dest_bundle,
+        backup,
+        proof,
         detected_version,
     }))
 }
 
 /// 从 `.app.zip` / `.app.tar.*` 解包并原子安装/替换 `.app` 包到指定父目录（跨平台可单测）。
-pub async fn install_app_archive_into(
+pub(in crate::installer) async fn install_app_archive_into(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_parent_dir: &Path,
-    existing_bundle: Option<&Path>,
+    placement: Placement,
 ) -> Result<InstalledBundleResult, String> {
-    try_install_app_archive_into(
-        archive_path,
-        archive_kind,
-        target_parent_dir,
-        existing_bundle,
-    )
-    .await?
-    .ok_or_else(|| "归档内未发现有效的 .app 应用程序包".to_string())
+    try_install_app_archive_into(archive_path, archive_kind, target_parent_dir, placement)
+        .await?
+        .ok_or_else(|| "归档内未发现有效的 .app 应用程序包".to_string())
 }
 
 /// macOS DMG 安装体（新装优先 `/Applications`，无权自动降级 `~/Applications`）。
 #[cfg(target_os = "macos")]
 pub async fn install_dmg(installer_path: &Path) -> Result<InstallOutcome, String> {
-    let res = install_dmg_into(installer_path, None, None).await?;
+    let res = install_dmg_into(installer_path, None, Placement::default()).await?;
     Ok(InstallOutcome::Installed(format!(
         "已成功解包并安装至 {}",
         res.bundle_path.display()
@@ -358,10 +368,10 @@ pub async fn install_dmg(installer_path: &Path) -> Result<InstallOutcome, String
 
 /// macOS DMG 目标感知安装/原地替换。
 #[cfg(target_os = "macos")]
-pub async fn install_dmg_into(
+pub(in crate::installer) async fn install_dmg_into(
     installer_path: &Path,
     target_parent_dir: Option<&Path>,
-    existing_bundle: Option<&Path>,
+    placement: Placement,
 ) -> Result<InstalledBundleResult, String> {
     let attach_argv = dmg_attach_argv(installer_path);
     let (attach_prog, attach_args) = attach_argv
@@ -405,12 +415,12 @@ pub async fn install_dmg_into(
 
     let dest_parent = match target_parent_dir {
         Some(dir) => {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("创建目标应用目录失败 ({}): {}", dir.display(), e))?;
+            crate::installer::single_file::ensure_dir(dir)?;
             dir.to_path_buf()
         }
         None => default_fresh_macos_apps_dir(),
     };
+    crate::installer::single_file::checked_dir(&dest_parent)?;
     preflight_parent_writable(&dest_parent)?;
 
     let app_name_for_err = app_name.to_string_lossy().to_string();
@@ -419,6 +429,7 @@ pub async fn install_dmg_into(
         &target_app,
         &dest_parent,
         &app_name,
+        placement,
         |src, dst| async move {
             let copy_argv = dmg_copy_argv(&src, &dst);
             let cp_status = super::run_argv(&copy_argv)
@@ -437,14 +448,15 @@ pub async fn install_dmg_into(
     .await;
 
     mount.detach().await;
-    install_res?;
+    let (backup, proof) = install_res?;
 
     let dest_bundle = dest_parent.join(&app_name);
-    cleanup_renamed_old_bundle(&dest_bundle, existing_bundle);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(InstalledBundleResult {
         bundle_path: dest_bundle,
+        backup,
+        proof,
         detected_version,
     })
 }
@@ -512,7 +524,7 @@ mod app_bundle_tests {
     }
 
     #[tokio::test]
-    async fn install_app_archive_into_swaps_existing_bundle_and_reads_plist_version() {
+    async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = tempfile::tempdir().unwrap();
         let user_apps = dir.path().join("UserApps");
         let v1_app = user_apps.join("Foo.app");
@@ -537,15 +549,26 @@ mod app_bundle_tests {
             zw.finish().unwrap();
         }
 
-        let res = install_app_archive_into(
+        assert!(install_app_archive_into(
             &archive_path,
             &AssetKind::PortableZip,
             &user_apps,
-            Some(&v1_app),
+            super::Placement::default()
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(v1_app.join("Contents/old")).unwrap(), b"v1");
+        let fresh = dir.path().join("FreshApps");
+        let res = install_app_archive_into(
+            &archive_path,
+            &AssetKind::PortableZip,
+            &fresh,
+            super::Placement::default(),
         )
         .await
         .unwrap();
 
+        let v1_app = fresh.join("Foo.app");
         assert_eq!(res.bundle_path, v1_app);
         assert_eq!(res.detected_version.as_deref(), Some("2.4.1"));
         assert!(!v1_app.join("Contents").join("old").exists());
@@ -603,6 +626,7 @@ mod app_bundle_tests {
             &src_app,
             apps.path(),
             std::ffi::OsStr::new("MyApp.app"),
+            super::Placement::default(),
             |_src, dst| async move {
                 std::fs::create_dir_all(&dst).unwrap();
                 std::fs::write(dst.join("partial"), b"half").unwrap();
@@ -626,7 +650,7 @@ mod app_bundle_tests {
     }
 
     #[tokio::test]
-    async fn dmg_upgrade_success_atomically_replaces_v1_without_leftover_dirs() {
+    async fn dmg_copy_cannot_replace_an_unbound_application() {
         let apps = tempfile::tempdir().unwrap();
         let src = tempfile::tempdir().unwrap();
         let src_app = src.path().join("MyApp.app");
@@ -641,6 +665,7 @@ mod app_bundle_tests {
             &src_app,
             apps.path(),
             std::ffi::OsStr::new("MyApp.app"),
+            super::Placement::default(),
             |_src, dst| async move {
                 std::fs::create_dir_all(dst.join("Contents")).unwrap();
                 std::fs::write(dst.join("Contents").join("version"), b"v2.0.0").unwrap();
@@ -648,13 +673,16 @@ mod app_bundle_tests {
             },
         )
         .await
-        .unwrap();
+        .expect_err("unbound old application must remain");
 
         assert_eq!(
             std::fs::read(dest_app.join("Contents").join("version")).unwrap(),
-            b"v2.0.0"
+            b"v1.0.0"
         );
-        assert!(!dest_app.join("Contents").join("old_only").exists());
+        assert_eq!(
+            std::fs::read(dest_app.join("Contents/old_only")).unwrap(),
+            b"old"
+        );
         let entries: Vec<_> = std::fs::read_dir(apps.path())
             .unwrap()
             .flatten()

@@ -1,14 +1,18 @@
 #![cfg(any(target_os = "linux", test))]
 
+#[cfg(target_os = "linux")]
 use super::InstallOutcome;
 use std::path::Path;
 
 /// Linux 提权安装 argv 纯函数（供单测直调锁定真实实现）。
 pub fn deb_install_argv(path: &Path) -> Vec<String> {
     vec![
-        "pkexec".to_string(),
-        "dpkg".to_string(),
+        "/usr/bin/pkexec".to_string(),
+        "/usr/bin/dpkg".to_string(),
+        "--root=/".to_string(),
+        "--admindir=/var/lib/dpkg".to_string(),
         "-i".to_string(),
+        "--".to_string(),
         path.to_string_lossy().to_string(),
     ]
 }
@@ -25,20 +29,31 @@ pub fn rpm_install_argv(path: &Path) -> Vec<String> {
 
 /// `dpkg -L <pkg>` 查询 argv 纯函数。
 pub fn dpkg_list_argv(pkg: &str) -> Vec<String> {
-    vec!["dpkg".to_string(), "-L".to_string(), pkg.trim().to_string()]
+    vec![
+        "/usr/bin/dpkg-query".to_string(),
+        "-L".to_string(),
+        "--".to_string(),
+        pkg.trim().to_string(),
+    ]
 }
 
 /// `rpm -ql <pkg>` 查询 argv 纯函数。
 pub fn rpm_list_argv(pkg: &str) -> Vec<String> {
-    vec!["rpm".to_string(), "-ql".to_string(), pkg.trim().to_string()]
+    vec![
+        "/usr/bin/rpm".to_string(),
+        "-ql".to_string(),
+        "--".to_string(),
+        pkg.trim().to_string(),
+    ]
 }
 
 /// `dpkg-query -W -f=${Version} <pkg>` 版本查询 argv 纯函数。
 pub fn dpkg_query_version_argv(pkg: &str) -> Vec<String> {
     vec![
-        "dpkg-query".to_string(),
+        "/usr/bin/dpkg-query".to_string(),
         "-W".to_string(),
         "-f=${Version}".to_string(),
+        "--".to_string(),
         pkg.trim().to_string(),
     ]
 }
@@ -46,10 +61,11 @@ pub fn dpkg_query_version_argv(pkg: &str) -> Vec<String> {
 /// `rpm -q --qf %{VERSION} <pkg>` 版本查询 argv 纯函数。
 pub fn rpm_query_version_argv(pkg: &str) -> Vec<String> {
     vec![
-        "rpm".to_string(),
+        "/usr/bin/rpm".to_string(),
         "-q".to_string(),
         "--qf".to_string(),
         "%{VERSION}".to_string(),
+        "--".to_string(),
         pkg.trim().to_string(),
     ]
 }
@@ -68,11 +84,12 @@ fn resolve_via_pkg_manager(
             }
             let argv = list_argv(p);
             let (prog, args) = argv.split_first()?;
-            let output = std::process::Command::new(prog).args(args).output().ok()?;
-            if !output.status.success() {
+            let Some(text) = super::super::deb::package_query(
+                prog,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ) else {
                 continue;
-            }
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            };
             if let Some(found) =
                 yezi_scanner::AppScanner::pick_and_canonicalize_package_path(&text, candidates)
             {
@@ -115,13 +132,13 @@ fn query_pkg_version(
             }
             let argv = ver_argv(p);
             let (prog, args) = argv.split_first()?;
-            let Ok(output) = std::process::Command::new(prog).args(args).output() else {
+            let Some(output) = super::super::deb::package_query(
+                prog,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ) else {
                 continue;
             };
-            if !output.status.success() {
-                continue;
-            }
-            let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let ver = output.trim().to_string();
             if !ver.is_empty() {
                 return Some(ver);
             }
@@ -143,50 +160,53 @@ pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String>
     query_pkg_version(package_names, rpm_query_version_argv)
 }
 
-/// 按落盘路径反查所属系统包类型（`deb` / `rpm`）与清理后的静态版本。
+#[cfg(target_os = "linux")]
+type PackageOwner = Option<Option<(crate::installer::AssetKind, Option<String>)>>;
+
+#[cfg(target_os = "linux")]
+fn package_owner(
+    path: &str,
+    probe: impl Fn(&str, super::super::deb::Manager) -> super::super::deb::Ownership,
+    deb_version: impl Fn(&str) -> Option<String>,
+) -> PackageOwner {
+    use super::super::deb::{Manager, Ownership::*};
+    use crate::installer::AssetKind;
+    let clean = path.trim().trim_matches('"');
+    let deb = probe(clean, Manager::Deb);
+    let rpm = probe(clean, Manager::Rpm);
+    let (kind, version) = match (deb, rpm) {
+        (Unowned, Unowned) => return None,
+        (Owned(name), Unowned) => (AssetKind::Deb, deb_version(&name)),
+        (Unowned, Owned(version)) => (AssetKind::Rpm, Some(version)),
+        _ => return Some(None),
+    };
+    Some(Some((
+        kind,
+        version.map(|v| yezi_scanner::linux::clean_distro_package_version(&v)),
+    )))
+}
+
+/// Only a completed, negative search permits the external single-file route.
+#[cfg(target_os = "linux")]
+pub fn probe_package_owner_by_path(path: &str) -> Option<Option<crate::installer::AssetKind>> {
+    package_owner(path, super::super::deb::package_ownership, |_| None)
+        .map(|owner| owner.map(|(kind, _)| kind))
+}
+
+/// Package version for display, not removal authority.
 pub fn resolve_package_owner_by_path(
-    install_path: &str,
+    path: &str,
 ) -> Option<(crate::installer::AssetKind, Option<String>)> {
     #[cfg(target_os = "linux")]
     {
-        let clean = install_path.trim().trim_matches('"');
-        if clean.is_empty() {
-            return None;
-        }
-        if let Ok(search) = std::process::Command::new("dpkg-query")
-            .args(["-S", clean])
-            .output()
-        {
-            if search.status.success() {
-                let owners = yezi_scanner::linux::parse_dpkg_search_output(
-                    &String::from_utf8_lossy(&search.stdout),
-                );
-                if let Some(pkg) = owners.get(clean).or_else(|| owners.values().next()) {
-                    let ver = resolve_deb_installed_version(std::slice::from_ref(pkg))
-                        .map(|v| yezi_scanner::linux::clean_distro_package_version(&v));
-                    return Some((crate::installer::AssetKind::Deb, ver));
-                }
-            }
-        }
-        if let Ok(rpm_out) = std::process::Command::new("rpm")
-            .args(["-qf", "--qf", "%{VERSION}\n", clean])
-            .output()
-        {
-            if rpm_out.status.success() {
-                let ver = String::from_utf8_lossy(&rpm_out.stdout)
-                    .lines()
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.contains(' '))
-                    .map(yezi_scanner::linux::clean_distro_package_version);
-                return Some((crate::installer::AssetKind::Rpm, ver));
-            }
-        }
-        None
+        package_owner(path, super::super::deb::package_ownership, |name| {
+            resolve_deb_installed_version(&[name.to_owned()])
+        })
+        .flatten()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = install_path;
+        let _ = path;
         None
     }
 }
@@ -205,29 +225,177 @@ pub fn appimage_launch_argv(path: &Path) -> Vec<String> {
     vec![path.to_string_lossy().to_string()]
 }
 
-/// Linux AppImage 托管安装与原地原子替换（绝不在安装/更新过程中阻塞运行 AppImage）。
-pub fn install_appimage_into(
-    downloaded_path: &Path,
-    target_file: &Path,
-    is_upgrade: bool,
-) -> Result<InstallOutcome, String> {
-    if !downloaded_path.is_file() {
-        return Err(format!(
-            "AppImage 文件不存在: {}",
-            downloaded_path.display()
-        ));
+/// Place a downloaded AppImage without touching any unbound target. Keep the
+/// previous object until the caller has durably recorded the result.
+#[cfg(target_os = "linux")]
+pub(in crate::installer) fn place_appimage(
+    src: &Path,
+    dst: &Path,
+    expected: Option<&str>,
+    sha256: &str,
+    journal: &crate::installer::review::Previous,
+) -> Result<(String, Option<std::path::PathBuf>), String> {
+    use crate::installer::{protected::relocate, single_file};
+    use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs::{self, File},
+        io::{self, Read, Seek, Write},
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        path::Component,
+    };
+
+    let failure = |e: io::Error| e.to_string();
+    if sha256.len() != 64
+        || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !dst.is_absolute()
+        || dst
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("appimage"))
+        || !dst
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(single_file::safe_component)
+    {
+        return Err("AppImage 目标或校验值无效".into());
     }
-    if !is_upgrade {
-        if let Some(parent) = target_file.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建 AppImage 安装目录失败 ({}): {}", parent.display(), e))?;
+    let parent = dst.parent().ok_or("缺少 AppImage 目标目录")?;
+    let check_target = || match expected {
+        Some(proof) if single_file::proof(dst).as_deref() == Ok(proof) => Ok(()),
+        Some(_) => Err("原 AppImage 文件不匹配或已变化".to_owned()),
+        None if dst
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        None => Err("AppImage 目标已存在或无法核实，未替换".into()),
+    };
+    check_target()?;
+    let mut input = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(src)
+        .map_err(failure)?;
+    let meta = input.metadata().map_err(failure)?;
+    if !meta.is_file() {
+        return Err("AppImage 下载不是普通文件".into());
+    }
+    let mut header = [0u8; 64];
+    input.read_exact(&mut header).map_err(failure)?;
+    let kind = match header[5] {
+        1 => u16::from_le_bytes([header[16], header[17]]),
+        2 => u16::from_be_bytes([header[16], header[17]]),
+        _ => 0,
+    };
+    if &header[..4] != b"\x7fELF"
+        || !matches!(header[4], 1 | 2)
+        || header[6] != 1
+        || &header[8..10] != b"AI"
+        || !matches!(header[10], 1 | 2)
+        || !matches!(kind, 2 | 3)
+    {
+        return Err("下载文件缺少有效的 AppImage 可执行文件头".into());
+    }
+    input.rewind().map_err(failure)?;
+
+    // Check the path using Linux directory handles. Never create directories
+    // through links or under a target that cannot be proved safe.
+    let ancestor = parent
+        .ancestors()
+        .find(|p| p.symlink_metadata().is_ok())
+        .ok_or("没有可用目录")?;
+    if parent.parent().is_none()
+        || yezi_scanner::scan_dirs::is_protected_system_scan_dir(&parent.to_string_lossy())
+        || crate::installer::plan::detect_external_pm(parent, None).is_some()
+        || ["/usr", "/proc", "/dev", "/sys", "/run"]
+            .iter()
+            .any(|p| parent.starts_with(p))
+        || (ancestor != Path::new("/") && single_file::checked_dir(ancestor).is_err())
+    {
+        return Err("AppImage 目录不可信".into());
+    }
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    let mut fd = openat(CWD, "/", flags, Mode::empty()).map_err(|e| e.to_string())?;
+    for component in parent.components() {
+        match component {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                fd = match openat(&fd, name, flags, Mode::empty()) {
+                    Ok(dir) => dir,
+                    Err(e) if e == rustix::io::Errno::NOENT && expected.is_none() => {
+                        mkdirat(&fd, name, Mode::from_raw_mode(0o700))
+                            .map_err(|e| e.to_string())?;
+                        openat(&fd, name, flags, Mode::empty()).map_err(|e| e.to_string())?
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+            }
+            _ => return Err("AppImage 目录包含不安全路径组件".into()),
         }
     }
-    let final_path = crate::installer::inplace::atomic_swap_file(downloaded_path, target_file)?;
-    Ok(InstallOutcome::Installed(format!(
-        "AppImage 已落盘至: {}",
-        final_path.display()
-    )))
+    single_file::checked_dir(parent)?;
+    let stage = crate::installer::protected::private_builder()
+        .prefix(".yezi-appimage-stage-")
+        .tempdir_in(parent)
+        .map_err(failure)?;
+    let staged = stage.path().join("image.AppImage");
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
+        .map_err(failure)?;
+    let mut hash = Sha256::new();
+    let mut data = [0; 65536];
+    let mut input = input.take(meta.len().saturating_add(1));
+    loop {
+        let n = input.read(&mut data).map_err(failure)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&data[..n]);
+        output.write_all(&data[..n]).map_err(failure)?;
+    }
+    if !hex::encode(hash.finalize()).eq_ignore_ascii_case(sha256) {
+        return Err("AppImage 下载内容与校验值不符，未替换".into());
+    }
+    output
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(failure)?;
+    output.sync_all().map_err(failure)?;
+    drop(output);
+
+    let proof = single_file::proof(&staged)?;
+    check_target()?;
+    let backup = if let Some(prior) = expected {
+        let root = crate::installer::protected::private_builder()
+            .prefix(".yezi-appimage-recovery-")
+            .tempdir_in(parent)
+            .map_err(failure)?;
+        let backup = root.path().join("previous.AppImage");
+        journal.prepare(&backup)?;
+        // Keep recovery storage even if relocation reports an uncertain result
+        // after its filesystem write.
+        let _ = root.keep();
+        relocate(dst, &backup, prior)
+            .map_err(|e| format!("无法保全原 AppImage：{e}；恢复位置 {}", backup.display()))?;
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(err) = relocate(&staged, dst, &proof) {
+        if let (Some(backup), Some(prior)) = (&backup, expected) {
+            if let Err(restore) = relocate(backup, dst, prior) {
+                return Err(format!(
+                    "AppImage 提交失败：{err}；恢复失败：{restore}；原件保留在 {}",
+                    backup.display()
+                ));
+            }
+        }
+        return Err(format!("AppImage 提交失败：{err}"));
+    }
+    Ok((proof, backup))
 }
 
 #[cfg(target_os = "linux")]
@@ -236,9 +404,13 @@ async fn run_pkexec_package_installer(
     tool_label: &str,
     pkg_kind: &str,
 ) -> crate::AppResult<InstallOutcome> {
-    let status = super::run_argv(argv)
-        .await
-        .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
+    let status = if tool_label == "dpkg" {
+        let argv = argv.to_vec();
+        super::super::run_blocking(move || super::super::deb::install_status(&argv)).await?
+    } else {
+        super::run_argv(argv).await
+    }
+    .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
     if status.success() {
         Ok(InstallOutcome::Installed(format!(
             "{} 包安装已完成",
@@ -276,45 +448,159 @@ mod tests {
         );
         assert_eq!(
             dpkg_query_version_argv("obsidian"),
-            vec!["dpkg-query", "-W", "-f=${Version}", "obsidian"]
+            vec![
+                "/usr/bin/dpkg-query",
+                "-W",
+                "-f=${Version}",
+                "--",
+                "obsidian"
+            ]
         );
         assert_eq!(
             rpm_query_version_argv("obsidian"),
-            vec!["rpm", "-q", "--qf", "%{VERSION}", "obsidian"]
+            vec!["/usr/bin/rpm", "-q", "--qf", "%{VERSION}", "--", "obsidian"]
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn image(path: &Path, payload: u8) -> String {
+        use sha2::{Digest, Sha256};
+        let mut bytes = [0u8; 65];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[8..11].copy_from_slice(b"AI\x02");
+        bytes[16] = 3;
+        bytes[64] = payload;
+        std::fs::write(path, bytes).unwrap();
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
-    fn install_appimage_into_places_managed_and_updates_exact_path_without_spawning() {
+    fn fresh_appimage_may_not_replace_an_occupied_target() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source.AppImage");
+        let dst = temp.path().join("destination.AppImage");
+        let sha = image(&src, 1);
+        std::fs::write(&dst, b"not our file").unwrap();
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"not our file");
+        std::fs::remove_file(&dst).unwrap();
+        symlink("absent", &dst).unwrap();
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert_eq!(std::fs::read_link(&dst).unwrap(), Path::new("absent"));
+        std::fs::remove_file(&dst).unwrap();
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &"f".repeat(64),
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert!(!dst.exists());
+        let not_image = [0u8; 64];
+        std::fs::write(&src, not_image).unwrap();
+        use sha2::{Digest, Sha256};
+        let invalid_sha = hex::encode(Sha256::digest(not_image));
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &invalid_sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert!(!dst.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn place_appimage_binds_old_object_and_preserves_the_backup() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let src_dl = dir.path().join("Downloads").join("Obsidian-1.7.0.AppImage");
-        std::fs::create_dir_all(src_dl.parent().unwrap()).unwrap();
-        std::fs::write(&src_dl, b"appimage-v1-not-an-elf").unwrap();
+        let src = dir.path().join("Obsidian-1.7.AppImage");
+        let dst = dir.path().join("installed/Obsidian.AppImage");
+        let sha = image(&src, 1);
+        let (proof, backup) = place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture(),
+        )
+        .unwrap();
+        assert!(backup.is_none());
+        let mode = dst.metadata().unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0);
+        let sha2 = image(&src, 2);
+        assert!(place_appimage(
+            &src,
+            &dst,
+            Some("wrong"),
+            &sha2,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&dst).unwrap()[64], 1);
+        let (proof2, backup) = place_appimage(
+            &src,
+            &dst,
+            Some(&proof),
+            &sha2,
+            &crate::installer::review::Previous::fixture(),
+        )
+        .unwrap();
+        assert_ne!(proof2, proof);
+        assert_eq!(std::fs::read(&dst).unwrap()[64], 2);
+        assert_eq!(std::fs::read(backup.unwrap()).unwrap()[64], 1);
+    }
+    #[cfg(target_os = "linux")]
+    use crate::installer::{
+        deb::{Manager, Ownership, Ownership::*},
+        AssetKind,
+    };
 
-        let managed = dir
-            .path()
-            .join("yezi-apps")
-            .join("obsidian-obsidian")
-            .join("Obsidian.AppImage");
-        let res = install_appimage_into(&src_dl, &managed, false).unwrap();
-        assert!(matches!(res, InstallOutcome::Installed(_)));
-        assert_eq!(std::fs::read(&managed).unwrap(), b"appimage-v1-not-an-elf");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&managed).unwrap().permissions().mode();
-            assert_ne!(mode & 0o111, 0);
-        }
-
-        // 原地更新用户自定义的 ~/Applications/Obsidian-1.7.0.AppImage：保留精确路径与文件名
-        let custom = dir.path().join("UserApps").join("Obsidian-1.7.0.AppImage");
-        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
-        std::fs::write(&custom, b"old-appimage").unwrap();
-
-        let v2_dl = dir.path().join("Downloads").join("Obsidian-1.8.0.AppImage");
-        std::fs::write(&v2_dl, b"new-appimage-v2").unwrap();
-        install_appimage_into(&v2_dl, &custom, true).unwrap();
-        assert_eq!(std::fs::read(&custom).unwrap(), b"new-appimage-v2");
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn package_lookup_errors_and_conflicting_owners_do_not_allow_external_removal() {
+        let lookup = |deb: Ownership, rpm: Ownership| {
+            package_owner(
+                "/opt/fixture",
+                move |_, mgr| match mgr {
+                    Manager::Deb => deb.clone(),
+                    Manager::Rpm => rpm.clone(),
+                },
+                |_| Some("2.1".to_owned()),
+            )
+        };
+        assert_eq!(lookup(Unowned, Unowned), None);
+        assert_eq!(lookup(Unknown, Unowned), Some(None));
+        assert_eq!(lookup(Unowned, Unknown), Some(None));
+        assert_eq!(lookup(Owned("fixture".into()), Unknown), Some(None));
+        assert_eq!(
+            lookup(Owned("fixture".into()), Owned("1.0".into())),
+            Some(None)
+        );
+        assert!(
+            matches!(lookup(Owned("fixture".into()),Unowned),Some(Some((AssetKind::Deb,Some(v)))) if v=="2.1")
+        );
+        assert!(
+            matches!(lookup(Unowned,Owned("1.0".into())),Some(Some((AssetKind::Rpm,Some(v)))) if v=="1.0")
+        );
     }
 }

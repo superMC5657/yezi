@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 11;
+const CURRENT_USER_VERSION: i64 = 12;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -519,6 +519,12 @@ impl Database {
                 8 => self.migrate_v8_to_v9()?,
                 9 => self.migrate_v9_to_v10()?,
                 10 => self.migrate_v10_to_v11()?,
+                11 => {
+                    return self.with_immediate_transaction(|| {
+                        self.conn.execute_batch(include_str!("installer_v12.sql"))?;
+                        self.set_user_version(CURRENT_USER_VERSION)
+                    })
+                }
                 other => {
                     return Err(rusqlite::Error::SqliteFailure(
                         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),

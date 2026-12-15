@@ -1,0 +1,833 @@
+//! A single-file install owns a specific object, not its containing directory.
+use super::{plan, portable};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+fn reason(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub(super) fn safe_component(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    let device = base
+        .strip_prefix("LPT")
+        .or_else(|| base.strip_prefix("COM"))
+        .is_some_and(|n| {
+            n.chars().count() == 1
+                && n.contains([
+                    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
+                ])
+        });
+    !device
+        && !matches!(
+            base.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        )
+        && !name.is_empty()
+        && !name.ends_with([' ', '.'])
+        && name.len() <= 255
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+}
+
+fn trusted_location(dir: &Path) -> Result<(), String> {
+    if !dir.is_absolute()
+        || dir.parent().is_none()
+        || yezi_model::path_utils::is_windows_network_path(&dir.to_string_lossy())
+        || dir
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || yezi_scanner::scan_dirs::is_protected_system_scan_dir(&dir.to_string_lossy())
+        || ["/usr", "/proc", "/dev", "/sys", "/run"]
+            .iter()
+            .any(|p| dir.starts_with(p))
+        || plan::detect_external_pm(dir, None).is_some()
+    {
+        return Err("仅支持本地绝对目录，不能使用包管理器目录".into());
+    }
+    Ok(())
+}
+
+// Validate the destination policy before the first mkdir. Walk without following
+// symlinks, retaining the parent handle until its child is open.
+pub(super) fn ensure_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)?;
+    #[cfg(unix)]
+    {
+        use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+        let mut parent = openat(CWD, "/", flags, Mode::empty()).map_err(reason)?;
+        for component in dir.components() {
+            match component {
+                Component::RootDir => continue,
+                Component::Normal(name) => {
+                    parent = match openat(&parent, name, flags, Mode::empty()) {
+                        Ok(fd) => fd,
+                        Err(rustix::io::Errno::NOENT) => {
+                            mkdirat(&parent, name, Mode::from_raw_mode(0o700)).map_err(reason)?;
+                            openat(&parent, name, flags, Mode::empty()).map_err(reason)?
+                        }
+                        Err(err) => return Err(reason(err)),
+                    };
+                }
+                _ => return Err("安装目录路径无效".into()),
+            }
+        }
+    }
+    #[cfg(windows)]
+    let _pins = super::leftovers::pin_path(dir, true).map_err(reason)?;
+    checked_dir(dir)
+}
+
+pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)?;
+    for p in dir.ancestors() {
+        let m = fs::symlink_metadata(p).map_err(reason)?;
+        if !m.is_dir() {
+            return Err("目录包含链接或非目录组件".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                return Err("目录包含重解析点".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if !safe_component(name)
+        || name.starts_with(['.', '-', ' '])
+        || (cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe"))
+    {
+        Err("请输入安全的单个程序文件名".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Preview a direct placement into an existing user-selected directory. No writes.
+pub fn preview(dir: &str, file_name: &str) -> Result<String, String> {
+    check_name(file_name)?;
+    checked_dir(Path::new(dir))?;
+    let target = Path::new(dir).join(file_name);
+    if plan::detect_external_pm(&target, None).is_some() {
+        return Err("请使用原包管理器".into());
+    }
+    match fs::symlink_metadata(&target) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(target.to_string_lossy().into_owned()),
+        Err(e) => Err(e.to_string()),
+        Ok(_) => Err(format!(
+            "目标 {} 已存在，请更名、选择其他目录或单独纳管",
+            target.display()
+        )),
+    }
+}
+
+fn digest(mut file: impl Read) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash).map_err(reason)?;
+    Ok(hex::encode(hash.finalize()))
+}
+
+/// Stable across a same-volume rename, but not a copy or a change of permissions.
+#[cfg(unix)]
+pub fn proof(path: &Path) -> Result<String, String> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+    checked_dir(path.parent().ok_or("无父目录")?)?;
+    let file = File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(reason)?,
+    );
+    let stamp = |m: &fs::Metadata| {
+        (
+            m.dev(),
+            m.ino(),
+            m.uid(),
+            m.gid(),
+            m.mode(),
+            m.nlink(),
+            m.len(),
+            m.created().ok(),
+            m.modified().ok(),
+        )
+    };
+    let before = file.metadata().map_err(reason)?;
+    if !before.is_file()
+        || before.nlink() != 1
+        || before.mode() & 0o6000 != 0
+        || before.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err("目标不是独立的普通文件".into());
+    }
+    let sha = digest((&file).take(before.len().saturating_add(1)))?;
+    if stamp(&before) != stamp(&fs::symlink_metadata(path).map_err(reason)?) {
+        return Err("文件已变化".into());
+    }
+    serde_json::to_string(&(stamp(&before), sha)).map_err(reason)
+}
+
+#[cfg(windows)]
+pub fn proof(path: &Path) -> Result<String, String> {
+    checked_dir(path.parent().ok_or("无父目录")?)?;
+    super::leftovers::file_proof(path).map_err(reason)
+}
+
+use super::{engine::InstallLockGuard, managed, pe_sniff, AssetKind};
+use std::sync::{Arc, Mutex};
+use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+use yezi_db::Database;
+use yezi_model::models::InstalledApp;
+
+fn system_library(os: DetectedOs, name: &str) -> bool {
+    match os {
+        DetectedOs::Windows => {
+            let name = name.to_ascii_lowercase();
+            matches!(
+                name.as_str(),
+                "advapi32.dll"
+                    | "bcrypt.dll"
+                    | "bcryptprimitives.dll"
+                    | "cabinet.dll"
+                    | "cfgmgr32.dll"
+                    | "comctl32.dll"
+                    | "comdlg32.dll"
+                    | "crypt32.dll"
+                    | "cryptbase.dll"
+                    | "dbghelp.dll"
+                    | "dnsapi.dll"
+                    | "dwmapi.dll"
+                    | "gdi32.dll"
+                    | "imm32.dll"
+                    | "iphlpapi.dll"
+                    | "kernel32.dll"
+                    | "kernelbase.dll"
+                    | "msvcrt.dll"
+                    | "ncrypt.dll"
+                    | "netapi32.dll"
+                    | "normaliz.dll"
+                    | "ntdll.dll"
+                    | "ole32.dll"
+                    | "oleaut32.dll"
+                    | "powrprof.dll"
+                    | "propsys.dll"
+                    | "psapi.dll"
+                    | "rpcrt4.dll"
+                    | "secur32.dll"
+                    | "setupapi.dll"
+                    | "shell32.dll"
+                    | "shlwapi.dll"
+                    | "ucrtbase.dll"
+                    | "user32.dll"
+                    | "userenv.dll"
+                    | "uxtheme.dll"
+                    | "version.dll"
+                    | "winhttp.dll"
+                    | "wininet.dll"
+                    | "winmm.dll"
+                    | "wintrust.dll"
+                    | "ws2_32.dll"
+                    | "wsock32.dll"
+                    | "wtsapi32.dll"
+            ) || (name.starts_with("api-ms-win-")
+                && safe_component(&name)
+                && name.ends_with(".dll"))
+        }
+        DetectedOs::Linux => matches!(
+            name,
+            "libc.so.6"
+                | "libm.so.6"
+                | "libgcc_s.so.1"
+                | "libstdc++.so.6"
+                | "librt.so.1"
+                | "libpthread.so.0"
+                | "libdl.so.2"
+                | "libresolv.so.2"
+                | "libutil.so.1"
+                | "ld-linux-x86-64.so.2"
+                | "ld-linux-aarch64.so.1"
+        ),
+        DetectedOs::MacOS => {
+            (name.starts_with("/usr/lib/") || name.starts_with("/System/Library/Frameworks/"))
+                && !name.contains("/../")
+        }
+        _ => false,
+    }
+}
+
+/// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
+pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, String> {
+    inspect_binary(path, host, false)
+}
+
+/// A full directory may carry private dependencies. The entry itself must
+/// still be a valid executable for this host, not a library or an installer.
+pub(super) fn validate_bundled_binary(path: &Path, host: TargetHost) -> Result<(), String> {
+    inspect_binary(path, host, true).map(|_| ())
+}
+
+fn inspect_binary(path: &Path, host: TargetHost, bundled: bool) -> Result<String, String> {
+    use object::{
+        Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
+        SectionKind,
+    };
+    use DetectedArch as H;
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    let file = File::open(path).map_err(reason)?;
+    if file.metadata().map_err(reason)?.len() > LIMIT {
+        return Err("单文件程序超过静态检查上限".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(reason)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("程序超过上限".into());
+    }
+    let obj =
+        object::File::parse(bytes.as_slice()).map_err(|e| format!("无法识别有效程序：{e}"))?;
+    if !matches!(
+        (host.arch, obj.architecture()),
+        (H::X86_64, A::X86_64)
+            | (H::Aarch64, A::Aarch64)
+            | (H::X86, A::I386)
+            | (H::Riscv64, A::Riscv64)
+            | (H::Ppc64le, A::PowerPc64)
+            | (H::S390x, A::S390x)
+            | (H::Loongarch64, A::LoongArch64)
+    ) || !matches!(
+        (host.os, obj.format()),
+        (DetectedOs::Linux, F::Elf) | (DetectedOs::MacOS, F::MachO) | (DetectedOs::Windows, F::Pe)
+    ) {
+        return Err("程序系统或架构不匹配".into());
+    }
+    if host.os == DetectedOs::Linux
+        && (!matches!(bytes.get(7), Some(0 | 3))
+            || obj.section_by_name(".interp").is_some_and(|section| {
+                let Ok(data) = section.data() else {
+                    return true;
+                };
+                !data.starts_with(b"/lib") || data.windows(3).any(|w| w == b"/..")
+            })
+            || bytes.get(8..11) == Some(b"AI\x02"))
+    {
+        return Err("无法确认 Linux 程序的运行环境".into());
+    }
+    if host.os == DetectedOs::Windows {
+        let check = if bundled {
+            // Inspect the very bytes parsed as the program, including its
+            // overlay. Installers can carry signatures beyond the PE headers.
+            pe_sniff::inspect_exe_bytes(&bytes)
+        } else {
+            pe_sniff::inspect_exe_file(path)
+        };
+        if !check.is_pe
+            || check.has_installer_signature()
+            || !matches!(
+                check.subsystem,
+                pe_sniff::PeSubsystem::Cui | pe_sniff::PeSubsystem::Gui
+            )
+            || !path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+            || (!bundled
+                && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                    yezi_assets::single::has_explicit_installer_keyword(&s.to_ascii_lowercase())
+                }))
+        {
+            return Err("安装器或非应用程序不能作为程序入口".into());
+        }
+        if bundled {
+            let headers_valid = match &obj {
+                object::File::Pe32(pe) => valid_portable_pe(pe, bytes.len(), false),
+                object::File::Pe64(pe) => valid_portable_pe(pe, bytes.len(), true),
+                _ => false,
+            };
+            if !headers_valid {
+                return Err("PE 程序头或入口布局无效".into());
+            }
+        }
+    }
+    let pie = host.os == DetectedOs::Linux
+        && obj.kind() == ObjectKind::Dynamic
+        && obj.section_by_name(".interp").is_some();
+    if !(obj.kind() == ObjectKind::Executable || pie)
+        || obj.entry() == 0
+        || !obj.segments().any(|segment| {
+            let (off, size) = segment.file_range();
+            let base = if obj.format() == F::MachO {
+                off
+            } else {
+                segment.address()
+            };
+            segment.permissions().executable()
+                && obj.entry().checked_sub(base).is_some_and(|n| n < size)
+                && segment.data().is_ok()
+        })
+        || !obj.sections().any(|s| {
+            s.kind() == SectionKind::Text
+                && s.file_range().is_some_and(|(off, size)| {
+                    let start = if obj.format() == F::MachO {
+                        off
+                    } else {
+                        s.address()
+                    };
+                    obj.entry().checked_sub(start).is_some_and(|n| n < size) && s.data().is_ok()
+                })
+        })
+    {
+        return Err("无法确认有效可执行入口".into());
+    }
+    for import in obj.import_libraries().map_err(reason)? {
+        let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
+        if !bundled && !system_library(host.os, name) {
+            return Err("检测到非系统运行依赖，请改用完整目录安装".into());
+        }
+    }
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
+    pe: &object::read::pe::PeFile<'_, Pe>,
+    byte_count: usize,
+    wide: bool,
+) -> bool {
+    use object::{
+        endian::LittleEndian as LE,
+        pe::{IMAGE_FILE_EXECUTABLE_IMAGE, IMAGE_FILE_MACHINE_I386},
+        read::pe::ImageOptionalHeader,
+    };
+    let nt = pe.nt_headers();
+    let opt = nt.optional_header();
+    let coff = nt.file_header();
+    let file_align = opt.file_alignment();
+    let section_align = opt.section_alignment();
+    let headers = opt.size_of_headers();
+    let image = opt.size_of_image();
+    let entry = opt.address_of_entry_point();
+    if !coff
+        .characteristics
+        .get(LE)
+        .contains(IMAGE_FILE_EXECUTABLE_IMAGE)
+        || wide == (coff.machine.get(LE) == IMAGE_FILE_MACHINE_I386)
+        || !file_align.is_power_of_two()
+        || !section_align.is_power_of_two()
+        || section_align < file_align
+        || (section_align < 4096 && section_align != file_align)
+        || (section_align >= 4096 && !(512..=65536).contains(&file_align))
+        || headers == 0
+        || headers as usize > byte_count
+        || !headers.is_multiple_of(file_align)
+        || image < headers
+        || !image.is_multiple_of(section_align)
+        || opt.image_base() == 0
+        || !opt.image_base().is_multiple_of(65536)
+        || entry < headers
+        || entry >= image
+    {
+        return false;
+    }
+    pe.section_table().iter().all(|section| {
+        let offset = section.pointer_to_raw_data.get(LE);
+        let len = section.size_of_raw_data.get(LE);
+        let addr = section.virtual_address.get(LE);
+        let used = len.max(section.virtual_size.get(LE));
+        addr.is_multiple_of(section_align)
+            && addr.checked_add(used).is_some_and(|end| end <= image)
+            && (len == 0
+                || (offset >= headers
+                    && offset.is_multiple_of(file_align)
+                    && offset
+                        .checked_add(len)
+                        .is_some_and(|end| end as usize <= byte_count)))
+    })
+}
+
+pub(super) fn archive_entry(
+    root: &Path,
+    docs: &mut Vec<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    let mut main = None;
+    let mut multiple = false;
+    for item in fs::read_dir(root).map_err(reason)? {
+        let item = item.map_err(reason)?;
+        if !item.file_type().map_err(reason)?.is_file() {
+            multiple = true;
+            continue;
+        }
+        let path = item.path();
+        if super::inplace::is_document(&path) {
+            docs.push(path);
+        } else if main.replace(path).is_some() {
+            multiple = true;
+        }
+    }
+    Ok(if multiple { None } else { main })
+}
+
+#[cfg(unix)]
+fn move_new(src: &Path, dst: &Path, expected: &str) -> io::Result<()> {
+    super::protected::relocate(src, dst, expected).map_err(io::Error::other)
+}
+
+#[cfg(windows)]
+fn move_new(src: &Path, dst: &Path, expected: &str) -> io::Result<()> {
+    portable::rename_with_retry_using(src, dst, |from, to| {
+        super::leftovers::quarantine_file(from, to, expected)
+    })
+}
+
+fn copy_new(src: &Path, dst: &Path) -> Result<File, String> {
+    let mut out = File::create_new(dst).map_err(reason)?;
+    io::copy(&mut File::open(src).map_err(reason)?, &mut out).map_err(reason)?;
+    out.sync_all().map_err(reason)?;
+    Ok(out)
+}
+
+pub(super) struct Deployment {
+    pub app: InstalledApp,
+    pub source: PathBuf,
+    pub kind: AssetKind,
+    pub host: TargetHost,
+    pub data_dir: PathBuf,
+    pub db: Arc<Mutex<Database>>,
+    pub guard: InstallLockGuard,
+    pub revision: i64,
+    pub destination: Destination,
+}
+
+pub(super) enum Destination {
+    Fresh {
+        app_dir: PathBuf,
+        selected: Option<PathBuf>,
+    },
+    Upgrade {
+        target: PathBuf,
+        instance: yezi_db::lifecycle::Installation,
+    },
+}
+
+fn private_stage(parent: &Path) -> Result<tempfile::TempDir, String> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.prefix(".yezi-").tempdir_in(parent).map_err(reason)
+}
+
+impl Deployment {
+    pub(super) fn deploy(mut self) -> Result<Option<InstalledApp>, String> {
+        let material = self.data_dir.join("single-file");
+        ensure_dir(&material)?;
+        let stage = private_stage(&material)?;
+        if !safe_component(&self.app.asset_name) {
+            return Err("资产名不安全".into());
+        }
+        let source = stage.path().join(&self.app.asset_name);
+        copy_new(&self.source, &source)?;
+        if digest(File::open(&source).map_err(reason)?)? != self.app.asset_sha256 {
+            return Err("下载资产已变化".into());
+        }
+        let mut docs = Vec::new();
+        let image = if self.kind == AssetKind::PortableBinary {
+            source
+        } else {
+            let root = portable::unpack_single(&source, &self.kind, &stage.path().join("unpack"))?;
+            match archive_entry(&root, &mut docs)? {
+                Some(image) => image,
+                None if matches!(self.destination, Destination::Fresh { selected: None, .. }) => {
+                    return Ok(None)
+                }
+                None => {
+                    return Err("无法确认独立主程序或存在运行依赖文件，请选择完整目录安装".into())
+                }
+            }
+        };
+        let sha = validate_binary(&image, self.host)?;
+        if !image.file_name().is_some_and(|n| n.is_ascii())
+            && matches!(self.destination, Destination::Fresh { selected: None, .. })
+        {
+            return Err("请选择明确的程序文件名".into());
+        }
+        let target = match &self.destination {
+            Destination::Upgrade { target, instance } => {
+                if instance.layout != "single_file"
+                    || !matches!(instance.ownership.as_str(), "external" | "yezi")
+                    || instance.file_proof.is_none()
+                {
+                    return Err("原程序没有可信的单文件凭据，请先重新核对并纳管".into());
+                }
+                if proof(target).ok() != instance.file_proof {
+                    return Err("原程序身份已变化，请重新核对".into());
+                }
+                self.app.install_scope = Some(if instance.ownership == "external" {
+                    super::InstallScope::ExternalInplace
+                } else {
+                    super::InstallScope::YeziPortable
+                });
+                target.clone()
+            }
+            Destination::Fresh {
+                selected: Some(path),
+                ..
+            } => path.clone(),
+            Destination::Fresh {
+                app_dir,
+                selected: None,
+            } => {
+                let name = portable::clean_portable_binary_name(
+                    image
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or("无效文件名")?,
+                );
+                check_name(&name)?;
+                self.guard.lock_path(app_dir)?;
+                self.guard.invalidate()?;
+                ensure_dir(app_dir)?;
+                app_dir.join(name)
+            }
+        };
+        self.guard.lock_path(&target)?;
+        self.guard.invalidate()?;
+        let parent = target.parent().ok_or("目标缺少目录")?;
+        checked_dir(parent)?;
+        if self.host.os == DetectedOs::Windows
+            && !target
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        {
+            return Err("Windows 程序必须使用 .exe 扩展名".into());
+        }
+        self.app.install_path = target.to_str().ok_or("目标路径无效")?.to_string();
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(reason)?;
+        let operation = hex::encode(id);
+        let documents = material.join(&operation);
+        if !docs.is_empty() {
+            fs::create_dir(&documents).map_err(reason)?;
+            for doc in docs {
+                copy_new(
+                    &doc,
+                    &documents.join(doc.file_name().ok_or("文档名称无效")?),
+                )?;
+            }
+        }
+        let stage = private_stage(parent)?;
+        let new = stage.path().join("program");
+        let prior = match &self.destination {
+            Destination::Fresh { .. } => None,
+            Destination::Upgrade { instance, .. } => Some(instance),
+        };
+        let staged = copy_new(&image, &new)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if prior.is_some() {
+                fs::symlink_metadata(&target)
+                    .map_err(reason)?
+                    .permissions()
+                    .mode()
+                    & 0o777
+            } else {
+                0o755
+            };
+            staged
+                .set_permissions(fs::Permissions::from_mode(mode | 0o100))
+                .map_err(reason)?;
+        }
+        staged.sync_all().map_err(reason)?;
+        drop(staged);
+        if digest(File::open(&new).map_err(reason)?)? != sha {
+            return Err("暂存程序校验失败".into());
+        }
+        let expected = proof(&new)?;
+        let db = || self.db.lock().map_err(reason);
+        let id = &self.app.app_id;
+        let backup = stage.path().join("previous");
+        let original = prior.and_then(|i| i.file_proof.as_deref());
+        let instance = prior.map_or(&operation, |i| &i.installation_id);
+        let generation = prior.map_or(1, |i| i.generation);
+        let owner = prior.map_or("yezi", |i| &i.ownership);
+        let kind = if prior.is_some() {
+            "single_upgrade"
+        } else {
+            "single_install"
+        };
+        let check = |db: &Database| {
+            if db.installation_revision(id)? != self.revision
+                || db.get_managed_records()?.iter().any(|other| {
+                    if other.app_id == *id {
+                        prior.is_none() || other.install_path != self.app.install_path
+                    } else {
+                        other.install_path.to_lowercase() == self.app.install_path.to_lowercase()
+                    }
+                })
+            {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            if let Some(previous) = prior {
+                if db.installation(id)? != *previous {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+            Ok(())
+        };
+        {
+            let conn = db()?;
+            conn.durable(||{
+                check(&conn)?;
+                let snapshot=serde_json::json!({"app":self.app,"previous":conn.get_managed_record(id)?,"old_proof":original,"backup":backup,"stage":new,"new_proof":expected,"documents":documents}).to_string();
+                conn.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES(?1,?2,?3,?4,?5,?6,'pending')",
+                    rusqlite::params![operation,id,instance,generation,kind,snapshot])?;
+                Ok(())
+            }).map_err(|e|format!("无法登记安装意图，目标冲突或存储不可用：{e}"))?;
+        }
+        // Never recursively clean a stage after moving in a user's file.
+        let stage = stage.keep();
+        let finish = |status: &str| -> Result<(), String> {
+            let conn = db()?;
+            conn.durable(|| {
+                conn.exec_write(
+                    "UPDATE lifecycle_operations SET status=?1 WHERE id=?2",
+                    [status, &operation],
+                )
+            })
+            .map_err(reason)?;
+            Ok(())
+        };
+        let change = || -> Result<(), String> {
+            checked_dir(parent)?;
+            if let Some(old) = original {
+                move_new(&target, &backup, old).map_err(reason)?;
+            }
+            move_new(&new, &target, &expected).map_err(reason)?;
+            if proof(&target)? != expected {
+                return Err("落盘程序已变化".into());
+            }
+            let conn = db()?;
+            conn.durable(||{
+                check(&conn)?;
+                if prior.is_some(){managed::record_upgrade(&conn,&self.app)?}
+                else{managed::record_installed(&conn,&self.app)?}
+                if conn.exec_write("UPDATE installation_instances SET installation_id=?1, layout='single_file',ownership=?4,file_proof=?2 WHERE app_id=?3",
+                    rusqlite::params![instance,expected,id,owner])?!=1 {return Err(rusqlite::Error::QueryReturnedNoRows);}
+                conn.exec_write("UPDATE lifecycle_operations SET status='committed' WHERE id=?1",[&operation])?;
+                Ok(())
+            }).map_err(reason)
+        };
+        if let Err(err) = change() {
+            let rollback = || -> Result<(), String> {
+                if proof(&target).ok().as_ref() == Some(&expected) {
+                    move_new(&target, &new, &expected).map_err(reason)?;
+                }
+                if let Some(old) = original {
+                    if proof(&target).as_deref().ok() != Some(old) {
+                        move_new(&backup, &target, old).map_err(reason)?;
+                    }
+                }
+                if proof(&new)? != expected {
+                    return Err("待核对".into());
+                }
+                fs::remove_file(&new).map_err(reason)?;
+                fs::remove_dir(&stage).map_err(reason)
+            };
+            if rollback().is_err() {
+                let _ = finish("needs_review");
+                return Err(format!(
+                    "{err}；请核对 {} 与恢复目录 {}",
+                    target.display(),
+                    stage.display()
+                ));
+            }
+            let _ = finish("rolled_back");
+            return Err(format!("{err}；本次安装已撤销"));
+        }
+        if let Some(old) = original {
+            if proof(&backup).as_deref().ok() != Some(old) || fs::remove_file(&backup).is_err() {
+                let _ = finish("needs_review");
+                return Err(format!("升级已完成，旧副本待核对：{}", backup.display()));
+            }
+        }
+        if fs::remove_dir(&stage).is_err() || finish("done").is_err() {
+            return Err(format!(
+                "安装已完成，暂存目录或操作记录待核对：{}",
+                stage.display()
+            ));
+        }
+        Ok(Some(self.app))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_rejects_aliases_reserved_names_and_conflicts_without_writes() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let canonical = root.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let canonical = root.path().to_owned();
+        let dir = canonical.to_str().unwrap();
+        let target = canonical.join("jg.exe");
+        assert_eq!(preview(dir, "jg.exe").unwrap(), target.to_str().unwrap());
+        for name in [
+            "",
+            "../jg.exe",
+            r"..\jg.exe",
+            "/tmp/a.exe",
+            "CON.exe",
+            "lpt3.txt",
+            "AUX .exe",
+            "a:b.exe",
+            "x.exe ",
+            "x.exe.",
+            "x\n.exe",
+        ] {
+            assert!(preview(dir, name).is_err(), "{name}");
+        }
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        fs::write(&target, b"user").unwrap();
+        assert!(preview(dir, "jg.exe").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"user");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proof_rejects_hardlinks_and_symlinked_ancestors() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        let bin = canonical.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let target = bin.join("tool");
+        fs::write(&target, b"static").unwrap();
+        let original = proof(&target).unwrap();
+        let alias = canonical.join("alias");
+        std::os::unix::fs::symlink(&bin, &alias).unwrap();
+        assert!(proof(&alias.join("tool")).is_err());
+        let copy = bin.join("copy");
+        fs::copy(&target, &copy).unwrap();
+        assert_ne!(proof(&copy).unwrap(), original);
+        fs::hard_link(&target, bin.join("duplicate")).unwrap();
+        assert!(proof(&target).is_err());
+    }
+}

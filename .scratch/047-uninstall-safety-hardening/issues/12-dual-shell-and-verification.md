@@ -1,6 +1,6 @@
 # Issue 12 · 双端交互、文档与跨平台验收
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 06, 07, 08, 10, 11
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -28,3 +28,18 @@ Blocked by: 06, 07, 08, 10, 11
 - [ ] 依[执行计划第 4 节](../execution-plan.md)核对全部门禁。逐项给出测试名称或证据、实测平台、剩余缺口。未通过、被跳过和仅交叉编译的场景必须区分。实施结束遵守根 AGENTS.md 的停止规则。
 
 ## Comments
+
+### 047 局部实现交接（未完成跨平台验收）
+
+- Debian 13 x86_64，Rust / Cargo 1.100.1。隔离临时目录、数据库、离线资产和模拟授权；不调用真实卸载器、变更系统包、真实注册表或用户命令配置。
+- Tauri 在前端最后一次改动后运行 pnpm check，167 个文件、1730 个测试通过；pnpm build 与设置独立临时绝对路径 DEMO_OUT_DIR 的 pnpm build:demo 成功。该结果不代表两端原生端到端验证。
+- cargo check --locked --offline --workspace --all-targets 和相同目标的 cargo clippy（-- -D warnings）通过。cargo fmt --all -- --check 退出 1：干净基线有 20 个 GPUI 文件未符合格式，候选为 18 个，逐段比对未新增或改变格式差异。未批量重排无关文件。
+- 早期 GPUI 在请求远端图标时中断，改用无网络图标的临时目录测试数据，不改生产网络策略。并发复跑曾出现 Core 缺失包视图和 GPUI 单项回执两个失败，单独复跑通过。现按失效发布或锁竞争进行有界重新盘点；GPUI 测试在真实后台扫描释放锁后再取消管理，仍验证旧回执不会让已移除的项目复活。
+- 未验证：隔离 Windows 环境中的卸载器、注册表、快捷方式、ACL、回收与 PATH；macOS 原生应用束、外部工具、终端及恢复；两个受支持 Ubuntu 镜像中的授权与包操作；非 deb Linux 原生分流；双壳完整生命周期、并发焦点交互和真实重启。无 Windows 或 macOS 交叉编译证据。macOS 隔离材料仍需人工核对恢复；注册表备份不自动删除。未逐项证明全部 41 项，不据此关闭工单。
+
+### 最终 Linux 集成结果
+
+- macOS 便携目录只对全部文件已有凭据且新包独立重建对应结构父目录的情形判定无需迁移。未知结构、缺失父目录或用户文件仍拒绝自动迁移；有效结构的正例仅为纯逻辑测试，不代表 macOS 实机通过。Windows 取消和异常退出仅模拟分类，不代表 UAC、延迟子进程或完整进程树已验证。
+
+- 代码 8608a00：cargo test --locked --offline --workspace --no-fail-fast（仅使用下列三个 Dot 过滤项）退出 0。合计 1670 通过、0 失败、6 个原本忽略的用例（3 个 GPUI 手工负载和 3 个宿主扫描用例）、3 个过滤。包含 architecture_guards 15 项、tauri_upgrade_bridge 5 项，以及 offline_projection_hides_missing_packages_and_rejects_late_results 和 inventory_manual_scan_survives_concurrent_single_receipt 两个曾失败的用例。未将单独复跑的结果重复计入总数。
+- 仅 Dot 沙箱不允许绑定本地 Unix socket，使用 --skip single_instance::tests::dropping_guard_wakes_blocked_server_thread、--skip single_instance::tests::secondary_forwards_deeplink_and_oversized_frame_is_dropped 和 --skip single_instance::tests::stale_unix_socket_is_cleaned_up_and_rebound。其他环境不要过滤。

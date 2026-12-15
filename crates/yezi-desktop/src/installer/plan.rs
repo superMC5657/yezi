@@ -308,6 +308,11 @@ fn detect_external_pm_single(path: &Path) -> Option<(ExternalPmKind, Option<Stri
     }
     let lower = norm.to_ascii_lowercase();
 
+    // Scoop shims are independent-looking executables but point at a
+    // manager-owned installation. Never grant them standalone permissions.
+    if lower.contains("/scoop/shims/") || lower.ends_with("/scoop/shims") {
+        return Some((ExternalPmKind::Scoop, None));
+    }
     // Scoop: */scoop/apps/<pkg>/*
     if let Some(pos) = lower.find("/scoop/apps/") {
         let rest = &norm[pos + "/scoop/apps/".len()..];
@@ -977,6 +982,12 @@ pub fn select_asset_for_plan<'a>(
     let os_candidates: Vec<&ReleaseAsset> = assets
         .iter()
         .filter(|a| asset_matches_host_os(a, host))
+        .filter(|a| {
+            !matches!(layout, InstalledLayout::ExternalSingleBinary { .. })
+                || yezi_assets::DetectedArch::parse_exact(&a.arch).is_some_and(|arch| {
+                    arch == host.arch || arch == yezi_assets::DetectedArch::Universal
+                })
+        })
         .collect();
     if os_candidates.is_empty() {
         return Err(PlanError::NoCompatibleAsset(
@@ -1084,7 +1095,7 @@ pub fn pre_download_plan(
     app_id: &str,
     effective_mode: InstallMode,
     layout: &InstalledLayout,
-    has_custom_install_dir: bool,
+    _has_custom_install_dir: bool,
     explicit_asset_selected: bool,
 ) -> Result<Option<InstallPlan>, PlanError> {
     if effective_mode != InstallMode::Update {
@@ -1101,7 +1112,7 @@ pub fn pre_download_plan(
             manager,
             package_hint,
             ..
-        } if !explicit_asset_selected && !has_custom_install_dir => {
+        } => {
             let fallback = app_id.rsplit('/').next().unwrap_or(app_id);
             Err(PlanError::BlockedByExternalPm {
                 manager: *manager,
@@ -1157,9 +1168,8 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
             raw_kind
         };
 
-    // 更新场景下的便携/原地布局若收到实际安装向导（PE 含 NSIS/Inno 签名）且非用户显式切包，fail-closed 拒绝覆写。
+    // 显式选包也不允许将便携布局切换成安装向导。
     if effective_mode == InstallMode::Update
-        && !explicit_asset_selected
         && matches!(
             effective_kind,
             AssetKind::Msi | AssetKind::SetupExe | AssetKind::Pkg | AssetKind::Deb | AssetKind::Rpm

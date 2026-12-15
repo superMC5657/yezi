@@ -1,4 +1,8 @@
+pub mod actions;
 mod approval;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod bundle;
+pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
 pub mod download;
@@ -14,8 +18,17 @@ pub mod pe_sniff;
 pub mod plan;
 pub mod platform;
 pub mod portable;
+mod protected;
+mod recovery;
+mod review;
+pub mod single_file;
+pub mod startup;
+mod terminal;
+pub mod tools;
 pub mod uninstall;
 pub mod version_probe;
+#[cfg(any(windows, test))]
+mod windows_path;
 
 #[cfg(test)]
 mod tests;
@@ -32,10 +45,30 @@ pub use paths::{
     expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
 };
 pub use uninstall::parse_uninstaller_command;
+pub type UninstallerSource = fn(&str, &str, &str, Option<&str>) -> Option<String>;
 pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(windows)]
+    fn windows_discovery(&self) -> bool {
+        false
+    }
+    fn desktop_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn package_probe(&self) -> fn(&str) -> Option<Option<AssetKind>> {
+        |_| None
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    fn deb_fixture(&self) -> Option<std::sync::Arc<deb::consent::Fixture>> {
+        None
+    }
+    /// Only the desktop runtime opts into native discovery. Fixtures never fall
+    /// back to a matching product on the host.
+    fn uninstaller_source(&self) -> UninstallerSource {
+        |_, _, _, _| None
+    }
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         None
     }
@@ -63,6 +96,9 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    #[cfg(target_os = "linux")]
+    pub deb: Option<std::sync::Arc<deb::consent::Fixture>>,
+    pub uninstaller_source: UninstallerSource,
     pub data_dir: Option<std::path::PathBuf>,
     pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
     pub mirror: std::sync::Mutex<yezi_net::mirror::MirrorManager>,
@@ -75,6 +111,9 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            deb: None,
+            uninstaller_source: |_, _, _, _| None,
             data_dir: None,
             db: std::sync::Arc::new(std::sync::Mutex::new(db)),
             mirror: std::sync::Mutex::new(yezi_net::mirror::MirrorManager::new()),
@@ -87,8 +126,19 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    #[cfg(target_os = "linux")]
+    fn deb_fixture(&self) -> Option<std::sync::Arc<deb::consent::Fixture>> {
+        self.deb.clone()
+    }
+    fn uninstaller_source(&self) -> UninstallerSource {
+        self.uninstaller_source
+    }
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         Some(self.db.clone())
+    }
+    #[cfg(windows)]
+    fn desktop_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir.as_ref().map(|p| p.join("Desktop"))
     }
     fn installer_data_dir(&self) -> Option<std::path::PathBuf> {
         self.data_dir.clone()
@@ -136,9 +186,13 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| crate::AppError::new(e.to_string()))
+    let guard = coordination::current_guard();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        f()
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))
 }
 
 pub use yezi_model::models::{InstallMode, InstallScope};

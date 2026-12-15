@@ -95,6 +95,7 @@ import {
   handleSetAppSkipVersion,
   handleShowFileInFolder,
   handleUninstallApp,
+  handleDemoLifecycle,
   handleUnmanageApp,
 } from './handlers/installer';
 import {
@@ -340,17 +341,17 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'open_folder':
       return handleOpenFolder();
     case 'uninstall_app':
-      return handleUninstallApp(a)
-        ? { kind: 'done', token: '', items: [], warning: null }
-        : { kind: 'cancelled' };
-    case 'uninstall_history':
-      return [];
-    case 'restore_registry_backup':
-      throw new Error('No backup');
+      return handleUninstallApp(a);
+    case 'uninstall_history_page':
+    case 'preview_action':
+    case 'apply_action':
+    case 'revoke_review':
+    case 'launch_terminal':
+    case 'preview_single_file':
     case 'rescan_leftovers':
-      return { kind: 'done', items: [], read_only: [], token: '', warning: null };
     case 'clean_leftovers':
-      return { cleaned: [], failed: [], backups: [] };
+    case 'open_leftover_directory':
+      return handleDemoLifecycle(cmd, a);
     case 'unmanage_app':
       return handleUnmanageApp(a);
     case 'launch_app':

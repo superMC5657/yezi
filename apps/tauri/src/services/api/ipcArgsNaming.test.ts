@@ -130,6 +130,24 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured).toHaveLength(1);
   });
 
+  it('opens a leftover by its scan ticket and candidate id without a path', async () => {
+    await installer.openLeftoverDirectory('scan-ticket', 7);
+    expect(captured).toEqual([{ cmd: 'open_leftover_directory', args: { token: 'scan-ticket', id: 7 } }]);
+  });
+
+  it('sends the reviewed name for a shared file and never submits a target path to delete', async () => {
+    await installer.installApp('acme/tool', 'tool.zip', '/bin', false, 'install', undefined, 'jg');
+    expect(captured[0]).toMatchObject({ cmd: 'install_app', args: { singleFileName: 'jg', customInstallDir: '/bin' } });
+    await installer.uninstallApp('acme/tool', 'bound', false);
+    await installer.cleanLeftovers('scan', [3]);
+    await installer.applyAction('backup');
+    expect(captured.slice(1)).toEqual([
+      { cmd: 'uninstall_app', args: { appId: 'acme/tool', token: 'bound', purge: false } },
+      { cmd: 'clean_leftovers', args: { token: 'scan', selected: [3] } },
+      { cmd: 'apply_action', args: { token: 'backup' } },
+    ]);
+  });
+
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
     await installer.installApp('acme/a', undefined, '/target', false, 'update');
@@ -303,10 +321,16 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.showFileInFolder('/tmp'));
     await swallow(installer.openFolder('/tmp'));
     await swallow(installer.uninstallApp('o/r', 'atlas', true));
-    await swallow(installer.uninstallHistory());
+    await swallow(installer.uninstallHistory(0, 20));
     await swallow(installer.rescanLeftovers('record'));
-    await swallow(installer.restoreRegistryBackup('backup'));
+    await swallow(installer.previewAction('backup', 'restore'));
+    await swallow(installer.previewUninstall('o/r'));
+    await swallow(installer.applyAction('ticket'));
+    await swallow(installer.revokeReview('ticket'));
+    await swallow(installer.launchTerminal('o/r', '/tmp'));
+    await swallow(installer.previewSingleFile('/tmp', 'foo'));
     await swallow(installer.cleanLeftovers('token', [0]));
+    await swallow(installer.openLeftoverDirectory('token', 0));
     await swallow(installer.unmanageApp('o/r'));
     await swallow(installer.launchApp('o/r'));
     await swallow(installer.probeAppVersion('o/r'));

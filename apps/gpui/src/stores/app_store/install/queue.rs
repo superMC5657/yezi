@@ -95,6 +95,18 @@ impl AppStore {
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
+        self.install_with_destination(app_id, asset_name, directory, None, is_update, cx);
+    }
+
+    pub fn install_with_destination(
+        &mut self,
+        app_id: &str,
+        asset_name: Option<String>,
+        directory: Option<PathBuf>,
+        single_file_name: Option<String>,
+        is_update: bool,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if !installer_available(cx)
             || !self.can_install(&key)
@@ -114,6 +126,7 @@ impl AppStore {
                 request: InstallRequest {
                     app_id: app_id.to_string(),
                     asset_name,
+                    single_file_name,
                     custom_install_dir: directory
                         .as_deref()
                         .map(|p| p.to_string_lossy().into_owned()),
@@ -255,6 +268,7 @@ impl AppStore {
             mode,
             request.asset_name.as_deref(),
             job.directory.clone(),
+            request.single_file_name.clone(),
             meta,
         );
         self.library.installing_app_ids.insert(key);

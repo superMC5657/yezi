@@ -1,0 +1,868 @@
+//! Identify and quarantine the exact application bundle. The registered path
+//! and a bundle's name are not, by themselves, authority to move an object.
+use crate::AppResult;
+use rustix::{
+    fs::{openat, renameat_with, statat, AtFlags, Mode, OFlags, RenameFlags, CWD},
+    io::Errno,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsStr,
+    fs::{File, Metadata},
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    time::SystemTime,
+};
+use yezi_model::models::InstalledApp;
+
+const DIR: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+const MAX_INFO: u64 = 8 * 1024 * 1024;
+const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
+    prove_in(app, &allowed_roots())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn isolate(app: &InstalledApp, expected: &str, dest: &Path) -> AppResult<()> {
+    isolate_in(app, expected, dest, &allowed_roots())
+}
+
+fn allowed_roots() -> Vec<PathBuf> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = super::paths::user_home_dir() {
+        roots.push(home.join("Applications"));
+    }
+    roots
+}
+
+fn read_error(e: Errno) -> crate::AppError {
+    io::Error::from(e).into()
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct Object {
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    born: SystemTime,
+}
+
+impl Object {
+    fn from_metadata(meta: &Metadata) -> io::Result<Self> {
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            mode: meta.mode(),
+            born: meta.created()?,
+        })
+    }
+
+    fn opened(file: &File) -> io::Result<Self> {
+        Self::from_metadata(&file.metadata()?)
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct Regular {
+    object: Object,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Regular {
+    fn read(file: &File, maximum: u64, executable: bool) -> AppResult<Self> {
+        let m = file.metadata()?;
+        let uid = rustix::process::geteuid().as_raw();
+        if !m.is_file()
+            || m.len() == 0
+            || m.len() > maximum
+            || m.nlink() != 1
+            || (m.uid() != uid && m.uid() != 0)
+            || m.mode() & 0o6022 != 0
+            || (executable && m.mode() & 0o111 == 0)
+        {
+            return Err("应用程序包内文件身份或权限不可信".into());
+        }
+        Ok(Self {
+            object: Object::from_metadata(&m)?,
+            bytes: m.len(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+struct Snapshot {
+    bundle: Object,
+    contents: Object,
+    macos: Object,
+    entry: String,
+    info: Regular,
+    executable: Regular,
+    info_sha256: String,
+    executable_sha256: String,
+}
+
+fn walk(path: &Path) -> AppResult<File> {
+    if !path.is_absolute() {
+        return Err("应用程序包所在目录必须是本地绝对路径".into());
+    }
+    let mut dir = File::from(openat(CWD, "/", DIR, Mode::empty()).map_err(read_error)?);
+    for c in path.components() {
+        match c {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                dir = File::from(openat(&dir, name, DIR, Mode::empty()).map_err(read_error)?);
+            }
+            _ => return Err("应用程序包路径不规范".into()),
+        }
+    }
+    Ok(dir)
+}
+
+fn trusted_dir(dir: &File, private: bool) -> AppResult<Object> {
+    let id = Object::opened(dir)?;
+    let user = rustix::process::geteuid().as_raw();
+    let unsafe_access = if private {
+        id.uid != user || id.mode & 0o077 != 0
+    } else {
+        (id.uid != user && id.uid != 0) || id.mode & 0o002 != 0
+    };
+    if unsafe_access {
+        return Err("应用程序包目录不归本用户或系统管理".into());
+    }
+    Ok(id)
+}
+
+fn bundle_name(path: &Path) -> AppResult<&OsStr> {
+    let Some(name) = path.file_name() else {
+        return Err("缺少应用程序包名称".into());
+    };
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        && name
+            .to_str()
+            .is_some_and(super::single_file::safe_component)
+    {
+        Ok(name)
+    } else {
+        Err("目标不是有效 .app 应用程序包".into())
+    }
+}
+
+fn source<'a>(app: &'a InstalledApp, roots: &[PathBuf]) -> AppResult<(&'a Path, File, Object)> {
+    let path = Path::new(&app.install_path);
+    bundle_name(path)?;
+    let root = path.parent().ok_or("缺少应用程序包父目录")?;
+    if !roots.iter().any(|r| r == root) || super::plan::detect_external_pm(path, None).is_some() {
+        return Err("应用程序包不在可信应用根内或由外部包管理器管理".into());
+    }
+    let dir = walk(root)?;
+    let id = trusted_dir(&dir, false)?;
+    Ok((path, dir, id))
+}
+
+// Read only an unambiguous, top-level CFBundleExecutable in an XML plist.
+// No external entities or binary-plist fallback is used for authorizing a move.
+fn executable_name(xml: &str) -> Option<&str> {
+    use std::sync::OnceLock;
+    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
+    let tokens = TOKENS.get_or_init(|| {
+        regex::Regex::new(
+            r"(?s)<!--.*?-->|<\?.*?\?>|<!DOCTYPE [^<>\[\]]*>|</?[a-zA-Z][^<>]*>|[^<]+",
+        )
+        .expect("fixed XML tokenizer")
+    });
+    let mut stack = Vec::new();
+    let mut after = 0;
+    let mut value = None;
+    let mut document = false;
+    let mut candidate = false;
+    let mut expect_string = false;
+    let mut scalar: Option<&str> = None;
+    let mut principal_dict = false;
+    for token in tokens.find_iter(xml) {
+        if token.start() != after {
+            return None;
+        }
+        after = token.end();
+        let s = token.as_str();
+        if s.starts_with("<!--") || s.starts_with("<?") || s.starts_with("<!DOCTYPE ") {
+            continue;
+        }
+        if let Some(closing) = s.strip_prefix("</") {
+            let tag = closing.strip_suffix('>')?.trim();
+            if stack.pop()? != tag {
+                return None;
+            }
+            if stack == ["plist", "dict"] {
+                if tag == "key" && candidate {
+                    expect_string = scalar.take()?.trim() == "CFBundleExecutable";
+                    candidate = false;
+                } else if tag == "string" && expect_string {
+                    let name = scalar.take()?;
+                    if name.trim() != name
+                        || name.contains('&')
+                        || name.starts_with('.')
+                        || !super::single_file::safe_component(name)
+                        || value.replace(name).is_some()
+                    {
+                        return None;
+                    }
+                    expect_string = false;
+                }
+            }
+        } else if let Some(opening) = s.strip_prefix('<') {
+            let content = opening.strip_suffix('>')?.trim();
+            let tag = content
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()?;
+            let top = stack == ["plist", "dict"];
+            if (expect_string && !(top && content == "string")) || candidate {
+                return None;
+            }
+            if stack.is_empty() {
+                if document || tag != "plist" {
+                    return None;
+                }
+                document = true;
+            } else if stack == ["plist"] {
+                if tag != "dict" || principal_dict {
+                    return None;
+                }
+                principal_dict = true;
+            }
+            if top && tag == "key" && !content.ends_with('/') {
+                candidate = true;
+                scalar = None;
+            }
+            if !content.ends_with('/') {
+                stack.push(tag);
+            }
+        } else if candidate || (expect_string && stack == ["plist", "dict", "string"]) {
+            if scalar.replace(s).is_some() {
+                return None;
+            }
+        } else if stack.is_empty() && !s.trim().is_empty() {
+            return None;
+        }
+    }
+    if stack.is_empty() && after == xml.len() && !expect_string {
+        value
+    } else {
+        None
+    }
+}
+
+fn same_dir(parent: &File, name: &OsStr, expected: &Object) -> AppResult<bool> {
+    let opened = File::from(openat(parent, name, DIR, Mode::empty()).map_err(read_error)?);
+    Ok(Object::opened(&opened)? == *expected)
+}
+
+fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
+    let dir = |base: &File, name: &OsStr| -> AppResult<File> {
+        Ok(File::from(
+            openat(base, name, DIR, Mode::empty()).map_err(read_error)?,
+        ))
+    };
+    let file = |base: &File, name: &OsStr| -> AppResult<File> {
+        Ok(File::from(
+            openat(base, name, FILE, Mode::empty()).map_err(read_error)?,
+        ))
+    };
+    let bundle = dir(parent, name)?;
+    let contents = dir(&bundle, OsStr::new("Contents"))?;
+    let macos = dir(&contents, OsStr::new("MacOS"))?;
+    let bundle_id = trusted_dir(&bundle, false)?;
+    let contents_id = trusted_dir(&contents, false)?;
+    let macos_id = trusted_dir(&macos, false)?;
+
+    let info_name = OsStr::new("Info.plist");
+    let info = file(&contents, info_name)?;
+    let info_id = Regular::read(&info, MAX_INFO, false)?;
+    let mut bytes = Vec::new();
+    (&info).take(MAX_INFO + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != info_id.bytes {
+        return Err("应用程序包描述文件已变化".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let entry = executable_name(text).ok_or("应用程序包缺少可核实的主程序描述")?;
+    let main = file(&macos, OsStr::new(entry))?;
+    let main_id = Regular::read(&main, MAX_EXECUTABLE, true)?;
+    let mut hash = Sha256::new();
+    let n = io::copy(&mut (&main).take(main_id.bytes + 1), &mut hash)?;
+    if n != main_id.bytes
+        || Regular::read(&main, MAX_EXECUTABLE, true)? != main_id
+        || Regular::read(&file(&macos, OsStr::new(entry))?, MAX_EXECUTABLE, true)? != main_id
+        || Regular::read(&info, MAX_INFO, false)? != info_id
+        || Regular::read(&file(&contents, info_name)?, MAX_INFO, false)? != info_id
+        || !same_dir(&contents, OsStr::new("MacOS"), &macos_id)?
+        || !same_dir(&bundle, OsStr::new("Contents"), &contents_id)?
+        || !same_dir(parent, name, &bundle_id)?
+        || [
+            bundle_id.dev,
+            contents_id.dev,
+            macos_id.dev,
+            info_id.object.dev,
+            main_id.object.dev,
+        ]
+        .iter()
+        .any(|dev| *dev != volume)
+    {
+        return Err("应用程序包内容已变化或横跨多个卷".into());
+    }
+
+    Ok(Snapshot {
+        bundle: bundle_id,
+        contents: contents_id,
+        macos: macos_id,
+        entry: entry.into(),
+        info: info_id,
+        executable: main_id,
+        info_sha256: hex::encode(Sha256::digest(&bytes)),
+        executable_sha256: hex::encode(hash.finalize()),
+    })
+}
+
+fn receipt(app: &InstalledApp, root: &Object, snapshot: &Snapshot) -> AppResult<String> {
+    receipt_for(&app.app_id, &app.install_path, root, snapshot)
+}
+
+fn receipt_for(app_id: &str, path: &str, root: &Object, snapshot: &Snapshot) -> AppResult<String> {
+    Ok(serde_json::to_string(&(1, app_id, path, root, snapshot))?)
+}
+
+fn prove_in(app: &InstalledApp, roots: &[PathBuf]) -> AppResult<String> {
+    let (path, parent, id) = source(app, roots)?;
+    let snapshot = inspect(&parent, bundle_name(path)?, id.dev)?;
+    receipt(app, &id, &snapshot)
+}
+
+fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]) -> AppResult<()> {
+    let (src, parent, parent_id) = source(app, roots)?;
+    let name = bundle_name(src)?;
+    let dest_name = bundle_name(dest)?;
+    let recovery = walk(dest.parent().ok_or("缺少应用程序包恢复目录")?)?;
+    let recovery_id = trusted_dir(&recovery, true)?;
+    if parent_id.dev != recovery_id.dev || dest.starts_with(src) || dest == src {
+        return Err("应用程序包恢复目录不在同卷独立位置，未移动".into());
+    }
+    let snapshot = inspect(&parent, name, parent_id.dev)?;
+    if expected != receipt(app, &parent_id, &snapshot)? {
+        return Err("原应用程序包与安装凭据不符，未移动".into());
+    }
+    // Rename the entry in the held directory, not a reconstructed absolute
+    // path. Both the move and a possible rollback refuse replacement.
+    renameat_with(&parent, name, &recovery, dest_name, RenameFlags::NOREPLACE)
+        .map_err(read_error)?;
+    let verify = (|| -> AppResult<()> {
+        if inspect(&recovery, dest_name, recovery_id.dev)? != snapshot {
+            return Err("移入恢复目录的应用程序包身份不符".into());
+        }
+        if statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).err() != Some(Errno::NOENT) {
+            return Err("原位置出现其他对象或无法核实".into());
+        }
+        parent.sync_all()?;
+        recovery.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = verify {
+        if let Err(rollback) =
+            renameat_with(&recovery, dest_name, &parent, name, RenameFlags::NOREPLACE)
+        {
+            return Err(format!(
+                "{e}；未覆盖原位置，恢复材料保留在 {}：{rollback}",
+                dest.display()
+            )
+            .into());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Publish a privately staged .app without replacing unrelated live objects.
+/// Only a trusted app root with a verifiable new bundle returns ownership proof.
+pub(super) fn publish(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    journal: &super::review::Previous,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_in(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        &allowed_roots(),
+        journal,
+        || Ok(()),
+    )
+}
+
+fn publish_in(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    roots: &[PathBuf],
+    journal: &super::review::Previous,
+    before_commit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    let staged_name = bundle_name(staged)?;
+    let dest_name = bundle_name(dest)?;
+    let root_path = dest.parent().ok_or("缺少应用程序安装根")?;
+    let stage_path = staged.parent().ok_or("缺少应用程序暂存目录")?;
+    if stage_path.parent() != Some(root_path)
+        || super::plan::detect_external_pm(dest, None).is_some()
+    {
+        return Err("应用程序暂存目录与安装位置不匹配".into());
+    }
+    super::single_file::checked_dir(root_path)?;
+    let root = walk(root_path)?;
+    let root_id = trusted_dir(&root, false)?;
+    let name = stage_path.file_name().ok_or("缺少应用程序暂存目录名")?;
+    let stage = File::from(openat(&root, name, DIR, Mode::empty()).map_err(read_error)?);
+    let stage_id = trusted_dir(&stage, true)?;
+    let pending = File::from(openat(&stage, staged_name, DIR, Mode::empty()).map_err(read_error)?);
+    let pending_id = trusted_dir(&pending, false)?;
+    if root_id.dev != stage_id.dev || root_id.dev != pending_id.dev {
+        return Err("不支持跨卷应用程序安装".into());
+    }
+    let new_snapshot = if roots.iter().any(|r| r == root_path) {
+        match inspect(&stage, staged_name, stage_id.dev) {
+            Ok(snapshot) if snapshot.bundle == pending_id => Some(snapshot),
+            Ok(_) => return Err("暂存应用程序包已变化".into()),
+            Err(error) if upgrade.is_some() => return Err(error),
+            Err(_) => None, // E.g. binary plist on first install: publish, don't grant rights.
+        }
+    } else {
+        None
+    };
+    let new_proof = new_snapshot
+        .as_ref()
+        .map(|snapshot| {
+            let path = dest.to_str().ok_or("应用程序安装位置不能用于凭据")?;
+            receipt_for(app_id, path, &root_id, snapshot)
+        })
+        .transpose()?;
+    let recovery = if let Some((app, expected)) = upgrade {
+        if new_proof.is_none()
+            || app.app_id != app_id
+            || Path::new(&app.install_path).as_os_str() != dest.as_os_str()
+            || expected.is_empty()
+        {
+            return Err("无法核实新旧应用程序包与升级目标的身份".into());
+        }
+        let (src, src_parent, src_id) = source(app, roots)?;
+        let prior = inspect(&src_parent, bundle_name(src)?, src_id.dev)?;
+        if src_id != root_id || receipt(app, &src_id, &prior)? != expected {
+            return Err("原应用程序包与升级凭据不符，未替换".into());
+        }
+        let dir = crate::installer::protected::private_builder()
+            .prefix(".yezi-bundle-recovery-")
+            .tempdir_in(root_path)?
+            .keep();
+        let backup = dir.join("previous.app");
+        let recovery = walk(&dir)?;
+        trusted_dir(&recovery, true)?;
+        journal.prepare(&backup)?;
+        // Rechecks the receipt at the actual source mutation and verifies the
+        // object after the move. Do not attach a recursive cleanup guard.
+        if let Err(error) = isolate_in(app, expected, &backup, roots) {
+            let _ = std::fs::remove_dir(&dir); // only succeeds if still empty
+            return Err(error);
+        }
+        Some((recovery, backup, prior.bundle))
+    } else {
+        None
+    };
+
+    let recover = |reason: crate::AppError| -> AppResult<(Option<PathBuf>, Option<String>)> {
+        if let Some((recovery, backup, prior)) = &recovery {
+            let leaf = bundle_name(backup)?;
+            if !same_dir(recovery, leaf, prior).unwrap_or(false) {
+                return Err(format!("{reason}；旧版本隔离状态待核对：{}", backup.display()).into());
+            }
+            match renameat_with(recovery, leaf, &root, dest_name, RenameFlags::NOREPLACE) {
+                Ok(()) => {
+                    let _ = recovery.sync_all();
+                    let _ = root.sync_all();
+                    if let Some(parent) = backup.parent() {
+                        let _ = std::fs::remove_dir(parent); // never recursive
+                    }
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "{reason}；未覆盖目标，原版本保留在 {}：{error}",
+                        backup.display()
+                    )
+                    .into());
+                }
+            }
+        }
+        Err(reason)
+    };
+    let install = (|| -> AppResult<()> {
+        before_commit()?;
+        if Object::opened(&walk(root_path)?)? != root_id
+            || !same_dir(&root, name, &stage_id)?
+            || !same_dir(&stage, staged_name, &pending_id)?
+        {
+            return Err("暂存或目标目录已变化，未替换".into());
+        }
+        renameat_with(
+            &stage,
+            staged_name,
+            &root,
+            dest_name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(read_error)
+    })();
+    if let Err(error) = install {
+        return recover(error);
+    }
+
+    let verify = (|| -> AppResult<()> {
+        if !same_dir(&root, dest_name, &pending_id)? {
+            return Err("安装后的应用程序包身份待核对".into());
+        }
+        if let Some(snapshot) = new_snapshot {
+            if inspect(&root, dest_name, root_id.dev)? != snapshot {
+                return Err("安装后的应用程序包内容待核对".into());
+            }
+        }
+        root.sync_all()?;
+        stage.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = verify {
+        // Do not move an unrelated replacement out of the target. If the
+        // staged object survived unchanged, roll it back before restoring old.
+        if same_dir(&root, dest_name, &pending_id).unwrap_or(false)
+            && renameat_with(
+                &root,
+                dest_name,
+                &stage,
+                staged_name,
+                RenameFlags::NOREPLACE,
+            )
+            .is_ok()
+        {
+            let _ = stage.sync_all();
+            let _ = root.sync_all();
+            return recover(error);
+        }
+        return match &recovery {
+            Some((_, backup, _)) => {
+                Err(format!("{error}；原版本保留在 {}", backup.display()).into())
+            }
+            None => Err(error),
+        };
+    }
+    Ok((recovery.map(|(_, backup, _)| backup), new_proof))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+    use tempfile::TempDir;
+
+    struct Fixture {
+        _temp: TempDir,
+        app: InstalledApp,
+        root: PathBuf,
+        backup: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("Applications");
+        let path = root.join("Fixture.app");
+        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        fs::write(
+            path.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+        )
+        .unwrap();
+        let main = path.join("Contents/MacOS/Fixture");
+        fs::write(&main, b"never run fixture").unwrap();
+        fs::set_permissions(main, fs::Permissions::from_mode(0o700)).unwrap();
+        let dest = base.join("recovery");
+        fs::create_dir(&dest).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id":"fixture/example","app_name":"Fixture","install_path":path,
+            "version":"1","installed_at":42,"install_method":"dmg","install_scope":"macos_app",
+            "asset_name":"","asset_sha256":""
+        }))
+        .unwrap();
+        Fixture {
+            _temp: temp,
+            app,
+            root,
+            backup: dest.join("Previous.app"),
+        }
+    }
+
+    #[test]
+    fn isolate_moves_exact_bundle_without_touching_neighbor_or_deleting_contents() {
+        let fixture = fixture();
+        let roots = [fixture.root.clone()];
+        let neighbor = fixture.root.join("Keep.app");
+        fs::create_dir(&neighbor).unwrap();
+        let proof = prove_in(&fixture.app, &roots).unwrap();
+        isolate_in(&fixture.app, &proof, &fixture.backup, &roots).unwrap();
+        assert!(neighbor.is_dir());
+        assert!(!Path::new(&fixture.app.install_path).exists());
+        assert_eq!(
+            fs::read(fixture.backup.join("Contents/MacOS/Fixture")).unwrap(),
+            b"never run fixture"
+        );
+    }
+
+    #[test]
+    fn changed_object_or_existing_destination_is_never_replaced() {
+        let fixture = fixture();
+        let roots = [fixture.root.clone()];
+        let proof = prove_in(&fixture.app, &roots).unwrap();
+        fs::create_dir(&fixture.backup).unwrap();
+        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
+        assert!(fixture.backup.is_dir());
+        fs::remove_dir(&fixture.backup).unwrap();
+
+        let main = Path::new(&fixture.app.install_path).join("Contents/MacOS/Fixture");
+        let old = main.with_file_name("Old");
+        fs::rename(&main, &old).unwrap();
+        fs::copy(old, &main).unwrap();
+        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
+        assert!(main.exists());
+        assert!(!fixture.backup.exists());
+    }
+
+    fn new_stage(root: &Path) -> PathBuf {
+        let dir = crate::installer::protected::private_builder()
+            .prefix(".yezi-stage-")
+            .tempdir_in(root)
+            .unwrap()
+            .keep();
+        let bundle = dir.join("Fixture.app");
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+        )
+        .unwrap();
+        let main = bundle.join("Contents/MacOS/Fixture");
+        fs::write(&main, b"inert new object").unwrap();
+        fs::set_permissions(main, fs::Permissions::from_mode(0o700)).unwrap();
+        bundle
+    }
+
+    #[test]
+    fn publish_rejects_replaced_bundle_before_moving_it() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let dest = Path::new(&fx.app.install_path);
+        let current_file = dest.join("Contents/MacOS/Fixture");
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        fs::write(&current_file, b"unrelated replacement").unwrap();
+        assert!(publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(())
+        )
+        .is_err());
+        assert_eq!(fs::read(current_file).unwrap(), b"unrelated replacement");
+        assert!(stage.is_dir());
+    }
+
+    #[test]
+    fn publish_upgrade_preserves_original_bundle_and_returns_new_receipt() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let dest = Path::new(&fx.app.install_path);
+        let (backup, proof) = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap();
+        let binary = "Contents/MacOS/Fixture";
+        assert_eq!(fs::read(dest.join(binary)).unwrap(), b"inert new object");
+        assert_eq!(
+            fs::read(backup.unwrap().join(binary)).unwrap(),
+            b"never run fixture"
+        );
+        assert_eq!(proof.unwrap(), prove_in(&fx.app, &roots).unwrap());
+    }
+
+    #[test]
+    fn fresh_bundle_publish_refuses_a_late_even_empty_target() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let stage = new_stage(&fx.root);
+        let dest = fx.root.join("Other.app");
+        let result = publish_in(
+            &stage,
+            &dest,
+            None,
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || {
+                fs::create_dir(&dest)?;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dest).unwrap().count(), 0);
+        assert!(stage.is_dir());
+    }
+
+    #[test]
+    fn fresh_bundle_with_binary_plist_grants_no_removal_proof() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let stage = new_stage(&fx.root);
+        fs::write(stage.join("Contents/Info.plist"), b"bplist00fixture").unwrap();
+        let dest = fx.root.join("Other.app");
+        let result = publish_in(
+            &stage,
+            &dest,
+            None,
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result, (None, None));
+        assert!(dest.is_dir());
+        // Also exercise the public adapter with a fresh user-selected root.
+        let stage = new_stage(&fx.root);
+        let outside = fx.root.join("Custom.app");
+        assert_eq!(
+            publish(
+                &stage,
+                &outside,
+                None,
+                &fx.app.app_id,
+                &crate::installer::review::Previous::fixture()
+            )
+            .unwrap(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn late_upgrade_collision_keeps_the_prior_bundle_in_recovery() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let dest = Path::new(&fx.app.install_path);
+        let result = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || {
+                fs::create_dir(dest)?;
+                fs::write(dest.join("new-arrival"), b"leave me alone")?;
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().to_string().contains("原版本保留"));
+        assert_eq!(
+            fs::read(dest.join("new-arrival")).unwrap(),
+            b"leave me alone"
+        );
+        let recovery = fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".yezi-bundle-recovery-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(recovery.path().join("previous.app/Contents/MacOS/Fixture")).unwrap(),
+            b"never run fixture"
+        );
+    }
+
+    #[test]
+    fn package_executable_must_be_unambiguous_and_top_level() {
+        let key = "<key>CFBundleExecutable</key><string>Fixture</string>";
+        assert_eq!(
+            executable_name(&format!(
+                "<plist version=\"1.0\"><dict>{key}</dict></plist>"
+            )),
+            Some("Fixture")
+        );
+        assert!(executable_name(&format!(
+            "<plist><dict><key>Attributes</key><dict>{key}</dict></dict></plist>"
+        ))
+        .is_none());
+        assert!(executable_name(&format!("<plist><dict>{key}{key}</dict></plist>")).is_none());
+        assert!(executable_name(&format!("<plist><dict/><dict>{key}</dict></plist>")).is_none());
+        assert!(executable_name(
+            "<plist><dict><key>CFBundleExecutable</key><string>../../other</string></dict></plist>"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn symlinks_and_unapproved_roots_are_not_proof() {
+        let fixture = fixture();
+        let roots = [fixture.root.clone()];
+        assert!(prove_in(&fixture.app, &[]).is_err());
+        let path = Path::new(&fixture.app.install_path);
+        let executable = path.join("Contents/MacOS/Fixture");
+        let old = path.join("Contents/MacOS/Real");
+        fs::rename(&executable, &old).unwrap();
+        symlink(&old, &executable).unwrap();
+        assert!(prove_in(&fixture.app, &roots).is_err());
+        assert_eq!(executable.read_link().unwrap(), old);
+    }
+}

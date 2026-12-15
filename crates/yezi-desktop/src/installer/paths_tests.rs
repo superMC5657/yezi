@@ -65,8 +65,8 @@ fn uninstaller_prefers_install_path_over_display_name() {
         },
         super::RegUninstallCandidate {
             display_name: "Go Programming Language amd64 go1.22".to_string(),
-            install_location: Some(r"C:\Program Files\Go".to_string()),
-            display_icon: None,
+            install_location: Some(r"C:\Program Files\Go\bin".to_string()),
+            display_icon: Some(r"C:\Program Files\Go\bin\go.exe".to_string()),
             uninstall_string: r#"MsiExec.exe /X{GO-GUID}"#.to_string(),
         },
     ];
@@ -84,7 +84,7 @@ fn uninstaller_prefers_install_path_over_display_name() {
 }
 
 #[test]
-fn uninstaller_matches_display_icon_and_uninstall_string_parent_but_ignores_system_roots() {
+fn uninstaller_matches_exact_executable_and_uninstaller_parent_but_ignores_system_roots() {
     let candidates = vec![
         super::RegUninstallCandidate {
             display_name: "Unrelated MSI App".to_string(),
@@ -95,7 +95,7 @@ fn uninstaller_matches_display_icon_and_uninstall_string_parent_but_ignores_syst
         super::RegUninstallCandidate {
             display_name: "Git version 2.45.0".to_string(),
             install_location: None,
-            display_icon: Some(r#""C:\Program Files\Git\mingw64\share\git\git.ico",0"#.to_string()),
+            display_icon: Some(r#""C:\Program Files\Git\git.exe",0"#.to_string()),
             uninstall_string: r#""C:\Program Files\Git\unins000.exe" /SILENT"#.to_string(),
         },
     ];
@@ -104,7 +104,7 @@ fn uninstaller_matches_display_icon_and_uninstall_string_parent_but_ignores_syst
             &candidates,
             "Git",
             "git-for-windows/git",
-            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\Git\git.exe",
         )
         .as_deref(),
         Some(r#""C:\Program Files\Git\unins000.exe" /SILENT"#)
@@ -162,6 +162,8 @@ fn uninstaller_lookup_reuses_pre_enumerated_registry() {
         },
         ScannedRawApp {
             display_name: "PicGo".to_string(),
+            install_location: Some(r"C:\Apps\PicGo".into()),
+            display_icon: Some(r"C:\Apps\PicGo\PicGo.exe".into()),
             uninstall_string: Some(r#" "C:\Apps\PicGo\Uninstall PicGo.exe" /S "#.to_string()),
             ..Default::default()
         },
@@ -170,7 +172,7 @@ fn uninstaller_lookup_reuses_pre_enumerated_registry() {
         super::resolve_uninstaller_command_in(
             "PicGo",
             "molunerfinn/picgo",
-            r"Z:\definitely\missing",
+            r"C:\Apps\PicGo\PicGo.exe",
             None,
             Some(&entries),
         )
@@ -221,7 +223,8 @@ fn empty_after_sanitize_falls_back_to_app() {
 #[cfg(target_os = "windows")]
 #[test]
 fn start_menu_lookup_rejects_traversal_and_absolute_app_names() {
-    let base = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_owned();
     for app_name in [r"..\..\Windows\System32", r"C:\Windows\System32"] {
         let sdir = base.join(super::sanitize_shortcut_name(app_name));
         assert!(
@@ -230,6 +233,97 @@ fn start_menu_lookup_rejects_traversal_and_absolute_app_names() {
             sdir
         );
         assert_eq!(sdir.parent(), Some(base.as_path()));
-        assert_eq!(super::start_menu_uninstall_lnk(&base, app_name), None);
+        assert_eq!(
+            super::resolve_uninstaller_command_in(app_name, "demo/fixture", "", None, Some(&[])),
+            None
+        );
     }
+}
+
+#[test]
+fn conflicting_registration_vetoes_name_and_other_matching_fields() {
+    use super::{select_uninstaller_from_candidates as select, RegUninstallCandidate};
+    let path = r"C:\Apps\Tool\tool.exe";
+    let good = RegUninstallCandidate {
+        display_name: "Tool".into(),
+        install_location: Some(r"C:\Apps\Tool".into()),
+        display_icon: Some(path.into()),
+        uninstall_string: r#""C:\Apps\Tool\uninstaller.exe""#.into(),
+    };
+    assert!(select(std::slice::from_ref(&good), "Tool", "test/tool", path).is_some());
+    let mut other = good.clone();
+    other.install_location = Some(r"D:\Other\tool".into());
+    assert_eq!(select(&[other], "Tool", "test/tool", path), None);
+    assert_eq!(
+        select(&[good.clone(), good], "Tool", "test/tool", path),
+        None
+    );
+}
+
+#[test]
+fn a_same_name_sibling_uninstaller_under_shared_vendor_root_is_not_authorized() {
+    use super::{select_uninstaller_from_candidates as select, RegUninstallCandidate};
+    let main = r"C:\Apps\Vendor\Tool\tool.exe";
+    let sibling = RegUninstallCandidate {
+        display_name: "Tool".into(),
+        install_location: Some(r"C:\Apps\Vendor".into()),
+        display_icon: Some(main.into()),
+        uninstall_string: r#""C:\Apps\Vendor\Tool Enterprise\unins000.exe" /S"#.into(),
+    };
+    assert_eq!(select(&[sibling], "Tool", "test/tool", main), None);
+}
+
+#[test]
+fn a_registration_without_exact_main_executable_is_not_authorized() {
+    use super::{select_uninstaller_from_candidates as select, RegUninstallCandidate};
+    let main = r"C:\Apps\Vendor\Tool\tool.exe";
+    let sibling = RegUninstallCandidate {
+        display_name: "Tool".into(),
+        install_location: Some(r"C:\Apps\Vendor\Tool".into()),
+        display_icon: Some(r"C:\Apps\Vendor\Tool\Enterprise.ico".into()),
+        uninstall_string: r#""C:\Apps\Vendor\Tool\unins002.exe" /S"#.into(),
+    };
+    assert_eq!(select(&[sibling], "Tool", "test/tool", main), None);
+}
+
+#[test]
+fn ownership_unknown_during_failed_enumeration_is_not_negative_evidence() {
+    use super::{windows_ownership, RegUninstallCandidate};
+    use std::io::{Error, ErrorKind};
+    let path = r"C:\Apps\Vendor\Tool\tool.exe";
+    assert!(matches!(
+        windows_ownership(Err(Error::from(ErrorKind::PermissionDenied)), path),
+        Some(None)
+    ));
+    assert!(windows_ownership(Ok(vec![]), path).is_none());
+    let uncertain = RegUninstallCandidate {
+        display_name: "Another Product".into(),
+        install_location: Some(r"C:\Apps\Vendor".into()),
+        display_icon: None,
+        uninstall_string: String::new(),
+    };
+    assert!(matches!(
+        windows_ownership(Ok(vec![uncertain]), path),
+        Some(None)
+    ));
+}
+
+#[test]
+fn another_registration_claiming_the_exact_main_object_blocks_execution() {
+    use super::{select_uninstaller_from_candidates as select, RegUninstallCandidate};
+    let path = r"C:\Apps\Vendor\Tool\tool.exe";
+    let exact = RegUninstallCandidate {
+        display_name: "Tool".into(),
+        install_location: Some(r"C:\Apps\Vendor\Tool".into()),
+        display_icon: Some(path.into()),
+        uninstall_string: r#""C:\Apps\Vendor\Tool\unins000.exe" /S"#.into(),
+    };
+    let contradicted = RegUninstallCandidate {
+        display_name: "Other product".into(),
+        install_location: Some(r"C:\Apps\Other".into()),
+        display_icon: Some(path.into()),
+        uninstall_string: String::new(),
+    };
+    assert!(select(std::slice::from_ref(&exact), "Tool", "test/tool", path).is_some());
+    assert!(select(&[exact, contradicted], "Tool", "test/tool", path).is_none());
 }

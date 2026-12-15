@@ -13,6 +13,7 @@ import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
+import { InstallLocation } from './InstallLocation';
 import { InstallActions } from './InstallActions';
 import { AssetList } from './AssetList';
 import { ReadmeSection } from './ReadmeSection';
@@ -38,9 +39,9 @@ interface AppDetailModalProps {
   platformLoading: boolean;
   oauthUser?: OAuthUser | null;
   onClose: () => void;
-  onInstall: (id: string, assetName?: string, customInstallDir?: string) => Promise<any>;
+  onInstall: (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) => Promise<any>;
   onLaunch: (id: string) => void;
-  onUninstall?: (id: string) => Promise<void> | void;
+  onPreviewUninstall?: (id: string) => Promise<void> | void;
   onToggleFavorite?: (id: string) => void;
   onToggleWatch?: (id: string) => void;
   onOpenDeveloperProfile?: (developer: string) => void;
@@ -72,7 +73,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   onClose,
   onInstall,
   onLaunch,
-  onUninstall,
+  onPreviewUninstall,
   onToggleFavorite,
   onToggleWatch,
   onOpenDeveloperProfile,
@@ -93,6 +94,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const [selectedAssetName, setSelectedAssetName] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [locationAsset, setLocationAsset] = useState<string>();
   const [isInstalling, setIsInstalling] = useState(false);
   const [isDownloadingOnly, setIsDownloadingOnly] = useState(false);
   const [downloadedFile, setDownloadedFile] = useState<DownloadAssetResult | null>(null);
@@ -152,6 +154,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   }, []);
 
   useEffect(() => {
+    setLocationAsset(undefined);
     setShowAllAssets(false);
     setSelectedAssetName(null);
     setInstallError(null);
@@ -347,7 +350,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     }
   };
 
-  const handleLaunchOrInstall = async () => {
+  const portable = isPortableAssetKind(primaryAsset?.kind || '');
+  const handleLaunchOrInstall = async (dir?: string, fileName?: string) => {
     // 已纳管走启动；未纳管走安装通道。
     if (isInstalled && isManaged) {
       onLaunch(app.id);
@@ -360,21 +364,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setInstallError(null);
     try {
       setIsInstalling(true);
-      let customInstallDir: string | undefined = undefined;
-      // 如果目标是免安装便携版 (PortableZip / PortableTarball / PortableBinary)，调用系统原生文件夹选择器让用户自主指定安装/解压位置
-      if (isPortableAssetKind(primaryAsset?.kind || '')) {
-        const picked = await tauriApi.selectFolder();
-        if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) {
-          return;
-        }
-        if (!picked) {
-          // 用户主动取消了文件夹选择，优雅中止安装
-          setIsInstalling(false);
-          return;
-        }
-        customInstallDir = picked;
-      }
-      await onInstall(rawAppId, assetName, customInstallDir);
+      if (fileName) await onInstall(rawAppId, assetName, dir, fileName);
+      else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
       if (!isCancelledDownloadError(e)) {
         showInstallErrorForApp(reqAppId, String(e));
@@ -447,12 +438,13 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           isCancellingDownload={isCancellingDownload}
           onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
-          onUninstall={onUninstall}
+          onPreviewUninstall={onPreviewUninstall}
           onOpenAccountSettings={onOpenAccountSettings}
           onClose={onClose}
           onRevealDownload={handleRevealDownload}
           onDownloadPrimary={handleDownloadPrimary}
-          onAction={handleLaunchOrInstall}
+          onAction={() => portable ? setLocationAsset(primaryAsset?.name) : void handleLaunchOrInstall()}
+          onLocation={primaryAsset?.kind === 'setup_exe' ? () => setLocationAsset(primaryAsset.name) : undefined}
         />
 
         {/* 完整发布产物抽屉列表（按宿主相关度排序；列表区独立滚动最多展示 3 行，标题常驻） */}
@@ -482,6 +474,14 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onTargetAlternatives={handleTargetAlternatives}
         />
       </div>
+      {locationAsset && locationAsset === primaryAsset?.name && !isInstalled && canInstallPrimary && (
+        <InstallLocation key={app.id + ':' + locationAsset} asset={locationAsset} portable={portable}
+          close={() => setLocationAsset(undefined)}
+          install={(dir, fileName) => {
+            setLocationAsset(undefined);
+            void handleLaunchOrInstall(dir, fileName);
+          }} />
+      )}
     </ModalShell>
   );
 };

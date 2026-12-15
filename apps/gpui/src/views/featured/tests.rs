@@ -167,6 +167,7 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
 
     let (store, view, handle) = cx.update(|cx| {
         gpui_component::init(cx);

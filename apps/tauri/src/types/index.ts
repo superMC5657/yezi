@@ -182,6 +182,7 @@ export interface DownloadTaskItem {
   message?: string;
   isCancelling?: boolean;
   customInstallDir?: string;
+  singleFileName?: string;
   filePath?: string;
   downloadResult?: DownloadAssetResult;
   startedAt: number;

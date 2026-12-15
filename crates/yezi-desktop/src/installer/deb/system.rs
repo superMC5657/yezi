@@ -1,0 +1,166 @@
+use super::policy::{System, MANUAL, STATUS};
+use rustix::fs::{fcntl_setfl, OFlags};
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+    os::unix::fs::MetadataExt,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub struct Native;
+
+pub fn trusted(path: &str, executable: bool) -> Result<fs::Metadata, String> {
+    let leaf = Path::new(path);
+    for parent in leaf.ancestors().skip(1) {
+        let m = fs::symlink_metadata(parent).map_err(|_| MANUAL)?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(MANUAL.into());
+        }
+    }
+    let m = fs::symlink_metadata(path).map_err(|_| MANUAL)?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != 0
+        || m.mode() & 0o022 != 0
+        || (executable && m.mode() & 0o111 == 0)
+    {
+        return Err(MANUAL.into());
+    }
+    Ok(m)
+}
+
+pub fn command(tool: &str) -> Command {
+    let mut cmd = Command::new(tool);
+    cmd.current_dir("/")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("LC_ALL", "C")
+        .env("HOME", "/nonexistent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+pub struct QueryOutput {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn bounded(cmd: &mut Command) -> Result<QueryOutput, String> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| MANUAL)?;
+    let start = Instant::now();
+    let result = (|| {
+        let mut stdout = child.stdout.take().ok_or(MANUAL)?;
+        let mut stderr = child.stderr.take().ok_or(MANUAL)?;
+        fcntl_setfl(&stdout, OFlags::NONBLOCK).map_err(|_| MANUAL)?;
+        fcntl_setfl(&stderr, OFlags::NONBLOCK).map_err(|_| MANUAL)?;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut buf = [0; 16384];
+        let mut next = |pipe: &mut dyn Read, data: &mut Vec<u8>| match pipe.read(&mut buf) {
+            Ok(n) => {
+                data.extend_from_slice(&buf[..n]);
+                Ok((n == 0, n > 0))
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok((false, false)),
+            Err(_) => Err(MANUAL.to_owned()),
+        };
+        loop {
+            if start.elapsed() > Duration::from_secs(20) {
+                return Err("软件包查询超时".into());
+            }
+            let (out_eof, read_out) = next(&mut stdout, &mut out)?;
+            let (err_eof, read_err) = next(&mut stderr, &mut err)?;
+            if out.len() + err.len() > LIMIT {
+                return Err("软件包查询输出超限".into());
+            }
+            if out_eof && err_eof {
+                if let Some(exit) = child.try_wait().map_err(|_| MANUAL)? {
+                    return Ok(QueryOutput {
+                        code: exit.code(),
+                        stdout: String::from_utf8(out).map_err(|_| MANUAL)?,
+                        stderr: String::from_utf8(err).map_err(|_| MANUAL)?,
+                    });
+                }
+            }
+            if !read_out && !read_err {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+pub fn query_output(tool: &str, args: &[&str]) -> Result<QueryOutput, String> {
+    trusted(tool, true).map_err(|_| format!("系统工具不可用：{tool}。{MANUAL}"))?;
+    let mut cmd = command(tool);
+    if tool == super::policy::QUERY {
+        cmd.arg("--admindir=/var/lib/dpkg");
+    }
+    bounded(cmd.args(args))
+}
+
+impl System for Native {
+    fn configuration(&self) -> Result<String, String> {
+        let dir = Path::new("/etc/dpkg/dpkg.cfg.d");
+        let mut files = vec![Path::new("/etc/dpkg/dpkg.cfg").to_owned()];
+        if dir.try_exists().map_err(|_| MANUAL)? {
+            let meta = fs::symlink_metadata(dir).map_err(|_| MANUAL)?;
+            if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+                return Err(MANUAL.into());
+            }
+            for file in fs::read_dir(dir).map_err(|_| MANUAL)? {
+                if files.len() > 64 {
+                    return Err(MANUAL.into());
+                }
+                files.push(file.map_err(|_| MANUAL)?.path());
+            }
+        }
+        files.sort();
+        let mut config = String::new();
+        for path in files {
+            if trusted(path.to_str().ok_or(MANUAL)?, false)?.len() > 64 * 1024 {
+                return Err(MANUAL.into());
+            }
+            config.push_str(&fs::read_to_string(path).map_err(|_| MANUAL)?);
+            config.push('\n');
+        }
+        Ok(config)
+    }
+    fn query(&self, tool: &str, args: &[&str]) -> Result<String, String> {
+        let result = query_output(tool, args)?;
+        if result.code != Some(0) || !result.stderr.is_empty() {
+            return Err(MANUAL.into());
+        }
+        Ok(result.stdout)
+    }
+    fn stamp(&self, path: &str) -> Result<String, String> {
+        let m = trusted(path, path != STATUS && !path.ends_with(".desktop"))?;
+        Ok(format!(
+            "{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.ctime(),
+            m.ctime_nsec(),
+            m.len()
+        ))
+    }
+    fn desktop(&self, path: &str) -> Result<String, String> {
+        if trusted(path, false)?.len() > 256 * 1024 {
+            return Err(MANUAL.into());
+        }
+        fs::read_to_string(path).map_err(|_| MANUAL.into())
+    }
+}

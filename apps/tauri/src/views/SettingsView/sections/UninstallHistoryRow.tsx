@@ -1,57 +1,122 @@
-import { useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
-import type { UninstallReview } from '../../../app/hooks/useInstallState';
-import { UninstallReviewDialog } from '../../../app/UninstallReviewDialog';
+import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
+import { InlineNotice } from '../../../components/InlineNotice';
+import { formatBytes } from '../../../utils/appHelper';
+
+const PAGE = 20;
+type HistoryAction = 'rescan' | 'restore' | 'delete_backup';
 
 export function UninstallHistoryRow() {
   const { t } = useTranslation();
+  const enqueue = useContext(ReviewContext);
   const [rows, setRows] = useState<UninstallHistory[]>();
-  const [review, setReview] = useState<UninstallReview>();
-  const [confirm, setConfirm] = useState<string>();
+  const [offset, setOffset] = useState(0);
+  const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const run = async (task: () => Promise<unknown>) => {
-    if (busy) return;
-    setError('');
-    setConfirm(undefined);
+  const [refreshError, setRefreshError] = useState('');
+  const request = useRef(0);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+
+  const refresh = async (start = offset) => {
+    const seq = ++request.current;
     setBusy(true);
     try {
-      await task();
+      const page = await tauriApi.uninstallHistory(start, PAGE + 1);
+      if (!live.current || seq !== request.current) return;
+      setOffset(start);
+      setMore(page.length > PAGE);
+      setRows(page.slice(0, PAGE));
+      setRefreshError('');
     } catch (e) {
-      setError(String(e));
+      if (seq === request.current) setRefreshError(String(e));
     } finally {
-      setBusy(false);
+      if (seq === request.current) setBusy(false);
     }
   };
-  const refresh = async () => setRows(await tauriApi.uninstallHistory());
+
+  const preview = async (row: UninstallHistory, action: HistoryAction) => {
+    if (!enqueue || busy) return;
+    setError('');
+    setBusy(true);
+    try {
+      const outcome: UninstallReview['outcome'] = action === 'rescan'
+        ? await tauriApi.rescanLeftovers(row.id)
+        : { ...await tauriApi.previewAction(row.id, action), kind: 'action', action };
+      if (!live.current) return revokeUnused(reviewToken(outcome));
+      enqueue({
+        id: row.id, name: row.name, outcome,
+        onFinish: applied => {
+          if (!applied || !live.current) return;
+          // A stale page must not invite an already completed restore a second time.
+          if (action !== 'rescan') {
+            setRows(prev => prev?.map(item => item.id !== row.id ? item : {
+              ...item, can_restore: false, can_delete: false,
+              status: action === 'restore' ? 'restored' : 'deleted',
+            }));
+          }
+          void refresh();
+        },
+      });
+      if (action === 'rescan') await refresh();
+    } catch (e) {
+      if (live.current) setError(String(e));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+
   return <div className="settings-row" style={{ display: 'block', overflowWrap: 'anywhere' }}>
     <button className="btn-fluent btn-secondary" disabled={busy} onClick={() => {
-      if (rows) { setRows(undefined); setConfirm(undefined); }
-      else void run(refresh);
+      if (rows) setRows(undefined);
+      else void refresh(0);
     }}>{t('uninstall_review.history')}</button>
     {rows && <>
-      <button className="btn-fluent btn-compact" disabled={busy} onClick={() => void run(refresh)}>{t('uninstall_review.refresh')}</button>
+      <button className="btn-fluent btn-compact" disabled={busy}
+        onClick={() => void refresh()}>{t('uninstall_review.refresh')}</button>
       <p>{t('uninstall_review.help')}</p>
-      {!rows.length && <p>{t('uninstall_review.no_history')}</p>}
-      {rows.map(row => <div key={row.id} style={{ paddingBlock: 10 }}>
-        <strong>{row.name}</strong> · {new Date(row.created * 1000).toLocaleString()}
-        <div><bdi>{row.target}</bdi></div>
-        {row.backup ? <>
-          <div>{row.status !== 'scan' && t(('uninstall_review.' + row.status) as 'uninstall_review.restored')} · <bdi>{row.backup}</bdi></div>
-          <button className="btn-fluent btn-compact" disabled={busy} onClick={() => void run(() => tauriApi.openFolder(row.backup!.replace(/[\\/][^\\/]+$/, '')))}>{t('uninstall_review.open')}</button>
-          {row.status !== 'restored' && <button className="btn-fluent btn-secondary" disabled={busy} onClick={() => {
-            if (confirm !== row.id) setConfirm(row.id);
-            else void run(async () => { await tauriApi.restoreRegistryBackup(row.id); await refresh(); });
-          }}>{t(confirm === row.id ? 'uninstall_review.confirm_restore' : 'uninstall_review.restore')}</button>}
-        </> : <button className="btn-fluent btn-secondary" disabled={busy} onClick={() => void run(async () => {
-          const outcome = await tauriApi.rescanLeftovers(row.id);
-          setReview({ id: row.app_id, name: row.name, outcome });
-        })}>{t('uninstall_review.rescan')}</button>}
-      </div>)}
     </>}
-    {error && <p role="alert">{error}</p>}
-    {review && <UninstallReviewDialog review={review} dismiss={() => { setReview(undefined); void run(refresh); }} />}
+    {error && <p><InlineNotice tone="error" role="alert">{error}</InlineNotice></p>}
+    {refreshError && <p><InlineNotice tone="warning" role="alert">
+      {t('uninstall_review.refresh_failed')} {refreshError}
+    </InlineNotice></p>}
+    {rows && <>
+      {!rows.length && <p>{t('uninstall_review.no_history')}</p>}
+      {rows.map(row => {
+        if (row.status === 'corrupt') return <p key={row.id}>
+          <InlineNotice tone="error" role="alert">{t('uninstall_review.corrupt')} · {row.id}</InlineNotice>
+        </p>;
+        const actions: HistoryAction[] = [];
+        if (row.installation_id) {
+          if (row.can_rescan) actions.push('rescan');
+          if (row.can_restore) actions.push('restore');
+          if (row.can_delete) actions.push('delete_backup');
+        }
+        return <section key={row.id} style={{ paddingBlock: 10, userSelect: 'text' }}>
+          <strong>{row.name} {row.version}</strong> · {new Date(row.created * 1000).toLocaleString()}
+          <div>{row.installation_id || t('uninstall_review.readonly')}</div>
+          <div>{t(`uninstall_review.${row.status}`, { defaultValue: row.status })}</div>
+          <div><bdi>{row.target}</bdi></div>
+          {row.backup && <div><bdi>{row.backup}</bdi>
+            {row.size_bytes != null && <> · {formatBytes(row.size_bytes)}</>}
+          </div>}
+          {actions.map(action => <button key={action} type="button" className="btn-fluent btn-compact btn-secondary"
+            disabled={busy || !enqueue} onClick={() => void preview(row, action)}>
+            {t(`uninstall_review.${action}`)}
+          </button>)}
+        </section>;
+      })}
+      {offset > 0 && <button className="btn-fluent btn-compact" disabled={busy}
+        onClick={() => void refresh(offset - PAGE)}>{t('uninstall_review.previous')}</button>}
+      {more && <button className="btn-fluent btn-compact" disabled={busy}
+        onClick={() => void refresh(offset + PAGE)}>{t('uninstall_review.next')}</button>}
+    </>}
   </div>;
 }

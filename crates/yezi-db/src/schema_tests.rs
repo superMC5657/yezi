@@ -472,3 +472,45 @@ fn migrate_v10_gpui_with_ui_prefs_upgrades_to_v11_with_install_scope() {
         Some(yezi_model::models::InstallScope::YeziPortable)
     );
 }
+
+#[test]
+fn both_v11_shapes_get_identity_not_deletion_rights() {
+    for evidence in [false, true] {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version=11;
+            CREATE TABLE installed_apps(app_id TEXT PRIMARY KEY);
+            INSERT INTO installed_apps VALUES ('demo/cli');",
+        )
+        .unwrap();
+        if evidence {
+            conn.execute_batch("CREATE TABLE installer_evidence(app_id TEXT PRIMARY KEY, installed_at INTEGER, path TEXT, receipt TEXT);
+                INSERT INTO installer_evidence VALUES ('demo/cli',42,'/bin/cli','legacy');").unwrap();
+        }
+        let db = Database::from_connection(conn);
+        db.init_schema().unwrap();
+        let first = db.installation("demo/cli").unwrap();
+        assert!(first.file_proof.is_none() && first.removal_grant.is_none());
+        assert!(!db
+            .record_exists("SELECT 1 FROM receipt_bindings", [])
+            .unwrap());
+        db.init_schema().unwrap();
+        assert_eq!(db.installation("demo/cli").unwrap(), first);
+    }
+}
+
+#[test]
+fn failed_v12_rolls_back_before_version_stamp() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA user_version=11; CREATE TABLE uninstall_history(broken TEXT);")
+        .unwrap();
+    let db = Database::from_connection(conn);
+    assert!(db.init_schema().is_err());
+    assert_eq!(db.user_version().unwrap(), 11);
+    assert!(!db
+        .record_exists(
+            "SELECT 1 FROM sqlite_master WHERE name='installation_instances'",
+            []
+        )
+        .unwrap());
+}

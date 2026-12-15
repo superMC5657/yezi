@@ -12,7 +12,6 @@ pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>
 /// 仅由用户在无静态版本源的应用上显式触发，扫描与刷新从不调用（ADR-0033）。
 pub async fn probe_app_version(state: &AppState, app_id: String) -> AppResult<String> {
     let app_id = super::require_app_id(&app_id)?;
-    let _lock = state.install_locks.try_acquire(&app_id)?;
     crate::installer::version_probe::probe_installed_version(state, &app_id).await
 }
 
@@ -23,7 +22,12 @@ pub async fn set_app_version(
     version: String,
 ) -> AppResult<String> {
     let app_id = super::require_app_id(&app_id)?;
-    let _lock = state.install_locks.try_acquire(&app_id)?;
+    let guard = state.install_locks.try_acquire(&app_id)?;
+    let app = state.db()?.get_installed_app(&app_id)?;
+    if let Some(app) = app {
+        guard.lock_installed(&app)?;
+        guard.invalidate()?;
+    }
     let db = state.db()?;
     crate::installer::managed::set_installed_version(&db, &app_id, &version).map_err(Into::into)
 }

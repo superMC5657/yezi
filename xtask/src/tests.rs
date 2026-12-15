@@ -293,10 +293,13 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(appdir.join("usr/bin/yezi-gpui").is_file());
     assert!(appdir.join("usr/share/applications/YeZi.desktop").is_file());
 
+    let guard = tmp.path().join("yezi-deb-guard");
+    std::fs::write(&guard, b"synthetic guard").unwrap();
     let preview_deb_path = tmp.path().join("YeZi-Preview_0.2.4_amd64.deb");
     build_linux_deb(
         &root,
         &dummy_bin,
+        &guard,
         &preview_desktop,
         "0.2.4",
         ReleaseChannel::Preview,
@@ -308,6 +311,9 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     let preview_data = deb_data_paths(&preview_deb);
     assert!(preview_data
         .iter()
+        .any(|p| p == "usr/libexec/yezi-deb-guard-preview"));
+    assert!(preview_data
+        .iter()
         .any(|p| p == "usr/bin/yezi-gpui-preview"));
     assert!(!preview_data.iter().any(|p| p == "usr/bin/yezi-gpui"));
 
@@ -315,6 +321,7 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     build_linux_deb(
         &root,
         &dummy_bin,
+        &guard,
         &stable_desktop,
         "0.2.4",
         ReleaseChannel::Stable,
@@ -328,6 +335,9 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(deb_text.contains("control.tar.gz"));
     assert!(deb_text.contains("data.tar.gz"));
     let stable_data = deb_data_paths(&deb_bytes);
+    assert!(stable_data
+        .iter()
+        .any(|p| p == "usr/libexec/yezi-deb-guard"));
     assert!(stable_data.iter().any(|p| p == "usr/bin/yezi-gpui"));
     assert!(
         preview_data.iter().all(|p| !stable_data.contains(p)),
@@ -704,7 +714,16 @@ fn deb_data_paths(deb: &[u8]) -> Vec<String> {
                 .entries()
                 .expect("data entries")
                 .map(|e| {
-                    e.expect("entry")
+                    let mut entry = e.expect("entry");
+                    if entry.path().unwrap().starts_with("usr/libexec") {
+                        assert_eq!(entry.header().mode().unwrap(), 0o755);
+                        assert_eq!(entry.header().uid().unwrap(), 0);
+                        assert_eq!(entry.header().gid().unwrap(), 0);
+                        let mut contents = Vec::new();
+                        entry.read_to_end(&mut contents).unwrap();
+                        assert_eq!(contents, b"synthetic guard");
+                    }
+                    entry
                         .path()
                         .expect("path")
                         .to_string_lossy()

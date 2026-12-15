@@ -27,6 +27,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
 
     // 25 dev apps (> 20 per page) + 3 media apps
     let mut items: Vec<CatalogItem> = (0..25)

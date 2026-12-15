@@ -30,7 +30,7 @@ function renderView(props: Partial<React.ComponentProps<typeof InstalledView>> =
     <InstalledView
       installedApps={[]}
       onLaunch={() => {}}
-      onUninstall={() => {}}
+      onPreviewUninstall={() => {}}
       {...props}
     />,
   );

@@ -355,7 +355,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
       effectiveIsInstalling: false,
       effectiveIsBusy: false,
       onLaunch: () => {},
-      onUninstall: () => {},
+      onPreviewUninstall: vi.fn(),
       onOpenAccountSettings: () => {},
       onClose: () => {},
       onRevealDownload: () => {},
@@ -391,6 +391,8 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getByText('已安装就绪')).toBeTruthy();
     expect(screen.queryByText('取消管理')).toBeNull();
     expect(screen.getByText('卸载')).toBeTruthy();
+    fireEvent.click(screen.getByText('卸载'));
+    expect(baseInstallProps.onPreviewUninstall).toHaveBeenCalledWith(baseInstallProps.app.id);
     expect(screen.getByText('启动')).toBeTruthy();
     unmount3();
 

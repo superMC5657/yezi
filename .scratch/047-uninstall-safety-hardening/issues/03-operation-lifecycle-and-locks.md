@@ -1,6 +1,6 @@
 # Issue 03 · 统一预览、确认、撤销、并发与中断恢复
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 02
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -28,3 +28,6 @@ Blocked by: 02
 - [ ] 注入卸载后扫描失败、DB 满、提交失败和重启。真实结果与登记结果分别可查，无静默重放。成功、取消、拒绝、待核对各有脱敏日志。
 
 ## Comments
+
+- P1-08：回归 `preview_cannot_delete_and_reinstall_invalidates_confirmation` 基线在首次预览后读取临时程序得到 NotFound；绑定实例/代次后该测试通过。P2-07：先独立持久意图，再原子移除活动凭据和登记历史；P3-01：分开记录预览/取消/失败/完成。
+- Dot Linux：`cargo test --locked --offline -p yezi-desktop --lib installer::coordination` 2 项通过（含实际子进程与取消等待），`inventory_skips_an_active_install` 1 项通过，`cargo test --offline --locked -p yezi-core --lib import_matched_apps_tests` 5 项通过。覆盖 P2-08/09/10。跨 Runtime Windows 重扫和系统授权留给 09–11，未实测原生 Windows 句柄与断电恢复。

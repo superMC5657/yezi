@@ -136,6 +136,7 @@ pub(super) fn make_test_core(
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = bootstrap_core(&tokio, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
     (tokio, core)
 }
 
@@ -2081,7 +2082,24 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
             assert_eq!(s.library.installed_apps.len(), 2);
             s.library.upsert_update_item(make_update("acme/beta"));
             s.check_for_updates_and_refresh(cx);
-            // 同一 UI 回调内先移除 A，阻止盘点任务在单项回执之前发布。
+            // Hold the foreground callback while the real Core scan reads
+            // the old alpha row and publishes beta's absence. Wait until the
+            // scan releases alpha's lease so the removal is not rejected as busy.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let scanned = core.state.db().unwrap().get_installed_apps().unwrap();
+                if scanned.len() == 1
+                    && scanned[0].app_id == "acme/alpha"
+                    && core.state.install_locks.try_acquire("acme/alpha").is_ok()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "inventory did not publish beta's absence and release alpha"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             s.unmanage_app("acme/alpha", cx);
             assert_eq!(s.library.installed_apps.len(), 1);
             assert!(s.library.is_checking_updates);

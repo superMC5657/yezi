@@ -353,7 +353,7 @@ describe('Component sibling button parity', () => {
           apps={[SAMPLE_APP]}
           onApplyUpdate={async () => {}}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />
         <WatchReleasesPanel
           notifications={[{ app_id: 'acme/tool', app_name: 'Acme Tool', version: '1.1.0' }]}
@@ -388,7 +388,7 @@ describe('Component sibling button parity', () => {
       },
     ];
     const { container } = render(
-      <InstalledView installedApps={installed} onLaunch={() => {}} onUninstall={() => {}} />,
+      <InstalledView installedApps={installed} onLaunch={() => {}} onPreviewUninstall={() => {}} />,
     );
     const sortBtn = container.querySelector('.manage-controls-right button');
     expect(sortBtn?.className).toContain('btn-compact');
@@ -435,7 +435,7 @@ describe('Component sibling button parity', () => {
     });
   });
 
-  it('AppDetailModal aligns header buttons, InstallActions inline confirm, and AssetList row buttons', async () => {
+  it('AppDetailModal aligns header buttons, InstallActions review and tool buttons, and AssetList row buttons', async () => {
     const detailApp: AppDetailViewModel = {
       ...SAMPLE_APP,
       changelog: 'Initial release',
@@ -471,7 +471,7 @@ describe('Component sibling button parity', () => {
         platformLoading={false}
         onClose={() => {}}
         onInstall={async () => {}}
-        onUninstall={async () => {}}
+        onPreviewUninstall={async () => {}}
         onLaunch={() => {}}
         onToggleFavorite={() => {}}
         onToggleWatch={() => {}}
@@ -488,7 +488,8 @@ describe('Component sibling button parity', () => {
     installBtns.forEach((btn) => {
       expect(btn.className).toContain('btn-compact');
       expect((btn as HTMLElement).style.minWidth).toBe('');
-      expect(btn.querySelector('svg')).toBeNull();
+      if (btn.classList.contains('btn-icon-only')) expect(btn.querySelector('svg')).toBeTruthy();
+      else expect(btn.querySelector('svg')).toBeNull();
     });
     // 展开全部资产列表并验证资产行双按钮同为 28px btn-compact
     fireEvent.click(installBtns[0]);
@@ -499,12 +500,12 @@ describe('Component sibling button parity', () => {
 
     const uninstallBtn = container.querySelector('.install-action-buttons button.btn-danger') as HTMLElement;
     expect(uninstallBtn).toBeTruthy();
-    fireEvent.click(uninstallBtn);
-    const cancelBtn = container.querySelector('.install-action-buttons button.btn-icon-only') as HTMLElement;
-    expect(cancelBtn).toBeTruthy();
-    expect(cancelBtn.className).toContain('btn-compact');
-    expect(cancelBtn.style.width).toBe('');
-    expect(cancelBtn.style.padding).toBe('');
+    expect(uninstallBtn.getAttribute('aria-haspopup')).toBe('dialog');
+    const toolsBtn = container.querySelector('.install-action-buttons button.btn-icon-only') as HTMLElement;
+    expect(toolsBtn).toBeTruthy();
+    expect(toolsBtn.className).toContain('btn-compact');
+    expect(toolsBtn.style.width).toBe('');
+    expect(toolsBtn.style.padding).toBe('');
   });
 
   it('AppDetailModal repo meta links and developer button carry no inline brand color', () => {

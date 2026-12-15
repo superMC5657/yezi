@@ -220,7 +220,18 @@ fn test_classify_7z_never_portable() {
 #[test]
 fn test_unix_real_impl_argv_locked() {
     let deb = platform::linux::deb_install_argv(Path::new("/tmp/pkg.deb"));
-    assert_eq!(deb, vec!["pkexec", "dpkg", "-i", "/tmp/pkg.deb"]);
+    assert_eq!(
+        deb,
+        vec![
+            "/usr/bin/pkexec",
+            "/usr/bin/dpkg",
+            "--root=/",
+            "--admindir=/var/lib/dpkg",
+            "-i",
+            "--",
+            "/tmp/pkg.deb"
+        ]
+    );
     let rpm = platform::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"));
     assert_eq!(rpm, vec!["pkexec", "rpm", "-U", "/tmp/pkg.rpm"]);
     let chmod = platform::linux::appimage_chmod_argv(Path::new("/home/user/app.AppImage"));

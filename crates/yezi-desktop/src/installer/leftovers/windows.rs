@@ -1,34 +1,64 @@
-use super::{History, InstallerHost, Outcome, Report};
+#[path = "files.rs"]
+mod files;
+use super::policy;
+use super::{Candidate, CandidateKind, EvidenceState, History, InstallerHost, Outcome, Report};
+use crate::{
+    installer::{
+        coordination::{current_guard, InstallLockGuard},
+        run_blocking,
+    },
+    AppResult,
+};
+pub(in crate::installer) use files::{file_proof, pin_path, pin_program, private, quarantine_file};
 #[path = "registry.rs"]
 mod registry;
-use crate::installer::managed;
-use crate::installer::run_blocking;
-use sha2::{Digest, Sha256};
-use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use policy::journal::{
+    backup_stamp, load, random_id, register, scan_info, transition, Evidence, Scan, STALE,
+};
+use rusqlite::params;
 use std::{
     fs, io,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Instant,
 };
 use winreg::{enums::*, RegKey};
+use yezi_db::Database;
 use yezi_model::models::InstalledApp;
 
-pub(in crate::installer) struct Plan {
-    id: String,
-    name: String,
-    exe: PathBuf,
-    created: Instant,
-    generation: String,
-    entries: Vec<(Target, [u8; 32])>,
+pub(super) fn is_local_path(path: &str) -> bool {
+    if matches!(path.as_bytes(), [drive,b':',b'\\'] if drive.is_ascii_alphabetic()) {
+        let root: Vec<_> = path.encode_utf16().chain([0]).collect();
+        // SAFETY: root is a zero-terminated drive name.
+        return unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) }
+            == 3;
+    }
+    files::validate(Path::new(path.trim_end_matches('\\'))).is_ok()
 }
 
-#[derive(Debug)]
+/// Pin and verify all ancestors. Only the user, administrators and SYSTEM may
+/// have access to an automatically published, application-owned directory.
+pub(in crate::installer) fn pin_private_command_dir(path: &Path) -> io::Result<Vec<fs::File>> {
+    let pins = files::pin_path(path, false)?;
+    files::private(
+        pins.last()
+            .ok_or_else(|| io::Error::other("缺少命令目录"))?,
+    )?;
+    Ok(pins)
+}
+const TTL: u64 = 600;
+#[derive(Clone)]
+pub(in crate::installer) struct Plan {
+    record: History,
+    scan: Scan,
+    created: Instant,
+    entries: Vec<(Target, [u8; 32], u64)>,
+}
+
+#[derive(Debug, Clone)]
 enum Target {
     Directory(PathBuf),
     Registry { machine: bool, key: String },
 }
-
 fn valid_name(name: &str) -> bool {
     (4..=100).contains(&name.len())
         && name.trim() == name
@@ -76,12 +106,6 @@ fn valid_name(name: &str) -> bool {
         )
 }
 
-fn candidates(name: &str, exe: &Path) -> Vec<Target> {
-    if exe.try_exists().unwrap_or(true) {
-        return vec![];
-    }
-    locations(name, exe)
-}
 fn locations(name: &str, exe: &Path) -> Vec<Target> {
     if !valid_name(name)
         || !exe.is_absolute()
@@ -95,196 +119,58 @@ fn locations(name: &str, exe: &Path) -> Vec<Target> {
     {
         return vec![];
     }
+
     let mut targets = Vec::new();
-    for root in [
-        "LOCALAPPDATA",
-        "APPDATA",
-        "ProgramData",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-    ] {
-        if let Some(base) = std::env::var_os(root).map(PathBuf::from) {
-            let dir = base.join(name);
-            if !root.starts_with("ProgramFiles") || exe.parent() == Some(dir.as_path()) {
-                targets.push(Target::Directory(dir));
-            }
-            let programs = base.join("Programs").join(name);
-            if root == "LOCALAPPDATA" && exe.parent() == Some(programs.as_path()) {
-                targets.push(Target::Directory(programs))
-            }
+    for (base, install) in roots() {
+        let dir = base.join(name);
+        if !install || exe.parent() == Some(dir.as_path()) {
+            targets.push(Target::Directory(dir));
         }
     }
     for machine in [false, true] {
-        for prefix in [r"Software", r"Software\WOW6432Node"] {
-            targets.push(Target::Registry {
-                machine,
-                key: format!(r"{prefix}\{name}"),
-            })
-        }
+        targets.push(Target::Registry {
+            machine,
+            key: format!(r"Software\{name}"),
+        });
     }
     targets
 }
 
-fn check_node(depth: usize, budget: &mut usize) -> io::Result<()> {
-    if depth > 32 || *budget == 0 {
-        return Err(io::Error::other("超出扫描限制"));
-    }
-    *budget -= 1;
-    Ok(())
-}
-
-fn file_tree(
-    path: &Path,
-    hash: &mut Sha256,
-    depth: usize,
-    budget: &mut usize,
-    remaining: &mut u64,
-) -> io::Result<()> {
-    check_node(depth, budget)?;
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_attributes() & 0x400 != 0 || (depth == 0 && !meta.is_dir()) {
-        return Err(io::Error::other("跳过重解析点或非目录"));
-    }
-    if !meta.is_dir()
-        && path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+fn roots() -> Vec<(PathBuf, bool)> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{Globalization::lstrlenW, System::Com::CoTaskMemFree, UI::Shell::*};
+    let mut paths = vec![];
+    for (index, (id, install)) in [
+        (FOLDERID_LocalAppData, false),
+        (FOLDERID_RoamingAppData, false),
+        (FOLDERID_ProgramData, false),
+        (FOLDERID_ProgramFiles, true),
+        (FOLDERID_ProgramFilesX86, true),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        return Err(io::Error::other("包含其他可执行文件，已跳过"));
-    }
-    for part in file_id(&open_node(path, 7)?)? {
-        hash.update(part.to_le_bytes())
-    }
-    if meta.is_file() {
-        *remaining = remaining
-            .checked_sub(meta.len())
-            .ok_or_else(|| io::Error::other("目录超出校验大小限制"))?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .custom_flags(0x00200000)
-            .open(path)?;
-        if file.metadata()?.file_attributes() & 0x400 != 0
-            || io::copy(&mut io::Read::take(file, meta.len() + 1), hash)? != meta.len()
-        {
-            return Err(io::Error::other("文件已改变"));
-        }
-    }
-    hash.update(path.as_os_str().as_encoded_bytes());
-    hash.update(meta.creation_time().to_le_bytes());
-    hash.update(meta.last_write_time().to_le_bytes());
-    hash.update(meta.file_size().to_le_bytes());
-    if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            file_tree(&entry?.path(), hash, depth + 1, budget, remaining)?;
-        }
-    }
-    Ok(())
-}
-
-fn open_node(path: &Path, share: u32) -> io::Result<fs::File> {
-    let f = fs::OpenOptions::new()
-        .access_mode(0x80)
-        .share_mode(share)
-        .custom_flags(0x02000000 | 0x00200000)
-        .open(path)?;
-    if f.metadata()?.file_attributes() & 0x400 != 0 {
-        return Err(io::Error::other("拒绝重解析点"));
-    }
-    Ok(f)
-}
-fn file_id(file: &fs::File) -> io::Result<[u32; 3]> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-    // The file owns this live handle for the full call.
-    unsafe {
-        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok([
-            info.dwVolumeSerialNumber,
-            info.nFileIndexHigh,
-            info.nFileIndexLow,
-        ])
-    }
-}
-// Open from the volume root without sharing DELETE so parents cannot be replaced.
-fn pin_path(path: &Path, create: bool) -> io::Result<Vec<fs::File>> {
-    if !path.is_absolute()
-        || path.to_string_lossy().starts_with(r"\\")
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(io::Error::other("需要本地绝对路径"));
-    }
-    let mut pins = vec![];
-    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        if create && !p.try_exists()? {
-            fs::create_dir(p)?
-        }
-        let f = open_node(p, 3)?;
-        if !f.metadata()?.is_dir() {
-            return Err(io::Error::other("无效目录"));
-        }
-        pins.push(f)
-    }
-    Ok(pins)
-}
-
-pub(in crate::installer) fn capture(name: &str) -> Vec<String> {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-        return vec![];
-    };
-    let exe = PathBuf::from(base)
-        .join("Programs")
-        .join(name)
-        .join(format!("{name}.exe"));
-    if !valid_name(name) {
-        return vec![];
-    }
-    let mut missing = vec![];
-    for t in locations(name, &exe).into_iter().chain(
-        ["ProgramFiles", "ProgramFiles(x86)"]
-            .into_iter()
-            .filter_map(|v| {
-                std::env::var_os(v).map(|p| Target::Directory(PathBuf::from(p).join(name)))
-            }),
-    ) {
-        let absent = match &t {
-            Target::Directory(p) => {
-                fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        let mut out = std::ptr::null_mut();
+        // SAFETY: known folder API returns a task-allocated UTF-16 string.
+        unsafe {
+            let status = SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut out);
+            if !out.is_null() {
+                if status == 0 {
+                    let s = std::slice::from_raw_parts(out, lstrlenW(out) as usize);
+                    let path = PathBuf::from(OsString::from_wide(s));
+                    if files::validate(&path).is_ok() && !paths.contains(&(path.clone(), install)) {
+                        if index == 0 {
+                            paths.push((path.join("Programs"), true));
+                        }
+                        paths.push((path, install));
+                    }
+                }
+                CoTaskMemFree(out.cast());
             }
-            Target::Registry { machine, key } => root(*machine)
-                .open_subkey_with_options_flags(key, REG_OPTION_OPEN_LINK, KEY_READ)
-                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
-        };
-        if absent {
-            missing.push(t.label())
         }
     }
-    missing
+    paths
 }
-
-pub(in crate::installer) fn attest(
-    before: &[String],
-    app: &InstalledApp,
-    previous: Option<&str>,
-) -> String {
-    let prior: Evidence = previous
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default();
-    let exe = PathBuf::from(app.install_path.trim_matches('"'));
-    let proof: Vec<_> = locations(&app.app_name, &exe)
-        .into_iter()
-        .filter_map(|t| Some((t.label(), t.binding(&exe)?)))
-        .filter(|pair| before.contains(&pair.0) || prior.contains(pair))
-        .collect();
-    serde_json::to_string(&proof).unwrap_or_default()
-}
-
 fn root(machine: bool) -> RegKey {
     RegKey::predef(if machine {
         HKEY_LOCAL_MACHINE
@@ -303,519 +189,819 @@ impl Target {
         }
     }
 
-    fn fingerprint(&self) -> io::Result<[u8; 32]> {
-        let mut hash = Sha256::new();
+    fn installed(&self, exe: &Path) -> bool {
         match self {
-            Self::Directory(path) => {
-                if !path.is_absolute() || path.to_string_lossy().starts_with(r"\\") {
-                    return Err(io::Error::other("仅支持本地目录"));
-                }
-                for parent in path.ancestors().skip(1) {
-                    if fs::symlink_metadata(parent)?.file_attributes() & 0x400 != 0 {
-                        return Err(io::Error::other("跳过重解析点"));
-                    }
-                }
-                file_tree(path, &mut hash, 0, &mut 50000, &mut (256 * 1024 * 1024))?;
+            Self::Directory(p) => {
+                Some(p.as_path()) == exe.parent()
+                    && roots()
+                        .into_iter()
+                        .any(|(base, install)| install && p.parent() == Some(base.as_path()))
             }
-
+            Self::Registry { machine, key } => {
+                !*machine && key.strip_prefix(r"Software\").is_some_and(valid_name)
+            }
+        }
+    }
+    fn snapshot(&self, exe: &Path, install: bool) -> io::Result<([u8; 32], u64)> {
+        match self {
+            Self::Directory(path) => files::directory(path, install.then_some(exe)),
             Self::Registry {
                 machine: false,
                 key,
-            } if !key.contains("WOW6432Node\\") => return registry::fingerprint(key),
-            Self::Registry { machine, key } => {
-                root(*machine).open_subkey_with_options_flags(
+            } => registry::product(key, exe),
+            _ => Err(io::Error::other("机器级注册表只读")),
+        }
+    }
+    fn exists(&self) -> io::Result<()> {
+        match self {
+            Self::Directory(path) => files::pin_path(path, false).map(drop),
+            Self::Registry { machine, key } => root(*machine)
+                .open_subkey_with_options_flags(
                     key,
                     REG_OPTION_OPEN_LINK,
-                    KEY_READ,
-                )?;
-            }
+                    KEY_READ | KEY_WOW64_64KEY,
+                )
+                .map(drop),
         }
-        Ok(hash.finalize().into())
-    }
-
-    fn binding(&self, exe: &Path) -> Option<String> {
-        match self {
-            Self::Directory(path) if Some(path.as_path()) == exe.parent() => {
-                let allowed = ["ProgramFiles", "ProgramFiles(x86)"]
-                    .iter()
-                    .filter_map(std::env::var_os)
-                    .map(PathBuf::from)
-                    .chain(
-                        std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs")),
-                    )
-                    .any(|base| Some(base.as_path()) == path.parent());
-                if !allowed {
-                    return None;
-                }
-                let f = open_node(path, 7).ok()?;
-                Some(format!(
-                    "{:?}-{}",
-                    file_id(&f).ok()?,
-                    f.metadata().ok()?.creation_time()
-                ))
-            }
-            Self::Registry {
-                machine: false,
-                key,
-            } if !key.contains("WOW6432Node\\") => {
-                let k = root(false)
-                    .open_subkey_with_options_flags(key, REG_OPTION_OPEN_LINK, KEY_READ)
-                    .ok()?;
-                ["ExecutablePath", "ApplicationPath", "Path"]
-                    .into_iter()
-                    .filter_map(|name| k.get_value::<String, _>(name).ok())
-                    .find(|s| Path::new(s.trim_matches('"')) == exe)
-            }
-            _ => None,
-        }
-    }
-
-    fn recycle_checked(&self, expected: &[u8; 32]) -> io::Result<()> {
-        let Self::Directory(path) = self else {
-            return Err(io::Error::other("无效目录"));
-        };
-        let _parents = pin_path(
-            path.parent().ok_or_else(|| io::Error::other("无效目录"))?,
-            false,
-        )?;
-        let dir = open_node(path, 7)?;
-        if self.fingerprint()? != *expected || file_id(&dir)? != file_id(&open_node(path, 7)?)? {
-            return Err(io::Error::other("目录已改变"));
-        }
-        recycle(path, &dir)
     }
 }
 
-fn recycle(path: &Path, dir: &fs::File) -> io::Result<()> {
-    use ::windows::{
-        core::HSTRING,
-        Win32::{System::Com::*, UI::Shell::*},
-    };
-    fn perform(path: &Path, dir: &fs::File) -> ::windows::core::Result<bool> {
-        // The shell objects are used and dropped on the same STA thread.
-        unsafe {
-            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            op.SetOperationFlags(
-                FOFX_RECYCLEONDELETE
-                    | FOF_ALLOWUNDO
-                    | FOF_NORECURSEREPARSE
-                    | FOF_NO_CONNECTED_ELEMENTS
-                    | FOF_WANTNUKEWARNING,
-            )?;
-            let item: IShellItem =
-                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-            op.DeleteItem(&item, None)?;
-            if file_id(dir)
-                .ok()
-                .is_none_or(|id| open_node(path, 7).and_then(|f| file_id(&f)).ok() != Some(id))
-            {
-                return Ok(false);
-            }
-            op.PerformOperations()?;
-            Ok(!op.GetAnyOperationsAborted()?.as_bool())
-        }
+pub(in crate::installer) fn capture(name: &str) -> Vec<String> {
+    if !valid_name(name) {
+        return vec![];
     }
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
-            .ok()
-            .map_err(io::Error::other)?
-    };
-    let result = perform(path, dir);
-    unsafe { CoUninitialize() };
-    if !result.map_err(io::Error::other)? || path.try_exists()? {
-        return Err(io::Error::other("未移入回收站"));
+    roots()
+        .into_iter()
+        .filter(|(_, install)| *install)
+        .map(|(base, _)| Target::Directory(base.join(name)))
+        .chain([Target::Registry {
+            machine: false,
+            key: format!(r"Software\{name}"),
+        }])
+        .filter(|t| {
+            t.exists()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        })
+        .map(|t| t.label())
+        .collect()
+}
+
+pub(in crate::installer) fn attest(
+    before: &[String],
+    app: &InstalledApp,
+    previous: Option<&str>,
+) -> String {
+    let prior: Evidence = previous
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let exe = Path::new(app.install_path.trim_matches('"'));
+    if files::file_proof(exe).is_err() {
+        return "[]".into();
+    }
+    let proof: Evidence = locations(&app.app_name, exe)
+        .into_iter()
+        .filter(|t| t.installed(exe))
+        .filter_map(|t| Some((t.label(), hex::encode(t.snapshot(exe, true).ok()?.0))))
+        .filter(|pair| before.contains(&pair.0) || prior.contains(pair))
+        .collect();
+    serde_json::to_string(&proof).unwrap_or_default()
+}
+
+fn start_scan(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    mut op: History,
+    evidence: Evidence,
+) -> AppResult<History> {
+    let db = state.db()?;
+    if op.status!="removed" || op.installation_id.is_none() || op.digest.is_some() ||
+        !db.record_exists("SELECT 1 FROM lifecycle_operations WHERE id=?1 AND app_id=?2 AND installation_id=?3 AND kind='uninstall' AND status='removed'",params![op.id,op.app_id,op.installation_id])?{
+        return Err(STALE.into());
+    }
+    let mut row = op.clone();
+    row.id = format!("scan-{}", random_id()?);
+    row.status = "scan".into();
+    row.digest = Some(serde_json::to_string(&Scan {
+        operation: op.id.clone(),
+        epoch: random_id()?,
+        revision: db.installation_revision(&op.app_id)?,
+        stamp: guard.app_revision(&op.app_id)?,
+        evidence,
+        recovery_only: vec![],
+    })?);
+    let old = serde_json::to_string(&op)?;
+    op.digest = Some(row.id.clone());
+    let linked = serde_json::to_string(&op)?;
+    let json = serde_json::to_string(&row)?;
+    db.durable(|| {
+        if db.exec_write(
+            "UPDATE uninstall_history SET detail=?3 WHERE id=?1 AND kind='operation' AND detail=?2",
+            params![op.id, old, linked],
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        db.exec_write(
+            "INSERT INTO uninstall_history VALUES(?1,'scan',?2,unixepoch())",
+            params![row.id, json],
+        )?;
+        Ok(())
+    })?;
+    Ok(row)
+}
+
+fn unchanged(db: &Database, r: &History, scan: &Scan) -> AppResult<()> {
+    let op = load(db, &scan.operation, "operation")?;
+    if op.digest.as_ref() != Some(&r.id)
+        || op.app_id != r.app_id
+        || op.installation_id != r.installation_id
+        || op.version != r.version
+        || op.target != r.target
+        || op.name != r.name
+        || op.status != "removed"
+        || db.installation_revision(&r.app_id)? != scan.revision
+    {
+        return Err(STALE.into());
+    }
+    let exe = Path::new(r.target.trim_matches('"'));
+    let dir = exe.parent().ok_or(STALE)?;
+    let normalized = |p: &Path| p.to_string_lossy().replace('/', r"\").to_lowercase();
+    if db.get_managed_records()?.iter().any(|a| {
+        let path = Path::new(a.install_path.trim_matches('"'));
+        a.app_id == r.app_id
+            || a.app_name.trim().eq_ignore_ascii_case(r.name.trim())
+            || Path::new(&normalized(path)).starts_with(normalized(dir))
+            || (!path.as_os_str().is_empty()
+                && Path::new(&normalized(dir)).starts_with(normalized(path)))
+    }) {
+        return Err("安装位置已被其他应用使用或已重新纳管".into());
     }
     Ok(())
 }
 
-fn random_id() -> io::Result<String> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(hex::encode(bytes))
+fn absent(exe: &Path) -> io::Result<()> {
+    files::validate(exe)?;
+    match fs::symlink_metadata(exe) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(io::Error::other("原目标仍存在或不可验证")),
+    }
 }
 
-type Evidence = Vec<(String, String)>;
-fn collect(
-    record: History,
-    evidence: Evidence,
-    prior: Option<Evidence>,
-) -> (Plan, Vec<String>, Vec<String>) {
-    let exe = PathBuf::from(record.target.trim_matches('"'));
-    let mut entries = vec![];
-    let mut errors = vec![];
-    let mut read_only = vec![];
-    for t in candidates(record.name.trim(), &exe) {
+fn collect(mut plan: Plan) -> (Plan, Vec<Candidate>) {
+    let mut allowed = vec![];
+    let mut blocked = vec![];
+    let exe = Path::new(plan.record.target.trim_matches('"'));
+    for t in locations(&plan.record.name, exe) {
         let label = t.label();
-        let proof = t
-            .binding(&exe)
-            .is_some_and(|id| evidence.contains(&(label.clone(), id)));
-        if !proof {
-            let exists = match &t {
-                Target::Directory(p) => pin_path(p, false).map(|_| ()),
-                Target::Registry { machine, key } => root(*machine)
-                    .open_subkey_with_options_flags(key, REG_OPTION_OPEN_LINK, KEY_READ)
-                    .map(|_| ()),
-            };
-            match exists {
-                Ok(()) => read_only.push(label),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => errors.push(format!("{label}: {e}")),
+        let kind = match &t {
+            Target::Directory(_) => CandidateKind::Directory,
+            Target::Registry { .. } => CandidateKind::Registry,
+        };
+        let proof = plan.scan.evidence.iter().find(|(p, _)| p == &label);
+        let mut candidate = Candidate {
+            id: 0,
+            kind,
+            target: label,
+            evidence: EvidenceState::Possible,
+            reason: "无安装时的独占凭据，仅供查看".into(),
+            size_bytes: None,
+            can_clean: false,
+            can_open: false,
+        };
+        match t.exists() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                candidate.evidence = EvidenceState::Blocked;
+                candidate.reason = e.to_string();
             }
-            continue;
-        }
-        match t.fingerprint() {
-            Ok(hash)
-                if prior
-                    .as_ref()
-                    .is_none_or(|v| v.contains(&(label.clone(), hex::encode(hash)))) =>
-            {
-                entries.push((t, hash))
+            Ok(()) if !t.installed(exe) => {
+                candidate.evidence = EvidenceState::Blocked;
+                candidate.reason = "共享数据或机器级位置不允许清理".into();
             }
-            Ok(_) => read_only.push(label),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => errors.push(format!("{label}: {e}")),
+            Ok(()) => {
+                if let Some((_, digest)) = proof {
+                    match t.snapshot(exe, false) {
+                        Ok((hash, size)) if &hex::encode(hash) == digest => {
+                            candidate.id = allowed.len();
+                            candidate.evidence = EvidenceState::Verified;
+                            candidate.reason = "已核实安装时的独占凭据，清理后保留恢复副本".into();
+                            candidate.can_clean = true;
+                            candidate.can_open = matches!(&t, Target::Directory(_));
+                            candidate.size_bytes = Some(size);
+                            plan.entries.push((t, hash, size));
+                            allowed.push(candidate);
+                            continue;
+                        }
+                        Ok(_) => {
+                            candidate.evidence = EvidenceState::Conflict;
+                            candidate.reason = "安装后对象或内容已变化".into();
+                        }
+                        Err(e) => {
+                            candidate.evidence = EvidenceState::Blocked;
+                            candidate.reason = e.to_string();
+                        }
+                    }
+                }
+            }
         }
+        blocked.push(candidate);
     }
-    (
-        Plan {
-            id: record.app_id,
-            name: record.name,
-            exe,
-            created: Instant::now(),
-            generation: String::new(),
-            entries,
-        },
-        read_only,
-        errors,
-    )
-}
-
-fn record(app_id: String, name: String, target: String) -> History {
-    History {
-        id: format!("scan-{app_id}"),
-        app_id,
-        name,
-        target,
-        created: yezi_model::now_secs(),
-        backup: None,
-        digest: None,
-        status: "scan".into(),
+    for mut c in blocked {
+        c.id = allowed.len();
+        allowed.push(c);
     }
-}
-fn persist(state: &dyn InstallerHost, r: &History) -> io::Result<()> {
-    state
-        .db()
-        .map_err(io::Error::other)?
-        .save_uninstall_history(
-            &r.id,
-            if r.backup.is_some() { "backup" } else { "scan" },
-            &serde_json::to_string(r)?,
-        )
-        .map_err(io::Error::other)
-}
-fn load(state: &dyn InstallerHost, id: &str, kind: &str) -> crate::AppResult<History> {
-    let json = state
-        .db()?
-        .uninstall_detail(id, kind)?
-        .ok_or("记录不存在")?;
-    serde_json::from_str(&json).map_err(|e| e.to_string().into())
-}
-fn base(state: &dyn InstallerHost) -> crate::AppResult<PathBuf> {
-    Ok(state
-        .installer_data_dir()
-        .ok_or("缺少数据目录")?
-        .join("backups")
-        .join("registry"))
-}
-fn guard(
-    state: &dyn InstallerHost,
-    id: &str,
-    name: &str,
-) -> crate::AppResult<crate::installer::engine::InstallLockGuard> {
-    let lock = state.install_locks().try_acquire(id)?;
-    if state
-        .db()?
-        .get_managed_records()?
-        .iter()
-        .any(|a| a.app_id == id || a.app_name.trim().eq_ignore_ascii_case(name.trim()))
-    {
-        return Err("同名应用仍在管理列表中".into());
-    }
-    Ok(lock)
-}
-
-pub(in crate::installer) async fn scan(state: &dyn InstallerHost, app: InstalledApp) -> Outcome {
-    let proof = state
-        .db()
-        .ok()
-        .and_then(|db| managed::receipt(&db, &app).ok().flatten())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let r = record(app.app_id, app.app_name, app.install_path);
-    preview(state, r, proof, None)
-        .await
-        .unwrap_or_else(|e| Outcome::Done {
-            token: String::new(),
-            items: vec![],
-            read_only: vec![],
-            warning: Some(e.to_string()),
-        })
+    (plan, allowed)
 }
 
 async fn preview(
     state: &dyn InstallerHost,
-    mut r: History,
-    proof: Evidence,
-    prior: Option<Evidence>,
-) -> crate::AppResult<Outcome> {
-    let copy = r.clone();
-    let evidence = proof.clone();
-    let initial = prior.is_none();
-    let (mut plan, read_only, errors) =
-        run_blocking(move || collect(copy, evidence, prior)).await?;
-    let items: Vec<_> = plan.entries.iter().map(|(t, _)| t.label()).collect();
-    if initial {
-        let allowed: Evidence = plan
-            .entries
-            .iter()
-            .map(|(t, h)| (t.label(), hex::encode(h)))
-            .collect();
-        let nonce = random_id().map_err(|e| e.to_string())?;
-        r.digest =
-            Some(serde_json::to_string(&(proof, allowed, nonce)).map_err(|e| e.to_string())?);
-        persist(state, &r).map_err(|e| e.to_string())?;
+    guard: &InstallLockGuard,
+    mut record: History,
+) -> AppResult<Outcome> {
+    let mut scan = scan_info(&record)?;
+    let old = serde_json::to_string(&record)?;
+    scan.epoch = random_id()?;
+    scan.clear_stale(&guard.app_revision(&record.app_id)?);
+    record.digest = Some(serde_json::to_string(&scan)?);
+    let new = serde_json::to_string(&record)?;
+    {
+        let db = state.db()?;
+        // Revoke first, even if the new scan fails or the client disconnects.
+        db.durable(|| policy::advance(&db, &record.id, &old, &new))?;
+        unchanged(&db, &record, &scan)?;
     }
-    plan.generation = r.digest.clone().unwrap_or_default();
-    let token = random_id().map_err(|e| e.to_string())?;
-    let mut pending = state
+    absent(Path::new(record.target.trim_matches('"')))?;
+    let plan = Plan {
+        record,
+        scan,
+        created: Instant::now(),
+        entries: vec![],
+    };
+    let (plan, candidates) = run_blocking(move || collect(plan)).await?;
+    let items: Vec<_> = candidates
+        .iter()
+        .filter(|c| c.can_clean)
+        .map(|c| c.target.clone())
+        .collect();
+    let read_only = candidates
+        .iter()
+        .filter(|c| !c.can_clean)
+        .map(|c| c.target.clone())
+        .collect();
+    let mut token = String::new();
+    let mut all = state
         .install_locks()
         .leftovers
         .pending
         .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    pending.retain(|_, p| p.created.elapsed().as_secs() < 600 && p.id != plan.id);
+        .map_err(|_| STALE)?;
+    all.retain(|_, p| p.created.elapsed().as_secs() < TTL && p.record.app_id != plan.record.app_id);
     if !items.is_empty() {
-        pending.insert(token.clone(), plan);
+        if all.len() >= 128 {
+            return Err("确认请求过多".into());
+        }
+        token = random_id()?;
+        all.insert(token.clone(), plan);
     }
     Ok(Outcome::Done {
         token,
         items,
         read_only,
-        warning: (!errors.is_empty()).then(|| errors.join("\n")),
+        candidates,
+        warning: None,
     })
 }
 
-pub(super) async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppResult<Outcome> {
-    let r = load(state, &id, "scan")?;
-    let _guard = guard(state, &r.app_id, &r.name)?;
-    if Path::new(r.target.trim_matches('"'))
-        .try_exists()
-        .unwrap_or(true)
-    {
-        return Err("主程序仍存在或无法核实".into());
+pub(in crate::installer) async fn scan(
+    state: &dyn InstallerHost,
+    app: InstalledApp,
+    record: History,
+    receipt: Option<String>,
+) -> Outcome {
+    let result: AppResult<Outcome> = async {
+        let guard = current_guard().ok_or(STALE)?;
+        if app.app_id != record.app_id || app.install_path != record.target {
+            return Err(STALE.into());
+        }
+        let proof = receipt
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let row = start_scan(state, &guard, record, proof)?;
+        preview(state, &guard, row).await
     }
-    let (proof, allowed, _nonce): (Evidence, Evidence, String) =
-        serde_json::from_str(r.digest.as_deref().ok_or("无扫描凭据")?)
-            .map_err(|e| e.to_string())?;
-    preview(state, r, proof, Some(allowed)).await
+    .await;
+    result.unwrap_or_else(|e| Outcome::Done {
+        token: String::new(),
+        items: vec![],
+        read_only: vec![],
+        candidates: vec![],
+        warning: Some(format!("卸载已完成，扫描未完成：{e}")),
+    })
 }
 
-pub(super) async fn restore(state: &dyn InstallerHost, id: String) -> crate::AppResult<()> {
-    let mut r = load(state, &id, "backup")?;
-    let _guard = guard(state, &r.app_id, &r.name)?;
-    if r.status == "restored" {
-        return Err("已恢复".into());
-    }
-    let dir = base(state)?;
-    let scan_id = format!("scan-{}", r.app_id);
-    if let Some(json) = state.db()?.uninstall_detail(&scan_id, "scan")? {
-        let scan: History = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-        if Path::new(scan.target.trim_matches('"'))
-            .try_exists()
-            .unwrap_or(true)
-        {
-            return Err("主程序已恢复或无法核实".into());
+pub(super) async fn rescan(state: &dyn InstallerHost, id: String) -> AppResult<Outcome> {
+    let row = {
+        let db = state.db()?;
+        if db.uninstall_detail(&id, "operation")?.is_some() {
+            load(&db, &id, "operation")?
+        } else {
+            load(&db, &id, "scan")?
         }
-    }
-    let copy = r.clone();
-    run_blocking(move || registry::restore(&dir, &copy))
-        .await?
-        .map_err(|e| e.to_string())?;
-    // A rescan must never offer a just-restored key for deletion again.
-    if let Ok(mut scan) = load(state, &scan_id, "scan") {
-        if let Ok((proof, mut allowed, nonce)) = serde_json::from_str::<(Evidence, Evidence, String)>(
-            scan.digest.as_deref().unwrap_or_default(),
-        ) {
-            allowed.retain(|(label, _)| !label.eq_ignore_ascii_case(&r.target));
-            scan.digest =
-                Some(serde_json::to_string(&(proof, allowed, nonce)).map_err(|e| e.to_string())?);
-            persist(state, &scan).map_err(|e| e.to_string())?;
+    };
+    let guard = state.install_locks().try_acquire(&row.app_id)?;
+    let row = if row.status == "removed" {
+        if let Some(id) = &row.digest {
+            let db = state.db()?;
+            load(&db, id, "scan")?
+        } else {
+            let stamp = guard.app_revision(&row.app_id)?;
+            let proof = super::super::review::removed_evidence(state, &row, &stamp)?;
+            start_scan(state, &guard, row, proof)?
         }
+    } else {
+        row
+    };
+    guard.scope(preview(state, &guard, row)).await
+}
+
+fn base(state: &dyn InstallerHost) -> AppResult<PathBuf> {
+    Ok(state
+        .installer_data_dir()
+        .ok_or("缺少数据目录")?
+        .join("backups"))
+}
+
+fn clean_entry(
+    state: &dyn InstallerHost,
+    plan: &Plan,
+    index: usize,
+    base: PathBuf,
+) -> AppResult<impl FnOnce() -> (AppResult<()>, Option<String>, bool) + Send + 'static> {
+    let (target, hash, size) = plan.entries[index].clone();
+    let db = state.history_db().ok_or("备份记录不可用")?;
+    let scan_id = plan.record.id.clone();
+    let mut row = plan.record.clone();
+    let exe = PathBuf::from(row.target.trim_matches('"'));
+    row.id = random_id()?;
+    row.target = target.label();
+    row.created = yezi_model::now_secs();
+    row.size_bytes = Some(size);
+    row.digest = None;
+    let created = plan.created;
+    Ok(move || {
+        let mut backup = None;
+        let mut done = false;
+        let save = |r: &History| -> AppResult<()> {
+            let store = db.lock().map_err(|_| STALE)?;
+            register(&store, &scan_id, r)
+        };
+        let result = (|| -> AppResult<()> {
+            if created.elapsed().as_secs() >= TTL || !target.installed(&exe) {
+                return Err(STALE.into());
+            }
+            absent(&exe)?;
+            let status = match target {
+                Target::Directory(path) => {
+                    let dest = base.join("quarantine").join(&row.id);
+                    let _pins = files::private_dir(dest.parent().ok_or(STALE)?, true)?;
+                    row.backup = Some(dest.to_str().ok_or(STALE)?.to_owned());
+                    row.digest = Some(hex::encode(hash));
+                    row.status = "quarantine_pending".into();
+                    save(&row)?;
+                    backup = row.backup.clone();
+                    files::quarantine_dir(&path, &dest, &hash)?;
+                    "quarantined"
+                }
+                Target::Registry {
+                    machine: false,
+                    key,
+                } => {
+                    registry::clean(
+                        &base.join("registry"),
+                        &mut row,
+                        &key,
+                        &exe,
+                        &hash,
+                        &scan_id,
+                        |r| {
+                            save(r).map_err(io::Error::other)?;
+                            backup = r.backup.clone();
+                            Ok(())
+                        },
+                    )?;
+                    "removed"
+                }
+                _ => return Err(STALE.into()),
+            };
+            done = true;
+            let store = db.lock().map_err(|_| "已清理，记录待核对")?;
+            transition(&store, &row, status, None)
+                .map_err(|e| format!("已清理，记录待核对：{e}"))?;
+            Ok(())
+        })();
+        (result, backup, done)
+    })
+}
+
+fn verified_plan(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    plan: &Plan,
+) -> AppResult<String> {
+    if plan.created.elapsed().as_secs() >= TTL
+        || guard.app_revision(&plan.record.app_id)? != plan.scan.stamp
+    {
+        return Err(STALE.into());
     }
-    r.status = "restored".into();
-    persist(state, &r).map_err(|e| e.to_string())?;
-    Ok(())
+    let detail = serde_json::to_string(&plan.record)?;
+    let db = state.db()?;
+    unchanged(&db, &plan.record, &plan.scan)?;
+    if db.uninstall_detail(&plan.record.id, "scan")?.as_ref() != Some(&detail) {
+        return Err(STALE.into());
+    }
+    Ok(detail)
+}
+
+/// Path selection is derived only from the active, verified plan. This
+/// read-only action leaves the cleanup permit available for later review.
+pub(super) fn open_directory(
+    state: &dyn InstallerHost,
+    token: &str,
+    id: usize,
+    open: fn(&Path) -> AppResult<bool>,
+) -> AppResult<bool> {
+    let pending = &state.install_locks().leftovers.pending;
+    let plan = pending
+        .lock()
+        .map_err(|_| STALE)?
+        .get(token)
+        .cloned()
+        .ok_or(STALE)?;
+    let Some((Target::Directory(path), expected, size)) = plan.entries.get(id) else {
+        return Err("该候选没有已核实的可打开目录".into());
+    };
+    let exe = Path::new(plan.record.target.trim_matches('"'));
+    // A verified Directory always corresponds to the exact parent of the
+    // original program. Never open a caller-supplied path or a display label.
+    if Some(path.as_path()) != exe.parent()
+        || !plan
+            .scan
+            .evidence
+            .contains(&(path.to_string_lossy().into_owned(), hex::encode(expected)))
+    {
+        return Err(STALE.into());
+    }
+    let guard = state.install_locks().try_acquire(&plan.record.app_id)?;
+    guard.lock_path(path)?;
+    guard.lock_path(exe)?;
+    verified_plan(state, &guard, &plan)?;
+    absent(exe)?;
+    let _pins = files::pin_path(path, false)?;
+    if files::directory(path, None)? != (*expected, *size) {
+        return Err(STALE.into());
+    }
+    verified_plan(state, &guard, &plan)?;
+    absent(exe)?;
+    // Linearize authorization immediately before the callback. A revoked or
+    // replaced in-memory preview must not survive the blocking recheck.
+    if !pending
+        .lock()
+        .map_err(|_| STALE)?
+        .get(token)
+        .is_some_and(|current| {
+            current.record.id == plan.record.id
+                && current.scan.epoch == plan.scan.epoch
+                && current.created == plan.created
+        })
+    {
+        return Err(STALE.into());
+    }
+    open(path)
 }
 
 pub(super) async fn clean(
     state: &dyn InstallerHost,
     token: String,
     mut selected: Vec<usize>,
-) -> crate::AppResult<Report> {
+) -> AppResult<Report> {
     let pending = &state.install_locks().leftovers.pending;
-    let lock = || pending.lock().unwrap_or_else(|p| p.into_inner());
     selected.sort_unstable();
     selected.dedup();
-    let (id, name) = {
-        let plans = lock();
-        let plan = plans.get(&token).ok_or("清理请求已失效")?;
-        if plan.created.elapsed().as_secs() >= 600
-            || selected.is_empty()
-            || selected.iter().any(|&i| i >= plan.entries.len())
-        {
-            return Err("清理请求已过期或选择无效".into());
-        }
-        (plan.id.clone(), plan.name.clone())
-    };
-    let _guard = guard(state, &id, &name)?;
-    let current = load(state, &format!("scan-{id}"), "scan")?;
-    if !lock()
+    let p = pending
+        .lock()
+        .map_err(|_| STALE)?
         .get(&token)
-        .is_some_and(|p| current.digest.as_ref() == Some(&p.generation))
+        .cloned()
+        .ok_or(STALE)?;
+    if p.created.elapsed().as_secs() >= TTL
+        || selected.is_empty()
+        || selected.iter().any(|&i| i >= p.entries.len())
     {
-        return Err("安装状态已改变，请重新扫描".into());
+        return Err(STALE.into());
     }
-    let plan = lock().remove(&token).ok_or("清理请求已失效")?;
+    let guard = state.install_locks().try_acquire(&p.record.app_id)?;
+    for &i in &selected {
+        match &p.entries[i].0 {
+            Target::Directory(path) => guard.lock_path(path)?,
+            t => guard.lock_registry(&t.label())?,
+        }
+    }
+    guard.lock_path(Path::new(p.record.target.trim_matches('"')))?;
+    let base = base(state)?;
+    let mut plan = pending
+        .lock()
+        .map_err(|_| STALE)?
+        .remove(&token)
+        .ok_or(STALE)?;
+    let old = verified_plan(state, &guard, &plan)?;
+    guard.invalidate()?;
+    plan.scan.stamp = guard.app_revision(&plan.record.app_id)?;
+    plan.scan.epoch = random_id()?;
+    plan.record.digest = Some(serde_json::to_string(&plan.scan)?);
+    let new = serde_json::to_string(&plan.record)?;
+    {
+        let db = state.db()?;
+        db.durable(|| policy::advance(&db, &plan.record.id, &old, &new))?;
+    }
     let mut report = Report::default();
     for i in selected {
-        let (target, hash) = &plan.entries[i];
-        let label = target.label();
-        let result =
-            if plan.exe.try_exists().unwrap_or(true) || plan.created.elapsed().as_secs() >= 600 {
-                Err(io::Error::other("主程序已存在或请求过期"))
-            } else {
-                match target {
-                    Target::Directory(path) => {
-                        let t = Target::Directory(path.clone());
-                        let expected = *hash;
-                        run_blocking(move || t.recycle_checked(&expected)).await?
-                    }
-                    Target::Registry {
-                        machine: false,
-                        key,
-                    } if !key.contains("WOW6432Node\\") => {
-                        let dir = base(state)?;
-                        let r = record(id.clone(), name.clone(), label.clone());
-                        let db = state.history_db().ok_or("备份记录不可用")?;
-                        let key = key.clone();
-                        let hash = *hash;
-                        let (result, backup) = run_blocking(move || {
-                            let mut file = None;
-                            let result = registry::clean(&dir, r, &key, &hash, |backup| {
-                                db.lock()
-                                    .map_err(|_| io::Error::other("数据库不可用"))?
-                                    .save_uninstall_history(
-                                        &backup.id,
-                                        "backup",
-                                        &serde_json::to_string(backup)?,
-                                    )
-                                    .map_err(io::Error::other)?;
-                                file = backup.backup.clone();
-                                Ok(())
-                            });
-                            (result, file)
-                        })
-                        .await?;
-                        report.backups.extend(backup);
-                        result
-                    }
-                    _ => Err(io::Error::other("仅供查看")),
-                }
-            };
-        match result {
-            Ok(()) => report.cleaned.push(label),
-            Err(e) => report.failed.push(format!("{label}: {e}")),
+        let label = plan.entries[i].0.label();
+        let result: AppResult<()> = async {
+            {
+                let db = state.db()?;
+                unchanged(&db, &plan.record, &plan.scan)?;
+            }
+            let job = clean_entry(state, &plan, i, base.clone())?;
+            let (result, backup, done) = guard.scope(run_blocking(job)).await?;
+            report.backups.extend(backup);
+            if done {
+                report.cleaned.push(label.clone());
+            }
+            result
+        }
+        .await;
+        if let Err(e) = result {
+            report.failed.push(format!("{label}: {e}"));
         }
     }
     Ok(report)
 }
 
+fn backup_scan(state: &dyn InstallerHost, r: &History) -> AppResult<History> {
+    if r.id.len() != 32
+        || !r.id.bytes().all(|b| b.is_ascii_hexdigit())
+        || r.backup.is_none()
+        || r.digest.is_none()
+    {
+        return Err("旧版备份缺少身份绑定".into());
+    }
+    let db = state.db()?;
+    let scan_id:String=db.query_scalar_opt(
+        "SELECT scan_id FROM backup_bindings WHERE backup_id=?1 AND installation_id=?2 AND size_bytes=?3 AND status=?4",
+        params![r.id,r.installation_id,r.size_bytes,r.status]
+    )?.ok_or(STALE)?;
+    let row = load(&db, &scan_id, "scan")?;
+    let scan = scan_info(&row)?;
+    if row.app_id != r.app_id
+        || row.installation_id != r.installation_id
+        || row.name != r.name
+        || row.version != r.version
+    {
+        return Err(STALE.into());
+    }
+    unchanged(&db, &row, &scan)?;
+    Ok(row)
+}
+
+struct Quarantine {
+    from: PathBuf,
+    to: PathBuf,
+    expected: [u8; 32],
+}
+
+fn directory_paths(state: &dyn InstallerHost, r: &History, row: &History) -> AppResult<Quarantine> {
+    let from = base(state)?.join("quarantine").join(&r.id);
+    let to = PathBuf::from(&r.target);
+    let exe = Path::new(row.target.trim_matches('"'));
+    if from.to_str() != r.backup.as_deref() || !Target::Directory(to.clone()).installed(exe) {
+        return Err(STALE.into());
+    }
+    let digest = r.digest.as_deref().ok_or(STALE)?;
+    if !scan_info(row)?.recovery_matches(&r.target, digest) {
+        return Err(STALE.into());
+    }
+    let expected: [u8; 32] = hex::decode(digest)
+        .map_err(|_| STALE)?
+        .try_into()
+        .map_err(|_| STALE)?;
+    Ok(Quarantine { from, to, expected })
+}
+
+fn lock_backup(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    r: &History,
+    row: &History,
+) -> AppResult<Option<Quarantine>> {
+    let dir = if r.target.starts_with(r"HKCU\Software\") {
+        if !matches!(r.status.as_str(), "removed" | "exported" | "restoring") {
+            return Err(STALE.into());
+        }
+        guard.lock_registry(&r.target)?;
+        None
+    } else {
+        if !matches!(
+            r.status.as_str(),
+            "quarantined" | "quarantine_pending" | "restoring"
+        ) {
+            return Err(STALE.into());
+        }
+        let dir = directory_paths(state, r, row)?;
+        guard.lock_path(&dir.from)?;
+        guard.lock_path(&dir.to)?;
+        Some(dir)
+    };
+    guard.lock_path(Path::new(row.target.trim_matches('"')))?;
+    Ok(dir)
+}
+
+fn verified_permit(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    r: &History,
+    row: &History,
+    dir: Option<&Quarantine>,
+) -> AppResult<String> {
+    // Bind the exact verified rows, not a lookup by the current product name.
+    let stamp = guard.app_revision(&r.app_id)?;
+    let permission = {
+        let db = state.db()?;
+        backup_stamp(&db, r, row, &stamp)?
+    };
+    absent(Path::new(row.target.trim_matches('"')))?;
+    if let Some(dir) = dir {
+        absent(&dir.to)?;
+        let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+        if files::directory(&dir.from, None)?.0 != dir.expected {
+            return Err("隔离副本已变化".into());
+        }
+    } else {
+        registry::check(&base(state)?.join("registry"), r, row, false)?;
+    }
+    Ok(permission)
+}
+
+pub(super) fn permit(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResult<String> {
+    if delete {
+        return Err("无法原子删除成对备份文件，已保留完整备份".into());
+    }
+    let guard = state.install_locks().try_acquire(&r.app_id)?;
+    let row = backup_scan(state, r)?;
+    let dir = lock_backup(state, &guard, r, &row)?;
+    verified_permit(state, &guard, r, &row, dir.as_ref())
+}
+
+pub(super) async fn execute_backup(
+    state: &dyn InstallerHost,
+    id: String,
+    delete: bool,
+    expected: String,
+) -> AppResult<()> {
+    if delete {
+        return Err("无法原子删除成对备份文件，已保留完整备份".into());
+    }
+    let r = {
+        let db = state.db()?;
+        load(&db, &id, "backup")?
+    };
+    let guard = state.install_locks().try_acquire(&r.app_id)?;
+    let row = backup_scan(state, &r)?;
+    let dir = lock_backup(state, &guard, &r, &row)?;
+    if verified_permit(state, &guard, &r, &row, dir.as_ref())? != expected {
+        return Err(STALE.into());
+    }
+    let base = base(state)?.join("registry");
+    let db = state.history_db().ok_or("记录不可用")?;
+    guard.invalidate()?;
+    let updated_stamp = guard.app_revision(&r.app_id)?;
+    let row = {
+        let store = state.db()?;
+        transition(&store, &r, "restoring", Some((&row, updated_stamp)))?;
+        load(&store, &row.id, "scan")?
+    };
+    guard
+        .scope(run_blocking(move || -> AppResult<()> {
+            absent(Path::new(row.target.trim_matches('"')))?;
+            if let Some(dir) = dir {
+                let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+                files::quarantine_dir(&dir.from, &dir.to, &dir.expected)?;
+            } else {
+                registry::apply(&base, &r, &row, false)?;
+            }
+            let mut pending = r;
+            pending.status = "restoring".into();
+            let store = db.lock().map_err(|_| "操作已完成，记录待核对")?;
+            transition(&store, &pending, "restored", None)
+                .map_err(|e| format!("操作已完成，记录待核对：{e}"))?;
+            Ok(())
+        }))
+        .await?
+}
+
+#[cfg(test)]
+async fn restore(state: &dyn InstallerHost, id: String) -> AppResult<()> {
+    let row = {
+        let db = state.db()?;
+        load(&db, &id, "backup")?
+    };
+    let expected = permit(state, &row, false)?;
+    execute_backup(state, id, false, expected).await
+}
+
+fn reconcile_one(state: &dyn InstallerHost, id: &str) -> AppResult<()> {
+    let r = {
+        let db = state.db()?;
+        load(&db, id, "backup")?
+    };
+    let guard = state.install_locks().try_acquire(&r.app_id)?;
+    let row = backup_scan(state, &r)?;
+    let dir = lock_backup(state, &guard, &r, &row)?;
+    {
+        let db = state.db()?;
+        backup_stamp(&db, &r, &row, &guard.app_revision(&r.app_id)?)?;
+    }
+    absent(Path::new(row.target.trim_matches('"')))?;
+    let status = if let Some(dir) = dir {
+        let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+        match r.status.as_str() {
+            "quarantine_pending"
+                if absent(&dir.to).is_ok()
+                    && files::directory(&dir.from, None)
+                        .is_ok_and(|(hash, _)| hash == dir.expected) =>
+            {
+                Some("quarantined")
+            }
+            "restoring"
+                if absent(&dir.from).is_ok()
+                    && files::directory(&dir.to, None)
+                        .is_ok_and(|(hash, _)| hash == dir.expected) =>
+            {
+                Some("restored")
+            }
+            _ => None,
+        }
+    } else {
+        registry::reconciled_status(&base(state)?.join("registry"), &r, &row)?
+    };
+    if let Some(status) = status {
+        let db = state.db()?;
+        transition(&db, &r, status, None)?;
+    }
+    Ok(())
+}
+
+/// Reconcile only durable intent rows and never repeat the underlying OS
+/// operation. A busy, inaccessible or altered target remains pending.
+pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
+    let mut cursor = String::new();
+    for _ in 0..256 {
+        let next: Option<String> = state.db()?.query_scalar_opt(
+            "SELECT backup_id FROM backup_bindings
+             WHERE backup_id>?1 AND status IN ('exported','restoring','quarantine_pending')
+             ORDER BY backup_id LIMIT 1",
+            [&cursor],
+        )?;
+        let Some(id) = next else {
+            break;
+        };
+        let _ = reconcile_one(state, &id);
+        cursor = id;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn same_name_is_read_only_and_restoration_invalidates_old_scans() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut state =
-            crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
-        state.data_dir = Some(tmp.path().to_path_buf());
-        let name = format!("YeZiFixture{}", random_id().unwrap());
-        let exe = tmp.path().join(format!("{name}.exe"));
-        let key_name = format!(r"Software\{name}");
-        let before = capture(&name);
-        let (key, created) = root(false).create_subkey(&key_name).unwrap();
-        assert_eq!(created, REG_CREATED_NEW_KEY);
-        struct Fixture(String);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = root(false).delete_subkey_all(&self.0);
-            }
+    use crate::installer::TestInstallerHost;
+
+    struct Fixture(String);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Construction requires a fresh HKCU disposition; never clean up a pre-existing key.
+            assert!(self.0.starts_with(r"Software\YeZiFixture"));
+            let _ = root(false).delete_subkey_all(&self.0);
         }
-        let _cleanup = Fixture(key_name.clone());
-        key.set_value("ExecutablePath", &exe.to_str().unwrap())
-            .unwrap();
-        drop(key);
-        let app: InstalledApp = serde_json::from_value(serde_json::json!({
-            "app_id":"test/unique","app_name":name,"install_path":exe,
-            "version":"1","installed_at":100,"install_method":"setup_exe",
-            "asset_name":"","asset_sha256":""
-        }))
-        .unwrap();
-        let Outcome::Done {
-            items, read_only, ..
-        } = scan(&state, app.clone()).await
-        else {
-            panic!()
-        };
-        assert!(items.is_empty());
-        assert_eq!(read_only, vec![format!(r"HKCU\{key_name}")]);
-        managed::save_receipt(&state.db().unwrap(), &app, &attest(&before, &app, None)).unwrap();
-        let Outcome::Done { items, token, .. } = scan(&state, app.clone()).await else {
-            panic!()
-        };
-        assert_eq!(items, read_only);
-        let report = clean(&state, token, vec![0]).await.unwrap();
-        assert!(report.failed.is_empty(), "{report:?}");
-        assert_eq!(report.cleaned, items);
-        let backup = super::super::history(&state)
-            .unwrap()
-            .into_iter()
-            .find(|r| r.status == "removed")
-            .unwrap();
-        assert!(Path::new(backup.backup.as_ref().unwrap()).starts_with(tmp.path()));
-        restore(&state, backup.id).await.unwrap();
-        let Outcome::Done {
-            items, read_only, ..
-        } = rescan(&state, "scan-test/unique".into()).await.unwrap()
-        else {
-            panic!()
-        };
-        assert!(items.is_empty());
-        assert_eq!(read_only.len(), 1);
-        managed::record_installed(&state.db().unwrap(), &app).unwrap();
-        assert!(rescan(&state, "scan-test/unique".into()).await.is_err());
     }
 
     #[test]
-    fn only_exact_app_identity_under_known_roots() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("AtlasTest.exe");
+    fn only_exact_product_names_are_considered() {
         for bad in [
             "Windows",
             "Microsoft",
             "..",
             "AtlasTest.",
-            "AtlasTest\\bad",
+            r"AtlasTest\bad",
             "foo",
             "a:bcd",
             "WOW6432Node",
@@ -823,118 +1009,238 @@ mod tests {
         ] {
             assert!(!valid_name(bad));
         }
-        assert!(candidates("Atlas", &exe).is_empty());
-        let targets = candidates("AtlasTest", &exe);
-        assert!(targets
-            .iter()
-            .any(|t| t.label() == r"HKCU\Software\AtlasTest"));
-        assert!(targets.iter().all(|t| t.label().ends_with(r"\AtlasTest")));
-        fs::write(&exe, "reinstalled").unwrap();
-        assert!(candidates("AtlasTest", &exe).is_empty());
+        assert!(locations("Atlas", Path::new(r"C:\Apps\AtlasTest.exe")).is_empty());
     }
 
     #[test]
-    fn stale_tree_and_executables_are_never_recycled() {
-        let dir = tempfile::tempdir().unwrap();
-        let tree = Target::Directory(dir.path().to_owned());
-        let before = tree.fingerprint().unwrap();
-        fs::write(dir.path().join("data"), "changed").unwrap();
-        assert!(tree.recycle_checked(&before).is_err());
-        assert!(dir.path().join("data").exists());
-        fs::write(dir.path().join("another.exe"), "other").unwrap();
-        assert!(tree.fingerprint().is_err());
-    }
-
-    #[test]
-    fn registry_export_precedes_removal_and_failed_export_preserves_key() {
-        let name = format!(r"Software\YeZiTest{}", random_id().unwrap());
-        let (key, disposition) = root(false).create_subkey(&name).unwrap();
-        assert_eq!(disposition, REG_CREATED_NEW_KEY);
-        struct Fixture(String);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = root(false).delete_subkey_all(&self.0);
-            }
+    fn opening_requires_an_unchanged_live_directory_candidate() {
+        fn fake_open(path: &Path) -> AppResult<bool> {
+            assert!(path.is_dir());
+            assert_eq!(fs::read(path.join("LICENSE"))?, b"fixture");
+            Ok(true)
         }
-        let _fixture = Fixture(name.clone());
-        key.create_subkey("Nested")
-            .unwrap()
-            .0
-            .set_value("Test", &"IsolatedValue")
-            .unwrap();
-        key.set_value("Number", &42u32).unwrap();
-        key.set_value("Long", &1234567890123456u64).unwrap();
-        key.set_value("", &"应用测试").unwrap();
-        drop(key);
-        let target = Target::Registry {
-            machine: false,
-            key: name.clone(),
-        };
-        let snapshot = target.fingerprint().unwrap();
+        fn unexpected(_: &Path) -> AppResult<bool> {
+            panic!("an invalid candidate reached the opener")
+        }
+
         let temp = tempfile::tempdir().unwrap();
-        let invalid = temp.path().join("not-a-directory");
-        fs::write(&invalid, "test").unwrap();
-        let r = record("test/app".into(), "App".into(), String::new());
-        assert!(registry::clean(&invalid, r.clone(), &name, &snapshot, |_| Ok(())).is_err());
-        assert!(root(false).open_subkey(&name).is_ok());
-        let saved = std::cell::RefCell::new(r.clone());
-        registry::clean(temp.path(), r, &name, &snapshot, |v| {
-            saved.replace(v.clone());
-            Ok(())
-        })
-        .unwrap();
-        assert!(root(false).open_subkey(&name).is_err());
-        let saved = saved.into_inner();
-        // The generated file contains only this test's random HKCU key.
-        let tool = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/reg.exe");
-        let status = std::process::Command::new(tool)
-            .arg("import")
-            .arg(saved.backup.as_ref().unwrap())
-            .output()
+        let dir = temp.path().join("YeZiFixture");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("LICENSE"), b"fixture").unwrap();
+        let exe = dir.join("YeZiFixture.exe");
+        let state = TestInstallerHost::new(Database::open(temp.path().join("state.db")).unwrap());
+        let operation = History {
+            id: "test-removed".into(),
+            app_id: "test/open-directory".into(),
+            name: "YeZiFixture".into(),
+            target: exe.to_string_lossy().into_owned(),
+            created: 42,
+            backup: None,
+            status: "removed".into(),
+            digest: None,
+            installation_id: Some("test-instance".into()),
+            version: Some("1".into()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
+        };
+        {
+            let db = state.db().unwrap();
+            db.exec_write(
+                "INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES (?1,?2,?3,1,'uninstall','{}','removed')",
+                params![operation.id,operation.app_id,operation.installation_id],
+            ).unwrap();
+            db.save_uninstall_history(
+                &operation.id,
+                "operation",
+                &serde_json::to_string(&operation).unwrap(),
+            )
             .unwrap();
-        assert!(status.status.success());
-        assert_eq!(target.fingerprint().unwrap(), snapshot);
-        root(false).delete_subkey_all(&name).unwrap();
-        registry::restore(temp.path(), &saved).unwrap();
-        assert_eq!(target.fingerprint().unwrap(), snapshot);
-        assert!(registry::restore(temp.path(), &saved).is_err());
-        fs::write(saved.backup.as_ref().unwrap(), "changed").unwrap();
-        assert!(registry::restore(temp.path(), &saved).is_err());
+        }
+        let (hash, size) = files::directory(&dir, None).unwrap();
+        let guard = state
+            .install_locks()
+            .try_acquire(&operation.app_id)
+            .unwrap();
+        let record = start_scan(
+            &state,
+            &guard,
+            operation,
+            vec![(dir.to_string_lossy().into_owned(), hex::encode(hash))],
+        )
+        .unwrap();
+        drop(guard);
+        let scan = scan_info(&record).unwrap();
+        let mut plan = Plan {
+            record: record.clone(),
+            scan: scan.clone(),
+            created: Instant::now(),
+            entries: vec![
+                (Target::Directory(dir.clone()), hash, size),
+                (
+                    Target::Registry {
+                        machine: false,
+                        key: r"Software\YeZiFixture".into(),
+                    },
+                    hash,
+                    0,
+                ),
+            ],
+        };
+        let pending = &state.install_locks().leftovers.pending;
+        pending
+            .lock()
+            .unwrap()
+            .insert("review".into(), plan.clone());
+        assert!(open_directory(&state, "review", 0, fake_open).unwrap());
+        assert!(open_directory(&state, "review", 1, unexpected).is_err());
+        assert!(open_directory(&state, "review", 2, unexpected).is_err());
+        assert!(open_directory(&state, "unknown", 0, unexpected).is_err());
+
+        fs::write(&exe, b"new main executable").unwrap();
+        assert!(open_directory(&state, "review", 0, unexpected).is_err());
+        fs::remove_file(exe).unwrap();
+        {
+            let db = state.db().unwrap();
+            let mut updated = record.clone();
+            let mut scan = scan.clone();
+            scan.epoch = "other-preview".into();
+            updated.digest = Some(serde_json::to_string(&scan).unwrap());
+            db.durable(|| {
+                policy::advance(
+                    &db,
+                    &record.id,
+                    &serde_json::to_string(&record).unwrap(),
+                    &serde_json::to_string(&updated).unwrap(),
+                )
+            })
+            .unwrap();
+            plan.record = updated;
+            plan.scan = scan;
+        }
+        assert!(open_directory(&state, "review", 0, unexpected).is_err());
+        pending.lock().unwrap().insert("new-review".into(), plan);
+        assert!(open_directory(&state, "new-review", 0, fake_open).unwrap());
+        fs::write(dir.join("LICENSE"), b"replacement bytes").unwrap();
+        assert!(open_directory(&state, "new-review", 0, unexpected).is_err());
     }
 
     #[tokio::test]
-    async fn preview_is_single_use_and_rechecks_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let tree = Target::Directory(dir.path().to_owned());
-        let before = tree.fingerprint().unwrap();
-        let state =
-            crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
-        let plan = Plan {
-            id: "org/test".into(),
-            name: "Test".into(),
-            exe: dir.path().join("app.exe"),
-            created: Instant::now(),
-            generation: String::new(),
-            entries: vec![(tree, before)],
+    async fn same_name_is_read_only_and_restoration_invalidates_old_scans() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = format!("YeZiFixture{}", random_id().unwrap());
+        let key = format!(r"Software\{name}");
+        let exe = temp.path().join(format!("{name}.exe"));
+        let db = Database::open(temp.path().join("state.db")).unwrap();
+        let mut state = TestInstallerHost::new(db);
+        state.data_dir = Some(temp.path().to_owned());
+        let before = capture(&name);
+        let (k, disposition) = root(false).create_subkey(&key).unwrap();
+        assert_eq!(disposition, REG_CREATED_NEW_KEY);
+        let _owned = Fixture(key.clone());
+        k.set_value("ExecutablePath", &exe.to_str().unwrap())
+            .unwrap();
+        k.set_value("Number", &42u32).unwrap();
+        k.set_value("Long", &1234567890123456u64).unwrap();
+        k.set_value("", &"应用测试").unwrap();
+        k.set_value("Path", &"C:\\Other\\App.exe").unwrap();
+        assert!(registry::product(&key, &exe).is_err());
+        k.delete_value("Path").unwrap();
+        let (snapshot, _) = registry::product(&key, &exe).unwrap();
+        drop(k);
+        let app: InstalledApp = serde_json::from_value(serde_json::json!({
+            "app_id":"test/unique","app_name":name,"install_path":exe,
+            "version":"1","installed_at":100,"install_method":"setup_exe",
+            "asset_name":"","asset_sha256":""
+        }))
+        .unwrap();
+        fs::write(&exe, "fixture").unwrap();
+        let proof = attest(&before, &app, None);
+        fs::remove_file(&exe).unwrap();
+        let record = History {
+            id: random_id().unwrap(),
+            app_id: app.app_id.clone(),
+            name: name.clone(),
+            target: app.install_path.clone(),
+            created: 42,
+            backup: None,
+            status: "removed".into(),
+            digest: None,
+            installation_id: Some("instance".into()),
+            version: Some("1".into()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
         };
-        state
-            .install_locks()
-            .leftovers
-            .pending
-            .lock()
+        let (_, readonly) = collect(Plan {
+            record: record.clone(),
+            scan: Scan {
+                operation: record.id.clone(),
+                epoch: String::new(),
+                revision: 0,
+                stamp: String::new(),
+                evidence: vec![],
+                recovery_only: vec![],
+            },
+            created: Instant::now(),
+            entries: vec![],
+        });
+        assert!(readonly
+            .iter()
+            .any(|c| c.target == format!(r"HKCU\{key}") && !c.can_clean));
+        {
+            let db = state.db().unwrap();
+            db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES(?1,?2,'instance',1,'uninstall','{}','removed')",params![record.id,record.app_id]).unwrap();
+            db.save_uninstall_history(
+                &record.id,
+                "operation",
+                &serde_json::to_string(&record).unwrap(),
+            )
+            .unwrap();
+        }
+        let guard = state.install_locks().try_acquire(&record.app_id).unwrap();
+        let id = record.id.clone();
+        let Outcome::Done { items, token, .. } =
+            guard.scope(scan(&state, app, record, Some(proof))).await
+        else {
+            panic!()
+        };
+        drop(guard);
+        assert_eq!(items, vec![format!(r"HKCU\{key}")]);
+        let Outcome::Done { token: next, .. } = rescan(&state, id.clone()).await.unwrap() else {
+            panic!()
+        };
+        assert!(clean(&state, token, vec![0]).await.is_err());
+        let report = clean(&state, next.clone(), vec![0, 0]).await.unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert_eq!(report.cleaned, items);
+        assert!(clean(&state, next, vec![0]).await.is_err());
+        let backup = super::super::history(&state)
             .unwrap()
-            .insert("ticket".into(), plan);
-        let mut rec = record("org/test".into(), "Test".into(), String::new());
-        rec.digest = Some(String::new());
-        persist(&state, &rec).unwrap();
-        let busy = state.install_locks.try_acquire("org/test").unwrap();
-        assert!(clean(&state, "ticket".into(), vec![0]).await.is_err());
-        drop(busy);
-        fs::write(dir.path().join("new"), "data").unwrap();
-        let report = clean(&state, "ticket".into(), vec![0, 0]).await.unwrap();
-        assert_eq!(report.failed.len(), 1);
-        assert!(report.cleaned.is_empty());
-        assert!(clean(&state, "ticket".into(), vec![0]).await.is_err());
-        assert!(dir.path().join("new").exists());
+            .into_iter()
+            .find(|r| r.backup.is_some())
+            .unwrap();
+        let path = PathBuf::from(backup.backup.as_ref().unwrap());
+        assert!(path.starts_with(temp.path()));
+        for file in [path.clone(), path.with_file_name("manifest.json")] {
+            let bytes = fs::read(&file).unwrap();
+            fs::write(&file, b"tamper").unwrap();
+            assert!(restore(&state, backup.id.clone()).await.is_err());
+            assert!(root(false).open_subkey(&key).is_err());
+            fs::write(&file, &bytes).unwrap();
+        }
+        restore(&state, backup.id.clone()).await.unwrap();
+        assert_eq!(registry::product(&key, &exe).unwrap().0, snapshot);
+        assert!(restore(&state, backup.id).await.is_err());
+        let Outcome::Done {
+            items, read_only, ..
+        } = rescan(&state, id).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(items.is_empty());
+        assert!(read_only.contains(&format!(r"HKCU\{key}")));
     }
 }

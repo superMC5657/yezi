@@ -24,6 +24,16 @@ pub fn resolve_owned_portable_dirs(
     if !dirs.contains(&default_dir) {
         dirs.push(default_dir);
     }
+    let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
+    let old = dirs
+        .iter()
+        .map(|d| d.with_file_name(&legacy))
+        .collect::<Vec<_>>();
+    for dir in old {
+        if !dirs.contains(&dir) {
+            dirs.push(dir)
+        }
+    }
     dirs
 }
 
@@ -147,7 +157,7 @@ pub fn sanitize_shortcut_name(app_name: &str) -> String {
 /// 等 PowerShell 字符串定界符，拼接即注入）。
 #[cfg(any(target_os = "windows", test))]
 const SHORTCUT_PS_SCRIPT: &str = "$ErrorActionPreference='Stop';\
-$d=[Environment]::GetFolderPath('Desktop');\
+$d=$env:YEZI_LNK_STAGE;\
 $s=(New-Object -COM WScript.Shell).CreateShortcut([IO.Path]::Combine($d, $env:YEZI_LNK_NAME + '.lnk'));\
 $s.TargetPath=$env:YEZI_LNK_TARGET;\
 $s.WorkingDirectory=$env:YEZI_LNK_WORKDIR;\
@@ -177,45 +187,49 @@ fn shortcut_powershell_invocation(
 }
 
 #[cfg(target_os = "windows")]
-pub fn create_desktop_shortcut(app_name: &str, exe_path: &Path) {
-    // 单元测试期间禁止在真实桌面创建任何快捷方式
-    if cfg!(test) {
-        return;
-    }
+pub(super) fn create_desktop_shortcut(
+    desktop: &Path,
+    app_name: &str,
+    exe_path: &Path,
+) -> Option<(PathBuf, String)> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
+    if !exe_path.extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    let name = format!("{}.lnk", sanitize_shortcut_name(app_name));
+    if !super::single_file::safe_component(&name) {
+        return None;
+    }
+    let link = desktop.join(&name);
+    if !std::fs::symlink_metadata(&link).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    let stage = tempfile::tempdir_in(desktop).ok()?;
     let (argv, envs) = shortcut_powershell_invocation(app_name, exe_path);
-    let _ = std::process::Command::new("powershell")
+    let shell = super::platform::windows::system_dir()
+        .ok()?
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let output = std::process::Command::new(shell)
         .args(argv)
         .envs(envs)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-}
-
-/// 开始菜单程序组内的卸载快捷方式：包名先经 `sanitize_shortcut_name` 剥离分隔符，
-/// 拼接结果必然落在 `base` 之下（绝对路径的盘符/根分隔符与 `..` 均随之失效）；
-/// 命中的 `.lnk` 再经 canonicalize + 前缀断言确认仍在程序组目录内才返回。
-#[cfg(target_os = "windows")]
-fn start_menu_uninstall_lnk(base: &Path, app_name: &str) -> Option<PathBuf> {
-    let sdir = base.join(sanitize_shortcut_name(app_name));
-    let canon_sdir = sdir.canonicalize().ok()?;
-    let entries = std::fs::read_dir(&canon_sdir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let fname = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        if fname.contains("uninstall") && fname.ends_with(".lnk") && path.is_file() {
-            let canon = path.canonicalize().ok()?;
-            if canon.starts_with(&canon_sdir) {
-                return Some(canon);
-            }
-        }
+        .env("YEZI_LNK_STAGE", stage.path())
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    None
+    let generated = stage.path().join(name);
+    let proof = super::single_file::proof(&generated).ok()?;
+    if yezi_scanner::AppScanner::resolve_lnk_target(&generated)?
+        .canonicalize()
+        .ok()?
+        != exe_path.canonicalize().ok()?
+    {
+        return None;
+    }
+    super::leftovers::quarantine_file(&generated, &link, &proof).ok()?;
+    Some((link, proof))
 }
 
 /// UTF-8 安全的整词边界匹配：`needle` 在 `haystack` 中出现时，前后不能紧邻字母或数字。
@@ -346,23 +360,8 @@ fn uninstall_display_name_matches(display_name: &str, app_name: &str, app_id: &s
     false
 }
 
-/// 精确全等判定（用于在多个 DisplayName 回退候选中优先挑选全等条目）。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn uninstall_display_name_is_exact(display_name: &str, app_name: &str, app_id: &str) -> bool {
-    let disp_lower = display_name.trim().to_lowercase();
-    if disp_lower.is_empty() {
-        return false;
-    }
-    let name_lower = app_name.trim().to_lowercase();
-    let id_lower = app_id.trim().to_lowercase();
-    let repo_lower = id_lower.rsplit('/').next().unwrap_or(&id_lower).trim();
-    (!name_lower.is_empty() && disp_lower == name_lower)
-        || (!id_lower.is_empty() && disp_lower == id_lower)
-        || (!repo_lower.is_empty() && disp_lower == repo_lower)
-}
-
 #[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RegUninstallCandidate {
     display_name: String,
     install_location: Option<String>,
@@ -407,42 +406,24 @@ fn parent_dir_of_norm(norm: &str) -> Option<String> {
     }
 }
 
-/// 判断路径是否像文件（实盘为文件，或以常见可执行/图标扩展名结尾）。
-#[cfg(any(target_os = "windows", test))]
-fn looks_like_file_path(norm: &str) -> bool {
-    if Path::new(norm).is_file() {
-        return true;
-    }
-    const FILE_EXTS: &[&str] = &[
-        ".exe", ".ico", ".lnk", ".bat", ".cmd", ".com", ".msi", ".dll",
-    ];
-    FILE_EXTS.iter().any(|ext| norm.ends_with(ext))
-}
-
 /// 剥离 `DisplayIcon` 末尾 `,N` 索引并归一化路径。
 #[cfg(any(target_os = "windows", test))]
-fn normalize_display_icon_path(raw: &str) -> Option<String> {
-    fn strip_idx(s: &str) -> &str {
-        match s.rsplit_once(',') {
-            Some((pre, suf))
-                if !suf.trim().is_empty()
-                    && suf.trim().chars().all(|c| c.is_ascii_digit() || c == '-') =>
-            {
-                pre.trim_end()
-            }
-            _ => s,
-        }
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let outer = strip_idx(trimmed);
-    let unquoted = match outer.strip_prefix('"') {
-        Some(rest) => rest.split('"').next().unwrap_or(rest),
-        None => outer,
+fn display_icon_object(raw: &str) -> Option<&str> {
+    let icon = match raw.trim().rsplit_once(',') {
+        Some((path, index)) if index.trim().parse::<i32>().is_ok() => path.trim_end(),
+        _ => raw.trim(),
     };
-    normalize_win_path(strip_idx(unquoted.trim()))
+    let path = if let Some(quoted) = icon.strip_prefix('"') {
+        quoted.strip_suffix('"')?
+    } else {
+        icon
+    };
+    (!path.is_empty() && !path.contains('"')).then_some(path)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_display_icon_path(raw: &str) -> Option<String> {
+    normalize_win_path(display_icon_object(raw)?)
 }
 
 /// 判断归一化后的目录是否为过宽的系统公共根目录（不可用于路径归属匹配）。
@@ -470,88 +451,140 @@ fn is_generic_root_dir(norm_dir: &str) -> bool {
         || rest.ends_with("\\appdata\\local\\programs")
 }
 
-/// 两个具体目录相同或互为直接/嵌套子目录（严格按 `\` 路径段边界判定）。
 #[cfg(any(target_os = "windows", test))]
-fn dirs_overlap_strictly(a: &str, b: &str) -> bool {
-    if is_generic_root_dir(a) || is_generic_root_dir(b) {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let is_child = |child: &str, parent: &str| {
-        child.len() > parent.len()
-            && child.starts_with(parent)
-            && child.as_bytes().get(parent.len()) == Some(&b'\\')
-    };
-    is_child(a, b) || is_child(b, a)
+fn is_descendant_or_equal(child: &str, parent: &str) -> bool {
+    child == parent
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
-/// 判断注册表候选条目是否与已知 `install_path` 匹配：依次核对 `InstallLocation`、
-/// `DisplayIcon`（文件或其父目录）与 `UninstallString` 可执行程序父目录。
+/// Authority uses unambiguous, local drive paths, never NT namespaces,
+/// relative paths, short aliases, ADS, or parent traversal.
+#[cfg(any(target_os = "windows", test))]
+fn product_path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let raw = if let Some(quoted) = raw.strip_prefix('"') {
+        quoted.strip_suffix('"')?
+    } else {
+        raw
+    };
+    if raw.contains(['%', '~', '"', '\u{fffd}'])
+        || raw.chars().any(char::is_control)
+        || (raw.starts_with(r"\\") || raw.starts_with("//"))
+    {
+        return None;
+    }
+    let norm = normalize_win_path(raw)?;
+    if !matches!(norm.as_bytes(),[drive,b':',b'\\',..] if drive.is_ascii_alphabetic())
+        || norm[3..].split('\\').any(|part| {
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part.chars().any(|ch| ":*?<>|\"".contains(ch))
+        })
+    {
+        return None;
+    }
+    Some(norm)
+}
+
+/// Only exact executable evidence can authorize the entry. Even an exact
+/// name or broad InstallLocation and a sibling executable cannot.
 #[cfg(any(target_os = "windows", test))]
 fn candidate_matches_install_path(cand: &RegUninstallCandidate, install_path: &str) -> bool {
-    let Some(norm_install) = normalize_win_path(install_path) else {
+    let Some(main) = product_path(install_path).filter(|p| p.ends_with(".exe")) else {
         return false;
     };
-    let install_dir = if looks_like_file_path(&norm_install) {
-        parent_dir_of_norm(&norm_install)
-    } else {
-        Some(norm_install.clone())
-    };
-    let Some(install_dir) = install_dir else {
+    let Some(dir) = parent_dir_of_norm(&main).filter(|d| !is_generic_root_dir(d)) else {
         return false;
     };
-    if is_generic_root_dir(&install_dir) {
+    if cand
+        .display_icon
+        .as_deref()
+        .and_then(display_icon_object)
+        .and_then(product_path)
+        .as_ref()
+        != Some(&main)
+    {
+        return false;
+    }
+    if cand
+        .install_location
+        .as_deref()
+        .is_some_and(|loc| product_path(loc).as_ref() != Some(&dir))
+    {
         return false;
     }
 
-    // 1. InstallLocation
-    if let Some(ref loc) = cand.install_location {
-        if let Some(norm_loc) = normalize_win_path(loc) {
-            let loc_dir = if looks_like_file_path(&norm_loc) {
-                parent_dir_of_norm(&norm_loc)
-            } else {
-                Some(norm_loc)
-            };
-            if let Some(d) = loc_dir {
-                if dirs_overlap_strictly(&install_dir, &d) {
-                    return true;
-                }
-            }
-        }
+    let (exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
+    if exe.eq_ignore_ascii_case("msiexec.exe") || exe.eq_ignore_ascii_case("msiexec") {
+        // The native enumerator additionally binds this product code to the
+        // original registration key. A command string alone is not authority.
+        return cand.install_location.is_some();
     }
-
-    // 2. DisplayIcon（精确文件命中或父目录重合）
-    if let Some(ref icon) = cand.display_icon {
-        if let Some(norm_icon) = normalize_display_icon_path(icon) {
-            if norm_icon == norm_install {
-                return true;
-            }
-            if let Some(icon_dir) = parent_dir_of_norm(&norm_icon) {
-                if dirs_overlap_strictly(&install_dir, &icon_dir) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    // 3. UninstallString 主可执行文件父目录
-    let (uninst_exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
-    if let Some(norm_exe) = normalize_win_path(&uninst_exe) {
-        if let Some(uninst_dir) = parent_dir_of_norm(&norm_exe) {
-            if dirs_overlap_strictly(&install_dir, &uninst_dir) {
-                return true;
-            }
-        }
-    }
-
-    false
+    product_path(&exe)
+        .filter(|path| path.ends_with(".exe") && path != &main)
+        .and_then(|path| parent_dir_of_norm(&path))
+        .as_ref()
+        == Some(&dir)
 }
 
-/// 从已收集的注册表候选中选择卸载命令：
-/// 1) 优先按 `install_path` 匹配 `InstallLocation`/`DisplayIcon`/`UninstallString` 父目录；
-/// 2) 退化为 `DisplayName` 安全匹配（全等优先于词边界）。
+/// Ownership is intentionally broader than execution authority: any
+/// plausible association is enough to block standalone-file removal.
+#[cfg(any(target_os = "windows", test))]
+fn candidate_may_own_path(cand: &RegUninstallCandidate, install_path: &str) -> bool {
+    let Some(main) = normalize_win_path(install_path) else {
+        return true;
+    };
+    let (program, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
+    let command_dir = normalize_win_path(&program).and_then(|p| parent_dir_of_norm(&p));
+    let install = cand
+        .install_location
+        .as_deref()
+        .and_then(normalize_win_path);
+    let icon = cand
+        .display_icon
+        .as_deref()
+        .and_then(normalize_display_icon_path);
+    if icon.as_ref() == Some(&main) {
+        return true;
+    }
+    let icon_dir = icon.and_then(|s| parent_dir_of_norm(&s));
+    install
+        .as_deref()
+        .is_some_and(|dir| is_descendant_or_equal(&main, dir))
+        || [icon_dir, command_dir]
+            .into_iter()
+            .flatten()
+            .any(|dir| !is_generic_root_dir(&dir) && is_descendant_or_equal(&main, &dir))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_ownership(
+    registrations: std::io::Result<Vec<RegUninstallCandidate>>,
+    install_path: &str,
+) -> Option<Option<super::AssetKind>> {
+    let Ok(rows) = registrations else {
+        return Some(None);
+    };
+    let mut plausible = rows
+        .iter()
+        .filter(|c| candidate_may_own_path(c, install_path));
+    let hit = plausible.next()?;
+    if plausible.next().is_some() || !candidate_matches_install_path(hit, install_path) {
+        return Some(None);
+    }
+    let (program, _) = super::uninstall::parse_uninstaller_command(&hit.uninstall_string);
+    Some(Some(
+        if program.eq_ignore_ascii_case("msiexec.exe") || program.eq_ignore_ascii_case("msiexec") {
+            super::AssetKind::Msi
+        } else {
+            super::AssetKind::SetupExe
+        },
+    ))
+}
+
+/// Names corroborate a unique path match; neither name nor cache authorizes execution.
 #[cfg(any(target_os = "windows", test))]
 fn select_uninstaller_from_candidates(
     candidates: &[RegUninstallCandidate],
@@ -559,94 +592,204 @@ fn select_uninstaller_from_candidates(
     app_id: &str,
     install_path: &str,
 ) -> Option<String> {
-    let valid: Vec<&RegUninstallCandidate> = candidates
+    let names = |c: &RegUninstallCandidate| {
+        uninstall_display_name_matches(&c.display_name, app_name, app_id)
+            || (!app_name.is_empty()
+                && c.display_name
+                    .to_lowercase()
+                    .starts_with(&format!("{} ", app_name.to_lowercase())))
+    };
+    let mut hits = candidates
         .iter()
-        .filter(|c| !c.uninstall_string.trim().is_empty())
-        .collect();
-
-    // Pass 1: 路径锚定匹配（最可靠，免疫同名/短名冲突）
-    let path_hits: Vec<&RegUninstallCandidate> = valid
-        .iter()
-        .copied()
-        .filter(|c| candidate_matches_install_path(c, install_path))
-        .collect();
-    if !path_hits.is_empty() {
-        let best = path_hits
-            .iter()
-            .copied()
-            .find(|c| uninstall_display_name_matches(&c.display_name, app_name, app_id))
-            .unwrap_or(path_hits[0]);
-        return Some(best.uninstall_string.trim().to_string());
+        .filter(|c| names(c) && candidate_matches_install_path(c, install_path));
+    let hit = hits.next()?;
+    if hits.next().is_some() {
+        return None;
     }
-
-    // Pass 2: DisplayName 安全回退（全等优先于词边界）
-    let name_hits: Vec<&RegUninstallCandidate> = valid
-        .iter()
-        .copied()
-        .filter(|c| uninstall_display_name_matches(&c.display_name, app_name, app_id))
-        .collect();
-    if let Some(exact) = name_hits
-        .iter()
-        .copied()
-        .find(|c| uninstall_display_name_is_exact(&c.display_name, app_name, app_id))
-    {
-        return Some(exact.uninstall_string.trim().to_string());
-    }
-    name_hits
-        .first()
-        .map(|c| c.uninstall_string.trim().to_string())
+    let main = product_path(install_path)?;
+    let dir = parent_dir_of_norm(&main)?;
+    let conflicting = candidates.iter().any(|c| {
+        !std::ptr::eq(c, hit)
+            && (c
+                .display_icon
+                .as_deref()
+                .and_then(normalize_display_icon_path)
+                .as_ref()
+                == Some(&main)
+                || (names(c)
+                    && c.install_location
+                        .as_deref()
+                        .and_then(normalize_win_path)
+                        .as_ref()
+                        == Some(&dir)))
+    });
+    (!conflicting).then(|| hit.uninstall_string.trim().to_owned())
 }
 
-#[cfg(target_os = "windows")]
-fn collect_windows_uninstall_candidates() -> Vec<RegUninstallCandidate> {
-    use winreg::enums::*;
-    use winreg::RegKey;
+#[cfg(windows)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Registration {
+    machine: bool,
+    view: u32,
+    executable_binding_ok: bool,
+    key: String,
+    candidate: RegUninstallCandidate,
+}
 
-    let targets = [
-        (
-            HKEY_LOCAL_MACHINE,
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        ),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        ),
-        (
-            HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        ),
-    ];
+#[cfg(windows)]
+impl Registration {
+    pub(super) fn current(app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
+        let entries = registrations().map_err(|e| format!("无法核实官方卸载注册信息：{e}"))?;
+        let candidates = entries
+            .iter()
+            .map(|r| r.candidate.clone())
+            .collect::<Vec<_>>();
+        let cmd = select_uninstaller_from_candidates(
+            &candidates,
+            &app.app_name,
+            &app.app_id,
+            &app.install_path,
+        )
+        .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
+        let mut matches = entries.into_iter().filter(|r| r.command() == cmd);
+        let hit = matches.next().ok_or("未找到当前注册项")?;
+        if matches.next().is_some() {
+            return Err("多个注册项指向相同命令，请手动卸载或选择「从列表移除」".into());
+        }
+        if !hit.executable_binding_ok {
+            return Err("官方卸载命令未绑定原始产品代码".into());
+        }
+        Ok(hit)
+    }
 
-    let mut collected = Vec::new();
-    for (hive, subpath) in targets {
-        let Ok(uninstall_key) = RegKey::predef(hive).open_subkey(subpath) else {
-            continue;
+    pub(super) fn resource(&self) -> String {
+        format!(
+            "{}\\{}",
+            if self.machine { "HKLM" } else { "HKCU" },
+            self.key
+        )
+    }
+
+    pub(super) fn command(&self) -> &str {
+        &self.candidate.uninstall_string
+    }
+
+    pub(super) fn confirm_absent(&self) -> Result<(), String> {
+        use winreg::{enums::*, RegKey};
+        let root = if self.machine {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
         };
-        for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
-            let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
-                continue;
-            };
-            let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") else {
-                continue;
-            };
-            let uninst = uninst.trim().to_string();
-            if uninst.is_empty() {
-                continue;
-            }
-            collected.push(RegUninstallCandidate {
-                display_name: app_key
-                    .get_value::<String, _>("DisplayName")
-                    .unwrap_or_default(),
-                install_location: app_key.get_value::<String, _>("InstallLocation").ok(),
-                display_icon: app_key.get_value::<String, _>("DisplayIcon").ok(),
-                uninstall_string: uninst,
+        match RegKey::predef(root).open_subkey_with_options_flags(
+            &self.key,
+            REG_OPTION_OPEN_LINK,
+            KEY_READ | self.view,
+        ) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("无法核对卸载注册项：{e}")),
+            Ok(_) => Err("原卸载注册项仍存在，请核对卸载结果".into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn registrations() -> std::io::Result<Vec<Registration>> {
+    use winreg::{enums::*, RegKey};
+    const SUBPATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    fn field(key: &RegKey, name: &str) -> std::io::Result<Option<String>> {
+        match key.get_value::<String, _>(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn reject_link(key: &RegKey) -> std::io::Result<()> {
+        match key.get_raw_value("SymbolicLinkValue") {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(std::io::Error::other("卸载注册项是链接")),
+        }
+    }
+    let targets = [
+        (true, KEY_WOW64_64KEY),
+        (true, KEY_WOW64_32KEY),
+        // This per-user Software subtree is shared, not redirected.
+        (false, KEY_WOW64_64KEY),
+    ];
+    let mut collected = Vec::new();
+    for (machine, view) in targets {
+        let hive = if machine {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
+        };
+        let flags = KEY_READ | view;
+        let uninstall_key = match RegKey::predef(hive).open_subkey_with_options_flags(
+            SUBPATH,
+            REG_OPTION_OPEN_LINK,
+            flags,
+        ) {
+            Ok(key) => key,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        reject_link(&uninstall_key)?;
+        for key_name in uninstall_key.enum_keys() {
+            let key_name = key_name?;
+            let app_key = uninstall_key.open_subkey_with_options_flags(
+                &key_name,
+                REG_OPTION_OPEN_LINK,
+                flags,
+            )?;
+            reject_link(&app_key)?;
+            let command = field(&app_key, "UninstallString")?.unwrap_or_default();
+            let display_name = field(&app_key, "DisplayName")?.unwrap_or_default();
+            let install_location =
+                field(&app_key, "InstallLocation")?.filter(|v| !v.trim().is_empty());
+            let display_icon = field(&app_key, "DisplayIcon")?.filter(|v| !v.trim().is_empty());
+            let uninst = command.trim();
+            let (program, args) = super::uninstall::parse_uninstaller_command(uninst);
+            let is_msi = program.eq_ignore_ascii_case("msiexec")
+                || program.eq_ignore_ascii_case("msiexec.exe");
+            let executable_binding_ok = !is_msi
+                || super::platform::windows::msi_product(&args)
+                    .is_some_and(|product| product.eq_ignore_ascii_case(&key_name));
+            let key = format!(r"{SUBPATH}\{key_name}");
+            collected.push(Registration {
+                machine,
+                view,
+                key,
+                executable_binding_ok,
+                candidate: RegUninstallCandidate {
+                    display_name,
+                    install_location,
+                    display_icon,
+                    uninstall_string: uninst.into(),
+                },
             });
         }
     }
-    collected
+    Ok(collected)
 }
 
-/// 探测 `system_import` 路径是否由系统安装包托管（Windows 卸载注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
+#[cfg(windows)]
+fn collect_windows_uninstall_candidates() -> std::io::Result<Vec<RegUninstallCandidate>> {
+    Ok(registrations()?
+        .into_iter()
+        .map(|r| {
+            let mut candidate = r.candidate;
+            if !r.executable_binding_ok {
+                candidate.uninstall_string.clear();
+            }
+            candidate
+        })
+        .collect())
+}
+
+/// Probe system package ownership. On Windows, `Some(None)` means ownership
+/// is plausible or could not be excluded. Only a completed probe with no
+/// association returns `None`; callers must not delete a file on uncertainty.
 pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super::AssetKind>> {
     let clean = install_path.trim().trim_matches('"');
     if clean.is_empty() {
@@ -655,28 +798,15 @@ pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super
 
     #[cfg(target_os = "windows")]
     {
-        let candidates = collect_windows_uninstall_candidates();
-        if let Some(hit) = candidates
-            .into_iter()
-            .find(|c| candidate_matches_install_path(c, clean))
-        {
-            let lower = hit.uninstall_string.to_ascii_lowercase();
-            let kind_hint = if lower.contains("msiexec") {
-                Some(super::AssetKind::Msi)
-            } else {
-                Some(super::AssetKind::SetupExe)
-            };
-            return Some(kind_hint);
-        }
+        windows_ownership(collect_windows_uninstall_candidates(), clean)
     }
 
     #[cfg(target_os = "linux")]
     {
-        if let Some((kind, _)) = super::platform::linux::resolve_package_owner_by_path(clean) {
-            return Some(Some(kind));
-        }
+        super::platform::linux::probe_package_owner_by_path(clean)
     }
 
+    #[cfg(not(any(windows, target_os = "linux")))]
     None
 }
 
@@ -702,109 +832,38 @@ pub fn resolve_uninstaller_command_in(
 ) -> Option<String> {
     #[cfg(not(target_os = "windows"))]
     let _ = (app_name, app_id, install_path, registry);
-    // 1. 如果已有明确且有效的卸载指令（非向导提示文案）
-    if let Some(cmd) = existing_command {
-        let trimmed = cmd.trim();
-        if !trimmed.is_empty()
-            && !trimmed.contains("已调起")
-            && !trimmed.contains("跳过")
-            && !trimmed.contains("非 Windows")
-            && !trimmed.contains("已解压至")
-        {
-            return Some(trimmed.to_string());
-        }
-    }
-
-    // 2. Windows 平台：动态查询注册表中的 UninstallString（优先 install_path 锚定，再安全 DisplayName 回退）
+    #[cfg(not(windows))]
+    let _ = existing_command;
     #[cfg(target_os = "windows")]
     {
         let candidates: Vec<RegUninstallCandidate> = match registry {
             Some(entries) => entries
                 .iter()
-                .filter_map(|e| {
-                    let uninst = e.uninstall_string.as_deref()?.trim();
-                    if uninst.is_empty() {
-                        return None;
-                    }
-                    Some(RegUninstallCandidate {
-                        display_name: e.display_name.clone(),
-                        install_location: e.install_location.clone(),
-                        display_icon: e.display_icon.clone(),
-                        uninstall_string: uninst.to_string(),
-                    })
+                .map(|e| RegUninstallCandidate {
+                    display_name: e.display_name.clone(),
+                    install_location: e.install_location.clone().filter(|s| !s.trim().is_empty()),
+                    display_icon: e.display_icon.clone(),
+                    uninstall_string: e
+                        .uninstall_string
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
                 })
                 .collect(),
-            None => collect_windows_uninstall_candidates(),
+            None => collect_windows_uninstall_candidates().ok()?,
         };
 
-        if let Some(hit) =
-            select_uninstaller_from_candidates(&candidates, app_name, app_id, install_path)
+        let hit = select_uninstaller_from_candidates(&candidates, app_name, app_id, install_path)?;
+        if existing_command
+            .map(str::trim)
+            .is_some_and(|cmd| !cmd.is_empty() && cmd != hit)
         {
-            return Some(hit);
+            return None;
         }
-
-        // 3. 检查安装目录中的标准卸载程序
-        let p = std::path::Path::new(install_path);
-        let base_dir = if p.is_file() {
-            p.parent()
-        } else if p.is_dir() {
-            Some(p)
-        } else {
-            None
-        };
-
-        if let Some(dir) = base_dir {
-            // 3.1 优先扫描目录中所有以 uninstall 或 unins 开头的程序 (如 "Uninstall PicGo.exe")
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() {
-                        let fname = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase();
-                        if (fname.starts_with("uninstall") || fname.starts_with("unins"))
-                            && fname.ends_with(".exe")
-                        {
-                            return Some(format!("\"{}\"", path.to_string_lossy()));
-                        }
-                    }
-                }
-            }
-
-            let candidates = [
-                "uninstall.exe",
-                "Uninstall.exe",
-                "unins000.exe",
-                "unins001.exe",
-                "uninst.exe",
-            ];
-            for c in candidates {
-                let candidate_path = dir.join(c);
-                if candidate_path.is_file() {
-                    return Some(format!("\"{}\"", candidate_path.to_string_lossy()));
-                }
-            }
-        }
-
-        // 4. 检查开始菜单程序组中的卸载快捷方式
-        let start_menu_bases = [
-            std::env::var("APPDATA")
-                .ok()
-                .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-            Some(PathBuf::from(
-                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
-            )),
-        ];
-
-        for base in start_menu_bases.into_iter().flatten() {
-            if let Some(lnk) = start_menu_uninstall_lnk(&base, app_name) {
-                return Some(format!("\"{}\"", lnk.to_string_lossy()));
-            }
-        }
+        Some(hit)
     }
-
+    #[cfg(not(windows))]
     None
 }
 
