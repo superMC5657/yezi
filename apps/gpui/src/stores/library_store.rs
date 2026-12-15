@@ -205,6 +205,7 @@ pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
     pub(super) installed_revision: u64,
     inventory_seq: u64,
+    pub(super) check_after_inventory: bool,
     /// 原始 ID 与规范键共用首个匹配行，与按序查找一致。
     installed_by_id: HashMap<String, usize>,
     pub installed_loaded: bool,
@@ -252,13 +253,17 @@ impl LibraryStore {
             .filter(|login| !login.is_empty())
     }
 
-    pub(super) fn begin_inventory(&mut self) -> u64 {
+    pub(super) fn begin_inventory(&mut self) -> (u64, u64) {
         self.inventory_seq = self.inventory_seq.wrapping_add(1);
-        self.inventory_seq
+        (self.inventory_seq, self.installed_revision)
     }
 
-    pub(super) fn inventory_current(&self, seq: u64) -> bool {
-        self.inventory_seq == seq
+    pub(super) fn inventory_superseded(&self, (seq, _): (u64, u64)) -> bool {
+        self.inventory_seq != seq
+    }
+
+    pub(super) fn inventory_current(&self, ticket: (u64, u64)) -> bool {
+        !self.inventory_superseded(ticket) && self.installed_revision == ticket.1
     }
 
     fn matches_installed(&self, item: &UpdateItem) -> bool {
@@ -300,7 +305,6 @@ impl LibraryStore {
     }
 
     fn reindex_installed(&mut self) {
-        self.begin_inventory();
         self.installed_revision = self.installed_revision.wrapping_add(1);
         crate::frame_trace::count("build.installed");
         self.installed_by_id.clear();

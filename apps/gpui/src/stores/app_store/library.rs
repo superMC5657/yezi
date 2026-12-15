@@ -89,38 +89,46 @@ impl AppStore {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
         };
+        // 较新的盘点接手未完成的手动检查；单项回执则要求重读全表，避免遗漏其他应用。
+        self.library.check_after_inventory |= check_remote;
         let seq = self.library.begin_inventory();
         let reader = Arc::clone(&core);
         spawn_core(
             cx,
             async move { reader.installer().get_installed_apps().await },
             move |this, res, cx| {
-                if this.library.inventory_current(seq) {
-                    match res {
-                        Ok(apps) => {
-                            this.library.set_installed_apps(apps);
-                            this.refresh_cached_updates(cx);
-                            this.hydrate_missing_installed_platforms(cx);
-                            cx.notify();
-                            if check_remote {
-                                this.check_inventory_updates(core, cx);
-                            }
-                            return;
+                if this.library.inventory_superseded(seq) {
+                    return;
+                }
+                if !this.library.inventory_current(seq) {
+                    this.refresh_installed_apps(cx);
+                    return;
+                }
+                let check_remote = std::mem::take(&mut this.library.check_after_inventory);
+                match res {
+                    Ok(apps) => {
+                        this.library.set_installed_apps(apps);
+                        this.refresh_cached_updates(cx);
+                        this.hydrate_missing_installed_platforms(cx);
+                        cx.notify();
+                        if check_remote {
+                            this.check_inventory_updates(core, cx);
                         }
-                        Err(err) => {
-                            this.library.installed_loaded = true;
-                            this.library.install_load_error = Some(err.to_string());
-                            if check_remote {
-                                this.push_toast_internal(
-                                    t_args(
-                                        Locale::current(cx),
-                                        "toast.check_failed",
-                                        &[("error", err.to_string().as_str())],
-                                    ),
-                                    NoticeTone::Error,
-                                    cx,
-                                );
-                            }
+                        return;
+                    }
+                    Err(err) => {
+                        this.library.installed_loaded = true;
+                        this.library.install_load_error = Some(err.to_string());
+                        if check_remote {
+                            this.push_toast_internal(
+                                t_args(
+                                    Locale::current(cx),
+                                    "toast.check_failed",
+                                    &[("error", err.to_string().as_str())],
+                                ),
+                                NoticeTone::Error,
+                                cx,
+                            );
                         }
                     }
                 }

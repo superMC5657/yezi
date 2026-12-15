@@ -78,11 +78,12 @@ export function useInstallState({
   const ownInstalledState = useState<InstalledApp[]>([]);
   const [installedApps, publishInstalled] = installedState ?? ownInstalledState;
   const inventorySeq = useRef(0);
+  const inventoryWrites = useRef(0);
   const inflightLoadRef = useRef<Promise<boolean> | null>(null);
-  // 单项写回先作废早于安装/卸载/版本更改的列表请求。
+  const latestLoadRef = useRef<Promise<boolean> | null>(null);
+  // 单项回执使在途盘点重读，不丢掉同一轮对其他应用的核实。
   const setInstalledApps = useCallback<Dispatch<SetStateAction<InstalledApp[]>>>((action) => {
-    inventorySeq.current += 1;
-    inflightLoadRef.current = null;
+    inventoryWrites.current += 1;
     publishInstalled(action);
   }, [publishInstalled]);
   const [installingAppIds, setInstallingAppIds] = useState<Set<string>>(new Set());
@@ -434,19 +435,30 @@ export function useInstallState({
   const loadInstalledApps = useCallback((fresh = false) => {
     if (!fresh && inflightLoadRef.current) return inflightLoadRef.current;
     const seq = ++inventorySeq.current;
-    const promise = (async () => {
-      try {
-        const freshInstalled = await tauriApi.getInstalledApps();
-        if (seq !== inventorySeq.current || !mounted.current) return false;
-        publishInstalled(freshInstalled);
-        setInstallLoadError(null);
-        onInventoryReady?.();
-        return true;
-      } catch (err) {
-        if (seq === inventorySeq.current && mounted.current) setInstallLoadError(String(err));
-        return false;
+    const promise = (async (): Promise<boolean> => {
+      while (mounted.current) {
+        const revision = inventoryWrites.current;
+        try {
+          const freshInstalled = await tauriApi.getInstalledApps();
+          if (!mounted.current) return false;
+          // 新请求接手旧手动检查的后续联网步骤，不再发布旧列表。
+          if (seq !== inventorySeq.current) return latestLoadRef.current ?? false;
+          if (revision !== inventoryWrites.current) continue;
+          publishInstalled(freshInstalled);
+          setInstallLoadError(null);
+          onInventoryReady?.();
+          return true;
+        } catch (err) {
+          if (!mounted.current) return false;
+          if (seq !== inventorySeq.current) return latestLoadRef.current ?? false;
+          if (revision !== inventoryWrites.current) continue;
+          setInstallLoadError(String(err));
+          return false;
+        }
       }
+      return false;
     })();
+    latestLoadRef.current = promise;
     inflightLoadRef.current = promise;
     void promise.finally(() => {
       if (inflightLoadRef.current === promise) inflightLoadRef.current = null;

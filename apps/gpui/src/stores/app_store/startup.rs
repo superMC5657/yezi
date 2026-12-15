@@ -132,6 +132,8 @@ impl AppStore {
                 if this.library.inventory_current(inventory_seq) {
                     this.library.set_installed_apps(snap.installed_apps);
                     this.library.replace_updates(snap.cached_updates);
+                } else if !this.library.inventory_superseded(inventory_seq) {
+                    this.refresh_installed_apps(cx);
                 }
                 if this.recent_views_revision == 0 {
                     this.catalog.set_recently_viewed(snap.recent_views);
