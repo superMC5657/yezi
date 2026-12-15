@@ -797,9 +797,12 @@ async fn fallback_topic_reaction_persists_its_actual_vote_not_a_star() {
             false,
         ),
     };
-    lp.toggle_reaction("o/r", 7, "D_1", "THUMBS_UP", false)
+    let receipt = lp
+        .toggle_reaction("o/r", 7, "D_1", "THUMBS_UP", false)
         .await
         .unwrap();
+    let vote = receipt.topic_vote.unwrap();
+    assert_eq!((vote.upvote_count, vote.viewer_has_upvoted), (19, true));
     let row = db
         .lock()
         .unwrap()
@@ -837,4 +840,109 @@ async fn writes_require_login_before_touching_network_or_cache() {
         .get_etag(&rest_discussion_key(7))
         .unwrap()
         .is_some());
+}
+
+#[tokio::test]
+async fn partial_or_misdirected_votes_never_replace_a_confirmed_vote() {
+    let server = serve(|req| {
+        if req.contains("removeUpvote") {
+            Reply::ok(r#"{"data":{"removeUpvote":{"subject":{"id":"D_1"}}}}"#)
+        } else {
+            Reply::ok(r#"{"data":{"addUpvote":{"subject":{"id":"D_2","upvoteCount":3,"viewerHasUpvoted":true}}}}"#)
+        }
+    }).await;
+    let db = mem_db();
+    db.lock()
+        .unwrap()
+        .record_launchpad_upvote("o/r", 7, "D_1", 17, true, 1)
+        .unwrap();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".to_string()));
+    let lp = super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
+    };
+    for mine in [true, false] {
+        assert!(lp.toggle_upvote("o/r", 7, Some("D_1"), mine).await.is_err());
+        let state = db
+            .lock()
+            .unwrap()
+            .get_launchpad_discussion_state("o/r", 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                state.node_id.as_str(),
+                state.upvote_count,
+                state.viewer_has_upvoted
+            ),
+            ("D_1", 17, Some(true))
+        );
+    }
+    assert_eq!(
+        server.hits(),
+        2,
+        "partial native receipts must not trigger a fallback mutation"
+    );
+}
+
+#[tokio::test]
+async fn later_page_replies_survive_open_post_and_incomplete_revalidation() {
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let posted = AtomicBool::new(false);
+    let server = serve(move |req| {
+        let mut counts = vec![json!({"replies":{"totalCount":0}});30];
+        counts.push(json!({"replies":{"totalCount":2}}));
+        let tally = json!({"totalCount":31,"nodes":counts});
+        let data = if req.contains("addDiscussionComment") {
+            posted.store(true, Ordering::Relaxed);
+            // A confirmed new comment with a truncated tally is a delta, not 32.
+            json!({"addDiscussionComment":{"comment":{"id":"DC_new","body":"hi","discussion":{
+                "comments":{"totalCount":32,"nodes":counts}}}}})
+        } else {
+            assert!(req.contains("tally: comments(first: 100)"));
+            let partial = posted.load(Ordering::Relaxed);
+            json!({"repository":{"discussion":{
+                "id":"D_1","number":7,"viewerCanUpvote":true,"upvoteCount":17,"viewerHasUpvoted":false,
+                "comments":{"totalCount":31,"nodes":&counts[..30],"pageInfo":{"hasNextPage":true,"endCursor":"more"}},
+                "tally":if partial {json!({"totalCount":32,"nodes":counts})} else {tally}
+            }}})
+        };
+        Reply::ok(json!({"data":data}).to_string())
+    }).await;
+    let db = mem_db();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".to_string()));
+    let open = || super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
+    };
+    let cached = || {
+        db.lock()
+            .unwrap()
+            .get_launchpad_discussion_state("o/r", 7)
+            .unwrap()
+            .unwrap()
+            .comments_count
+    };
+    let first = open().get("o/r", 7, None, false).await.unwrap();
+    assert_eq!(first.comments.len(), 30);
+    assert_eq!((first.comments_total, cached()), (Some(33), 33));
+    let created = open()
+        .add_comment("o/r", 7, Some("D_1"), "hi", None)
+        .await
+        .unwrap();
+    assert_eq!((created.comments_total, cached()), (None, 34));
+    let page = open()
+        .get("o/r", 7, Some("after-post"), false)
+        .await
+        .unwrap();
+    assert_eq!((page.comments_total, cached()), (None, 34));
+    let reopened = open().get("o/r", 7, None, true).await.unwrap();
+    assert_eq!((reopened.comments_total, cached()), (None, 34));
 }

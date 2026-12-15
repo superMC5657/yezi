@@ -7,7 +7,7 @@ import type {
   LaunchpadPreflightResult,
   LaunchpadPulseItem,
   LaunchpadReactionContent,
-  LaunchpadReactionGroup,
+  LaunchpadReactionResult,
   LaunchpadUpvoteResult,
 } from '../../types';
 import { CMD } from '../api';
@@ -117,8 +117,8 @@ interface ToggleLaunchpadReactionArgs {
 /** 讨论主帖 / 评论（含二级回复）Emoji Reaction 切换。 */
 export async function toggleLaunchpadReaction(
   args: ToggleLaunchpadReactionArgs,
-): Promise<LaunchpadReactionGroup[]> {
-  return tauriInvoke<LaunchpadReactionGroup[]>(CMD.toggleLaunchpadReaction, {
+): Promise<LaunchpadReactionResult> {
+  return tauriInvoke<LaunchpadReactionResult>(CMD.toggleLaunchpadReaction, {
     discussionRepo: args.discussionRepo,
     discussionNumber: args.discussionNumber,
     subjectId: args.subjectId,

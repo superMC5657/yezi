@@ -124,6 +124,36 @@ describe('讨论树纯函数', () => {
 });
 
 describe('useLaunchpadDiscussion', () => {
+  it('不把分页小计写回卡片；仅按主帖回执决定表情是否同步顶帖', async () => {
+    api.getLaunchpadDiscussion.mockResolvedValue(detail({ comments_total: null }));
+    const actions = { upvote: vi.fn(), isUpvoting: () => false, patchDiscussionState: vi.fn() };
+    const { result } = renderHook(() =>
+      useLaunchpadDiscussion({ entry, loggedIn: true, authKey: '1:alice', actions }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(actions.patchDiscussionState.mock.calls[0][1]).not.toHaveProperty('commentsCount');
+    api.addLaunchpadComment.mockResolvedValueOnce(comment('DC_32'));
+    await act(async () => { await result.current.sendComment('hi'); });
+    expect(actions.patchDiscussionState).toHaveBeenLastCalledWith('acme/hyper', { commentsDelta: 1 });
+
+    api.toggleLaunchpadReaction.mockResolvedValueOnce({
+      reaction_groups: [{ content: 'THUMBS_UP', count: 19, viewer_has_reacted: true }],
+      topic_vote: { subject_id: 'D_7', upvote_count: 19, viewer_has_upvoted: true, mode: 'reaction' },
+    });
+    await act(async () => { await result.current.toggleReaction('D_7', 'THUMBS_UP', false); });
+    expect(result.current.upvoteCount).toBe(19);
+    expect(result.current.detail?.upvote_count).toBe(19);
+    expect(result.current.upvoted).toBe(true);
+    expect(actions.patchDiscussionState).toHaveBeenLastCalledWith('acme/hyper', { upvotes: 19, viewerHasUpvoted: true });
+
+    actions.patchDiscussionState.mockClear();
+    api.toggleLaunchpadReaction.mockResolvedValueOnce({ reaction_groups: [], topic_vote: null });
+    await act(async () => { await result.current.toggleReaction('D_7', 'THUMBS_UP', true); });
+    expect(actions.patchDiscussionState).not.toHaveBeenCalled();
+    expect(result.current.upvoteCount).toBe(19);
+    expect(result.current.detail?.reaction_groups).toEqual([]);
+  });
+
   it('账号切换后旧评论和点赞不得写入新会话', async () => {
     api.getLaunchpadDiscussion.mockResolvedValue(detail({ viewer_can_upvote: false }));
     let commentDone!: (result: unknown) => void;
@@ -143,7 +173,10 @@ describe('useLaunchpadDiscussion', () => {
     actions.patchDiscussionState.mockClear();
     await act(async () => {
       commentDone({ ...comment('DC_late'), comments_total: 54 });
-      reactionDone([{ content: 'THUMBS_UP', count: 51, viewer_has_reacted: true }]);
+      reactionDone({
+        reaction_groups: [{ content: 'THUMBS_UP', count: 51, viewer_has_reacted: true }],
+        topic_vote: { subject_id: 'D_7', upvote_count: 51, viewer_has_upvoted: true, mode: 'reaction' },
+      });
     });
     expect(actions.patchDiscussionState).not.toHaveBeenCalled();
     expect(result.current.detail?.comments_total).toBe(1);

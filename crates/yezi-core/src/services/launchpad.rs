@@ -3,7 +3,7 @@
 use crate::launchpad::discussion::LaunchpadDiscussions;
 use crate::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
-    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
+    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,
 };
 use crate::AppState;
 
@@ -183,7 +183,7 @@ pub async fn toggle_launchpad_reaction(
     subject_id: String,
     content: ReactionContent,
     currently_reacted: bool,
-) -> crate::AppResult<Vec<LaunchpadReactionGroup>> {
+) -> crate::AppResult<LaunchpadReactionResult> {
     let (subject, reacted) = (subject_id.as_str(), currently_reacted);
     state
         .scope(discussions(state).toggle_reaction(

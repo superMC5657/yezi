@@ -511,7 +511,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
             </article>
             <h4 className="launchpad-comments-title">
               <span>{t('launchpad.comments_title')}</span>
-              <CountBadge value={detail.comments_total} />
+              <CountBadge value={detail.comments_total ?? entry.discussion_comments_count} />
             </h4>
             {detail.comments.length === 0 ? (
               <div className="launchpad-comments-empty">

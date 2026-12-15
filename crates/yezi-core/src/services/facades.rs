@@ -5,7 +5,7 @@ use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};
 use crate::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
-    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
+    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,
 };
 use crate::models::{
     AppDetail, AppSummary, DeepLinkAction, DeveloperProfile, DevicePollResult, DownloadTask,
@@ -783,7 +783,7 @@ impl LaunchpadFacade {
         subject_id: &str,
         content: ReactionContent,
         currently_reacted: bool,
-    ) -> AppResult<Vec<LaunchpadReactionGroup>> {
+    ) -> AppResult<LaunchpadReactionResult> {
         super::launchpad::toggle_launchpad_reaction(
             &self.state,
             discussion_repo.to_string(),

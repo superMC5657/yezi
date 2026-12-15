@@ -32,6 +32,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use yezi_core::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionGroup,
+    LaunchpadReactionResult,
 };
 use yezi_core::services::ReactionContent;
 
@@ -392,19 +393,28 @@ impl LaunchpadDiscussionModal {
                 visit(&detail.comments, &mut add);
                 self.detail = Some(detail);
             }
-            DiscussionUpdate::Append(page) => {
+            DiscussionUpdate::Append(mut page) => {
                 let Some(cur) = self.detail.as_mut() else {
                     return;
                 };
+                // A comment posted while this page was loading is already on screen.
+                let mut seen: HashSet<_> = cur.comments.iter().map(|c| c.id.clone()).collect();
+                page.comments.retain(|c| seen.insert(c.id.clone()));
                 visit(&page.comments, &mut add);
                 cur.comments.extend(page.comments);
                 cur.has_next_page = page.has_next_page;
                 cur.end_cursor = page.end_cursor;
             }
             DiscussionUpdate::Created(parent, comment) => {
+                let known = self.source.upgrade().and_then(|view| {
+                    view.read(cx)
+                        .discussion_entry(self.app_id.as_deref()?)
+                        .map(|entry| entry.discussion_comments_count)
+                });
                 let Some(cur) = self.detail.as_mut() else {
                     return;
                 };
+                cur.comments_total = cur.comments_total.or(known);
                 visit(std::slice::from_ref(&comment), &mut add);
                 insert_created_comment(cur, parent.as_deref(), comment);
             }
@@ -418,20 +428,18 @@ impl LaunchpadDiscussionModal {
         }
     }
 
-    fn publish_summary(&self, cx: &mut Context<Self>) {
-        let Some(detail) = self
-            .detail
-            .as_ref()
-            .filter(|d| !d.id.is_empty() && !d.is_stale)
-        else {
-            return;
-        };
+    fn publish_summary(
+        &self,
+        vote: Option<(bool, u64)>,
+        comments: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let _ = self.source.update(cx, |view, cx| {
             view.update_discussion(
                 &self.discussion_repo,
                 self.discussion_number,
-                Some((detail.viewer_has_upvoted, detail.upvote_count)),
-                Some(detail.comments_total),
+                vote,
+                comments,
                 cx,
             );
         });
@@ -449,13 +457,19 @@ impl LaunchpadDiscussionModal {
                     detail.viewer_has_upvoted = entry.viewer_has_upvoted
                         && self.app_store.read(cx).library.active_login().is_some();
                     if detail.is_stale || detail.id.is_empty() {
-                        detail.comments_total = entry.discussion_comments_count;
+                        detail.comments_total = Some(entry.discussion_comments_count);
                     }
                 }
             }
         }
+        if !detail.id.is_empty() && !detail.is_stale {
+            self.publish_summary(
+                Some((detail.viewer_has_upvoted, detail.upvote_count)),
+                detail.comments_total,
+                cx,
+            );
+        }
         self.update_content(DiscussionUpdate::Replace(detail), cx);
-        self.publish_summary(cx);
         self.loading = false;
         self.refreshing = false;
         self.error = None;
@@ -588,7 +602,11 @@ impl LaunchpadDiscussionModal {
                                 }
                             }
                         }
-                        this.publish_summary(cx);
+                        this.publish_summary(
+                            Some((up.viewer_has_upvoted, up.upvote_count)),
+                            None,
+                            cx,
+                        );
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
@@ -703,18 +721,11 @@ impl LaunchpadDiscussionModal {
                 }
                 this.reacting_subjects.remove(&subject_id);
                 match res {
-                    Ok(groups) => {
+                    Ok(receipt) => {
                         if let Some(d) = this.detail.as_mut() {
-                            if d.id == subject_id
-                                && !d.viewer_can_upvote
-                                && content == ReactionContent::ThumbsUp
-                            {
-                                let thumbs = groups.iter().find(|g| g.content == "THUMBS_UP");
-                                d.upvote_count = thumbs.map_or(0, |g| g.count);
-                                d.viewer_has_upvoted = thumbs.is_some_and(|g| g.viewer_has_reacted);
+                            if let Some(vote) = apply_reaction_result(d, &subject_id, receipt) {
+                                this.publish_summary(Some(vote), None, cx);
                             }
-                            apply_reaction_groups(d, &subject_id, groups);
-                            this.publish_summary(cx);
                         }
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
@@ -776,7 +787,9 @@ impl LaunchpadDiscussionModal {
                             DiscussionUpdate::Created(reply_target_clone, created),
                             cx,
                         );
-                        this.publish_summary(cx);
+                        if let Some(total) = this.detail.as_ref().and_then(|d| d.comments_total) {
+                            this.publish_summary(None, Some(total), cx);
+                        }
                         this.draft_text.clear();
                         this.reply_to = None;
                         let input = this.composer_input.clone();

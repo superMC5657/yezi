@@ -99,7 +99,7 @@ fn graphql_discussion_with_nested_replies_parses() {
         ]
     );
     assert!(d.viewer_can_comment && !d.auth_required_for_write);
-    assert_eq!(d.comments_total, 31);
+    assert_eq!(d.comments_total, None);
     assert!(d.has_next_page);
     assert_eq!(d.end_cursor.as_deref(), Some("Y3Vyc29y"));
     assert_eq!(d.comments.len(), 2);
@@ -159,7 +159,7 @@ fn graphql_error_mapping() {
 #[test]
 fn vote_results_parse_for_both_modes() {
     let up = json!({ "addUpvote": { "subject": { "id": "D_1", "upvoteCount": 13, "viewerHasUpvoted": true } } });
-    let r = parse_vote_result(&up, "addUpvote", LaunchpadVoteMode::Upvote).unwrap();
+    let r = parse_vote_result(&up, "D_1", "addUpvote", LaunchpadVoteMode::Upvote).unwrap();
     assert_eq!(
         (r.upvote_count, r.viewer_has_upvoted, r.mode),
         (13, true, LaunchpadVoteMode::Upvote)
@@ -167,7 +167,7 @@ fn vote_results_parse_for_both_modes() {
     let re = json!({ "addReaction": { "subject": { "id": "D_1", "reactionGroups": [
         { "content": "THUMBS_UP", "viewerHasReacted": true, "reactors": { "totalCount": 6 } }
     ] } } });
-    let r = parse_vote_result(&re, "addReaction", LaunchpadVoteMode::Reaction).unwrap();
+    let r = parse_vote_result(&re, "D_1", "addReaction", LaunchpadVoteMode::Reaction).unwrap();
     assert_eq!(
         (r.upvote_count, r.viewer_has_upvoted, r.mode),
         (6, true, LaunchpadVoteMode::Reaction)
@@ -387,9 +387,11 @@ fn rest_discussion_parses_read_only() {
     assert!(!detail.viewer_can_comment && !detail.viewer_can_upvote);
     assert_eq!(detail.url, "https://github.com/o/r/discussions/7");
     assert_eq!(detail.upvote_count, 4);
-    assert_eq!(detail.comments_total, 3);
+    assert_eq!(detail.comments_total, Some(3));
     assert!(detail.has_next_page);
     assert_eq!(detail.comments[0].upvote_count, 1);
+    let (partial, _) = parse_rest_discussion("o", "r", 7, r#"{"node_id":"D_1"}"#, Some(c)).unwrap();
+    assert_eq!(partial.comments_total, None);
 }
 
 #[tokio::test]
@@ -440,7 +442,7 @@ fn graphql_comments_total_includes_nested_replies_when_unpaginated() {
     )
     .unwrap();
     let d = parse_graphql_discussion(&data).unwrap();
-    assert_eq!(d.comments_total, 2);
+    assert_eq!(d.comments_total, Some(2));
 }
 
 #[test]
@@ -454,7 +456,7 @@ fn rest_discussion_groups_flat_replies_under_parent_comment() {
     ]"#;
     let (detail, _) =
         parse_rest_discussion("superMC5657", "yezi-launchpad", 3, d, Some(c)).unwrap();
-    assert_eq!(detail.comments_total, 2);
+    assert_eq!(detail.comments_total, Some(2));
     assert_eq!(detail.comments.len(), 1);
     assert_eq!(detail.comments[0].id, "DC_1");
     assert_eq!(detail.comments[0].replies.len(), 1);
@@ -508,11 +510,11 @@ async fn toggle_reaction_validates_subject_and_content_and_parses_groups() {
         token: "tok",
     };
 
-    let (added, topic_vote) = toggle_reaction(ctx, "DC_2", "thumbs_up", false)
+    let added = toggle_reaction(ctx, "DC_2", "thumbs_up", false)
         .await
         .unwrap();
     assert_eq!(
-        (added, topic_vote),
+        (added.reaction_groups, added.topic_vote),
         (
             vec![LaunchpadReactionGroup {
                 content: "THUMBS_UP".to_string(),
@@ -522,9 +524,9 @@ async fn toggle_reaction_validates_subject_and_content_and_parses_groups() {
             None
         )
     );
-    let (removed, _) = toggle_reaction(ctx, "D_1", "LAUGH", true).await.unwrap();
+    let removed = toggle_reaction(ctx, "D_1", "LAUGH", true).await.unwrap();
     assert_eq!(
-        removed,
+        removed.reaction_groups,
         vec![LaunchpadReactionGroup {
             content: "LAUGH".to_string(),
             count: 2,
@@ -539,4 +541,56 @@ async fn toggle_reaction_validates_subject_and_content_and_parses_groups() {
         .await
         .is_err());
     assert_eq!(server.hits(), 2);
+}
+
+#[test]
+fn vote_receipts_require_the_requested_subject_and_explicit_count_and_viewer() {
+    for subject in [
+        json!({"id":"D_1", "viewerHasUpvoted":true}),
+        json!({"id":"D_1", "upvoteCount":7}),
+        json!({"id":"D_other", "upvoteCount":7, "viewerHasUpvoted":true}),
+        json!({"upvoteCount":7, "viewerHasUpvoted":true}),
+    ] {
+        assert!(parse_vote_result(
+            &json!({"addUpvote":{"subject":subject}}),
+            "D_1",
+            "addUpvote",
+            LaunchpadVoteMode::Upvote
+        )
+        .is_err());
+    }
+    for groups in [
+        json!([]),
+        json!([{"content":"HEART","viewerHasReacted":true,"reactors":{"totalCount":1}}]),
+        json!([{"content":"THUMBS_UP","reactors":{"totalCount":1}}]),
+        json!([{"content":"THUMBS_UP","viewerHasReacted":true}]),
+    ] {
+        assert!(parse_vote_result(
+            &json!({"addReaction":{"subject":{"id":"D_1","reactionGroups":groups}}}),
+            "D_1",
+            "addReaction",
+            LaunchpadVoteMode::Reaction
+        )
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn direct_thumbs_up_on_native_topic_is_not_a_vote() {
+    let server = serve(|_| Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_1","viewerCanUpvote":true,"reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":19}}]}}}}"#)).await;
+    let http = client();
+    let result = toggle_reaction(
+        DiscussionClient {
+            client: &http,
+            api_base: &server.base,
+            token: "tok",
+        },
+        "D_1",
+        "THUMBS_UP",
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.reaction_groups[0].count, 19);
+    assert_eq!(result.topic_vote, None);
 }

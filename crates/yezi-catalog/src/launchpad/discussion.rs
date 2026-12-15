@@ -2,7 +2,7 @@
 //! 写操作成功后由本模块失效对应的匿名 REST `ETag Cache`。
 
 use super::{
-    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionGroup,
+    LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionResult,
     LaunchpadUpvoteResult,
 };
 use crate::db::{Database, LaunchpadDiscussionUpsert};
@@ -118,7 +118,7 @@ impl LaunchpadDiscussions<'_> {
                         node_id: (!detail.id.is_empty()).then(|| detail.id.clone()),
                         upvote_count: detail.upvote_count,
                         authoritative_upvotes: true,
-                        comments_count: Some(detail.comments_total),
+                        comments_count: detail.comments_total,
                         viewer_has_upvoted: Some(detail.viewer_has_upvoted),
                         stars: None,
                         forks: None,
@@ -152,7 +152,7 @@ impl LaunchpadDiscussions<'_> {
                     node_id: Some(detail.id.clone()),
                     upvote_count: detail.upvote_count,
                     authoritative_upvotes,
-                    comments_count: Some(detail.comments_total),
+                    comments_count: detail.comments_total,
                     viewer_has_upvoted: None,
                     stars: None,
                     forks: None,
@@ -259,24 +259,23 @@ impl LaunchpadDiscussions<'_> {
         subject_id: &str,
         content: &str,
         currently_reacted: bool,
-    ) -> Result<Vec<LaunchpadReactionGroup>, String> {
+    ) -> Result<LaunchpadReactionResult, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再添加表情回应")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        let (groups, topic_vote) =
-            gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
+        let receipt = gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
         self.publish(target, true, |db| {
-            if let Some((count, mine)) = topic_vote {
+            if let Some(vote) = &receipt.topic_vote {
                 let _ = db.record_launchpad_upvote(
                     &target.coord(),
                     target.number,
-                    subject_id,
-                    count,
-                    mine,
+                    &vote.subject_id,
+                    vote.upvote_count,
+                    vote.viewer_has_upvoted,
                     crate::now_secs(),
                 );
             }
         })?;
         self.invalidate(target, AnonCacheScope::All);
-        Ok(groups)
+        Ok(receipt)
     }
 }

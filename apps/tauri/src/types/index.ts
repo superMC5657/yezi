@@ -877,12 +877,17 @@ export interface LaunchpadDiscussionDetail {
   viewer_can_upvote: boolean;
   viewer_can_comment: boolean;
   auth_required_for_write: boolean;
-  comments_total: number;
+  comments_total: number | null;
   has_next_page: boolean;
   end_cursor: string | null;
   reaction_groups?: LaunchpadReactionGroup[];
   comments: LaunchpadDiscussionComment[];
   is_stale: boolean;
+}
+
+export interface LaunchpadReactionResult {
+  reaction_groups: LaunchpadReactionGroup[];
+  topic_vote: LaunchpadUpvoteResult | null;
 }
 
 export interface LaunchpadUpvoteResult {

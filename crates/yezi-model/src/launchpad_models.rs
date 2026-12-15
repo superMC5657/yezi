@@ -331,7 +331,8 @@ pub struct LaunchpadDiscussionDetail {
     pub viewer_can_upvote: bool,
     pub viewer_can_comment: bool,
     pub auth_required_for_write: bool,
-    pub comments_total: u64,
+    /// 含所有二级回复；响应不完整时保留已有卡片数，不用当前页合计覆盖。
+    pub comments_total: Option<u64>,
     pub has_next_page: bool,
     pub end_cursor: Option<String>,
     #[serde(default)]
@@ -355,6 +356,13 @@ pub struct LaunchpadUpvoteResult {
     pub upvote_count: u64,
     pub viewer_has_upvoted: bool,
     pub mode: LaunchpadVoteMode,
+}
+
+/// 表情回执；只有确认主帖 👍 兼作顶帖时才带回顶帖结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchpadReactionResult {
+    pub reaction_groups: Vec<LaunchpadReactionGroup>,
+    pub topic_vote: Option<LaunchpadUpvoteResult>,
 }
 
 /// 应用内投稿预检检查项键枚举。

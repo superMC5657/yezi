@@ -27,7 +27,7 @@ pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetai
         viewer_can_upvote: !auth_required,
         viewer_can_comment: !auth_required,
         auth_required_for_write: auth_required,
-        comments_total: 1,
+        comments_total: Some(1),
         has_next_page: false,
         end_cursor: None,
         reaction_groups: vec![LaunchpadReactionGroup {
@@ -140,6 +140,16 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
                 assert!(m.documents[id].matches(&format!("body {id}")));
             }
             assert_eq!(m.detail.as_ref().unwrap().comments[1].replies.len(), 2);
+            let mut later = sample_discussion(false);
+            let mut local = later.comments[0].clone();
+            local.id = "C_new".into();
+            local.body = "confirmed".into();
+            m.update_content(DiscussionUpdate::Created(None, local.clone()), cx);
+            local.body = "older".into();
+            later.comments = vec![local];
+            m.update_content(DiscussionUpdate::Append(later), cx);
+            assert_eq!(m.detail.as_ref().unwrap().comments.len(), 3);
+            assert!(m.documents["C_new"].matches("confirmed"));
         });
     });
     vcx.update(|window, cx| {
@@ -187,7 +197,7 @@ fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
     );
     assert_eq!(d.comments.len(), 1);
     assert_eq!(d.comments[0].replies.len(), 1);
-    assert_eq!(d.comments_total, 2);
+    assert_eq!(d.comments_total, Some(2));
 
     insert_created_comment(
         &mut d,
@@ -322,7 +332,7 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
     });
     let mut data = sample_discussion(false);
     data.number = 5;
-    data.comments_total = 2;
+    data.comments_total = Some(2);
     let reply = LaunchpadDiscussionComment {
         id: "R_1".into(),
         author: data.author.clone(),
@@ -394,4 +404,34 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
     for id in ["lp-react-trig-C_1", "lp-cmt-reply-C_1", "lp-cmt-up-C_1"] {
         assert!(vcx.debug_bounds(id).is_none(), "locked discussion: {id}");
     }
+}
+
+#[test]
+fn only_confirmed_topic_vote_changes_vote_even_when_detail_capability_is_stale() {
+    use yezi_core::launchpad::{LaunchpadUpvoteResult, LaunchpadVoteMode};
+    let mut detail = sample_discussion(false);
+    let mut result = LaunchpadReactionResult {
+        reaction_groups: vec![LaunchpadReactionGroup {
+            content: "THUMBS_UP".into(),
+            count: 19,
+            viewer_has_reacted: true,
+        }],
+        topic_vote: Some(LaunchpadUpvoteResult {
+            subject_id: "D_1".into(),
+            upvote_count: 19,
+            viewer_has_upvoted: true,
+            mode: LaunchpadVoteMode::Reaction,
+        }),
+    };
+    assert!(detail.viewer_can_upvote);
+    assert_eq!(
+        apply_reaction_result(&mut detail, "D_1", result.clone()),
+        Some((true, 19))
+    );
+    assert!(!detail.viewer_can_upvote);
+    result.topic_vote = None;
+    result.reaction_groups.clear();
+    assert_eq!(apply_reaction_result(&mut detail, "D_1", result), None);
+    assert_eq!((detail.viewer_has_upvoted, detail.upvote_count), (true, 19));
+    assert!(detail.reaction_groups.is_empty());
 }
