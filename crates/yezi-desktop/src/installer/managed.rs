@@ -3,6 +3,8 @@
 
 use super::InstallerHost;
 use crate::AppResult;
+use std::io;
+use std::path::Path;
 use yezi_db::Database;
 use yezi_model::models::{InstalledApp, UpdateRule, VersionSource};
 
@@ -272,6 +274,113 @@ fn fill_installed_icons(state: &dyn InstallerHost, apps: &mut [InstalledApp]) {
     }
 }
 
+/// 静态证据只读，不启动应用或包管理器。仅明确不存在时返回 false；
+/// 权限、设备、损坏的清单等不确定状态留给调用方保留上次盘点结论。
+pub fn installed_path_present(app: &InstalledApp) -> io::Result<bool> {
+    let path = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+    if path.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
+        return Ok(node_evidence(app)?.is_some());
+    }
+    program_present(path, &app.app_name, &app.app_id)
+}
+
+fn node_evidence(app: &InstalledApp) -> io::Result<Option<super::node_pm::InstalledNodePkgMeta>> {
+    let dir = Path::new(&app.install_path);
+    if dir.as_os_str().is_empty() || !dir.join("package.json").try_exists()? {
+        return Ok(None);
+    }
+    let meta = super::node_pm::read_package_meta(dir)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "无法读取包清单"))?;
+    Ok((app.asset_name.is_empty() || meta.name == app.asset_name).then_some(meta))
+}
+
+pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<bool> {
+    use yezi_scanner::{AppScanner, ScanConfig};
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if meta.is_file() {
+        // 已记录的精确路径优先；Unix 上权限可暂时被撤回，不能据此认定卸载。
+        return Ok(true);
+    }
+    if !meta.is_dir() {
+        return Ok(false);
+    }
+    let repo = id.rsplit('/').next().unwrap_or(id);
+    let configs = [ScanConfig::from(repo), ScanConfig::from(name)];
+    if configs
+        .iter()
+        .any(|cfg| AppScanner::find_exe_in_directory(path, cfg).is_some())
+    {
+        return Ok(true);
+    }
+    // 扫描器的尽力查找会忽略 IO 错误和临时目录。对已知目录仅认明确主程序，
+    // 不把残留卸载器、配置、日志或任意辅助程序当作安装凭据。
+    let bundle = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    let mut dirs = vec![path.to_owned()];
+    if bundle {
+        dirs = vec![path.join("Contents/MacOS")];
+    } else {
+        for entry in path.read_dir()? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                let sub = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if sub.starts_with("app-")
+                    || sub == "bin"
+                    || configs.iter().any(|c| {
+                        c.search_subdirs
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case(&sub))
+                    })
+                {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+    }
+    for dir in dirs {
+        if !dir.try_exists()? {
+            continue;
+        }
+        for entry in dir.read_dir()? {
+            let entry = entry?;
+            let filename = entry.file_name();
+            let file = filename.to_string_lossy();
+            if AppScanner::is_auxiliary_executable_name(&file) {
+                continue;
+            }
+            let target = configs.iter().any(|cfg| {
+                cfg.target_executables.iter().any(|t| {
+                    t.eq_ignore_ascii_case(&file)
+                        || t.trim_end_matches(".exe").eq_ignore_ascii_case(&file)
+                })
+            }) || file.eq_ignore_ascii_case(repo)
+                || file.eq_ignore_ascii_case(name);
+            if !(bundle || target) {
+                continue;
+            }
+            let p = entry.path();
+            if p.try_exists()? && p.metadata()?.is_file() {
+                #[cfg(unix)]
+                if !AppScanner::has_exec_permission(&p)
+                    && !file.to_ascii_lowercase().ends_with(".exe")
+                {
+                    continue;
+                }
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// 路径自愈、导入版本与安装时间更正（零 DB；注册表只在有导入应用时枚举一次）。
 fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
     let mut updated = Vec::new();
@@ -283,8 +392,10 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
         let mut app_changed = false;
 
         if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
-            let pkg_dir = std::path::Path::new(&app.install_path);
-            if let Some(meta) = super::node_pm::read_package_meta(pkg_dir) {
+            let Ok(evidence) = node_evidence(app) else {
+                continue;
+            };
+            if let Some(meta) = evidence {
                 if !meta.version.trim().is_empty()
                     && !yezi_scanner::version::same_version(&meta.version, &app.version)
                 {
@@ -309,14 +420,23 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
             continue;
         }
 
-        let is_empty = app.install_path.trim().is_empty();
-        let not_exist = !is_empty && !std::path::Path::new(&app.install_path).exists();
-        if is_empty || not_exist {
+        let Ok(present) = installed_path_present(app) else {
+            continue;
+        };
+        if !present {
             if let Some(repaired_path) = yezi_scanner::AppScanner::resolve_installed_app_path(
                 &app.app_name,
                 &app.app_id,
                 None,
             ) {
+                match program_present(Path::new(&repaired_path), &app.app_name, &app.app_id) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        ghost_app_ids.push(app.app_id.clone());
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
                 app.install_path = repaired_path.clone();
                 if app.uninstall_command.is_none() {
                     // 本轮已枚举过注册表（存在系统导入应用）时复用，不再逐个应用重扫卸载表。
@@ -332,6 +452,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
             } else {
                 // 原路径失效且全盘嗅探找不到主程序：已被外部渠道卸载，视图中隐藏。
                 ghost_app_ids.push(app.app_id.clone());
+                continue;
             }
         }
 
